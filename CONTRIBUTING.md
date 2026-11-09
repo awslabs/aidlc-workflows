@@ -180,6 +180,15 @@ lines of the comment, one per line, and a line may name several findings:
 - `full` — make the next review cover the whole head instead of only the lines
   changed since the last review (see below).
 
+**Record the decision before merging over an open finding.** A `maintainer/merge`
+next action needs nothing — AIDA found no blocking finding. But when the next
+action is `author/change` (an open P0 or P1) and a maintainer decides to merge
+anyway, they first `accept` the finding (a risk the project knowingly carries,
+with a reason) or `reject` it (not a defect). This keeps the **ledger** — not a
+prose comment — the record of what was decided, so `/aida status`, `doctor`,
+release notes, and the next reviewer all see a considered call rather than a
+finding that still reads as open.
+
 A comment is applied all-or-nothing: if one line is invalid (an unknown
 command, a missing reason, a reason over 500 characters),
 nothing is applied and AIDA replies naming the line. The workflow verifies the commenter's
