@@ -326,8 +326,8 @@ back, run `git checkout HEAD -- README.md`.", or that there is no committed
 copy to put back. Built Unit by Unit, each Unit's approval names what that
 Unit changed and puts it back as that Unit found it. AI-DLC's own files, as its
 setup or a later `aidlc config` wrote them, are not among them, and neither is AI-DLC's marked part of a file
-it shares with you, such as AGENTS.md or `.gitignore`, when git holds your copy
-of it: your part of that file still is. After a `git pull`, the files a
+it shares with you, such as AGENTS.md or `.gitignore`, committed or not: your
+part of that file still is. After a `git pull`, the files a
 teammate's commit brought, as your branch's remote branch holds them, are not
 among them either (in a submodule, once `git submodule update` checks out the
 commit that branch records for it), and neither is a change the build made once
