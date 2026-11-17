@@ -10,7 +10,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   intentUsageKey,
@@ -79,32 +79,10 @@ describe("t404 - phase rollup", () => {
   test("STAGE_COMPLETED carries Phase", () => {
     const pd = createTestProject();
     projects.push(pd);
-    const run = (tool: string, args: string[]) =>
-      spawnSync(process.execPath, [join(TOOLS_DIR, tool), ...args, "--project-dir", pd], {
-        cwd: pd,
-        encoding: "utf-8",
-        env: { ...process.env, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" },
-      });
+    const run = runner(pd);
     expect(run("aidlc-utility.ts", ["intent-create", "--scope", "feature"]).status).toBe(0);
-    // intent-capture needs a recorded READY review before it can advance.
     const stage = "intent-capture";
-    const reviewer = "aidlc-product-lead-agent";
-    const args = ["review", "--stage", stage, "--reviewer", reviewer, "--iteration", "1"];
-    const intentsDir = join(pd, "aidlc", "spaces", "default", "intents");
-    const rec = require("node:fs").readFileSync(join(intentsDir, "active-intent"), "utf-8").trim();
-    const dir = join(intentsDir, rec, "ideation", stage);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, "intent-statement.md"),
-      "# intent-statement.md\n",
-    );
-    expect(run("aidlc-log.ts", args).status).toBe(0);
-    writeFileSync(
-      join(dir, "intent-statement.md"),
-      "# intent-statement.md\n\n## Review\n\n**Verdict:** READY\n" +
-        `**Reviewer:** ${reviewer}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`,
-    );
-    expect(run("aidlc-log.ts", [...args, "--verdict", "READY"]).status).toBe(0);
+    reviewReady(pd, run, stage, "intent-statement.md");
     expect(run("aidlc-state.ts", ["advance", stage]).status).toBe(0);
 
     const completed = readAuditShardEvents(pd).find(
@@ -113,4 +91,69 @@ describe("t404 - phase rollup", () => {
     const expected = loadStageGraph().find((s) => s.slug === stage)!.phase;
     expect(auditBlockField(completed!.block, "Phase")).toBe(expected);
   });
+
+  test("PHASE_COMPLETED carries the phase rollup across a boundary", () => {
+    const pd = createTestProject();
+    projects.push(pd);
+    const run = runner(pd);
+    expect(run("aidlc-utility.ts", ["intent-create", "--scope", "feature"]).status).toBe(0);
+    mkdirSync(dirname(ledgerPath(pd)), { recursive: true });
+    writeFileSync(
+      ledgerPath(pd),
+      JSON.stringify({
+        schemaVersion: 4,
+        workflows: {
+          [intentUsageKey(pd)]: {
+            totals: bucket(0).totals,
+            byModel: {},
+            byAgent: {},
+            byStage: { "intent-capture#1": bucket(100), "market-research#1": bucket(23) },
+          },
+        },
+      }),
+    );
+    for (const slug of ["intent-capture", "market-research", "feasibility", "scope-definition", "team-formation", "rough-mockups"]) {
+      if (slug === "intent-capture") reviewReady(pd, run, slug, "intent-statement.md");
+      if (slug === "rough-mockups") reviewReady(pd, run, slug, "wireframes.md");
+      expect(run("aidlc-state.ts", ["advance", slug]).status).toBe(0);
+    }
+    expect(run("aidlc-state.ts", ["advance", "approval-handoff"]).status).toBe(0);
+    const phaseDone = readAuditShardEvents(pd).find(
+      (r) => r.event === "PHASE_COMPLETED" && auditBlockField(r.block, "From phase") === "ideation",
+    );
+    expect(auditBlockField(phaseDone!.block, "Tokens In")).toBe("123");
+  });
 });
+
+function runner(pd: string) {
+  return (tool: string, args: string[]) =>
+    spawnSync(process.execPath, [join(TOOLS_DIR, tool), ...args, "--project-dir", pd], {
+      cwd: pd,
+      encoding: "utf-8",
+      env: { ...process.env, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" },
+    });
+}
+
+// Stages with a required review cannot advance until a READY verdict is recorded.
+function reviewReady(
+  pd: string,
+  run: ReturnType<typeof runner>,
+  stage: string,
+  artifactName: string,
+): void {
+  const reviewer = "aidlc-product-lead-agent";
+  const args = ["review", "--stage", stage, "--reviewer", reviewer, "--iteration", "1"];
+  const intentsDir = join(pd, "aidlc", "spaces", "default", "intents");
+  const rec = readFileSync(join(intentsDir, "active-intent"), "utf-8").trim();
+  const dir = join(intentsDir, rec, "ideation", stage);
+  mkdirSync(dir, { recursive: true });
+  const artifact = join(dir, artifactName);
+  writeFileSync(artifact, `# ${artifactName}\n`);
+  expect(run("aidlc-log.ts", args).status).toBe(0);
+  writeFileSync(
+    artifact,
+    `# ${artifactName}\n\n## Review\n\n**Verdict:** READY\n` +
+      `**Reviewer:** ${reviewer}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`,
+  );
+  expect(run("aidlc-log.ts", [...args, "--verdict", "READY"]).status).toBe(0);
+}

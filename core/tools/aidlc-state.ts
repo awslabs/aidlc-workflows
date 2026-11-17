@@ -522,9 +522,12 @@ function stageRollupFields(pd: string, stageSlug: string): Record<string, string
 }
 
 // Same fail-open contract as stageRollupFields: computed above the audit lock.
-function phaseRollupFields(pd: string, phase: string): Record<string, string> {
+// Takes the stage slug and resolves its phase inside the try, so a stage-graph
+// load failure cannot throw into the completion path.
+function phaseRollupFields(pd: string, stageSlug: string): Record<string, string> {
   try {
-    return phaseUsageAuditFields(pd, phase);
+    const phase = findStageBySlug(stageSlug)?.phase;
+    return phase ? phaseUsageAuditFields(pd, phase) : {};
   } catch {
     return {};
   }
@@ -6358,9 +6361,7 @@ function handleAdvance(
   // Claude session that never folded) - the event is then unchanged.
   const usageFields = stageRollupFields(pd, completedSlug);
   // Phase rollup for PHASE_COMPLETED, same rule: read here, merged under the lock.
-  // The stage lookup is a graph read; an unknown slug errors later, inside the lock.
-  const completedPhase = findStageBySlug(completedSlug)?.phase;
-  const phaseUsageFields = completedPhase ? phaseRollupFields(pd, completedPhase) : {};
+  const phaseUsageFields = phaseRollupFields(pd, completedSlug);
   // C2b lost-update safety: the whole read→decide→emit-audit→write critical
   // section runs under one audit lock so the next-stage derivation, the 5 audit
   // rows, and the state write all commit atomically against a single snapshot
@@ -6708,8 +6709,7 @@ function handleCompleteWorkflow(
 
   const pd = resolveProjectDir(projectDir);
   const stageUsageFields = stageRollupFields(pd, completedSlug);
-  const finalPhase = findStageBySlug(completedSlug)?.phase;
-  const phaseUsageFields = finalPhase ? phaseRollupFields(pd, finalPhase) : {};
+  const phaseUsageFields = phaseRollupFields(pd, completedSlug);
   const workflowUsageFields = workflowRollupFields(pd);
   // C2b lost-update safety: read→decide→emit-audit (4 rows)→write under one
   // lock so the 4 audit rows and the completion state commit atomically against
