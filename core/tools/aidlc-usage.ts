@@ -53,7 +53,12 @@ import {
   withAuditLock,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
-import { auditBlockField, readAuditShardEvents } from "./aidlc-record-core.ts";
+import {
+  auditBlockField,
+  readAuditShardEvents,
+  workflowParticipation,
+  type WorkflowSelection,
+} from "./aidlc-record-core.ts";
 
 // ===========================================================================
 // Task 1 - Rate table + pure cost math (no transcript I/O)
@@ -774,7 +779,13 @@ export type LedgerCursor = {
   kiroOwners?: Record<string, KiroTurnOwner>;
 };
 
-export type KiroTurnOwner = { stageKey: string | null; workflowKey: string; agentKey: string };
+export type KiroTurnOwner = {
+  stageKey: string | null;
+  workflowKey: string;
+  agentKey: string;
+  // When the owner was recorded; orders owners for pruning.
+  recordedAt?: string;
+};
 
 export type Ledger = UsageAggregate & {
   // Schema version of the totals below. Absent/`< CURRENT_SCHEMA_VERSION` on
@@ -2168,6 +2179,20 @@ function ledgerOnDiskIsCurrent(projectDir: string): boolean {
   } catch {
     return false;
   }
+}
+
+// Null-intent bindings a session records by staying out of a record or leaving
+// one. "none" (nothing chose a record yet) still folds, as before any workflow.
+const LEFT_WORKFLOW_SOURCES: ReadonlySet<string | undefined> = new Set([
+  "unjoined", "archive", "space-switch-none",
+]);
+
+// Whether a session's usage is not the selected workflow's: it has not joined
+// the record, or it is bound to no record because it stayed out or left. Every
+// usage producer (the Claude fold hook, the Kiro fold) skips such usage.
+export function sessionUsageOutsideWorkflow(projectDir: string, selection: WorkflowSelection): boolean {
+  if (selection.intent !== null) return workflowParticipation(projectDir, selection) !== "participant";
+  return selection.binding !== null && LEFT_WORKFLOW_SOURCES.has(selection.binding.source);
 }
 
 // A session outside every workflow still writes transcript bytes. Move each

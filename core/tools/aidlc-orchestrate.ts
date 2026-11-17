@@ -608,7 +608,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { canonicalPathKey, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { canonicalPathKey, chatTookStep, currentStageSlugFromState, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -4712,8 +4712,7 @@ function openStageQuestion(
   stateContent: string,
 ): { stage: string; block: string; alone: boolean } | null {
   try {
-    // `**Current Stage**:` with or without the bold markers or backticks, as the hook reads it.
-    const stage = (stateContent.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/)?.[1] ?? "").trim();
+    const stage = currentStageSlugFromState(stateContent);
     if (stage.length === 0) return null;
     const box = parseCheckboxes(stateContent).find((row) => row.slug === stage)?.state;
     if (box !== "in-progress" && box !== "revising") return null;

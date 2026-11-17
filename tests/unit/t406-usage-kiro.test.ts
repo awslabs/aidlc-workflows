@@ -1,4 +1,4 @@
-// covers: function:readKiroUsage, function:recordKiroTurnOwner, function:foldKiroSession, function:kiroAgentKey, function:withLedger
+// covers: function:readKiroUsage, function:recordKiroTurnOwner, function:foldKiroSession, function:kiroAgentKey, function:withLedger, function:sessionUsageOutsideWorkflow
 //
 // t406-usage-kiro - Kiro writes each turn's credits in its own chat record
 // (~/.kiro/sessions/<workspace>/<session>/messages.jsonl). The reader emits a
@@ -12,7 +12,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { intentUsageKey, ledgerPath, loadLedger } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
-import { kiroAgentKey, readKiroUsage } from "../../dist/claude/.claude/tools/aidlc-usage-kiro.ts";
+import { KIRO_OWNERS_KEPT, kiroAgentKey, readKiroUsage } from "../../dist/claude/.claude/tools/aidlc-usage-kiro.ts";
+import { writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { cleanupTestProject, createTestProject, seededStateFile } from "../harness/fixtures.ts";
 
 const FIXTURE = resolve(import.meta.dir, "..", "fixtures", "kiro-usage", "messages.jsonl");
@@ -145,6 +146,7 @@ describe("t406 - Kiro usage", () => {
       stageKey: `${B}#1`,
       workflowKey: intentUsageKey(s.pd),
       agentKey: kiroAgentKey(B),
+      recordedAt: expect.any(String),
     });
     setStage(s.pd, C);
     appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
@@ -164,6 +166,43 @@ describe("t406 - Kiro usage", () => {
     expect(loadLedger(s.pd).workflows[intentUsageKey(s.pd)]?.totals.credits).toBeCloseTo(10.35, 10);
     const trace = readdirSync(traceDir).map((n) => readFileSync(join(traceDir, n), "utf-8")).join("");
     expect(trace).toContain("kiro-unowned-turn");
+  });
+
+  test("a session that left the workflow folds nothing into it", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    writeSessionBinding(s.pd, SESSION, "default", null, "archive");
+    call(s, "recordKiroTurnOwner");
+    expect(call(s, "foldKiroSession")).toBe(0);
+    expect(session(s.pd)).toBeUndefined();
+    expect(loadLedger(s.pd).totals.credits).toBe(0);
+    const cursor = loadLedger(s.pd).cursors[s.record];
+    expect(cursor?.kiroOwners).toBeUndefined();
+    // The bytes are passed over, so a later fold does not book them either.
+    expect(cursor?.byteOffset).toBeGreaterThan(0);
+  });
+
+  test("only the most recent owners are kept", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    call(s, "foldKiroSession");
+    const ledger = JSON.parse(readFileSync(ledgerPath(s.pd), "utf-8"));
+    const stale: Record<string, unknown> = {};
+    for (let i = 0; i < 60; i++) {
+      stale[`stale-${i}`] = {
+        stageKey: null,
+        workflowKey: "w",
+        agentKey: "conductor",
+        recordedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      };
+    }
+    ledger.cursors[s.record].kiroOwners = stale;
+    writeFileSync(ledgerPath(s.pd), JSON.stringify(ledger));
+    call(s, "recordKiroTurnOwner");
+    const owners = loadLedger(s.pd).cursors[s.record]?.kiroOwners ?? {};
+    expect(Object.keys(owners).length).toBe(KIRO_OWNERS_KEPT);
+    expect(owners["turn-2"]).toBeDefined();
+    expect(owners["stale-10"]).toBeUndefined();
+    expect(owners["stale-11"]).toBeDefined();
+    expect(owners["stale-59"]).toBeDefined();
   });
 
   test("no file / kill switch", () => {

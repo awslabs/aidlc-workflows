@@ -30,14 +30,6 @@
 
 import { existsSync, readFileSync } from "node:fs";
 
-// The Current Stage slug from the state file - a minimal substring match,
-// replicating aidlc-continue-workflow.ts's currentStageSlug so byStage keys agree. Returns ""
-// when the field is absent.
-function currentStageSlug(stateContent: string): string {
-  const stageMatch = stateContent.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/);
-  return (stageMatch?.[1] ?? "").trim();
-}
-
 async function isLifecycleBoundaryToolCall(
   name: string,
   input: unknown,
@@ -53,12 +45,6 @@ async function isLifecycleBoundaryToolCall(
   const command = shellCommandText(input);
   return command !== null && isLifecycleBoundaryCommand(command);
 }
-
-// Null-intent bindings a session records by staying out of a record or leaving
-// one. "none" (nothing chose a record yet) still folds, as before any workflow.
-const LEFT_WORKFLOW_SOURCES: ReadonlySet<string | undefined> = new Set([
-  "unjoined", "archive", "space-switch-none",
-]);
 
 export async function run(input: string): Promise<number> {
   // Fast exit before the engine loads; a recorded bypass is honoured below by
@@ -95,19 +81,21 @@ export async function run(input: string): Promise<number> {
       resolveWorkflowSelection,
       stateFilePathForSelection,
       validSessionId,
-      workflowParticipation,
       writeCurrentSessionId,
     },
     {
       foldTranscriptIntoLedger,
+      sessionUsageOutsideWorkflow,
       skipTranscriptUsage,
       usageTrace,
       usageTrackingDisabled,
       writeCurrentTranscriptPath,
     },
+    { currentStageSlugFromState },
   ] = await Promise.all([
     import("../tools/aidlc-lib.ts"),
     import("../tools/aidlc-usage.ts"),
+    import("../tools/aidlc-record-core.ts"),
   ]);
   usageTrace("fold-imports-loaded");
   if (usageTrackingDisabled()) return 0;
@@ -126,11 +114,7 @@ export async function run(input: string): Promise<number> {
     // Usage in a conversation that has not joined this workflow is not its usage,
     // and a session bound to no record because it stayed out or left carries no
     // usage key. Its bytes are skipped, not held: a later join must not fold them.
-    if (
-      (selection.intent !== null && workflowParticipation(projectDir, selection) !== "participant") ||
-      (selection.intent === null && selection.binding !== null &&
-        LEFT_WORKFLOW_SOURCES.has(selection.binding.source))
-    ) {
+    if (sessionUsageOutsideWorkflow(projectDir, selection)) {
       usageTrace("fold-skip-begin");
       skipTranscriptUsage(projectDir, transcriptPath);
       usageTrace("fold-skip-end");
@@ -142,7 +126,7 @@ export async function run(input: string): Promise<number> {
       // a later stage runs for a Unit; the active directive names that stage.
       const stateContent = readFileSync(statePath, "utf-8");
       currentStage = readActiveDirectiveMarker(projectDir, stateContent)?.stage ??
-        (currentStageSlug(stateContent) || null);
+        (currentStageSlugFromState(stateContent) || null);
     }
   } catch {
     currentStage = null;

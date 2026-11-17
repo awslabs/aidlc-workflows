@@ -262,6 +262,7 @@ import {
   writeCurrentTranscriptPath,
 } from "../tools/aidlc-usage.ts";
 import { writeUsageShare } from "../tools/aidlc-usage-share.ts";
+import { currentStageSlugFromState } from "../tools/aidlc-record-core.ts";
 import { questionsFileHasPendingPlanApproval } from "./aidlc-plan-approval-guard.ts";
 import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
 
@@ -542,18 +543,10 @@ function errorDirectiveReason(message: string): string {
   return `${STOPPED_ON_A_PROBLEM}${message}`;
 }
 
-// The Current Stage slug from the state file; returns "" when the field is
-// absent. Matches `**Current Stage**:`, with or without the bold markers /
-// backticks.
-function currentStageSlug(stateContent: string): string {
-  const stageMatch = stateContent.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/);
-  return (stageMatch?.[1] ?? "").trim();
-}
-
 // The current workflow position signature. It changes when workflow state or
 // the pending directive advances, while ignoring unrelated audit-only traffic.
 function progressSignature(stateContent: string, directive: EngineDirective): string {
-  const stage = currentStageSlug(stateContent);
+  const stage = currentStageSlugFromState(stateContent);
   // The same projection the engine binds a directive to, so "did the workflow
   // advance?" and "is the issued directive still current?" cannot disagree.
   const stateSha256 = stateDigest(stateContent);
@@ -752,7 +745,7 @@ function isHumanWaitStop(
       if (status === "revising") return true;
       if (status === "awaiting-approval") return !repliedToGate(projectDir, { stage: activeStage, unit: activeUnit });
     }
-    const slug = currentStageSlug(stateContent);
+    const slug = currentStageSlugFromState(stateContent);
     if (slug.length === 0) return false;
     const row = parseCheckboxes(stateContent).find((c) => c.slug === slug);
     if (row?.state === "revising") return true;
@@ -854,7 +847,7 @@ function isPendingQuestionStop(
   unit?: string,
 ): boolean {
   try {
-    const currentSlug = currentStageSlug(stateContent);
+    const currentSlug = currentStageSlugFromState(stateContent);
     const slug = activeStage?.trim() || currentSlug;
     const phase = getField(stateContent, "Lifecycle Phase") ?? "";
     const unitMajorCodeGeneration =
@@ -914,7 +907,7 @@ function isPendingDecisionStop(
   try {
     const waitsOnThePerson = (open: string | null): boolean =>
       open !== null && decisionWaitsOnPerson(stateContent, open);
-    const currentSlug = currentStageSlug(stateContent);
+    const currentSlug = currentStageSlugFromState(stateContent);
     const teamUnitMajorDirective =
       isTeamUnitOwnership(stateContent) &&
       activeStage !== undefined &&
@@ -1811,7 +1804,7 @@ if (transcriptPath && transcriptFormat === "claude") {
     // The active directive's stage first: under unit-major Current Stage stays
     // on the block's first stage while a later stage runs for a Unit.
     const currentStage = readActiveDirectiveMarker(projectDir, stateContent)?.stage ??
-      (currentStageSlug(stateContent) || null);
+      (currentStageSlugFromState(stateContent) || null);
     // The turn is ending, so every file's last message-id group is complete and
     // must be counted now (PostToolUse holds it back; Stop closes it).
     foldTranscriptIntoLedger(
@@ -2025,7 +2018,7 @@ if (kind === "error") {
     );
     return allowStop();
   }
-  const stage = activeStage ?? currentStageSlug(stateContent);
+  const stage = activeStage ?? currentStageSlugFromState(stateContent);
   let intentUuid: string | null;
   try {
     intentUuid = intentUuidForSelection(projectDir, selection);
@@ -2104,7 +2097,7 @@ if (directive.agent_work !== true && isHumanWaitStop(projectDir, stateContent, a
   recordHookTrace(
     projectDir,
     HOOK_NAME,
-    `current stage ${currentStageSlug(stateContent)} is awaiting approval or being revised; allowing the stop (human-wait carve-out)`,
+    `current stage ${currentStageSlugFromState(stateContent)} is awaiting approval or being revised; allowing the stop (human-wait carve-out)`,
   );
   return allowStop();
 }
@@ -2115,7 +2108,7 @@ if (directive.agent_work !== true && isHumanWaitStop(projectDir, stateContent, a
 // The active stage can be later than Current Stage during the unit-major walk.
 // Strictly gated and fail-closed (see isPendingQuestionStop).
 if (isPendingQuestionStop(projectDir, stateContent, activeStage, activeUnit)) {
-  const pendingStage = activeStage ?? currentStageSlug(stateContent);
+  const pendingStage = activeStage ?? currentStageSlugFromState(stateContent);
   recordHookTrace(
     projectDir,
     HOOK_NAME,
@@ -2135,8 +2128,8 @@ if (isPendingDecisionStop(projectDir, stateContent, activeStage, activeUnit)) {
     activeUnit !== undefined &&
     getField(stateContent, "Construction Iteration")?.trim() === "unit-major";
   const pendingStage = teamPending
-    ? (activeStage ?? currentStageSlug(stateContent))
-    : currentStageSlug(stateContent);
+    ? (activeStage ?? currentStageSlugFromState(stateContent))
+    : currentStageSlugFromState(stateContent);
   recordHookTrace(
     projectDir,
     HOOK_NAME,
@@ -2282,7 +2275,7 @@ if (!shouldBlock) {
 // Claude Code 2.1.163 or later, which draws no error for it).
 return blockStop(continuationReason(
   kind,
-  activeStage ?? currentStageSlug(stateContent),
+  activeStage ?? currentStageSlugFromState(stateContent),
   // Under unit-major Construction, Current Stage stays on the block's first
   // stage while the walk moves through (stage, Unit) beats, so it does not
   // name the next step there: leave the stage out.
@@ -2290,7 +2283,7 @@ return blockStop(continuationReason(
     ? getField(stateContent, "Construction Iteration")?.trim() === "unit-major" &&
         getField(stateContent, "Lifecycle Phase")?.trim().toUpperCase() === "CONSTRUCTION"
       ? ""
-      : currentStageSlug(stateContent)
+      : currentStageSlugFromState(stateContent)
     : undefined,
   activeUnit,
 ), carryOnShape(projectDir, transcriptPath));

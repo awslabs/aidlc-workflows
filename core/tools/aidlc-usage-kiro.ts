@@ -14,9 +14,11 @@ import {
   resolveWorkflowSelection,
   stateFilePathForSelection,
 } from "./aidlc-lib.ts";
+import { currentStageSlugFromState, type WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   addCreditsToAggregate,
   intentUsageKey,
+  sessionUsageOutsideWorkflow,
   stageBucketKey,
   usageTrace,
   usageTrackingDisabled,
@@ -148,19 +150,34 @@ export function readKiroUsage(path: string, fromOffset: number): KiroUsageRead {
   return { turns, nextOffset: openTurn === null ? safeOffset : Math.max(safeOffset, openTurn.lineStart), lastTurnStarted };
 }
 
-// The Current Stage the Claude fold hook books to (aidlc-fold-usage.ts's
-// currentStageSlug, with the active directive's stage first under unit-major),
-// so a Kiro turn and a Claude turn in one stage share its bucket.
-function currentStage(projectDir: string, sessionId: string): string | null {
+// The session's workflow selection, or null when it cannot be resolved (then
+// nothing says the session left, and its usage folds as it always would).
+function selectionFor(projectDir: string, sessionId: string): WorkflowSelection | null {
   try {
-    const selection = resolveWorkflowSelection(projectDir, { sessionId });
+    return resolveWorkflowSelection(projectDir, { sessionId });
+  } catch {
+    return null;
+  }
+}
+
+function outsideWorkflow(projectDir: string, selection: WorkflowSelection | null): boolean {
+  try {
+    return selection !== null && sessionUsageOutsideWorkflow(projectDir, selection);
+  } catch {
+    return false;
+  }
+}
+
+// The Current Stage the Claude fold hook books to (the active directive's stage
+// first under unit-major, then the state file's), so a Kiro turn and a Claude
+// turn in one stage share its bucket.
+function currentStage(projectDir: string, selection: WorkflowSelection | null): string | null {
+  if (selection === null) return null;
+  try {
     const statePath = stateFilePathForSelection(projectDir, selection);
     if (!existsSync(statePath)) return null;
     const content = readFileSync(statePath, "utf-8");
-    const fromDirective = readActiveDirectiveMarker(projectDir, content)?.stage;
-    if (fromDirective) return fromDirective;
-    const slug = (content.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/)?.[1] ?? "").trim();
-    return slug || null;
+    return readActiveDirectiveMarker(projectDir, content)?.stage || currentStageSlugFromState(content) || null;
   } catch {
     return null;
   }
@@ -177,8 +194,8 @@ export function kiroAgentKey(stageSlug: string | null): string {
   }
 }
 
-function currentOwner(projectDir: string, sessionId: string): KiroTurnOwner {
-  const slug = currentStage(projectDir, sessionId);
+function currentOwner(projectDir: string, sessionId: string, selection: WorkflowSelection | null): KiroTurnOwner {
+  const slug = currentStage(projectDir, selection);
   return {
     stageKey: stageBucketKey(projectDir, slug, sessionId),
     workflowKey: intentUsageKey(projectDir, sessionId),
@@ -195,6 +212,25 @@ function cursorFor(cursors: Record<string, LedgerCursor>, path: string): LedgerC
   return cursor;
 }
 
+// A turn whose usage_summary never comes (Kiro stopped mid-turn) would keep its
+// owner forever. Only the most recent owners are kept: far more turns than can
+// end between two folds.
+export const KIRO_OWNERS_KEPT = 50;
+
+function pruneOwners(owners: Record<string, KiroTurnOwner>): Record<string, KiroTurnOwner> | undefined {
+  const entries = Object.entries(owners);
+  if (entries.length === 0) return undefined;
+  if (entries.length <= KIRO_OWNERS_KEPT) return owners;
+  // Stable sort: owners recorded in the same millisecond keep their order, and
+  // one without a time (hand-edited) counts as oldest.
+  const newest = entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => (a.entry[1].recordedAt ?? "").localeCompare(b.entry[1].recordedAt ?? "") || a.index - b.index)
+    .slice(-KIRO_OWNERS_KEPT)
+    .sort((a, b) => a.index - b.index);
+  return Object.fromEntries(newest.map(({ entry }) => entry));
+}
+
 function dropReason(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -207,14 +243,20 @@ export function recordKiroTurnOwner(projectDir: string, sessionId: string): void
     if (usageTrackingDisabled()) return;
     const paths = kiroChatRecordPaths(sessionId);
     if (paths.length === 0) return;
+    const selection = selectionFor(projectDir, sessionId);
+    if (outsideWorkflow(projectDir, selection)) return;
     let owner: KiroTurnOwner | null = null;
     withLedger(projectDir, (ledger) => {
       for (const path of paths) {
         const turn = readKiroUsage(path, ledger.cursors[path]?.byteOffset ?? 0).lastTurnStarted;
         if (turn === null) continue;
-        owner ??= currentOwner(projectDir, sessionId);
+        owner ??= { ...currentOwner(projectDir, sessionId, selection), recordedAt: new Date().toISOString() };
         const cursor = cursorFor(ledger.cursors, path);
-        cursor.kiroOwners = { ...cursor.kiroOwners, [turn]: owner };
+        const owners = { ...cursor.kiroOwners };
+        // Re-recording a turn makes it the newest.
+        delete owners[turn];
+        owners[turn] = owner;
+        cursor.kiroOwners = pruneOwners(owners);
       }
     });
   } catch (e) {
@@ -249,6 +291,10 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
     const paths = kiroChatRecordPaths(sessionId);
     if (paths.length === 0) return 0;
     const sessionKey = `kiro:${sessionId}`;
+    const selection = selectionFor(projectDir, sessionId);
+    // Usage of a session outside the workflow is passed over, not held, so a
+    // later join does not fold it, as skipTranscriptUsage does for Claude.
+    const outside = outsideWorkflow(projectDir, selection);
     let folded = 0;
     let fallback: KiroTurnOwner | null = null;
     withLedger(projectDir, (ledger) => {
@@ -257,10 +303,14 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
         const read = readKiroUsage(path, cursor.byteOffset ?? 0);
         const owners = { ...cursor.kiroOwners };
         for (const turn of read.turns) {
+          if (outside) {
+            delete owners[turn.turnId];
+            continue;
+          }
           let owner: KiroTurnOwner | undefined = owners[turn.turnId];
           if (owner === undefined) {
             usageTrace("kiro-unowned-turn", { turnId: turn.turnId });
-            fallback ??= currentOwner(projectDir, sessionId);
+            fallback ??= currentOwner(projectDir, sessionId, selection);
             owner = fallback;
           }
           delete owners[turn.turnId];
@@ -276,7 +326,8 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
           cursor.lastTimestamp = turn.endedAt;
         }
         cursor.byteOffset = read.nextOffset;
-        if (Object.keys(owners).length > 0) cursor.kiroOwners = owners;
+        const kept = pruneOwners(owners);
+        if (kept) cursor.kiroOwners = kept;
         else delete cursor.kiroOwners;
       }
     });

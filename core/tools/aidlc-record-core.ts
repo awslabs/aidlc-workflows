@@ -3045,6 +3045,13 @@ function recordStateWrite(statePath: string, previous: string | null, content: s
 
 // --- Field reading/writing ---
 
+// The Current Stage slug as the hooks read it: `**Current Stage**:` with or
+// without the bold markers or backticks, anywhere in the file (not only as a
+// `- ` bullet, unlike getField). "" when the field is absent.
+export function currentStageSlugFromState(content: string): string {
+  return (content.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/)?.[1] ?? "").trim();
+}
+
 export function getField(content: string, field: string): string | null {
   // Match: - **Field Name**: value
   // Use [ \t]* instead of \s* so a field with an empty value returns "" (not
