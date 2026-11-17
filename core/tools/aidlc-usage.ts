@@ -44,6 +44,7 @@ import {
   auditLockIdentity,
   findIntentByUuid,
   intentUuidForSelection,
+  loadStageGraph,
   modelRatesPath,
   readSessionIntentUuid,
   resolveProjectFlag,
@@ -1644,6 +1645,31 @@ export function stageUsageAuditFields(
     addTotalsInto(sum.totals, visit.totals);
     addTotalsMapInto(sum.byModel, visit.byModel);
     addTotalsMapInto(sum.byAgent, visit.byAgent);
+  }
+  return hasAnyTokens(sum.totals) ? aggregateUsageAuditFields(sum) : {};
+}
+
+// PHASE_COMPLETED reports a phase as the sum of its stages. Membership comes
+// from the stage graph, not the ledger, so buckets for slugs the graph no longer
+// knows (a removed or renamed stage) belong to no phase and are left out.
+export function phaseUsageAuditFields(
+  projectDir: string,
+  phase: string,
+  workflowKey: string = intentUsageKey(projectDir),
+): Record<string, string> {
+  if (usageTrackingDisabled()) return {};
+  const workflow = loadLedger(projectDir).workflows[workflowKey];
+  if (!workflow) return {};
+  const slugs = new Set(
+    loadStageGraph().filter((s) => s.phase === phase).map((s) => s.slug),
+  );
+  const sum = emptyStageBucket();
+  for (const slug of slugs) {
+    for (const visit of stageBucketsForSlug(workflow, slug)) {
+      addTotalsInto(sum.totals, visit.totals);
+      addTotalsMapInto(sum.byModel, visit.byModel);
+      addTotalsMapInto(sum.byAgent, visit.byAgent);
+    }
   }
   return hasAnyTokens(sum.totals) ? aggregateUsageAuditFields(sum) : {};
 }
