@@ -51,6 +51,7 @@ import {
   withAuditLock,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
+import { auditBlockField, readAuditShardEvents } from "./aidlc-record-core.ts";
 
 // ===========================================================================
 // Task 1 - Rate table + pure cost math (no transcript I/O)
@@ -674,21 +675,32 @@ export function buildAgentTypeMapFromParent(
 // Task 3 - Per-file-cursor ledger
 // ===========================================================================
 
-// Summed token magnitudes + total USD for a bucket.
+// Summed token magnitudes, total USD and total credits for a bucket. Credits
+// are a harness's own billing unit (Kiro), kept beside USD and never converted
+// to it or added to it; the audit rollup fields never carry them.
 export type Totals = {
   tokens: TokenCounts;
   usd: number;
+  credits: number;
 };
 
-// A per-stage bucket. `totals` is the flat stage sum; `byModel`/`byAgent` are
-// the stage's OWN per-model / per-agent sub-splits - stage-scoped, NOT the
-// global session buckets. This is what lets STAGE_COMPLETED show a By Model line
-// that agrees with its stage-scoped Cost USD (a global By Model would sum every
-// stage and contradict a single-stage cost).
+// Sub-agent runs a stage visit started, and their summed wall time.
+export type SubAgentActivity = { runs: number; ms: number };
+
+// A per-stage-visit bucket, keyed `<slug>#<visit>` (stageVisitKey) so a stage
+// the person went back to keeps each visit's cost apart. `totals` is the flat
+// visit sum; `byModel`/`byAgent` are the visit's OWN sub-splits - stage-scoped,
+// NOT the global session buckets. This is what lets STAGE_COMPLETED show a By
+// Model line that agrees with its stage-scoped Cost USD (a global By Model would
+// sum every stage and contradict a single-stage cost). `migrated` marks a bucket
+// carried over from a v3 ledger, whose visits were never told apart: every
+// visit of that stage before the migration sits in its `#1` bucket.
 export type StageBucket = {
   totals: Totals;
   byModel: Record<string, Totals>;
   byAgent: Record<string, Totals>;
+  subAgents: Record<string, SubAgentActivity>;
+  migrated?: true;
 };
 
 // One aggregate at a particular ownership boundary. The top-level ledger keeps
@@ -713,8 +725,13 @@ export type WorkflowUsage = UsageAggregate & {
 // output ~2.6x inflated), so its totals are unreliable and loadLedger resets
 // them (see the migration in loadLedger). v3 adds session/intent ownership and
 // pending-group attribution; v2's workspace-only totals cannot be partitioned
-// retrospectively, so they are rebuilt too.
-const CURRENT_SCHEMA_VERSION = 3 as const;
+// retrospectively, so they are rebuilt too. v4 keys byStage per stage visit and
+// adds credits and sub-agent activity; v3 counted the same way, so it migrates
+// in place (see loadLedger) instead of being rebuilt.
+export const CURRENT_SCHEMA_VERSION = 4 as const;
+
+// The oldest schema whose totals are still trustworthy enough to migrate.
+const OLDEST_MIGRATABLE_SCHEMA_VERSION = 3;
 
 // The durable rollup. `cursors` is keyed by SOURCE FILE identity - the OFFSET
 // FOLD (foldFileIntoLedger) keys each cursor by the transcript FILE PATH (the
@@ -738,11 +755,13 @@ export type LedgerCursor = {
   lastMessageId?: string;
   // A non-flush fold retains the last message group. Its ownership is captured
   // NOW, before a lifecycle tool can advance state, and reused when the group
-  // is eventually folded.
+  // is eventually folded. `stageKey` is the stage VISIT key, captured too: a
+  // STAGE_STARTED written before the group folds must not move it to the next
+  // visit.
   pending?: {
     byteOffset: number;
     messageId: string;
-    stageSlug: string | null;
+    stageKey: string | null;
     sessionKey: string;
     workflowKey: string;
   };
@@ -762,11 +781,11 @@ function emptyTokenCounts(): TokenCounts {
 }
 
 function emptyTotals(): Totals {
-  return { tokens: emptyTokenCounts(), usd: 0 };
+  return { tokens: emptyTokenCounts(), usd: 0, credits: 0 };
 }
 
 function emptyStageBucket(): StageBucket {
-  return { totals: emptyTotals(), byModel: {}, byAgent: {} };
+  return { totals: emptyTotals(), byModel: {}, byAgent: {}, subAgents: {} };
 }
 
 function emptyUsageAggregate(): UsageAggregate {
@@ -833,71 +852,198 @@ export function intentUsageKey(
   }
 }
 
+// The stage-visit key a bucket is stored under: `<slug>#<visit>`.
+export function stageVisitKey(slug: string, visit: number): string {
+  return `${slug}#${visit}`;
+}
+
+// Split a stage-visit key back into its slug and visit. A key without a
+// trailing `#<n>` (a v3 key, or a hand-written one) is visit 1 of that slug.
+export function parseStageVisitKey(key: string): { slug: string; visit: number } {
+  const hash = key.lastIndexOf("#");
+  if (hash > 0) {
+    const visit = Number(key.slice(hash + 1));
+    if (Number.isInteger(visit) && visit >= 1) {
+      return { slug: key.slice(0, hash), visit };
+    }
+  }
+  return { slug: key, visit: 1 };
+}
+
+// Which visit of `slug` is running now: the count of its STAGE_STARTED rows in
+// the active intent's audit. A stage not started yet, an unreadable audit, or
+// no resolvable intent is visit 1, so usage is always booked somewhere.
+export function stageVisitNumber(projectDir: string, slug: string): number {
+  try {
+    let count = 0;
+    for (const event of readAuditShardEvents(projectDir)) {
+      if (event.event === "STAGE_STARTED" && auditBlockField(event.block, "Stage") === slug) {
+        count++;
+      }
+    }
+    return Math.max(1, count);
+  } catch {
+    return 1;
+  }
+}
+
+// The byStage key a fold books `slug` under right now, or null with no stage.
+export function stageBucketKey(projectDir: string, slug: string | null): string | null {
+  if (!slug) return null;
+  return stageVisitKey(slug, stageVisitNumber(projectDir, slug));
+}
+
+// Every visit bucket of one stage, in visit order.
+export function stageBucketsForSlug(agg: UsageAggregate, slug: string): StageBucket[] {
+  return Object.entries(agg.byStage)
+    .map(([key, bucket]) => ({ visit: parseStageVisitKey(key), bucket }))
+    .filter(({ visit }) => visit.slug === slug)
+    .sort((a, b) => a.visit.visit - b.visit.visit)
+    .map(({ bucket }) => bucket);
+}
+
+function finiteOr0(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+// Coerce one stored Totals, filling the credits field a v3 ledger never had.
+function normalizeTotals(raw: unknown): Totals {
+  if (!raw || typeof raw !== "object") return emptyTotals();
+  const t = raw as Partial<Totals>;
+  return {
+    tokens: t.tokens && typeof t.tokens === "object" ? t.tokens : emptyTokenCounts(),
+    usd: finiteOr0(t.usd),
+    credits: finiteOr0(t.credits),
+  };
+}
+
+function normalizeTotalsMap(raw: unknown): Record<string, Totals> {
+  const out: Record<string, Totals> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    out[key] = normalizeTotals(value);
+  }
+  return out;
+}
+
+function normalizeSubAgents(raw: unknown): Record<string, SubAgentActivity> {
+  const out: Record<string, SubAgentActivity> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+    const v = (value ?? {}) as Partial<SubAgentActivity>;
+    out[name] = { runs: finiteOr0(v.runs), ms: finiteOr0(v.ms) };
+  }
+  return out;
+}
+
 // Coerce a possibly-old-shape byStage map into the StageBucket shape. An older
 // ledger stored a flat Totals per stage; treat that as `{ totals, byModel:{},
-// byAgent:{} }`. A missing sub-map on a new-shape entry becomes {}. Never throws.
+// byAgent:{} }`. A missing sub-map on a new-shape entry becomes {}. `fromV3`
+// rewrites each slug key to its `#1` visit key and marks it migrated. Never
+// throws.
 function normalizeByStage(
   raw: Record<string, unknown> | undefined,
+  fromV3: boolean,
 ): Record<string, StageBucket> {
   const out: Record<string, StageBucket> = {};
   if (!raw || typeof raw !== "object") return out;
-  for (const [slug, val] of Object.entries(raw)) {
+  for (const [key, val] of Object.entries(raw)) {
     const v = (val ?? {}) as Record<string, unknown>;
+    let bucket: StageBucket;
     if (v.totals && typeof v.totals === "object") {
       // New shape (StageBucket) - tolerate missing sub-maps.
-      out[slug] = {
-        totals: v.totals as Totals,
-        byModel: (v.byModel as Record<string, Totals>) ?? {},
-        byAgent: (v.byAgent as Record<string, Totals>) ?? {},
+      bucket = {
+        totals: normalizeTotals(v.totals),
+        byModel: normalizeTotalsMap(v.byModel),
+        byAgent: normalizeTotalsMap(v.byAgent),
+        subAgents: normalizeSubAgents(v.subAgents),
       };
+      if (v.migrated === true) bucket.migrated = true;
     } else if (v.tokens && typeof v.tokens === "object") {
       // Old shape (flat Totals) - wrap it, no per-model/agent history available.
-      out[slug] = { totals: v as unknown as Totals, byModel: {}, byAgent: {} };
+      bucket = { ...emptyStageBucket(), totals: normalizeTotals(v) };
     } else {
-      out[slug] = emptyStageBucket();
+      bucket = emptyStageBucket();
+    }
+    if (fromV3) {
+      bucket.migrated = true;
+      out[stageVisitKey(key, 1)] = bucket;
+    } else {
+      out[key] = bucket;
     }
   }
   return out;
 }
 
-function normalizeUsageAggregate(raw: unknown): UsageAggregate {
+function normalizeUsageAggregate(raw: unknown, fromV3: boolean): UsageAggregate {
   if (!raw || typeof raw !== "object") return emptyUsageAggregate();
-  const value = raw as Partial<UsageAggregate> & {
-    byStage?: Record<string, unknown>;
-  };
+  const value = raw as Record<string, unknown>;
   return {
-    totals: value.totals ?? emptyTotals(),
-    byStage: normalizeByStage(value.byStage),
-    byModel: value.byModel ?? {},
-    byAgent: value.byAgent ?? {},
+    totals: normalizeTotals(value.totals),
+    byStage: normalizeByStage(value.byStage as Record<string, unknown> | undefined, fromV3),
+    byModel: normalizeTotalsMap(value.byModel),
+    byAgent: normalizeTotalsMap(value.byAgent),
   };
 }
 
 function normalizeAggregateMap(
   raw: Record<string, unknown> | undefined,
+  fromV3: boolean,
 ): Record<string, UsageAggregate> {
   const out: Record<string, UsageAggregate> = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [key, value] of Object.entries(raw)) {
-    out[key] = normalizeUsageAggregate(value);
+    out[key] = normalizeUsageAggregate(value, fromV3);
   }
   return out;
 }
 
 function normalizeWorkflowMap(
   raw: Record<string, unknown> | undefined,
+  fromV3: boolean,
 ): Record<string, WorkflowUsage> {
   const out: Record<string, WorkflowUsage> = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [key, value] of Object.entries(raw)) {
-    const aggregate = normalizeUsageAggregate(value);
+    const aggregate = normalizeUsageAggregate(value, fromV3);
     const sessions =
       value && typeof value === "object"
         ? normalizeAggregateMap(
             (value as { sessions?: Record<string, unknown> }).sessions,
+            fromV3,
           )
         : {};
     out[key] = { ...aggregate, sessions };
+  }
+  return out;
+}
+
+// A v3 cursor's held-back group named its stage by slug alone; it was captured
+// before visits were counted, so it belongs to visit 1, like the migrated
+// buckets it will fold into.
+function normalizeCursors(
+  raw: Record<string, unknown> | undefined,
+): Record<string, LedgerCursor> {
+  const out: Record<string, LedgerCursor> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [key, value] of Object.entries(raw)) {
+    const cursor = { ...(value as LedgerCursor) };
+    const pending = cursor.pending as
+      | (Omit<NonNullable<LedgerCursor["pending"]>, "stageKey"> & {
+          stageKey?: string | null;
+          stageSlug?: string | null;
+        })
+      | undefined;
+    if (pending && typeof pending === "object" && pending.stageKey === undefined) {
+      const { stageSlug, ...rest } = pending;
+      cursor.pending = {
+        ...rest,
+        stageKey: typeof stageSlug === "string" && stageSlug
+          ? stageVisitKey(stageSlug, 1)
+          : null,
+      };
+    }
+    out[key] = cursor;
   }
   return out;
 }
@@ -926,17 +1072,32 @@ function cursorsLackByteOffset(
   return false;
 }
 
+// Whether an on-disk ledger's totals can be kept: v3 or later, with every
+// cursor carrying a byteOffset. Anything else is rebuilt from the transcripts.
+function ledgerVersionUsable(parsed: {
+  schemaVersion?: unknown;
+  cursors?: Record<string, unknown>;
+}): boolean {
+  const onDiskVersion =
+    typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 0;
+  return (
+    onDiskVersion >= OLDEST_MIGRATABLE_SCHEMA_VERSION &&
+    !cursorsLackByteOffset(parsed.cursors)
+  );
+}
+
 // Load the ledger, or a fresh empty one on missing/corrupt/invalid-shape input
 // (rebuild-on-corruption). Never throws, logs nothing.
 //
-// MIGRATION. A ledger whose on-disk `schemaVersion` is missing or
-// `< CURRENT_SCHEMA_VERSION` - or (belt-and-suspenders) whose cursors lack a
-// numeric byteOffset - had its totals produced by the buggy per-split-line
-// counter. Those totals are UNRELIABLE and must not be re-added onto, so we
-// DISCARD the whole file and return a fresh current-schema ledger; the next fold
-// rebuilds totals/byStage/byModel/byAgent/cursors cleanly from the
-// transcript(s). This resets, rather than migrates, because the old numbers
-// cannot be corrected in place.
+// MIGRATION. A ledger whose on-disk `schemaVersion` is missing or `< 3` - or
+// (belt-and-suspenders) whose cursors lack a numeric byteOffset - had its totals
+// produced by the buggy per-split-line counter or without session ownership.
+// Those totals are UNRELIABLE and must not be re-added onto, so we DISCARD the
+// whole file and return a fresh current-schema ledger; the next fold rebuilds
+// totals/byStage/byModel/byAgent/cursors cleanly from the transcript(s). A v3
+// ledger counted exactly as v4 does, so it is migrated in place: each byStage
+// slug becomes its `#1` visit key marked `migrated`, every Totals gains
+// `credits: 0`, and every bucket gains empty `subAgents`.
 export function loadLedger(projectDir: string): Ledger {
   let raw: string;
   try {
@@ -954,23 +1115,14 @@ export function loadLedger(projectDir: string): Ledger {
     if (!parsed || typeof parsed !== "object") return emptyLedger();
     // Migration reset: an older ledger cannot supply the current ownership and
     // counting guarantees, so discard and rebuild rather than folding onto it.
-    const onDiskVersion =
-      typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 0;
-    if (
-      onDiskVersion < CURRENT_SCHEMA_VERSION ||
-      cursorsLackByteOffset(parsed.cursors)
-    ) {
-      return emptyLedger();
-    }
+    if (!ledgerVersionUsable(parsed)) return emptyLedger();
+    const fromV3 = parsed.schemaVersion === OLDEST_MIGRATABLE_SCHEMA_VERSION;
     // Merge onto an empty ledger so a partial/old file can't crash a consumer.
     return {
       schemaVersion: CURRENT_SCHEMA_VERSION,
-      cursors: (parsed.cursors as Record<string, LedgerCursor>) ?? {},
-      totals: parsed.totals ?? emptyTotals(),
-      byStage: normalizeByStage(parsed.byStage),
-      byModel: parsed.byModel ?? {},
-      byAgent: parsed.byAgent ?? {},
-      workflows: normalizeWorkflowMap(parsed.workflows),
+      cursors: normalizeCursors(parsed.cursors),
+      ...normalizeUsageAggregate(parsed, fromV3),
+      workflows: normalizeWorkflowMap(parsed.workflows, fromV3),
     };
   } catch {
     return emptyLedger();
@@ -997,22 +1149,54 @@ function modelBucketKey(row: UsageRow): string {
 function foldRowIntoAggregate(
   aggregate: UsageAggregate,
   row: UsageRow,
-  stageSlug: string | null,
+  stageKey: string | null,
 ): void {
   addInto(aggregate.totals, row);
   const mk = modelBucketKey(row);
   const ak = row.agentType ?? "subagent";
   aggregate.byModel[mk] = addInto(aggregate.byModel[mk] ?? emptyTotals(), row);
   aggregate.byAgent[ak] = addInto(aggregate.byAgent[ak] ?? emptyTotals(), row);
-  if (stageSlug) {
-    const stage = aggregate.byStage[stageSlug] ?? emptyStageBucket();
+  if (stageKey) {
+    const stage = aggregate.byStage[stageKey] ?? emptyStageBucket();
     addInto(stage.totals, row);
     // Stage-scoped sub-splits mirror the aggregate folds so By Model / By Agent
     // on STAGE_COMPLETED agree with the stage's own Cost USD.
     stage.byModel[mk] = addInto(stage.byModel[mk] ?? emptyTotals(), row);
     stage.byAgent[ak] = addInto(stage.byAgent[ak] ?? emptyTotals(), row);
-    aggregate.byStage[stageSlug] = stage;
+    aggregate.byStage[stageKey] = stage;
   }
+}
+
+// Book a harness-reported credit charge and the sub-agents its turn ran. Credits
+// go wherever tokens would (the aggregate, its agent, the stage visit and the
+// visit's agent) but never into USD. Sub-agent activity is per stage visit, so
+// with no stage it is not recorded. A non-finite charge is not booked, so a
+// garbled report can never poison the stored sums with NaN.
+export function addCreditsToAggregate(
+  agg: UsageAggregate,
+  stageKey: string | null,
+  agentKey: string,
+  credits: number,
+  subAgents: { name: string; ms: number }[],
+): void {
+  const charge = Number.isFinite(credits) ? credits : 0;
+  agg.totals.credits += charge;
+  const agent = agg.byAgent[agentKey] ?? emptyTotals();
+  agent.credits += charge;
+  agg.byAgent[agentKey] = agent;
+  if (!stageKey) return;
+  const stage = agg.byStage[stageKey] ?? emptyStageBucket();
+  stage.totals.credits += charge;
+  const stageAgent = stage.byAgent[agentKey] ?? emptyTotals();
+  stageAgent.credits += charge;
+  stage.byAgent[agentKey] = stageAgent;
+  for (const sub of subAgents) {
+    const activity = stage.subAgents[sub.name] ?? { runs: 0, ms: 0 };
+    activity.runs += 1;
+    activity.ms += Number.isFinite(sub.ms) ? sub.ms : 0;
+    stage.subAgents[sub.name] = activity;
+  }
+  agg.byStage[stageKey] = stage;
 }
 
 // Fold one row into the workspace diagnostic aggregate and the authoritative
@@ -1020,18 +1204,18 @@ function foldRowIntoAggregate(
 function foldRowIntoLedger(
   ledger: Ledger,
   row: UsageRow,
-  stageSlug: string | null,
+  stageKey: string | null,
   sessionKey: string,
   workflowKey: string,
 ): void {
-  foldRowIntoAggregate(ledger, row, stageSlug);
+  foldRowIntoAggregate(ledger, row, stageKey);
   const workflow = ledger.workflows[workflowKey] ?? {
     ...emptyUsageAggregate(),
     sessions: {},
   };
-  foldRowIntoAggregate(workflow, row, stageSlug);
+  foldRowIntoAggregate(workflow, row, stageKey);
   const session = workflow.sessions[sessionKey] ?? emptyUsageAggregate();
-  foldRowIntoAggregate(session, row, stageSlug);
+  foldRowIntoAggregate(session, row, stageKey);
   workflow.sessions[sessionKey] = session;
   ledger.workflows[workflowKey] = workflow;
 }
@@ -1128,8 +1312,8 @@ function withUsageLedgerLock(projectDir: string, fn: () => Ledger): Ledger {
 //    files by timestamp (timestamps collide across concurrent sub-agents).
 // 3. If a group has a cursor, drop rows up to AND INCLUDING lastUuid (append-only
 //    files => everything after the checkpoint is new). No cursor => all new.
-// 4. Fold survivors into totals / byModel / byAgent, and byStage[stageSlug] when
-//    a stage is supplied.
+// 4. Fold survivors into totals / byModel / byAgent, and into the stage's
+//    current visit bucket (stageBucketKey) when a stage is supplied.
 // 5. Advance cursors[sourceKey] to each group's last folded row.
 // 6. Write atomically.
 //
@@ -1143,6 +1327,8 @@ export function updateLedger(
   stageSlug: string | null,
   context: UsageContext = {},
 ): Ledger {
+  // Resolved before the lock: it reads the audit, not the ledger.
+  const stageKey = stageBucketKey(projectDir, stageSlug);
   return withUsageLedgerLock(projectDir, () => {
     const ledger = loadLedger(projectDir);
     const sessionKey =
@@ -1177,7 +1363,7 @@ export function updateLedger(
       if (fresh.length === 0) continue;
 
       for (const row of fresh) {
-        foldRowIntoLedger(ledger, row, stageSlug, sessionKey, workflowKey);
+        foldRowIntoLedger(ledger, row, stageKey, sessionKey, workflowKey);
       }
 
       const last = fresh[fresh.length - 1];
@@ -1338,15 +1524,44 @@ function aggregateUsageAuditFields(
   return fields;
 }
 
+function addTotalsInto(into: Totals, from: Totals): void {
+  into.tokens.input += from.tokens.input;
+  into.tokens.output += from.tokens.output;
+  into.tokens.cacheCreate5m += from.tokens.cacheCreate5m;
+  into.tokens.cacheCreate1h += from.tokens.cacheCreate1h;
+  into.tokens.cacheRead += from.tokens.cacheRead;
+  into.usd += from.usd;
+  into.credits += from.credits;
+}
+
+function addTotalsMapInto(into: Record<string, Totals>, from: Record<string, Totals>): void {
+  for (const [key, t] of Object.entries(from)) {
+    const target = into[key] ?? emptyTotals();
+    addTotalsInto(target, t);
+    into[key] = target;
+  }
+}
+
+// STAGE_COMPLETED reports the stage as a whole, so every visit is summed. A
+// stage with credits but no tokens (Kiro) adds no fields: credits stay out of
+// the audit, and zero token counts would claim usage the harness never reported.
 export function stageUsageAuditFields(
   projectDir: string,
   stageSlug: string,
   workflowKey: string = intentUsageKey(projectDir),
 ): Record<string, string> {
   if (usageTrackingDisabled()) return {};
-  const stage =
-    loadLedger(projectDir).workflows[workflowKey]?.byStage[stageSlug];
-  return stage ? aggregateUsageAuditFields(stage) : {};
+  const workflow = loadLedger(projectDir).workflows[workflowKey];
+  if (!workflow) return {};
+  const visits = stageBucketsForSlug(workflow, stageSlug);
+  if (visits.length === 0) return {};
+  const sum = emptyStageBucket();
+  for (const visit of visits) {
+    addTotalsInto(sum.totals, visit.totals);
+    addTotalsMapInto(sum.byModel, visit.byModel);
+    addTotalsMapInto(sum.byAgent, visit.byAgent);
+  }
+  return hasAnyTokens(sum.totals) ? aggregateUsageAuditFields(sum) : {};
 }
 
 export function workflowUsageAuditFields(
@@ -1578,7 +1793,7 @@ function foldFileIntoLedger(
   path: string,
   fallbackAgentId: string | null,
   metaByAgentId: Record<string, string>,
-  stageSlug: string | null,
+  stageKey: string | null,
   sessionKey: string,
   workflowKey: string,
   flush: boolean,
@@ -1662,7 +1877,7 @@ function foldFileIntoLedger(
     foldRowIntoLedger(
       ledger,
       toFold[i],
-      captured?.stageSlug ?? stageSlug,
+      captured ? captured.stageKey : stageKey,
       captured?.sessionKey ?? sessionKey,
       captured?.workflowKey ?? workflowKey,
     );
@@ -1681,7 +1896,7 @@ function foldFileIntoLedger(
         : {
             byteOffset: held.byteStart,
             messageId: held.rep.msgId,
-            stageSlug,
+            stageKey,
             sessionKey,
             workflowKey,
           };
@@ -1714,6 +1929,8 @@ export function foldTranscriptIntoLedger(
   // Kill switch: the producer writes nothing (existing ledger left untouched).
   if (usageTrackingDisabled()) return emptyLedger();
   try {
+    // Resolved once, before the lock: it reads the audit, not the ledger.
+    const stageKey = stageBucketKey(projectDir, stageSlug);
     return withUsageLedgerLock(projectDir, () => {
       const mode: FoldMode =
         typeof modeOrFlush === "boolean"
@@ -1735,7 +1952,7 @@ export function foldTranscriptIntoLedger(
         transcriptPath,
         null,
         {},
-        stageSlug,
+        stageKey,
         sessionKey,
         workflowKey,
         mode !== "holdback",
@@ -1768,7 +1985,7 @@ export function foldTranscriptIntoLedger(
           full,
           agentId,
           metaByAgentId,
-          stageSlug,
+          stageKey,
           sessionKey,
           workflowKey,
           mode === "flush-all",
@@ -1802,8 +2019,7 @@ function ledgerOnDiskIsCurrent(projectDir: string): boolean {
   try {
     const parsed = JSON.parse(raw) as { schemaVersion?: unknown; cursors?: Record<string, unknown> } | null;
     if (!parsed || typeof parsed !== "object") return false;
-    const onDiskVersion = typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 0;
-    return onDiskVersion >= CURRENT_SCHEMA_VERSION && !cursorsLackByteOffset(parsed.cursors);
+    return ledgerVersionUsable(parsed);
   } catch {
     return false;
   }
