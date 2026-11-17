@@ -1537,8 +1537,9 @@ export function withLedger(projectDir: string, fn: (ledger: Ledger) => void): Le
 // "3.4M", sub-1000 -> the integer, 0/negative/non-finite -> "0". Mirrors
 // aidlc-statusline.ts fmtTokens exactly (kept a LOCAL copy - usage.ts must not
 // import a hook, and the metrics reader un-abbreviates this same form). One
-// decimal at k/M scale, trailing ".0" trimmed.
-function fmtTokensCompact(n: number): string {
+// decimal at k/M scale, trailing ".0" trimmed. Exported so the run report
+// (aidlc-run-report.ts) prints tokens in the same form as the audit.
+export function fmtTokensCompact(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
   const trim = (s: string): string => s.replace(/\.0$/, "");
   if (n >= 1e6) return `${trim((n / 1e6).toFixed(1))}M`;
