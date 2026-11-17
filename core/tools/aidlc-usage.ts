@@ -48,6 +48,7 @@ import {
   intentUuidForSelection,
   loadStageGraph,
   modelRatesPath,
+  readActiveDirectiveMarker,
   readSessionIntentUuid,
   resolveProjectFlag,
   resolveWorkflowSelection,
@@ -57,6 +58,7 @@ import {
 } from "./aidlc-lib.ts";
 import {
   auditBlockField,
+  currentStageSlugFromState,
   readAuditShardEvents,
   workflowParticipation,
   type WorkflowSelection,
@@ -975,6 +977,16 @@ function visitNumberInRecord(
 // usage is always booked somewhere.
 export function stageVisitNumber(projectDir: string, slug: string, sessionId?: string): number {
   return visitNumberInRecord(projectDir, resolveUsageRecord(projectDir, sessionId).audit, slug);
+}
+
+// The stage a turn's usage is for, read from the workflow's state: the stage
+// the engine issued (the active directive), since under unit-major Current
+// Stage stays on the block's first stage while a later one runs for a Unit;
+// else Current Stage; null with neither. Every usage producer (the Claude fold
+// hook and Stop flush, the Kiro fold) books by this one rule.
+export function usageStageFor(projectDir: string, stateContent: string): string | null {
+  return readActiveDirectiveMarker(projectDir, stateContent)?.stage ??
+    (currentStageSlugFromState(stateContent) || null);
 }
 
 // The byStage key a fold books `slug` under right now, or null with no stage.

@@ -1,13 +1,15 @@
 // covers: function:stageVisitKey, function:parseStageVisitKey,
 // covers: function:stageVisitNumber, function:stageBucketKey,
 // covers: function:stageBucketsForSlug, function:addCreditsToAggregate,
-// covers: function:loadLedger, function:updateLedger, function:stageUsageAuditFields
+// covers: function:loadLedger, function:updateLedger, function:stageUsageAuditFields,
+// covers: function:usageStageFor
 //
 // t403-usage-ledger-v4 - the v4 usage ledger: stage buckets are keyed per visit
 // (`<slug>#<n>`, n counted from the active intent's STAGE_STARTED rows), a v3
 // ledger migrates in place instead of being reset, credits ride alongside tokens
 // and USD without ever reaching the audit rollup fields, and sub-agent activity
-// is recorded per stage visit.
+// is recorded per stage visit. Every producer books to the stage usageStageFor
+// names, the one rule for which stage the usage is for.
 //
 // Visits are counted in the audit of the record the session's usage is booked
 // to, and only when a fold has something new to book: a fold on every tool call
@@ -18,7 +20,7 @@
 // read count comes from the module's _auditVisitReadsForTest seam.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   _auditVisitReadsForTest,
@@ -35,11 +37,14 @@ import {
   stageVisitKey,
   stageVisitNumber,
   updateLedger,
+  usageStageFor,
   type UsageAggregate,
   type UsageRow,
 } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import {
   createIntent,
+  stateDigest,
+  writeActiveDirectiveMarker,
   writeSessionBinding,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -139,6 +144,32 @@ describe("t403 - stage visit keys", () => {
     } as unknown as UsageAggregate;
     expect(stageBucketsForSlug(agg, "x").map((b) => b.totals.tokens.input)).toEqual([100, 50]);
     expect(stageBucketsForSlug(agg, "z")).toEqual([]);
+  });
+});
+
+describe("t403 - which stage the usage is for", () => {
+  test("the active directive's stage first, then Current Stage, else none", () => {
+    const pd = mkProject();
+    const state = () => readFileSync(seededStateFile(pd), "utf-8");
+    expect(usageStageFor(pd, state())).toBe("requirements-analysis");
+    // Under unit-major Current Stage stays on the block's first stage while
+    // the engine issued a later one for a Unit.
+    writeActiveDirectiveMarker(pd, { kind: "error", stage: "code-generation", message: "stand-in", state_sha256: stateDigest(state()) });
+    expect(usageStageFor(pd, state())).toBe("code-generation");
+    // A marker for another state is out of date and names nothing.
+    writeFileSync(seededStateFile(pd), "- **Current Stage**: nfr-design\n");
+    expect(usageStageFor(pd, state())).toBe("nfr-design");
+    writeFileSync(seededStateFile(pd), "- **Status**: running\n");
+    expect(usageStageFor(pd, state())).toBeNull();
+  });
+
+  test("every usage producer asks the one rule", () => {
+    const src = (path: string) => readFileSync(join(import.meta.dir, "..", "..", "core", path), "utf-8");
+    for (const path of ["hooks/aidlc-fold-usage.ts", "hooks/aidlc-continue-workflow.ts", "tools/aidlc-usage-kiro.ts"]) {
+      expect(src(path)).toContain("usageStageFor(");
+    }
+    expect(src("tools/aidlc-usage-kiro.ts")).not.toContain("readActiveDirectiveMarker");
+    expect(src("hooks/aidlc-fold-usage.ts")).not.toContain("readActiveDirectiveMarker");
   });
 });
 

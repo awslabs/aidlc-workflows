@@ -259,6 +259,7 @@ import { compareVersions } from "../tools/aidlc-channel.ts";
 import { aidlcEngineCommand, runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
 import {
   foldTranscriptIntoLedger,
+  usageStageFor,
   writeCurrentTranscriptPath,
 } from "../tools/aidlc-usage.ts";
 import { writeUsageShare } from "../tools/aidlc-usage-share.ts";
@@ -1795,16 +1796,12 @@ try {
 // BOTH are fully guarded - a usage failure must NEVER break or delay the Stop
 // hook, so any throw is swallowed here rather than propagated. Only Claude
 // transcripts are folded (the reader is Claude-format-specific); a Codex rollout
-// path is left alone. currentStage is the active directive's stage, else the
-// Current Stage slug the rest of this hook reads; null when absent so byStage
-// isn't polluted.
+// path is left alone. The stage is usageStageFor's, the rule every usage
+// producer shares; null when absent so byStage isn't polluted.
 if (transcriptPath && transcriptFormat === "claude") {
   try {
     writeCurrentTranscriptPath(projectDir, sessionId, transcriptPath);
-    // The active directive's stage first: under unit-major Current Stage stays
-    // on the block's first stage while a later stage runs for a Unit.
-    const currentStage = readActiveDirectiveMarker(projectDir, stateContent)?.stage ??
-      (currentStageSlugFromState(stateContent) || null);
+    const currentStage = usageStageFor(projectDir, stateContent);
     // The turn is ending, so every file's last message-id group is complete and
     // must be counted now (PostToolUse holds it back; Stop closes it).
     foldTranscriptIntoLedger(

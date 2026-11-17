@@ -9,17 +9,17 @@ import { openSync, readSync, closeSync, existsSync, readFileSync, fstatSync } fr
 import { kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import {
   loadStageGraph,
-  readActiveDirectiveMarker,
   recordHookDrop,
   resolveWorkflowSelection,
   stateFilePathForSelection,
 } from "./aidlc-lib.ts";
-import { currentStageSlugFromState, type WorkflowSelection } from "./aidlc-record-core.ts";
+import type { WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   addCreditsToAggregate,
   intentUsageKey,
   sessionUsageOutsideWorkflow,
   stageBucketKey,
+  usageStageFor,
   usageTrace,
   usageTrackingDisabled,
   withLedger,
@@ -180,16 +180,14 @@ function outsideWorkflow(projectDir: string, selection: WorkflowSelection | null
   }
 }
 
-// The Current Stage the Claude fold hook books to (the active directive's stage
-// first under unit-major, then the state file's), so a Kiro turn and a Claude
-// turn in one stage share its bucket.
+// The stage the turn's usage is for, by the rule every producer shares, so a
+// Kiro turn and a Claude turn in one stage share its bucket.
 function currentStage(projectDir: string, selection: WorkflowSelection | null): string | null {
   if (selection === null) return null;
   try {
     const statePath = stateFilePathForSelection(projectDir, selection);
     if (!existsSync(statePath)) return null;
-    const content = readFileSync(statePath, "utf-8");
-    return readActiveDirectiveMarker(projectDir, content)?.stage || currentStageSlugFromState(content) || null;
+    return usageStageFor(projectDir, readFileSync(statePath, "utf-8"));
   } catch {
     return null;
   }

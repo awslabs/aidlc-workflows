@@ -77,7 +77,6 @@ export async function run(input: string): Promise<number> {
   if (!transcriptPath) return 0;
   const [
     {
-      readActiveDirectiveMarker,
       resolveProjectDirFromHook,
       resolveWorkflowSelection,
       stateFilePathForSelection,
@@ -88,15 +87,14 @@ export async function run(input: string): Promise<number> {
       foldTranscriptIntoLedger,
       sessionUsageOutsideWorkflow,
       skipTranscriptUsage,
+      usageStageFor,
       usageTrace,
       usageTrackingDisabled,
       writeCurrentTranscriptPath,
     },
-    { currentStageSlugFromState },
   ] = await Promise.all([
     import("../tools/aidlc-lib.ts"),
     import("../tools/aidlc-usage.ts"),
-    import("../tools/aidlc-record-core.ts"),
   ]);
   usageTrace("fold-imports-loaded");
   if (usageTrackingDisabled()) return 0;
@@ -122,13 +120,7 @@ export async function run(input: string): Promise<number> {
       return 0;
     }
     const statePath = stateFilePathForSelection(projectDir, selection);
-    if (existsSync(statePath)) {
-      // Under unit-major Current Stage stays on the block's first stage while
-      // a later stage runs for a Unit; the active directive names that stage.
-      const stateContent = readFileSync(statePath, "utf-8");
-      currentStage = readActiveDirectiveMarker(projectDir, stateContent)?.stage ??
-        (currentStageSlugFromState(stateContent) || null);
-    }
+    if (existsSync(statePath)) currentStage = usageStageFor(projectDir, readFileSync(statePath, "utf-8"));
   } catch {
     currentStage = null;
   }
