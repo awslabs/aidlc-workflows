@@ -511,9 +511,9 @@ function approvedTogetherWordsFields(row: AuditShardEvent): Record<string, strin
 // into the emit `fields`. "Before emitAudit" is NOT far enough - emitAudit runs
 // UNDER the held lock (see emitAudit above), so a ledger read there would still
 // happen inside the lock; computing it before the lock opens keeps the
-// completion path lock-clean. When no ledger exists (Kiro/Codex/opencode, or a
-// Claude session that never folded) this returns {} and the completion event is
-// unchanged.
+// completion path lock-clean. When the ledger holds no tokens (Kiro books
+// credits only, Codex/Cursor/opencode/Copilot write none, or a Claude session
+// never folded) this returns {} and the completion event is unchanged.
 function stageRollupFields(pd: string, stageSlug: string): Record<string, string> {
   try {
     return stageUsageAuditFields(pd, stageSlug);

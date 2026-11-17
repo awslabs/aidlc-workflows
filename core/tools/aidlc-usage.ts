@@ -576,8 +576,8 @@ export function readClaudeSession(mainPath: string): UsageRow[] {
 // Sniff the transcript format from its first non-empty line and dispatch.
 // Claude lines carry `message`/`uuid` => readClaudeSession. Any other shape
 // (empty, non-Claude) => []. Only the Claude Code transcript format is
-// supported - Kiro/Codex/opencode wire no producer, so their transcripts (if
-// any) are never read here.
+// supported - Kiro's credits come from aidlc-usage-kiro.ts, and the other
+// harnesses wire no producer, so their transcripts (if any) are never read here.
 export function readTranscript(path: string): UsageRow[] {
   let raw: string;
   try {
