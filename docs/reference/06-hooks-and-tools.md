@@ -3039,7 +3039,7 @@ Both verbs accept `--repo <name>`, `--space <name>`, `--intent <dir>`, and `--pr
 
 ## Token Usage and Cost Tracking
 
-AI-DLC records per-stage token usage and (when priceable) cost, surfaces the current workflow and session in the statusline, and can emit token/cost metrics to an external collector. Everything here is **additive and off-by-default**: an untouched install writes no metrics and, on any harness other than Claude Code, produces no ledger and no statusline cost segment. On Claude Code, local tracking (ledger + statusline segment + audit rollups) is on by default; set `AIDLC_DISABLE_USAGE_TRACKING=1` to turn all of it off: the fold hooks write nothing, the statusline renders no cost segment, and completion events add no rollup fields. An already-recorded ledger is left on disk untouched, so unsetting the flag resumes history rather than restarting it. (Metrics emission is separately opt-in via `AIDLC_METRICS_ENDPOINT`, below.)
+AI-DLC records what each stage visit cost (tokens and, when priceable, USD on Claude Code; credits on Kiro), writes a per-run cost report into the record, surfaces the current workflow and session in the statusline, and can emit token/cost metrics to an external collector. Everything here is **additive**: an untouched install writes no metrics, and on Codex, Cursor, opencode and Copilot it produces no ledger and no cost figures. On Claude Code and Kiro, local tracking (ledger, committed usage shares, the report's cost columns, and on Claude Code the statusline segment and audit rollups) is on by default; set `AIDLC_DISABLE_USAGE_TRACKING=1` to turn all of it off: the fold hooks and the Kiro producer write nothing, no usage share is written, the statusline renders no cost segment, completion events add no rollup fields, and the run report is still written, without its cost columns. An already-recorded ledger is left on disk untouched, so unsetting the flag resumes history rather than restarting it. (Metrics emission is separately opt-in via `AIDLC_METRICS_ENDPOINT`, below.)
 
 ### The seam (`aidlc-usage.ts`)
 
@@ -3050,9 +3050,31 @@ One module owns the rate table, the Claude-Code transcript readers, the pure cos
 
 ### The durable ledger
 
-The producer hooks fold transcript usage into a gitignored `aidlc/.aidlc-engine/sessions/usage-ledger.json` (schema-versioned; a stale pre-current-schema ledger is discarded and rebuilt rather than added onto). Its top-level cumulative workspace aggregate is diagnostic only. Runtime consumers use the authoritative `workflows[<intent>]` aggregate for stage/full-workflow audit rollups and its `sessions[<transcript>]` child for the statusline's current-workflow/current-session view. Each aggregate carries `totals`, stage-scoped `byStage`, and `byModel` / `byAgent` breakdowns; per-source-file cursors let each fold read only bytes appended since the last one.
+The producers fold usage into a gitignored `aidlc/.aidlc-engine/sessions/usage-ledger.json`, one per machine. It is schema-versioned (v4): a v3 ledger is migrated in place with its totals kept, and anything older is discarded and rebuilt rather than added onto. Its top-level cumulative workspace aggregate is diagnostic only. Runtime consumers use the authoritative `workflows[<intent>]` aggregate for stage/full-workflow audit rollups and its `sessions[<transcript>]` child for the statusline's current-workflow/current-session view. Each aggregate carries `totals`, stage-scoped `byStage`, and `byModel` / `byAgent` breakdowns; per-source-file cursors let each fold read only bytes appended since the last one.
+
+- **Credits.** Every `totals` carries `credits` beside the token counts and `usd`: Kiro credits, 0 on a Claude row. Credits and USD are never summed together or converted into each other.
+- **Visits.** `byStage` is keyed by stage visit, `<stage-slug>#<n>`, where `n` counts the stage's `STAGE_STARTED` rows in the intent's audit when the usage is booked, so a stage that is reopened books its later visits apart from the first. A v3 slug key migrates to `<slug>#1` and is marked migrated, since visits before v4 were never told apart; the run report notes "Earlier visits combined" for it. The audit rollup fields sum every visit of a stage, so their meaning is unchanged.
+- **Sub-agent activity.** Each stage bucket carries `subAgents`, keyed by sub-agent name with its run count and time: Kiro's sub-agent runs, which carry no cost of their own. Claude sub-agents keep their own priced `byAgent` entries.
 
 The same Claude-only `aidlc-fold-usage.ts` script is registered on both sides of every tool call. Normal PreToolUse seals the completing main-transcript message under its current stage; before a workflow-engine call it also closes every completed subagent group so stage/workflow completion snapshots include each delegate's final call. PostToolUse performs the normal delayed-write fold, holding back each source file's last not-yet-complete message-id group. The `Stop` hook flushes all remaining main and subagent groups at turn-end. Held groups retain the stage, workflow, and session ownership captured before the boundary, so a later fold cannot attribute them to the new lifecycle position.
+
+### Committed usage shares
+
+The ledger is per machine, so a teammate's clone, or a fresh one, would see none of another machine's history. Each machine therefore mirrors its slice of a run into `<record>/usage/<clone-id>.json` (`aidlc-usage-share.ts`): the `workflows[<intent>]` aggregate for that record, schema-versioned, with no session keys, transcript paths, cursors, user or host names. The clone id is the random `.aidlc-clone-id` token, so two people never write the same file and git never has to merge one. A share is written atomically and fails open, after a Claude Stop flush, after each Kiro fold, and before every run report. The report sums every share in the folder, so it never rewrites history downward. The shares are committed with the record; no shipped `.gitignore` covers them.
+
+### Kiro producer (`aidlc-usage-kiro.ts`)
+
+Kiro writes, at the end of each turn, what the turn cost in credits into its own chat record (`messages.jsonl` under Kiro's home, found through `kiroChatRecordPaths`), with the turn's sub-agent starts and completions; it records no token counts. Both Kiro adapters (`harness/kiro`, `harness/kiro-ide`) call the producer at `stop` and at `userPromptSubmit`. At `stop` the turn gets its owner, the intent and stage visit current at the turn's end, and whatever credits are complete are folded; Kiro can write a turn's figure after `stop` has run, so the next prompt folds again, and that late figure still goes to the owner saved at `stop`. A turn that crosses a stage boundary is therefore charged to the stage where it ended. The credits go to the stage's lead agent from the compiled stage graph (`conductor` outside any stage); sub-agents are listed by run count and time, with no credit figure, since their credits are inside the turn's. The producer reads only in Kiro's home and never writes there, tolerates a missing or renamed field by skipping the row, prints nothing and never throws.
+
+Harness scope: Kiro IDE and the Kiro CLI v3 engine record per-turn credits. The Kiro CLI V2 engine's chat record has no credit data, so a V2 session adds nothing, and the report says "No credit data for Kiro CLI V2 sessions." when that is all a run has.
+
+Kiro credits stay in the ledger, the usage shares and the run report. They never go into `STAGE_COMPLETED` / `PHASE_COMPLETED` / `WORKFLOW_COMPLETED` audit fields or StatsD metrics: those events are written mid-turn, before the turn's credits exist, so they would undercount. The report is the source of truth for credits.
+
+### Run report (`aidlc-run-report.ts`)
+
+`<record>/run-report.md` is a committed, deterministic Markdown report (the same inputs give the same bytes) of what the run cost and what it produced: a header with the scope, harness, status, dates, the cost and output totals and the ratios both sides support (cost per unit, per approved stage, per hour of stage time, the rework share), then tables by phase, by stage (one row per stage, with `Cost (first visit)` and `Cost (rework)` split by visit and `Revisions` counting the stage's revision rounds), and by agent, sub-agents apart, and notes that apply. Its costs are the sum of every usage share in `<record>/usage/`; its output facts (time, outcome, reviews, revisions, units, artifacts, human turns) come from the intent's audit. A column with no data for the run is left out rather than filled with zeros, and a run that mixed harnesses shows both currencies side by side.
+
+It is written after a stage completes (`advance`, `approve`), at workflow completion, and at each Kiro `stop` while the chat is in the workflow, after the audit write and outside the audit lock, and only when its bytes change. A report that cannot be written is a `run-report` drop that doctor shows; it never changes the command's outcome or output. `/aidlc --run-report` (`aidlc engine run-report generate`) writes it on demand and prints `Run report: <path>` relative to the project, or `No active run to report on.` when there is no piece of work.
 
 ### Rate table and overrides
 
@@ -3078,7 +3100,7 @@ A shared tap used by both single and batch structured audit append paths POSTs a
 
 | Env var | Effect |
 |---------|--------|
-| `AIDLC_DISABLE_USAGE_TRACKING` | Set to `1` to disable ALL local usage tracking (ledger writes, statusline cost segment, audit rollup fields). Unset = tracking on (the default on Claude Code). |
+| `AIDLC_DISABLE_USAGE_TRACKING` | Set to `1` to disable ALL local usage tracking (ledger writes on Claude Code and Kiro, usage shares, statusline cost segment, audit rollup fields, the run report's cost columns; the report itself is still written). Unset = tracking on (the default). |
 | `AIDLC_METRICS_ENDPOINT` | The HTTP collector URL. **Unset = metrics disabled** (the default). |
 | `AIDLC_METRICS_PREFIX` | The StatsD metric-name prefix (default `aidlc`, e.g. `aidlc.tokens.input`). |
 | `AIDLC_METRICS_HEADERS` | Optional extra HTTP headers, one `Header-Name: value` per line. The endpoint, headers, and body are passed to the detached Bun worker in one JSON envelope over stdin; endpoint and headers are removed from the child environment and nothing sensitive enters process arguments. |
@@ -3087,7 +3109,7 @@ Every audit event emits a `<prefix>.<event_type>:1|c` counter; `STAGE_COMPLETED`
 
 ### Harness scoping
 
-The transcript reader is **Claude-Code-format-specific**, and only the Claude harness wires a producer (the fold hook on both PreToolUse and PostToolUse, plus the Stop-hook flush). Kiro, Codex, and opencode wire no producer: their ledger is never written, so the statusline shows no cost segment, the audit rollup adds no fields, and the metrics path (if an endpoint is set) still emits the per-event counters but no token/cost magnitude lines. Every consumer degrades silently to no-data rather than erroring.
+The transcript reader is **Claude-Code-format-specific** and feeds the Claude harness's producer (the fold hook on both PreToolUse and PostToolUse, plus the Stop-hook flush). The two Kiro adapters wire the Kiro producer above, which books credits only: on Kiro the ledger, the usage shares and the run report carry credits, while the audit rollup adds no fields and the metrics path (if an endpoint is set) emits the per-event counters but no magnitude lines. Kiro has no statusline. Codex, Cursor, opencode, and Copilot wire no producer: their ledger is never written, the audit rollup adds no fields, and the run report is still written, with no cost columns. Every consumer degrades silently to no-data rather than erroring.
 
 ---
 

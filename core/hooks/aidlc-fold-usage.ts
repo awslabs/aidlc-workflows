@@ -19,9 +19,10 @@
 //
 // HARNESS SCOPE. This is the Claude-Code usage producer: the transcript reader
 // in aidlc-usage.ts is Claude-Code-format-specific and this hook is wired only
-// in the Claude harness's settings.json. Kiro / Codex / opencode wire no
-// producer, so their ledger is never written and every usage consumer degrades
-// silently to no-data.
+// in the Claude harness's settings.json. The Kiro adapters have their own
+// producer (aidlc-usage-kiro.ts, per-turn credits); Codex, Cursor, opencode and
+// Copilot wire none, so their ledger is never written and every usage consumer
+// degrades silently to no-data.
 //
 // Contract. This hook OBSERVES only - it must never alter Claude Code's flow. It
 // prints NOTHING on success (any stdout could be read as hook output), guards

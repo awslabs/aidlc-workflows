@@ -6,12 +6,14 @@
 // (audit rollup fields, metrics magnitude lines, the statusline segment)
 // CONSUMES this module and never re-parses a transcript itself.
 //
-// HARNESS SCOPE. The transcript reader is Claude-Code-format-specific: only the
-// Claude harness wires a producer (the PreToolUse + PostToolUse fold hook and
-// the Stop-hook flush). On Kiro / Codex / opencode no producer is wired, so the
-// ledger is never written and every consumer here degrades silently to no-data:
-// the statusline renders no cost segment, and the audit rollup adds no fields.
-// See docs/reference/06-hooks-and-tools.md.
+// HARNESS SCOPE. The transcript reader is Claude-Code-format-specific and feeds
+// the Claude harness's producer (the PreToolUse + PostToolUse fold hook and the
+// Stop-hook flush). The two Kiro adapters feed per-turn credits through
+// aidlc-usage-kiro.ts instead; those credits reach the ledger and the run
+// report only, never an audit rollup field or a metric. On Codex, Cursor,
+// opencode and Copilot no producer is wired, so the ledger is never written and
+// every consumer here degrades silently to no-data. See
+// docs/reference/06-hooks-and-tools.md.
 //
 // ROBUSTNESS CONTRACT. Nothing here throws on malformed or missing input. A
 // half-written last JSONL line is normal for a live transcript, so a bad line

@@ -587,6 +587,13 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
   };
 }
 
+// Where the run report of the session's piece of work lives, or null when there
+// is no run to report on.
+export function runReportPath(projectDir: string, sessionId?: string): string | null {
+  const run = runRecord(projectDir, sessionId);
+  return run === null ? null : join(run.dir, "run-report.md");
+}
+
 // The local share is written first, so the report's sum of every clone's
 // share already holds this clone's ledger.
 export function writeRunReport(projectDir: string, sessionId?: string): string | null {

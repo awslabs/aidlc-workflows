@@ -1504,6 +1504,7 @@ export function resolveProjectDirFromHook(importMetaUrl: string): string {
 //     flags because those tokens belong to that command's argv.
 export const READ_ONLY_FLAGS: ReadonlySet<string> = new Set([
   "--status",
+  "--run-report",
   "--help",
   "--doctor",
   "--version",
@@ -1790,7 +1791,7 @@ export const TESTING_POSTURE_SUBCOMMANDS = ["resolve", "render", "fingerprint", 
 
 // The commands aidlc-utility.ts dispatches, as its unknown-command error lists them.
 export const UTILITY_COMMANDS = [
-  "help", "version", "now", "status", "doctor", "intent-create", "intent", "space",
+  "help", "version", "now", "status", "run-report", "doctor", "intent-create", "intent", "space",
   "space-create", "codekb-path", "codekb-snapshot", "codekb-publish", "project-description",
   "document-input", "codekb-scope-diff", "detect", "reclassify", "select-plugins", "plugin-list",
   "plugin-sync", "plugin-validate", "plugin-build", "recompose", "scope-change", "scope-save",
@@ -3433,7 +3434,7 @@ function legacyEngineEngagementSegment(seg: string): boolean {
   // A PURE read-only query: a read-only flag present AND no mutating/advancing
   // verb in the SAME segment. `next --status` is read-only; `report --status`
   // (nonsensical, but) still has `report` so is engagement.
-  const hasReadOnlyFlag = /--status\b|--doctor\b|--help\b|--version\b/.test(seg);
+  const hasReadOnlyFlag = /--status\b|--run-report\b|--doctor\b|--help\b|--version\b/.test(seg);
   if (/aidlc-orchestrate\b/.test(seg)) {
     const advances = /\bnext\b|\breport\b/.test(seg);
     if (!advances) return false; // e.g. an orchestrate invocation with only a read-only flag
@@ -3991,7 +3992,7 @@ export function isEngineEngagementSegment(
     return false;
   }
 
-  const hasReadOnlyFlag = /--status\b|--doctor\b|--help\b|--version\b/.test(seg);
+  const hasReadOnlyFlag = /--status\b|--run-report\b|--doctor\b|--help\b|--version\b/.test(seg);
   const hasTopNext = /\baidlc\s+next\b/.test(seg);
   const hasTopReport = /\baidlc\s+report\b/.test(seg);
   const hasTopPark = /\baidlc\s+park\b/.test(seg);

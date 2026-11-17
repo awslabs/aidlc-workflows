@@ -44,6 +44,7 @@ diagnostic and lifecycle routes.
 | `/aidlc knowledge <verb>` | Index and read your own documents (`onboard`, `sync`, `list`, `show`, `associate`, `dissociate`, `rebind`, `summarize`) |
 | `/aidlc <plugin command> [args]` | Run a command an installed plugin adds (`aidlc <name>` in a terminal); `aidlc --help` lists them under their plugin |
 | `/aidlc --status` | Display a read-only status summary |
+| `/aidlc --run-report` | Write the run's cost report now and name the file |
 | `/aidlc --config [section]` | Configure project policy conversationally, then land exact deterministic config flags |
 | `/aidlc --claim <unit> [--team <label>] [--rhythm <per-stage\|unit-end>]` | Atomically claim an open team-owned Unit and bind this checkout to that attempt |
 | `/aidlc --release <unit>` | Release a live Unit claim from unscoped main by publishing a tombstone |
@@ -104,7 +105,7 @@ diagnostic and lifecycle routes.
 | `aidlc engine worktree restore --slug <slug> [--parked <stamp>] [--raw]` | Recover files from a set-aside Bolt attempt in a separate checkout |
 | `aidlc engine worktree purge --slug <slug> [--parked <stamp> \| --older-than <days>]` | Remove selected local recovery refs once their restored checkouts are gone |
 
-`--status`, `--doctor`, `--help` and `--version` run on their own or beside
+`--status`, `--run-report`, `--doctor`, `--help` and `--version` run on their own or beside
 other flags. Inside a description they are part of what you asked for:
 `/aidlc add a --version flag that prints the version from package.json` starts
 that work, and prints no AI-DLC version.
@@ -715,6 +716,30 @@ state, cache, or audit. Explicit `--space` and `--intent` selectors bind the
 header, Unit DAG, claims, and merge journals to the same selected identity.
 The board ends with concrete next actions for claiming available or released
 work, recording a pinned merge gate, or resuming `aidlc unit land`.
+
+### `/aidlc --run-report` — Write the run's cost report
+
+Write the active piece of work's run report now, rather than waiting for the
+next stage to finish.
+
+**Syntax:**
+
+```
+/aidlc --run-report
+```
+
+**Behavior:** Writes `<record>/run-report.md`: what the run cost and what it
+produced, by phase, stage and agent. Costs are tokens and USD on Claude Code
+and credits on Kiro IDE and Kiro CLI (v3 engine); a stage that was reopened
+shows its first visit's cost apart from the rework. A harness that records no
+usage, or `AIDLC_DISABLE_USAGE_TRACKING=1`, leaves the cost columns out and keeps
+the rest. It prints one line, `Run report: <path>`, with the path relative to
+the project, or `No active run to report on.` when there is no piece of work.
+The report is the same one AI-DLC writes after each stage and at the end of the
+workflow, so running this changes no stage, approval or setting, and it never
+advances the workflow. The engine route is `aidlc engine run-report generate`.
+See [Artifacts Reference](14-artifacts-reference.md) for where the report and
+the usage shares it sums are kept.
 
 ---
 
