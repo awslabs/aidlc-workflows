@@ -1,4 +1,4 @@
-// covers: function:kiroUsageAtStop, function:kiroUsageAtPrompt, file:hooks/aidlc-kiro-adapter.ts
+// covers: function:kiroUsageAtStop, function:writeRunReportSafely, function:kiroUsageAtPrompt, file:hooks/aidlc-kiro-adapter.ts
 //
 // t407-kiro-adapter-usage - both Kiro adapters fold the chat's per-turn credits
 // into the usage ledger: at the turn's end (Stop, continue-workflow) and when
@@ -190,6 +190,19 @@ for (const h of HARNESSES) {
       expect(onRun.stdout).toBe(offRun.stdout);
       expect(ledgerCredits(on.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
       expect(existsSync(join(seededRecordDir(on.dir), "usage", `${CLONE_ID}.json`))).toBe(true);
+    });
+
+    test("Stop writes the run report with the turn's credits, and without them when tracking is off", () => {
+      const on = project(h);
+      expect(stop(on).code).toBe(0);
+      const report = readFileSync(join(seededRecordDir(on.dir), "run-report.md"), "utf-8");
+      // The summed turns may round either side of the fixture's exact total.
+      expect(report).toMatch(/Cost: 10\.[34] credits/);
+      expect(report).not.toContain(on.dir);
+
+      const off = project(h);
+      expect(stop(off, { AIDLC_DISABLE_USAGE_TRACKING: "1" }).code).toBe(0);
+      expect(readFileSync(join(seededRecordDir(off.dir), "run-report.md"), "utf-8")).toContain("Cost: no usage recorded");
     });
 
     test("a Stop with no session id folds nothing", () => {

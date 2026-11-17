@@ -2,10 +2,11 @@
 // phase, stage, visit and agent, next to what it delivered (stages approved,
 // units, artifacts, reviews, rework, human turns).
 //
-// PURE. buildRunReport takes everything as input and returns Markdown; reading
-// the usage shares, the audit and the graph, and writing the file, belong to
-// the caller. The output is deterministic (same input, same bytes): no
-// generation time, sorted keys, fixed number formats.
+// buildRunReport is pure: it takes everything as input and returns Markdown.
+// collectRunReportInput reads the usage shares, the audit and the graph, and
+// writeRunReport writes <record>/run-report.md. The output is deterministic
+// (same input, same bytes): no generation time, sorted keys, fixed number
+// formats, so an unchanged run never rewrites the committed file.
 //
 // Credits (Kiro's billing unit) and USD (priced Claude tokens) are two
 // currencies that are never converted or added together; each gets its own
@@ -17,16 +18,31 @@
 // the record folder name the caller passes in, and the audit is read only for
 // event names, stage slugs and timestamps.
 
-import type { StageEntry } from "./aidlc-lib.ts";
-import { auditBlockField, type AuditShardEvent } from "./aidlc-record-core.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import {
+  getField,
+  installedHarnessName,
+  loadStageGraph,
+  recordDir,
+  recordHookDrop,
+  resolveProjectDir,
+  writeFileAtomic,
+  type StageEntry,
+} from "./aidlc-lib.ts";
+import { auditBlockField, readAuditShardEvents, type AuditShardEvent } from "./aidlc-record-core.ts";
+import { typedHarnessName } from "./aidlc-runtime-paths.ts";
 import {
   fmtTokensCompact,
   loadRates,
   parseStageVisitKey,
+  usageRecordLocation,
+  usageTrackingDisabled,
   type StageBucket,
   type Totals,
   type UsageAggregate,
 } from "./aidlc-usage.ts";
+import { readRunUsage, writeUsageShare } from "./aidlc-usage-share.ts";
 
 export type RunReportInput = {
   label: string;
@@ -518,4 +534,96 @@ export function buildRunReport(input: RunReportInput): string {
   if (notes.length) out.push("", "## Notes", "", ...notes.map((n) => `- ${n}`));
 
   return `${out.join("\n")}\n`;
+}
+
+// The record a report belongs to comes from usageRecordLocation, the resolver
+// the usage shares use, so the report sits in the folder whose shares it sums.
+// A legacy flat record (no intent folder) and a record without a state file
+// have no run to report.
+function runRecord(
+  projectDir: string,
+  sessionId?: string,
+): { dir: string; intent: string; space: string; state: string } | null {
+  const { location } = usageRecordLocation(projectDir, sessionId);
+  if (location === null || !location.intent) return null;
+  const dir = recordDir(projectDir, location.intent, location.space);
+  if (dir === null) return null;
+  const statePath = join(dir, "aidlc-state.md");
+  if (!existsSync(statePath)) return null;
+  return { dir, intent: location.intent, space: location.space, state: readFileSync(statePath, "utf-8") };
+}
+
+function eventTimes(events: AuditShardEvent[], name: string): string[] {
+  return events
+    .filter((e) => e.event === name && eventTime(e.timestamp) !== null)
+    .map((e) => e.timestamp)
+    .sort((a, b) => (eventTime(a) as number) - (eventTime(b) as number));
+}
+
+type RunRecord = NonNullable<ReturnType<typeof runRecord>>;
+
+export function collectRunReportInput(projectDir: string, sessionId?: string): RunReportInput | null {
+  const run = runRecord(projectDir, sessionId);
+  return run === null ? null : inputFor(projectDir, run, sessionId);
+}
+
+function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunReportInput {
+  // Read as an observer (bind=false): writing a report must never settle which
+  // record a chat belongs to.
+  const events = readAuditShardEvents(projectDir, run.intent, run.space, undefined, false);
+  // The audit does not record which harness ran a session, so the report names
+  // the harness this install is, in the name a person types after --harness.
+  const harness = installedHarnessName(projectDir);
+  return {
+    label: basename(run.dir),
+    scope: getField(run.state, "Scope"),
+    harnesses: harness ? [typedHarnessName(harness)] : [],
+    status: (getField(run.state, "Status") ?? "unknown").toLowerCase(),
+    startedAt: eventTimes(events, "WORKFLOW_STARTED")[0] ?? null,
+    endedAt: eventTimes(events, "WORKFLOW_COMPLETED").at(-1) ?? null,
+    events,
+    graph: loadStageGraph(),
+    usage: usageTrackingDisabled() ? null : readRunUsage(projectDir, sessionId),
+  };
+}
+
+// The local share is written first, so the report's sum of every clone's
+// share already holds this clone's ledger.
+export function writeRunReport(projectDir: string, sessionId?: string): string | null {
+  writeUsageShare(projectDir, undefined, sessionId);
+  const run = runRecord(projectDir, sessionId);
+  if (run === null) return null;
+  const path = join(run.dir, "run-report.md");
+  const bytes = buildRunReport(inputFor(projectDir, run, sessionId));
+  if (existsSync(path) && readFileSync(path, "utf-8") === bytes) return null;
+  writeFileAtomic(path, bytes);
+  return path;
+}
+
+// Called after a stage or workflow completes and at a Kiro turn's end: a
+// report that cannot be written is a drop for doctor, never an error, and
+// prints nothing, so the command or hook it rides on behaves as without it.
+export function writeRunReportSafely(projectDir: string, sessionId?: string): void {
+  try {
+    writeRunReport(projectDir, sessionId);
+  } catch (e) {
+    recordHookDrop(projectDir, "run-report", e instanceof Error ? e.message : String(e));
+  }
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const pdIdx = args.indexOf("--project-dir");
+  const explicit = pdIdx !== -1 ? args[pdIdx + 1] : undefined;
+  if (args[0] !== "generate") {
+    console.error("Usage: aidlc-run-report.ts generate [--project-dir <dir>]");
+    process.exit(2);
+  }
+  const pd = resolveProjectDir(explicit);
+  try {
+    const path = writeRunReport(pd);
+    if (path !== null) console.log(path);
+  } catch (e) {
+    recordHookDrop(pd, "run-report", e instanceof Error ? e.message : String(e));
+  }
 }

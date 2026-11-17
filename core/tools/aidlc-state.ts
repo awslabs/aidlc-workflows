@@ -334,6 +334,7 @@ import {
   stageUsageAuditFields,
   workflowUsageAuditFields,
 } from "./aidlc-usage.ts";
+import { writeRunReportSafely } from "./aidlc-run-report.ts";
 import { codeGenerationCompletionPlanWaits, deriveTeamUnitProgressModel, SWITCH_CHECKS_OFF_CHOICE } from "./aidlc-orchestrate.ts";
 import {
   askedQuestionFields,
@@ -961,6 +962,10 @@ let projectDir: string | undefined;
 let lockIntent: string | undefined;
 let lockSpace: string | undefined;
 let stateSessionOverride: string | undefined;
+
+// How many run-reporting handlers are open (reportingRunAfter). Declared at
+// module top for the same temporal-dead-zone reason as changeControlPreflight.
+let runReportDepth = 0;
 
 // A guard refused. Carries the typed refusal so main() can render it as the
 // guard-recovery ask, and so the router, calling the same admission function
@@ -6340,6 +6345,20 @@ function reviewRecoverySpentInCurrentAttempt(
   return false;
 }
 
+// The run report is written once per command, after every audit lock is
+// released: approve runs advance or complete-workflow nested under its own
+// lock, so only the outermost of these handlers writes it. A handler that
+// refuses throws, so a refused command writes no report.
+function reportingRunAfter(pd: string, body: () => void): void {
+  runReportDepth++;
+  try {
+    body();
+  } finally {
+    runReportDepth--;
+  }
+  if (runReportDepth === 0) writeRunReportSafely(pd);
+}
+
 function handleAdvance(
   args: string[],
   inheritedValidationWarning?: string,
@@ -6369,7 +6388,7 @@ function handleAdvance(
   // append variant, so audit + state land together (audit-first). The replay
   // guard's early `return` exits the arrow cleanly; the lock releases in
   // withAuditLock's finally.
-  withAuditLock(pd, () => {
+  reportingRunAfter(pd, () => withAuditLock(pd, () => {
   let content = readStateFile(pd);
 
   // Look up stage data
@@ -6590,7 +6609,7 @@ function handleAdvance(
       ...(validationWarning ? { warnings: [validationWarning] } : {}),
     })
   );
-  });
+  }));
 }
 
 function handleFinalize(args: string[]): void {
@@ -6715,7 +6734,7 @@ function handleCompleteWorkflow(
   // lock so the 4 audit rows and the completion state commit atomically against
   // a single snapshot (audit-first / decide-inside-lock). emitAudit uses the
   // unlocked variant because the lock is held.
-  withAuditLock(pd, () => {
+  reportingRunAfter(pd, () => withAuditLock(pd, () => {
   let content = readStateFile(pd);
 
   const completedStage = findStageBySlug(completedSlug);
@@ -6838,7 +6857,7 @@ function handleCompleteWorkflow(
       ...(validationWarning ? { warnings: [validationWarning] } : {}),
     })
   );
-  });
+  }));
 }
 
 // --- New gate/approve/reject/skip/revise/resume/reuse-artifact commands (state-machine refactor #50) ---
@@ -8537,7 +8556,7 @@ function handleApprove(args: string[]): void {
   // no concurrent writer can interleave between approve's write and the
   // advance's re-read. The original ordering is preserved: approve writes its
   // own state (slug → [x]) BEFORE delegating, so the nested re-read sees it.
-  withAuditLock(pd, () => {
+  reportingRunAfter(pd, () => withAuditLock(pd, () => {
   let content = readStateFile(pd);
 
   const stage = findStageBySlug(slug);
@@ -8840,7 +8859,7 @@ function handleApprove(args: string[]): void {
     // PHASE_VERIFIED + WORKFLOW_COMPLETED. Reentrant call — see above.
     handleCompleteWorkflow([slug], validationWarning, personCall);
   }
-  });
+  }));
 }
 
 // The Unit plan as the person approved it; none written yet reads as no plan.

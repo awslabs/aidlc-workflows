@@ -29,6 +29,7 @@ import {
   type WorkflowUsage,
 } from "./aidlc-usage.ts";
 import { writeUsageShare } from "./aidlc-usage-share.ts";
+import { writeRunReportSafely } from "./aidlc-run-report.ts";
 
 export type KiroTurnUsage = {
   turnId: string;
@@ -376,8 +377,22 @@ function kiroUsageAt(projectDir: string, sessionId: string | undefined, ownTurn:
   }
 }
 
+// The report follows the fold so a turn's credits reach it, and is written
+// with usage tracking off too, without its cost columns. A chat outside the
+// workflow (not joined, or left) does not rewrite the workflow's report.
 export function kiroUsageAtStop(projectDir: string, sessionId: string | undefined): void {
   kiroUsageAt(projectDir, sessionId, true);
+  try {
+    const session = sessionId?.trim();
+    if (!session || outsideWorkflow(projectDir, selectionFor(projectDir, session))) return;
+    writeRunReportSafely(projectDir, session);
+  } catch (e) {
+    try {
+      recordHookDrop(projectDir, "run-report", dropReason(e));
+    } catch {
+      // Nothing left to report to.
+    }
+  }
 }
 
 export function kiroUsageAtPrompt(projectDir: string, sessionId: string | undefined): void {
