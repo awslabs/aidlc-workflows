@@ -1,5 +1,5 @@
 # Run report — 2026-11-17-mixed
-Scope: classic · Harnesses: claude, kiro · Status: completed · 2026-11-17 → 2026-11-18
+Scope: classic · Harnesses: Claude Code, Kiro · Status: completed · 2026-11-17 → 2026-11-18
 
 Cost: 3.2 credits · $0.75 (tokens 20k / 6k)
 Output: 2 stages approved, 1 unit, 0 artifacts, 2h15m stage time

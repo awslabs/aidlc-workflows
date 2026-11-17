@@ -1,5 +1,5 @@
 # Run report — 2026-11-17-billing-fix
-Scope: fix · Harness: claude · Status: active · 2026-11-17 → —
+Scope: fix · Harness: Claude Code · Status: active · 2026-11-17 → —
 
 Cost: $1.92 (tokens 497.9k / 34.2k)
 Output: 1 stage approved, 1 bolt completed, 1 bolt failed, 2 artifacts, 1 human turn, 1h30m stage time

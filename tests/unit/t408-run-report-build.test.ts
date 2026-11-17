@@ -128,7 +128,7 @@ function kiroInput(): RunReportInput {
   return {
     label: "2026-11-17-todo-api",
     scope: "classic",
-    harnesses: ["kiro"],
+    shares: [{ harnesses: ["Kiro"], credits: 13, tokens: false }],
     status: "completed",
     startedAt: "2026-11-17T10:00:00Z",
     endedAt: "2026-11-17T12:50:00Z",
@@ -170,7 +170,7 @@ function claudeInput(): RunReportInput {
   return {
     label: "2026-11-17-billing-fix",
     scope: "fix",
-    harnesses: ["claude"],
+    shares: [{ harnesses: ["Claude Code"], credits: 0, tokens: true }],
     status: "active",
     startedAt: "2026-11-17T09:00:00Z",
     endedAt: null,
@@ -185,7 +185,10 @@ function mixedInput(): RunReportInput {
   return {
     label: "2026-11-17-mixed",
     scope: "classic",
-    harnesses: ["kiro", "claude"],
+    shares: [
+      { harnesses: ["Kiro"], credits: 3.2, tokens: false },
+      { harnesses: ["Claude Code"], credits: 0, tokens: true },
+    ],
     status: "completed",
     startedAt: "2026-11-17T08:00:00Z",
     endedAt: "2026-11-18T08:00:00Z",
@@ -277,7 +280,7 @@ function unitMajorInput(): RunReportInput {
   return {
     label: "2026-11-18-unit-walk",
     scope: "classic",
-    harnesses: ["kiro"],
+    shares: [{ harnesses: ["Kiro"], credits: 20, tokens: false }],
     status: "completed",
     startedAt: "2026-11-18T13:00:00Z",
     endedAt: "2026-11-18T14:20:00Z",
@@ -360,11 +363,25 @@ describe("t408 buildRunReport", () => {
     expect(out).toContain("- Cost unknown for: mystery-model-9");
   });
 
-  test("V2 note only with kiro-v2 and no credits", () => {
-    const withV2 = buildRunReport({ ...kiroInput(), harnesses: ["kiro-v2"], usage: null });
-    expect(withV2).toContain("No credit data for Kiro CLI V2 sessions.");
-    const credited = buildRunReport({ ...kiroInput(), harnesses: ["kiro-v2"] });
-    expect(credited).not.toContain("Kiro CLI V2");
+  test("the header names the harnesses the shares recorded, read from the data when a share names none", () => {
+    const header = (shares: RunReportInput["shares"]) => buildRunReport({ ...kiroInput(), shares }).split("\n")[1];
+    expect(header(kiroInput().shares)).toContain("Harness: Kiro ·");
+    expect(header([{ harnesses: null, credits: 2, tokens: false }])).toContain("Harness: Kiro ·");
+    expect(header([{ harnesses: null, credits: 0, tokens: true }])).toContain("Harness: Claude Code ·");
+    expect(header([
+      { harnesses: ["Kiro"], credits: 2, tokens: false },
+      { harnesses: ["Claude Code"], credits: 0, tokens: true },
+      { harnesses: ["Kiro"], credits: 1, tokens: false },
+    ])).toContain("Harnesses: Claude Code, Kiro ·");
+    expect(header([])).not.toContain("Harness");
+  });
+
+  test("V2 note only when a Kiro CLI (V2) share recorded no credits", () => {
+    const v2 = { harnesses: ["Kiro CLI (V2)"], credits: 0, tokens: false };
+    expect(buildRunReport({ ...kiroInput(), shares: [v2] })).toContain("No credit data for Kiro CLI V2 sessions.");
+    expect(buildRunReport({ ...kiroInput(), shares: [{ ...v2, credits: 3 }] })).not.toContain("Kiro CLI V2");
+    expect(buildRunReport({ ...kiroInput(), shares: [{ harnesses: ["Kiro"], credits: 0, tokens: false }] })).not.toContain("Kiro CLI V2");
+    expect(buildRunReport({ ...kiroInput(), shares: [], usage: null })).not.toContain("Kiro CLI V2");
   });
 
   test("a migrated bucket notes its combined visits", () => {

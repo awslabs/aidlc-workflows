@@ -1,10 +1,11 @@
-// covers: function:writeUsageShare, function:readRunUsage, function:mergeAggregates, function:usageShareDir
+// covers: function:writeUsageShare, function:readRunUsage, function:readRunShares, function:usageHarnessLabel, function:mergeAggregates, function:usageShareDir
 //
 // t405-usage-share - each machine mirrors its slice of a run into a committed
 // <record>/usage/<clone-id>.json so the run's cost survives a fresh clone.
 // A share carries only the aggregate (no sessions, cursors, user, host or
 // transcript path), serializes byte-for-byte the same for the same ledger, and
-// is never overwritten with smaller numbers.
+// is never overwritten with smaller numbers. It names the harness that ran
+// (its host's label), so the report says what ran, not what is installed.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -22,7 +23,9 @@ import {
 import { createIntent, ensureCloneId, hooksHealthDir, writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   mergeAggregates,
+  readRunShares,
   readRunUsage,
+  usageHarnessLabel,
   usageShareDir,
   writeUsageShare,
 } from "../../dist/claude/.claude/tools/aidlc-usage-share.ts";
@@ -30,7 +33,12 @@ import { cleanupTestProject, createTestProject, DEFAULT_RECORD_DIR, intentsDirOf
 
 const projects: string[] = [];
 const savedKill = process.env.AIDLC_DISABLE_USAGE_TRACKING;
+const savedHarness = { name: process.env.AIDLC_HARNESS_NAME, dir: process.env.AIDLC_HARNESS_DIR };
 afterEach(() => {
+  for (const [key, value] of [["AIDLC_HARNESS_NAME", savedHarness.name], ["AIDLC_HARNESS_DIR", savedHarness.dir]] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   while (projects.length) cleanupTestProject(projects.pop());
   if (savedKill === undefined) delete process.env.AIDLC_DISABLE_USAGE_TRACKING;
   else process.env.AIDLC_DISABLE_USAGE_TRACKING = savedKill;
@@ -266,5 +274,57 @@ describe("t405 - fold-usage hook write path", () => {
     expect(result.stdout).toBe("");
     expect(Object.keys(loadLedger(pd).workflows).length).toBe(1);
     expect(shareFiles(pd).length).toBe(0);
+  });
+});
+
+describe("t405 - the harness a share names", () => {
+  test("a share names its host's label, and keeps the labels it already named", () => {
+    const pd = mk();
+    seed(pd, agg(100, 1.5));
+    process.env.AIDLC_HARNESS_NAME = "claude";
+    expect(usageHarnessLabel(pd)).toBe("Claude Code");
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(JSON.parse(readFileSync(sharePath(pd), "utf-8")).harnesses).toEqual(["Claude Code"]);
+    process.env.AIDLC_HARNESS_NAME = "kiro-ide";
+    expect(usageHarnessLabel(pd)).toBe("Kiro");
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(JSON.parse(readFileSync(sharePath(pd), "utf-8")).harnesses).toEqual(["Claude Code", "Kiro"]);
+  });
+
+  test("Kiro CLI's V2 adapter names itself apart", () => {
+    const pd = mk();
+    process.env.AIDLC_HARNESS_NAME = "kiro";
+    process.env.AIDLC_HARNESS_DIR = ".kiro";
+    mkdirSync(join(pd, ".kiro", "agents"), { recursive: true });
+    writeFileSync(join(pd, ".kiro", "agents", "aidlc.json"), "{}\n");
+    expect(usageHarnessLabel(pd)).toBe("Kiro CLI (V2)");
+  });
+
+  test("a Kiro chat that recorded nothing still leaves a share naming its harness, when asked to", () => {
+    const pd = mk();
+    process.env.AIDLC_HARNESS_NAME = "kiro-ide";
+    expect(writeUsageShare(pd)).toBe("skipped");
+    expect(writeUsageShare(pd, undefined, undefined, { evenIfEmpty: true })).toBe("written");
+    const share = JSON.parse(readFileSync(sharePath(pd), "utf-8"));
+    expect(share.harnesses).toEqual(["Kiro"]);
+    expect(share.usage.totals.credits).toBe(0);
+  });
+
+  test("readers take a share without harnesses, and summarize each share", () => {
+    const pd = mk();
+    const dir = usageShareDir(pd) as string;
+    mkdirSync(dir, { recursive: true });
+    const key = intentUsageKey(pd);
+    const credits = { ...agg(0), totals: { tokens: tokens(0), usd: 0, credits: 4 } };
+    writeFileSync(join(dir, "a.json"), JSON.stringify({ schemaVersion: 1, workflowKey: key, usage: agg(10) }));
+    writeFileSync(join(dir, "b.json"), JSON.stringify({ schemaVersion: 1, workflowKey: key, harnesses: ["Kiro CLI (V2)"], usage: credits }));
+    writeFileSync(join(dir, "c.json"), JSON.stringify({ schemaVersion: 1, workflowKey: key, harnesses: "not a list", usage: agg(1) }));
+    const { usage, shares } = readRunShares(pd);
+    expect(usage.totals.tokens.input).toBe(11);
+    expect(shares).toEqual([
+      { harnesses: null, credits: 0, tokens: true },
+      { harnesses: ["Kiro CLI (V2)"], credits: 4, tokens: false },
+      { harnesses: null, credits: 0, tokens: true },
+    ]);
   });
 });

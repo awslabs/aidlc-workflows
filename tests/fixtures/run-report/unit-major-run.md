@@ -1,5 +1,5 @@
 # Run report — 2026-11-18-unit-walk
-Scope: classic · Harness: kiro · Status: completed · 2026-11-18 → 2026-11-18
+Scope: classic · Harness: Kiro · Status: completed · 2026-11-18 → 2026-11-18
 
 Cost: 20.0 credits
 Output: 5 stages approved, 1 unit, 7 artifacts, 2 human turns, 1h12m stage time

@@ -5,11 +5,21 @@
 // therefore mirrors its slice of a run into <record>/usage/<clone-id>.json,
 // and the report sums every share. A share holds only the workflow aggregate:
 // session keys carry transcript paths and cursors carry byte offsets, and
-// neither belongs in a committed file.
+// neither belongs in a committed file. A share also names the harnesses that
+// wrote it (host labels, never a person's or machine's), so the report says
+// what ran rather than what the reading clone has installed.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { ensureCloneId, recordDir, recordHookDrop, writeFileAtomic } from "./aidlc-lib.ts";
+import {
+  ensureCloneId,
+  installedHarnessName,
+  installedKiroLayout,
+  recordDir,
+  recordHookDrop,
+  writeFileAtomic,
+} from "./aidlc-lib.ts";
+import { typedHarnessHosts } from "./aidlc-runtime-paths.ts";
 import {
   loadLedger,
   usageRecordLocation,
@@ -19,11 +29,29 @@ import {
   type UsageAggregate,
 } from "./aidlc-usage.ts";
 
+// `harnesses` is optional: a share written before it, or by hand, has none,
+// and readers then read the harness from its numbers.
 export type UsageShare = {
   schemaVersion: 1;
   workflowKey: string;
+  harnesses?: string[];
   usage: UsageAggregate;
 };
+
+// What the report needs of one share besides its numbers.
+export type ShareSummary = { harnesses: string[] | null; credits: number; tokens: boolean };
+
+export const KIRO_V2_LABEL = "Kiro CLI (V2)";
+
+// The host label of the harness this process runs under. Kiro CLI's V2 engine
+// (the agent-v1 layout) records no credits, so it is named apart from the Kiro
+// that does; the report says so only when such a share has none.
+export function usageHarnessLabel(projectDir: string): string | null {
+  const id = installedHarnessName(projectDir);
+  if (id === null) return null;
+  if (id === "kiro" || id === "kiro-ide") return installedKiroLayout(projectDir) === "agent-v1" ? KIRO_V2_LABEL : "Kiro";
+  return typedHarnessHosts().find((h) => h.id === id)?.host ?? id;
+}
 
 // Shares live in the record the session is bound to, not the default
 // selection, so a chat on a non-default intent writes and reads one folder.
@@ -126,6 +154,10 @@ function isBucket(v: unknown): boolean {
     (b.subAgents === undefined || isObject(b.subAgents));
 }
 
+function harnessList(v: unknown): string[] | null {
+  return Array.isArray(v) && v.length > 0 && v.every((h) => typeof h === "string" && h !== "") ? v as string[] : null;
+}
+
 function parseShare(text: string): UsageShare | null {
   try {
     const raw = JSON.parse(text) as Partial<UsageShare> | null;
@@ -140,10 +172,13 @@ function parseShare(text: string): UsageShare | null {
   }
 }
 
+// `evenIfEmpty` writes a share for a workflow this clone booked nothing to,
+// so a Kiro chat whose harness keeps no credits still says which harness ran.
 export function writeUsageShare(
   projectDir: string,
   workflowKey?: string,
   sessionId?: string,
+  options: { evenIfEmpty?: boolean } = {},
 ): "written" | "unchanged" | "kept-larger" | "skipped" {
   try {
     if (usageTrackingDisabled()) return "skipped";
@@ -151,24 +186,29 @@ export function writeUsageShare(
     if (dir === null) return "skipped";
     const key = workflowKey ?? usageRecordLocation(projectDir, sessionId).key;
     const workflow = loadLedger(projectDir).workflows[key];
-    if (!workflow) return "skipped";
-    const { totals, byStage, byModel, byAgent } = workflow;
-    const share: UsageShare = { schemaVersion: 1, workflowKey: key, usage: { totals, byStage, byModel, byAgent } };
+    if (!workflow && !options.evenIfEmpty) return "skipped";
+    const { totals, byStage, byModel, byAgent } = workflow ?? emptyAggregate();
     const path = join(dir, `${ensureCloneId(projectDir)}.json`);
+    const existingText = existsSync(path) ? readFileSync(path, "utf-8") : null;
+    const existing = existingText === null ? null : parseShare(existingText);
+    const label = usageHarnessLabel(projectDir);
+    const harnesses = [...new Set([...(harnessList(existing?.harnesses) ?? []), ...(label ? [label] : [])])].sort();
+    const share: UsageShare = {
+      schemaVersion: 1,
+      workflowKey: key,
+      ...(harnesses.length ? { harnesses } : {}),
+      usage: { totals, byStage, byModel, byAgent },
+    };
     const bytes = serializeShare(share);
     // Read-compare-write is not locked: two flushes of one clone can race, but
     // the write is an atomic rename and the next flush rewrites the larger ledger.
-    if (existsSync(path)) {
-      const existingText = readFileSync(path, "utf-8");
-      if (existingText === bytes) return "unchanged";
-      const existing = parseShare(existingText);
-      if (existing) {
-        const old = totalsNumbers(existing.usage.totals);
-        const next = totalsNumbers(totals);
-        if (next.some((n, i) => n < old[i])) {
-          recordHookDrop(projectDir, "usage-share", "kept the larger existing share over a smaller ledger");
-          return "kept-larger";
-        }
+    if (existingText === bytes) return "unchanged";
+    if (existing) {
+      const old = totalsNumbers(existing.usage.totals);
+      const next = totalsNumbers(totals);
+      if (next.some((n, i) => n < old[i])) {
+        recordHookDrop(projectDir, "usage-share", "kept the larger existing share over a smaller ledger");
+        return "kept-larger";
       }
     }
     mkdirSync(dir, { recursive: true });
@@ -189,16 +229,24 @@ function emptyAggregate(): UsageAggregate {
   return { totals, byStage: {}, byModel: {}, byAgent: {} };
 }
 
-export function readRunUsage(projectDir: string, sessionId?: string): UsageAggregate {
-  let sum = emptyAggregate();
+// Every share of the run, summed, and what each one says about itself.
+export function readRunShares(projectDir: string, sessionId?: string): { usage: UsageAggregate; shares: ShareSummary[] } {
+  let usage = emptyAggregate();
+  const shares: ShareSummary[] = [];
   try {
     const dir = usageShareDir(projectDir, sessionId);
-    if (dir === null || !existsSync(dir)) return sum;
+    if (dir === null || !existsSync(dir)) return { usage, shares };
     const key = usageRecordLocation(projectDir, sessionId).key;
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
       try {
         const share = parseShare(readFileSync(join(dir, name), "utf-8"));
-        if (share && share.workflowKey === key) sum = mergeAggregates(sum, share.usage);
+        if (!share || share.workflowKey !== key) continue;
+        usage = mergeAggregates(usage, share.usage);
+        shares.push({
+          harnesses: harnessList(share.harnesses),
+          credits: share.usage.totals.credits,
+          tokens: Object.values(share.usage.totals.tokens).some((n) => n > 0),
+        });
       } catch {
         // An unreadable share is skipped; the others still count.
       }
@@ -206,5 +254,9 @@ export function readRunUsage(projectDir: string, sessionId?: string): UsageAggre
   } catch {
     // No shares readable: the sum stays what it was.
   }
-  return sum;
+  return { usage, shares };
+}
+
+export function readRunUsage(projectDir: string, sessionId?: string): UsageAggregate {
+  return readRunShares(projectDir, sessionId).usage;
 }

@@ -367,7 +367,10 @@ function kiroUsageAt(projectDir: string, sessionId: string | undefined, ownTurn:
     if (!session || usageTrackingDisabled()) return;
     if (ownTurn) recordKiroTurnOwner(projectDir, session);
     foldKiroSession(projectDir, session);
-    writeUsageShare(projectDir, undefined, session);
+    // A chat in the workflow leaves a share even when its turns cost nothing
+    // on record (Kiro CLI's V2 engine), so the report can say why.
+    const inWorkflow = !outsideWorkflow(projectDir, selectionFor(projectDir, session));
+    writeUsageShare(projectDir, undefined, session, { evenIfEmpty: inWorkflow });
   } catch (e) {
     try {
       recordHookDrop(projectDir, "kiro-usage", dropReason(e));

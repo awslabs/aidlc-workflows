@@ -10,7 +10,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getField, hooksHealthDir, loadStageGraph } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -92,12 +92,12 @@ function credits(n: number) {
 
 // What another clone committed for this run: its share, keyed by the run's
 // workflow key.
-function otherCloneShare(pd: string, amount: number): void {
+function otherCloneShare(pd: string, amount: number, harnesses?: string[]): void {
   const dir = join(recordOf(pd), "usage");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, "otherclone0001.json"),
-    `${JSON.stringify({ schemaVersion: 1, workflowKey: intentUsageKey(pd), usage: credits(amount) }, null, 2)}\n`,
+    `${JSON.stringify({ schemaVersion: 1, workflowKey: intentUsageKey(pd), ...(harnesses ? { harnesses } : {}), usage: credits(amount) }, null, 2)}\n`,
   );
 }
 
@@ -132,6 +132,21 @@ describe("t409 - run report write", () => {
     expect(readFileSync(path, "utf-8")).toContain("Cost: 12.5 credits");
     // No local ledger, so this clone has no share of its own to add.
     expect(readdirSync(join(recordOf(pd), "usage"))).toEqual(["otherclone0001.json"]);
+  });
+
+  test("the header names the harness the shares recorded, whichever harness writes the report", () => {
+    const { pd } = started();
+    otherCloneShare(pd, 4, ["Kiro"]);
+    const path = join(recordOf(pd), "run-report.md");
+    const bytes: string[] = [];
+    for (const name of ["claude", "kiro-ide", "kiro"]) {
+      rmSync(path, { force: true });
+      expect(runner(pd, { AIDLC_HARNESS_NAME: name })("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+      bytes.push(readFileSync(path, "utf-8"));
+    }
+    expect(bytes[0]).toContain("Harness: Kiro ·");
+    expect(bytes[0]).not.toContain("Kiro CLI V2");
+    expect(new Set(bytes).size).toBe(1);
   });
 
   test("an unchanged report is not rewritten", () => {

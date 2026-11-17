@@ -1,5 +1,5 @@
 # Run report — 2026-11-17-todo-api
-Scope: classic · Harness: kiro · Status: completed · 2026-11-17 → 2026-11-17
+Scope: classic · Harness: Kiro · Status: completed · 2026-11-17 → 2026-11-17
 
 Cost: 13.0 credits
 Output: 2 stages approved, 1 unit, 4 artifacts, 2 human turns, 2h5m stage time

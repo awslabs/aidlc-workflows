@@ -11,7 +11,7 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
@@ -203,6 +203,20 @@ for (const h of HARNESSES) {
       const off = project(h);
       expect(stop(off, { AIDLC_DISABLE_USAGE_TRACKING: "1" }).code).toBe(0);
       expect(readFileSync(join(seededRecordDir(off.dir), "run-report.md"), "utf-8")).toContain("Cost: no usage recorded");
+    });
+
+    test("a chat with no credit record still leaves a share naming the harness that ran", () => {
+      const p = project(h);
+      rmSync(join(p.home, ".kiro", "sessions"), { recursive: true, force: true });
+      const r = stop(p);
+      expect(r.code).toBe(0);
+      const share = JSON.parse(readFileSync(join(seededRecordDir(p.dir), "usage", `${CLONE_ID}.json`), "utf-8"));
+      const label = h.name === "kiro" ? "Kiro CLI (V2)" : "Kiro";
+      expect(share.harnesses).toEqual([label]);
+      expect(share.usage.totals.credits).toBe(0);
+      const report = readFileSync(join(seededRecordDir(p.dir), "run-report.md"), "utf-8");
+      expect(report).toContain(`Harness: ${label} ·`);
+      expect(report.includes("No credit data for Kiro CLI V2 sessions.")).toBe(h.name === "kiro");
     });
 
     test("a Stop with no session id folds nothing", () => {

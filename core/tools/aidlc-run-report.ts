@@ -22,7 +22,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   getField,
-  installedHarnessName,
   loadStageGraph,
   recordDir,
   recordHookDrop,
@@ -31,7 +30,6 @@ import {
   type StageEntry,
 } from "./aidlc-lib.ts";
 import { auditBlockField, readAuditShardEvents, type AuditShardEvent } from "./aidlc-record-core.ts";
-import { typedHarnessName } from "./aidlc-runtime-paths.ts";
 import {
   fmtTokensCompact,
   loadRates,
@@ -42,12 +40,12 @@ import {
   type Totals,
   type UsageAggregate,
 } from "./aidlc-usage.ts";
-import { readRunUsage, writeUsageShare } from "./aidlc-usage-share.ts";
+import { KIRO_V2_LABEL, readRunShares, writeUsageShare, type ShareSummary } from "./aidlc-usage-share.ts";
 
 export type RunReportInput = {
   label: string;
   scope: string | null;
-  harnesses: string[];
+  shares: ShareSummary[];
   status: string;
   startedAt: string | null;
   endedAt: string | null;
@@ -394,6 +392,22 @@ type ReportModel = {
 
 const stageCost = (r: StageRow): Cost => addCost(r.first, r.rework);
 
+// The harnesses that ran, from the shares alone, so every clone writes the
+// same header. A share that names none is read by its numbers: credits come
+// only from Kiro, tokens only from Claude Code.
+function harnessLabels(shares: ShareSummary[]): string[] {
+  const labels = new Set<string>();
+  for (const share of shares) {
+    if (share.harnesses) {
+      for (const h of share.harnesses) labels.add(h);
+      continue;
+    }
+    if (share.credits > 0) labels.add("Kiro");
+    if (share.tokens) labels.add("Claude Code");
+  }
+  return [...labels].sort();
+}
+
 function reportModel(input: RunReportInput): ReportModel {
   const rates = loadRates();
   const usage = input.usage;
@@ -456,7 +470,7 @@ function reportModel(input: RunReportInput): ReportModel {
     facts,
     rows,
     bucketsBySlug,
-    harnesses: [...new Set(input.harnesses)].sort(),
+    harnesses: harnessLabels(input.shares),
     unknownModels,
     runCost,
     stageTotal,
@@ -703,7 +717,9 @@ function notesSection(m: ReportModel): string[] {
       `${plural(facts.runArtifacts, "artifact is", "artifacts are")} outside any one stage, so ${facts.runArtifacts === 1 ? "it is" : "they are"} counted in the Output line only.`,
     );
   }
-  if (m.harnesses.includes("kiro-v2") && runCost.credits <= 0) notes.push("No credit data for Kiro CLI V2 sessions.");
+  if (m.input.shares.some((share) => share.harnesses?.includes(KIRO_V2_LABEL) && share.credits <= 0)) {
+    notes.push("No credit data for Kiro CLI V2 sessions.");
+  }
   // The tables cover stage visits only; usage booked outside any stage is in
   // the Cost line, so say how much, or the tables would not add up to it.
   const outside: string[] = [];
@@ -757,19 +773,17 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
   // Read as an observer (bind=false): writing a report must never settle which
   // record a chat belongs to.
   const events = readAuditShardEvents(projectDir, run.intent, run.space, undefined, false);
-  // The audit does not record which harness ran a session, so the report names
-  // the harness this install is, in the name a person types after --harness.
-  const harness = installedHarnessName(projectDir);
+  const usage = usageTrackingDisabled() ? null : readRunShares(projectDir, sessionId);
   return {
     label: basename(run.dir),
     scope: getField(run.state, "Scope"),
-    harnesses: harness ? [typedHarnessName(harness)] : [],
+    shares: usage?.shares ?? [],
     status: (getField(run.state, "Status") ?? "unknown").toLowerCase(),
     startedAt: eventTimes(events, "WORKFLOW_STARTED")[0] ?? null,
     endedAt: eventTimes(events, "WORKFLOW_COMPLETED").at(-1) ?? null,
     events,
     graph: loadStageGraph(),
-    usage: usageTrackingDisabled() ? null : readRunUsage(projectDir, sessionId),
+    usage: usage?.usage ?? null,
   };
 }
 
