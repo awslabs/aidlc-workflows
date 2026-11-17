@@ -3332,7 +3332,12 @@ function publishUnit(args: string[], projectDir?: string): void {
   }
   const changed = worktreeChanges(pd, "no", "Cannot inspect candidate worktree");
   const own = aidlcOwnRootParts(pd, changed);
-  if (changed.some((path) => !own.has(path))) {
+  // A report or share rewritten after the commit stays off the candidate, as
+  // landing leaves a candidate's copies off main anyway.
+  const changedRecord = relativeRecordDir(pd);
+  if (changed.some((path) =>
+    !own.has(path) && !(changedRecord && isRunCostRecordFile(path, changedRecord))
+  )) {
     fail("Unit publication requires a clean tracked worktree; commit the candidate first.");
   }
   const remote = repositoryRemote(pd);
@@ -4029,6 +4034,18 @@ function isActiveIntentAuditPath(
   return /^[A-Za-z0-9._-]+\.md$/.test(leaf);
 }
 
+// The run report and a clone's usage share are engine writes the report
+// tool and the usage producers make on their own (aidlc-run-report.ts,
+// aidlc-usage-share.ts). They are handled as the state is: the checkpoint
+// commits the landing checkout's copies on main, and a candidate's copies stay
+// off main. The report is rebuilt from what main holds, so main's copy is the
+// one that matters.
+function isRunCostRecordFile(path: string, recordPrefix: string): boolean {
+  if (path === `${recordPrefix}/run-report.md`) return true;
+  const shares = `${recordPrefix}/usage/`;
+  return path.startsWith(shares) && /^[A-Za-z0-9._-]+\.json$/.test(path.slice(shares.length));
+}
+
 function isEngineMergeMetadata(
   projectDir: string,
   path: string,
@@ -4042,7 +4059,7 @@ function isEngineMergeMetadata(
     activeIntentPointer,
     `${recordPrefix}/aidlc-state.md`,
     `${recordPrefix}/runtime-graph.json`,
-  ]).has(path);
+  ]).has(path) || isRunCostRecordFile(path, recordPrefix);
 }
 
 // What a landing never merges onto main: AI-DLC's engine metadata, and a
