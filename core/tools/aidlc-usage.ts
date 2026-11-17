@@ -827,17 +827,20 @@ export function sessionUsageKey(
 }
 
 // The record a session's usage is booked to: its workflow key, and where that
-// record's audit lives (`intent` "" is the legacy flat record). `audit` is null
-// when the key names a record this checkout cannot find.
+// record's audit lives (`intent` "" is the legacy flat record). `audit` yields
+// null when the key names a record this checkout cannot find. It is a thunk
+// because finding a stamped record walks every space, and only a fold that
+// books to a stage needs it.
+type RecordAudit = { space: string; intent: string } | null;
 type UsageRecord = {
   key: string;
-  audit: { space: string; intent: string } | null;
+  audit: () => RecordAudit;
 };
 
 function resolveUsageRecord(projectDir: string, sessionId?: string): UsageRecord {
   try {
     const selection = resolveWorkflowSelection(projectDir, { sessionId });
-    const selected = { space: selection.space, intent: selection.intent ?? "" };
+    const selected = (): RecordAudit => ({ space: selection.space, intent: selection.intent ?? "" });
     const selectedUuid = intentUuidForSelection(projectDir, selection);
     if (sessionId) {
       const stamped = readSessionIntentUuid(projectDir, sessionId);
@@ -849,12 +852,14 @@ function resolveUsageRecord(projectDir: string, sessionId?: string): UsageRecord
           : bound.intent !== null && stamped === selectedUuid
       );
       if (stampCounts) {
-        const found = stamped === selectedUuid ? null : findIntentByUuid(projectDir, stamped);
         return {
           key: `intent:${stamped}`,
           audit: stamped === selectedUuid
             ? selected
-            : found ? { space: found.space, intent: found.dirName } : null,
+            : () => {
+                const found = findIntentByUuid(projectDir, stamped);
+                return found ? { space: found.space, intent: found.dirName } : null;
+              },
         };
       }
     }
@@ -864,7 +869,7 @@ function resolveUsageRecord(projectDir: string, sessionId?: string): UsageRecord
       audit: selected,
     };
   } catch {
-    return { key: "record:default/legacy", audit: null };
+    return { key: "record:default/legacy", audit: () => null };
   }
 }
 
@@ -910,11 +915,12 @@ function visitNumberInRecord(
   audit: UsageRecord["audit"],
   slug: string,
 ): number {
-  if (audit === null) return 1;
   try {
+    const record = audit();
+    if (record === null) return 1;
     _auditVisitReads++;
     let count = 0;
-    for (const event of readAuditShardEvents(projectDir, audit.intent, audit.space, undefined, false)) {
+    for (const event of readAuditShardEvents(projectDir, record.intent, record.space, undefined, false)) {
       if (event.event === "STAGE_STARTED" && auditBlockField(event.block, "Stage") === slug) {
         count++;
       }
@@ -944,9 +950,8 @@ export function stageBucketKey(
   return stageVisitKey(slug, stageVisitNumber(projectDir, slug, sessionId));
 }
 
-// A fold call's stage-visit key, looked up on first use and at most once. Most
-// folds (every tool call) have nothing new to book, and they must not pay for an
-// audit read.
+// A fold call's stage-visit key, looked up on first use and at most once, so a
+// fold with no new bytes to book pays for no audit read.
 function lazyStageKey(
   projectDir: string,
   slug: string | null,

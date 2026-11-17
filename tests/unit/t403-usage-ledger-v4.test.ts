@@ -18,8 +18,7 @@
 // read count comes from the module's _auditVisitReadsForTest seam.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   _auditVisitReadsForTest,
@@ -82,6 +81,15 @@ function row(uuid: string, input: number): UsageRow {
     uuid, msgId: "", timestamp: "t", model: "opus", isSidechain: false,
     sourceKey: "main", agentId: null, agentType: "main", counts: tokens(input), usd: null,
   };
+}
+
+// One assistant call; a shared msgId makes several lines one held-back group.
+function callLine(uuid: string, input: number, msgId = ""): string {
+  const message: Record<string, unknown> = {
+    role: "assistant", model: "opus", usage: { input_tokens: input, output_tokens: 0 },
+  };
+  if (msgId) message.id = msgId;
+  return JSON.stringify({ uuid, timestamp: "t", type: "assistant", message });
 }
 
 function writeLedger(pd: string, ledger: unknown): void {
@@ -299,10 +307,7 @@ describe("t403 - which audit numbers the visit, and when", () => {
     const pd = mkProject();
     seedStageStarted(pd, ["requirements-analysis"]);
     const transcript = join(pd, "session.jsonl");
-    const line = (uuid: string, input: number) => JSON.stringify({
-      uuid, timestamp: "t", type: "assistant",
-      message: { role: "assistant", model: "opus", usage: { input_tokens: input, output_tokens: 0 } },
-    });
+    const line = (uuid: string, input: number) => callLine(uuid, input);
     writeFileSync(transcript, `${line("a", 10)}\n${line("b", 20)}\n`);
     const sub = join(pd, "session", "subagents");
     mkdirSync(sub, { recursive: true });
@@ -325,5 +330,29 @@ describe("t403 - which audit numbers the visit, and when", () => {
     appendFileSync(transcript, `${line("d", 1)}\n`);
     foldTranscriptIntoLedger(pd, transcript, null, "flush-all");
     expect(_auditVisitReadsForTest() - before).toBe(0);
+  });
+
+  test("a group held during visit 1 is booked to visit 1 after the stage restarts", () => {
+    const pd = mkProject();
+    seedStageStarted(pd, ["requirements-analysis"]);
+    const transcript = join(pd, "session.jsonl");
+    writeFileSync(transcript, `${callLine("a", 40, "m1")}\n`);
+    foldTranscriptIntoLedger(pd, transcript, "requirements-analysis", "holdback");
+    // The person goes back to the stage before the held call is closed.
+    seedStageStarted(pd, ["requirements-analysis"]);
+    foldTranscriptIntoLedger(pd, transcript, "requirements-analysis", "flush-all");
+    const byStage = loadLedger(pd).workflows[intentUsageKey(pd)].byStage;
+    expect(Object.keys(byStage)).toEqual(["requirements-analysis#1"]);
+    expect(byStage["requirements-analysis#1"].totals.tokens.input).toBe(40);
+  });
+
+  test("a group held with no stage stays out of every stage when it folds", () => {
+    const pd = mkProject();
+    const transcript = join(pd, "session.jsonl");
+    writeFileSync(transcript, `${callLine("a", 40, "m1")}\n`);
+    foldTranscriptIntoLedger(pd, transcript, null, "holdback");
+    foldTranscriptIntoLedger(pd, transcript, "requirements-analysis", "flush-all");
+    const workflow = loadLedger(pd).workflows[intentUsageKey(pd)];
+    expect([workflow.totals.tokens.input, Object.keys(workflow.byStage)]).toEqual([40, []]);
   });
 });
