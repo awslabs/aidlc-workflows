@@ -7,13 +7,13 @@ Ratios: $1.92/approved stage · rework 0% of USD
 
 ## By phase
 
-| Phase | Stages | Time | Tokens in/out | USD | Reviews | Rework | Human turns |
+| Phase | Stages | Time | Tokens in/out | USD | Reviews | Revisions | Human turns |
 |---|---|---|---|---|---|---|---|
 | Construction | 2 | 1h30m | 497.9k / 34.2k | $1.92 | 1 | 0 | 1 |
 
 ## By stage
 
-| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Rework | Artifacts | Human turns |
+| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts | Human turns |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Construction | Code Generation | aidlc-developer-agent | 1 | approved | 1h30m | $1.90 | — | 1 | 0 | 1 | 1 |
 | Construction | Build and Test | aidlc-quality-agent | 1 | in progress | — | $0.02 | — | 0 | 0 | 1 | 0 |

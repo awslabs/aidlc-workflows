@@ -7,13 +7,13 @@ Ratios: 13.0 credits/unit · 6.5 credits/approved stage · rework 19% of credits
 
 ## By phase
 
-| Phase | Stages | Time | Credits | Reviews | Rework | Human turns |
+| Phase | Stages | Time | Credits | Reviews | Revisions | Human turns |
 |---|---|---|---|---|---|---|
 | Inception | 2 | 2h5m | 13.0 | 2 | 2 | 2 |
 
 ## By stage
 
-| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Rework | Artifacts | Human turns |
+| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts | Human turns |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Inception | Requirements Analysis | aidlc-product-agent | 2 | approved | 50m | 6.0 cr | 2.5 cr | 1 | 1 | 2 | 2 |
 | Inception | Application Design | aidlc-architect-agent | 1 | approved | 1h15m | 4.5 cr | — | 1 | 1 | 2 | 0 |
@@ -24,7 +24,7 @@ Ratios: 13.0 credits/unit · 6.5 credits/approved stage · rework 19% of credits
 |---|---|---|
 | aidlc-architect-agent | 1 | 4.0 |
 | aidlc-product-agent | 1 | 8.5 |
-| conductor | 1 | 0.5 |
+| conductor | — | 0.5 |
 
 Sub-agent runs (no credit figure of their own): aidlc-architecture-reviewer-agent ×2, 4m
 

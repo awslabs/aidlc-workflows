@@ -56,7 +56,7 @@ type Cost = {
 
 type Outcome = "approved" | "skipped" | "in progress";
 type Visit = { start: number | null; end: number | null; outcome: Outcome };
-type StageFacts = { visits: Visit[]; reviews: number; rework: number; artifacts: number; humanTurns: number };
+type StageFacts = { visits: Visit[]; reviews: number; revisions: number; artifacts: number; humanTurns: number };
 
 type RunFacts = {
   stages: Map<string, StageFacts>;
@@ -132,7 +132,7 @@ function collectFacts(events: AuditShardEvent[]): RunFacts {
   const stageOf = (slug: string): StageFacts => {
     let f = facts.stages.get(slug);
     if (!f) {
-      f = { visits: [], reviews: 0, rework: 0, artifacts: 0, humanTurns: 0 };
+      f = { visits: [], reviews: 0, revisions: 0, artifacts: 0, humanTurns: 0 };
       facts.stages.set(slug, f);
     }
     return f;
@@ -176,7 +176,9 @@ function collectFacts(events: AuditShardEvent[]): RunFacts {
     if (!slug) continue;
     const f = stageOf(slug);
     if (e.event === "REVIEW_COMPLETED") f.reviews++;
-    else if (e.event === "GATE_REJECTED" || e.event === "STAGE_REVISING") f.rework++;
+    // A gate rejection writes GATE_REJECTED and STAGE_REVISING together, and
+    // every revision round starts with STAGE_REVISING, so it alone counts one.
+    else if (e.event === "STAGE_REVISING") f.revisions++;
     else if (e.event === "ARTIFACT_CREATED") f.artifacts++;
     else if (e.event === "HUMAN_TURN") f.humanTurns++;
   }
@@ -236,7 +238,7 @@ type StageRow = {
   slug: string;
   name: string;
   phase: string;
-  lead: string;
+  lead: string | null;
   visits: number;
   outcome: string;
   ms: number;
@@ -285,7 +287,7 @@ export function buildRunReport(input: RunReportInput): string {
       slug,
       name: g?.name ?? slug,
       phase: g?.phase ?? "",
-      lead: g?.lead_agent ?? "—",
+      lead: g?.lead_agent ?? null,
       visits: Math.max(f?.visits.length ?? 0, ...buckets.map((b) => b.visit)),
       outcome: lastVisit?.outcome ?? "—",
       ms: stageMs(f),
@@ -342,19 +344,32 @@ export function buildRunReport(input: RunReportInput): string {
   out.push(`Output: ${output.join(", ")}`);
 
   // A USD ratio over a partly unpriced cost would understate it, so USD ratios
-  // appear only when every token was priced.
+  // appear only when every token was priced. In a run with both currencies
+  // each one paid for different stages: a currency's per-stage ratio divides by
+  // the approved stages that recorded it, and per-unit is left out because a
+  // unit's work cannot be split between the currencies.
   const ratios: string[] = [];
-  const perCurrency = (total: number, stageAll: number, stageRework: number, fmt: (n: number) => string, unit: string) => {
-    if (total > 0 && facts.units > 0) ratios.push(`${fmt(total / facts.units)}/unit`);
-    if (total > 0 && approved > 0) ratios.push(`${fmt(total / approved)}/approved stage`);
+  const perCurrency = (
+    total: number,
+    stageAll: number,
+    stageRework: number,
+    recorded: (c: Cost) => boolean,
+    fmt: (n: number) => string,
+    unit: string,
+  ) => {
+    const approvedHere = rows.filter((r) => r.outcome === "approved" && recorded(addCost(r.first, r.rework))).length;
+    if (total > 0 && facts.units > 0 && !(showCredits && showTokens)) ratios.push(`${fmt(total / facts.units)}/unit`);
+    if (total > 0 && approvedHere > 0) ratios.push(`${fmt(total / approvedHere)}/approved stage`);
     if (stageAll > 0) ratios.push(`rework ${Math.round((100 * stageRework) / stageAll)}% of ${unit}`);
   };
   const reworkTotal = rows.reduce((acc, r) => addCost(acc, r.rework), emptyCost());
   if (showCredits) {
-    perCurrency(runCost.credits, stageTotal.credits, reworkTotal.credits, (n) => `${fmtCredits(n)} credits`, "credits");
+    const fmt = (n: number) => `${fmtCredits(n)} credits`;
+    perCurrency(runCost.credits, stageTotal.credits, reworkTotal.credits, (c) => c.hasCredits, fmt, "credits");
   }
   if (showTokens && !runCost.unpriced) {
-    perCurrency(runCost.usd, stageTotal.usd, reworkTotal.usd, (n) => `$${n.toFixed(2)}`, "USD");
+    const fmt = (n: number) => `$${n.toFixed(2)}`;
+    perCurrency(runCost.usd, stageTotal.usd, reworkTotal.usd, (c) => c.hasTokens, fmt, "USD");
   }
   if (ratios.length) out.push(`Ratios: ${ratios.join(" · ")}`);
 
@@ -369,7 +384,7 @@ export function buildRunReport(input: RunReportInput): string {
     ...(showCredits ? ["Credits"] : []),
     ...(showTokens ? ["Tokens in/out", "USD"] : []),
     "Reviews",
-    "Rework",
+    "Revisions",
     "Human turns",
   ];
   const phaseRows: string[][] = [];
@@ -385,7 +400,7 @@ export function buildRunReport(input: RunReportInput): string {
       ...(showCredits ? [fmtCreditsOf(c)] : []),
       ...(showTokens ? [fmtTokens(c), fmtUsd(c)] : []),
       String(count((f) => f.reviews)),
-      String(count((f) => f.rework)),
+      String(count((f) => f.revisions)),
       String(count((f) => f.humanTurns)),
     ]);
   }
@@ -402,7 +417,7 @@ export function buildRunReport(input: RunReportInput): string {
     "Time",
     ...(showCost ? ["Cost (first visit)", "Cost (rework)"] : []),
     "Reviews",
-    "Rework",
+    "Revisions",
     "Artifacts",
     "Human turns",
   ];
@@ -410,37 +425,40 @@ export function buildRunReport(input: RunReportInput): string {
   const stageRows = rows.map((r) => [
     capitalize(r.phase) || "—",
     r.name,
-    r.lead,
+    r.lead ?? "—",
     String(r.visits),
     r.outcome,
     fmtDuration(r.ms),
     ...(showCost ? [stageCell(r.first), r.visits >= 2 ? stageCell(r.rework) : "—"] : []),
     String(r.facts?.reviews ?? 0),
-    String(r.facts?.rework ?? 0),
+    String(r.facts?.revisions ?? 0),
     String(r.facts?.artifacts ?? 0),
     String(r.facts?.humanTurns ?? 0),
   ]);
   out.push("", "## By stage", "", ...table(stageHeaders, stageRows));
 
-  // By agent. The chat thread (`main` on Claude) and Kiro's credits (already
-  // keyed by the lead agent, or `conductor`) are the lead agent's work; any
-  // other Claude agent type is a sub-agent with its own tokens and USD.
-  const leads = new Map<string, { slugs: Set<string>; cost: Cost }>();
-  const subs = new Map<string, { slugs: Set<string>; cost: Cost }>();
+  // By agent. The chat thread (`main` on Claude) is the stage's lead agent's
+  // work, and Kiro credits arrive already keyed by the lead agent (or
+  // `conductor`); any other Claude agent type is a sub-agent with its own
+  // tokens and USD. "Stages led" comes from the graph's lead_agent alone, so
+  // `conductor` keeps its own credits without claiming a stage it did not lead.
+  type AgentEntry = { slugs: Set<string>; cost: Cost };
+  const leads = new Map<string, AgentEntry>();
+  const subs = new Map<string, AgentEntry>();
   const activity = new Map<string, { runs: number; ms: number }>();
-  const credit = (into: Map<string, { slugs: Set<string>; cost: Cost }>, name: string, slug: string, c: Cost | null) => {
+  const credit = (into: Map<string, AgentEntry>, name: string, slug: string | null, c: Cost | null) => {
     const entry = into.get(name) ?? { slugs: new Set<string>(), cost: emptyCost() };
-    entry.slugs.add(slug);
+    if (slug) entry.slugs.add(slug);
     if (c) entry.cost = addCost(entry.cost, c);
     into.set(name, entry);
   };
   for (const r of rows) {
-    if (r.lead !== "—") credit(leads, r.lead, r.slug, null);
+    if (r.lead) credit(leads, r.lead, r.slug, null);
     for (const b of bucketsBySlug.get(r.slug) ?? []) {
       for (const [key, t] of Object.entries(b.bucket.byAgent)) {
         const c = costOf(t, b.unpriced);
-        if (key === "main") credit(leads, r.lead, r.slug, c);
-        else if (!hasTokens(t) && t.credits > 0) credit(leads, key, r.slug, c);
+        if (key === "main") credit(leads, r.lead ?? "(no lead agent)", null, c);
+        else if (!hasTokens(t) && t.credits > 0) credit(leads, key, null, c);
         else if (hasTokens(t) || t.credits > 0) credit(subs, key, r.slug, c);
       }
       for (const [name, a] of Object.entries(b.bucket.subAgents)) {
@@ -462,7 +480,7 @@ export function buildRunReport(input: RunReportInput): string {
     ...(showTokens ? [fmtUsd(c), fmtTokens(c)] : []),
   ];
   const byName = <T>(m: Map<string, T>) => [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const agentRows = byName(leads).map(([name, e]) => [name, String(e.slugs.size), ...agentCells(e.cost)]);
+  const agentRows = byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...agentCells(e.cost)]);
   out.push("", "## By agent", "", ...table(agentHeaders, agentRows));
   if (subs.size) {
     const subHeaders = ["Sub-agent", "Stages", ...agentHeaders.slice(2)];

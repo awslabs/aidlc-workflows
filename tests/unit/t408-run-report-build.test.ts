@@ -98,6 +98,7 @@ function kiroEvents(): AuditShardEvent[] {
     ev("ARTIFACT_CREATED", "2026-11-17T11:40:00Z"),
     ev("ARTIFACT_CREATED", "2026-11-17T11:50:00Z"),
     ev("GATE_REJECTED", "2026-11-17T12:10:00Z", { Stage: "application-design" }),
+    ev("STAGE_REVISING", "2026-11-17T12:10:00Z", { Stage: "application-design" }),
     ev("REVIEW_COMPLETED", "2026-11-17T12:20:00Z", { Stage: "application-design" }),
     ev("STAGE_COMPLETED", "2026-11-17T12:45:00Z", { Stage: "application-design" }),
     ev("UNIT_COMPLETED", "2026-11-17T12:50:00Z"),
@@ -264,6 +265,39 @@ describe("t408 buildRunReport", () => {
     usage.byStage["application-design#1"].migrated = true;
     const out = buildRunReport({ ...kiroInput(), usage });
     expect(out).toContain("Earlier visits combined: Application Design");
+  });
+
+  test("conductor keeps its credits but leads no stage", () => {
+    const out = buildRunReport(kiroInput());
+    expect(out).toContain("| conductor | — | 0.5 |");
+    expect(out).toContain("| aidlc-architect-agent | 1 | 4.0 |");
+  });
+
+  test("main usage on a stage outside the graph has no lead agent", () => {
+    const main = totals({ input: 1_000, output: 500, usd: 0.1 });
+    const out = buildRunReport({
+      ...claudeInput(),
+      events: [
+        ev("STAGE_STARTED", "2026-11-17T09:00:00Z", { Stage: "custom-stage" }),
+        ev("STAGE_COMPLETED", "2026-11-17T09:10:00Z", { Stage: "custom-stage" }),
+      ],
+      usage: aggregate({ "custom-stage#1": bucket({ main }, { "opus-5-5": main }) }),
+    });
+    expect(out).toContain("| (no lead agent) | — | $0.10 |");
+    expect(out.slice(out.indexOf("## By agent"))).not.toMatch(/^\| — \|/m);
+  });
+
+  test("mixed run ratios divide each currency by its own stages and skip per-unit", () => {
+    const ratios = buildRunReport(mixedInput()).split("\n").find((l) => l.startsWith("Ratios:")) ?? "";
+    expect(ratios).toContain("3.2 credits/approved stage");
+    expect(ratios).toContain("$0.75/approved stage");
+    expect(ratios).not.toContain("/unit");
+  });
+
+  test("one gate rejection counts as one revision", () => {
+    const out = buildRunReport(kiroInput());
+    expect(out).not.toContain("| Rework |");
+    expect(out).toMatch(/\| Application Design \| aidlc-architect-agent \| 1 \| approved \| 1h15m \| 4\.5 cr \| — \| 1 \| 1 \|/);
   });
 
   test("deterministic", () => {
