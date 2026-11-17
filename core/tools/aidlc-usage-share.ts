@@ -11,8 +11,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ensureCloneId, recordDir, recordHookDrop, writeFileAtomic } from "./aidlc-lib.ts";
 import {
-  intentUsageKey,
   loadLedger,
+  usageRecordLocation,
   usageTrackingDisabled,
   type StageBucket,
   type Totals,
@@ -25,8 +25,12 @@ export type UsageShare = {
   usage: UsageAggregate;
 };
 
-export function usageShareDir(projectDir: string): string | null {
-  const dir = recordDir(projectDir);
+// Shares live in the record the session is bound to, not the default
+// selection, so a chat on a non-default intent writes and reads one folder.
+export function usageShareDir(projectDir: string, sessionId?: string): string | null {
+  const { location } = usageRecordLocation(projectDir, sessionId);
+  if (location === null) return null;
+  const dir = recordDir(projectDir, location.intent || undefined, location.space);
   return dir === null ? null : join(dir, "usage");
 }
 
@@ -97,10 +101,29 @@ function totalsNumbers(t: Totals): number[] {
   return [t.tokens.input, t.tokens.output, t.tokens.cacheCreate5m, t.tokens.cacheCreate1h, t.tokens.cacheRead, t.usd, t.credits];
 }
 
+const TOKEN_FIELDS = ["input", "output", "cacheCreate5m", "cacheCreate1h", "cacheRead"] as const;
+
+// A hand-edited or half-merged share must be skipped whole: one missing field
+// would otherwise turn the whole run's sum into NaN.
 function isTotals(v: unknown): v is Totals {
   const t = v as Totals | null;
-  return t !== null && typeof t === "object" && t.tokens !== null && typeof t.tokens === "object" &&
-    typeof t.usd === "number" && typeof t.credits === "number";
+  if (t === null || typeof t !== "object" || t.tokens === null || typeof t.tokens !== "object") return false;
+  return TOKEN_FIELDS.every((f) => Number.isFinite(t.tokens[f])) &&
+    Number.isFinite(t.usd) && Number.isFinite(t.credits);
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function isTotalsMap(v: unknown): boolean {
+  return isObject(v) && Object.values(v).every(isTotals);
+}
+
+function isBucket(v: unknown): boolean {
+  const b = v as StageBucket | null;
+  return isObject(b) && isTotals(b.totals) && isTotalsMap(b.byModel) && isTotalsMap(b.byAgent) &&
+    (b.subAgents === undefined || isObject(b.subAgents));
 }
 
 function parseShare(text: string): UsageShare | null {
@@ -109,8 +132,8 @@ function parseShare(text: string): UsageShare | null {
     if (raw === null || typeof raw !== "object" || raw.schemaVersion !== 1) return null;
     if (typeof raw.workflowKey !== "string") return null;
     const u = raw.usage as UsageAggregate | undefined;
-    if (!u || !isTotals(u.totals) || typeof u.byStage !== "object" || u.byStage === null ||
-      typeof u.byModel !== "object" || typeof u.byAgent !== "object") return null;
+    if (!u || !isTotals(u.totals) || !isObject(u.byStage) || !Object.values(u.byStage).every(isBucket) ||
+      !isTotalsMap(u.byModel) || !isTotalsMap(u.byAgent)) return null;
     return raw as UsageShare;
   } catch {
     return null;
@@ -120,18 +143,21 @@ function parseShare(text: string): UsageShare | null {
 export function writeUsageShare(
   projectDir: string,
   workflowKey?: string,
+  sessionId?: string,
 ): "written" | "unchanged" | "kept-larger" | "skipped" {
   try {
     if (usageTrackingDisabled()) return "skipped";
-    const dir = usageShareDir(projectDir);
+    const dir = usageShareDir(projectDir, sessionId);
     if (dir === null) return "skipped";
-    const key = workflowKey ?? intentUsageKey(projectDir);
+    const key = workflowKey ?? usageRecordLocation(projectDir, sessionId).key;
     const workflow = loadLedger(projectDir).workflows[key];
     if (!workflow) return "skipped";
     const { totals, byStage, byModel, byAgent } = workflow;
     const share: UsageShare = { schemaVersion: 1, workflowKey: key, usage: { totals, byStage, byModel, byAgent } };
     const path = join(dir, `${ensureCloneId(projectDir)}.json`);
     const bytes = serializeShare(share);
+    // Read-compare-write is not locked: two flushes of one clone can race, but
+    // the write is an atomic rename and the next flush rewrites the larger ledger.
     if (existsSync(path)) {
       const existingText = readFileSync(path, "utf-8");
       if (existingText === bytes) return "unchanged";
@@ -163,12 +189,12 @@ function emptyAggregate(): UsageAggregate {
   return { totals, byStage: {}, byModel: {}, byAgent: {} };
 }
 
-export function readRunUsage(projectDir: string): UsageAggregate {
+export function readRunUsage(projectDir: string, sessionId?: string): UsageAggregate {
   let sum = emptyAggregate();
   try {
-    const dir = usageShareDir(projectDir);
+    const dir = usageShareDir(projectDir, sessionId);
     if (dir === null || !existsSync(dir)) return sum;
-    const key = intentUsageKey(projectDir);
+    const key = usageRecordLocation(projectDir, sessionId).key;
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
       try {
         const share = parseShare(readFileSync(join(dir, name), "utf-8"));

@@ -15,16 +15,18 @@ import {
   intentUsageKey,
   ledgerPath,
   loadLedger,
+  updateLedger,
   type UsageAggregate,
+  type UsageRow,
 } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
-import { ensureCloneId, hooksHealthDir } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { createIntent, ensureCloneId, hooksHealthDir, writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   mergeAggregates,
   readRunUsage,
   usageShareDir,
   writeUsageShare,
 } from "../../dist/claude/.claude/tools/aidlc-usage-share.ts";
-import { cleanupTestProject, createTestProject, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
+import { cleanupTestProject, createTestProject, DEFAULT_RECORD_DIR, intentsDirOf, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
 
 const projects: string[] = [];
 const savedKill = process.env.AIDLC_DISABLE_USAGE_TRACKING;
@@ -144,6 +146,46 @@ describe("t405 - usage share", () => {
     expect(mergeAggregates(a, agg(2)).byStage["build#1"].migrated).toBeUndefined();
   });
 
+  test("skips a share with a missing token field or a bucket without byModel", () => {
+    const pd = mk();
+    const dir = usageShareDir(pd) as string;
+    mkdirSync(dir, { recursive: true });
+    const key = intentUsageKey(pd);
+    const put = (name: string, usage: unknown) =>
+      writeFileSync(join(dir, name), JSON.stringify({ schemaVersion: 1, workflowKey: key, usage }));
+    put("good.json", agg(10));
+    const noField = agg(500);
+    delete (noField.totals.tokens as Partial<typeof noField.totals.tokens>).cacheRead;
+    put("nofield.json", noField);
+    const noByModel = agg(700) as unknown as { byStage: Record<string, Record<string, unknown>> };
+    delete noByModel.byStage["build#1"].byModel;
+    put("nobymodel.json", noByModel);
+    const sum = readRunUsage(pd);
+    expect(sum.totals.tokens.input).toBe(10);
+    expect(Number.isFinite(sum.totals.usd)).toBe(true);
+  });
+
+  test("a session bound to another intent writes and reads that intent's record", () => {
+    const pd = mk();
+    const session = "s405-bound";
+    const other = createIntent(pd, "other-work", "default", "feature");
+    const otherDir = join(intentsDirOf(pd), other.dirName);
+    writeFileSync(join(otherDir, "aidlc-state.md"), "- **Current Stage**: requirements-analysis\n");
+    writeSessionBinding(pd, session, "default", other.dirName, "switch");
+    const callRow: UsageRow = {
+      uuid: "u1", msgId: "", timestamp: "t", model: "opus", isSidechain: false,
+      sourceKey: "main", agentId: null, agentType: "main", counts: tokens(77), usd: null,
+    };
+    updateLedger(pd, [callRow], null, { sessionId: session });
+    expect(writeUsageShare(pd, undefined, session)).toBe("written");
+    const files = readdirSync(join(otherDir, "usage"));
+    expect(files).toEqual([`${ensureCloneId(pd)}.json`]);
+    expect(existsSync(join(intentsDirOf(pd), DEFAULT_RECORD_DIR, "usage"))).toBe(false);
+    expect(readRunUsage(pd, session).totals.tokens.input).toBe(77);
+    writeSessionBinding(pd, "s405-home", "default", DEFAULT_RECORD_DIR, "switch");
+    expect(readRunUsage(pd, "s405-home").totals.tokens.input).toBe(0);
+  });
+
   test("kill switch", () => {
     const pd = mk();
     seed(pd, agg(100));
@@ -181,5 +223,48 @@ describe("t405 - Stop turn-end flush", () => {
     const share = JSON.parse(readFileSync(join(dir, files[0]), "utf-8"));
     expect(share.usage.totals.tokens.input).toBe(123);
     expect(JSON.stringify(share)).not.toContain(transcript);
+  });
+});
+
+describe("t405 - fold-usage hook write path", () => {
+  function foldHook(pd: string, event: string, command: string) {
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: pd, AIDLC_PROJECT_DIR: pd, AIDLC_HARNESS_NAME: "claude" };
+    delete env.AIDLC_DISABLE_USAGE_TRACKING;
+    const transcript = join(pd, `transcript-${event}.jsonl`);
+    const call = {
+      uuid: "f1", timestamp: "2026-11-17T10:00:00Z", type: "assistant",
+      message: { id: "mf1", role: "assistant", model: "claude-opus-4-5", usage: { input_tokens: 55, output_tokens: 1 }, content: [{ type: "text", text: "x" }] },
+    };
+    writeFileSync(transcript, `${JSON.stringify(call)}\n`);
+    return spawnSync(process.execPath, [join(pd, ".claude", "tools", "aidlc.ts"), "engine", "hook", "fold-usage"], {
+      cwd: pd, encoding: "utf-8", env,
+      input: JSON.stringify({
+        hook_event_name: event, session_id: "s405f", transcript_path: transcript,
+        tool_name: "Bash", tool_input: { command },
+      }),
+    });
+  }
+  function shareFiles(pd: string): string[] {
+    const dir = usageShareDir(pd) as string;
+    return existsSync(dir) ? readdirSync(dir) : [];
+  }
+
+  test("a lifecycle-boundary PreToolUse leaves a share and prints nothing", () => {
+    const pd = setupIntegrationProject({ withState: "state-mid-inception.md", stripEnvScope: true });
+    projects.push(pd);
+    const result = foldHook(pd, "PreToolUse", "bun .claude/tools/aidlc-orchestrate.ts report --stage x");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(shareFiles(pd).length).toBe(1);
+  });
+
+  test("a normal PreToolUse folds but writes no share", () => {
+    const pd = setupIntegrationProject({ withState: "state-mid-inception.md", stripEnvScope: true });
+    projects.push(pd);
+    const result = foldHook(pd, "PreToolUse", "ls");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(Object.keys(loadLedger(pd).workflows).length).toBe(1);
+    expect(shareFiles(pd).length).toBe(0);
   });
 });

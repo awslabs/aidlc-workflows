@@ -883,6 +883,19 @@ export function intentUsageKey(
   return resolveUsageRecord(projectDir, sessionId).key;
 }
 
+// The workflow key and the record folder (space + intent dir name, "" for the
+// legacy flat record) a session's usage is booked to, from the one resolver the
+// fold uses. The committed usage share goes through it so it is written where
+// the same session's report reads it back. `location` is null when the key
+// names a record this checkout cannot find.
+export function usageRecordLocation(
+  projectDir: string,
+  sessionId?: string,
+): { key: string; location: { space: string; intent: string } | null } {
+  const record = resolveUsageRecord(projectDir, sessionId);
+  return { key: record.key, location: record.audit() };
+}
+
 // The stage-visit key a bucket is stored under: `<slug>#<visit>`.
 export function stageVisitKey(slug: string, visit: number): string {
   return `${slug}#${visit}`;

@@ -165,11 +165,8 @@ export async function run(input: string): Promise<number> {
   // change this hook's output or exit code.
   if (foldMode === "flush-all") {
     try {
-      const [{ writeUsageShare }, { intentUsageKey }] = await Promise.all([
-        import("../tools/aidlc-usage-share.ts"),
-        import("../tools/aidlc-usage.ts"),
-      ]);
-      writeUsageShare(projectDir, intentUsageKey(projectDir, sessionId || undefined));
+      const { writeUsageShare } = await import("../tools/aidlc-usage-share.ts");
+      writeUsageShare(projectDir, undefined, sessionId || undefined);
     } catch (e) {
       try {
         const { recordHookDrop } = await import("../tools/aidlc-lib.ts");
