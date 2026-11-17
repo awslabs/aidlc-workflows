@@ -104,11 +104,14 @@ aidlc/spaces/<space>/intents/<YYMMDD>-<label>/   # one record dir per intent
 and agent cost (tokens and USD on Claude Code, credits on Kiro, with no cost
 columns when usage tracking is off or the harness records none) set against
 what it produced (time, outcome, reviews, revisions, units, artifacts, sensor
-results, human turns). AI-DLC rewrites it after each stage completes, at the end of the
-workflow, and at the end of each Kiro turn; `/aidlc --run-report` writes it on
-demand. Its costs are the sum of every file in `usage/`, one per clone, so a
-teammate's clone sees the whole run, not only its own share. Neither file
-holds a user or host name. See
+results, human turns). AI-DLC rewrites it after each stage completes, at the
+end of the workflow, and at the end of each turn; `/aidlc --run-report` writes
+it on demand. Its costs are the sum of every file in `usage/`, one per clone,
+so a teammate's clone sees the whole run, not only its own share. Neither file
+holds a user or host name. Two clones that both committed the report can meet
+a merge conflict in `run-report.md`: take either side and run
+`/aidlc --run-report` to write it again from what the merge holds. The files in
+`usage/` never conflict, since each clone writes only its own. See
 [Token Usage and Cost Tracking](../reference/06-hooks-and-tools.md#token-usage-and-cost-tracking).
 
 Inside a stage folder are the stage's artifacts, its questions file, its

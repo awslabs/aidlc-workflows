@@ -553,6 +553,10 @@ function headerSection(m: ReportModel): string[] {
   return out;
 }
 
+// A stage the phase worked: one with a visit that was not only a skip.
+const worked = (r: StageRow): boolean =>
+  r.visits > 0 && !(r.facts?.visits.length && r.facts.visits.every((v) => v.outcome === "skipped"));
+
 // Human turns carry no stage of their own, so the column appears only when
 // some stage has one.
 const showHumanTurns = (m: ReportModel): boolean => m.rows.some((r) => (r.facts?.humanTurns ?? 0) > 0);
@@ -582,7 +586,7 @@ function phaseSection(m: ReportModel): string[] {
     const count = (pick: (f: StageFacts) => number) => inPhase.reduce((acc, r) => acc + (r.facts ? pick(r.facts) : 0), 0);
     body.push([
       capitalize(phase) || "—",
-      String(inPhase.length),
+      String(inPhase.filter(worked).length),
       fmtDuration(inPhase.reduce((acc, r) => acc + r.ms, 0)),
       ...(m.showCredits ? [fmtCreditsOf(c)] : []),
       ...(m.showTokens ? [fmtTokens(c), fmtUsd(c)] : []),

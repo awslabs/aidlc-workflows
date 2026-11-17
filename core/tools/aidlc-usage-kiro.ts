@@ -31,6 +31,8 @@ import {
 import { writeUsageShare } from "./aidlc-usage-share.ts";
 import { writeRunReportSafely } from "./aidlc-run-report.ts";
 
+const KIRO_DELEGATION_WRAPPER = "sub-agent";
+
 export type KiroTurnUsage = {
   turnId: string;
   credits: number;
@@ -125,7 +127,11 @@ export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): Kir
     } else if (type === "sub_agent_start") {
       const id = nonEmptyString(field(payload, "subSessionId"));
       const name = nonEmptyString(field(payload, "subAgentName"));
-      if (id !== null && name !== null && Number.isFinite(at)) starts.set(id, { name, at });
+      // Kiro wraps each delegation in a generic `sub-agent` row around the
+      // named sub-agent it runs; counting it would list every run twice.
+      if (id !== null && name !== null && name !== KIRO_DELEGATION_WRAPPER && Number.isFinite(at)) {
+        starts.set(id, { name, at });
+      }
     } else if (type === "sub_agent_complete") {
       const id = nonEmptyString(field(payload, "subSessionId"));
       const begun = id === null ? undefined : starts.get(id);

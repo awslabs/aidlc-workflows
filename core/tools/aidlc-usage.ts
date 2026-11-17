@@ -1098,14 +1098,28 @@ function normalizeByStage(
     } else {
       bucket = emptyStageBucket();
     }
-    if (fromV3) {
-      bucket.migrated = true;
-      out[stageVisitKey(key, 1)] = bucket;
-    } else {
-      out[key] = bucket;
-    }
+    // A key that is already a visit key came from a v4 ledger an older release
+    // wrote back as v3; suffixing it again would make `slug#1#1`. A slug key
+    // that lands on a visit key already there adds to it.
+    const isVisitKey = /#\d+$/.test(key);
+    if (fromV3 && !isVisitKey) bucket.migrated = true;
+    const target = fromV3 && !isVisitKey ? stageVisitKey(key, 1) : key;
+    const existing = out[target];
+    out[target] = existing ? mergeStageBucket(existing, bucket) : bucket;
   }
   return out;
+}
+
+function mergeStageBucket(into: StageBucket, from: StageBucket): StageBucket {
+  addTotalsInto(into.totals, from.totals);
+  addTotalsMapInto(into.byModel, from.byModel);
+  addTotalsMapInto(into.byAgent, from.byAgent);
+  for (const [name, a] of Object.entries(from.subAgents)) {
+    const acc = into.subAgents[name] ?? { runs: 0, ms: 0 };
+    into.subAgents[name] = { runs: acc.runs + a.runs, ms: acc.ms + a.ms };
+  }
+  if (from.migrated) into.migrated = true;
+  return into;
 }
 
 function normalizeUsageAggregate(raw: unknown, fromV3: boolean): UsageAggregate {

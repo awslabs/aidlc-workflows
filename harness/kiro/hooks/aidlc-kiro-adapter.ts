@@ -362,8 +362,8 @@ const childCwd = process.env.AIDLC_PROJECT_DIR ? projectDir : process.cwd();
 // --- verb-intercept: the deterministic terminal-command seam (userPromptSubmit) ---
 //
 // A `/aidlc` command that leads with a workspace navigation verb
-// (space/space-create/intent) or a read-only utility flag (--status/--doctor/
-// --help/--version) is TERMINAL — it maps 1:1 to an aidlc-utility.ts subcommand
+// (space/space-create/intent) or a read-only utility flag (--status/
+// --run-report/--doctor/--help/--version) is TERMINAL — it maps 1:1 to an aidlc-utility.ts subcommand
 // and carries no workflow work. Over an ACTIVE workflow the live conductor is
 // unreliable at honouring these: under accumulated session context it runs a
 // bare `next` and advances the active intent (verb dropped) or rolls into the

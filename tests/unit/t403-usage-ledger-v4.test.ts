@@ -216,6 +216,36 @@ describe("t403 - v3 migration", () => {
     expect(ledger.cursors["/t.jsonl"].pending?.stageKey).toBe("intent-capture#1");
   });
 
+  test("a ledger an older release wrote back as v3 keeps its visit keys", () => {
+    // A v4 ledger read and written again by a v3 release keeps its `#n` keys
+    // under schemaVersion 3, beside the slug keys that release books to.
+    const pd = mkProject();
+    const v3 = (input: number) => ({
+      totals: { tokens: tokens(input), usd: 0 },
+      byModel: {},
+      byAgent: { main: { tokens: tokens(input), usd: 0 } },
+    });
+    const byStage = { "intent-capture#1": v3(100), "intent-capture#2": v3(30), "intent-capture": v3(5) };
+    writeLedger(pd, {
+      schemaVersion: 3,
+      cursors: {},
+      totals: { tokens: tokens(135), usd: 0 },
+      byStage,
+      byModel: {},
+      byAgent: {},
+      workflows: { w: { totals: { tokens: tokens(135), usd: 0 }, byStage, byModel: {}, byAgent: {}, sessions: {} } },
+    });
+    const ledger = loadLedger(pd);
+    for (const agg of [ledger, ledger.workflows.w]) {
+      expect(Object.keys(agg.byStage).sort()).toEqual(["intent-capture#1", "intent-capture#2"]);
+      expect(agg.byStage["intent-capture#1"].totals.tokens.input).toBe(105);
+      expect(agg.byStage["intent-capture#1"].byAgent.main.tokens.input).toBe(105);
+      expect(agg.byStage["intent-capture#1"].migrated).toBe(true);
+      expect(agg.byStage["intent-capture#2"].totals.tokens.input).toBe(30);
+      expect(agg.byStage["intent-capture#2"].migrated).toBeUndefined();
+    }
+  });
+
   test("a pre-v3 ledger is still reset", () => {
     const pd = mkProject();
     writeLedger(pd, {

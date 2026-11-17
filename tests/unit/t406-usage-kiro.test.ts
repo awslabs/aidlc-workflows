@@ -30,10 +30,14 @@ afterEach(() => {
 
 const fixtureLines = readFileSync(FIXTURE, "utf-8").split("\n").filter(Boolean);
 // The first turn whole (rows up to its turn_end) and the second turn's rows.
-const TURN_1 = fixtureLines.slice(0, 8);
-const TURN_2_OPEN = fixtureLines.slice(8, 11);
-const TURN_2_SUMMARY = fixtureLines[11];
-const TURN_2_END = fixtureLines[12];
+const rowOf = (type: string, from = 0) => fixtureLines.findIndex((l, i) => i >= from && l.includes(`"type":"${type}"`));
+const TURN_1_END = rowOf("turn_end");
+const TURN_2_SUMMARY_AT = rowOf("usage_summary", TURN_1_END);
+const TURN_1 = fixtureLines.slice(0, TURN_1_END + 1);
+const TURN_1_SUMMARY = fixtureLines[rowOf("usage_summary")];
+const TURN_2_OPEN = fixtureLines.slice(TURN_1_END + 1, TURN_2_SUMMARY_AT);
+const TURN_2_SUMMARY = fixtureLines[TURN_2_SUMMARY_AT];
+const TURN_2_END = fixtureLines[TURN_2_SUMMARY_AT + 1];
 
 type Setup = { pd: string; home: string; record: string };
 
@@ -83,6 +87,14 @@ describe("t406 - Kiro usage", () => {
     expect(lastTurnStarted).toBe("turn-2");
   });
 
+  test("Kiro's generic wrapper around each delegation is not a sub-agent", () => {
+    // Kiro writes a `sub-agent` row (a tool-call id for its session) around the
+    // named sub-agent each delegation runs; only the named one is a sub-agent.
+    expect(readFileSync(FIXTURE, "utf-8")).toContain('"subAgentName":"sub-agent"');
+    const { turns } = readKiroUsage(FIXTURE, 0);
+    expect(turns.flatMap((t) => t.subAgents.map((a) => a.name))).not.toContain("sub-agent");
+  });
+
   test("rows with missing or renamed fields are skipped", () => {
     const s = setup(A, [
       "not json",
@@ -122,7 +134,7 @@ describe("t406 - Kiro usage", () => {
 
   test("a summary for another turn while one is open folds once", () => {
     // turn-1's summary arrives after turn-2 has started.
-    const turn1Summary = TURN_1[6];
+    const turn1Summary = TURN_1_SUMMARY;
     const s = setup(A, [...TURN_1.slice(0, 6), ...TURN_2_OPEN, turn1Summary]);
     expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
     expect(call(s, "foldKiroSession")).toBe(0);
@@ -137,7 +149,7 @@ describe("t406 - Kiro usage", () => {
   });
 
   test("a late summary after the next turn's own summary folds once", () => {
-    const turn1Summary = TURN_1[6];
+    const turn1Summary = TURN_1_SUMMARY;
     const s = setup(A, [...TURN_1.slice(0, 6), ...TURN_2_OPEN]);
     expect(call(s, "foldKiroSession")).toBe(0);
     appendFileSync(s.record, `${TURN_2_SUMMARY}\n${turn1Summary}\n`);

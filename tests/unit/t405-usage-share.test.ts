@@ -209,7 +209,7 @@ describe("t405 - usage share", () => {
 });
 
 describe("t405 - Stop turn-end flush", () => {
-  test("leaves a share file and keeps the hook silent", () => {
+  test("leaves a share file and the run report, and keeps the hook's output as it was", () => {
     const pd = setupIntegrationProject({ withState: "state-mid-inception.md", stripEnvScope: true });
     projects.push(pd);
     const transcript = join(pd, "transcript.jsonl");
@@ -231,6 +231,15 @@ describe("t405 - Stop turn-end flush", () => {
     const share = JSON.parse(readFileSync(join(dir, files[0]), "utf-8"));
     expect(share.usage.totals.tokens.input).toBe(123);
     expect(JSON.stringify(share)).not.toContain(transcript);
+    // The turn's tokens reach the report too, without a word on the hook's output.
+    const report = join(dirname(dir), "run-report.md");
+    expect(existsSync(report)).toBe(true);
+    expect(readFileSync(report, "utf-8")).toContain("(tokens 123 / 4)");
+    const quiet = spawnSync(process.execPath, [join(pd, ".claude", "tools", "aidlc.ts"), "engine", "hook", "continue-workflow"], {
+      cwd: pd, encoding: "utf-8", env: { ...env, AIDLC_DISABLE_USAGE_TRACKING: "1" },
+      input: JSON.stringify({ hook_event_name: "Stop", stop_hook_active: false, session_id: "s405", transcript_path: transcript }),
+    });
+    expect({ status: quiet.status, stdout: quiet.stdout }).toEqual({ status: result.status, stdout: result.stdout });
   });
 });
 

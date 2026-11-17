@@ -1218,7 +1218,7 @@ function loadStateFileIfPresent(projectDir: string): string | null {
   return bringStateUpToDate(projectDir, path, readFileSync(path, "utf-8"), selection.intent ?? undefined, selection.space);
 }
 
-// READ_ONLY_FLAGS (--status/--help/--doctor/--version) and the shared workspace
+// READ_ONLY_FLAGS (--status/--run-report/--help/--doctor/--version) and the shared workspace
 // parser (space/space-create/intent) are the terminal-command sources of truth
 // in aidlc-lib.ts, so the engine's `next` routing and any pre-LLM harness seam
 // (the Kiro userPromptSubmit dispatch) classify the same tokens identically.
@@ -4017,7 +4017,7 @@ function roleInWords(agent: string): string {
 //      STOP_HOOK_PROBE_ENV is set (aidlc-lib.ts). Without it the hook's own
 //      consultation would refresh the marker on every stop, the predicate would
 //      be permanently false, and the carve-out would be silently dead code.
-//   2. Read-only routing (--status / --doctor / --help / --version, and the
+//   2. Read-only routing (--status / --run-report / --doctor / --help / --version, and the
 //      workspace verbs). These carry no workflow intent, so counting them as
 //      engagement would make "what's my status?" a non-conversational turn.
 //      isEngineToolCall exempts the same read-only flags, so the two predicates
@@ -15615,8 +15615,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   }
 
   // Branch 1 — read-only utility flags dispatch FIRST, before any state
-  // inspection (SKILL.md absolute-precedence rule: --status/--help/--doctor/
-  // --version run even when a state file exists). The engine names the move as
+  // inspection (SKILL.md absolute-precedence rule: --status/--run-report/
+  // --help/--doctor/--version run even when a state file exists). The engine names the move as
   // a print directive; the conductor runs the matching tool and prints its
   // stdout verbatim. The directive NAMES THE EXACT command (the flag maps 1:1 to
   // an aidlc-utility.ts subcommand by stripping the leading `--`: --status→status,

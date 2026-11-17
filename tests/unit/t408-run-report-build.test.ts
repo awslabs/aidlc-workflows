@@ -492,6 +492,14 @@ describe("t408 buildRunReport", () => {
     expect(ratios({ ...claudeInput(), events: [] })).not.toContain("stage hour");
   });
 
+  test("a phase counts the stages it worked, not the ones it only skipped", () => {
+    const input = mixedInput();
+    input.events.push(ev("STAGE_SKIPPED", "2026-11-17T08:30:00Z", { Stage: "application-design" }));
+    const out = buildRunReport(input);
+    expect(out).toMatch(/^\| Inception \| 1 \| 45s \|/m);
+    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | 1 | skipped |");
+  });
+
   test("deterministic", () => {
     expect(buildRunReport(kiroInput())).toBe(buildRunReport(kiroInput()));
     expect(buildRunReport(mixedInput())).toBe(buildRunReport(mixedInput()));

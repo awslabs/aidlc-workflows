@@ -263,6 +263,7 @@ import {
   writeCurrentTranscriptPath,
 } from "../tools/aidlc-usage.ts";
 import { writeUsageShare } from "../tools/aidlc-usage-share.ts";
+import { writeRunReportSafely } from "../tools/aidlc-run-report.ts";
 import { currentStageSlugFromState } from "../tools/aidlc-record-core.ts";
 import { questionsFileHasPendingPlanApproval } from "./aidlc-plan-approval-guard.ts";
 import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
@@ -1812,8 +1813,12 @@ if (transcriptPath && transcriptFormat === "claude") {
       { sessionId },
     );
     // The turn-end flush is the last fold of a turn, so mirror it into the
-    // committed share; writeUsageShare records its own failures and never throws.
-    writeUsageShare(projectDir, undefined, sessionId || undefined);
+    // committed share, and when the share moved, into the run report, so the
+    // turn's cost reaches it as a Kiro turn's does. Both record their own
+    // failures and never throw or print.
+    if (writeUsageShare(projectDir, undefined, sessionId || undefined) === "written") {
+      writeRunReportSafely(projectDir, sessionId || undefined);
+    }
   } catch {
     // best-effort - usage never breaks the hook
   }
