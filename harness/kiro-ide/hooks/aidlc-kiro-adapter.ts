@@ -193,6 +193,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { aidlcEngineCommand, aidlcInvocation, bunLaunchFlags, bunLaunchOptionWords, withoutBunLaunchOptions } from "../tools/aidlc-runtime-paths.ts";
 import { aidlcEntryWords } from "../tools/aidlc-reply-reader.ts";
 import { kiroChatRecordPaths, kiroDefaultAgentName } from "../tools/aidlc-kiro-chat-record.ts";
+import { kiroUsageAtPrompt, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
 import { terminalDispatcherArgv } from "../tools/aidlc.ts";
 import { forgetRulesDelivered, kiroIdeTurnOpen, noteKiroIdeTurn } from "../tools/aidlc-rules-held.ts";
 import {
@@ -4087,6 +4088,10 @@ if (target === "continue-workflow") {
   // A message typed after the agent's last call that changed something, before
   // the Stop hook below judges the turn.
   recordMessagesTypedWhileWorking();
+  kiroUsageAtStop(projectDir, ide.sessionId);
+} else if (target === "record-human-turn") {
+  // Credits Kiro wrote after the last Stop are booked before this turn starts.
+  kiroUsageAtPrompt(projectDir, ide.sessionId);
 }
 const fwd = buildForward();
 if (fwd === null) {

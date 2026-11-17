@@ -28,6 +28,7 @@ import {
   type UsageAggregate,
   type WorkflowUsage,
 } from "./aidlc-usage.ts";
+import { writeUsageShare } from "./aidlc-usage-share.ts";
 
 export type KiroTurnUsage = {
   turnId: string;
@@ -352,4 +353,33 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
     }
     return 0;
   }
+}
+
+// The Kiro adapters' two moments. At the turn's end the turn gets its owner,
+// then whatever credits are complete are folded. Kiro can write a turn's
+// usage_summary after Stop has run, so the next message folds again before the
+// new turn starts. Each mirrors the fold into the committed share. Kiro reads
+// the adapter's stdout as hook output, so these print nothing and never throw.
+function kiroUsageAt(projectDir: string, sessionId: string | undefined, ownTurn: boolean): void {
+  try {
+    const session = sessionId?.trim();
+    if (!session || usageTrackingDisabled()) return;
+    if (ownTurn) recordKiroTurnOwner(projectDir, session);
+    foldKiroSession(projectDir, session);
+    writeUsageShare(projectDir, undefined, session);
+  } catch (e) {
+    try {
+      recordHookDrop(projectDir, "kiro-usage", dropReason(e));
+    } catch {
+      // Nothing left to report to.
+    }
+  }
+}
+
+export function kiroUsageAtStop(projectDir: string, sessionId: string | undefined): void {
+  kiroUsageAt(projectDir, sessionId, true);
+}
+
+export function kiroUsageAtPrompt(projectDir: string, sessionId: string | undefined): void {
+  kiroUsageAt(projectDir, sessionId, false);
 }

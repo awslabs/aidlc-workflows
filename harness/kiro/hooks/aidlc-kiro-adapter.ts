@@ -75,6 +75,7 @@ import { ACTIVE_MEMORY_DIR, EARLIER_ACTIVE_MEMORY_DIR, isKiroRosterWorker, refre
 import { HOOK_PRE_DISPATCH_ENV } from "../tools/aidlc-locks.ts";
 import { leadRulesBrief, leadRulesBriefLine } from "../tools/aidlc-steering.ts";
 import { aidlcInvocation, bunLaunchFlags, typedHarnessName } from "../tools/aidlc-runtime-paths.ts";
+import { kiroUsageAtPrompt, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 // The agent-v1 hook's default max_output_size is 10 KiB, independently of
@@ -517,6 +518,9 @@ function shouldPreDispatchNext(args: string[], cwd: string): boolean {
 }
 
 if (target === "verb-intercept") {
+  // This engine keeps no messages.jsonl, so this folds nothing unless Kiro
+  // wrote one; credits written after the last Stop are booked before this turn.
+  kiroUsageAtPrompt(projectDir, kiro.session_id);
   // The whole turn's only job here is to deterministically handle a terminal
   // command; anything else falls through to the conductor untouched (exit 0, no
   // output → Kiro proceeds to the LLM normally). Advisory: any failure fails open.
@@ -1363,6 +1367,7 @@ function recordMessagesTypedWhileWorking(command: string): void {
   } catch { /* an unreadable record or runtime folder records nothing */ }
 }
 
+if (target === "continue-workflow") kiroUsageAtStop(projectDir, kiro.session_id);
 const fwd = buildForward();
 if (fwd === null) {
   return 0;
