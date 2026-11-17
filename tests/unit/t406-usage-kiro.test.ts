@@ -1,0 +1,187 @@
+// covers: function:readKiroUsage, function:recordKiroTurnOwner, function:foldKiroSession, function:kiroAgentKey, function:withLedger
+//
+// t406-usage-kiro - Kiro writes each turn's credits in its own chat record
+// (~/.kiro/sessions/<workspace>/<session>/messages.jsonl). The reader emits a
+// turn once its usage_summary line is complete, the fold books it to the stage
+// that was current when the turn ended (the owner recorded at Stop), and a
+// refold books nothing twice. Kiro's home is the test's own HOME, so the
+// session-level calls run in a child process that starts with it.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { intentUsageKey, ledgerPath, loadLedger } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
+import { kiroAgentKey, readKiroUsage } from "../../dist/claude/.claude/tools/aidlc-usage-kiro.ts";
+import { cleanupTestProject, createTestProject, seededStateFile } from "../harness/fixtures.ts";
+
+const FIXTURE = resolve(import.meta.dir, "..", "fixtures", "kiro-usage", "messages.jsonl");
+const MODULE = resolve(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools", "aidlc-usage-kiro.ts");
+const SESSION = "kiro-session-1";
+const A = "requirements-analysis";
+const B = "units-generation";
+const C = "code-generation";
+
+const projects: string[] = [];
+afterEach(() => {
+  while (projects.length) cleanupTestProject(projects.pop());
+});
+
+const fixtureLines = readFileSync(FIXTURE, "utf-8").split("\n").filter(Boolean);
+// The first turn whole (rows up to its turn_end) and the second turn's rows.
+const TURN_1 = fixtureLines.slice(0, 8);
+const TURN_2_OPEN = fixtureLines.slice(8, 11);
+const TURN_2_SUMMARY = fixtureLines[11];
+const TURN_2_END = fixtureLines[12];
+
+type Setup = { pd: string; home: string; record: string };
+
+function setup(stage: string, lines: string[] | null = fixtureLines): Setup {
+  const pd = createTestProject();
+  projects.push(pd);
+  setStage(pd, stage);
+  const home = join(pd, "home");
+  const dir = join(home, ".kiro", "sessions", "workspace-placeholder", SESSION);
+  mkdirSync(dir, { recursive: true });
+  const record = join(dir, "messages.jsonl");
+  if (lines !== null) writeFileSync(record, lines.map((l) => `${l}\n`).join(""));
+  return { pd, home, record };
+}
+
+function setStage(pd: string, stage: string): void {
+  writeFileSync(seededStateFile(pd), `- **Current Stage**: ${stage}\n`);
+}
+
+// Runs one session-level call in a child whose HOME is the test's.
+function call(s: Setup, fn: "foldKiroSession" | "recordKiroTurnOwner", env: Record<string, string> = {}): unknown {
+  const code = `const m = await import(${JSON.stringify(MODULE)});\n` +
+    `console.log(JSON.stringify(m.${fn}(${JSON.stringify(s.pd)}, ${JSON.stringify(SESSION)}) ?? null));`;
+  const r = spawnSync(process.execPath, ["-e", code], {
+    cwd: s.pd,
+    encoding: "utf-8",
+    env: { ...process.env, HOME: s.home, USERPROFILE: s.home, ...env },
+  });
+  expect(r.status).toBe(0);
+  return JSON.parse(r.stdout.trim().split("\n").pop() ?? "null");
+}
+
+function session(pd: string) {
+  return loadLedger(pd).workflows[intentUsageKey(pd)]?.sessions[`kiro:${SESSION}`];
+}
+
+describe("t406 - Kiro usage", () => {
+  test("reads credits per turn", () => {
+    const { turns, nextOffset, lastTurnStarted } = readKiroUsage(FIXTURE, 0);
+    expect(turns.map((t) => t.turnId)).toEqual(["turn-1", "turn-2"]);
+    expect(turns[0].credits).toBeCloseTo(6.04, 10);
+    expect(turns[1].credits).toBeCloseTo(4.31, 10);
+    expect(turns[0].endedAt).toBe("2026-01-01T10:00:30.000Z");
+    expect(turns[0].subAgents).toEqual([{ name: "placeholder-agent-a", ms: 12_500 }]);
+    expect(turns[1].subAgents).toEqual([{ name: "placeholder-agent-b", ms: 3_250 }]);
+    expect(nextOffset).toBe(statSync(FIXTURE).size);
+    expect(lastTurnStarted).toBe("turn-2");
+  });
+
+  test("rows with missing or renamed fields are skipped", () => {
+    const s = setup(A, [
+      "not json",
+      JSON.stringify({ id: "x", timestamp: "2026-01-01T00:00:00.000Z" }),
+      JSON.stringify({ id: "x", timestamp: "2026-01-01T00:00:00.000Z", payload: { type: "usage_summary", turnId: "t-x" } }),
+      JSON.stringify({ id: "x", timestamp: "2026-01-01T00:00:00.000Z", payload: { type: "usage_summary", turnId: "t-y", promptTurnSummaries: [{ unit: "token", usage: 9 }, { unit: "credit", usage: "1" }, { unit: "credit", usage: 1.5 }] } }),
+    ]);
+    const { turns } = readKiroUsage(s.record, 0);
+    expect(turns.map((t) => [t.turnId, t.credits])).toEqual([["t-y", 1.5]]);
+    expect(readKiroUsage(join(s.home, "absent.jsonl"), 0)).toEqual({ turns: [], nextOffset: 0, lastTurnStarted: null });
+  });
+
+  test("partial last line is held", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    const half = TURN_2_SUMMARY.slice(0, 40);
+    appendFileSync(s.record, half);
+    const first = readKiroUsage(s.record, 0);
+    expect(first.turns.map((t) => t.turnId)).toEqual(["turn-1"]);
+    expect(first.nextOffset).toBeLessThanOrEqual(statSync(s.record).size - half.length);
+    expect(first.lastTurnStarted).toBe("turn-2");
+    appendFileSync(s.record, `${TURN_2_SUMMARY.slice(40)}\n`);
+    const second = readKiroUsage(s.record, first.nextOffset);
+    expect(second.turns.map((t) => t.turnId)).toEqual(["turn-2"]);
+    expect(second.turns[0].credits).toBeCloseTo(4.31, 10);
+    // The second turn's sub-agent opened before the first read stopped.
+    expect(second.turns[0].subAgents).toEqual([{ name: "placeholder-agent-b", ms: 3_250 }]);
+  });
+
+  test("refold is idempotent", () => {
+    const s = setup(A);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(10.35, 10);
+    const before = readFileSync(ledgerPath(s.pd), "utf-8");
+    expect(call(s, "foldKiroSession")).toBe(0);
+    expect(session(s.pd)?.totals.credits).toBeCloseTo(10.35, 10);
+    expect(JSON.parse(readFileSync(ledgerPath(s.pd), "utf-8")).workflows).toEqual(JSON.parse(before).workflows);
+  });
+
+  test("turn charged to stage at stop (turn end)", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n${TURN_2_END}\n`);
+    setStage(s.pd, B);
+    call(s, "recordKiroTurnOwner");
+    setStage(s.pd, A);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(4.31, 10);
+    const agg = session(s.pd);
+    expect(agg?.byStage[`${B}#1`]?.totals.credits).toBeCloseTo(4.31, 10);
+    expect(agg?.byStage[`${B}#1`]?.byAgent[kiroAgentKey(B)]?.credits).toBeCloseTo(4.31, 10);
+    expect(agg?.byStage[`${B}#1`]?.subAgents).toEqual({ "placeholder-agent-b": { runs: 1, ms: 3_250 } });
+    expect(agg?.byStage[`${A}#1`]?.totals.credits).toBeCloseTo(6.04, 10);
+    // The owner is used once and then removed.
+    const cursor = loadLedger(s.pd).cursors[s.record];
+    expect(cursor?.kiroOwners?.["turn-2"]).toBeUndefined();
+  });
+
+  test("owner survives late summary", () => {
+    const s = setup(B, [...TURN_1, ...TURN_2_OPEN]);
+    call(s, "foldKiroSession");
+    call(s, "recordKiroTurnOwner");
+    expect(loadLedger(s.pd).cursors[s.record]?.kiroOwners?.["turn-2"]).toEqual({
+      stageKey: `${B}#1`,
+      workflowKey: intentUsageKey(s.pd),
+      agentKey: kiroAgentKey(B),
+    });
+    setStage(s.pd, C);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(4.31, 10);
+    const agg = session(s.pd);
+    expect(agg?.byStage[`${B}#1`]?.totals.credits).toBeCloseTo(6.04 + 4.31, 10);
+    expect(agg?.byStage[`${C}#1`]).toBeUndefined();
+  });
+
+  test("unowned turn falls back to current stage", () => {
+    const s = setup(C);
+    const traceDir = join(s.pd, "trace");
+    expect(call(s, "foldKiroSession", { AIDLC_HOOK_TRACE_DIR: traceDir })).toBeCloseTo(10.35, 10);
+    const agg = session(s.pd);
+    expect(agg?.byStage[`${C}#1`]?.totals.credits).toBeCloseTo(10.35, 10);
+    expect(agg?.byAgent[kiroAgentKey(C)]?.credits).toBeCloseTo(10.35, 10);
+    expect(loadLedger(s.pd).workflows[intentUsageKey(s.pd)]?.totals.credits).toBeCloseTo(10.35, 10);
+    const trace = readdirSync(traceDir).map((n) => readFileSync(join(traceDir, n), "utf-8")).join("");
+    expect(trace).toContain("kiro-unowned-turn");
+  });
+
+  test("no file / kill switch", () => {
+    const missing = setup(A, null);
+    expect(call(missing, "foldKiroSession")).toBe(0);
+    call(missing, "recordKiroTurnOwner");
+    expect(existsSync(ledgerPath(missing.pd))).toBe(false);
+
+    const off = setup(A);
+    const env = { AIDLC_DISABLE_USAGE_TRACKING: "1" };
+    call(off, "recordKiroTurnOwner", env);
+    expect(call(off, "foldKiroSession", env)).toBe(0);
+    expect(existsSync(ledgerPath(off.pd))).toBe(false);
+  });
+
+  test("kiroAgentKey is the stage lead, else the conductor", () => {
+    expect(kiroAgentKey(B)).toBe("aidlc-architect-agent");
+    expect(kiroAgentKey(null)).toBe("conductor");
+    expect(kiroAgentKey("no-such-stage")).toBe("conductor");
+  });
+});

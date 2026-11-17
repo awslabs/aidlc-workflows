@@ -767,7 +767,14 @@ export type LedgerCursor = {
     sessionKey: string;
     workflowKey: string;
   };
+  // Kiro only: who each turn's credits belong to, keyed by Kiro's turnId and
+  // captured at Stop (the turn's end), because Kiro may write the turn's
+  // usage_summary after a lifecycle tool has already moved Current Stage on.
+  // Removed once the turn is folded.
+  kiroOwners?: Record<string, KiroTurnOwner>;
 };
+
+export type KiroTurnOwner = { stageKey: string | null; workflowKey: string; agentKey: string };
 
 export type Ledger = UsageAggregate & {
   // Schema version of the totals below. Absent/`< CURRENT_SCHEMA_VERSION` on
@@ -1482,13 +1489,28 @@ export function updateLedger(
       };
     }
 
-    // 6. Persist atomically (mkdir the sessions dir first).
-    try {
-      mkdirSync(sessionsDir(projectDir), { recursive: true });
-    } catch {
-      /* dir may already exist */
-    }
-    writeFileAtomic(ledgerPath(projectDir), JSON.stringify(ledger, null, 2));
+    // 6. Persist atomically.
+    saveLedger(projectDir, ledger);
+    return ledger;
+  });
+}
+
+function saveLedger(projectDir: string, ledger: Ledger): void {
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+  } catch {
+    /* dir may already exist */
+  }
+  writeFileAtomic(ledgerPath(projectDir), JSON.stringify(ledger, null, 2));
+}
+
+// Load, change and save the ledger under the same lock updateLedger holds, for
+// a producer that folds something other than transcript rows (Kiro's credits).
+export function withLedger(projectDir: string, fn: (ledger: Ledger) => void): Ledger {
+  return withUsageLedgerLock(projectDir, () => {
+    const ledger = loadLedger(projectDir);
+    fn(ledger);
+    saveLedger(projectDir, ledger);
     return ledger;
   });
 }
