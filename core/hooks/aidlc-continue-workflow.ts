@@ -259,8 +259,10 @@ import { compareVersions } from "../tools/aidlc-channel.ts";
 import { aidlcEngineCommand, runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
 import {
   foldTranscriptIntoLedger,
+  intentUsageKey,
   writeCurrentTranscriptPath,
 } from "../tools/aidlc-usage.ts";
+import { writeUsageShare } from "../tools/aidlc-usage-share.ts";
 import { questionsFileHasPendingPlanApproval } from "./aidlc-plan-approval-guard.ts";
 import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
 
@@ -1820,6 +1822,9 @@ if (transcriptPath && transcriptFormat === "claude") {
       "flush-all",
       { sessionId },
     );
+    // The turn-end flush is the last fold of a turn, so mirror it into the
+    // committed share; writeUsageShare records its own failures and never throws.
+    writeUsageShare(projectDir, intentUsageKey(projectDir, sessionId || undefined));
   } catch {
     // best-effort - usage never breaks the hook
   }

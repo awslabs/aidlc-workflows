@@ -7,6 +7,7 @@
 // is never overwritten with smaller numbers.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import os from "node:os";
@@ -23,7 +24,7 @@ import {
   usageShareDir,
   writeUsageShare,
 } from "../../dist/claude/.claude/tools/aidlc-usage-share.ts";
-import { cleanupTestProject, createTestProject, seededStateFile } from "../harness/fixtures.ts";
+import { cleanupTestProject, createTestProject, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
 
 const projects: string[] = [];
 const savedKill = process.env.AIDLC_DISABLE_USAGE_TRACKING;
@@ -154,5 +155,31 @@ describe("t405 - usage share", () => {
   test("skips without an aggregate", () => {
     const pd = mk();
     expect(writeUsageShare(pd)).toBe("skipped");
+  });
+});
+
+describe("t405 - Stop turn-end flush", () => {
+  test("leaves a share file and keeps the hook silent", () => {
+    const pd = setupIntegrationProject({ withState: "state-mid-inception.md", stripEnvScope: true });
+    projects.push(pd);
+    const transcript = join(pd, "transcript.jsonl");
+    const call = {
+      uuid: "u1", timestamp: "2026-11-17T10:00:00Z", type: "assistant",
+      message: { id: "m1", role: "assistant", model: "claude-opus-4-5", usage: { input_tokens: 123, output_tokens: 4 }, content: [{ type: "text", text: "done" }] },
+    };
+    writeFileSync(transcript, `${JSON.stringify(call)}\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: pd, AIDLC_PROJECT_DIR: pd, AIDLC_HARNESS_NAME: "claude" };
+    delete env.AIDLC_DISABLE_USAGE_TRACKING;
+    const result = spawnSync(process.execPath, [join(pd, ".claude", "tools", "aidlc.ts"), "engine", "hook", "continue-workflow"], {
+      cwd: pd, encoding: "utf-8", env,
+      input: JSON.stringify({ hook_event_name: "Stop", stop_hook_active: false, session_id: "s405", transcript_path: transcript }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const dir = usageShareDir(pd) as string;
+    const files = existsSync(dir) ? readdirSync(dir) : [];
+    expect(files.length).toBe(1);
+    const share = JSON.parse(readFileSync(join(dir, files[0]), "utf-8"));
+    expect(share.usage.totals.tokens.input).toBe(123);
+    expect(JSON.stringify(share)).not.toContain(transcript);
   });
 });
