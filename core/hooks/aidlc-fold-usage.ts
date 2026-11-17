@@ -159,6 +159,26 @@ export async function run(input: string): Promise<number> {
     sessionId,
   });
   usageTrace("fold-end");
+  // A flush-all fold closes every source's last group, so the ledger is complete
+  // enough to mirror into the committed share; the lighter folds would write a
+  // share that the next flush immediately outgrows. A share failure must never
+  // change this hook's output or exit code.
+  if (foldMode === "flush-all") {
+    try {
+      const [{ writeUsageShare }, { intentUsageKey }] = await Promise.all([
+        import("../tools/aidlc-usage-share.ts"),
+        import("../tools/aidlc-usage.ts"),
+      ]);
+      writeUsageShare(projectDir, intentUsageKey(projectDir, sessionId || undefined));
+    } catch (e) {
+      try {
+        const { recordHookDrop } = await import("../tools/aidlc-lib.ts");
+        recordHookDrop(projectDir, "usage-share", e instanceof Error ? e.message : String(e));
+      } catch {
+        // Nothing left to report to.
+      }
+    }
+  }
   return 0;
 }
 
