@@ -3,21 +3,21 @@ Scope: classic · Harnesses: claude, kiro · Status: completed · 2026-11-17 →
 
 Cost: 3.2 credits · $0.75 (tokens 20k / 6k)
 Output: 2 stages approved, 1 unit, 0 artifacts, 2h15m stage time
-Ratios: 3.2 credits/approved stage · rework 0% of credits · $0.75/approved stage · rework 0% of USD
+Ratios: 3.2 credits/approved stage · 256.0 credits/stage hour · rework 0% of credits · $0.75/approved stage · $0.33/stage hour · rework 0% of USD
 
 ## By phase
 
-| Phase | Stages | Time | Credits | Tokens in/out | USD | Reviews | Revisions | Human turns |
-|---|---|---|---|---|---|---|---|---|
-| Inception | 1 | 45s | 3.2 | — | — | 0 | 0 | 0 |
-| Construction | 1 | 2h15m | — | 20k / 6k | $0.75 | 0 | 0 | 0 |
+| Phase | Stages | Time | Credits | Tokens in/out | USD | Reviews | Revisions |
+|---|---|---|---|---|---|---|---|
+| Inception | 1 | 45s | 3.2 | — | — | 0 | 0 |
+| Construction | 1 | 2h15m | — | 20k / 6k | $0.75 | 0 | 0 |
 
 ## By stage
 
-| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts | Human turns |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Inception | Requirements Analysis | aidlc-product-agent | 1 | approved | 45s | 3.2 cr | — | 0 | 0 | 0 | 0 |
-| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 2h15m | $0.75 | — | 0 | 0 | 0 | 0 |
+| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Inception | Requirements Analysis | aidlc-product-agent | 1 | approved | 45s | 3.2 cr | — | 0 | 0 | 0 |
+| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 2h15m | $0.75 | — | 0 | 0 | 0 |
 
 ## By agent
 

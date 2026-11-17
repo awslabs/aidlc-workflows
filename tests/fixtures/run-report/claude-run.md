@@ -2,21 +2,21 @@
 Scope: fix · Harness: claude · Status: active · 2026-11-17 → —
 
 Cost: $1.92 (tokens 497.9k / 34.2k)
-Output: 1 stage approved, 1 bolt completed, 1 bolt failed, 2 artifacts, 1h30m stage time
-Ratios: $1.92/approved stage · rework 0% of USD
+Output: 1 stage approved, 1 bolt completed, 1 bolt failed, 2 artifacts, 1 human turn, 1h30m stage time
+Ratios: $1.90/approved stage · $1.27/stage hour · rework 0% of USD
 
 ## By phase
 
-| Phase | Stages | Time | Tokens in/out | USD | Reviews | Revisions | Human turns |
-|---|---|---|---|---|---|---|---|
-| Construction | 2 | 1h30m | 497.9k / 34.2k | $1.92 | 1 | 0 | 1 |
+| Phase | Stages | Time | Tokens in/out | USD | Reviews | Revisions |
+|---|---|---|---|---|---|---|
+| Construction | 2 | 1h30m | 497.9k / 34.2k | $1.92 | 1 | 0 |
 
 ## By stage
 
-| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts | Human turns |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 1h30m | $1.90 | — | 1 | 0 | 1 | 1 |
-| Construction | Build and Test | aidlc-quality-agent | 1 | in progress | — | $0.02 | — | 0 | 0 | 1 | 0 |
+| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 1h30m | $1.90 | — | 1 | 0 | 1 |
+| Construction | Build and Test | aidlc-quality-agent | 1 | in progress | — | $0.02 | — | 0 | 0 | 1 |
 
 ## By agent
 

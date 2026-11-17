@@ -72,14 +72,34 @@ type Cost = {
 
 type Outcome = "approved" | "skipped" | "in progress";
 type Visit = { start: number | null; end: number | null; outcome: Outcome };
-type StageFacts = { visits: Visit[]; reviews: number; revisions: number; artifacts: number; humanTurns: number };
+type Sensors = { passed: number; failed: number; couldNotRun: number };
+type StageFacts = {
+  visits: Visit[];
+  // Time inside this stage's Unit steps (UNIT_STARTED to UNIT_COMPLETED), and
+  // whether any step started: under unit-major the stage's own window spans
+  // every Unit's walk while the Unit rows say where the time went.
+  unitMs: number;
+  unitRows: boolean;
+  reviews: number;
+  revisions: number;
+  artifacts: number;
+  humanTurns: number;
+  sensors: Sensors;
+};
 
 type RunFacts = {
   stages: Map<string, StageFacts>;
   artifacts: number;
+  // Artifacts and human turns no stage can be read from.
+  runArtifacts: number;
+  humanTurns: number;
   units: number;
+  // Unit-level rejections: a Unit's checkpoint or a reopen sent it back with
+  // no STAGE_REVISING, so no new stage visit began.
+  unitRejections: number;
   boltsCompleted: number;
   boltsFailed: number;
+  sensorRows: boolean;
 };
 
 const TERMINAL: Record<string, Outcome> = { STAGE_COMPLETED: "approved", STAGE_SKIPPED: "skipped" };
@@ -139,69 +159,153 @@ function orderedEvents(events: AuditShardEvent[]): AuditShardEvent[] {
     .map((x) => x.e);
 }
 
-// Walk the audit once. A stage event names its stage; an event that names none
-// (an artifact, a human turn) belongs to the stage opened most recently and
-// not yet closed, which is the stage the work happened in.
-function collectFacts(events: AuditShardEvent[]): RunFacts {
-  const facts: RunFacts = { stages: new Map(), artifacts: 0, units: 0, boltsCompleted: 0, boltsFailed: 0 };
-  const open: string[] = [];
+// The stage an event belongs to, read only from the event itself: its Stage
+// field (a sensor row's `Stage slug`), or for an artifact the stage folder its
+// record path names (`<phase>/<stage>/…`, `construction/<unit>/<stage>/…`).
+// An event naming none is the run's, never the stage open at the time: under
+// unit-major one stage stays open across every Unit's walk.
+function stageOfEvent(e: AuditShardEvent, known: ReadonlySet<string>): string | null {
+  const named = auditBlockField(e.block, "Stage") || auditBlockField(e.block, "Stage slug") ||
+    auditBlockField(e.block, "Unit Stage");
+  if (named) return named;
+  if (e.event !== "ARTIFACT_CREATED") return null;
+  for (const part of (auditBlockField(e.block, "Context") ?? "").split(" > ")) {
+    if (known.has(part.trim())) return part.trim();
+  }
+  return null;
+}
+
+// AI-DLC's own files in the record (`.aidlc-engine/` and its other dot
+// folders) are bookkeeping, not delivered output.
+function isEngineFile(e: AuditShardEvent): boolean {
+  const context = auditBlockField(e.block, "Context") ?? "";
+  if (context.split(" > ").some((part) => part.trim().startsWith(".aidlc-"))) return true;
+  return /(^|[/\\])\.aidlc-[^/\\]*[/\\]/.test(auditBlockField(e.block, "File") ?? "");
+}
+
+// A stage gate's rejection writes GATE_REJECTED and then STAGE_REVISING in the
+// same shard, and STAGE_REVISING counts that round. A rejection with no
+// STAGE_REVISING after it (a Unit's checkpoint, a reopen for one Unit) is a
+// round of its own.
+function pairedWithRevising(e: AuditShardEvent, next: AuditShardEvent | undefined): boolean {
+  return next?.event === "STAGE_REVISING" &&
+    auditBlockField(next.block, "Stage") === auditBlockField(e.block, "Stage");
+}
+
+function nextInShard(events: AuditShardEvent[]): Map<AuditShardEvent, AuditShardEvent> {
+  const byShard = new Map<number, AuditShardEvent[]>();
+  for (const e of events) byShard.set(e.shardIndex, [...(byShard.get(e.shardIndex) ?? []), e]);
+  const next = new Map<AuditShardEvent, AuditShardEvent>();
+  for (const list of byShard.values()) {
+    list.sort((a, b) => a.pos - b.pos);
+    for (let i = 0; i + 1 < list.length; i++) next.set(list[i], list[i + 1]);
+  }
+  return next;
+}
+
+const SENSOR_RESULT: Record<string, keyof Sensors> = {
+  SENSOR_PASSED: "passed",
+  SENSOR_FAILED: "failed",
+  SENSOR_COULD_NOT_RUN: "couldNotRun",
+};
+
+function collectFacts(events: AuditShardEvent[], graph: StageEntry[]): RunFacts {
+  const facts: RunFacts = {
+    stages: new Map(),
+    artifacts: 0,
+    runArtifacts: 0,
+    humanTurns: 0,
+    units: 0,
+    unitRejections: 0,
+    boltsCompleted: 0,
+    boltsFailed: 0,
+    sensorRows: false,
+  };
+  const known = new Set(graph.map((s) => s.slug));
+  const units = new Set<string>();
+  const openVisit = new Map<string, Visit>();
+  const openUnitStep = new Map<string, number | null>();
   const stageOf = (slug: string): StageFacts => {
     let f = facts.stages.get(slug);
     if (!f) {
-      f = { visits: [], reviews: 0, revisions: 0, artifacts: 0, humanTurns: 0 };
+      f = {
+        visits: [],
+        unitMs: 0,
+        unitRows: false,
+        reviews: 0,
+        revisions: 0,
+        artifacts: 0,
+        humanTurns: 0,
+        sensors: { passed: 0, failed: 0, couldNotRun: 0 },
+      };
       facts.stages.set(slug, f);
     }
     return f;
   };
-  const closeOpen = (slug: string): Visit | null => {
-    const at = open.lastIndexOf(slug);
-    if (at < 0) return null;
-    open.splice(at, 1);
-    const visits = stageOf(slug).visits;
-    return visits[visits.length - 1];
-  };
+  const next = nextInShard(events);
   for (const e of orderedEvents(events)) {
-    const named = auditBlockField(e.block, "Stage") || null;
+    // The merge gate's decision is about landing a Unit, not a stage's work.
+    if (auditBlockField(e.block, "Gate Scope") === "unit-merge") continue;
     const t = eventTime(e.timestamp);
-    if (e.event === "STAGE_STARTED") {
-      if (!named) continue;
-      // A start with the previous visit still open leaves that visit open
-      // (no time); the new start begins the next visit.
-      closeOpen(named);
-      stageOf(named).visits.push({ start: t, end: null, outcome: "in progress" });
-      open.push(named);
+    if (e.event === "HUMAN_TURN") facts.humanTurns++;
+    else if (e.event === "BOLT_COMPLETED") facts.boltsCompleted++;
+    else if (e.event === "BOLT_FAILED") facts.boltsFailed++;
+    if (e.event === "ARTIFACT_CREATED" && isEngineFile(e)) continue;
+    if (e.event === "ARTIFACT_CREATED") facts.artifacts++;
+    const slug = stageOfEvent(e, known);
+    if (slug === null) {
+      if (e.event === "ARTIFACT_CREATED") facts.runArtifacts++;
       continue;
     }
-    if (e.event in TERMINAL) {
-      if (!named) continue;
-      const visit = closeOpen(named);
+    const f = stageOf(slug);
+    if (e.event === "STAGE_STARTED") {
+      // A start with the previous visit still open leaves that visit open
+      // (no time); the new start begins the next visit.
+      const visit: Visit = { start: t, end: null, outcome: "in progress" };
+      f.visits.push(visit);
+      openVisit.set(slug, visit);
+    } else if (e.event in TERMINAL) {
+      const visit = openVisit.get(slug);
+      openVisit.delete(slug);
       if (visit) {
         visit.end = t;
         visit.outcome = TERMINAL[e.event];
       } else {
         // A stage skipped without being started is still a visit, with no time.
-        stageOf(named).visits.push({ start: null, end: t, outcome: TERMINAL[e.event] });
+        f.visits.push({ start: null, end: t, outcome: TERMINAL[e.event] });
       }
-      continue;
-    }
-    if (e.event === "UNIT_COMPLETED") facts.units++;
-    else if (e.event === "BOLT_COMPLETED") facts.boltsCompleted++;
-    else if (e.event === "BOLT_FAILED") facts.boltsFailed++;
-    if (e.event === "ARTIFACT_CREATED") facts.artifacts++;
-    const slug = named ?? open[open.length - 1] ?? null;
-    if (!slug) continue;
-    const f = stageOf(slug);
-    if (e.event === "REVIEW_COMPLETED") f.reviews++;
-    // A gate rejection writes GATE_REJECTED and STAGE_REVISING together, and
-    // every revision round starts with STAGE_REVISING, so it alone counts one.
+    } else if (e.event === "UNIT_STARTED" || e.event === "UNIT_COMPLETED") {
+      const unit = auditBlockField(e.block, "Unit");
+      if (!unit) continue;
+      const key = `${slug}\u0000${unit}`;
+      if (e.event === "UNIT_STARTED") {
+        f.unitRows = true;
+        // A start while the step is open (a restart) keeps the earlier start.
+        if (!openUnitStep.has(key)) openUnitStep.set(key, t);
+        continue;
+      }
+      units.add(unit);
+      const begun = openUnitStep.get(key);
+      openUnitStep.delete(key);
+      if (begun != null && t !== null && t > begun) f.unitMs += t - begun;
+    } else if (e.event === "REVIEW_COMPLETED") f.reviews++;
     else if (e.event === "STAGE_REVISING") f.revisions++;
-    else if (e.event === "ARTIFACT_CREATED") f.artifacts++;
+    else if (e.event === "GATE_REJECTED" && !pairedWithRevising(e, next.get(e))) {
+      f.revisions++;
+      if (auditBlockField(e.block, "Unit")) facts.unitRejections++;
+    } else if (e.event === "ARTIFACT_CREATED") f.artifacts++;
     else if (e.event === "HUMAN_TURN") f.humanTurns++;
+    else if (e.event in SENSOR_RESULT) {
+      f.sensors[SENSOR_RESULT[e.event]]++;
+      facts.sensorRows = true;
+    }
   }
+  facts.units = units.size;
   return facts;
 }
 
 function stageMs(f: StageFacts | undefined): number {
+  if (f?.unitRows) return f.unitMs;
   let ms = 0;
   for (const v of f?.visits ?? []) {
     if (v.start !== null && v.end !== null && v.end > v.start) ms += v.end - v.start;
@@ -228,6 +332,15 @@ function fmtUsd(c: Cost): string {
 
 const fmtTokens = (c: Cost): string => (c.hasTokens ? `${fmtTokensCompact(c.tokIn)} / ${fmtTokensCompact(c.tokOut)}` : "—");
 const fmtCreditsOf = (c: Cost, unit = ""): string => (c.hasCredits ? `${fmtCredits(c.credits)}${unit}` : "—");
+
+function fmtSensors(s: Sensors): string {
+  const parts = [
+    ...(s.passed ? [`${s.passed}✓`] : []),
+    ...(s.failed ? [`${s.failed}✗`] : []),
+    ...(s.couldNotRun ? [`${s.couldNotRun} not run`] : []),
+  ];
+  return parts.join(" ") || "—";
+}
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -263,15 +376,33 @@ type StageRow = {
   facts: StageFacts | undefined;
 };
 
-export function buildRunReport(input: RunReportInput): string {
+type Buckets = Map<string, { visit: number; bucket: StageBucket; unpriced: boolean }[]>;
+
+// Everything the sections print, worked out once.
+type ReportModel = {
+  input: RunReportInput;
+  facts: RunFacts;
+  rows: StageRow[];
+  bucketsBySlug: Buckets;
+  harnesses: string[];
+  unknownModels: string[];
+  runCost: Cost;
+  stageTotal: Cost;
+  showCredits: boolean;
+  showTokens: boolean;
+};
+
+const stageCost = (r: StageRow): Cost => addCost(r.first, r.rework);
+
+function reportModel(input: RunReportInput): ReportModel {
   const rates = loadRates();
   const usage = input.usage;
-  const facts = collectFacts(input.events);
+  const facts = collectFacts(input.events, input.graph);
   const graphIndex = new Map(input.graph.map((s, i) => [s.slug, i]));
   const graphBySlug = new Map(input.graph.map((s) => [s.slug, s]));
 
   // Group stage buckets by slug, in visit order.
-  const bucketsBySlug = new Map<string, { visit: number; bucket: StageBucket; unpriced: boolean }[]>();
+  const bucketsBySlug: Buckets = new Map();
   for (const key of Object.keys(usage?.byStage ?? {}).sort()) {
     const { slug, visit } = parseStageVisitKey(key);
     const bucket = (usage as UsageAggregate).byStage[key];
@@ -319,32 +450,75 @@ export function buildRunReport(input: RunReportInput): string {
   }
   const unknownModels = [...new Set(runUnpriced)].sort();
   const runCost = usage ? costOf(usage.totals, unknownModels.length > 0) : emptyCost();
-  const stageTotal = rows.reduce((acc, r) => addCost(addCost(acc, r.first), r.rework), emptyCost());
-  const showCredits = runCost.credits > 0 || stageTotal.credits > 0;
-  const showTokens = runCost.tokIn + runCost.tokOut + stageTotal.tokIn + stageTotal.tokOut > 0;
+  const stageTotal = rows.reduce((acc, r) => addCost(acc, stageCost(r)), emptyCost());
+  return {
+    input,
+    facts,
+    rows,
+    bucketsBySlug,
+    harnesses: [...new Set(input.harnesses)].sort(),
+    unknownModels,
+    runCost,
+    stageTotal,
+    showCredits: runCost.credits > 0 || stageTotal.credits > 0,
+    showTokens: runCost.tokIn + runCost.tokOut + stageTotal.tokIn + stageTotal.tokOut > 0,
+  };
+}
 
-  const costParts = (c: Cost, unit: string): string[] => [
-    ...(showCredits ? [fmtCreditsOf(c, unit)] : []),
-    ...(showTokens ? [fmtUsd(c)] : []),
-  ];
+function costParts(m: ReportModel, c: Cost, unit: string): string[] {
+  return [...(m.showCredits ? [fmtCreditsOf(c, unit)] : []), ...(m.showTokens ? [fmtUsd(c)] : [])];
+}
 
-  const out: string[] = [];
+// A USD ratio over a partly unpriced cost would understate it, so USD ratios
+// appear only when every token was priced. In a run with both currencies each
+// one paid for different stages, so a currency's per-stage ratios take only
+// the stages that recorded it, and per-unit is left out because a unit's work
+// cannot be split between the currencies.
+function ratioParts(m: ReportModel): string[] {
+  const ratios: string[] = [];
+  const { rows, facts } = m;
+  const perCurrency = (
+    total: number,
+    amount: (c: Cost) => number,
+    recorded: (c: Cost) => boolean,
+    fmt: (n: number) => string,
+    unit: string,
+  ) => {
+    const sumOf = (list: StageRow[]) => list.reduce((acc, r) => acc + amount(stageCost(r)), 0);
+    if (total > 0 && facts.units > 0 && !(m.showCredits && m.showTokens)) ratios.push(`${fmt(total / facts.units)}/unit`);
+    const approved = rows.filter((r) => r.outcome === "approved" && recorded(stageCost(r)));
+    const approvedCost = sumOf(approved);
+    if (approvedCost > 0) ratios.push(`${fmt(approvedCost / approved.length)}/approved stage`);
+    const timed = rows.filter((r) => r.ms > 0 && recorded(stageCost(r)));
+    const timedMs = timed.reduce((acc, r) => acc + r.ms, 0);
+    const timedCost = sumOf(timed);
+    if (timedCost > 0 && timedMs > 0) ratios.push(`${fmt(timedCost / (timedMs / 3_600_000))}/stage hour`);
+    const stageAll = sumOf(rows);
+    const rework = rows.reduce((acc, r) => acc + amount(r.rework), 0);
+    if (stageAll > 0) ratios.push(`rework ${Math.round((100 * rework) / stageAll)}% of ${unit}`);
+  };
+  if (m.showCredits) {
+    perCurrency(m.runCost.credits, (c) => c.credits, (c) => c.hasCredits, (n) => `${fmtCredits(n)} credits`, "credits");
+  }
+  if (m.showTokens && !m.runCost.unpriced) {
+    perCurrency(m.runCost.usd, (c) => c.usd, (c) => c.hasTokens, (n) => `$${n.toFixed(2)}`, "USD");
+  }
+  return ratios;
+}
 
-  // Header.
-  out.push(`# Run report — ${input.label}`);
+function headerSection(m: ReportModel): string[] {
+  const { input, facts, rows } = m;
+  const out: string[] = [`# Run report — ${input.label}`];
   const meta: string[] = [];
   if (input.scope) meta.push(`Scope: ${input.scope}`);
-  const harnesses = [...new Set(input.harnesses)].sort();
-  if (harnesses.length) meta.push(`${harnesses.length > 1 ? "Harnesses" : "Harness"}: ${harnesses.join(", ")}`);
+  if (m.harnesses.length) meta.push(`${m.harnesses.length > 1 ? "Harnesses" : "Harness"}: ${m.harnesses.join(", ")}`);
   meta.push(`Status: ${input.status}`);
   if (input.startedAt || input.endedAt) meta.push(`${dateOf(input.startedAt)} → ${dateOf(input.endedAt)}`);
-  out.push(meta.join(" · "));
-  out.push("");
+  out.push(meta.join(" · "), "");
 
-  if (showCredits || showTokens) {
-    const parts = costParts(runCost, " credits");
-    const tokens = showTokens ? ` (tokens ${fmtTokens(runCost)})` : "";
-    out.push(`Cost: ${parts.join(" · ")}${tokens}`);
+  if (m.showCredits || m.showTokens) {
+    const tokens = m.showTokens ? ` (tokens ${fmtTokens(m.runCost)})` : "";
+    out.push(`Cost: ${costParts(m, m.runCost, " credits").join(" · ")}${tokens}`);
   } else {
     out.push("Cost: no usage recorded");
   }
@@ -356,75 +530,61 @@ export function buildRunReport(input: RunReportInput): string {
   if (facts.boltsCompleted) output.push(plural(facts.boltsCompleted, "bolt completed", "bolts completed"));
   if (facts.boltsFailed) output.push(plural(facts.boltsFailed, "bolt failed", "bolts failed"));
   output.push(plural(facts.artifacts, "artifact", "artifacts"));
+  if (facts.humanTurns) output.push(plural(facts.humanTurns, "human turn", "human turns"));
   if (totalMs > 0) output.push(`${fmtDuration(totalMs)} stage time`);
   out.push(`Output: ${output.join(", ")}`);
 
-  // A USD ratio over a partly unpriced cost would understate it, so USD ratios
-  // appear only when every token was priced. In a run with both currencies
-  // each one paid for different stages: a currency's per-stage ratio divides by
-  // the approved stages that recorded it, and per-unit is left out because a
-  // unit's work cannot be split between the currencies.
-  const ratios: string[] = [];
-  const perCurrency = (
-    total: number,
-    stageAll: number,
-    stageRework: number,
-    recorded: (c: Cost) => boolean,
-    fmt: (n: number) => string,
-    unit: string,
-  ) => {
-    const approvedHere = rows.filter((r) => r.outcome === "approved" && recorded(addCost(r.first, r.rework))).length;
-    if (total > 0 && facts.units > 0 && !(showCredits && showTokens)) ratios.push(`${fmt(total / facts.units)}/unit`);
-    if (total > 0 && approvedHere > 0) ratios.push(`${fmt(total / approvedHere)}/approved stage`);
-    if (stageAll > 0) ratios.push(`rework ${Math.round((100 * stageRework) / stageAll)}% of ${unit}`);
-  };
-  const reworkTotal = rows.reduce((acc, r) => addCost(acc, r.rework), emptyCost());
-  if (showCredits) {
-    const fmt = (n: number) => `${fmtCredits(n)} credits`;
-    perCurrency(runCost.credits, stageTotal.credits, reworkTotal.credits, (c) => c.hasCredits, fmt, "credits");
-  }
-  if (showTokens && !runCost.unpriced) {
-    const fmt = (n: number) => `$${n.toFixed(2)}`;
-    perCurrency(runCost.usd, stageTotal.usd, reworkTotal.usd, (c) => c.hasTokens, fmt, "USD");
-  }
+  const ratios = ratioParts(m);
   if (ratios.length) out.push(`Ratios: ${ratios.join(" · ")}`);
+  return out;
+}
 
-  // By phase, in the order phases first appear in the graph.
+// Human turns carry no stage of their own, so the column appears only when
+// some stage has one.
+const showHumanTurns = (m: ReportModel): boolean => m.rows.some((r) => (r.facts?.humanTurns ?? 0) > 0);
+
+function phaseSection(m: ReportModel): string[] {
+  const { input, rows } = m;
+  // In the order phases first appear in the graph.
   const phaseOrder: string[] = [];
   for (const s of input.graph) if (!phaseOrder.includes(s.phase)) phaseOrder.push(s.phase);
   for (const r of rows) if (!phaseOrder.includes(r.phase)) phaseOrder.push(r.phase);
-  const phaseHeaders = [
+  const turns = showHumanTurns(m);
+  const headers = [
     "Phase",
     "Stages",
     "Time",
-    ...(showCredits ? ["Credits"] : []),
-    ...(showTokens ? ["Tokens in/out", "USD"] : []),
+    ...(m.showCredits ? ["Credits"] : []),
+    ...(m.showTokens ? ["Tokens in/out", "USD"] : []),
     "Reviews",
     "Revisions",
-    "Human turns",
+    ...(turns ? ["Human turns"] : []),
   ];
-  const phaseRows: string[][] = [];
+  const body: string[][] = [];
   for (const phase of phaseOrder) {
     const inPhase = rows.filter((r) => r.phase === phase);
     if (!inPhase.length) continue;
-    const c = inPhase.reduce((acc, r) => addCost(addCost(acc, r.first), r.rework), emptyCost());
+    const c = inPhase.reduce((acc, r) => addCost(acc, stageCost(r)), emptyCost());
     const count = (pick: (f: StageFacts) => number) => inPhase.reduce((acc, r) => acc + (r.facts ? pick(r.facts) : 0), 0);
-    phaseRows.push([
+    body.push([
       capitalize(phase) || "—",
       String(inPhase.length),
       fmtDuration(inPhase.reduce((acc, r) => acc + r.ms, 0)),
-      ...(showCredits ? [fmtCreditsOf(c)] : []),
-      ...(showTokens ? [fmtTokens(c), fmtUsd(c)] : []),
+      ...(m.showCredits ? [fmtCreditsOf(c)] : []),
+      ...(m.showTokens ? [fmtTokens(c), fmtUsd(c)] : []),
       String(count((f) => f.reviews)),
       String(count((f) => f.revisions)),
-      String(count((f) => f.humanTurns)),
+      ...(turns ? [String(count((f) => f.humanTurns))] : []),
     ]);
   }
-  out.push("", "## By phase", "", ...table(phaseHeaders, phaseRows));
+  return ["## By phase", "", ...table(headers, body)];
+}
 
-  // By stage, one row per slug in graph order.
-  const showCost = showCredits || showTokens;
-  const stageHeaders = [
+function stageSection(m: ReportModel): string[] {
+  const showCost = m.showCredits || m.showTokens;
+  const turns = showHumanTurns(m);
+  const sensors = m.facts.sensorRows;
+  const headers = [
     "Phase",
     "Stage",
     "Lead agent",
@@ -435,29 +595,33 @@ export function buildRunReport(input: RunReportInput): string {
     "Reviews",
     "Revisions",
     "Artifacts",
-    "Human turns",
+    ...(sensors ? ["Sensors"] : []),
+    ...(turns ? ["Human turns"] : []),
   ];
-  const stageCell = (c: Cost) => costParts(c, " cr").filter((p) => p !== "—").join(" · ") || "—";
-  const stageRows = rows.map((r) => [
+  const cell = (c: Cost) => costParts(m, c, " cr").filter((p) => p !== "—").join(" · ") || "—";
+  const body = m.rows.map((r) => [
     capitalize(r.phase) || "—",
     r.name,
     r.lead ?? "—",
     String(r.visits),
     r.outcome,
     fmtDuration(r.ms),
-    ...(showCost ? [stageCell(r.first), r.visits >= 2 ? stageCell(r.rework) : "—"] : []),
+    ...(showCost ? [cell(r.first), r.visits >= 2 ? cell(r.rework) : "—"] : []),
     String(r.facts?.reviews ?? 0),
     String(r.facts?.revisions ?? 0),
     String(r.facts?.artifacts ?? 0),
-    String(r.facts?.humanTurns ?? 0),
+    ...(sensors ? [r.facts ? fmtSensors(r.facts.sensors) : "—"] : []),
+    ...(turns ? [String(r.facts?.humanTurns ?? 0)] : []),
   ]);
-  out.push("", "## By stage", "", ...table(stageHeaders, stageRows));
+  return ["## By stage", "", ...table(headers, body)];
+}
 
-  // By agent. The chat thread (`main` on Claude) is the stage's lead agent's
-  // work, and Kiro credits arrive already keyed by the lead agent (or
-  // `conductor`); any other Claude agent type is a sub-agent with its own
-  // tokens and USD. "Stages led" comes from the graph's lead_agent alone, so
-  // `conductor` keeps its own credits without claiming a stage it did not lead.
+// The chat thread (`main` on Claude) is the stage's lead agent's work, and
+// Kiro credits arrive already keyed by the lead agent (or `conductor`); any
+// other Claude agent type is a sub-agent with its own tokens and USD. "Stages
+// led" comes from the graph's lead_agent alone, so `conductor` keeps its own
+// credits without claiming a stage it did not lead.
+function agentSection(m: ReportModel): string[] {
   type AgentEntry = { slugs: Set<string>; cost: Cost };
   const leads = new Map<string, AgentEntry>();
   const subs = new Map<string, AgentEntry>();
@@ -468,9 +632,9 @@ export function buildRunReport(input: RunReportInput): string {
     if (c) entry.cost = addCost(entry.cost, c);
     into.set(name, entry);
   };
-  for (const r of rows) {
+  for (const r of m.rows) {
     if (r.lead) credit(leads, r.lead, r.slug, null);
-    for (const b of bucketsBySlug.get(r.slug) ?? []) {
+    for (const b of m.bucketsBySlug.get(r.slug) ?? []) {
       for (const [key, t] of Object.entries(b.bucket.byAgent)) {
         const c = costOf(t, b.unpriced);
         if (key === "main") credit(leads, r.lead ?? "(no lead agent)", null, c);
@@ -485,55 +649,77 @@ export function buildRunReport(input: RunReportInput): string {
       }
     }
   }
-  const agentHeaders = [
+  const headers = [
     "Agent",
     "Stages led",
-    ...(showCredits ? ["Credits"] : []),
-    ...(showTokens ? ["USD", "Tokens in/out"] : []),
+    ...(m.showCredits ? ["Credits"] : []),
+    ...(m.showTokens ? ["USD", "Tokens in/out"] : []),
   ];
-  const agentCells = (c: Cost) => [
-    ...(showCredits ? [fmtCreditsOf(c)] : []),
-    ...(showTokens ? [fmtUsd(c), fmtTokens(c)] : []),
+  const cells = (c: Cost) => [
+    ...(m.showCredits ? [fmtCreditsOf(c)] : []),
+    ...(m.showTokens ? [fmtUsd(c), fmtTokens(c)] : []),
   ];
-  const byName = <T>(m: Map<string, T>) => [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const agentRows = byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...agentCells(e.cost)]);
-  out.push("", "## By agent", "", ...table(agentHeaders, agentRows));
+  const byName = <T>(map: Map<string, T>) => [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const out = [
+    "## By agent",
+    "",
+    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...cells(e.cost)])),
+  ];
   if (subs.size) {
-    const subHeaders = ["Sub-agent", "Stages", ...agentHeaders.slice(2)];
-    const subRows = byName(subs).map(([name, e]) => [name, String(e.slugs.size), ...agentCells(e.cost)]);
-    out.push("", "### Sub-agents", "", ...table(subHeaders, subRows));
+    const subHeaders = ["Sub-agent", "Stages", ...headers.slice(2)];
+    out.push("", "### Sub-agents", "", ...table(subHeaders, byName(subs).map(([name, e]) => [name, String(e.slugs.size), ...cells(e.cost)])));
   }
   if (activity.size) {
     const runs = byName(activity).map(([name, a]) => `${name} ×${a.runs}, ${fmtDuration(a.ms)}`);
     out.push("", `Sub-agent runs (no credit figure of their own): ${runs.join("; ")}`);
   }
+  return out;
+}
 
-  // Notes, each only when it applies.
+// Each note only when it applies.
+function notesSection(m: ReportModel): string[] {
+  const { facts, rows, runCost, stageTotal } = m;
   const notes: string[] = [];
-  if (showCredits) {
+  if (m.showCredits) {
     notes.push("Kiro credits include sub-agent work in the lead agent's figure.");
     notes.push("A turn that crossed a stage boundary is charged to the stage where it ended.");
   }
-  if (unknownModels.length) notes.push(`Cost unknown for: ${unknownModels.join(", ")} (no rate in the price table).`);
-  const migrated = rows.filter((r) => (bucketsBySlug.get(r.slug) ?? []).some((b) => b.bucket.migrated)).map((r) => r.name);
+  if (m.unknownModels.length) notes.push(`Cost unknown for: ${m.unknownModels.join(", ")} (no rate in the price table).`);
+  const migrated = rows.filter((r) => (m.bucketsBySlug.get(r.slug) ?? []).some((b) => b.bucket.migrated)).map((r) => r.name);
   if (migrated.length) {
     notes.push(
       `Earlier visits combined: ${migrated.join(", ")} (recorded before visits were kept apart, so the whole cost shows as the first visit).`,
     );
   }
-  if (harnesses.includes("kiro-v2") && runCost.credits <= 0) notes.push("No credit data for Kiro CLI V2 sessions.");
+  // A Unit sent back starts no new stage visit, and splitting its cost would
+  // be a guess.
+  if (facts.unitRejections) {
+    notes.push(
+      `A Unit sent back for changes is reworked inside the same stage visit, so its rework cost is under Cost (first visit) (${plural(facts.unitRejections, "Unit", "Units")} sent back).`,
+    );
+  }
+  if (facts.runArtifacts) {
+    notes.push(
+      `${plural(facts.runArtifacts, "artifact is", "artifacts are")} outside any one stage, so ${facts.runArtifacts === 1 ? "it is" : "they are"} counted in the Output line only.`,
+    );
+  }
+  if (m.harnesses.includes("kiro-v2") && runCost.credits <= 0) notes.push("No credit data for Kiro CLI V2 sessions.");
   // The tables cover stage visits only; usage booked outside any stage is in
   // the Cost line, so say how much, or the tables would not add up to it.
   const outside: string[] = [];
-  if (showCredits && runCost.credits - stageTotal.credits >= 0.05) {
+  if (m.showCredits && runCost.credits - stageTotal.credits >= 0.05) {
     outside.push(`${fmtCredits(runCost.credits - stageTotal.credits)} credits`);
   }
-  if (showTokens && runCost.usd - stageTotal.usd >= 0.005) outside.push(`$${(runCost.usd - stageTotal.usd).toFixed(2)}`);
+  if (m.showTokens && runCost.usd - stageTotal.usd >= 0.005) outside.push(`$${(runCost.usd - stageTotal.usd).toFixed(2)}`);
   if (outside.length) notes.push(`Outside any stage: ${outside.join(" · ")}, counted in the Cost line only.`);
-  if (showTokens) notes.push("Tokens in include cache reads and writes.");
-  if (notes.length) out.push("", "## Notes", "", ...notes.map((n) => `- ${n}`));
+  if (m.showTokens) notes.push("Tokens in include cache reads and writes.");
+  return notes.length ? ["## Notes", "", ...notes.map((n) => `- ${n}`)] : [];
+}
 
-  return `${out.join("\n")}\n`;
+export function buildRunReport(input: RunReportInput): string {
+  const m = reportModel(input);
+  const sections = [headerSection(m), phaseSection(m), stageSection(m), agentSection(m), notesSection(m)];
+  return `${sections.filter((s) => s.length).map((s) => s.join("\n")).join("\n\n")}\n`;
 }
 
 // The record a report belongs to comes from usageRecordLocation, the resolver

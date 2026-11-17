@@ -103,8 +103,8 @@ aidlc/spaces/<space>/intents/<YYMMDD>-<label>/   # one record dir per intent
 `run-report.md` is the run's cost and output report: what each phase, stage
 and agent cost (tokens and USD on Claude Code, credits on Kiro, with no cost
 columns when usage tracking is off or the harness records none) set against
-what it produced (time, outcome, reviews, revisions, units, artifacts, human
-turns). AI-DLC rewrites it after each stage completes, at the end of the
+what it produced (time, outcome, reviews, revisions, units, artifacts, sensor
+results, human turns). AI-DLC rewrites it after each stage completes, at the end of the
 workflow, and at the end of each Kiro turn; `/aidlc --run-report` writes it on
 demand. Its costs are the sum of every file in `usage/`, one per clone, so a
 teammate's clone sees the whole run, not only its own share. Neither file
