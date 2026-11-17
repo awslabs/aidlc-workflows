@@ -777,6 +777,9 @@ export type LedgerCursor = {
   // usage_summary after a lifecycle tool has already moved Current Stage on.
   // Removed once the turn is folded.
   kiroOwners?: Record<string, KiroTurnOwner>;
+  // Kiro only: how far the reader has read when `byteOffset` is held back at an
+  // open turn's start, so a summary between the two is not folded twice.
+  kiroReadTo?: number;
 };
 
 export type KiroTurnOwner = {

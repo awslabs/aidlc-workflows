@@ -39,6 +39,8 @@ export type KiroTurnUsage = {
 export type KiroUsageRead = {
   turns: KiroTurnUsage[];
   nextOffset: number;
+  // The end of the last complete line read; pass it back as `seenTo`.
+  readTo: number;
   lastTurnStarted: string | null;
 };
 
@@ -79,10 +81,13 @@ function readFrom(path: string, fromOffset: number): Buffer | null {
 
 // Only complete lines are read. `nextOffset` never passes the turn_start of a
 // turn whose usage_summary has not been read yet, so the next read sees that
-// turn whole and can still pair its sub-agents' start and complete rows.
-export function readKiroUsage(path: string, fromOffset: number): KiroUsageRead {
+// turn whole and can still pair its sub-agents' start and complete rows. That
+// re-read can meet a summary already emitted (another turn's, written after the
+// open turn started), so a summary ending at or before `seenTo` is not emitted
+// again.
+export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): KiroUsageRead {
   const start = Number.isFinite(fromOffset) && fromOffset > 0 ? Math.floor(fromOffset) : 0;
-  const empty: KiroUsageRead = { turns: [], nextOffset: start, lastTurnStarted: null };
+  const empty: KiroUsageRead = { turns: [], nextOffset: start, readTo: start, lastTurnStarted: null };
   const buf = readFrom(path, start);
   if (buf === null) return empty;
   const turns: KiroTurnUsage[] = [];
@@ -137,7 +142,7 @@ export function readKiroUsage(path: string, fromOffset: number): KiroUsageRead {
           if (field(s, "unit") === "credit" && typeof usage === "number" && Number.isFinite(usage)) credits += usage;
         }
         const own = openTurn?.turnId === turnId;
-        turns.push({ turnId, credits, endedAt, subAgents: own ? done : [] });
+        if (lineEnd > seenTo) turns.push({ turnId, credits, endedAt, subAgents: own ? done : [] });
         if (own) {
           openTurn = null;
           starts = new Map();
@@ -147,7 +152,12 @@ export function readKiroUsage(path: string, fromOffset: number): KiroUsageRead {
     }
     if (openTurn === null) safeOffset = lineEnd;
   }
-  return { turns, nextOffset: openTurn === null ? safeOffset : Math.max(safeOffset, openTurn.lineStart), lastTurnStarted };
+  return {
+    turns,
+    nextOffset: openTurn === null ? safeOffset : Math.max(safeOffset, openTurn.lineStart),
+    readTo: start + lineStart,
+    lastTurnStarted,
+  };
 }
 
 // The session's workflow selection, or null when it cannot be resolved (then
@@ -300,7 +310,7 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
     withLedger(projectDir, (ledger) => {
       for (const path of paths) {
         const cursor = cursorFor(ledger.cursors, path);
-        const read = readKiroUsage(path, cursor.byteOffset ?? 0);
+        const read = readKiroUsage(path, cursor.byteOffset ?? 0, cursor.kiroReadTo ?? 0);
         const owners = { ...cursor.kiroOwners };
         for (const turn of read.turns) {
           if (outside) {
@@ -326,6 +336,8 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
           cursor.lastTimestamp = turn.endedAt;
         }
         cursor.byteOffset = read.nextOffset;
+        if (read.readTo > read.nextOffset) cursor.kiroReadTo = read.readTo;
+        else delete cursor.kiroReadTo;
         const kept = pruneOwners(owners);
         if (kept) cursor.kiroOwners = kept;
         else delete cursor.kiroOwners;

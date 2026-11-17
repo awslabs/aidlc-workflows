@@ -92,7 +92,7 @@ describe("t406 - Kiro usage", () => {
     ]);
     const { turns } = readKiroUsage(s.record, 0);
     expect(turns.map((t) => [t.turnId, t.credits])).toEqual([["t-y", 1.5]]);
-    expect(readKiroUsage(join(s.home, "absent.jsonl"), 0)).toEqual({ turns: [], nextOffset: 0, lastTurnStarted: null });
+    expect(readKiroUsage(join(s.home, "absent.jsonl"), 0)).toEqual({ turns: [], nextOffset: 0, readTo: 0, lastTurnStarted: null });
   });
 
   test("partial last line is held", () => {
@@ -118,6 +118,32 @@ describe("t406 - Kiro usage", () => {
     expect(call(s, "foldKiroSession")).toBe(0);
     expect(session(s.pd)?.totals.credits).toBeCloseTo(10.35, 10);
     expect(JSON.parse(readFileSync(ledgerPath(s.pd), "utf-8")).workflows).toEqual(JSON.parse(before).workflows);
+  });
+
+  test("a summary for another turn while one is open folds once", () => {
+    // turn-1's summary arrives after turn-2 has started.
+    const turn1Summary = TURN_1[6];
+    const s = setup(A, [...TURN_1.slice(0, 6), ...TURN_2_OPEN, turn1Summary]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    expect(call(s, "foldKiroSession")).toBe(0);
+    expect(session(s.pd)?.totals.credits).toBeCloseTo(6.04, 10);
+    // turn-2 still folds whole once its own summary comes.
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(4.31, 10);
+    expect(call(s, "foldKiroSession")).toBe(0);
+    const agg = session(s.pd);
+    expect(agg?.totals.credits).toBeCloseTo(10.35, 10);
+    expect(agg?.byStage[`${A}#1`]?.subAgents["placeholder-agent-b"]).toEqual({ runs: 1, ms: 3_250 });
+  });
+
+  test("a late summary after the next turn's own summary folds once", () => {
+    const turn1Summary = TURN_1[6];
+    const s = setup(A, [...TURN_1.slice(0, 6), ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBe(0);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n${turn1Summary}\n`);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(10.35, 10);
+    expect(call(s, "foldKiroSession")).toBe(0);
+    expect(session(s.pd)?.totals.credits).toBeCloseTo(10.35, 10);
   });
 
   test("turn charged to stage at stop (turn end)", () => {
