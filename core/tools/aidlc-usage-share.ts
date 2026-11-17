@@ -229,6 +229,29 @@ function emptyAggregate(): UsageAggregate {
   return { totals, byStage: {}, byModel: {}, byAgent: {} };
 }
 
+function summaryOf(share: UsageShare): ShareSummary {
+  return {
+    harnesses: harnessList(share.harnesses),
+    credits: share.usage.totals.credits,
+    tokens: Object.values(share.usage.totals.tokens).some((n) => n > 0),
+  };
+}
+
+// This clone's own share of the run, as committed, or null without one.
+export function readOwnShare(
+  projectDir: string,
+  sessionId?: string,
+): { cloneId: string; usage: UsageAggregate; summary: ShareSummary } | null {
+  const dir = usageShareDir(projectDir, sessionId);
+  if (dir === null) return null;
+  const cloneId = ensureCloneId(projectDir);
+  const path = join(dir, `${cloneId}.json`);
+  if (!existsSync(path)) return null;
+  const share = parseShare(readFileSync(path, "utf-8"));
+  if (!share || share.workflowKey !== usageRecordLocation(projectDir, sessionId).key) return null;
+  return { cloneId, usage: share.usage, summary: summaryOf(share) };
+}
+
 // Every share of the run, summed, and what each one says about itself.
 export function readRunShares(projectDir: string, sessionId?: string): { usage: UsageAggregate; shares: ShareSummary[] } {
   let usage = emptyAggregate();
@@ -242,11 +265,7 @@ export function readRunShares(projectDir: string, sessionId?: string): { usage: 
         const share = parseShare(readFileSync(join(dir, name), "utf-8"));
         if (!share || share.workflowKey !== key) continue;
         usage = mergeAggregates(usage, share.usage);
-        shares.push({
-          harnesses: harnessList(share.harnesses),
-          credits: share.usage.totals.credits,
-          tokens: Object.values(share.usage.totals.tokens).some((n) => n > 0),
-        });
+        shares.push(summaryOf(share));
       } catch {
         // An unreadable share is skipped; the others still count.
       }

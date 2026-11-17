@@ -4,9 +4,13 @@
 //
 // buildRunReport is pure: it takes everything as input and returns Markdown.
 // collectRunReportInput reads the usage shares, the audit and the graph, and
-// writeRunReport writes <record>/run-report.md. The output is deterministic
-// (same input, same bytes): no generation time, sorted keys, fixed number
-// formats, so an unchanged run never rewrites the committed file.
+// writeRunReport writes two views of it. <record>/run-report.md is the whole
+// run (every clone's share summed, with ratios), local and git-ignored, since
+// each clone would rewrite it from its own view. <record>/run-report/<clone-id>.md
+// is committed: this clone's share alone, next to the run's output per stage,
+// so two clones never write the same file. The output is deterministic (same
+// input, same bytes): no generation time, sorted keys, fixed number formats,
+// so an unchanged run never rewrites either file.
 //
 // Credits (Kiro's billing unit) and USD (priced Claude tokens) are two
 // currencies that are never converted or added together; each gets its own
@@ -18,8 +22,8 @@
 // the record folder name the caller passes in, and the audit is read only for
 // event names, stage slugs and timestamps.
 
-import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   getField,
   loadStageGraph,
@@ -40,9 +44,14 @@ import {
   type Totals,
   type UsageAggregate,
 } from "./aidlc-usage.ts";
-import { KIRO_V2_LABEL, readRunShares, writeUsageShare, type ShareSummary } from "./aidlc-usage-share.ts";
+import { KIRO_V2_LABEL, readOwnShare, readRunShares, writeUsageShare, type ShareSummary } from "./aidlc-usage-share.ts";
+
+// `host` is one clone's share of the cost: its ratios would set one clone's
+// cost against the whole run's units and stages, so it has none.
+export type RunReportView = "run" | "host";
 
 export type RunReportInput = {
+  view?: RunReportView;
   label: string;
   scope: string | null;
   shares: ShareSummary[];
@@ -522,13 +531,20 @@ function ratioParts(m: ReportModel): string[] {
 
 function headerSection(m: ReportModel): string[] {
   const { input, facts, rows } = m;
-  const out: string[] = [`# Run report — ${input.label}`];
+  const host = input.view === "host";
+  const out: string[] = [`# Run report — ${input.label}${host ? " · this host's share" : ""}`];
   const meta: string[] = [];
   if (input.scope) meta.push(`Scope: ${input.scope}`);
   if (m.harnesses.length) meta.push(`${m.harnesses.length > 1 ? "Harnesses" : "Harness"}: ${m.harnesses.join(", ")}`);
   meta.push(`Status: ${input.status}`);
   if (input.startedAt || input.endedAt) meta.push(`${dateOf(input.startedAt)} → ${dateOf(input.endedAt)}`);
   out.push(meta.join(" · "), "");
+  if (host) {
+    out.push(
+      "The cost here is this host's share of the run; the output is the whole run's. Run `/aidlc --run-report` for the whole run's cost.",
+      "",
+    );
+  }
 
   if (m.showCredits || m.showTokens) {
     const tokens = m.showTokens ? ` (tokens ${fmtTokens(m.runCost)})` : "";
@@ -548,7 +564,7 @@ function headerSection(m: ReportModel): string[] {
   if (totalMs > 0) output.push(`${fmtDuration(totalMs)} stage time`);
   out.push(`Output: ${output.join(", ")}`);
 
-  const ratios = ratioParts(m);
+  const ratios = host ? [] : ratioParts(m);
   if (ratios.length) out.push(`Ratios: ${ratios.join(" · ")}`);
   return out;
 }
@@ -791,24 +807,43 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
   };
 }
 
-// Where the run report of the session's piece of work lives, or null when there
-// is no run to report on.
+// Where the whole-run report of the session's piece of work lives, or null
+// when there is no run to report on.
 export function runReportPath(projectDir: string, sessionId?: string): string | null {
   const run = runRecord(projectDir, sessionId);
   return run === null ? null : join(run.dir, "run-report.md");
 }
 
-// The local share is written first, so the report's sum of every clone's
-// share already holds this clone's ledger.
+function writeIfChanged(path: string, bytes: string): boolean {
+  if (existsSync(path) && readFileSync(path, "utf-8") === bytes) return false;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileAtomic(path, bytes);
+  return true;
+}
+
+// The local share is written first, so the whole run's sum already holds this
+// clone's ledger and this clone's own report reads its latest share. A clone
+// with no share (usage tracking off, or nothing booked) writes no report of
+// its own. Returns the whole-run report's path when it changed.
 export function writeRunReport(projectDir: string, sessionId?: string): string | null {
   writeUsageShare(projectDir, undefined, sessionId);
   const run = runRecord(projectDir, sessionId);
   if (run === null) return null;
+  const input = inputFor(projectDir, run, sessionId);
   const path = join(run.dir, "run-report.md");
-  const bytes = buildRunReport(inputFor(projectDir, run, sessionId));
-  if (existsSync(path) && readFileSync(path, "utf-8") === bytes) return null;
-  writeFileAtomic(path, bytes);
-  return path;
+  const changed = writeIfChanged(path, buildRunReport(input));
+  try {
+    const own = usageTrackingDisabled() ? null : readOwnShare(projectDir, sessionId);
+    if (own !== null) {
+      writeIfChanged(
+        join(run.dir, "run-report", `${own.cloneId}.md`),
+        buildRunReport({ ...input, view: "host", usage: own.usage, shares: [own.summary] }),
+      );
+    }
+  } catch (e) {
+    recordHookDrop(projectDir, "run-report", e instanceof Error ? e.message : String(e));
+  }
+  return changed ? path : null;
 }
 
 // Called after a stage or workflow completes and at a Kiro turn's end: a

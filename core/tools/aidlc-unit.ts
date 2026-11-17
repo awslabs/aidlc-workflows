@@ -3336,7 +3336,8 @@ function publishUnit(args: string[], projectDir?: string): void {
   // landing leaves a candidate's copies off main anyway.
   const changedRecord = relativeRecordDir(pd);
   if (changed.some((path) =>
-    !own.has(path) && !(changedRecord && isRunCostRecordFile(path, changedRecord))
+    !own.has(path) &&
+    !(changedRecord && (isRunCostRecordFile(path, changedRecord) || isLocalRunReport(path, changedRecord)))
   )) {
     fail("Unit publication requires a clean tracked worktree; commit the candidate first.");
   }
@@ -4034,16 +4035,25 @@ function isActiveIntentAuditPath(
   return /^[A-Za-z0-9._-]+\.md$/.test(leaf);
 }
 
-// The run report and a clone's usage share are engine writes the report
-// tool and the usage producers make on their own (aidlc-run-report.ts,
-// aidlc-usage-share.ts). They are handled as the state is: the checkpoint
-// commits the landing checkout's copies on main, and a candidate's copies stay
-// off main. The report is rebuilt from what main holds, so main's copy is the
-// one that matters.
+// A clone's own run report and usage share are committed engine writes the
+// report tool and the usage producers make on their own (aidlc-run-report.ts,
+// aidlc-usage-share.ts), one file per clone. They are handled as the state is:
+// the checkpoint commits the landing checkout's copies on main, and a
+// candidate's copies stay off main.
 function isRunCostRecordFile(path: string, recordPrefix: string): boolean {
-  if (path === `${recordPrefix}/run-report.md`) return true;
-  const shares = `${recordPrefix}/usage/`;
-  return path.startsWith(shares) && /^[A-Za-z0-9._-]+\.json$/.test(path.slice(shares.length));
+  for (const [folder, extension] of [["run-report", ".md"], ["usage", ".json"]] as const) {
+    const root = `${recordPrefix}/${folder}/`;
+    const leaf = path.slice(root.length);
+    if (path.startsWith(root) && leaf.endsWith(extension) && /^[A-Za-z0-9._-]+$/.test(leaf)) return true;
+  }
+  return false;
+}
+
+// The whole-run report is local: the shipped .gitignore ignores it, so it is
+// never committed, and in a checkout config never ran in (no AI-DLC part in
+// .gitignore yet) it is left as it is rather than counted as the person's.
+function isLocalRunReport(path: string, recordPrefix: string): boolean {
+  return path === `${recordPrefix}/run-report.md`;
 }
 
 function isEngineMergeMetadata(
@@ -4059,7 +4069,7 @@ function isEngineMergeMetadata(
     activeIntentPointer,
     `${recordPrefix}/aidlc-state.md`,
     `${recordPrefix}/runtime-graph.json`,
-  ]).has(path) || isRunCostRecordFile(path, recordPrefix);
+  ]).has(path) || isRunCostRecordFile(path, recordPrefix) || isLocalRunReport(path, recordPrefix);
 }
 
 // What a landing never merges onto main: AI-DLC's engine metadata, and a
@@ -4437,9 +4447,10 @@ function checkpointMainMetadata(
   if (!recordPrefix) {
     fail("Cannot resolve active intent metadata for Unit landing.");
   }
-  // AI-DLC's own part of a shared root file stays as it is, uncommitted.
+  // AI-DLC's own part of a shared root file and its local whole-run report
+  // stay as they are, uncommitted.
   const own = aidlcOwnRootParts(projectDir, changed);
-  const paths = changed.filter((path) => !own.has(path));
+  const paths = changed.filter((path) => !own.has(path) && !isLocalRunReport(path, recordPrefix));
   const unsafe = paths.filter(
     (path) =>
       !isEngineMergeMetadata(projectDir, path, recordPrefix) &&

@@ -27,7 +27,9 @@ aidlc/spaces/<space>/intents/<YYMMDD>-<label>/   # one record dir per intent
   project-description.json          # Your first request, exactly as given (commit)
   audit/                            # Audit trail — per-clone shards (commit)
     <host>-<clone>.md               # this clone's shard; readers glob + merge by timestamp
-  run-report.md                     # What the run cost and produced, by phase, stage and agent (commit)
+  run-report.md                     # What the whole run cost and produced, by phase, stage and agent (gitignore)
+  run-report/                       # Each clone's own cost report (commit)
+    <clone-id>.md                   # this clone's share of the cost, beside the run's output per stage
   usage/                            # Usage shares — one per clone (commit)
     <clone-id>.json                 # this clone's tokens, USD and credits for the run; the report sums them all
   .aidlc-engine/                    # Framework state (gitignore)
@@ -104,14 +106,20 @@ aidlc/spaces/<space>/intents/<YYMMDD>-<label>/   # one record dir per intent
 and agent cost (tokens and USD on Claude Code, credits on Kiro, with no cost
 columns when usage tracking is off or the harness records none) set against
 what it produced (time, outcome, reviews, revisions, units, artifacts, sensor
-results, human turns). AI-DLC rewrites it after each stage completes, at the
-end of the workflow, and at the end of each turn; `/aidlc --run-report` writes
-it on demand. Its costs are the sum of every file in `usage/`, one per clone,
-so a teammate's clone sees the whole run, not only its own share. Neither file
-holds a user or host name. Two clones that both committed the report can meet
-a merge conflict in `run-report.md`: take either side and run
-`/aidlc --run-report` to write it again from what the merge holds. The files in
-`usage/` never conflict, since each clone writes only its own. See
+results, human turns). Its costs are the sum of every file in `usage/`, one per
+clone, so a teammate's clone sees the whole run, not only its own share. It is
+local and git-ignored, since each clone writes it from its own view of the
+run; `/aidlc --run-report` writes it again whenever you want to see it.
+
+`run-report/<clone-id>.md` is the committed one: this clone's share of the
+cost, by phase, stage (visits, first visit and rework) and agent, beside the
+run's output per stage (outcome, time, reviews, revisions, artifacts, sensor
+results), so a reader can see what the cost bought. It has no ratios, since one
+clone's cost set against the whole run's units or stages would mislead. Each
+clone writes only its own, as with `usage/`, so the files never conflict in a
+merge. AI-DLC rewrites both reports after each stage completes, at the end of
+the workflow, and at the end of each turn. Neither report nor any usage share
+holds a user or host name. See
 [Token Usage and Cost Tracking](../reference/06-hooks-and-tools.md#token-usage-and-cost-tracking).
 
 Inside a stage folder are the stage's artifacts, its questions file, its
@@ -338,7 +346,7 @@ settings, and machine-local derived state are ignored.
 | Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map) |
 | Per-stage `memory.md` diaries; space `memory/` layer | `.aidlc-engine/hooks-health/`, `.aidlc-engine/sensors/` (heartbeats, advisory findings) |
 | Each reviewed stage's `reviews/` copies | `.claude/settings.local.json`, `aidlc.settings.local.json` (your own settings) |
-| `run-report.md` (the run's cost report) and `usage/<clone-id>.json` (each clone's usage share) | `aidlc/.aidlc-engine/sessions/usage-ledger.json` (this machine's live usage ledger, inside the ignored `aidlc/.aidlc-engine/sessions/`) |
+| `run-report/<clone-id>.md` (each clone's cost report) and `usage/<clone-id>.json` (each clone's usage share) | `run-report.md` (the whole run's cost report, rebuilt from the shares) and `aidlc/.aidlc-engine/sessions/usage-ledger.json` (this machine's live usage ledger, inside the ignored `aidlc/.aidlc-engine/sessions/`) |
 | `repos.json` (the workspace's repos and where they live) | `aidlc/repos.local.json` (where your own clones of them live) |
 | A Unit's build: `approved-inputs.md` (what it was approved with by the lead) and `aidlc-intent.json` (its registry entry, kept in its own folder) | |
 | | `aidlc/.aidlc-engine/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh) |

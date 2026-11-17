@@ -6,15 +6,18 @@
 // report that cannot be written is a `run-report` drop and never changes the
 // advance's exit code, output or state. With usage tracking off the report is
 // still written, without cost columns. The report and the usage shares are
-// committed: no shipped .gitignore ignores them.
+// committed: no shipped .gitignore ignores them. Each clone's own report
+// (<record>/run-report/<clone-id>.md) is committed too and shows that clone's
+// share alone; the whole-run run-report.md is local, and every shipped
+// .gitignore ignores it.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { getField, hooksHealthDir, loadStageGraph } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { intentUsageKey } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
+import { dirname, join } from "node:path";
+import { ensureCloneId, getField, hooksHealthDir, loadStageGraph } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { intentUsageKey, ledgerPath } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import { writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
 import { cleanupTestProject, createTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 
@@ -188,22 +191,57 @@ describe("t409 - run report write", () => {
     expect(readdirSync(join(recordOf(pd), "usage"))).toEqual(["otherclone0001.json"]);
   });
 
-  test("run-report.md and usage/ not gitignored", () => {
+  test("each host's report and the usage shares are committed; the whole-run report is ignored", () => {
     const harnesses = readdirSync(join(REPO_ROOT, "harness")).filter((h) =>
       existsSync(join(REPO_ROOT, "harness", h, "dot-gitignore"))
     );
     expect(harnesses.length).toBeGreaterThan(0);
     const record = "aidlc/spaces/default/intents/some-work-0a1b2c3d";
+    const expected: Record<string, number> = {
+      [`${record}/run-report/fixturecloneid01.md`]: 1,
+      [`${record}/usage/fixturecloneid01.json`]: 1,
+      // git check-ignore exits 0 when the path is ignored, 1 when it is not.
+      [`${record}/run-report.md`]: 0,
+    };
     for (const h of harnesses) {
       const dir = mkdtempSync(join(tmpdir(), `t409-${h}-`));
       projects.push(dir);
       expect(spawnSync("git", ["init", "-q"], { cwd: dir }).status).toBe(0);
       writeFileSync(join(dir, ".gitignore"), readFileSync(join(REPO_ROOT, "harness", h, "dot-gitignore")));
-      for (const path of [`${record}/run-report.md`, `${record}/usage/fixturecloneid01.json`]) {
+      for (const [path, status] of Object.entries(expected)) {
         const r = spawnSync("git", ["check-ignore", "--no-index", "-q", path], { cwd: dir });
-        // git check-ignore exits 1 when the path is not ignored.
-        expect({ harness: h, path, status: r.status }).toEqual({ harness: h, path, status: 1 });
+        expect({ harness: h, path, status: r.status }).toEqual({ harness: h, path, status });
       }
     }
+  });
+
+  test("this clone's own report shows its share alone, and the whole run sums every share", () => {
+    const { pd } = started();
+    otherCloneShare(pd, 12.5, ["Kiro"]);
+    const key = intentUsageKey(pd);
+    const own = credits(2);
+    mkdirSync(dirname(ledgerPath(pd)), { recursive: true });
+    writeFileSync(ledgerPath(pd), JSON.stringify({
+      schemaVersion: 4, cursors: {}, ...own, workflows: { [key]: { ...own, sessions: {} } },
+    }));
+    const r = runner(pd, { AIDLC_HARNESS_NAME: "kiro-ide" })("aidlc-run-report.ts", ["generate"]);
+    expect(r.status).toBe(0);
+    expect(readFileSync(join(recordOf(pd), "run-report.md"), "utf-8")).toContain("Cost: 14.5 credits");
+    const clone = ensureCloneId(pd);
+    const mine = readFileSync(join(recordOf(pd), "run-report", `${clone}.md`), "utf-8");
+    expect(mine).toContain("· this host's share");
+    expect(mine).toContain("Cost: 2.0 credits");
+    expect(mine).toContain("Harness: Kiro ·");
+    expect(mine).toContain(`| ${STAGE_NAME} | aidlc-product-agent | 1 |`);
+    expect(mine).not.toContain("Ratios:");
+    expect(readdirSync(join(recordOf(pd), "run-report"))).toEqual([`${clone}.md`]);
+  });
+
+  test("a clone with no share of its own writes no report of its own", () => {
+    const { pd } = started();
+    otherCloneShare(pd, 3);
+    expect(runner(pd)("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+    expect(existsSync(join(recordOf(pd), "run-report.md"))).toBe(true);
+    expect(existsSync(join(recordOf(pd), "run-report"))).toBe(false);
   });
 });

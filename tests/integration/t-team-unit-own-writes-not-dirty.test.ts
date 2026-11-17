@@ -417,42 +417,62 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
 
 });
 
-describe("the run report and the usage share are AI-DLC's own writes in the record", () => {
+describe("the run reports and the usage share are AI-DLC's own writes in the record", () => {
   const REPORT = "# Run report\n\nplaceholder\n";
   const SHARE = '{"schemaVersion":1,"workflowKey":"placeholder"}\n';
-  function recordPaths(checkout: string): { report: string; share: string } {
+  function recordPaths(checkout: string): { whole: string; report: string; share: string } {
     const record = seededRecordDir(checkout).slice(checkout.length + 1).split("\\").join("/");
-    return { report: `${record}/run-report.md`, share: `${record}/usage/placeholder-clone.json` };
+    return {
+      whole: `${record}/run-report.md`,
+      report: `${record}/run-report/placeholder-clone.md`,
+      share: `${record}/usage/placeholder-clone.json`,
+    };
   }
   function writeRecordFiles(checkout: string, suffix = ""): void {
-    const { report, share } = recordPaths(checkout);
-    mkdirSync(join(checkout, share, ".."), { recursive: true });
-    writeFileSync(join(checkout, report), `${REPORT}${suffix}`);
-    writeFileSync(join(checkout, share), `${SHARE}${suffix}`);
+    const paths = recordPaths(checkout);
+    for (const path of [paths.report, paths.share]) mkdirSync(join(checkout, path, ".."), { recursive: true });
+    writeFileSync(join(checkout, paths.whole), `${REPORT}${suffix}`);
+    writeFileSync(join(checkout, paths.report), `${REPORT}${suffix}`);
+    writeFileSync(join(checkout, paths.share), `${SHARE}${suffix}`);
   }
 
-  test("landing from a checkout that just wrote the run report and its usage share lands, and the metadata checkpoint commits them", () => {
+  // No session ran here, so .gitignore has no AI-DLC part yet and the
+  // whole-run report is not ignored: it must still stay as it is.
+  test("landing from a checkout that just wrote all three lands; the checkpoint commits this clone's report and share, never the whole-run report", () => {
     const { seed } = alphaPublished();
     writeRecordFiles(seed);
-    const { report, share } = recordPaths(seed);
+    const { whole, report, share } = recordPaths(seed);
     gateAndLand(seed, "alpha");
     expect(git(seed, ["status", "--porcelain", "--untracked-files=all", "--", report, share])).toBe("");
     expect(git(seed, ["show", `HEAD:${report}`])).toBe(REPORT.trimEnd());
     expect(git(seed, ["show", `HEAD:${share}`])).toBe(SHARE.trimEnd());
+    expect(git(seed, ["ls-files", "--", whole])).toBe("");
+    expect(bytes(seed, whole)).toBe(REPORT);
     expect(stashes(seed)).toBe("");
   });
 
-  test("a Unit checkout whose committed run report and usage share changed after the commit still publishes", () => {
+  test("with AI-DLC's part in .gitignore, the whole-run report is ignored and landing still lands", () => {
+    const { seed } = alphaPublished();
+    sessionStarts(seed);
+    writeRecordFiles(seed);
+    const { whole } = recordPaths(seed);
+    expect(git(seed, ["check-ignore", "-q", "--", whole])).toBe("");
+    gateAndLand(seed, "alpha");
+    expect(git(seed, ["ls-files", "--", whole])).toBe("");
+    expect(stashes(seed)).toBe("");
+  });
+
+  test("a Unit checkout whose committed report and usage share changed after the commit still publishes", () => {
     const { remote } = seedWithRuntime();
     let before: Record<string, string | null> = {};
     prepareCandidate(remote, "alpha", "team-a", {
       beforePublish: (clone) => {
         writeRecordFiles(clone);
-        const { report, share } = recordPaths(clone);
+        const { whole, report, share } = recordPaths(clone);
         git(clone, ["add", "--", report, share]);
-        git(clone, ["commit", "-m", "the run report"]);
+        git(clone, ["commit", "-m", "this clone's run report"]);
         writeRecordFiles(clone, "rewritten\n");
-        before = snapshot(clone, [report, share]);
+        before = snapshot(clone, [whole, report, share]);
       },
     });
     expect(Object.values(before).every((text) => text?.endsWith("rewritten\n"))).toBe(true);

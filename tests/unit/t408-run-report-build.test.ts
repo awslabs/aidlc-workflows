@@ -500,6 +500,18 @@ describe("t408 buildRunReport", () => {
     expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | 1 | skipped |");
   });
 
+  test("a host's own report shows its share of the cost beside the whole run's output, with no ratios", () => {
+    const out = buildRunReport({ ...unitMajorInput(), view: "host" });
+    const lines = out.split("\n");
+    expect(lines[0]).toBe("# Run report — 2026-11-18-unit-walk · this host's share");
+    expect(out).toContain("Run `/aidlc --run-report` for the whole run's cost.");
+    expect(out).not.toContain("Ratios:");
+    expect(out).not.toContain("/stage hour");
+    expect(stageColumn(out, "Code Generation", "Time")).toBe("24m");
+    expect(stageColumn(out, "Code Generation", "Sensors")).toBe("1✓ 1✗ 1 not run");
+    expect(buildRunReport(unitMajorInput())).not.toContain("this host's share");
+  });
+
   test("deterministic", () => {
     expect(buildRunReport(kiroInput())).toBe(buildRunReport(kiroInput()));
     expect(buildRunReport(mixedInput())).toBe(buildRunReport(mixedInput()));

@@ -199,6 +199,10 @@ for (const h of HARNESSES) {
       // The summed turns may round either side of the fixture's exact total.
       expect(report).toMatch(/Cost: 10\.[34] credits/);
       expect(report).not.toContain(on.dir);
+      // This clone's own report, the one committed, holds its share alone.
+      const mine = readFileSync(join(seededRecordDir(on.dir), "run-report", `${CLONE_ID}.md`), "utf-8");
+      expect(mine).toMatch(/Cost: 10\.[34] credits/);
+      expect(mine).toContain("this host's share");
 
       const off = project(h);
       expect(stop(off, { AIDLC_DISABLE_USAGE_TRACKING: "1" }).code).toBe(0);
