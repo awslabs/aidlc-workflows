@@ -42,6 +42,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import {
   auditLockIdentity,
+  findIntentByUuid,
   intentUuidForSelection,
   modelRatesPath,
   readSessionIntentUuid,
@@ -825,14 +826,19 @@ export function sessionUsageKey(
   return session ? `session:${session}` : "session:unknown";
 }
 
-// Resolve the active intent to a stable UUID when possible. Legacy/orphan
-// records fall back to their space + record-dir identity.
-export function intentUsageKey(
-  projectDir: string,
-  sessionId?: string,
-): string {
+// The record a session's usage is booked to: its workflow key, and where that
+// record's audit lives (`intent` "" is the legacy flat record). `audit` is null
+// when the key names a record this checkout cannot find.
+type UsageRecord = {
+  key: string;
+  audit: { space: string; intent: string } | null;
+};
+
+function resolveUsageRecord(projectDir: string, sessionId?: string): UsageRecord {
   try {
     const selection = resolveWorkflowSelection(projectDir, { sessionId });
+    const selected = { space: selection.space, intent: selection.intent ?? "" };
+    const selectedUuid = intentUuidForSelection(projectDir, selection);
     if (sessionId) {
       const stamped = readSessionIntentUuid(projectDir, sessionId);
       // One identity per session: a binding outweighs a stamp that names another
@@ -840,16 +846,35 @@ export function intentUsageKey(
       const bound = selection.binding;
       const stampCounts = stamped !== null && (
         bound === null ? true
-          : bound.intent !== null && stamped === intentUuidForSelection(projectDir, selection)
+          : bound.intent !== null && stamped === selectedUuid
       );
-      if (stampCounts) return `intent:${stamped}`;
+      if (stampCounts) {
+        const found = stamped === selectedUuid ? null : findIntentByUuid(projectDir, stamped);
+        return {
+          key: `intent:${stamped}`,
+          audit: stamped === selectedUuid
+            ? selected
+            : found ? { space: found.space, intent: found.dirName } : null,
+        };
+      }
     }
-    const uuid = intentUuidForSelection(projectDir, selection);
-    if (uuid) return `intent:${uuid}`;
-    return `record:${selection.space}/${selection.intent ?? "legacy"}`;
+    if (selectedUuid) return { key: `intent:${selectedUuid}`, audit: selected };
+    return {
+      key: `record:${selection.space}/${selection.intent ?? "legacy"}`,
+      audit: selected,
+    };
   } catch {
-    return "record:default/legacy";
+    return { key: "record:default/legacy", audit: null };
   }
+}
+
+// Resolve the active intent to a stable UUID when possible. Legacy/orphan
+// records fall back to their space + record-dir identity.
+export function intentUsageKey(
+  projectDir: string,
+  sessionId?: string,
+): string {
+  return resolveUsageRecord(projectDir, sessionId).key;
 }
 
 // The stage-visit key a bucket is stored under: `<slug>#<visit>`.
@@ -870,13 +895,26 @@ export function parseStageVisitKey(key: string): { slug: string; visit: number }
   return { slug: key, visit: 1 };
 }
 
-// Which visit of `slug` is running now: the count of its STAGE_STARTED rows in
-// the active intent's audit. A stage not started yet, an unreadable audit, or
-// no resolvable intent is visit 1, so usage is always booked somewhere.
-export function stageVisitNumber(projectDir: string, slug: string): number {
+let _auditVisitReads = 0;
+
+// TEST SEAM: how many times this process has read an audit to number a stage
+// visit, so a test can show a fold with nothing new to book reads none.
+export function _auditVisitReadsForTest(): number {
+  return _auditVisitReads;
+}
+
+// The visit count in one record's audit. Reads as an observer (bind=false): a
+// usage fold must never settle which record a chat belongs to.
+function visitNumberInRecord(
+  projectDir: string,
+  audit: UsageRecord["audit"],
+  slug: string,
+): number {
+  if (audit === null) return 1;
   try {
+    _auditVisitReads++;
     let count = 0;
-    for (const event of readAuditShardEvents(projectDir)) {
+    for (const event of readAuditShardEvents(projectDir, audit.intent, audit.space, undefined, false)) {
       if (event.event === "STAGE_STARTED" && auditBlockField(event.block, "Stage") === slug) {
         count++;
       }
@@ -887,10 +925,51 @@ export function stageVisitNumber(projectDir: string, slug: string): number {
   }
 }
 
+// Which visit of `slug` is running now: the count of its STAGE_STARTED rows in
+// the audit of the record the session's usage is booked to (intentUsageKey's
+// record; the default selection without a session). A stage not started yet,
+// an unreadable audit, or a record this checkout cannot find is visit 1, so
+// usage is always booked somewhere.
+export function stageVisitNumber(projectDir: string, slug: string, sessionId?: string): number {
+  return visitNumberInRecord(projectDir, resolveUsageRecord(projectDir, sessionId).audit, slug);
+}
+
 // The byStage key a fold books `slug` under right now, or null with no stage.
-export function stageBucketKey(projectDir: string, slug: string | null): string | null {
+export function stageBucketKey(
+  projectDir: string,
+  slug: string | null,
+  sessionId?: string,
+): string | null {
   if (!slug) return null;
-  return stageVisitKey(slug, stageVisitNumber(projectDir, slug));
+  return stageVisitKey(slug, stageVisitNumber(projectDir, slug, sessionId));
+}
+
+// A fold call's stage-visit key, looked up on first use and at most once. Most
+// folds (every tool call) have nothing new to book, and they must not pay for an
+// audit read.
+function lazyStageKey(
+  projectDir: string,
+  slug: string | null,
+  record: () => UsageRecord,
+): () => string | null {
+  let resolved: { key: string | null } | null = null;
+  return () => {
+    if (resolved === null) {
+      resolved = {
+        key: slug ? stageVisitKey(slug, visitNumberInRecord(projectDir, record().audit, slug)) : null,
+      };
+    }
+    return resolved.key;
+  };
+}
+
+// The session's usage record for one fold call, resolved at most once.
+function onceUsageRecord(projectDir: string, sessionId?: string): () => UsageRecord {
+  let record: UsageRecord | null = null;
+  return () => {
+    record ??= resolveUsageRecord(projectDir, sessionId);
+    return record;
+  };
 }
 
 // Every visit bucket of one stage, in visit order.
@@ -1313,7 +1392,8 @@ function withUsageLedgerLock(projectDir: string, fn: () => Ledger): Ledger {
 // 3. If a group has a cursor, drop rows up to AND INCLUDING lastUuid (append-only
 //    files => everything after the checkpoint is new). No cursor => all new.
 // 4. Fold survivors into totals / byModel / byAgent, and into the stage's
-//    current visit bucket (stageBucketKey) when a stage is supplied.
+//    current visit bucket when a stage is supplied (numbered on first use, so
+//    a call with nothing new reads no audit).
 // 5. Advance cursors[sourceKey] to each group's last folded row.
 // 6. Write atomically.
 //
@@ -1327,14 +1407,13 @@ export function updateLedger(
   stageSlug: string | null,
   context: UsageContext = {},
 ): Ledger {
-  // Resolved before the lock: it reads the audit, not the ledger.
-  const stageKey = stageBucketKey(projectDir, stageSlug);
   return withUsageLedgerLock(projectDir, () => {
     const ledger = loadLedger(projectDir);
     const sessionKey =
       context.sessionKey ?? sessionUsageKey(undefined, context.sessionId);
-    const workflowKey =
-      context.workflowKey ?? intentUsageKey(projectDir, context.sessionId);
+    const record = onceUsageRecord(projectDir, context.sessionId);
+    const workflowKey = context.workflowKey ?? record().key;
+    const stageKey = lazyStageKey(projectDir, stageSlug, record);
 
     // 1. Group by sourceKey, preserving file order within each group.
     const groups = new Map<string, UsageRow[]>();
@@ -1363,7 +1442,7 @@ export function updateLedger(
       if (fresh.length === 0) continue;
 
       for (const row of fresh) {
-        foldRowIntoLedger(ledger, row, stageKey, sessionKey, workflowKey);
+        foldRowIntoLedger(ledger, row, stageKey(), sessionKey, workflowKey);
       }
 
       const last = fresh[fresh.length - 1];
@@ -1793,7 +1872,7 @@ function foldFileIntoLedger(
   path: string,
   fallbackAgentId: string | null,
   metaByAgentId: Record<string, string>,
-  stageKey: string | null,
+  stageKey: () => string | null,
   sessionKey: string,
   workflowKey: string,
   flush: boolean,
@@ -1877,7 +1956,7 @@ function foldFileIntoLedger(
     foldRowIntoLedger(
       ledger,
       toFold[i],
-      captured ? captured.stageKey : stageKey,
+      captured ? captured.stageKey : stageKey(),
       captured?.sessionKey ?? sessionKey,
       captured?.workflowKey ?? workflowKey,
     );
@@ -1896,7 +1975,7 @@ function foldFileIntoLedger(
         : {
             byteOffset: held.byteStart,
             messageId: held.rep.msgId,
-            stageKey,
+            stageKey: stageKey(),
             sessionKey,
             workflowKey,
           };
@@ -1929,8 +2008,6 @@ export function foldTranscriptIntoLedger(
   // Kill switch: the producer writes nothing (existing ledger left untouched).
   if (usageTrackingDisabled()) return emptyLedger();
   try {
-    // Resolved once, before the lock: it reads the audit, not the ledger.
-    const stageKey = stageBucketKey(projectDir, stageSlug);
     return withUsageLedgerLock(projectDir, () => {
       const mode: FoldMode =
         typeof modeOrFlush === "boolean"
@@ -1941,8 +2018,10 @@ export function foldTranscriptIntoLedger(
       const sessionKey =
         context.sessionKey ??
         sessionUsageKey(transcriptPath, context.sessionId);
-      const workflowKey =
-        context.workflowKey ?? intentUsageKey(projectDir, context.sessionId);
+      const record = onceUsageRecord(projectDir, context.sessionId);
+      const workflowKey = context.workflowKey ?? record().key;
+      // Shared by the main and sub-agent files, so one call reads the audit once.
+      const stageKey = lazyStageKey(projectDir, stageSlug, record);
       const ledger = loadLedger(projectDir);
 
       // Main transcript.

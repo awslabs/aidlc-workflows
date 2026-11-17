@@ -9,15 +9,23 @@
 // and USD without ever reaching the audit rollup fields, and sub-agent activity
 // is recorded per stage visit.
 //
+// Visits are counted in the audit of the record the session's usage is booked
+// to, and only when a fold has something new to book: a fold on every tool call
+// with no new bytes must not read the audit at all.
+//
 // Mechanism: in-process imports of the shipped aidlc-usage.ts over a fixture
-// project whose audit shard carries hand-written STAGE_STARTED rows.
+// project whose audit shards carry hand-written STAGE_STARTED rows; the audit
+// read count comes from the module's _auditVisitReadsForTest seam.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
+  _auditVisitReadsForTest,
   addCreditsToAggregate,
   CURRENT_SCHEMA_VERSION,
+  foldTranscriptIntoLedger,
   intentUsageKey,
   ledgerPath,
   loadLedger,
@@ -32,8 +40,14 @@ import {
   type UsageRow,
 } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import {
+  createIntent,
+  writeSessionBinding,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
   cleanupTestProject,
   createTestProject,
+  DEFAULT_RECORD_DIR,
+  intentsDirOf,
   seededAuditShard,
   seededStateFile,
 } from "../harness/fixtures.ts";
@@ -50,8 +64,7 @@ afterEach(() => {
   while (projects.length) cleanupTestProject(projects.pop());
 });
 
-function seedStageStarted(pd: string, slugs: string[]): void {
-  const shard = seededAuditShard(pd);
+function seedStageStarted(pd: string, slugs: string[], shard = seededAuditShard(pd)): void {
   mkdirSync(dirname(shard), { recursive: true });
   const blocks = slugs.map((slug, i) => [
     "", "## STAGE_STARTED", `**Timestamp**: 2026-11-17T10:0${i}:00Z`, "**Event**: STAGE_STARTED",
@@ -254,5 +267,63 @@ describe("t403 - audit fields and credits", () => {
     addCreditsToAggregate(agg, null, "aidlc-product-agent", 2, []);
     expect(agg.totals.credits).toBe(7);
     expect(Object.keys(agg.byStage)).toEqual(["x#1"]);
+  });
+});
+
+describe("t403 - which audit numbers the visit, and when", () => {
+  test("visits are counted in the session's bound intent, not the default one", () => {
+    const pd = mkProject();
+    const session = "01995100-0000-7000-8000-000000000403";
+    // A second intent becomes the default (active) record; the session stays
+    // bound to the fixture's first intent.
+    const other = createIntent(pd, "other-work", "default", "feature");
+    const otherDir = join(intentsDirOf(pd), other.dirName);
+    writeFileSync(join(otherDir, "aidlc-state.md"), "- **Current Stage**: requirements-analysis\n");
+    writeSessionBinding(pd, session, "default", DEFAULT_RECORD_DIR, "switch");
+    seedStageStarted(pd, ["requirements-analysis", "requirements-analysis"]);
+    seedStageStarted(
+      pd,
+      ["requirements-analysis", "requirements-analysis", "requirements-analysis"],
+      join(otherDir, "audit", "other-shard.md"),
+    );
+    expect(intentUsageKey(pd, session)).not.toBe(`intent:${other.uuid}`);
+    expect(stageVisitNumber(pd, "requirements-analysis", session)).toBe(2);
+    expect(stageBucketKey(pd, "requirements-analysis", session)).toBe("requirements-analysis#2");
+    expect(stageVisitNumber(pd, "requirements-analysis")).toBe(3);
+    updateLedger(pd, [row("u1", 100)], "requirements-analysis", { sessionId: session });
+    const workflow = loadLedger(pd).workflows[intentUsageKey(pd, session)];
+    expect(Object.keys(workflow.byStage)).toEqual(["requirements-analysis#2"]);
+  });
+
+  test("a fold reads the audit once when it books, and not at all when it has nothing new", () => {
+    const pd = mkProject();
+    seedStageStarted(pd, ["requirements-analysis"]);
+    const transcript = join(pd, "session.jsonl");
+    const line = (uuid: string, input: number) => JSON.stringify({
+      uuid, timestamp: "t", type: "assistant",
+      message: { role: "assistant", model: "opus", usage: { input_tokens: input, output_tokens: 0 } },
+    });
+    writeFileSync(transcript, `${line("a", 10)}\n${line("b", 20)}\n`);
+    const sub = join(pd, "session", "subagents");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, "agent-x.jsonl"), `${line("c", 5)}\n`);
+
+    let before = _auditVisitReadsForTest();
+    foldTranscriptIntoLedger(pd, transcript, "requirements-analysis", "flush-all");
+    // Three rows across two files, one audit read.
+    expect(_auditVisitReadsForTest() - before).toBe(1);
+    const stage = loadLedger(pd).workflows[intentUsageKey(pd)].byStage["requirements-analysis#1"];
+    expect(stage.totals.tokens.input).toBe(35);
+
+    before = _auditVisitReadsForTest();
+    foldTranscriptIntoLedger(pd, transcript, "requirements-analysis", "flush-all");
+    foldTranscriptIntoLedger(pd, transcript, "requirements-analysis", "holdback");
+    updateLedger(pd, [], "requirements-analysis");
+    expect(_auditVisitReadsForTest() - before).toBe(0);
+
+    // New bytes with no stage book nothing to a stage bucket, so no read either.
+    appendFileSync(transcript, `${line("d", 1)}\n`);
+    foldTranscriptIntoLedger(pd, transcript, null, "flush-all");
+    expect(_auditVisitReadsForTest() - before).toBe(0);
   });
 });
