@@ -30,8 +30,10 @@ aidlc/spaces/<space>/intents/<YYMMDD>-<label>/   # one record dir per intent
   run-report.md                     # What the whole run cost and produced, by phase, stage and agent (gitignore)
   run-report/                       # Each clone's own cost report (commit)
     <clone-id>.md                   # this clone's share of the cost, beside the run's output per stage
-  usage/                            # Usage shares — one per clone (commit)
+    <clone-id>-<unit>.md            # the same for a team Unit worked in this clone
+  usage/                            # Usage shares — one per clone, and per Unit a clone works (commit)
     <clone-id>.json                 # this clone's tokens, USD and credits for the run; the report sums them all
+    <clone-id>-<unit>.json          # what this clone spent on a team Unit it claimed
   .aidlc-engine/                    # Framework state (gitignore)
     sensors/                       # Advisory findings and type-check cache
     reviews/                       # Digest-bound review records and drafts
@@ -117,7 +119,17 @@ run's output per stage (outcome, time, reviews, revisions, artifacts, sensor
 results), so a reader can see what the cost bought. It has no ratios, since one
 clone's cost set against the whole run's units or stages would mislead. Each
 clone writes only its own, as with `usage/`, so the files never conflict in a
-merge. AI-DLC rewrites both reports after each stage completes, at the end of
+merge.
+
+In a checkout working a team Unit, the clone's share and its own report are
+named for the clone and the Unit (`usage/<clone-id>-<unit>.json`,
+`run-report/<clone-id>-<unit>.md`) and hold what the clone spent while the
+Unit's claim held; what it spent before the claim or after the Unit landed
+stays in `<clone-id>.json`. Each usage is in one file only, so the sum counts
+it once, and two Units worked in one checkout are two files. Publishing the
+Unit commits them with it, and landing it brings them onto main like the
+Unit's own files, so main's whole-run report includes every Unit's cost. A
+clone with no usage of its own writes no report of its own. AI-DLC rewrites both reports after each stage completes, at the end of
 the workflow, and at the end of each turn. Neither report nor any usage share
 holds a user or host name. See
 [Token Usage and Cost Tracking](../reference/06-hooks-and-tools.md#token-usage-and-cost-tracking).
@@ -346,7 +358,7 @@ settings, and machine-local derived state are ignored.
 | Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map) |
 | Per-stage `memory.md` diaries; space `memory/` layer | `.aidlc-engine/hooks-health/`, `.aidlc-engine/sensors/` (heartbeats, advisory findings) |
 | Each reviewed stage's `reviews/` copies | `.claude/settings.local.json`, `aidlc.settings.local.json` (your own settings) |
-| `run-report/<clone-id>.md` (each clone's cost report) and `usage/<clone-id>.json` (each clone's usage share) | `run-report.md` (the whole run's cost report, rebuilt from the shares) and `aidlc/.aidlc-engine/sessions/usage-ledger.json` (this machine's live usage ledger, inside the ignored `aidlc/.aidlc-engine/sessions/`) |
+| `run-report/<clone-id>.md` (each clone's cost report) and `usage/<clone-id>.json` (each clone's usage share), with a `-<unit>` suffix for a team Unit's | `run-report.md` (the whole run's cost report, rebuilt from the shares) and `aidlc/.aidlc-engine/sessions/usage-ledger.json` (this machine's live usage ledger, inside the ignored `aidlc/.aidlc-engine/sessions/`) |
 | `repos.json` (the workspace's repos and where they live) | `aidlc/repos.local.json` (where your own clones of them live) |
 | A Unit's build: `approved-inputs.md` (what it was approved with by the lead) and `aidlc-intent.json` (its registry entry, kept in its own folder) | |
 | | `aidlc/.aidlc-engine/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh) |
