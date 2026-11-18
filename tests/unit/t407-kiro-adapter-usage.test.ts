@@ -209,6 +209,29 @@ for (const h of HARNESSES) {
       expect(readFileSync(join(seededRecordDir(off.dir), "run-report.md"), "utf-8")).toContain("Cost: no usage recorded");
     });
 
+    test("a turn's credits Kiro writes after Stop reach the run report at the next message; stdout is unchanged", () => {
+      const p = project(h);
+      const chat = join(p.home, ".kiro", "sessions", "workspace-placeholder", SESSION, "messages.jsonl");
+      const rows = readFileSync(FIXTURE, "utf-8").split("\n");
+      // Turn 2's usage_summary and turn_end are not written yet when Stop runs.
+      const late = rows.findIndex((r) => r.includes('"usage_summary"') && r.includes('"turn-2"'));
+      writeFileSync(chat, `${rows.slice(0, late).join("\n")}\n`);
+      expect(stop(p).code).toBe(0);
+      const report = () => readFileSync(join(seededRecordDir(p.dir), "run-report.md"), "utf-8");
+      const mine = () => readFileSync(join(seededRecordDir(p.dir), "run-report", `${CLONE_ID}.md`), "utf-8");
+      expect(report()).toContain("Cost: 6.0 credits");
+
+      writeFileSync(chat, readFileSync(FIXTURE, "utf-8"));
+      const off = project(h);
+      const offRun = prompt(h, off, { AIDLC_DISABLE_USAGE_TRACKING: "1" });
+      const r = prompt(h, p);
+      expect(r.code).toBe(0);
+      expect(r.stdout).toBe(offRun.stdout);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+      expect(report()).toMatch(/Cost: 10\.[34] credits/);
+      expect(mine()).toMatch(/Cost: 10\.[34] credits/);
+    });
+
     test("a chat with no credit record still leaves a share naming the harness that ran", () => {
       const p = project(h);
       rmSync(join(p.home, ".kiro", "sessions"), { recursive: true, force: true });

@@ -365,22 +365,29 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
 // usage_summary after Stop has run, so the next message folds again before the
 // new turn starts. Each mirrors the fold into the committed share. Kiro reads
 // the adapter's stdout as hook output, so these print nothing and never throw.
-function kiroUsageAt(projectDir: string, sessionId: string | undefined, ownTurn: boolean): void {
+// Returns the credits folded and whether the chat is in the workflow.
+function kiroUsageAt(
+  projectDir: string,
+  sessionId: string | undefined,
+  ownTurn: boolean,
+): { folded: number; inWorkflow: boolean } {
   try {
     const session = sessionId?.trim();
-    if (!session || usageTrackingDisabled()) return;
+    if (!session || usageTrackingDisabled()) return { folded: 0, inWorkflow: false };
     if (ownTurn) recordKiroTurnOwner(projectDir, session);
-    foldKiroSession(projectDir, session);
+    const folded = foldKiroSession(projectDir, session);
     // A chat in the workflow leaves a share even when its turns cost nothing
     // on record (Kiro CLI's V2 engine), so the report can say why.
     const inWorkflow = !outsideWorkflow(projectDir, selectionFor(projectDir, session));
     writeUsageShare(projectDir, undefined, session, { evenIfEmpty: inWorkflow });
+    return { folded, inWorkflow };
   } catch (e) {
     try {
       recordHookDrop(projectDir, "kiro-usage", dropReason(e));
     } catch {
       // Nothing left to report to.
     }
+    return { folded: 0, inWorkflow: false };
   }
 }
 
@@ -402,6 +409,10 @@ export function kiroUsageAtStop(projectDir: string, sessionId: string | undefine
   }
 }
 
+// A figure Kiro wrote after Stop is folded here, so the report Stop wrote
+// would trail the ledger by that turn: it is written again, only then.
 export function kiroUsageAtPrompt(projectDir: string, sessionId: string | undefined): void {
-  kiroUsageAt(projectDir, sessionId, false);
+  const { folded, inWorkflow } = kiroUsageAt(projectDir, sessionId, false);
+  const session = sessionId?.trim();
+  if (session && folded > 0 && inWorkflow) writeRunReportSafely(projectDir, session);
 }
