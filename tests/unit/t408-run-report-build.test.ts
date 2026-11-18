@@ -502,6 +502,7 @@ describe("t408 buildRunReport", () => {
 
   test("a host's own report shows its share of the cost beside the whole run's output, with no ratios", () => {
     const out = buildRunReport({ ...unitMajorInput(), view: "host" });
+    golden("unit-major-host.md", out);
     const lines = out.split("\n");
     expect(lines[0]).toBe("# Run report — 2026-11-18-unit-walk · this host's share");
     expect(out).toContain("Run `/aidlc --run-report` for the whole run's cost.");
