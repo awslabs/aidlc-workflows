@@ -5,8 +5,8 @@
 // undocumented, so a row with a missing or renamed field is skipped, never
 // guessed at. Read only in Kiro's home; credits are never turned into USD.
 
-import { openSync, readSync, closeSync, existsSync, readFileSync, fstatSync } from "node:fs";
-import { kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
+import { openSync, readSync, closeSync, existsSync, readFileSync, fstatSync, statSync } from "node:fs";
+import { kiroChatRecordPaths, kiroChatRecordSession } from "./aidlc-kiro-chat-record.ts";
 import {
   loadStageGraph,
   recordHookDrop,
@@ -17,6 +17,7 @@ import type { WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   addCreditsToAggregate,
   intentUsageKey,
+  loadLedger,
   sessionUsageOutsideWorkflow,
   stageBucketKey,
   usageStageFor,
@@ -360,10 +361,49 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
   }
 }
 
+// The chats the ledger already follows whose record grew past what was read:
+// one stat per record, and a record with no new bytes is not read.
+function trackedKiroSessionsWithNewBytes(projectDir: string): string[] {
+  if (usageTrackingDisabled()) return [];
+  const sessions = new Set<string>();
+  for (const [path, cursor] of Object.entries(loadLedger(projectDir).cursors)) {
+    const session = kiroChatRecordSession(path);
+    if (session === null || sessions.has(session)) continue;
+    let size: number;
+    try {
+      size = statSync(path).size;
+    } catch {
+      continue;
+    }
+    if (size > (cursor.kiroReadTo ?? cursor.byteOffset ?? 0)) sessions.add(session);
+  }
+  return [...sessions];
+}
+
+// A chat Kiro stopped mid-turn writes its last usage_summary with no hook of
+// it left to run, so that turn is caught up later, by foldKiroSession, from
+// whichever chat or command comes next. An unowned turn books to the stage
+// current then, which is the one it ran in: nothing ran after the stop.
+export function foldTrackedKiroSessions(projectDir: string): number {
+  try {
+    let folded = 0;
+    for (const session of trackedKiroSessionsWithNewBytes(projectDir)) folded += foldKiroSession(projectDir, session);
+    return folded;
+  } catch (e) {
+    try {
+      recordHookDrop(projectDir, "kiro-usage", dropReason(e));
+    } catch {
+      // Nothing left to report to.
+    }
+    return 0;
+  }
+}
+
 // The Kiro adapters' two moments. At the turn's end the turn gets its owner,
 // then whatever credits are complete are folded. Kiro can write a turn's
 // usage_summary after Stop has run, so the next message folds again before the
-// new turn starts. Each mirrors the fold into the committed share. Kiro reads
+// new turn starts, and a chat stopped before that message is caught up at the
+// next chat's start (kiroUsageAtSessionStart). Each mirrors the fold into the committed share. Kiro reads
 // the adapter's stdout as hook output, so these print nothing and never throw.
 // Returns the credits folded and whether the chat is in the workflow.
 function kiroUsageAt(
@@ -415,4 +455,18 @@ export function kiroUsageAtPrompt(projectDir: string, sessionId: string | undefi
   const { folded, inWorkflow } = kiroUsageAt(projectDir, sessionId, false);
   const session = sessionId?.trim();
   if (session && folded > 0 && inWorkflow) writeRunReportSafely(projectDir, session);
+}
+
+// A chat's start catches up the chats before it, each as its next message
+// would have (kiroUsageAtPrompt). Prints nothing and never throws.
+export function kiroUsageAtSessionStart(projectDir: string): void {
+  try {
+    for (const session of trackedKiroSessionsWithNewBytes(projectDir)) kiroUsageAtPrompt(projectDir, session);
+  } catch (e) {
+    try {
+      recordHookDrop(projectDir, "kiro-usage", dropReason(e));
+    } catch {
+      // Nothing left to report to.
+    }
+  }
 }

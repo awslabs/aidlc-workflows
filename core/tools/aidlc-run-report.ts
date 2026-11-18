@@ -903,6 +903,13 @@ if (import.meta.main) {
     process.exit(2);
   }
   const pd = resolveProjectDir(explicit);
+  // Every turn Kiro recorded, a stopped chat's last one too, before the report.
+  // Loaded here because aidlc-usage-kiro.ts imports this module.
+  try {
+    (await import("./aidlc-usage-kiro.ts")).foldTrackedKiroSessions(pd);
+  } catch (e) {
+    recordHookDrop(pd, "kiro-usage", e instanceof Error ? e.message : String(e));
+  }
   try {
     const path = writeRunReport(pd);
     if (path !== null) console.log(path);

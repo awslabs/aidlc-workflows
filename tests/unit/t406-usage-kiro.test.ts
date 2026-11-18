@@ -1,19 +1,21 @@
-// covers: function:readKiroUsage, function:recordKiroTurnOwner, function:foldKiroSession, function:kiroAgentKey, function:withLedger, function:sessionUsageOutsideWorkflow
+// covers: function:readKiroUsage, function:recordKiroTurnOwner, function:foldKiroSession, function:foldTrackedKiroSessions, function:kiroChatRecordSession, function:kiroAgentKey, function:withLedger, function:sessionUsageOutsideWorkflow
 //
 // t406-usage-kiro - Kiro writes each turn's credits in its own chat record
 // (~/.kiro/sessions/<workspace>/<session>/messages.jsonl). The reader emits a
 // turn once its usage_summary line is complete, the fold books it to the stage
 // that was current when the turn ended (the owner recorded at Stop), and a
-// refold books nothing twice. Kiro's home is the test's own HOME, so the
+// refold books nothing twice. A chat the ledger already follows is caught up
+// without a hook of its own (foldTrackedKiroSessions), for the last turn of a
+// chat Kiro stopped mid-turn. Kiro's home is the test's own HOME, so the
 // session-level calls run in a child process that starts with it.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { intentUsageKey, ledgerPath, loadLedger } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import { KIRO_OWNERS_KEPT, kiroAgentKey, readKiroUsage } from "../../dist/claude/.claude/tools/aidlc-usage-kiro.ts";
-import { writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { hooksHealthDir, writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { cleanupTestProject, createTestProject, seededStateFile } from "../harness/fixtures.ts";
 
 const FIXTURE = resolve(import.meta.dir, "..", "fixtures", "kiro-usage", "messages.jsonl");
@@ -68,6 +70,25 @@ function call(s: Setup, fn: "foldKiroSession" | "recordKiroTurnOwner", env: Reco
   });
   expect(r.status).toBe(0);
   return JSON.parse(r.stdout.trim().split("\n").pop() ?? "null");
+}
+
+// The catch-up over every chat the ledger follows, in a child whose HOME is the test's.
+function catchUp(s: Setup, env: Record<string, string> = {}): number {
+  const code = `const m = await import(${JSON.stringify(MODULE)});\n` +
+    `console.log(JSON.stringify(m.foldTrackedKiroSessions(${JSON.stringify(s.pd)})));`;
+  const r = spawnSync(process.execPath, ["-e", code], {
+    cwd: s.pd,
+    encoding: "utf-8",
+    env: { ...process.env, HOME: s.home, USERPROFILE: s.home, ...env },
+  });
+  expect(r.stderr).toBe("");
+  expect(r.status).toBe(0);
+  return JSON.parse(r.stdout.trim().split("\n").pop() ?? "null");
+}
+
+function kiroUsageDrops(pd: string): string {
+  const path = join(hooksHealthDir(pd), "kiro-usage.drops");
+  return existsSync(path) ? readFileSync(path, "utf-8") : "";
 }
 
 function session(pd: string) {
@@ -254,6 +275,91 @@ describe("t406 - Kiro usage", () => {
     call(off, "recordKiroTurnOwner", env);
     expect(call(off, "foldKiroSession", env)).toBe(0);
     expect(existsSync(ledgerPath(off.pd))).toBe(false);
+  });
+
+  test("a tracked chat's last turn, written after its last hook, is caught up once", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    call(s, "recordKiroTurnOwner");
+    // Kiro writes the summary, then stops the chat: no hook of it runs again.
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n${TURN_2_END}\n`);
+    setStage(s.pd, B);
+    expect(catchUp(s)).toBeCloseTo(4.31, 10);
+    expect(catchUp(s)).toBe(0);
+    const agg = session(s.pd);
+    expect(agg?.totals.credits).toBeCloseTo(10.35, 10);
+    // The owner recorded at the chat's last Stop still decides the stage.
+    expect(agg?.byStage[`${A}#1`]?.totals.credits).toBeCloseTo(10.35, 10);
+    expect(agg?.byStage[`${A}#1`]?.subAgents["placeholder-agent-b"]).toEqual({ runs: 1, ms: 3_250 });
+  });
+
+  test("an unowned late turn falls back to the stage current at the catch-up", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    setStage(s.pd, B);
+    const traceDir = join(s.pd, "trace");
+    expect(catchUp(s, { AIDLC_HOOK_TRACE_DIR: traceDir })).toBeCloseTo(4.31, 10);
+    expect(session(s.pd)?.byStage[`${B}#1`]?.totals.credits).toBeCloseTo(4.31, 10);
+    const trace = readdirSync(traceDir).map((n) => readFileSync(join(traceDir, n), "utf-8")).join("");
+    expect(trace).toContain("kiro-unowned-turn");
+  });
+
+  test("a tracked chat with no new bytes is not read and leaves the ledger as it is", () => {
+    const s = setup(A);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(10.35, 10);
+    const bytes = readFileSync(ledgerPath(s.pd), "utf-8");
+    const mtime = statSync(ledgerPath(s.pd)).mtimeMs;
+    expect(catchUp(s)).toBe(0);
+    expect(readFileSync(ledgerPath(s.pd), "utf-8")).toBe(bytes);
+    expect(statSync(ledgerPath(s.pd)).mtimeMs).toBe(mtime);
+  });
+
+  test("a tracked chat outside the workflow is not caught up into it", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    writeSessionBinding(s.pd, SESSION, "default", null, "archive");
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    expect(catchUp(s)).toBe(0);
+    expect(session(s.pd)?.totals.credits).toBeCloseTo(6.04, 10);
+    expect(loadLedger(s.pd).totals.credits).toBeCloseTo(6.04, 10);
+  });
+
+  test("a tracked chat record that is gone or unreadable is skipped", () => {
+    const gone = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(gone, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    rmSync(gone.record);
+    expect(catchUp(gone)).toBe(0);
+    expect(kiroUsageDrops(gone.pd)).toBe("");
+
+    const unreadable = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(unreadable, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    rmSync(unreadable.record);
+    // A folder where the record was: it stats, and reads as nothing.
+    mkdirSync(join(unreadable.record, "placeholder-a", "placeholder-b"), { recursive: true });
+    expect(catchUp(unreadable)).toBe(0);
+    expect(loadLedger(unreadable.pd).totals.credits).toBeCloseTo(6.04, 10);
+  });
+
+  test("a cursor that is not a Kiro chat record is not read as one", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    const ledger = JSON.parse(readFileSync(ledgerPath(s.pd), "utf-8"));
+    const elsewhere = join(s.pd, "elsewhere", SESSION, "messages.jsonl");
+    mkdirSync(join(s.pd, "elsewhere", SESSION), { recursive: true });
+    writeFileSync(elsewhere, fixtureLines.map((l) => `${l}\n`).join(""));
+    ledger.cursors[elsewhere] = { lastUuid: "", lastTimestamp: "", byteOffset: 0 };
+    writeFileSync(ledgerPath(s.pd), JSON.stringify(ledger));
+    expect(catchUp(s)).toBe(0);
+  });
+
+  test("the catch-up is off with usage tracking", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    const bytes = readFileSync(ledgerPath(s.pd), "utf-8");
+    expect(catchUp(s, { AIDLC_DISABLE_USAGE_TRACKING: "1" })).toBe(0);
+    expect(readFileSync(ledgerPath(s.pd), "utf-8")).toBe(bytes);
   });
 
   test("kiroAgentKey is the stage lead, else the conductor", () => {

@@ -5,7 +5,7 @@
 // Read only; nothing here writes in Kiro's home.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 export const KIRO_SESSION_DIR_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export function kiroChatRecordPaths(sessionId: string | undefined, file = "messages.jsonl"): string[] {
@@ -16,6 +16,16 @@ export function kiroChatRecordPaths(sessionId: string | undefined, file = "messa
   } catch {
     return [];
   }
+}
+
+// The session id of a path kiroChatRecordPaths gives, or null for any other path.
+export function kiroChatRecordSession(path: string, file = "messages.jsonl"): string | null {
+  const root = join(homedir(), ".kiro", "sessions");
+  const parts = relative(root, path).split(/[\\/]/);
+  if (parts.length !== 3 || parts[2] !== file) return null;
+  const [workspace, sessionId] = parts;
+  if (!workspace || workspace === ".." || !KIRO_SESSION_DIR_RE.test(sessionId)) return null;
+  return join(root, workspace, sessionId, file) === path ? sessionId : null;
 }
 
 /**

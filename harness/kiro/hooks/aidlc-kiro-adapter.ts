@@ -75,7 +75,7 @@ import { ACTIVE_MEMORY_DIR, EARLIER_ACTIVE_MEMORY_DIR, isKiroRosterWorker, refre
 import { HOOK_PRE_DISPATCH_ENV } from "../tools/aidlc-locks.ts";
 import { leadRulesBrief, leadRulesBriefLine } from "../tools/aidlc-steering.ts";
 import { aidlcInvocation, bunLaunchFlags, typedHarnessName } from "../tools/aidlc-runtime-paths.ts";
-import { kiroUsageAtPrompt, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
+import { kiroUsageAtPrompt, kiroUsageAtSessionStart, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 // The agent-v1 hook's default max_output_size is 10 KiB, independently of
@@ -1399,6 +1399,8 @@ if (target === "session-start") {
       process.stdout.write(sanitizeHarnessPlainText(result.stdout));
     }
   }
+  // A chat Kiro stopped mid-turn runs no hook again; its last turn is booked here.
+  kiroUsageAtSessionStart(projectDir);
   return 0;
 }
 

@@ -193,7 +193,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { aidlcEngineCommand, aidlcInvocation, bunLaunchFlags, bunLaunchOptionWords, withoutBunLaunchOptions } from "../tools/aidlc-runtime-paths.ts";
 import { aidlcEntryWords } from "../tools/aidlc-reply-reader.ts";
 import { kiroChatRecordPaths, kiroDefaultAgentName } from "../tools/aidlc-kiro-chat-record.ts";
-import { kiroUsageAtPrompt, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
+import { kiroUsageAtPrompt, kiroUsageAtSessionStart, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
 import { terminalDispatcherArgv } from "../tools/aidlc.ts";
 import { forgetRulesDelivered, kiroIdeTurnOpen, noteKiroIdeTurn } from "../tools/aidlc-rules-held.ts";
 import {
@@ -4216,6 +4216,9 @@ if (target === "record-human-turn" && result.code === 0 && (fwd.input.origin as 
 if (target === "session-start" && result.code === 0) {
   markSessionStarted(String(fwd.input.session_id ?? ""));
 }
+// A chat Kiro stopped mid-turn runs no hook again; its last turn is booked at
+// the next chat's start, SessionStart's or its first prompt's.
+if (target === "session-start" || promptSessionStart) kiroUsageAtSessionStart(projectDir);
 
 if (target === "session-start" || target === "record-human-turn") {
   // Unwrap {"additionalContext": ...} → plain text on stdout (Kiro's context

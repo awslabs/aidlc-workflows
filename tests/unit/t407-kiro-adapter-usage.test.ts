@@ -1,10 +1,12 @@
-// covers: function:kiroUsageAtStop, function:writeRunReportSafely, function:kiroUsageAtPrompt, file:hooks/aidlc-kiro-adapter.ts
+// covers: function:kiroUsageAtStop, function:writeRunReportSafely, function:kiroUsageAtPrompt, function:kiroUsageAtSessionStart, function:foldTrackedKiroSessions, subcommand:aidlc-run-report:generate, file:hooks/aidlc-kiro-adapter.ts
 //
 // t407-kiro-adapter-usage - both Kiro adapters fold the chat's per-turn credits
 // into the usage ledger: at the turn's end (Stop, continue-workflow) and when
 // the next message comes (the prompt seam: record-human-turn on Kiro IDE and
 // Kiro CLI v3, verb-intercept on Kiro CLI's V2 engine), so late credits are
-// caught up before the new turn. Kiro reads the adapter's stdout as hook
+// caught up before the new turn. A chat Kiro stopped after its last Stop runs
+// no hook again, so its last turn is caught up when the next chat starts and
+// when the run report is written on demand. Kiro reads the adapter's stdout as hook
 // output, so the fold prints nothing: stdout and the exit code match a run with
 // usage tracking off, and a fold that fails is a `kiro-usage` drop, never an
 // error. Kiro's home is the test's own HOME, and it is only read.
@@ -133,6 +135,36 @@ const stop = (p: Project, env: Record<string, string> = {}, session: string | nu
 const prompt = (h: Harness, p: Project, env: Record<string, string> = {}) =>
   card(p, h.promptTarget, { hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: "carry on" }, env);
 
+const sessionStart = (p: Project, session: string, env: Record<string, string> = {}) =>
+  card(p, "session-start", { hook_event_name: "agentSpawn", session_id: session }, env);
+
+// What the run report says the run cost.
+function reportCost(p: Project): string {
+  return /Cost: [^\n]*/.exec(readFileSync(join(seededRecordDir(p.dir), "run-report.md"), "utf-8"))?.[0] ?? "";
+}
+
+// The fixture chat with turn 2 still open at Stop, then its usage_summary and
+// turn_end written after: the chat Kiro stopped mid-turn.
+function chatStoppedAfterStop(p: Project): void {
+  const chat = join(p.home, ".kiro", "sessions", "workspace-placeholder", SESSION, "messages.jsonl");
+  const rows = readFileSync(FIXTURE, "utf-8").split("\n");
+  const late = rows.findIndex((r) => r.includes('"usage_summary"') && r.includes('"turn-2"'));
+  writeFileSync(chat, `${rows.slice(0, late).join("\n")}\n`);
+  expect(stop(p).code).toBe(0);
+  expect(ledgerCredits(p.dir)).toBeCloseTo(6.04, 10);
+  writeFileSync(chat, readFileSync(FIXTURE, "utf-8"));
+}
+
+function engineTool(p: Project, [tool, ...args]: string[], env: Record<string, string> = {}): { stdout: string; code: number } {
+  const r = spawnSync("bun", [join(p.dir, ".kiro", "tools", tool), ...args], {
+    cwd: p.dir,
+    encoding: "utf-8",
+    env: { ...process.env, AIDLC_DISABLE_USAGE_TRACKING: undefined, AIDLC_PROJECT_DIR: p.dir, CLAUDE_PROJECT_DIR: p.dir, HOME: p.home, USERPROFILE: p.home, ...env } as NodeJS.ProcessEnv,
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  return { stdout: r.stdout ?? "", code: r.status ?? -1 };
+}
+
 function ledgerCredits(dir: string): number | null {
   if (!existsSync(ledgerPath(dir))) return null;
   return loadLedger(dir).totals.credits ?? 0;
@@ -247,6 +279,59 @@ for (const h of HARNESSES) {
       const report = readFileSync(join(seededRecordDir(p.dir), "run-report.md"), "utf-8");
       expect(report).toContain(`Harness: ${label} ·`);
       expect(report.includes("No credit data for Kiro CLI V2 sessions.")).toBe(h.name === "kiro");
+    });
+
+    test("a chat Kiro stopped after its last Stop is caught up when the next chat starts, once; stdout is unchanged", () => {
+      const off = project(h);
+      writeFileSync(join(off.dir, ".kiro", "hooks", "aidlc-session-start.ts"), printingStub());
+      const offRun = sessionStart(off, "kiro-session-407-next", { AIDLC_DISABLE_USAGE_TRACKING: "1" });
+      expect(offRun.code).toBe(0);
+
+      const p = project(h);
+      writeFileSync(join(p.dir, ".kiro", "hooks", "aidlc-session-start.ts"), printingStub());
+      chatStoppedAfterStop(p);
+      expect(reportCost(p)).toBe("Cost: 6.0 credits");
+      const homeBefore = homeSnapshot(p.home);
+      const r = sessionStart(p, "kiro-session-407-next");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toBe(offRun.stdout);
+      expect(r.stdout).toContain(CORE_SAYS);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+      expect(reportCost(p)).toMatch(/Cost: 10\.[34] credits/);
+      const share = JSON.parse(readFileSync(join(seededRecordDir(p.dir), "usage", `${CLONE_ID}.json`), "utf-8"));
+      expect(share.usage.totals.credits).toBeCloseTo(FIXTURE_CREDITS, 10);
+      expect(homeSnapshot(p.home)).toEqual(homeBefore);
+      expect(sessionStart(p, "kiro-session-407-later").code).toBe(0);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+      expect(kiroUsageDrops(p.dir)).toBe("");
+    });
+
+    test("the next chat's start with usage tracking off catches nothing up", () => {
+      const p = project(h);
+      writeFileSync(join(p.dir, ".kiro", "hooks", "aidlc-session-start.ts"), printingStub());
+      chatStoppedAfterStop(p);
+      const ledger = readFileSync(ledgerPath(p.dir), "utf-8");
+      expect(sessionStart(p, "kiro-session-407-next", { AIDLC_DISABLE_USAGE_TRACKING: "1" }).code).toBe(0);
+      expect(readFileSync(ledgerPath(p.dir), "utf-8")).toBe(ledger);
+    });
+
+    test("the run report written on demand includes the last turn of a chat Kiro stopped", () => {
+      const p = project(h);
+      chatStoppedAfterStop(p);
+      const r = engineTool(p, ["aidlc-run-report.ts", "generate", "--project-dir", p.dir]);
+      expect(r.code).toBe(0);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+      expect(reportCost(p)).toMatch(/Cost: 10\.[34] credits/);
+      expect(engineTool(p, ["aidlc-run-report.ts", "generate", "--project-dir", p.dir]).code).toBe(0);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+
+      const viaCommand = project(h);
+      chatStoppedAfterStop(viaCommand);
+      const said = engineTool(viaCommand, ["aidlc-utility.ts", "run-report"]);
+      expect(said.code).toBe(0);
+      expect(said.stdout).toContain("Run report:");
+      expect(ledgerCredits(viaCommand.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+      expect(reportCost(viaCommand)).toMatch(/Cost: 10\.[34] credits/);
     });
 
     test("a Stop with no session id folds nothing", () => {

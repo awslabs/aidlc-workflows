@@ -2192,6 +2192,12 @@ async function soloUnitWalk(
 // utility's other verbs keep their import graph.
 async function handleRunReport(projectDir: string): Promise<void> {
   const { runReportPath, writeRunReport } = await import("./aidlc-run-report.ts");
+  // Every turn Kiro recorded, a stopped chat's last one too, before the report.
+  try {
+    (await import("./aidlc-usage-kiro.ts")).foldTrackedKiroSessions(projectDir);
+  } catch (e) {
+    recordHookDrop(projectDir, "kiro-usage", errorMessage(e));
+  }
   const path = writeRunReport(projectDir) ?? runReportPath(projectDir);
   process.stdout.write(
     path === null ? "No active run to report on.\n" : `Run report: ${toPosix(relative(projectDir, path))}\n`,
