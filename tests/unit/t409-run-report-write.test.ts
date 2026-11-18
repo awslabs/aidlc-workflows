@@ -265,7 +265,8 @@ describe("t409 - run report write", () => {
     process.env.AIDLC_HARNESS_DIR = ".kiro";
     mkdirSync(join(pd, ".kiro", "agents"), { recursive: true });
     writeFileSync(join(pd, ".kiro", "agents", "aidlc.json"), "{}\n");
-    expect(writeUsageShare(pd, undefined, undefined, { evenIfEmpty: true })).toBe("written");
+    // A chat for which Kiro wrote no v3 chat record is Kiro CLI's V2 engine.
+    expect(writeUsageShare(pd, undefined, "t409-chat-with-no-v3-record", { evenIfEmpty: true })).toBe("written");
     writeRunReport(pd);
     expect(existsSync(join(recordOf(pd), "run-report"))).toBe(false);
     expect(readFileSync(join(recordOf(pd), "run-report.md"), "utf-8")).toContain("No credit data for Kiro CLI V2 sessions.");

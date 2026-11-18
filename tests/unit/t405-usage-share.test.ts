@@ -312,13 +312,60 @@ describe("t405 - the harness a share names", () => {
     expect(JSON.parse(readFileSync(sharePath(pd), "utf-8")).harnesses).toEqual(["Claude Code", "Kiro"]);
   });
 
-  test("Kiro CLI's V2 adapter names itself apart", () => {
+  // The Kiro CLI (V2) install, with Kiro's home in the project and, when
+  // `v3Record`, the chat record Kiro CLI 3.x writes for the session.
+  function kiroV2Install(v3Record: boolean): { pd: string; session: string } {
     const pd = mk();
+    const session = "kiro-session-405";
     process.env.AIDLC_HARNESS_NAME = "kiro";
     process.env.AIDLC_HARNESS_DIR = ".kiro";
     mkdirSync(join(pd, ".kiro", "agents"), { recursive: true });
     writeFileSync(join(pd, ".kiro", "agents", "aidlc.json"), "{}\n");
-    expect(usageHarnessLabel(pd)).toBe("Kiro CLI (V2)");
+    const chat = join(pd, "home", ".kiro", "sessions", "workspace-placeholder", session);
+    mkdirSync(chat, { recursive: true });
+    if (v3Record) writeFileSync(join(chat, "messages.jsonl"), "");
+    return { pd, session };
+  }
+
+  // Kiro's home is read through os.homedir(), which a process fixes when it
+  // starts, so each call runs in its own process with HOME in the project.
+  function inKiroHome(pd: string, call: string, session?: string): unknown {
+    const tool = join(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools", "aidlc-usage-share.ts");
+    const code = `import * as m from ${JSON.stringify(tool)}; ` +
+      `const pd = process.env.T405_PD; const session = process.env.T405_SESSION || undefined; ` +
+      `console.log(JSON.stringify(${call}));`;
+    const r = spawnSync(process.execPath, ["-e", code], {
+      cwd: pd, encoding: "utf-8",
+      env: { ...process.env, HOME: join(pd, "home"), USERPROFILE: join(pd, "home"), T405_PD: pd, T405_SESSION: session ?? "" },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    return JSON.parse(r.stdout);
+  }
+  const labelOf = (pd: string, session?: string) => inKiroHome(pd, "m.usageHarnessLabel(pd, session) ?? null", session);
+  const shareOf = (pd: string, session?: string) =>
+    inKiroHome(pd, "m.writeUsageShare(pd, undefined, session, { evenIfEmpty: true })", session);
+
+  test("a Kiro CLI (V2) install's chat with no v3 chat record is Kiro CLI's V2 engine", () => {
+    const { pd, session } = kiroV2Install(false);
+    expect(labelOf(pd, session)).toBe("Kiro CLI (V2)");
+    // With no chat to look at there is nothing to say which engine ran.
+    expect(labelOf(pd)).toBeNull();
+  });
+
+  test("a chat whose Kiro wrote v3 chat records is Kiro, whichever install read them", () => {
+    const { pd, session } = kiroV2Install(true);
+    expect(labelOf(pd, session)).toBe("Kiro");
+  });
+
+  test("a share that named Kiro CLI (V2) before its v3 chat record existed is Kiro once the record is found", () => {
+    const { pd, session } = kiroV2Install(false);
+    expect(shareOf(pd, session)).toBe("written");
+    expect(JSON.parse(readFileSync(sharePath(pd), "utf-8")).harnesses).toEqual(["Kiro CLI (V2)"]);
+    writeFileSync(join(pd, "home", ".kiro", "sessions", "workspace-placeholder", session, "messages.jsonl"), "");
+    expect(shareOf(pd, session)).toBe("written");
+    expect(JSON.parse(readFileSync(sharePath(pd), "utf-8")).harnesses).toEqual(["Kiro"]);
+    // An engine command names no chat, so it adds no label of its own.
+    expect(shareOf(pd)).toBe("unchanged");
   });
 
   test("a Kiro chat that recorded nothing still leaves a share naming its harness, when asked to", () => {

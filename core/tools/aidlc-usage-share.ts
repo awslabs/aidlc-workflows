@@ -27,6 +27,7 @@ import {
   recordHookDrop,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
+import { kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { typedHarnessHosts } from "./aidlc-runtime-paths.ts";
 import {
   loadLedger,
@@ -51,13 +52,21 @@ export type ShareSummary = { harnesses: string[] | null; credits: number; tokens
 
 export const KIRO_V2_LABEL = "Kiro CLI (V2)";
 
-// The host label of the harness this process runs under. Kiro CLI's V2 engine
-// (the agent-v1 layout) records no credits, so it is named apart from the Kiro
-// that does; the report says so only when such a share has none.
-export function usageHarnessLabel(projectDir: string): string | null {
+// The host label of the harness this process runs under. A Kiro chat is named
+// by the record Kiro wrote for it, not by the install that read it: Kiro CLI
+// 3.x writes the v3 chat record (the one with credits) through the Kiro CLI
+// (V2) install too. Only that install (the agent-v1 layout) finding no v3
+// record for the session is Kiro CLI's V2 engine, which records no credits;
+// the report says so only when such a share has none. With no session to
+// look at, that install names nothing.
+export function usageHarnessLabel(projectDir: string, sessionId?: string): string | null {
   const id = installedHarnessName(projectDir);
   if (id === null) return null;
-  if (id === "kiro" || id === "kiro-ide") return installedKiroLayout(projectDir) === "agent-v1" ? KIRO_V2_LABEL : "Kiro";
+  if (id === "kiro" || id === "kiro-ide") {
+    if (installedKiroLayout(projectDir) !== "agent-v1") return "Kiro";
+    if (!sessionId) return null;
+    return kiroChatRecordPaths(sessionId).length > 0 ? "Kiro" : KIRO_V2_LABEL;
+  }
   return typedHarnessHosts().find((h) => h.id === id)?.host ?? id;
 }
 
@@ -339,8 +348,11 @@ export function writeUsageShare(
       return "kept-larger";
     }
     const { totals, byStage, byModel, byAgent } = mine;
-    const label = usageHarnessLabel(projectDir);
-    const harnesses = [...new Set([...(harnessList(existing?.harnesses) ?? []), ...(label ? [label] : [])])].sort();
+    const label = usageHarnessLabel(projectDir, sessionId);
+    // A v3 chat record found now means an earlier write named this clone's
+    // Kiro CLI (V2) before Kiro had written one (the first prompt of a chat).
+    const named = (harnessList(existing?.harnesses) ?? []).filter((h) => !(label === "Kiro" && h === KIRO_V2_LABEL));
+    const harnesses = [...new Set([...named, ...(label ? [label] : [])])].sort();
     const share: UsageShare = {
       schemaVersion: 1,
       workflowKey: key,

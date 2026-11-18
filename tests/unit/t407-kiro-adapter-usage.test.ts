@@ -203,6 +203,9 @@ for (const h of HARNESSES) {
       const mine = readFileSync(join(seededRecordDir(on.dir), "run-report", `${CLONE_ID}.md`), "utf-8");
       expect(mine).toMatch(/Cost: 10\.[34] credits/);
       expect(mine).toContain("this host's share");
+      // Kiro wrote v3 chat records, so this is Kiro even through the Kiro CLI (V2) install.
+      expect(report).toContain("Harness: Kiro ·");
+      expect(report).not.toContain("Kiro CLI V2");
 
       const off = project(h);
       expect(stop(off, { AIDLC_DISABLE_USAGE_TRACKING: "1" }).code).toBe(0);
