@@ -132,8 +132,8 @@ function card(
 const stop = (p: Project, env: Record<string, string> = {}, session: string | null = SESSION) =>
   card(p, "continue-workflow", { hook_event_name: "Stop", ...(session === null ? {} : { session_id: session }) }, env);
 
-const prompt = (h: Harness, p: Project, env: Record<string, string> = {}) =>
-  card(p, h.promptTarget, { hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: "carry on" }, env);
+const prompt = (h: Harness, p: Project, env: Record<string, string> = {}, session = SESSION) =>
+  card(p, h.promptTarget, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "carry on" }, env);
 
 const sessionStart = (p: Project, session: string, env: Record<string, string> = {}) =>
   card(p, "session-start", { hook_event_name: "agentSpawn", session_id: session }, env);
@@ -154,6 +154,18 @@ function chatStoppedAfterStop(p: Project): void {
   expect(ledgerCredits(p.dir)).toBeCloseTo(6.04, 10);
   writeFileSync(chat, readFileSync(FIXTURE, "utf-8"));
   // Kiro stopped the chat long enough ago that no live chat is writing it.
+  const longAgo = (Date.now() - 60 * 60_000) / 1000;
+  utimesSync(chat, longAgo, longAgo);
+}
+
+// Another whole turn of the stopped chat, as turn 2 with its ids renamed
+// (4.31 credits), written long enough ago to be quiet.
+function anotherStoppedTurn(p: Project, n: number): void {
+  const chat = join(p.home, ".kiro", "sessions", "workspace-placeholder", SESSION, "messages.jsonl");
+  const rows = readFileSync(FIXTURE, "utf-8").split("\n").filter(Boolean);
+  const from = rows.findIndex((r) => r.includes('"turn_start"') && r.includes('"turn-2"'));
+  const turn = rows.slice(from).map((r) => r.replaceAll("turn-2", `turn-${n}`).replaceAll("exec-2", `exec-${n}`).replaceAll("sub-2", `sub-${n}`));
+  writeFileSync(chat, `${readFileSync(chat, "utf-8")}${turn.join("\n")}\n`);
   const longAgo = (Date.now() - 60 * 60_000) / 1000;
   utimesSync(chat, longAgo, longAgo);
 }
@@ -351,6 +363,27 @@ for (const h of HARNESSES) {
       expect(ledgerCredits(viaCommand.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
       expect(reportCost(viaCommand)).toMatch(/Cost: 10\.[34] credits/);
     });
+
+    if (h.name === "kiro-ide") {
+      test("a chat's prompts catch the stopped chats up at its first prompt only", () => {
+        const p = project(h);
+        writeFileSync(join(p.dir, ".kiro", "hooks", "aidlc-session-start.ts"), printingStub());
+        chatStoppedAfterStop(p);
+        // Kiro IDE 1.1.14 runs no SessionStart: the chat's first prompt starts it.
+        expect(prompt(h, p, {}, "kiro-session-407-first").code).toBe(0);
+        expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+        anotherStoppedTurn(p, 3);
+        expect(prompt(h, p, {}, "kiro-session-407-first").code).toBe(0);
+        expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
+        // Another chat's first prompt does catch it up.
+        expect(prompt(h, p, {}, "kiro-session-407-second").code).toBe(0);
+        expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS + 4.31, 10);
+        // Back in the first chat, which Kiro already started, nothing runs again.
+        anotherStoppedTurn(p, 4);
+        expect(prompt(h, p, {}, "kiro-session-407-first").code).toBe(0);
+        expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS + 4.31, 10);
+      });
+    }
 
     test("a Stop with no session id folds nothing", () => {
       const p = project(h);

@@ -133,7 +133,13 @@ describe("t406 - Kiro usage", () => {
     ]);
     const { turns } = readKiroUsage(s.record, 0);
     expect(turns.map((t) => [t.turnId, t.credits])).toEqual([["t-y", 1.5]]);
-    expect(readKiroUsage(join(s.home, "absent.jsonl"), 0)).toEqual({ turns: [], nextOffset: 0, readTo: 0, lastTurnStarted: null });
+    expect(readKiroUsage(join(s.home, "absent.jsonl"), 0)).toEqual({
+      turns: [],
+      nextOffset: 0,
+      readTo: 0,
+      examinedTo: 0,
+      lastTurnStarted: null,
+    });
   });
 
   test("partial last line is held", () => {
@@ -330,6 +336,32 @@ describe("t406 - Kiro usage", () => {
     expect(catchUp(s, {}, "kiro-session-other")).toBeCloseTo(4.31, 10);
     expect(catchUp(s)).toBe(0);
     expect(session(s.pd)?.totals.credits).toBeCloseTo(10.35, 10);
+  });
+
+  test("a record ending in half a line is read once, and not again until it grows", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    // Kiro stopped part way through writing the summary line.
+    appendFileSync(s.record, TURN_2_SUMMARY.slice(0, 40));
+    writtenAgo(s, 2 * KIRO_CHAT_QUIET_MS);
+    expect(catchUp(s)).toBe(0);
+    expect(loadLedger(s.pd).cursors[s.record]?.kiroSeenSize).toBe(statSync(s.record).size);
+    const bytes = readFileSync(ledgerPath(s.pd), "utf-8");
+    const mtime = statSync(ledgerPath(s.pd)).mtimeMs;
+    expect(catchUp(s)).toBe(0);
+    expect(readFileSync(ledgerPath(s.pd), "utf-8")).toBe(bytes);
+    expect(statSync(ledgerPath(s.pd)).mtimeMs).toBe(mtime);
+    appendFileSync(s.record, `${TURN_2_SUMMARY.slice(40)}\n`);
+    writtenAgo(s, 2 * KIRO_CHAT_QUIET_MS);
+    expect(catchUp(s)).toBeCloseTo(4.31, 10);
+  });
+
+  test("a record whose time is ahead of the clock counts as quiet", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    writtenAgo(s, -60 * 60_000);
+    expect(catchUp(s, {}, "kiro-session-other")).toBeCloseTo(4.31, 10);
   });
 
   test("the calling chat's own record is caught up however recently it was written", () => {

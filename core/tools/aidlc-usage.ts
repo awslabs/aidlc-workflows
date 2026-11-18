@@ -784,6 +784,9 @@ export type LedgerCursor = {
   // Kiro only: how far the reader has read when `byteOffset` is held back at an
   // open turn's start, so a summary between the two is not folded twice.
   kiroReadTo?: number;
+  // Kiro only: the record's size when last read, kept while it ends in half a
+  // line, so the catch-up does not read it again until it grows.
+  kiroSeenSize?: number;
 };
 
 export type KiroTurnOwner = {

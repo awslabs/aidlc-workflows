@@ -4183,6 +4183,9 @@ if (
 // started before resumes, and so does one a SessionStart started before this
 // record existed: it left a binding, or on older releases only an intent stamp,
 // which the core hook follows only on resume.
+// Kiro IDE also starts a chat again when the person returns to it from another;
+// the catch-up below runs only at its first start.
+const chatStartsNow = target === "session-start" || (promptSessionStart !== "" && !sessionStarted(promptSessionStart));
 const sessionStartResult = promptSessionStart
   ? runCore("aidlc-session-start.ts", {
       hook_event_name: "SessionStart",
@@ -4218,9 +4221,7 @@ if (target === "session-start" && result.code === 0) {
 }
 // A chat Kiro stopped mid-turn runs no hook again; its last turn is booked at
 // the next chat's start, SessionStart's or its first prompt's.
-if (target === "session-start" || promptSessionStart) {
-  kiroUsageAtSessionStart(projectDir, promptSessionStart || String(fwd.input.session_id ?? ""));
-}
+if (chatStartsNow) kiroUsageAtSessionStart(projectDir, promptSessionStart || String(fwd.input.session_id ?? ""));
 
 if (target === "session-start" || target === "record-human-turn") {
   // Unwrap {"additionalContext": ...} → plain text on stdout (Kiro's context

@@ -46,6 +46,8 @@ export type KiroUsageRead = {
   nextOffset: number;
   // The end of the last complete line read; pass it back as `seenTo`.
   readTo: number;
+  // The end of the bytes looked at, a half-written last line included.
+  examinedTo: number;
   lastTurnStarted: string | null;
 };
 
@@ -92,7 +94,7 @@ function readFrom(path: string, fromOffset: number): Buffer | null {
 // again.
 export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): KiroUsageRead {
   const start = Number.isFinite(fromOffset) && fromOffset > 0 ? Math.floor(fromOffset) : 0;
-  const empty: KiroUsageRead = { turns: [], nextOffset: start, readTo: start, lastTurnStarted: null };
+  const empty: KiroUsageRead = { turns: [], nextOffset: start, readTo: start, examinedTo: start, lastTurnStarted: null };
   const buf = readFrom(path, start);
   if (buf === null) return empty;
   const turns: KiroTurnUsage[] = [];
@@ -165,6 +167,7 @@ export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): Kir
     turns,
     nextOffset: openTurn === null ? safeOffset : Math.max(safeOffset, openTurn.lineStart),
     readTo: start + lineStart,
+    examinedTo: start + buf.length,
     lastTurnStarted,
   };
 }
@@ -345,6 +348,8 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
         cursor.byteOffset = read.nextOffset;
         if (read.readTo > read.nextOffset) cursor.kiroReadTo = read.readTo;
         else delete cursor.kiroReadTo;
+        if (read.examinedTo > read.readTo) cursor.kiroSeenSize = read.examinedTo;
+        else delete cursor.kiroSeenSize;
         const kept = pruneOwners(owners);
         if (kept) cursor.kiroOwners = kept;
         else delete cursor.kiroOwners;
@@ -375,7 +380,7 @@ export const KIRO_CHAT_QUIET_MS = 5 * 60_000;
 function trackedKiroSessionsWithNewBytes(projectDir: string, callingSession?: string): string[] {
   if (usageTrackingDisabled()) return [];
   const sessions = new Set<string>();
-  const quietSince = Date.now() - KIRO_CHAT_QUIET_MS;
+  const now = Date.now();
   for (const [path, cursor] of Object.entries(loadLedger(projectDir).cursors)) {
     const session = kiroChatRecordSession(path);
     if (session === null || sessions.has(session)) continue;
@@ -385,8 +390,10 @@ function trackedKiroSessionsWithNewBytes(projectDir: string, callingSession?: st
     } catch {
       continue;
     }
-    if (stat.size <= (cursor.kiroReadTo ?? cursor.byteOffset ?? 0)) continue;
-    if (session !== callingSession && stat.mtimeMs > quietSince) continue;
+    if (stat.size <= Math.max(cursor.kiroSeenSize ?? 0, cursor.kiroReadTo ?? cursor.byteOffset ?? 0)) continue;
+    // A time ahead of the clock (skew) counts as quiet, or the record would never be.
+    const age = now - stat.mtimeMs;
+    if (session !== callingSession && age >= 0 && age < KIRO_CHAT_QUIET_MS) continue;
     sessions.add(session);
   }
   return [...sessions];
