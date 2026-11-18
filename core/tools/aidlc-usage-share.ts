@@ -8,6 +8,13 @@
 // neither belongs in a committed file. A share also names the harnesses that
 // wrote it (host labels, never a person's or machine's), so the report says
 // what ran rather than what the reading clone has installed.
+//
+// A clone working a team Unit writes <clone-id>-<unit>.json instead, so two
+// Units worked in one checkout land on main as two files. The ledger is one
+// cumulative aggregate per workflow, so each of a clone's files holds what
+// its other files do not: summed, they are the ledger, and no usage counts
+// twice. Usage folded while a Unit's claim holds goes to that Unit's file;
+// before the claim and after its landing it goes to <clone-id>.json.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +22,7 @@ import {
   ensureCloneId,
   installedHarnessName,
   installedKiroLayout,
+  readApplicableTeamUnitScopeStamp,
   recordDir,
   recordHookDrop,
   writeFileAtomic,
@@ -62,6 +70,48 @@ export function usageShareDir(projectDir: string, sessionId?: string): string | 
   return dir === null ? null : join(dir, "usage");
 }
 
+// The two committed run-cost files a clone writes per record: its usage share
+// and its own run report, each named <stem><extension> in its folder.
+export const RUN_COST_FOLDERS = [["usage", ".json"], ["run-report", ".md"]] as const;
+
+// A Unit name as one file-name segment. Claim already holds Unit names to
+// letters, digits, dot, underscore and hyphen; a stamp edited by hand may not.
+export function unitFileSegment(unit: string): string {
+  return unit.replace(/[^A-Za-z0-9._-]/g, "-");
+}
+
+// The Unit this checkout works for the session's record: the claim stamp's,
+// from the one reader that says a checkout is scoped to a team Unit, and only
+// when the stamp is for the record the session's usage is booked to.
+function shareUnit(projectDir: string, key: string): string | null {
+  const stamp = readApplicableTeamUnitScopeStamp(projectDir);
+  return stamp !== null && key === `intent:${stamp.intent_uuid}` ? stamp.unit : null;
+}
+
+// The name, without its extension, of this checkout's usage share and of its
+// own run report: <clone-id>, or <clone-id>-<unit> in a team Unit's checkout.
+export function runCostStem(projectDir: string, sessionId?: string): string {
+  const cloneId = ensureCloneId(projectDir);
+  const unit = shareUnit(projectDir, usageRecordLocation(projectDir, sessionId).key);
+  return unit === null ? cloneId : `${cloneId}-${unitFileSegment(unit)}`;
+}
+
+// A run-cost file leaf of the clone `cloneId`: <clone-id> bare or with a Unit
+// suffix. Clone ids hold no hyphen, so another clone's id never matches.
+export function isRunCostLeafOf(cloneId: string, leaf: string, extension: string): boolean {
+  if (!leaf.endsWith(extension)) return false;
+  const stem = leaf.slice(0, -extension.length);
+  return stem === cloneId || (stem.startsWith(`${cloneId}-`) && stem.length > cloneId.length + 1);
+}
+
+// The clone id a run-cost file leaf names for `unit`, or null when the leaf is
+// not that Unit's.
+export function runCostLeafCloneForUnit(leaf: string, extension: string, unit: string): string | null {
+  const suffix = `-${unitFileSegment(unit)}${extension}`;
+  if (!leaf.endsWith(suffix) || leaf.length === suffix.length) return null;
+  return leaf.slice(0, -suffix.length);
+}
+
 function addTotals(a: Totals, b: Totals): Totals {
   return {
     tokens: {
@@ -107,6 +157,95 @@ export function mergeAggregates(a: UsageAggregate, b: UsageAggregate): UsageAggr
     byModel: mergeTotalsMap(a.byModel, b.byModel),
     byAgent: mergeTotalsMap(a.byAgent, b.byAgent),
   };
+}
+
+// What `a` holds beyond `b`, field by field, or null when `b` holds more of
+// any field than `a` (a ledger rebuilt smaller than the clone's other shares).
+// Entries left at zero are dropped, so a Unit's share names only what it holds.
+const EPSILON = 1e-9;
+
+function minus(a: number, b: number): number | null {
+  const d = a - b;
+  if (d < -EPSILON) return null;
+  return Math.abs(d) < EPSILON ? 0 : d;
+}
+
+function subtractTotals(a: Totals, b: Totals): Totals | null {
+  const tokens = {} as Totals["tokens"];
+  for (const f of TOKEN_FIELDS) {
+    const d = minus(a.tokens[f], b.tokens[f]);
+    if (d === null) return null;
+    tokens[f] = d;
+  }
+  const usd = minus(a.usd, b.usd);
+  const credits = minus(a.credits, b.credits);
+  return usd === null || credits === null ? null : { tokens, usd, credits };
+}
+
+function isZeroTotals(t: Totals): boolean {
+  return totalsNumbers(t).every((n) => n === 0);
+}
+
+function subtractTotalsMap(a: Record<string, Totals>, b: Record<string, Totals>): Record<string, Totals> | null {
+  const out: Record<string, Totals> = {};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const d = subtractTotals(a[k] ?? emptyAggregate().totals, b[k] ?? emptyAggregate().totals);
+    if (d === null) return null;
+    if (!isZeroTotals(d)) out[k] = d;
+  }
+  return out;
+}
+
+function subtractBucket(a: StageBucket, b: StageBucket): StageBucket | null {
+  const totals = subtractTotals(a.totals, b.totals);
+  const byModel = subtractTotalsMap(a.byModel, b.byModel);
+  const byAgent = subtractTotalsMap(a.byAgent, b.byAgent);
+  if (totals === null || byModel === null || byAgent === null) return null;
+  const subAgents: StageBucket["subAgents"] = {};
+  for (const k of new Set([...Object.keys(a.subAgents ?? {}), ...Object.keys(b.subAgents ?? {})])) {
+    const runs = minus(a.subAgents?.[k]?.runs ?? 0, b.subAgents?.[k]?.runs ?? 0);
+    const ms = minus(a.subAgents?.[k]?.ms ?? 0, b.subAgents?.[k]?.ms ?? 0);
+    if (runs === null || ms === null) return null;
+    if (runs !== 0 || ms !== 0) subAgents[k] = { runs, ms };
+  }
+  const out: StageBucket = { totals, byModel, byAgent, subAgents };
+  if (a.migrated) out.migrated = true;
+  return out;
+}
+
+function subtractAggregate(a: UsageAggregate, b: UsageAggregate): UsageAggregate | null {
+  const totals = subtractTotals(a.totals, b.totals);
+  const byModel = subtractTotalsMap(a.byModel, b.byModel);
+  const byAgent = subtractTotalsMap(a.byAgent, b.byAgent);
+  if (totals === null || byModel === null || byAgent === null) return null;
+  const byStage: Record<string, StageBucket> = {};
+  for (const k of new Set([...Object.keys(a.byStage), ...Object.keys(b.byStage)])) {
+    const d = subtractBucket(a.byStage[k] ?? emptyStageBucket(), b.byStage[k] ?? emptyStageBucket());
+    if (d === null) return null;
+    if (!isZeroTotals(d.totals) || Object.keys(d.subAgents).length > 0) byStage[k] = d;
+  }
+  return { totals, byStage, byModel, byAgent };
+}
+
+function emptyStageBucket(): StageBucket {
+  return { totals: emptyAggregate().totals, byModel: {}, byAgent: {}, subAgents: {} };
+}
+
+// What this clone's other files for the workflow hold: every share in `dir`
+// named for `cloneId` except `own`.
+function otherSharesOf(dir: string, cloneId: string, own: string, key: string): UsageAggregate {
+  let sum = emptyAggregate();
+  if (!existsSync(dir)) return sum;
+  for (const name of readdirSync(dir)) {
+    if (name === own || !isRunCostLeafOf(cloneId, name, ".json")) continue;
+    try {
+      const share = parseShare(readFileSync(join(dir, name), "utf-8"));
+      if (share && share.workflowKey === key) sum = mergeAggregates(sum, share.usage);
+    } catch {
+      // An unreadable share holds nothing to take away.
+    }
+  }
+  return sum;
 }
 
 // Sorted keys make the same ledger serialize to the same bytes, so an
@@ -187,10 +326,19 @@ export function writeUsageShare(
     const key = workflowKey ?? usageRecordLocation(projectDir, sessionId).key;
     const workflow = loadLedger(projectDir).workflows[key];
     if (!workflow && !options.evenIfEmpty) return "skipped";
-    const { totals, byStage, byModel, byAgent } = workflow ?? emptyAggregate();
-    const path = join(dir, `${ensureCloneId(projectDir)}.json`);
+    const name = `${runCostStem(projectDir, sessionId)}.json`;
+    const path = join(dir, name);
     const existingText = existsSync(path) ? readFileSync(path, "utf-8") : null;
     const existing = existingText === null ? null : parseShare(existingText);
+    const ledger: UsageAggregate = workflow
+      ? { totals: workflow.totals, byStage: workflow.byStage, byModel: workflow.byModel, byAgent: workflow.byAgent }
+      : emptyAggregate();
+    const mine = workflow ? subtractAggregate(ledger, otherSharesOf(dir, ensureCloneId(projectDir), name, key)) : ledger;
+    if (mine === null) {
+      recordHookDrop(projectDir, "usage-share", "kept the existing shares over a ledger smaller than they hold");
+      return "kept-larger";
+    }
+    const { totals, byStage, byModel, byAgent } = mine;
     const label = usageHarnessLabel(projectDir);
     const harnesses = [...new Set([...(harnessList(existing?.harnesses) ?? []), ...(label ? [label] : [])])].sort();
     const share: UsageShare = {
@@ -237,19 +385,20 @@ function summaryOf(share: UsageShare): ShareSummary {
   };
 }
 
-// This clone's own share of the run, as committed, or null without one.
+// This checkout's own share of the run, as committed, or null without one:
+// its file's stem and the Unit it is for (null outside a Unit's checkout).
 export function readOwnShare(
   projectDir: string,
   sessionId?: string,
-): { cloneId: string; usage: UsageAggregate; summary: ShareSummary } | null {
+): { stem: string; unit: string | null; usage: UsageAggregate; summary: ShareSummary } | null {
   const dir = usageShareDir(projectDir, sessionId);
   if (dir === null) return null;
-  const cloneId = ensureCloneId(projectDir);
-  const path = join(dir, `${cloneId}.json`);
+  const stem = runCostStem(projectDir, sessionId);
+  const path = join(dir, `${stem}.json`);
   if (!existsSync(path)) return null;
   const share = parseShare(readFileSync(path, "utf-8"));
   if (!share || share.workflowKey !== usageRecordLocation(projectDir, sessionId).key) return null;
-  return { cloneId, usage: share.usage, summary: summaryOf(share) };
+  return { stem, unit: shareUnit(projectDir, share.workflowKey), usage: share.usage, summary: summaryOf(share) };
 }
 
 // Every share of the run, summed, and what each one says about itself.

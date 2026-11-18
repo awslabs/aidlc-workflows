@@ -52,6 +52,8 @@ export type RunReportView = "run" | "host";
 
 export type RunReportInput = {
   view?: RunReportView;
+  // The Unit a host view's share is for, in a team Unit's checkout.
+  unit?: string | null;
   label: string;
   scope: string | null;
   shares: ShareSummary[];
@@ -532,7 +534,8 @@ function ratioParts(m: ReportModel): string[] {
 function headerSection(m: ReportModel): string[] {
   const { input, facts, rows } = m;
   const host = input.view === "host";
-  const out: string[] = [`# Run report — ${input.label}${host ? " · this host's share" : ""}`];
+  const share = input.unit ? ` · this host's share of Unit ${input.unit}` : " · this host's share";
+  const out: string[] = [`# Run report — ${input.label}${host ? share : ""}`];
   const meta: string[] = [];
   if (input.scope) meta.push(`Scope: ${input.scope}`);
   if (m.harnesses.length) meta.push(`${m.harnesses.length > 1 ? "Harnesses" : "Harness"}: ${m.harnesses.join(", ")}`);
@@ -821,27 +824,46 @@ function writeIfChanged(path: string, bytes: string): boolean {
   return true;
 }
 
+function recordReportDrop(projectDir: string, e: unknown): void {
+  recordHookDrop(projectDir, "run-report", e instanceof Error ? e.message : String(e));
+}
+
+// A share that recorded no tokens, credits or USD, as the empty one a Kiro
+// chat leaves to name its harness.
+function holdsUsage(usage: UsageAggregate): boolean {
+  const t = usage.totals;
+  return t.usd > 0 || t.credits > 0 || Object.values(t.tokens).some((n) => n > 0);
+}
+
 // The local share is written first, so the whole run's sum already holds this
 // clone's ledger and this clone's own report reads its latest share. A clone
-// with no share (usage tracking off, or nothing booked) writes no report of
-// its own. Returns the whole-run report's path when it changed.
+// with no usage of its own (usage tracking off, nothing booked, or an empty
+// share) writes no report of its own; its report has its share's name, the
+// Unit's in a team Unit's checkout. The two reports are written apart, so one
+// that cannot be written never stops the other. Returns the whole-run report's
+// path when it changed.
 export function writeRunReport(projectDir: string, sessionId?: string): string | null {
   writeUsageShare(projectDir, undefined, sessionId);
   const run = runRecord(projectDir, sessionId);
   if (run === null) return null;
   const input = inputFor(projectDir, run, sessionId);
   const path = join(run.dir, "run-report.md");
-  const changed = writeIfChanged(path, buildRunReport(input));
+  let changed = false;
+  try {
+    changed = writeIfChanged(path, buildRunReport(input));
+  } catch (e) {
+    recordReportDrop(projectDir, e);
+  }
   try {
     const own = usageTrackingDisabled() ? null : readOwnShare(projectDir, sessionId);
-    if (own !== null) {
+    if (own !== null && holdsUsage(own.usage)) {
       writeIfChanged(
-        join(run.dir, "run-report", `${own.cloneId}.md`),
-        buildRunReport({ ...input, view: "host", usage: own.usage, shares: [own.summary] }),
+        join(run.dir, "run-report", `${own.stem}.md`),
+        buildRunReport({ ...input, view: "host", unit: own.unit, usage: own.usage, shares: [own.summary] }),
       );
     }
   } catch (e) {
-    recordHookDrop(projectDir, "run-report", e instanceof Error ? e.message : String(e));
+    recordReportDrop(projectDir, e);
   }
   return changed ? path : null;
 }
@@ -853,7 +875,7 @@ export function writeRunReportSafely(projectDir: string, sessionId?: string): vo
   try {
     writeRunReport(projectDir, sessionId);
   } catch (e) {
-    recordHookDrop(projectDir, "run-report", e instanceof Error ? e.message : String(e));
+    recordReportDrop(projectDir, e);
   }
 }
 

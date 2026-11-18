@@ -5,18 +5,27 @@
 // share, so a fresh clone with no ledger still reports the run's history. A
 // report that cannot be written is a `run-report` drop and never changes the
 // advance's exit code, output or state. With usage tracking off the report is
-// still written, without cost columns. The report and the usage shares are
-// committed: no shipped .gitignore ignores them. Each clone's own report
-// (<record>/run-report/<clone-id>.md) is committed too and shows that clone's
-// share alone; the whole-run run-report.md is local, and every shipped
-// .gitignore ignores it.
+// still written, without cost columns. The usage shares and each clone's own
+// report (<record>/run-report/<clone-id>.md, which shows that clone's share
+// alone) are committed: no shipped .gitignore ignores them. The whole-run
+// run-report.md is local, and every shipped .gitignore ignores it. A clone
+// with no usage of its own writes no report of its own, and a failure writing
+// one report never stops the other.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ensureCloneId, getField, hooksHealthDir, loadStageGraph } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  activeSpace,
+  ensureCloneId,
+  getField,
+  hooksHealthDir,
+  loadStageGraph,
+  writeUnitScopeStamp,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { writeUsageShare } from "../../dist/claude/.claude/tools/aidlc-usage-share.ts";
 import { intentUsageKey, ledgerPath } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import { writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
 import { cleanupTestProject, createTestProject, REPO_ROOT } from "../harness/fixtures.ts";
@@ -28,7 +37,12 @@ const STAGE_NAME = loadStageGraph().find((s) => s.slug === STAGE)!.name;
 const APPROVED_ROW = `| ${STAGE_NAME} | aidlc-product-agent | 1 | approved |`;
 const projects: string[] = [];
 const savedKill = process.env.AIDLC_DISABLE_USAGE_TRACKING;
+const savedHarness = { name: process.env.AIDLC_HARNESS_NAME, dir: process.env.AIDLC_HARNESS_DIR };
 afterEach(() => {
+  for (const [key, value] of [["AIDLC_HARNESS_NAME", savedHarness.name], ["AIDLC_HARNESS_DIR", savedHarness.dir]] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   while (projects.length) cleanupTestProject(projects.pop());
   if (savedKill === undefined) delete process.env.AIDLC_DISABLE_USAGE_TRACKING;
   else process.env.AIDLC_DISABLE_USAGE_TRACKING = savedKill;
@@ -244,4 +258,66 @@ describe("t409 - run report write", () => {
     expect(existsSync(join(recordOf(pd), "run-report.md"))).toBe(true);
     expect(existsSync(join(recordOf(pd), "run-report"))).toBe(false);
   });
+
+  test("a Kiro CLI (V2) share with nothing booked writes no report of its own; the whole-run report keeps the note", () => {
+    const { pd } = started();
+    process.env.AIDLC_HARNESS_NAME = "kiro";
+    process.env.AIDLC_HARNESS_DIR = ".kiro";
+    mkdirSync(join(pd, ".kiro", "agents"), { recursive: true });
+    writeFileSync(join(pd, ".kiro", "agents", "aidlc.json"), "{}\n");
+    expect(writeUsageShare(pd, undefined, undefined, { evenIfEmpty: true })).toBe("written");
+    writeRunReport(pd);
+    expect(existsSync(join(recordOf(pd), "run-report"))).toBe(false);
+    expect(readFileSync(join(recordOf(pd), "run-report.md"), "utf-8")).toContain("No credit data for Kiro CLI V2 sessions.");
+  });
+
+  test("a whole-run report that cannot be written still leaves this clone's own report", () => {
+    const { pd } = started();
+    ownLedger(pd, 2);
+    mkdirSync(join(recordOf(pd), "run-report.md"));
+    expect(() => writeRunReport(pd)).not.toThrow();
+    expect(readFileSync(join(recordOf(pd), "run-report", `${ensureCloneId(pd)}.md`), "utf-8")).toContain("Cost: 2.0 credits");
+    expect(readFileSync(join(hooksHealthDir(pd), "run-report.drops"), "utf-8")).not.toBe("");
+  });
+
+  test("a clone's own report that cannot be written still leaves the whole-run report", () => {
+    const { pd } = started();
+    ownLedger(pd, 2);
+    mkdirSync(join(recordOf(pd), "run-report", `${ensureCloneId(pd)}.md`), { recursive: true });
+    expect(writeRunReport(pd)).toBe(join(recordOf(pd), "run-report.md"));
+    expect(readFileSync(join(recordOf(pd), "run-report.md"), "utf-8")).toContain("Cost: 2.0 credits");
+    expect(readFileSync(join(hooksHealthDir(pd), "run-report.drops"), "utf-8")).not.toBe("");
+  });
+
+  test("in a team Unit's checkout this clone's own report is named for the Unit and shows the Unit's share", () => {
+    const { pd } = started();
+    otherCloneShare(pd, 12.5);
+    const statePath = join(recordOf(pd), "aidlc-state.md");
+    writeFileSync(statePath, `${readFileSync(statePath, "utf-8")}\n- **Unit Ownership**: team\n`);
+    const key = intentUsageKey(pd);
+    writeUnitScopeStamp(pd, {
+      version: 1, space: activeSpace(pd), intent_uuid: key.slice("intent:".length),
+      intent_id8: key.slice("intent:".length, "intent:".length + 8), unit: "alpha", owner: "team-a",
+      generation: 1, nonce: "n409", claim_ref: "refs/heads/aidlc-claim/alpha", claim_oid: "0".repeat(40),
+      claimed_from_oid: "0".repeat(40), integration_ref: "refs/heads/main", gate_rhythm: "per-stage",
+    });
+    ownLedger(pd, 2);
+    expect(runner(pd)("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+    const clone = ensureCloneId(pd);
+    expect(readdirSync(join(recordOf(pd), "run-report"))).toEqual([`${clone}-alpha.md`]);
+    const mine = readFileSync(join(recordOf(pd), "run-report", `${clone}-alpha.md`), "utf-8");
+    expect(mine).toContain("· this host's share of Unit alpha");
+    expect(mine).toContain("Cost: 2.0 credits");
+    expect(readdirSync(join(recordOf(pd), "usage")).sort()).toEqual([`${clone}-alpha.json`, "otherclone0001.json"]);
+    expect(readFileSync(join(recordOf(pd), "run-report.md"), "utf-8")).toContain("Cost: 14.5 credits");
+  });
 });
+
+// This clone's ledger, holding `amount` credits for the run.
+function ownLedger(pd: string, amount: number): void {
+  const own = credits(amount);
+  mkdirSync(dirname(ledgerPath(pd)), { recursive: true });
+  writeFileSync(ledgerPath(pd), JSON.stringify({
+    schemaVersion: 4, cursors: {}, ...own, workflows: { [intentUsageKey(pd)]: { ...own, sessions: {} } },
+  }));
+}

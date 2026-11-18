@@ -1,15 +1,18 @@
-// covers: function:writeUsageShare, function:readRunUsage, function:readRunShares, function:usageHarnessLabel, function:mergeAggregates, function:usageShareDir
+// covers: function:writeUsageShare, function:readRunUsage, function:readRunShares, function:usageHarnessLabel, function:mergeAggregates, function:usageShareDir, function:runCostStem
 //
 // t405-usage-share - each machine mirrors its slice of a run into a committed
 // <record>/usage/<clone-id>.json so the run's cost survives a fresh clone.
 // A share carries only the aggregate (no sessions, cursors, user, host or
 // transcript path), serializes byte-for-byte the same for the same ledger, and
 // is never overwritten with smaller numbers. It names the harness that ran
-// (its host's label), so the report says what ran, not what is installed.
+// (its host's label), so the report says what ran, not what is installed. In
+// a team Unit's checkout the share is <clone-id>-<unit>.json and holds what
+// the clone's other shares do not, so the sum of every share counts each
+// usage once.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import os from "node:os";
 import {
@@ -20,11 +23,20 @@ import {
   type UsageAggregate,
   type UsageRow,
 } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
-import { createIntent, ensureCloneId, hooksHealthDir, writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  activeSpace,
+  createIntent,
+  ensureCloneId,
+  hooksHealthDir,
+  unitScopePath,
+  writeSessionBinding,
+  writeUnitScopeStamp,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   mergeAggregates,
   readRunShares,
   readRunUsage,
+  runCostStem,
   usageHarnessLabel,
   usageShareDir,
   writeUsageShare,
@@ -335,5 +347,122 @@ describe("t405 - the harness a share names", () => {
       { harnesses: ["Kiro CLI (V2)"], credits: 4, tokens: false },
       { harnesses: null, credits: 0, tokens: true },
     ]);
+  });
+});
+
+// A checkout scoped to a claimed team Unit: the claim's stamp, for the
+// workflow the state says the team owns Units in.
+function inUnit(pd: string, unit: string): void {
+  const state = readFileSync(seededStateFile(pd), "utf-8");
+  if (!state.includes("Unit Ownership")) appendFileSync(seededStateFile(pd), "- **Unit Ownership**: team\n");
+  const key = intentUsageKey(pd);
+  expect(key.startsWith("intent:")).toBe(true);
+  writeUnitScopeStamp(pd, {
+    version: 1,
+    space: activeSpace(pd),
+    intent_uuid: key.slice("intent:".length),
+    intent_id8: key.slice("intent:".length, "intent:".length + 8),
+    unit,
+    owner: "team-a",
+    generation: 1,
+    nonce: "n405",
+    claim_ref: `refs/heads/aidlc-claim/${unit}`,
+    claim_oid: "0".repeat(40),
+    claimed_from_oid: "0".repeat(40),
+    integration_ref: "refs/heads/main",
+    gate_rhythm: "per-stage",
+  });
+}
+function leaveUnit(pd: string): void {
+  rmSync(unitScopePath(pd), { force: true });
+}
+function shareInput(pd: string, stem: string): number {
+  return JSON.parse(readFileSync(join(usageShareDir(pd) as string, `${stem}.json`), "utf-8")).usage.totals.tokens.input;
+}
+
+describe("t405 - a Unit checkout's share", () => {
+  test("is named for the clone and the Unit; outside a Unit the clone's own name stays", () => {
+    const pd = mk();
+    const clone = ensureCloneId(pd);
+    expect(runCostStem(pd)).toBe(clone);
+    inUnit(pd, "alpha");
+    expect(runCostStem(pd)).toBe(`${clone}-alpha`);
+    seed(pd, agg(30));
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(readdirSync(usageShareDir(pd) as string)).toEqual([`${clone}-alpha.json`]);
+    leaveUnit(pd);
+    expect(runCostStem(pd)).toBe(clone);
+  });
+
+  test("a Unit name is a safe file segment", () => {
+    const pd = mk();
+    inUnit(pd, "a b/c\\d:e");
+    expect(runCostStem(pd)).toBe(`${ensureCloneId(pd)}-a-b-c-d-e`);
+  });
+
+  test("each usage is in one share: main-line work, then two Units, then main-line again", () => {
+    const pd = mk();
+    const clone = ensureCloneId(pd);
+    seed(pd, agg(100, 1));
+    expect(writeUsageShare(pd)).toBe("written");
+    inUnit(pd, "alpha");
+    seed(pd, agg(130, 1.5));
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(shareInput(pd, clone)).toBe(100);
+    expect(shareInput(pd, `${clone}-alpha`)).toBe(30);
+    const alpha = JSON.parse(readFileSync(join(usageShareDir(pd) as string, `${clone}-alpha.json`), "utf-8"));
+    expect(alpha.usage.totals.usd).toBeCloseTo(0.5, 10);
+    expect(alpha.usage.byModel.opus.tokens.input).toBe(30);
+    expect(alpha.usage.byStage["build#1"].totals.tokens.input).toBe(30);
+    // The visit's sub-agent run is the main-line share's: none left for the Unit.
+    expect(alpha.usage.byStage["build#1"].subAgents).toEqual({});
+    leaveUnit(pd);
+    inUnit(pd, "beta");
+    seed(pd, agg(150, 1.5));
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(shareInput(pd, `${clone}-beta`)).toBe(20);
+    expect(JSON.parse(readFileSync(join(usageShareDir(pd) as string, `${clone}-beta.json`), "utf-8")).usage.totals.usd).toBe(0);
+    leaveUnit(pd);
+    seed(pd, agg(170, 1.5));
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(shareInput(pd, clone)).toBe(120);
+    expect(readRunUsage(pd).totals.tokens.input).toBe(170);
+    expect(readRunUsage(pd).totals.usd).toBeCloseTo(1.5, 10);
+    expect(readRunShares(pd).shares.length).toBe(3);
+  });
+
+  test("a Unit's share is never lowered, file by file", () => {
+    const pd = mk();
+    const clone = ensureCloneId(pd);
+    seed(pd, agg(100));
+    writeUsageShare(pd);
+    inUnit(pd, "alpha");
+    seed(pd, agg(130));
+    writeUsageShare(pd);
+    const before = readFileSync(join(usageShareDir(pd) as string, `${clone}-alpha.json`));
+    // A rebuilt, smaller ledger leaves less than the Unit's share already holds.
+    seed(pd, agg(120));
+    expect(writeUsageShare(pd)).toBe("kept-larger");
+    expect(readFileSync(join(usageShareDir(pd) as string, `${clone}-alpha.json`)).equals(before)).toBe(true);
+    // Less than the clone's other shares hold is kept-larger too, never negative.
+    seed(pd, agg(90));
+    expect(writeUsageShare(pd)).toBe("kept-larger");
+    expect(shareInput(pd, clone)).toBe(100);
+    seed(pd, agg(140));
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(shareInput(pd, `${clone}-alpha`)).toBe(40);
+  });
+
+  test("another clone's shares are never subtracted", () => {
+    const pd = mk();
+    const dir = usageShareDir(pd) as string;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "otherclone001.json"), JSON.stringify({ schemaVersion: 1, workflowKey: intentUsageKey(pd), usage: agg(50) }));
+    writeFileSync(join(dir, "otherclone001-alpha.json"), JSON.stringify({ schemaVersion: 1, workflowKey: intentUsageKey(pd), usage: agg(5) }));
+    inUnit(pd, "alpha");
+    seed(pd, agg(30));
+    expect(writeUsageShare(pd)).toBe("written");
+    expect(shareInput(pd, `${ensureCloneId(pd)}-alpha`)).toBe(30);
+    expect(readRunUsage(pd).totals.tokens.input).toBe(85);
   });
 });
