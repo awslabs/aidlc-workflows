@@ -207,72 +207,101 @@ function mixedInput(): RunReportInput {
   };
 }
 
-// A unit-major Construction walk of one Unit, in the shapes the engine writes:
-// the stage's own start and completion bracket the whole walk (and the other
-// stages open and close in seconds at its end), while UNIT_STARTED and
-// UNIT_COMPLETED name the stage each step of the Unit ran in. The Unit's
-// checkpoint sends it back once (GATE_REJECTED, no STAGE_REVISING), so Code
-// Generation runs again inside the same stage visit.
+// A unit-major Construction walk of two Units, in the order and spacing a
+// real Kiro run writes. Construction opens in the second Delivery Planning's
+// gate closes in, and the stage's own start and completion bracket the whole
+// walk. Each Unit step's work (questions, decisions, artifacts, sensors, the
+// review) comes first; UNIT_STARTED and UNIT_COMPLETED are written together,
+// seconds apart, when the step is approved. UNIT_SKIPPED marks a step the Unit
+// skips, and the Unit's checkpoint (a unit-end gate on Code Generation) comes
+// after its last step. Unit Alpha's checkpoint sends it back once
+// (GATE_REJECTED, no STAGE_REVISING), so its Code Generation runs again inside
+// the same stage visit.
 const UNIT_GRAPH: StageEntry[] = [
+  stage("delivery-planning", "Delivery Planning", "inception", "aidlc-delivery-agent", "2.9"),
   stage("functional-design", "Functional Design", "construction", "aidlc-architect-agent", "3.1"),
   stage("nfr-requirements", "NFR Requirements", "construction", "aidlc-architect-agent", "3.2"),
   stage("nfr-design", "NFR Design", "construction", "aidlc-architect-agent", "3.3"),
-  stage("code-generation", "Code Generation", "construction", "aidlc-developer-agent", "3.4"),
-  stage("build-and-test", "Build and Test", "construction", "aidlc-quality-agent", "3.5"),
+  stage("infrastructure-design", "Infrastructure Design", "construction", "aidlc-aws-platform-agent", "3.4"),
+  stage("code-generation", "Code Generation", "construction", "aidlc-developer-agent", "3.5"),
+  stage("build-and-test", "Build and Test", "construction", "aidlc-quality-agent", "3.6"),
 ];
 const UNIT = "unit-alpha";
-const PER_UNIT = ["functional-design", "nfr-requirements", "nfr-design", "code-generation"];
-const unitRow = (slug: string) => ({ Stage: slug, Unit: UNIT, "Run floor": "placeholder-floor" });
+const UNIT_B = "unit-beta";
+const PER_UNIT = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"];
+const unitRow = (slug: string, unit = UNIT) => ({ Stage: slug, Unit: unit, "Run floor": "placeholder-floor" });
 const sensorRow = (slug: string, sensor: string) => ({
   "Fire id": "0000abcd", "Sensor ID": sensor, "Stage slug": slug, Unit: UNIT, "Output path": "placeholder/output.md",
 });
-const checkpointRow = () => ({
-  Unit: UNIT, Stage: "code-generation", Stages: PER_UNIT.join(", "), "Gate Stages": PER_UNIT.join(", "),
+const checkpointRow = (unit = UNIT) => ({
+  Unit: unit, Stage: "code-generation", Stages: PER_UNIT.join(", "), "Gate Stages": PER_UNIT.join(", "),
   "Gate Scope": "unit-end", Checkpoint: "unit", Fingerprint: "placeholder-fingerprint",
 });
 const unitArtifact = (slug: string, name: string) => artifact(`construction/${UNIT}/${slug}/${name}`);
+// A Unit step as the engine closes it: approved, then started and completed.
+const unitStep = (slug: string, at: string, unit = UNIT) => [
+  ev("UNIT_STARTED", `2026-11-18T${at}:00Z`, unitRow(slug, unit)),
+  ev("UNIT_COMPLETED", `2026-11-18T${at}:04Z`, unitRow(slug, unit)),
+];
 
 function unitMajorEvents(): AuditShardEvent[] {
   return [
-    ev("STAGE_STARTED", "2026-11-18T13:00:00Z", { Stage: "functional-design" }),
-    ev("UNIT_STARTED", "2026-11-18T13:00:00Z", unitRow("functional-design")),
-    ev("HUMAN_TURN", "2026-11-18T13:02:00Z", { Origin: "person", Source: "typed" }),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:10:00Z", unitArtifact("functional-design", "functional-spec.md")),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:11:00Z", artifact(".aidlc-engine/reviews/placeholder.json")),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:11:30Z", artifact(".aidlc-engine/questions.json")),
-    ev("SENSOR_FIRED", "2026-11-18T13:12:00Z", sensorRow("functional-design", "aidlc-required-sections")),
-    ev("SENSOR_PASSED", "2026-11-18T13:12:01Z", { ...sensorRow("functional-design", "aidlc-required-sections"), "Duration ms": "40" }),
-    ev("REVIEW_COMPLETED", "2026-11-18T13:15:00Z", { Stage: "functional-design", Unit: UNIT }),
-    ev("UNIT_COMPLETED", "2026-11-18T13:20:00Z", unitRow("functional-design")),
-    ev("UNIT_STARTED", "2026-11-18T13:20:00Z", unitRow("nfr-requirements")),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:22:00Z", unitArtifact("nfr-requirements", "nfr-requirements.md")),
-    ev("UNIT_COMPLETED", "2026-11-18T13:24:00Z", unitRow("nfr-requirements")),
-    ev("UNIT_STARTED", "2026-11-18T13:24:00Z", unitRow("nfr-design")),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:26:00Z", unitArtifact("nfr-design", "nfr-design-patterns.md")),
-    ev("UNIT_COMPLETED", "2026-11-18T13:28:00Z", unitRow("nfr-design")),
-    ev("UNIT_STARTED", "2026-11-18T13:28:00Z", unitRow("code-generation")),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:30:00Z", unitArtifact("code-generation", "code-generation-plan.md")),
-    ev("SENSOR_FAILED", "2026-11-18T13:40:00Z", { ...sensorRow("code-generation", "aidlc-linter"), "Findings count": "2" }),
-    ev("SENSOR_COULD_NOT_RUN", "2026-11-18T13:40:30Z", { ...sensorRow("code-generation", "aidlc-type-check"), Note: "placeholder" }),
-    ev("UNIT_COMPLETED", "2026-11-18T13:42:00Z", unitRow("code-generation")),
-    ev("GATE_REJECTED", "2026-11-18T13:45:00Z", { ...checkpointRow(), Feedback: "placeholder feedback" }),
-    ev("HUMAN_TURN", "2026-11-18T13:45:30Z", { Origin: "person", Source: "typed" }),
-    ev("UNIT_STARTED", "2026-11-18T13:46:00Z", unitRow("code-generation")),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:50:00Z", unitArtifact("code-generation", "code-summary.md")),
-    ev("SENSOR_PASSED", "2026-11-18T13:55:00Z", { ...sensorRow("code-generation", "aidlc-linter"), "Duration ms": "50" }),
-    ev("UNIT_COMPLETED", "2026-11-18T13:56:00Z", unitRow("code-generation")),
-    ev("GATE_APPROVED", "2026-11-18T13:58:00Z", { ...checkpointRow(), "User Input": "Approve" }),
-    ev("ARTIFACT_CREATED", "2026-11-18T13:58:30Z", artifact("codekb/placeholder-repo/summary.md")),
-    ev("STAGE_COMPLETED", "2026-11-18T13:59:00Z", { Stage: "functional-design" }),
-    ev("STAGE_STARTED", "2026-11-18T13:59:01Z", { Stage: "nfr-requirements" }),
-    ev("STAGE_COMPLETED", "2026-11-18T13:59:05Z", { Stage: "nfr-requirements" }),
-    ev("STAGE_STARTED", "2026-11-18T13:59:05Z", { Stage: "nfr-design" }),
-    ev("STAGE_COMPLETED", "2026-11-18T13:59:09Z", { Stage: "nfr-design" }),
-    ev("STAGE_STARTED", "2026-11-18T13:59:09Z", { Stage: "code-generation" }),
-    ev("STAGE_COMPLETED", "2026-11-18T13:59:14Z", { Stage: "code-generation" }),
-    ev("STAGE_STARTED", "2026-11-18T14:00:00Z", { Stage: "build-and-test" }),
-    ev("ARTIFACT_CREATED", "2026-11-18T14:05:00Z", artifact("construction/build-and-test/build-and-test-results.md")),
-    ev("STAGE_COMPLETED", "2026-11-18T14:20:00Z", { Stage: "build-and-test" }),
+    ev("STAGE_STARTED", "2026-11-18T13:00:00Z", { Stage: "delivery-planning" }),
+    ev("GATE_APPROVED", "2026-11-18T13:10:00Z", { Stage: "delivery-planning" }),
+    ev("STAGE_COMPLETED", "2026-11-18T13:10:00Z", { Stage: "delivery-planning" }),
+    ev("PHASE_COMPLETED", "2026-11-18T13:10:00Z", { Phase: "inception" }),
+    ev("PHASE_STARTED", "2026-11-18T13:10:00Z", { Phase: "construction" }),
+    ev("STAGE_STARTED", "2026-11-18T13:10:00Z", { Stage: "functional-design" }),
+    ev("QUESTION_ASKED", "2026-11-18T13:10:04Z", { Stage: "functional-design" }),
+    ev("HUMAN_TURN", "2026-11-18T13:10:20Z", { Origin: "person", Source: "typed" }),
+    ev("UNIT_OWNERSHIP_SET", "2026-11-18T13:10:30Z", { Units: `${UNIT}, ${UNIT_B}` }),
+    ev("DECISION_RECORDED", "2026-11-18T13:14:00Z", unitRow("functional-design")),
+    ev("ARTIFACT_CREATED", "2026-11-18T13:20:00Z", unitArtifact("functional-design", "functional-spec.md")),
+    ev("ARTIFACT_CREATED", "2026-11-18T13:21:00Z", artifact(".aidlc-engine/reviews/placeholder.json")),
+    ev("ARTIFACT_CREATED", "2026-11-18T13:21:30Z", artifact(".aidlc-engine/questions.json")),
+    ev("SENSOR_FIRED", "2026-11-18T13:22:00Z", sensorRow("functional-design", "aidlc-required-sections")),
+    ev("SENSOR_PASSED", "2026-11-18T13:22:01Z", { ...sensorRow("functional-design", "aidlc-required-sections"), "Duration ms": "40" }),
+    ev("REVIEW_REQUESTED", "2026-11-18T13:23:00Z", unitRow("functional-design")),
+    ev("SUBAGENT_DISPATCHED", "2026-11-18T13:23:30Z"),
+    ev("SUBAGENT_COMPLETED", "2026-11-18T13:27:30Z"),
+    ev("REVIEW_COMPLETED", "2026-11-18T13:28:00Z", { Stage: "functional-design", Unit: UNIT }),
+    ...unitStep("functional-design", "13:30"),
+    ev("ARTIFACT_CREATED", "2026-11-18T13:33:00Z", unitArtifact("nfr-requirements", "nfr-requirements.md")),
+    ...unitStep("nfr-requirements", "13:35"),
+    ev("ARTIFACT_CREATED", "2026-11-18T13:38:00Z", unitArtifact("nfr-design", "nfr-design-patterns.md")),
+    ...unitStep("nfr-design", "13:40"),
+    ev("UNIT_SKIPPED", "2026-11-18T13:40:30Z", unitRow("infrastructure-design")),
+    ev("PLAN_APPROVAL_RECORDED", "2026-11-18T13:45:00Z", unitRow("code-generation")),
+    ev("ARTIFACT_CREATED", "2026-11-18T13:50:00Z", unitArtifact("code-generation", "code-generation-plan.md")),
+    ev("SENSOR_FAILED", "2026-11-18T14:00:00Z", { ...sensorRow("code-generation", "aidlc-linter"), "Findings count": "2" }),
+    ev("SENSOR_COULD_NOT_RUN", "2026-11-18T14:00:30Z", { ...sensorRow("code-generation", "aidlc-type-check"), Note: "placeholder" }),
+    ...unitStep("code-generation", "14:05"),
+    ev("CHECKPOINT_VERIFICATION_RECORDED", "2026-11-18T14:05:30Z", unitRow("code-generation")),
+    ev("GATE_REJECTED", "2026-11-18T14:06:00Z", { ...checkpointRow(), Feedback: "placeholder feedback" }),
+    ev("HUMAN_TURN", "2026-11-18T14:06:30Z", { Origin: "person", Source: "typed" }),
+    ev("ARTIFACT_CREATED", "2026-11-18T14:10:00Z", unitArtifact("code-generation", "code-summary.md")),
+    ev("SENSOR_PASSED", "2026-11-18T14:15:00Z", { ...sensorRow("code-generation", "aidlc-linter"), "Duration ms": "50" }),
+    ...unitStep("code-generation", "14:16"),
+    ev("GATE_APPROVED", "2026-11-18T14:17:00Z", { ...checkpointRow(), "User Input": "Approve" }),
+    ev("REVIEW_REQUESTED", "2026-11-18T14:20:00Z", unitRow("functional-design", UNIT_B)),
+    ...unitStep("functional-design", "14:25", UNIT_B),
+    ev("UNIT_SKIPPED", "2026-11-18T14:25:20Z", unitRow("nfr-requirements", UNIT_B)),
+    ev("UNIT_SKIPPED", "2026-11-18T14:25:20Z", unitRow("nfr-design", UNIT_B)),
+    ev("UNIT_SKIPPED", "2026-11-18T14:25:20Z", unitRow("infrastructure-design", UNIT_B)),
+    ev("PLAN_APPROVAL_RECORDED", "2026-11-18T14:30:00Z", unitRow("code-generation", UNIT_B)),
+    ...unitStep("code-generation", "14:40", UNIT_B),
+    ev("GATE_APPROVED", "2026-11-18T14:40:30Z", { ...checkpointRow(UNIT_B), "User Input": "Approve" }),
+    ev("ARTIFACT_CREATED", "2026-11-18T14:40:40Z", artifact("codekb/placeholder-repo/summary.md")),
+    ev("STAGE_COMPLETED", "2026-11-18T14:41:00Z", { Stage: "functional-design" }),
+    ev("STAGE_STARTED", "2026-11-18T14:41:01Z", { Stage: "nfr-requirements" }),
+    ev("STAGE_COMPLETED", "2026-11-18T14:41:05Z", { Stage: "nfr-requirements" }),
+    ev("STAGE_STARTED", "2026-11-18T14:41:05Z", { Stage: "nfr-design" }),
+    ev("STAGE_COMPLETED", "2026-11-18T14:41:09Z", { Stage: "nfr-design" }),
+    ev("STAGE_STARTED", "2026-11-18T14:41:09Z", { Stage: "code-generation" }),
+    ev("STAGE_COMPLETED", "2026-11-18T14:41:14Z", { Stage: "code-generation" }),
+    ev("STAGE_STARTED", "2026-11-18T14:42:00Z", { Stage: "build-and-test" }),
+    ev("ARTIFACT_CREATED", "2026-11-18T14:47:00Z", artifact("construction/build-and-test/build-and-test-results.md")),
+    ev("STAGE_COMPLETED", "2026-11-18T15:02:00Z", { Stage: "build-and-test" }),
   ];
 }
 
@@ -280,13 +309,14 @@ function unitMajorInput(): RunReportInput {
   return {
     label: "2026-11-18-unit-walk",
     scope: "classic",
-    shares: [{ harnesses: ["Kiro"], credits: 20, tokens: false }],
+    shares: [{ harnesses: ["Kiro"], credits: 22, tokens: false }],
     status: "completed",
     startedAt: "2026-11-18T13:00:00Z",
-    endedAt: "2026-11-18T14:20:00Z",
+    endedAt: "2026-11-18T15:02:00Z",
     events: unitMajorEvents(),
     graph: UNIT_GRAPH,
     usage: aggregate({
+      "delivery-planning#1": bucket({ "aidlc-delivery-agent": totals({ credits: 2 }) }),
       "functional-design#1": bucket({ "aidlc-architect-agent": totals({ credits: 6 }) }),
       "nfr-requirements#1": bucket({ "aidlc-architect-agent": totals({ credits: 1.5 }) }),
       "nfr-design#1": bucket({ "aidlc-architect-agent": totals({ credits: 1.5 }) }),
@@ -428,18 +458,49 @@ describe("t408 buildRunReport", () => {
     golden("unit-major-run.md", buildRunReport(unitMajorInput()));
   });
 
-  test("a unit-major stage's time is its Units' own steps, not the stage's window", () => {
+  test("a unit-major stage's time is its Units' steps, each from the walk's previous boundary to the step's own completion", () => {
     const out = buildRunReport(unitMajorInput());
-    expect(stageColumn(out, "Functional Design", "Time")).toBe("20m");
-    expect(stageColumn(out, "NFR Requirements", "Time")).toBe("4m");
-    expect(stageColumn(out, "NFR Design", "Time")).toBe("4m");
-    expect(stageColumn(out, "Code Generation", "Time")).toBe("24m");
+    // Alpha's step from Construction's start (13:10:00 to 13:30:04), Beta's
+    // from Alpha's checkpoint (14:17:00 to 14:25:04).
+    expect(stageColumn(out, "Functional Design", "Time")).toBe("28m");
+    expect(stageColumn(out, "NFR Requirements", "Time")).toBe("5m");
+    expect(stageColumn(out, "NFR Design", "Time")).toBe("5m");
+    // Only skipped, so no time.
+    expect(stageColumn(out, "Infrastructure Design", "Time")).toBe("—");
+    // Alpha 13:40:30 to its approved checkpoint at 14:17:00 (the rejection
+    // and rework included), Beta 14:25:20 to 14:40:30.
+    expect(stageColumn(out, "Code Generation", "Time")).toBe("51m");
     expect(stageColumn(out, "Build and Test", "Time")).toBe("20m");
+    expect(out).toMatch(/^\| Construction \| 5 \| 1h49m \|/m);
+  });
+
+  test("a unit walk's steps never count the same wall-clock twice", () => {
+    const out = buildRunReport({ ...unitMajorInput(), events: unitMajorEvents().filter((e) => !e.block.includes("build-and-test")) });
+    // The walk runs 13:10:00 to 14:40:30: 90m30s, of which the skips take 42s.
+    const minutes = (name: string) => Number.parseInt(stageColumn(out, name, "Time"), 10);
+    const walk = ["Functional Design", "NFR Requirements", "NFR Design", "Code Generation"].map(minutes);
+    expect(walk.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90);
+    expect(out).toMatch(/^\| Construction \| 5 \| 1h29m \|/m);
+  });
+
+  test("each clone's audit shard is its own walk, so two Units walked at once do not cut each other's steps", () => {
+    const shard = (e: AuditShardEvent, shardIndex: number) => ({ ...e, shardIndex });
+    const events = [
+      shard(ev("STAGE_COMPLETED", "2026-11-18T13:00:00Z", { Stage: "delivery-planning" }), 0),
+      shard(ev("STAGE_STARTED", "2026-11-18T13:00:00Z", { Stage: "functional-design" }), 0),
+      shard(ev("HUMAN_TURN", "2026-11-18T13:05:00Z", { Origin: "person", Source: "typed" }), 1),
+      ...unitStep("functional-design", "13:15", UNIT_B).map((e) => shard(e, 1)),
+      ...unitStep("functional-design", "13:20").map((e) => shard(e, 0)),
+    ];
+    const out = buildRunReport({ ...unitMajorInput(), events });
+    // Alpha 13:00:00 to 13:20:04 on one clone; Beta from that clone's first
+    // row, 13:05:00 to 13:15:04, on the other.
+    expect(stageColumn(out, "Functional Design", "Time")).toBe("30m");
   });
 
   test("units are counted once each, however many stages they complete", () => {
     const output = buildRunReport(unitMajorInput()).split("\n").find((l) => l.startsWith("Output:")) ?? "";
-    expect(output).toContain("1 unit,");
+    expect(output).toContain("2 units,");
   });
 
   test("a Unit sent back at its checkpoint counts as one revision of its stage, and the Notes say where its rework cost is", () => {
@@ -482,8 +543,8 @@ describe("t408 buildRunReport", () => {
 
   test("cost per hour of stage time, per currency, over the stages that have time", () => {
     const ratios = (input: RunReportInput) => buildRunReport(input).split("\n").find((l) => l.startsWith("Ratios:")) ?? "";
-    // 20 credits over 72m of stage time.
-    expect(ratios(unitMajorInput())).toContain("16.7 credits/stage hour");
+    // 22 credits over 1h59m48s of stage time.
+    expect(ratios(unitMajorInput())).toContain("11.0 credits/stage hour");
     // Build and Test has no time yet, so only Code Generation's $1.90 over 1h30m.
     expect(ratios(claudeInput())).toContain("$1.27/stage hour");
     const mixed = ratios(mixedInput());
@@ -508,7 +569,7 @@ describe("t408 buildRunReport", () => {
     expect(out).toContain("Run `/aidlc --run-report` for the whole run's cost.");
     expect(out).not.toContain("Ratios:");
     expect(out).not.toContain("/stage hour");
-    expect(stageColumn(out, "Code Generation", "Time")).toBe("24m");
+    expect(stageColumn(out, "Code Generation", "Time")).toBe("51m");
     expect(stageColumn(out, "Code Generation", "Sensors")).toBe("1✓ 1✗ 1 not run");
     expect(buildRunReport(unitMajorInput())).not.toContain("this host's share");
   });

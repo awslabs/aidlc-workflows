@@ -84,9 +84,9 @@ type Visit = { start: number | null; end: number | null; outcome: Outcome };
 type Sensors = { passed: number; failed: number; couldNotRun: number };
 type StageFacts = {
   visits: Visit[];
-  // Time inside this stage's Unit steps (UNIT_STARTED to UNIT_COMPLETED), and
-  // whether any step started: under unit-major the stage's own window spans
-  // every Unit's walk while the Unit rows say where the time went.
+  // Time inside this stage's Unit steps (see unitWalkBoundary), and whether
+  // any step started: under unit-major the stage's own window spans every
+  // Unit's walk while the Unit rows say where the time went.
   unitMs: number;
   unitRows: boolean;
   reviews: number;
@@ -212,6 +212,23 @@ function nextInShard(events: AuditShardEvent[]): Map<AuditShardEvent, AuditShard
   return next;
 }
 
+// A Unit step's work comes before its UNIT_STARTED: the engine writes
+// UNIT_STARTED and UNIT_COMPLETED seconds apart, when the step is approved. So
+// a step runs from the walk's previous boundary to the step's own
+// UNIT_COMPLETED. A boundary is a stage starting or ending, a Unit step
+// completed or skipped, or a Unit's own gate decision (its checkpoint, a
+// per-stage gate). A completed step and a Unit gate charge the time since the
+// previous boundary to their stage; a skip and a stage event charge nothing.
+// Every span ends at one boundary, so no wall-clock is counted twice. Each
+// audit shard is one clone's walk, so boundaries are kept per shard; a shard
+// with none yet starts at its own first row.
+function unitWalkBoundary(e: AuditShardEvent): "charge" | "mark" | null {
+  if (e.event === "UNIT_COMPLETED") return "charge";
+  if ((e.event === "GATE_APPROVED" || e.event === "GATE_REJECTED") && auditBlockField(e.block, "Unit")) return "charge";
+  if (e.event === "UNIT_SKIPPED" || e.event === "STAGE_STARTED" || e.event in TERMINAL) return "mark";
+  return null;
+}
+
 const SENSOR_RESULT: Record<string, keyof Sensors> = {
   SENSOR_PASSED: "passed",
   SENSOR_FAILED: "failed",
@@ -233,7 +250,7 @@ function collectFacts(events: AuditShardEvent[], graph: StageEntry[]): RunFacts 
   const known = new Set(graph.map((s) => s.slug));
   const units = new Set<string>();
   const openVisit = new Map<string, Visit>();
-  const openUnitStep = new Map<string, number | null>();
+  const walkMark = new Map<number, number>();
   const stageOf = (slug: string): StageFacts => {
     let f = facts.stages.get(slug);
     if (!f) {
@@ -256,6 +273,7 @@ function collectFacts(events: AuditShardEvent[], graph: StageEntry[]): RunFacts 
     // The merge gate's decision is about landing a Unit, not a stage's work.
     if (auditBlockField(e.block, "Gate Scope") === "unit-merge") continue;
     const t = eventTime(e.timestamp);
+    if (t !== null && !walkMark.has(e.shardIndex)) walkMark.set(e.shardIndex, t);
     if (e.event === "HUMAN_TURN") facts.humanTurns++;
     else if (e.event === "BOLT_COMPLETED") facts.boltsCompleted++;
     else if (e.event === "BOLT_FAILED") facts.boltsFailed++;
@@ -267,6 +285,12 @@ function collectFacts(events: AuditShardEvent[], graph: StageEntry[]): RunFacts 
       continue;
     }
     const f = stageOf(slug);
+    const boundary = t === null ? null : unitWalkBoundary(e);
+    if (boundary !== null && t !== null) {
+      const since = walkMark.get(e.shardIndex) ?? t;
+      if (boundary === "charge" && t > since) f.unitMs += t - since;
+      walkMark.set(e.shardIndex, Math.max(since, t));
+    }
     if (e.event === "STAGE_STARTED") {
       // A start with the previous visit still open leaves that visit open
       // (no time); the new start begins the next visit.
@@ -286,17 +310,8 @@ function collectFacts(events: AuditShardEvent[], graph: StageEntry[]): RunFacts 
     } else if (e.event === "UNIT_STARTED" || e.event === "UNIT_COMPLETED") {
       const unit = auditBlockField(e.block, "Unit");
       if (!unit) continue;
-      const key = `${slug}\u0000${unit}`;
-      if (e.event === "UNIT_STARTED") {
-        f.unitRows = true;
-        // A start while the step is open (a restart) keeps the earlier start.
-        if (!openUnitStep.has(key)) openUnitStep.set(key, t);
-        continue;
-      }
-      units.add(unit);
-      const begun = openUnitStep.get(key);
-      openUnitStep.delete(key);
-      if (begun != null && t !== null && t > begun) f.unitMs += t - begun;
+      if (e.event === "UNIT_STARTED") f.unitRows = true;
+      else units.add(unit);
     } else if (e.event === "REVIEW_COMPLETED") f.reviews++;
     else if (e.event === "STAGE_REVISING") f.revisions++;
     else if (e.event === "GATE_REJECTED" && !pairedWithRevising(e, next.get(e))) {

@@ -3,23 +3,26 @@ Scope: classic · Harness: Kiro · Status: completed · 2026-11-18 → 2026-11-1
 
 The cost here is this host's share of the run; the output is the whole run's. Run `/aidlc --run-report` for the whole run's cost.
 
-Cost: 20.0 credits
-Output: 5 stages approved, 1 unit, 7 artifacts, 2 human turns, 1h12m stage time
+Cost: 22.0 credits
+Output: 6 stages approved, 2 units, 7 artifacts, 2 human turns, 1h59m stage time
 
 ## By phase
 
 | Phase | Stages | Time | Credits | Reviews | Revisions |
 |---|---|---|---|---|---|
-| Construction | 5 | 1h12m | 20.0 | 1 | 1 |
+| Inception | 1 | 10m | 2.0 | 0 | 0 |
+| Construction | 5 | 1h49m | 20.0 | 1 | 1 |
 
 ## By stage
 
 | Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts | Sensors |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Construction | Functional Design | aidlc-architect-agent | 1 | approved | 20m | 6.0 cr | — | 1 | 0 | 1 | 1✓ |
-| Construction | NFR Requirements | aidlc-architect-agent | 1 | approved | 4m | 1.5 cr | — | 0 | 0 | 1 | — |
-| Construction | NFR Design | aidlc-architect-agent | 1 | approved | 4m | 1.5 cr | — | 0 | 0 | 1 | — |
-| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 24m | 9.0 cr | — | 0 | 1 | 2 | 1✓ 1✗ 1 not run |
+| Inception | Delivery Planning | aidlc-delivery-agent | 1 | approved | 10m | 2.0 cr | — | 0 | 0 | 0 | — |
+| Construction | Functional Design | aidlc-architect-agent | 1 | approved | 28m | 6.0 cr | — | 1 | 0 | 1 | 1✓ |
+| Construction | NFR Requirements | aidlc-architect-agent | 1 | approved | 5m | 1.5 cr | — | 0 | 0 | 1 | — |
+| Construction | NFR Design | aidlc-architect-agent | 1 | approved | 5m | 1.5 cr | — | 0 | 0 | 1 | — |
+| Construction | Infrastructure Design | aidlc-aws-platform-agent | 0 | — | — | — | — | 0 | 0 | 0 | — |
+| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 51m | 9.0 cr | — | 0 | 1 | 2 | 1✓ 1✗ 1 not run |
 | Construction | Build and Test | aidlc-quality-agent | 1 | approved | 20m | 2.0 cr | — | 0 | 0 | 1 | — |
 
 ## By agent
@@ -27,6 +30,8 @@ Output: 5 stages approved, 1 unit, 7 artifacts, 2 human turns, 1h12m stage time
 | Agent | Stages led | Credits |
 |---|---|---|
 | aidlc-architect-agent | 3 | 9.0 |
+| aidlc-aws-platform-agent | 1 | — |
+| aidlc-delivery-agent | 1 | 2.0 |
 | aidlc-developer-agent | 1 | 9.0 |
 | aidlc-quality-agent | 1 | 2.0 |
 
