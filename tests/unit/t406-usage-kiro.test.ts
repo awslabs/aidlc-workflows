@@ -6,15 +6,16 @@
 // that was current when the turn ended (the owner recorded at Stop), and a
 // refold books nothing twice. A chat the ledger already follows is caught up
 // without a hook of its own (foldTrackedKiroSessions), for the last turn of a
-// chat Kiro stopped mid-turn. Kiro's home is the test's own HOME, so the
+// chat Kiro stopped mid-turn; a chat written to in the last few minutes is
+// left to its own hooks unless it is the calling chat. Kiro's home is the test's own HOME, so the
 // session-level calls run in a child process that starts with it.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { intentUsageKey, ledgerPath, loadLedger } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
-import { KIRO_OWNERS_KEPT, kiroAgentKey, readKiroUsage } from "../../dist/claude/.claude/tools/aidlc-usage-kiro.ts";
+import { KIRO_CHAT_QUIET_MS, KIRO_OWNERS_KEPT, kiroAgentKey, readKiroUsage } from "../../dist/claude/.claude/tools/aidlc-usage-kiro.ts";
 import { hooksHealthDir, writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { cleanupTestProject, createTestProject, seededStateFile } from "../harness/fixtures.ts";
 
@@ -73,9 +74,10 @@ function call(s: Setup, fn: "foldKiroSession" | "recordKiroTurnOwner", env: Reco
 }
 
 // The catch-up over every chat the ledger follows, in a child whose HOME is the test's.
-function catchUp(s: Setup, env: Record<string, string> = {}): number {
+function catchUp(s: Setup, env: Record<string, string> = {}, callingSession?: string): number {
+  const args = [s.pd, ...(callingSession === undefined ? [] : [callingSession])].map((a) => JSON.stringify(a)).join(", ");
   const code = `const m = await import(${JSON.stringify(MODULE)});\n` +
-    `console.log(JSON.stringify(m.foldTrackedKiroSessions(${JSON.stringify(s.pd)})));`;
+    `console.log(JSON.stringify(m.foldTrackedKiroSessions(${args})));`;
   const r = spawnSync(process.execPath, ["-e", code], {
     cwd: s.pd,
     encoding: "utf-8",
@@ -84,6 +86,12 @@ function catchUp(s: Setup, env: Record<string, string> = {}): number {
   expect(r.stderr).toBe("");
   expect(r.status).toBe(0);
   return JSON.parse(r.stdout.trim().split("\n").pop() ?? "null");
+}
+
+// The chat record last written `ms` ago, as a chat Kiro stopped that long ago.
+function writtenAgo(s: Setup, ms: number): void {
+  const at = (Date.now() - ms) / 1000;
+  utimesSync(s.record, at, at);
 }
 
 function kiroUsageDrops(pd: string): string {
@@ -283,6 +291,7 @@ describe("t406 - Kiro usage", () => {
     call(s, "recordKiroTurnOwner");
     // Kiro writes the summary, then stops the chat: no hook of it runs again.
     appendFileSync(s.record, `${TURN_2_SUMMARY}\n${TURN_2_END}\n`);
+    writtenAgo(s, 2 * KIRO_CHAT_QUIET_MS);
     setStage(s.pd, B);
     expect(catchUp(s)).toBeCloseTo(4.31, 10);
     expect(catchUp(s)).toBe(0);
@@ -297,12 +306,39 @@ describe("t406 - Kiro usage", () => {
     const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
     expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
     appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    writtenAgo(s, 2 * KIRO_CHAT_QUIET_MS);
     setStage(s.pd, B);
     const traceDir = join(s.pd, "trace");
     expect(catchUp(s, { AIDLC_HOOK_TRACE_DIR: traceDir })).toBeCloseTo(4.31, 10);
     expect(session(s.pd)?.byStage[`${B}#1`]?.totals.credits).toBeCloseTo(4.31, 10);
     const trace = readdirSync(traceDir).map((n) => readFileSync(join(traceDir, n), "utf-8")).join("");
     expect(trace).toContain("kiro-unowned-turn");
+  });
+
+  test("a chat written to in the last few minutes is left to its own hooks, and caught up once quiet", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    writtenAgo(s, 0);
+    const bytes = readFileSync(ledgerPath(s.pd), "utf-8");
+    expect(catchUp(s, {}, "kiro-session-other")).toBe(0);
+    expect(catchUp(s)).toBe(0);
+    expect(readFileSync(ledgerPath(s.pd), "utf-8")).toBe(bytes);
+    writtenAgo(s, KIRO_CHAT_QUIET_MS - 30_000);
+    expect(catchUp(s)).toBe(0);
+    writtenAgo(s, KIRO_CHAT_QUIET_MS + 30_000);
+    expect(catchUp(s, {}, "kiro-session-other")).toBeCloseTo(4.31, 10);
+    expect(catchUp(s)).toBe(0);
+    expect(session(s.pd)?.totals.credits).toBeCloseTo(10.35, 10);
+  });
+
+  test("the calling chat's own record is caught up however recently it was written", () => {
+    const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
+    expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
+    appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    writtenAgo(s, 0);
+    expect(catchUp(s, {}, SESSION)).toBeCloseTo(4.31, 10);
+    expect(catchUp(s, {}, SESSION)).toBe(0);
   });
 
   test("a tracked chat with no new bytes is not read and leaves the ledger as it is", () => {
@@ -320,6 +356,7 @@ describe("t406 - Kiro usage", () => {
     expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
     writeSessionBinding(s.pd, SESSION, "default", null, "archive");
     appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    writtenAgo(s, 2 * KIRO_CHAT_QUIET_MS);
     expect(catchUp(s)).toBe(0);
     expect(session(s.pd)?.totals.credits).toBeCloseTo(6.04, 10);
     expect(loadLedger(s.pd).totals.credits).toBeCloseTo(6.04, 10);
@@ -357,6 +394,7 @@ describe("t406 - Kiro usage", () => {
     const s = setup(A, [...TURN_1, ...TURN_2_OPEN]);
     expect(call(s, "foldKiroSession")).toBeCloseTo(6.04, 10);
     appendFileSync(s.record, `${TURN_2_SUMMARY}\n`);
+    writtenAgo(s, 2 * KIRO_CHAT_QUIET_MS);
     const bytes = readFileSync(ledgerPath(s.pd), "utf-8");
     expect(catchUp(s, { AIDLC_DISABLE_USAGE_TRACKING: "1" })).toBe(0);
     expect(readFileSync(ledgerPath(s.pd), "utf-8")).toBe(bytes);

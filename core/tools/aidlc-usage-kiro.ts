@@ -361,21 +361,33 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
   }
 }
 
-// The chats the ledger already follows whose record grew past what was read:
-// one stat per record, and a record with no new bytes is not read.
-function trackedKiroSessionsWithNewBytes(projectDir: string): string[] {
+// A chat Kiro is still running folds its own turns at its Stop and next
+// prompt, with the owner its Stop records; folded from another chat first, a
+// turn whose summary came before its Stop would go to whatever stage is
+// current then. A chat Kiro stopped goes quiet, so only a record unwritten for
+// this long is caught up from elsewhere. Kiro writes rows all through a turn,
+// so a running chat stays well inside it.
+export const KIRO_CHAT_QUIET_MS = 5 * 60_000;
+
+// The chats the ledger already follows whose record grew past what was read,
+// and is quiet unless it is the calling chat's: one stat per record, and a
+// record with no new bytes is not read.
+function trackedKiroSessionsWithNewBytes(projectDir: string, callingSession?: string): string[] {
   if (usageTrackingDisabled()) return [];
   const sessions = new Set<string>();
+  const quietSince = Date.now() - KIRO_CHAT_QUIET_MS;
   for (const [path, cursor] of Object.entries(loadLedger(projectDir).cursors)) {
     const session = kiroChatRecordSession(path);
     if (session === null || sessions.has(session)) continue;
-    let size: number;
+    let stat: { size: number; mtimeMs: number };
     try {
-      size = statSync(path).size;
+      stat = statSync(path);
     } catch {
       continue;
     }
-    if (size > (cursor.kiroReadTo ?? cursor.byteOffset ?? 0)) sessions.add(session);
+    if (stat.size <= (cursor.kiroReadTo ?? cursor.byteOffset ?? 0)) continue;
+    if (session !== callingSession && stat.mtimeMs > quietSince) continue;
+    sessions.add(session);
   }
   return [...sessions];
 }
@@ -384,10 +396,12 @@ function trackedKiroSessionsWithNewBytes(projectDir: string): string[] {
 // it left to run, so that turn is caught up later, by foldKiroSession, from
 // whichever chat or command comes next. An unowned turn books to the stage
 // current then, which is the one it ran in: nothing ran after the stop.
-export function foldTrackedKiroSessions(projectDir: string): number {
+export function foldTrackedKiroSessions(projectDir: string, callingSession?: string): number {
   try {
     let folded = 0;
-    for (const session of trackedKiroSessionsWithNewBytes(projectDir)) folded += foldKiroSession(projectDir, session);
+    for (const session of trackedKiroSessionsWithNewBytes(projectDir, callingSession?.trim() || undefined)) {
+      folded += foldKiroSession(projectDir, session);
+    }
     return folded;
   } catch (e) {
     try {
@@ -459,9 +473,11 @@ export function kiroUsageAtPrompt(projectDir: string, sessionId: string | undefi
 
 // A chat's start catches up the chats before it, each as its next message
 // would have (kiroUsageAtPrompt). Prints nothing and never throws.
-export function kiroUsageAtSessionStart(projectDir: string): void {
+export function kiroUsageAtSessionStart(projectDir: string, sessionId: string | undefined): void {
   try {
-    for (const session of trackedKiroSessionsWithNewBytes(projectDir)) kiroUsageAtPrompt(projectDir, session);
+    for (const session of trackedKiroSessionsWithNewBytes(projectDir, sessionId?.trim() || undefined)) {
+      kiroUsageAtPrompt(projectDir, session);
+    }
   } catch (e) {
     try {
       recordHookDrop(projectDir, "kiro-usage", dropReason(e));

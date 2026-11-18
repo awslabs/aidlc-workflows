@@ -4218,7 +4218,9 @@ if (target === "session-start" && result.code === 0) {
 }
 // A chat Kiro stopped mid-turn runs no hook again; its last turn is booked at
 // the next chat's start, SessionStart's or its first prompt's.
-if (target === "session-start" || promptSessionStart) kiroUsageAtSessionStart(projectDir);
+if (target === "session-start" || promptSessionStart) {
+  kiroUsageAtSessionStart(projectDir, promptSessionStart || String(fwd.input.session_id ?? ""));
+}
 
 if (target === "session-start" || target === "record-human-turn") {
   // Unwrap {"additionalContext": ...} → plain text on stdout (Kiro's context

@@ -1400,7 +1400,7 @@ if (target === "session-start") {
     }
   }
   // A chat Kiro stopped mid-turn runs no hook again; its last turn is booked here.
-  kiroUsageAtSessionStart(projectDir);
+  kiroUsageAtSessionStart(projectDir, kiro.session_id);
   return 0;
 }
 

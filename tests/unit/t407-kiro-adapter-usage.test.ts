@@ -13,7 +13,7 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
@@ -153,6 +153,9 @@ function chatStoppedAfterStop(p: Project): void {
   expect(stop(p).code).toBe(0);
   expect(ledgerCredits(p.dir)).toBeCloseTo(6.04, 10);
   writeFileSync(chat, readFileSync(FIXTURE, "utf-8"));
+  // Kiro stopped the chat long enough ago that no live chat is writing it.
+  const longAgo = (Date.now() - 60 * 60_000) / 1000;
+  utimesSync(chat, longAgo, longAgo);
 }
 
 function engineTool(p: Project, [tool, ...args]: string[], env: Record<string, string> = {}): { stdout: string; code: number } {
@@ -313,6 +316,21 @@ for (const h of HARNESSES) {
       const ledger = readFileSync(ledgerPath(p.dir), "utf-8");
       expect(sessionStart(p, "kiro-session-407-next", { AIDLC_DISABLE_USAGE_TRACKING: "1" }).code).toBe(0);
       expect(readFileSync(ledgerPath(p.dir), "utf-8")).toBe(ledger);
+    });
+
+    test("a chat written to just now is left to its own hooks at another chat's start and by the on-demand report", () => {
+      const p = project(h);
+      writeFileSync(join(p.dir, ".kiro", "hooks", "aidlc-session-start.ts"), printingStub());
+      chatStoppedAfterStop(p);
+      const chat = join(p.home, ".kiro", "sessions", "workspace-placeholder", SESSION, "messages.jsonl");
+      const now = Date.now() / 1000;
+      utimesSync(chat, now, now);
+      expect(sessionStart(p, "kiro-session-407-next").code).toBe(0);
+      expect(engineTool(p, ["aidlc-run-report.ts", "generate", "--project-dir", p.dir]).code).toBe(0);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(6.04, 10);
+      // Its own next message folds it.
+      expect(prompt(h, p).code).toBe(0);
+      expect(ledgerCredits(p.dir)).toBeCloseTo(FIXTURE_CREDITS, 10);
     });
 
     test("the run report written on demand includes the last turn of a chat Kiro stopped", () => {
