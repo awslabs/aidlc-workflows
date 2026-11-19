@@ -46,9 +46,11 @@ import {
   auditLockIdentity,
   findIntentByUuid,
   intentUuidForSelection,
+  intentsDir,
   loadStageGraph,
   modelRatesPath,
   readActiveDirectiveMarker,
+  readSessionBinding,
   readSessionIntentUuid,
   resolveProjectFlag,
   resolveWorkflowSelection,
@@ -937,6 +939,52 @@ export function usageRecordLocation(
 ): { key: string; location: { space: string; intent: string } | null } {
   const record = resolveUsageRecord(projectDir, sessionId);
   return { key: record.key, location: record.audit() };
+}
+
+// The chat id a ledger session key stands for: `session:` and `kiro:` keys
+// carry it, and a Claude transcript is `<chat id>.jsonl`, taken only when that
+// chat's own transcript pointer names the same file.
+function chatOfSessionKey(projectDir: string, sessionKey: string): string | null {
+  const named = /^(?:session|kiro):(.+)$/.exec(sessionKey);
+  if (named) return named[1];
+  if (!sessionKey.startsWith("transcript:")) return null;
+  const path = sessionKey.slice("transcript:".length);
+  const chat = basename(path).replace(/\.jsonl$/, "");
+  return chat && readCurrentTranscriptPath(projectDir, chat) === path ? chat : null;
+}
+
+// What the chat that created the run's record booked before that record
+// existed: its first turn runs before the record does, so that usage sits
+// under the space's no-record key (`record:<space>/legacy`). It is not moved
+// into the run, because the ledger keeps no time per booking and a resolution
+// that failed books under the same key, so the ledger cannot tell that usage
+// came before the record; the report names the sum in a note instead. Counted
+// only for a session of the run whose binding says it created this record,
+// only that session's own usage, and only usage outside any stage. Null when
+// there is none, when a record is itself named "legacy", or on any error.
+export function preRecordUsage(projectDir: string, sessionId?: string): Totals | null {
+  try {
+    const { key, location } = usageRecordLocation(projectDir, sessionId);
+    if (!key.startsWith("intent:") || !location?.intent) return null;
+    if (existsSync(join(intentsDir(projectDir, location.space), "legacy"))) return null;
+    const ledger = loadLedger(projectDir);
+    const run = ledger.workflows[key];
+    const before = ledger.workflows[`record:${location.space}/legacy`];
+    if (!run || !before) return null;
+    const sum = emptyTotals();
+    for (const sessionKey of Object.keys(run.sessions).sort()) {
+      const early = before.sessions[sessionKey];
+      if (!early || Object.keys(early.byStage).length > 0) continue;
+      const chat = chatOfSessionKey(projectDir, sessionKey);
+      const binding = chat ? readSessionBinding(projectDir, chat) : null;
+      if (binding?.source !== "create" || binding.space !== location.space || binding.intent !== location.intent) continue;
+      addTotalsInto(sum, early.totals);
+    }
+    const booked = sum.usd > 0 || sum.credits > 0 || Object.values(sum.tokens).some((n) => n > 0);
+    return booked ? sum : null;
+  } catch {
+    return null;
+  }
 }
 
 // The stage-visit key a bucket is stored under: `<slug>#<visit>`.

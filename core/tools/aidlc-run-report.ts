@@ -39,6 +39,7 @@ import {
   loadRates,
   normalizeModel,
   parseStageVisitKey,
+  preRecordUsage,
   usageRecordLocation,
   usageTrackingDisabled,
   type ConfiguredSnapshot,
@@ -65,6 +66,9 @@ export type RunReportInput = {
   events: AuditShardEvent[];
   graph: StageEntry[];
   usage: UsageAggregate | null;
+  // This chat's usage from before the run's record existed (preRecordUsage):
+  // in no figure, named in a note.
+  preRecord?: Totals | null;
 };
 
 // A cost sum. `unpriced` means some tokens in it came from a model with no
@@ -1030,6 +1034,16 @@ function notesSection(m: ReportModel): string[] {
   }
   if (m.showTokens && runCost.usd - stageTotal.usd >= 0.005) outside.push(`$${(runCost.usd - stageTotal.usd).toFixed(2)}`);
   if (outside.length) notes.push(`Outside any stage: ${outside.join(" · ")}, counted in the Cost line only.`);
+  const early = m.input.preRecord;
+  const earlyParts = early
+    ? [
+      ...(early.usd >= 0.005 ? [`$${early.usd.toFixed(2)}`] : []),
+      ...(early.credits >= 0.05 ? [`${fmtCredits(early.credits)} credits`] : []),
+    ]
+    : [];
+  if (earlyParts.length) {
+    notes.push(`${earlyParts.join(" · ")} of this chat's usage came before the run's record existed and is not in the figures above.`);
+  }
   if (m.showTokens) notes.push("Tokens in include cache reads and writes.");
   notes.push(...modelNotes(m));
   return notes.length ? ["## Notes", "", ...notes.map((n) => `- ${n}`)] : [];
@@ -1128,6 +1142,7 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
     events,
     graph: loadStageGraph(),
     usage: usage?.usage ?? null,
+    preRecord: usage === null ? null : preRecordUsage(projectDir, sessionId),
   };
 }
 

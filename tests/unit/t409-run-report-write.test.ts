@@ -1,4 +1,4 @@
-// covers: function:collectRunReportInput, function:writeRunReport, function:writeRunReportSafely, subcommand:aidlc-run-report:generate, subcommand:aidlc-state:advance
+// covers: function:preRecordUsage, function:collectRunReportInput, function:writeRunReport, function:writeRunReportSafely, subcommand:aidlc-run-report:generate, subcommand:aidlc-state:advance
 //
 // t409-run-report-write - the run report writes itself. A stage advance leaves
 // <record>/run-report.md current, summed from every clone's committed usage
@@ -10,7 +10,10 @@
 // alone) are committed: no shipped .gitignore ignores them. The whole-run
 // run-report.md is local, and every shipped .gitignore ignores it. A clone
 // with no usage of its own writes no report of its own, and a failure writing
-// one report never stops the other.
+// one report never stops the other. A chat's first turn runs before the record
+// it creates exists, so that usage is booked under the no-record key; the
+// report leaves it out of its figures and says how much in one note, only for
+// the chat that created this record and only for that chat's own usage.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -26,9 +29,18 @@ import {
   writeUnitScopeStamp,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { writeUsageShare } from "../../dist/claude/.claude/tools/aidlc-usage-share.ts";
-import { intentUsageKey, ledgerPath } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
+import {
+  intentUsageKey,
+  ledgerPath,
+  loadLedger,
+  preRecordUsage,
+  updateLedger,
+  writeCurrentTranscriptPath,
+  type UsageRow,
+} from "../../dist/claude/.claude/tools/aidlc-usage.ts";
+import { writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
-import { cleanupTestProject, createTestProject, REPO_ROOT } from "../harness/fixtures.ts";
+import { cleanupTestProject, createTestProject, DEFAULT_RECORD_DIR, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 
 const TOOLS_DIR = join(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools");
 const STAGE = "intent-capture";
@@ -322,3 +334,80 @@ function ownLedger(pd: string, amount: number): void {
     schemaVersion: 4, cursors: {}, ...own, workflows: { [intentUsageKey(pd)]: { ...own, sessions: {} } },
   }));
 }
+
+const CHAT = "01995100-0000-7000-8000-000000000409";
+const OTHER_CHAT = "01995100-0000-7000-8000-000000000410";
+const NO_RECORD = "record:default/legacy";
+
+// A main-thread call of `input` tokens, priced at a dollar per thousand.
+function opusRow(uuid: string, input: number): UsageRow {
+  return {
+    uuid, msgId: "", timestamp: "t", model: "claude-opus-4-8", isSidechain: false, sourceKey: `main-${uuid}`, agentId: null,
+    agentType: "main", counts: { input, output: 0, cacheCreate5m: 0, cacheCreate1h: 0, cacheRead: 0 }, usd: input / 1000,
+  };
+}
+
+// The fixture's record, bound to CHAT with `source`; CHAT booked `early` input
+// tokens before the record existed and 1000 after.
+function chatRun(source: "create" | "switch", early = 400, sessionKey = `session:${CHAT}`): string {
+  const pd = createTestProject();
+  projects.push(pd);
+  writeFileSync(seededStateFile(pd), "- **Current Stage**: intent-capture\n");
+  if (early > 0) updateLedger(pd, [opusRow("kickoff", early)], null, { sessionKey, workflowKey: NO_RECORD });
+  writeSessionBinding(pd, CHAT, "default", DEFAULT_RECORD_DIR, source);
+  updateLedger(pd, [opusRow("work", 1000)], null, { sessionId: CHAT, sessionKey });
+  return pd;
+}
+
+function reportOf(pd: string): string {
+  writeRunReport(pd, CHAT);
+  return readFileSync(join(intentsDir(pd), DEFAULT_RECORD_DIR, "run-report.md"), "utf-8");
+}
+
+const earlyUsd = (pd: string, sessionKey = `session:${CHAT}`): number =>
+  loadLedger(pd).workflows[NO_RECORD].sessions[sessionKey].totals.usd;
+
+describe("t409 - usage from before the record existed", () => {
+  test("the chat that created the record has its earlier usage named in one note, not in the figures", () => {
+    const pd = chatRun("create");
+    const before = earlyUsd(pd);
+    expect(before).toBeGreaterThan(0);
+    const out = reportOf(pd);
+    expect(out).toContain(
+      `- $${before.toFixed(2)} of this chat's usage came before the run's record existed and is not in the figures above.`,
+    );
+    const run = loadLedger(pd).workflows[intentUsageKey(pd, CHAT)];
+    expect(out).toContain(`Cost: $${run.totals.usd.toFixed(2)} `);
+    // Nothing is moved: the ledger keeps each part where it was booked.
+    expect(earlyUsd(pd)).toBe(before);
+    expect(preRecordUsage(pd, CHAT)?.usd).toBe(before);
+  });
+
+  test("a chat known by its transcript is matched through its own transcript pointer", () => {
+    const transcript = `/tmp/projects/x/${CHAT}.jsonl`;
+    const pd = chatRun("create", 400, `transcript:${transcript}`);
+    expect(preRecordUsage(pd, CHAT)).toBeNull();
+    writeCurrentTranscriptPath(pd, CHAT, transcript);
+    expect(preRecordUsage(pd, CHAT)?.usd).toBe(earlyUsd(pd, `transcript:${transcript}`));
+  });
+
+  test("a chat that joined the record, rather than created it, has no note", () => {
+    const pd = chatRun("switch");
+    expect(preRecordUsage(pd, CHAT)).toBeNull();
+    expect(reportOf(pd)).not.toContain("before the run's record existed");
+  });
+
+  test("another chat's usage with no record is never counted", () => {
+    const pd = chatRun("create");
+    updateLedger(pd, [opusRow("elsewhere", 5000)], null, { sessionKey: `session:${OTHER_CHAT}`, workflowKey: NO_RECORD });
+    expect(preRecordUsage(pd, CHAT)?.usd).toBe(earlyUsd(pd));
+  });
+
+  test("with no earlier usage, or an unreadable ledger, there is no note", () => {
+    const pd = chatRun("create", 0);
+    expect(preRecordUsage(pd, CHAT)).toBeNull();
+    expect(reportOf(pd)).not.toContain("before the run's record existed");
+    writeFileSync(ledgerPath(pd), "{not json");
+    expect(preRecordUsage(pd, CHAT)).toBeNull();
+  });
+});
