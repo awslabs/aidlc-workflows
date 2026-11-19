@@ -37,9 +37,11 @@ import { auditBlockField, readAuditShardEvents, type AuditShardEvent } from "./a
 import {
   fmtTokensCompact,
   loadRates,
+  normalizeModel,
   parseStageVisitKey,
   usageRecordLocation,
   usageTrackingDisabled,
+  type ConfiguredSnapshot,
   type StageBucket,
   type Totals,
   type UsageAggregate,
@@ -414,6 +416,13 @@ type ReportModel = {
   stageTotal: Cost;
   showCredits: boolean;
   showTokens: boolean;
+  // Whether any usage was booked under a model, any agent's usage per model,
+  // and any configured model was recorded; each column or section that needs
+  // one is left out without it.
+  showModels: boolean;
+  showUsed: boolean;
+  showConfigured: boolean;
+  agents: AgentModelView;
 };
 
 const stageCost = (r: StageRow): Cost => addCost(r.first, r.rework);
@@ -433,6 +442,120 @@ function harnessLabels(shares: ShareSummary[]): string[] {
   }
   return [...labels].sort();
 }
+
+
+const holdsCost = (t: Totals): boolean => t.credits > 0 || t.usd > 0 || hasTokens(t);
+
+// Kiro's Auto: Kiro picks the model per request and records no other id.
+const isAutoModel = (id: string): boolean => id === "qdev::auto" || id === "auto";
+
+// A model key as the person reads it; a combined key (a Kiro turn that used
+// several models) keeps its parts together.
+function modelLabel(key: string): string {
+  return key.split(" + ").map((id) => (isAutoModel(id) ? "Auto (chosen by Kiro)" : id)).join(" + ");
+}
+
+const BARE_FAMILIES = new Set(["opus", "sonnet", "haiku", "fable"]);
+
+// Whether a used model is the configured one: the same id, the same priced
+// Claude model, or (for a bare family alias such as Claude's `sonnet`) any
+// model of that family.
+function sameModel(configured: string, used: string): boolean {
+  const flat = (id: string) => id.trim().toLowerCase().replaceAll(".", "-");
+  const c = flat(configured);
+  const u = flat(used);
+  if (c === u) return true;
+  const cn = normalizeModel(configured);
+  const un = normalizeModel(used);
+  if (cn !== null && cn === un && !BARE_FAMILIES.has(c)) return true;
+  if (BARE_FAMILIES.has(c)) return (un ?? u).split(/[-/.]/).includes(c);
+  return false;
+}
+
+const SOURCE_WORDS: Record<ConfiguredSnapshot["layer"], string> = {
+  "agent-exception": "agent setting",
+  "group-dial": "group",
+  "shipped-tier-default": "AI-DLC default",
+  "session-inherit": "session",
+};
+
+// The configured model as one cell: model · effort · where it was set.
+function configuredLabel(c: ConfiguredSnapshot): string {
+  const model = c.model ?? (c.sessionModel ? modelLabel(c.sessionModel) : "session model");
+  return [model, ...(c.effort ? [c.effort] : []), SOURCE_WORDS[c.layer] ?? "session"].join(" · ");
+}
+
+const configuredKey = (c: ConfiguredSnapshot): string =>
+  JSON.stringify([c.model ?? null, c.effort ?? null, c.layer, c.sessionModel ?? null]);
+
+// Configured and used differ when a model was configured and none of the used
+// models is it, or Kiro ran Auto. Nothing used on record says nothing.
+function modelsDiffer(c: ConfiguredSnapshot, used: string[]): boolean {
+  if (!c.model || used.length === 0) return false;
+  const ids = used.flatMap((k) => k.split(" + "));
+  return !ids.some((id) => sameModel(c.model as string, id)) || ids.some(isAutoModel);
+}
+
+type AgentModelEntry = {
+  // Per used model key, its cost.
+  used: Map<string, Cost>;
+  // Each visit's configured snapshot and the models that visit used.
+  configured: { stage: string; snap: ConfiguredSnapshot; used: string[] }[];
+  // The models a Kiro sub-agent's runs used, by name only.
+  ranOn: Set<string>;
+};
+type AgentModelView = Map<string, AgentModelEntry>;
+
+// Who a bucket's agent key is in the report: the chat thread (`main`) is the
+// stage lead's work, as in the By agent table.
+const displayAgent = (key: string, lead: string | null): string => (key === "main" ? lead ?? "(no lead agent)" : key);
+
+function agentModelView(rows: StageRow[], bucketsBySlug: Buckets, rates: Record<string, unknown>): AgentModelView {
+  const view: AgentModelView = new Map();
+  const entry = (name: string) => {
+    const e: AgentModelEntry = view.get(name) ?? { used: new Map(), configured: [], ranOn: new Set<string>() };
+    view.set(name, e);
+    return e;
+  };
+  for (const r of rows) {
+    for (const b of bucketsBySlug.get(r.slug) ?? []) {
+      const usedIn = new Map<string, string[]>();
+      for (const [key, models] of Object.entries(b.bucket.agentModels ?? {})) {
+        const name = displayAgent(key, r.lead);
+        const e = entry(name);
+        for (const [model, t] of Object.entries(models)) {
+          if (!holdsCost(t)) continue;
+          e.used.set(model, addCost(e.used.get(model) ?? emptyCost(), costOf(t, !(model in rates))));
+          usedIn.set(name, [...(usedIn.get(name) ?? []), model]);
+        }
+      }
+      for (const [name, a] of Object.entries(b.bucket.subAgents)) {
+        for (const model of a.models ?? []) entry(name).ranOn.add(model);
+        if (a.models?.length) usedIn.set(name, [...(usedIn.get(name) ?? []), ...a.models]);
+      }
+      for (const [key, snap] of Object.entries(b.bucket.configured ?? {})) {
+        const name = displayAgent(key, r.lead);
+        const stage = r.visits > 1 ? `${r.name} (visit ${b.visit})` : r.name;
+        entry(name).configured.push({ stage, snap, used: usedIn.get(name) ?? [] });
+      }
+    }
+  }
+  return view;
+}
+
+function configuredCell(e: AgentModelEntry | undefined): string {
+  if (!e || e.configured.length === 0) return "—";
+  const distinct = new Set(e.configured.map((c) => configuredKey(c.snap)));
+  return distinct.size > 1 ? "varies" : configuredLabel(e.configured[0].snap);
+}
+
+const differs = (e: AgentModelEntry | undefined): boolean => Boolean(e?.configured.some((c) => modelsDiffer(c.snap, c.used)));
+
+const byLabel = (a: string, b: string): number => {
+  const la = modelLabel(a);
+  const lb = modelLabel(b);
+  return la < lb ? -1 : la > lb ? 1 : 0;
+};
 
 function reportModel(input: RunReportInput): ReportModel {
   const rates = loadRates();
@@ -491,6 +614,9 @@ function reportModel(input: RunReportInput): ReportModel {
   const unknownModels = [...new Set(runUnpriced)].sort();
   const runCost = usage ? costOf(usage.totals, unknownModels.length > 0) : emptyCost();
   const stageTotal = rows.reduce((acc, r) => addCost(acc, stageCost(r)), emptyCost());
+  const allBuckets = [...bucketsBySlug.values()].flat().map((b) => b.bucket);
+  const showModels = Object.values(usage?.byModel ?? {}).some(holdsCost) ||
+    allBuckets.some((b) => Object.values(b.byModel).some(holdsCost));
   return {
     input,
     facts,
@@ -502,6 +628,10 @@ function reportModel(input: RunReportInput): ReportModel {
     stageTotal,
     showCredits: runCost.credits > 0 || stageTotal.credits > 0,
     showTokens: runCost.tokIn + runCost.tokOut + stageTotal.tokIn + stageTotal.tokOut > 0,
+    showModels,
+    showUsed: allBuckets.some((b) => Object.keys(b.agentModels ?? {}).length > 0),
+    showConfigured: allBuckets.some((b) => Object.keys(b.configured ?? {}).length > 0),
+    agents: agentModelView(rows, bucketsBySlug, rates),
   };
 }
 
@@ -632,6 +762,15 @@ function phaseSection(m: ReportModel): string[] {
   return ["## By phase", "", ...table(headers, body)];
 }
 
+// The models a stage's visits booked usage under.
+function stageModels(m: ReportModel, r: StageRow): string {
+  const keys = new Set<string>();
+  for (const b of m.bucketsBySlug.get(r.slug) ?? []) {
+    for (const [key, t] of Object.entries(b.bucket.byModel)) if (holdsCost(t)) keys.add(key);
+  }
+  return [...keys].sort(byLabel).map(modelLabel).join(", ") || "—";
+}
+
 function stageSection(m: ReportModel): string[] {
   const showCost = m.showCredits || m.showTokens;
   const turns = showHumanTurns(m);
@@ -640,6 +779,7 @@ function stageSection(m: ReportModel): string[] {
     "Phase",
     "Stage",
     "Lead agent",
+    ...(m.showModels ? ["Model(s) used"] : []),
     "Visits",
     "Outcome",
     "Time",
@@ -650,11 +790,12 @@ function stageSection(m: ReportModel): string[] {
     ...(sensors ? ["Sensors"] : []),
     ...(turns ? ["Human turns"] : []),
   ];
-  const cell = (c: Cost) => costParts(m, c, " cr").filter((p) => p !== "—").join(" · ") || "—";
+  const cell = (c: Cost) => costCell(m, c);
   const body = m.rows.map((r) => [
     capitalize(r.phase) || "—",
     r.name,
     r.lead ?? "—",
+    ...(m.showModels ? [stageModels(m, r)] : []),
     String(r.visits),
     r.outcome,
     fmtDuration(r.ms),
@@ -706,26 +847,118 @@ function agentSection(m: ReportModel): string[] {
     "Stages led",
     ...(m.showCredits ? ["Credits"] : []),
     ...(m.showTokens ? ["USD", "Tokens in/out"] : []),
+    ...(m.showConfigured ? ["Configured"] : []),
+    ...(m.showUsed ? ["Used"] : []),
   ];
-  const cells = (c: Cost) => [
+  const modelCells = (name: string) => {
+    const e = m.agents.get(name);
+    const used = [...(e?.used.entries() ?? [])].sort(([a], [b]) => byLabel(a, b));
+    const usedCell = used.map(([key, c]) => `${modelLabel(key)} ${costCell(m, c)}`).join(", ") || "—";
+    return [
+      ...(m.showConfigured ? [`${configuredCell(e)}${differs(e) ? " ⚠" : ""}`] : []),
+      ...(m.showUsed ? [usedCell] : []),
+    ];
+  };
+  const cells = (name: string, c: Cost) => [
     ...(m.showCredits ? [fmtCreditsOf(c)] : []),
     ...(m.showTokens ? [fmtUsd(c), fmtTokens(c)] : []),
+    ...modelCells(name),
   ];
   const byName = <T>(map: Map<string, T>) => [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const out = [
     "## By agent",
     "",
-    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...cells(e.cost)])),
+    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...cells(name, e.cost)])),
   ];
   if (subs.size) {
     const subHeaders = ["Sub-agent", "Stages", ...headers.slice(2)];
-    out.push("", "### Sub-agents", "", ...table(subHeaders, byName(subs).map(([name, e]) => [name, String(e.slugs.size), ...cells(e.cost)])));
+    out.push("", "### Sub-agents", "", ...table(subHeaders, byName(subs).map(([name, e]) => [name, String(e.slugs.size), ...cells(name, e.cost)])));
   }
   if (activity.size) {
-    const runs = byName(activity).map(([name, a]) => `${name} ×${a.runs}, ${fmtDuration(a.ms)}`);
+    const runs = byName(activity).map(([name, a]) => {
+      const e = m.agents.get(name);
+      const ranOn = [...(e?.ranOn ?? [])].sort(byLabel).map(modelLabel);
+      return `${name} ×${a.runs}, ${fmtDuration(a.ms)}${ranOn.length ? ` on ${ranOn.join(", ")}` : ""}${differs(e) ? " ⚠" : ""}`;
+    });
     out.push("", `Sub-agent runs (no credit figure of their own): ${runs.join("; ")}`);
   }
   return out;
+}
+
+// A cost in one cell, each currency apart: `12.3 cr · $1.20`.
+function costCell(m: ReportModel, c: Cost): string {
+  return costParts(m, c, " cr").filter((p) => p !== "—").join(" · ") || "—";
+}
+
+function subtractCost(a: Cost, b: Cost): Cost {
+  const credits = a.credits - b.credits;
+  const usd = a.usd - b.usd;
+  const tokIn = Math.max(0, a.tokIn - b.tokIn);
+  const tokOut = Math.max(0, a.tokOut - b.tokOut);
+  return {
+    credits,
+    usd,
+    tokIn,
+    tokOut,
+    unpriced: a.unpriced,
+    hasCredits: credits >= 0.05,
+    hasTokens: tokIn + tokOut > 0 || usd >= 0.005,
+  };
+}
+
+// Cost per used model, one row per model and one column per phase, with the
+// whole run's figure (usage outside any stage included) last. Usage booked
+// before models were recorded has a row of its own, so each column still adds
+// up to the phase's cost.
+function modelSection(m: ReportModel): string[] {
+  if (!m.showModels) return [];
+  const rates = loadRates();
+  const phaseOrder: string[] = [];
+  for (const s of m.input.graph) if (!phaseOrder.includes(s.phase)) phaseOrder.push(s.phase);
+  for (const r of m.rows) if (!phaseOrder.includes(r.phase)) phaseOrder.push(r.phase);
+  const phases = phaseOrder.filter((p) => m.rows.some((r) => r.phase === p && (m.bucketsBySlug.get(r.slug) ?? []).length > 0));
+  const perPhase = new Map<string, Map<string, Cost>>();
+  const keys = new Set<string>();
+  for (const r of m.rows) {
+    for (const b of m.bucketsBySlug.get(r.slug) ?? []) {
+      const into = perPhase.get(r.phase) ?? new Map<string, Cost>();
+      for (const [key, t] of Object.entries(b.bucket.byModel)) {
+        if (!holdsCost(t)) continue;
+        keys.add(key);
+        into.set(key, addCost(into.get(key) ?? emptyCost(), costOf(t, !(key in rates))));
+      }
+      perPhase.set(r.phase, into);
+    }
+  }
+  const total = new Map<string, Cost>();
+  for (const [key, t] of Object.entries(m.input.usage?.byModel ?? {})) {
+    if (!holdsCost(t)) continue;
+    keys.add(key);
+    total.set(key, costOf(t, !(key in rates)));
+  }
+  const sumOf = (costs: Iterable<Cost>) => [...costs].reduce(addCost, emptyCost());
+  const phaseCost = (phase: string) => m.rows.filter((r) => r.phase === phase).reduce((acc, r) => addCost(acc, stageCost(r)), emptyCost());
+  const headers = ["Model", ...phases.map((p) => capitalize(p) || "—"), "Total", ...(m.showTokens ? ["Tokens in/out"] : [])];
+  const body = [...keys].sort(byLabel).map((key) => {
+    const t = total.get(key) ?? sumOf(phases.map((p) => perPhase.get(p)?.get(key) ?? emptyCost()));
+    return [
+      modelLabel(key),
+      ...phases.map((p) => costCell(m, perPhase.get(p)?.get(key) ?? emptyCost())),
+      costCell(m, t),
+      ...(m.showTokens ? [fmtTokens(t)] : []),
+    ];
+  });
+  const unrecorded = phases.map((p) => subtractCost(phaseCost(p), sumOf(perPhase.get(p)?.values() ?? [])));
+  const unrecordedTotal = subtractCost(m.runCost, sumOf(total.values()));
+  if ([...unrecorded, unrecordedTotal].some((c) => c.hasCredits || c.hasTokens)) {
+    body.push([
+      "No model recorded",
+      ...unrecorded.map((c) => costCell(m, c)),
+      costCell(m, unrecordedTotal),
+      ...(m.showTokens ? [fmtTokens(unrecordedTotal)] : []),
+    ]);
+  }
+  return ["## By model", "", ...table(headers, body)];
 }
 
 // Each note only when it applies.
@@ -767,12 +1000,49 @@ function notesSection(m: ReportModel): string[] {
   if (m.showTokens && runCost.usd - stageTotal.usd >= 0.005) outside.push(`$${(runCost.usd - stageTotal.usd).toFixed(2)}`);
   if (outside.length) notes.push(`Outside any stage: ${outside.join(" · ")}, counted in the Cost line only.`);
   if (m.showTokens) notes.push("Tokens in include cache reads and writes.");
+  notes.push(...modelNotes(m));
   return notes.length ? ["## Notes", "", ...notes.map((n) => `- ${n}`)] : [];
+}
+
+// One line per agent whose configured and used models differ, and per agent
+// whose configured model changed during the run, in plain words.
+function modelNotes(m: ReportModel): string[] {
+  const notes: string[] = [];
+  const names = [...m.agents.keys()].sort();
+  for (const name of names) {
+    const e = m.agents.get(name) as AgentModelEntry;
+    const seen = new Set<string>();
+    for (const c of e.configured) {
+      if (!modelsDiffer(c.snap, c.used)) continue;
+      const model = c.snap.model as string;
+      const ids = c.used.flatMap((k) => k.split(" + "));
+      const used = [...new Set(c.used)].sort(byLabel).map(modelLabel).join(" and ");
+      const line = ids.some((id) => sameModel(model, id))
+        ? `${name} was configured for ${model} but part of its work ran on Auto (chosen by Kiro).`
+        : `${name} was configured for ${model} but ran on ${used}.`;
+      if (!seen.has(line)) notes.push(line);
+      seen.add(line);
+    }
+    if (new Set(e.configured.map((c) => configuredKey(c.snap))).size > 1) {
+      const perStage: string[] = [];
+      for (const c of e.configured) {
+        const item = `${c.stage}: ${configuredLabel(c.snap)}`;
+        if (!perStage.includes(item)) perStage.push(item);
+      }
+      notes.push(`${name}'s configured model changed during the run (${perStage.join("; ")}).`);
+    }
+  }
+  const combined = Object.keys(m.input.usage?.byModel ?? {}).some((k) => k.includes(" + ")) ||
+    m.rows.some((r) => (m.bucketsBySlug.get(r.slug) ?? []).some((b) => Object.keys(b.bucket.byModel).some((k) => k.includes(" + "))));
+  if (combined) {
+    notes.push("A Kiro turn that used several models is shown under all of them together (Kiro gives one credit figure per turn).");
+  }
+  return notes;
 }
 
 export function buildRunReport(input: RunReportInput): string {
   const m = reportModel(input);
-  const sections = [headerSection(m), phaseSection(m), stageSection(m), agentSection(m), notesSection(m)];
+  const sections = [headerSection(m), phaseSection(m), stageSection(m), agentSection(m), modelSection(m), notesSection(m)];
   return `${sections.filter((s) => s.length).map((s) => s.join("\n")).join("\n\n")}\n`;
 }
 

@@ -558,7 +558,7 @@ describe("t408 buildRunReport", () => {
     input.events.push(ev("STAGE_SKIPPED", "2026-11-17T08:30:00Z", { Stage: "application-design" }));
     const out = buildRunReport(input);
     expect(out).toMatch(/^\| Inception \| 1 \| 45s \|/m);
-    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | 1 | skipped |");
+    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | — | 1 | skipped |");
   });
 
   test("a host's own report shows its share of the cost beside the whole run's output, with no ratios", () => {

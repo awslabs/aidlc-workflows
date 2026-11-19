@@ -13,10 +13,10 @@ Ratios: $1.90/approved stage · $1.27/stage hour · rework 0% of USD
 
 ## By stage
 
-| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 1h30m | $1.90 | — | 1 | 0 | 1 |
-| Construction | Build and Test | aidlc-quality-agent | 1 | in progress | — | $0.02 | — | 0 | 0 | 1 |
+| Phase | Stage | Lead agent | Model(s) used | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Construction | Code Generation | aidlc-developer-agent | opus-5-5 | 1 | approved | 1h30m | $1.90 | — | 1 | 0 | 1 |
+| Construction | Build and Test | aidlc-quality-agent | opus-5-5 | 1 | in progress | — | $0.02 | — | 0 | 0 | 1 |
 
 ## By agent
 
@@ -30,6 +30,12 @@ Ratios: $1.90/approved stage · $1.27/stage hour · rework 0% of USD
 | Sub-agent | Stages | USD | Tokens in/out |
 |---|---|---|---|
 | aidlc-architecture-reviewer-agent | 1 | $0.40 | 85k / 4k |
+
+## By model
+
+| Model | Construction | Total | Tokens in/out |
+|---|---|---|---|
+| opus-5-5 | $1.92 | $1.92 | 497.9k / 34.2k |
 
 ## Notes
 

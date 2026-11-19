@@ -14,10 +14,10 @@ Ratios: 3.2 credits/approved stage · 256.0 credits/stage hour · rework 0% of c
 
 ## By stage
 
-| Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Inception | Requirements Analysis | aidlc-product-agent | 1 | approved | 45s | 3.2 cr | — | 0 | 0 | 0 |
-| Construction | Code Generation | aidlc-developer-agent | 1 | approved | 2h15m | $0.75 | — | 0 | 0 | 0 |
+| Phase | Stage | Lead agent | Model(s) used | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Inception | Requirements Analysis | aidlc-product-agent | — | 1 | approved | 45s | 3.2 cr | — | 0 | 0 | 0 |
+| Construction | Code Generation | aidlc-developer-agent | sonnet-5-5 | 1 | approved | 2h15m | $0.75 | — | 0 | 0 | 0 |
 
 ## By agent
 
@@ -25,6 +25,13 @@ Ratios: 3.2 credits/approved stage · 256.0 credits/stage hour · rework 0% of c
 |---|---|---|---|---|
 | aidlc-developer-agent | 1 | — | $0.75 | 20k / 6k |
 | aidlc-product-agent | 1 | 3.2 | — | — |
+
+## By model
+
+| Model | Inception | Construction | Total | Tokens in/out |
+|---|---|---|---|---|
+| sonnet-5-5 | — | $0.75 | $0.75 | 20k / 6k |
+| No model recorded | 3.2 cr | — | 3.2 cr | — |
 
 ## Notes
 
