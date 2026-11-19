@@ -515,4 +515,38 @@ describe("t411 - the report", () => {
     const row = out.split("\n").find((l) => l.startsWith("| No model recorded |")) ?? "";
     expect(row).toBe("| No model recorded | 1.0 cr | — | 1.0 cr |");
   });
+
+  // The shape a live Claude run had: the stage's lead agent also ran as a
+  // sub-agent in the same visit, for a different amount. The chat thread
+  // (`main`) is the lead's row, the agent type's own usage the sub-agent's row,
+  // and neither row's Used or Configured takes the other's.
+  test("an agent that is both a lead and a sub-agent keeps each row's own models", () => {
+    const usd = (n: number) => totals({ input: 1000, output: 10, usd: n });
+    const input = kiroModelInput();
+    input.shares = [{ harnesses: ["Claude Code"], credits: 0, tokens: true }];
+    const bucket: StageBucket = {
+      totals: usd(3.18),
+      byModel: { "opus-5-5": usd(3.08), "sonnet-5-5": usd(0.1) },
+      byAgent: { main: usd(1.6), [LEAD]: usd(1.58) },
+      subAgents: {},
+      agentModels: {
+        main: { "opus-5-5": usd(1.5), "sonnet-5-5": usd(0.1) },
+        [LEAD]: { "opus-5-5": usd(1.58) },
+      },
+      configured: {
+        main: configured("session-inherit", { sessionModel: "opus-5-5" }),
+        [LEAD]: configured("agent-exception", { model: "opus" }),
+      },
+    };
+    input.usage = { totals: usd(3.18), byStage: { [`${STAGE}#1`]: bucket }, byModel: bucket.byModel, byAgent: bucket.byAgent };
+    const out = buildRunReport(input);
+    const [byAgent, subAgents] = out.split("### Sub-agents");
+    const lead = agentRow(byAgent, LEAD);
+    const sub = agentRow(subAgents, LEAD);
+    expect(lead).toBe(`| ${LEAD} | 1 | $1.60 | 1k / 10 | opus-5-5 · session | opus-5-5 $1.50, sonnet-5-5 $0.10 |`);
+    expect(sub).toBe(`| ${LEAD} | 1 | $1.58 | 1k / 10 | opus · agent setting | opus-5-5 $1.58 |`);
+    expect(out).toContain("Cost: $3.18");
+    expect(out).not.toContain("varies");
+    expect(out).not.toContain("configured model changed");
+  });
 });

@@ -504,39 +504,70 @@ type AgentModelEntry = {
   // The models a Kiro sub-agent's runs used, by name only.
   ranOn: Set<string>;
 };
-type AgentModelView = Map<string, AgentModelEntry>;
+type AgentModelMap = Map<string, AgentModelEntry>;
+// Leads and sub-agents apart: an agent that leads a stage and also ran there as
+// a sub-agent has a row in each table, and each row reads its own entry.
+type AgentModelView = { lead: AgentModelMap; sub: AgentModelMap };
+type Origin = keyof AgentModelView;
+
+// Whose row a bucket's agent key is, by where the usage came from and never by
+// name: the chat thread (`main` on Claude) and a Kiro credit key (no tokens)
+// are a lead's, a Claude agent type with tokens is a sub-agent's. Null when
+// the key booked nothing. The By agent table and the model columns both use it.
+function agentOrigin(key: string, b: StageBucket): Origin | null {
+  if (key === "main") return "lead";
+  const t = b.byAgent[key];
+  if (t && hasTokens(t)) return "sub";
+  if (t && t.credits > 0) return "lead";
+  return null;
+}
 
 // Who a bucket's agent key is in the report: the chat thread (`main`) is the
 // stage lead's work, as in the By agent table.
 const displayAgent = (key: string, lead: string | null): string => (key === "main" ? lead ?? "(no lead agent)" : key);
 
 function agentModelView(rows: StageRow[], bucketsBySlug: Buckets, rates: Record<string, unknown>): AgentModelView {
-  const view: AgentModelView = new Map();
-  const entry = (name: string) => {
-    const e: AgentModelEntry = view.get(name) ?? { used: new Map(), configured: [], ranOn: new Set<string>() };
-    view.set(name, e);
+  const view: AgentModelView = { lead: new Map(), sub: new Map() };
+  const entry = (origin: Origin, name: string) => {
+    const e: AgentModelEntry = view[origin].get(name) ?? { used: new Map(), configured: [], ranOn: new Set<string>() };
+    view[origin].set(name, e);
     return e;
   };
   for (const r of rows) {
     for (const b of bucketsBySlug.get(r.slug) ?? []) {
+      const bucket = b.bucket;
+      // A key that booked nothing is a Kiro sub-agent's when its runs are
+      // listed, else a sub-agent's on Claude (tokens) and a lead's on Kiro.
+      const originOf = (key: string): Origin =>
+        agentOrigin(key, bucket) ?? (key in bucket.subAgents || hasTokens(bucket.totals) ? "sub" : "lead");
       const usedIn = new Map<string, string[]>();
-      for (const [key, models] of Object.entries(b.bucket.agentModels ?? {})) {
+      const use = (origin: Origin, name: string, models: string[]) => {
+        const k = `${origin}\0${name}`;
+        usedIn.set(k, [...(usedIn.get(k) ?? []), ...models]);
+      };
+      for (const [key, models] of Object.entries(bucket.agentModels ?? {})) {
+        const origin = originOf(key);
         const name = displayAgent(key, r.lead);
-        const e = entry(name);
+        const e = entry(origin, name);
         for (const [model, t] of Object.entries(models)) {
           if (!holdsCost(t)) continue;
           e.used.set(model, addCost(e.used.get(model) ?? emptyCost(), costOf(t, !(model in rates))));
-          usedIn.set(name, [...(usedIn.get(name) ?? []), model]);
+          use(origin, name, [model]);
         }
       }
-      for (const [name, a] of Object.entries(b.bucket.subAgents)) {
-        for (const model of a.models ?? []) entry(name).ranOn.add(model);
-        if (a.models?.length) usedIn.set(name, [...(usedIn.get(name) ?? []), ...a.models]);
+      for (const [name, a] of Object.entries(bucket.subAgents)) {
+        for (const model of a.models ?? []) entry("sub", name).ranOn.add(model);
+        if (a.models?.length) use("sub", name, a.models);
       }
-      for (const [key, snap] of Object.entries(b.bucket.configured ?? {})) {
+      for (const [key, snap] of Object.entries(bucket.configured ?? {})) {
+        const origin = originOf(key);
+        // Kiro records one snapshot per name in a visit (the agent's own policy,
+        // read once), so a Kiro lead that also ran as a sub-agent there reads it
+        // in both rows. On Claude the chat thread has its own key, `main`.
+        const origins: Origin[] = origin === "lead" && key !== "main" && key in bucket.subAgents ? ["lead", "sub"] : [origin];
         const name = displayAgent(key, r.lead);
         const stage = r.visits > 1 ? `${r.name} (visit ${b.visit})` : r.name;
-        entry(name).configured.push({ stage, snap, used: usedIn.get(name) ?? [] });
+        for (const o of origins) entry(o, name).configured.push({ stage, snap, used: usedIn.get(`${o}\0${name}`) ?? [] });
       }
     }
   }
@@ -811,8 +842,8 @@ function stageSection(m: ReportModel): string[] {
 
 // The chat thread (`main` on Claude) is the stage's lead agent's work, and
 // Kiro credits arrive already keyed by the lead agent (or `conductor`); any
-// other Claude agent type is a sub-agent with its own tokens and USD. "Stages
-// led" comes from the graph's lead_agent alone, so `conductor` keeps its own
+// other Claude agent type is a sub-agent with its own tokens and USD
+// (agentOrigin). "Stages led" comes from the graph's lead_agent alone, so `conductor` keeps its own
 // credits without claiming a stage it did not lead.
 function agentSection(m: ReportModel): string[] {
   type AgentEntry = { slugs: Set<string>; cost: Cost };
@@ -830,9 +861,9 @@ function agentSection(m: ReportModel): string[] {
     for (const b of m.bucketsBySlug.get(r.slug) ?? []) {
       for (const [key, t] of Object.entries(b.bucket.byAgent)) {
         const c = costOf(t, b.unpriced);
-        if (key === "main") credit(leads, r.lead ?? "(no lead agent)", null, c);
-        else if (!hasTokens(t) && t.credits > 0) credit(leads, key, null, c);
-        else if (hasTokens(t) || t.credits > 0) credit(subs, key, r.slug, c);
+        const origin = agentOrigin(key, b.bucket);
+        if (origin === "lead") credit(leads, displayAgent(key, r.lead), null, c);
+        else if (origin === "sub") credit(subs, key, r.slug, c);
       }
       for (const [name, a] of Object.entries(b.bucket.subAgents)) {
         const acc = activity.get(name) ?? { runs: 0, ms: 0 };
@@ -850,8 +881,8 @@ function agentSection(m: ReportModel): string[] {
     ...(m.showConfigured ? ["Configured"] : []),
     ...(m.showUsed ? ["Used"] : []),
   ];
-  const modelCells = (name: string) => {
-    const e = m.agents.get(name);
+  const modelCells = (origin: Origin, name: string) => {
+    const e = m.agents[origin].get(name);
     const used = [...(e?.used.entries() ?? [])].sort(([a], [b]) => byLabel(a, b));
     const usedCell = used.map(([key, c]) => `${modelLabel(key)} ${costCell(m, c)}`).join(", ") || "—";
     return [
@@ -859,24 +890,24 @@ function agentSection(m: ReportModel): string[] {
       ...(m.showUsed ? [usedCell] : []),
     ];
   };
-  const cells = (name: string, c: Cost) => [
+  const cells = (origin: Origin, name: string, c: Cost) => [
     ...(m.showCredits ? [fmtCreditsOf(c)] : []),
     ...(m.showTokens ? [fmtUsd(c), fmtTokens(c)] : []),
-    ...modelCells(name),
+    ...modelCells(origin, name),
   ];
   const byName = <T>(map: Map<string, T>) => [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const out = [
     "## By agent",
     "",
-    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...cells(name, e.cost)])),
+    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...cells("lead", name, e.cost)])),
   ];
   if (subs.size) {
     const subHeaders = ["Sub-agent", "Stages", ...headers.slice(2)];
-    out.push("", "### Sub-agents", "", ...table(subHeaders, byName(subs).map(([name, e]) => [name, String(e.slugs.size), ...cells(name, e.cost)])));
+    out.push("", "### Sub-agents", "", ...table(subHeaders, byName(subs).map(([name, e]) => [name, String(e.slugs.size), ...cells("sub", name, e.cost)])));
   }
   if (activity.size) {
     const runs = byName(activity).map(([name, a]) => {
-      const e = m.agents.get(name);
+      const e = m.agents.sub.get(name);
       const ranOn = [...(e?.ranOn ?? [])].sort(byLabel).map(modelLabel);
       return `${name} ×${a.runs}, ${fmtDuration(a.ms)}${ranOn.length ? ` on ${ranOn.join(", ")}` : ""}${differs(e) ? " ⚠" : ""}`;
     });
@@ -1008,10 +1039,15 @@ function notesSection(m: ReportModel): string[] {
 // whose configured model changed during the run, in plain words.
 function modelNotes(m: ReportModel): string[] {
   const notes: string[] = [];
-  const names = [...m.agents.keys()].sort();
-  for (const name of names) {
-    const e = m.agents.get(name) as AgentModelEntry;
-    const seen = new Set<string>();
+  const entries: [string, AgentModelEntry][] = [];
+  for (const origin of ["lead", "sub"] as const) {
+    for (const [agent, e] of [...m.agents[origin].entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const both = m.agents.lead.has(agent) && m.agents.sub.has(agent);
+      entries.push([both && origin === "sub" ? `${agent} (as a sub-agent)` : agent, e]);
+    }
+  }
+  const seen = new Set<string>();
+  for (const [name, e] of entries) {
     for (const c of e.configured) {
       if (!modelsDiffer(c.snap, c.used)) continue;
       const model = c.snap.model as string;
