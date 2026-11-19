@@ -110,8 +110,8 @@ describe("t406 - Kiro usage", () => {
     expect(turns[0].credits).toBeCloseTo(6.04, 10);
     expect(turns[1].credits).toBeCloseTo(4.31, 10);
     expect(turns[0].endedAt).toBe("2026-01-01T10:00:30.000Z");
-    expect(turns[0].subAgents).toEqual([{ name: "placeholder-agent-a", ms: 12_500 }]);
-    expect(turns[1].subAgents).toEqual([{ name: "placeholder-agent-b", ms: 3_250 }]);
+    expect(turns[0].subAgents).toEqual([{ name: "placeholder-agent-a", ms: 12_500, id: "sub-1" }]);
+    expect(turns[1].subAgents).toEqual([{ name: "placeholder-agent-b", ms: 3_250, id: "sub-2" }]);
     expect(nextOffset).toBe(statSync(FIXTURE).size);
     expect(lastTurnStarted).toBe("turn-2");
   });
@@ -155,7 +155,7 @@ describe("t406 - Kiro usage", () => {
     expect(second.turns.map((t) => t.turnId)).toEqual(["turn-2"]);
     expect(second.turns[0].credits).toBeCloseTo(4.31, 10);
     // The second turn's sub-agent opened before the first read stopped.
-    expect(second.turns[0].subAgents).toEqual([{ name: "placeholder-agent-b", ms: 3_250 }]);
+    expect(second.turns[0].subAgents).toEqual([{ name: "placeholder-agent-b", ms: 3_250, id: "sub-2" }]);
   });
 
   test("refold is idempotent", () => {

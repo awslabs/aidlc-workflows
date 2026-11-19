@@ -31,8 +31,13 @@ import { kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { typedHarnessHosts } from "./aidlc-runtime-paths.ts";
 import {
   loadLedger,
+  mergeAgentModels,
+  mergeConfigured,
+  mergeSubAgentActivity,
   usageRecordLocation,
   usageTrackingDisabled,
+  type AgentModels,
+  type ConfiguredAgents,
   type StageBucket,
   type Totals,
   type UsageAggregate,
@@ -141,18 +146,32 @@ function mergeTotalsMap(a: Record<string, Totals>, b: Record<string, Totals>): R
   return out;
 }
 
+// The model fields are optional: a share written before them has none.
+function withModelFields<T extends object>(
+  into: T,
+  agentModels: AgentModels | undefined,
+  configured?: ConfiguredAgents | undefined,
+): T & { agentModels?: AgentModels; configured?: ConfiguredAgents } {
+  return {
+    ...into,
+    ...(agentModels && Object.keys(agentModels).length ? { agentModels } : {}),
+    ...(configured && Object.keys(configured).length ? { configured } : {}),
+  };
+}
+
 function mergeBucket(a: StageBucket, b: StageBucket): StageBucket {
   const subAgents = { ...a.subAgents };
-  for (const [k, v] of Object.entries(b.subAgents ?? {})) {
-    const cur = subAgents[k];
-    subAgents[k] = cur ? { runs: cur.runs + v.runs, ms: cur.ms + v.ms } : v;
-  }
-  const merged: StageBucket = {
-    totals: addTotals(a.totals, b.totals),
-    byModel: mergeTotalsMap(a.byModel, b.byModel),
-    byAgent: mergeTotalsMap(a.byAgent, b.byAgent),
-    subAgents,
-  };
+  for (const [k, v] of Object.entries(b.subAgents ?? {})) subAgents[k] = mergeSubAgentActivity(subAgents[k], v);
+  const merged: StageBucket = withModelFields(
+    {
+      totals: addTotals(a.totals, b.totals),
+      byModel: mergeTotalsMap(a.byModel, b.byModel),
+      byAgent: mergeTotalsMap(a.byAgent, b.byAgent),
+      subAgents,
+    },
+    mergeAgentModels(a.agentModels, b.agentModels),
+    mergeConfigured(a.configured, b.configured),
+  );
   if (a.migrated || b.migrated) merged.migrated = true;
   return merged;
 }
@@ -160,12 +179,15 @@ function mergeBucket(a: StageBucket, b: StageBucket): StageBucket {
 export function mergeAggregates(a: UsageAggregate, b: UsageAggregate): UsageAggregate {
   const byStage: Record<string, StageBucket> = { ...a.byStage };
   for (const [k, v] of Object.entries(b.byStage)) byStage[k] = k in byStage ? mergeBucket(byStage[k], v) : v;
-  return {
-    totals: addTotals(a.totals, b.totals),
-    byStage,
-    byModel: mergeTotalsMap(a.byModel, b.byModel),
-    byAgent: mergeTotalsMap(a.byAgent, b.byAgent),
-  };
+  return withModelFields(
+    {
+      totals: addTotals(a.totals, b.totals),
+      byStage,
+      byModel: mergeTotalsMap(a.byModel, b.byModel),
+      byAgent: mergeTotalsMap(a.byAgent, b.byAgent),
+    },
+    mergeAgentModels(a.agentModels, b.agentModels),
+  );
 }
 
 // What `a` holds beyond `b`, field by field, or null when `b` holds more of
@@ -205,19 +227,40 @@ function subtractTotalsMap(a: Record<string, Totals>, b: Record<string, Totals>)
   return out;
 }
 
+function subtractAgentModels(a: AgentModels | undefined, b: AgentModels | undefined): AgentModels | null {
+  const out: AgentModels = {};
+  for (const agent of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) {
+    const d = subtractTotalsMap(a?.[agent] ?? {}, b?.[agent] ?? {});
+    if (d === null) return null;
+    if (Object.keys(d).length) out[agent] = d;
+  }
+  return out;
+}
+
+// A snapshot the other files already hold is theirs; this file keeps the rest.
+function configuredBeyond(a: ConfiguredAgents | undefined, b: ConfiguredAgents | undefined): ConfiguredAgents {
+  return Object.fromEntries(Object.entries(a ?? {}).filter(([agent]) => !b?.[agent]));
+}
+
 function subtractBucket(a: StageBucket, b: StageBucket): StageBucket | null {
   const totals = subtractTotals(a.totals, b.totals);
   const byModel = subtractTotalsMap(a.byModel, b.byModel);
   const byAgent = subtractTotalsMap(a.byAgent, b.byAgent);
-  if (totals === null || byModel === null || byAgent === null) return null;
+  const agentModels = subtractAgentModels(a.agentModels, b.agentModels);
+  if (totals === null || byModel === null || byAgent === null || agentModels === null) return null;
   const subAgents: StageBucket["subAgents"] = {};
   for (const k of new Set([...Object.keys(a.subAgents ?? {}), ...Object.keys(b.subAgents ?? {})])) {
     const runs = minus(a.subAgents?.[k]?.runs ?? 0, b.subAgents?.[k]?.runs ?? 0);
     const ms = minus(a.subAgents?.[k]?.ms ?? 0, b.subAgents?.[k]?.ms ?? 0);
     if (runs === null || ms === null) return null;
-    if (runs !== 0 || ms !== 0) subAgents[k] = { runs, ms };
+    const models = a.subAgents?.[k]?.models;
+    if (runs !== 0 || ms !== 0) subAgents[k] = { runs, ms, ...(models?.length ? { models } : {}) };
   }
-  const out: StageBucket = { totals, byModel, byAgent, subAgents };
+  const out: StageBucket = withModelFields(
+    { totals, byModel, byAgent, subAgents },
+    agentModels,
+    configuredBeyond(a.configured, b.configured),
+  );
   if (a.migrated) out.migrated = true;
   return out;
 }
@@ -226,14 +269,15 @@ function subtractAggregate(a: UsageAggregate, b: UsageAggregate): UsageAggregate
   const totals = subtractTotals(a.totals, b.totals);
   const byModel = subtractTotalsMap(a.byModel, b.byModel);
   const byAgent = subtractTotalsMap(a.byAgent, b.byAgent);
-  if (totals === null || byModel === null || byAgent === null) return null;
+  const agentModels = subtractAgentModels(a.agentModels, b.agentModels);
+  if (totals === null || byModel === null || byAgent === null || agentModels === null) return null;
   const byStage: Record<string, StageBucket> = {};
   for (const k of new Set([...Object.keys(a.byStage), ...Object.keys(b.byStage)])) {
     const d = subtractBucket(a.byStage[k] ?? emptyStageBucket(), b.byStage[k] ?? emptyStageBucket());
     if (d === null) return null;
     if (!isZeroTotals(d.totals) || Object.keys(d.subAgents).length > 0) byStage[k] = d;
   }
-  return { totals, byStage, byModel, byAgent };
+  return withModelFields({ totals, byStage, byModel, byAgent }, agentModels);
 }
 
 function emptyStageBucket(): StageBucket {
@@ -296,10 +340,18 @@ function isTotalsMap(v: unknown): boolean {
   return isObject(v) && Object.values(v).every(isTotals);
 }
 
+function isAgentModels(v: unknown): boolean {
+  return v === undefined || (isObject(v) && Object.values(v).every(isTotalsMap));
+}
+
+function isConfigured(v: unknown): boolean {
+  return v === undefined || (isObject(v) && Object.values(v).every((c) => isObject(c) && typeof c.layer === "string"));
+}
+
 function isBucket(v: unknown): boolean {
   const b = v as StageBucket | null;
   return isObject(b) && isTotals(b.totals) && isTotalsMap(b.byModel) && isTotalsMap(b.byAgent) &&
-    (b.subAgents === undefined || isObject(b.subAgents));
+    (b.subAgents === undefined || isObject(b.subAgents)) && isAgentModels(b.agentModels) && isConfigured(b.configured);
 }
 
 function harnessList(v: unknown): string[] | null {
@@ -313,7 +365,7 @@ function parseShare(text: string): UsageShare | null {
     if (typeof raw.workflowKey !== "string") return null;
     const u = raw.usage as UsageAggregate | undefined;
     if (!u || !isTotals(u.totals) || !isObject(u.byStage) || !Object.values(u.byStage).every(isBucket) ||
-      !isTotalsMap(u.byModel) || !isTotalsMap(u.byAgent)) return null;
+      !isTotalsMap(u.byModel) || !isTotalsMap(u.byAgent) || !isAgentModels(u.agentModels)) return null;
     return raw as UsageShare;
   } catch {
     return null;
@@ -340,14 +392,17 @@ export function writeUsageShare(
     const existingText = existsSync(path) ? readFileSync(path, "utf-8") : null;
     const existing = existingText === null ? null : parseShare(existingText);
     const ledger: UsageAggregate = workflow
-      ? { totals: workflow.totals, byStage: workflow.byStage, byModel: workflow.byModel, byAgent: workflow.byAgent }
+      ? withModelFields(
+        { totals: workflow.totals, byStage: workflow.byStage, byModel: workflow.byModel, byAgent: workflow.byAgent },
+        workflow.agentModels,
+      )
       : emptyAggregate();
     const mine = workflow ? subtractAggregate(ledger, otherSharesOf(dir, ensureCloneId(projectDir), name, key)) : ledger;
     if (mine === null) {
       recordHookDrop(projectDir, "usage-share", "kept the existing shares over a ledger smaller than they hold");
       return "kept-larger";
     }
-    const { totals, byStage, byModel, byAgent } = mine;
+    const { totals, byStage, byModel, byAgent, agentModels } = mine;
     const label = usageHarnessLabel(projectDir, sessionId);
     // A v3 chat record found now means an earlier write named this clone's
     // Kiro CLI (V2) before Kiro had written one (the first prompt of a chat).
@@ -357,7 +412,7 @@ export function writeUsageShare(
       schemaVersion: 1,
       workflowKey: key,
       ...(harnesses.length ? { harnesses } : {}),
-      usage: { totals, byStage, byModel, byAgent },
+      usage: withModelFields({ totals, byStage, byModel, byAgent }, agentModels),
     };
     const bytes = serializeShare(share);
     // Read-compare-write is not locked: two flushes of one clone can race, but

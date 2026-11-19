@@ -63,6 +63,7 @@ import {
   workflowParticipation,
   type WorkflowSelection,
 } from "./aidlc-record-core.ts";
+import { configuredModelReader, type ConfiguredModel } from "./aidlc-model-policy.ts";
 
 // ===========================================================================
 // Task 1 - Rate table + pure cost math (no transcript I/O)
@@ -695,8 +696,19 @@ export type Totals = {
   credits: number;
 };
 
-// Sub-agent runs a stage visit started, and their summed wall time.
-export type SubAgentActivity = { runs: number; ms: number };
+// Sub-agent runs a stage visit started, and their summed wall time. `models`
+// names the models the runs used (Kiro), sorted, with no cost of their own.
+export type SubAgentActivity = { runs: number; ms: number; models?: string[] };
+
+// Usage per agent per model: `agentModels[agent][model]`. A Kiro turn that used
+// several models is one combined key (ids sorted, joined with " + "), never split.
+export type AgentModels = Record<string, Record<string, Totals>>;
+
+// What each agent was configured to run on when its usage was first booked
+// into a stage visit (configuredModelReader), with when that was. Kept as
+// recorded: a later change of the policy does not rewrite it.
+export type ConfiguredSnapshot = ConfiguredModel & { recordedAt?: string };
+export type ConfiguredAgents = Record<string, ConfiguredSnapshot>;
 
 // A per-stage-visit bucket, keyed `<slug>#<visit>` (stageVisitKey) so a stage
 // the person went back to keeps each visit's cost apart. `totals` is the flat
@@ -711,6 +723,8 @@ export type StageBucket = {
   byModel: Record<string, Totals>;
   byAgent: Record<string, Totals>;
   subAgents: Record<string, SubAgentActivity>;
+  agentModels?: AgentModels;
+  configured?: ConfiguredAgents;
   migrated?: true;
 };
 
@@ -722,6 +736,7 @@ export type UsageAggregate = {
   byStage: Record<string, StageBucket>;
   byModel: Record<string, Totals>;
   byAgent: Record<string, Totals>;
+  agentModels?: AgentModels;
 };
 
 export type WorkflowUsage = UsageAggregate & {
@@ -1067,8 +1082,82 @@ function normalizeSubAgents(raw: unknown): Record<string, SubAgentActivity> {
   if (!raw || typeof raw !== "object") return out;
   for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
     const v = (value ?? {}) as Partial<SubAgentActivity>;
-    out[name] = { runs: finiteOr0(v.runs), ms: finiteOr0(v.ms) };
+    const models = modelList(v.models);
+    out[name] = { runs: finiteOr0(v.runs), ms: finiteOr0(v.ms), ...(models.length ? { models } : {}) };
   }
+  return out;
+}
+
+function modelList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((m): m is string => typeof m === "string" && m !== ""))].sort();
+}
+
+function normalizeAgentModels(raw: unknown): AgentModels | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out: AgentModels = {};
+  for (const [agent, models] of Object.entries(raw as Record<string, unknown>)) {
+    out[agent] = normalizeTotalsMap(models);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+const CONFIGURED_LAYERS = new Set(["agent-exception", "group-dial", "shipped-tier-default", "session-inherit"]);
+
+function normalizeConfigured(raw: unknown): ConfiguredAgents | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out: ConfiguredAgents = {};
+  for (const [agent, value] of Object.entries(raw as Record<string, unknown>)) {
+    const v = (value ?? {}) as Record<string, unknown>;
+    if (typeof v.layer !== "string" || !CONFIGURED_LAYERS.has(v.layer)) continue;
+    const entry: ConfiguredSnapshot = { layer: v.layer as ConfiguredSnapshot["layer"] };
+    if (typeof v.model === "string" && v.model) entry.model = v.model;
+    if (typeof v.effort === "string" && v.effort) entry.effort = v.effort as ConfiguredSnapshot["effort"];
+    if (typeof v.sessionModel === "string" && v.sessionModel) entry.sessionModel = v.sessionModel;
+    if (typeof v.recordedAt === "string" && v.recordedAt) entry.recordedAt = v.recordedAt;
+    out[agent] = entry;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+// The one merge of the model fields, for the ledger and the shares alike.
+export function mergeAgentModels(a: AgentModels | undefined, b: AgentModels | undefined): AgentModels | undefined {
+  if (!a && !b) return undefined;
+  const out: AgentModels = {};
+  for (const source of [a, b]) {
+    for (const [agent, models] of Object.entries(source ?? {})) {
+      const into = { ...(out[agent] ?? {}) };
+      for (const [model, t] of Object.entries(models)) {
+        into[model] = into[model] ? addTotalsCopy(into[model], t) : addTotalsCopy(emptyTotals(), t);
+      }
+      out[agent] = into;
+    }
+  }
+  return out;
+}
+
+// The snapshot recorded first wins; one with no time loses to one with a time,
+// and between two with none the first given stays.
+export function mergeConfigured(a: ConfiguredAgents | undefined, b: ConfiguredAgents | undefined): ConfiguredAgents | undefined {
+  if (!a && !b) return undefined;
+  const out: ConfiguredAgents = { ...(a ?? {}) };
+  for (const [agent, snap] of Object.entries(b ?? {})) {
+    const cur = out[agent];
+    const earlier = cur === undefined ||
+      (snap.recordedAt !== undefined && (cur.recordedAt === undefined || snap.recordedAt < cur.recordedAt));
+    if (earlier) out[agent] = snap;
+  }
+  return out;
+}
+
+export function mergeSubAgentActivity(a: SubAgentActivity | undefined, b: SubAgentActivity): SubAgentActivity {
+  const models = modelList([...(a?.models ?? []), ...(b.models ?? [])]);
+  return { runs: (a?.runs ?? 0) + b.runs, ms: (a?.ms ?? 0) + b.ms, ...(models.length ? { models } : {}) };
+}
+
+function addTotalsCopy(a: Totals, b: Totals): Totals {
+  const out: Totals = { tokens: { ...a.tokens }, usd: a.usd, credits: a.credits };
+  addTotalsInto(out, b);
   return out;
 }
 
@@ -1094,6 +1183,10 @@ function normalizeByStage(
         byAgent: normalizeTotalsMap(v.byAgent),
         subAgents: normalizeSubAgents(v.subAgents),
       };
+      const agentModels = normalizeAgentModels(v.agentModels);
+      if (agentModels) bucket.agentModels = agentModels;
+      const configured = normalizeConfigured(v.configured);
+      if (configured) bucket.configured = configured;
       if (v.migrated === true) bucket.migrated = true;
     } else if (v.tokens && typeof v.tokens === "object") {
       // Old shape (flat Totals) - wrap it, no per-model/agent history available.
@@ -1118,9 +1211,12 @@ function mergeStageBucket(into: StageBucket, from: StageBucket): StageBucket {
   addTotalsMapInto(into.byModel, from.byModel);
   addTotalsMapInto(into.byAgent, from.byAgent);
   for (const [name, a] of Object.entries(from.subAgents)) {
-    const acc = into.subAgents[name] ?? { runs: 0, ms: 0 };
-    into.subAgents[name] = { runs: acc.runs + a.runs, ms: acc.ms + a.ms };
+    into.subAgents[name] = mergeSubAgentActivity(into.subAgents[name], a);
   }
+  const agentModels = mergeAgentModels(into.agentModels, from.agentModels);
+  if (agentModels) into.agentModels = agentModels;
+  const configured = mergeConfigured(into.configured, from.configured);
+  if (configured) into.configured = configured;
   if (from.migrated) into.migrated = true;
   return into;
 }
@@ -1128,11 +1224,13 @@ function mergeStageBucket(into: StageBucket, from: StageBucket): StageBucket {
 function normalizeUsageAggregate(raw: unknown, fromV3: boolean): UsageAggregate {
   if (!raw || typeof raw !== "object") return emptyUsageAggregate();
   const value = raw as Record<string, unknown>;
+  const agentModels = normalizeAgentModels(value.agentModels);
   return {
     totals: normalizeTotals(value.totals),
     byStage: normalizeByStage(value.byStage as Record<string, unknown> | undefined, fromV3),
     byModel: normalizeTotalsMap(value.byModel),
     byAgent: normalizeTotalsMap(value.byAgent),
+    ...(agentModels ? { agentModels } : {}),
   };
 }
 
@@ -1296,16 +1394,78 @@ function modelBucketKey(row: UsageRow): string {
   return normalizeModel(row.model) ?? row.model ?? "unknown";
 }
 
+function agentModelTotals(holder: { agentModels?: AgentModels }, agent: string, model: string): Totals {
+  holder.agentModels ??= {};
+  holder.agentModels[agent] ??= {};
+  holder.agentModels[agent][model] ??= emptyTotals();
+  return holder.agentModels[agent][model];
+}
+
+// The configured model of an agent in a stage visit, or null when it has none
+// that can be read. `agentKey` is the ledger's agent key (`main` included).
+export type ConfiguredLookup = (agentKey: string, stageKey: string) => ConfiguredSnapshot | null;
+
+export function stageLeadAgent(stageSlug: string | null): string | null {
+  if (!stageSlug) return null;
+  try {
+    return loadStageGraph().find((s) => s.slug === stageSlug)?.lead_agent || null;
+  } catch {
+    return null;
+  }
+}
+
+// A lookup over `reader` (configuredModelReader) for one fold: the chat thread
+// (`main`) is the stage lead's work, only AI-DLC's own agents have a policy, and
+// each agent is resolved once. `sessionModel` is read only for an agent that
+// inherits the session's model.
+export function configuredLookup(
+  reader: (agent: string) => ConfiguredModel | null,
+  sessionModel: () => string | null = () => null,
+): ConfiguredLookup {
+  const seen = new Map<string, ConfiguredSnapshot | null>();
+  const recordedAt = new Date().toISOString();
+  return (agentKey, stageKey) => {
+    const agent = agentKey === "main" ? stageLeadAgent(parseStageVisitKey(stageKey).slug) : agentKey;
+    if (!agent || !/^aidlc-[a-z0-9-]+-agent$/.test(agent)) return null;
+    if (seen.has(agent)) return seen.get(agent) ?? null;
+    let snap: ConfiguredSnapshot | null = null;
+    try {
+      const configured = reader(agent);
+      if (configured) {
+        snap = { ...configured, recordedAt };
+        if (snap.layer === "session-inherit" && snap.model === undefined) {
+          const session = sessionModel();
+          if (session) snap.sessionModel = session;
+        }
+      }
+    } catch {
+      snap = null;
+    }
+    seen.set(agent, snap);
+    return snap;
+  };
+}
+
+// Records the agent's configured model in the visit the first time the agent
+// books usage there; a bucket that has one keeps it.
+function bookConfigured(stage: StageBucket, agentKey: string, stageKey: string, lookup?: ConfiguredLookup): void {
+  if (!lookup || stage.configured?.[agentKey]) return;
+  const snap = lookup(agentKey, stageKey);
+  if (snap) stage.configured = { ...(stage.configured ?? {}), [agentKey]: { ...snap } };
+}
+
 function foldRowIntoAggregate(
   aggregate: UsageAggregate,
   row: UsageRow,
   stageKey: string | null,
+  configured?: ConfiguredLookup,
 ): void {
   addInto(aggregate.totals, row);
   const mk = modelBucketKey(row);
   const ak = row.agentType ?? "subagent";
   aggregate.byModel[mk] = addInto(aggregate.byModel[mk] ?? emptyTotals(), row);
   aggregate.byAgent[ak] = addInto(aggregate.byAgent[ak] ?? emptyTotals(), row);
+  addInto(agentModelTotals(aggregate, ak, mk), row);
   if (stageKey) {
     const stage = aggregate.byStage[stageKey] ?? emptyStageBucket();
     addInto(stage.totals, row);
@@ -1313,6 +1473,8 @@ function foldRowIntoAggregate(
     // on STAGE_COMPLETED agree with the stage's own Cost USD.
     stage.byModel[mk] = addInto(stage.byModel[mk] ?? emptyTotals(), row);
     stage.byAgent[ak] = addInto(stage.byAgent[ak] ?? emptyTotals(), row);
+    addInto(agentModelTotals(stage, ak, mk), row);
+    bookConfigured(stage, ak, stageKey, configured);
     aggregate.byStage[stageKey] = stage;
   }
 }
@@ -1322,29 +1484,52 @@ function foldRowIntoAggregate(
 // visit's agent) but never into USD. Sub-agent activity is per stage visit, so
 // with no stage it is not recorded. A non-finite charge is not booked, so a
 // garbled report can never poison the stored sums with NaN.
+//
+// `model` is the turn's model key (one id, or several joined as one key): the
+// whole charge is booked under it, and a turn with none books no model. Each
+// sub-agent's `models` are listed by name only, with no cost. `configured`
+// records the agent's configured model in the visit (bookConfigured), the
+// lead's and each sub-agent's.
 export function addCreditsToAggregate(
   agg: UsageAggregate,
   stageKey: string | null,
   agentKey: string,
   credits: number,
-  subAgents: { name: string; ms: number }[],
+  subAgents: { name: string; ms: number; models?: string[] }[],
+  model: string | null = null,
+  configured?: ConfiguredLookup,
 ): void {
   const charge = Number.isFinite(credits) ? credits : 0;
   agg.totals.credits += charge;
   const agent = agg.byAgent[agentKey] ?? emptyTotals();
   agent.credits += charge;
   agg.byAgent[agentKey] = agent;
+  if (model) {
+    const byModel = agg.byModel[model] ?? emptyTotals();
+    byModel.credits += charge;
+    agg.byModel[model] = byModel;
+    agentModelTotals(agg, agentKey, model).credits += charge;
+  }
   if (!stageKey) return;
   const stage = agg.byStage[stageKey] ?? emptyStageBucket();
   stage.totals.credits += charge;
   const stageAgent = stage.byAgent[agentKey] ?? emptyTotals();
   stageAgent.credits += charge;
   stage.byAgent[agentKey] = stageAgent;
+  if (model) {
+    const byModel = stage.byModel[model] ?? emptyTotals();
+    byModel.credits += charge;
+    stage.byModel[model] = byModel;
+    agentModelTotals(stage, agentKey, model).credits += charge;
+  }
+  bookConfigured(stage, agentKey, stageKey, configured);
   for (const sub of subAgents) {
-    const activity = stage.subAgents[sub.name] ?? { runs: 0, ms: 0 };
-    activity.runs += 1;
-    activity.ms += Number.isFinite(sub.ms) ? sub.ms : 0;
-    stage.subAgents[sub.name] = activity;
+    stage.subAgents[sub.name] = mergeSubAgentActivity(stage.subAgents[sub.name], {
+      runs: 1,
+      ms: Number.isFinite(sub.ms) ? sub.ms : 0,
+      ...(sub.models?.length ? { models: sub.models } : {}),
+    });
+    bookConfigured(stage, sub.name, stageKey, configured);
   }
   agg.byStage[stageKey] = stage;
 }
@@ -1357,15 +1542,16 @@ function foldRowIntoLedger(
   stageKey: string | null,
   sessionKey: string,
   workflowKey: string,
+  configured?: ConfiguredLookup,
 ): void {
-  foldRowIntoAggregate(ledger, row, stageKey);
+  foldRowIntoAggregate(ledger, row, stageKey, configured);
   const workflow = ledger.workflows[workflowKey] ?? {
     ...emptyUsageAggregate(),
     sessions: {},
   };
-  foldRowIntoAggregate(workflow, row, stageKey);
+  foldRowIntoAggregate(workflow, row, stageKey, configured);
   const session = workflow.sessions[sessionKey] ?? emptyUsageAggregate();
-  foldRowIntoAggregate(session, row, stageKey);
+  foldRowIntoAggregate(session, row, stageKey, configured);
   workflow.sessions[sessionKey] = session;
   ledger.workflows[workflowKey] = workflow;
 }
@@ -1485,6 +1671,7 @@ export function updateLedger(
     const record = onceUsageRecord(projectDir, context.sessionId);
     const workflowKey = context.workflowKey ?? record().key;
     const stageKey = lazyStageKey(projectDir, stageSlug, record);
+    const configured = configuredLookup(configuredModelReader(projectDir, "claude"));
 
     // 1. Group by sourceKey, preserving file order within each group.
     const groups = new Map<string, UsageRow[]>();
@@ -1513,7 +1700,7 @@ export function updateLedger(
       if (fresh.length === 0) continue;
 
       for (const row of fresh) {
-        foldRowIntoLedger(ledger, row, stageKey(), sessionKey, workflowKey);
+        foldRowIntoLedger(ledger, row, stageKey(), sessionKey, workflowKey, configured);
       }
 
       const last = fresh[fresh.length - 1];
@@ -1594,11 +1781,13 @@ function formatByCost(buckets: Record<string, Totals>): string {
 // Format the per-MODEL cost breakdown with null-visibility: a known
 // (rate-keyed) model prints its cost `opus-4-8=1.23` (even `=0.00`); an
 // unknown-model bucket prints `<rawModel>=null` so an unpriceable slice is
-// VISIBLE, never silently dropped. Empty map -> "".
+// VISIBLE, never silently dropped. A bucket holding only credits (a Kiro
+// model) is left out: the audit carries no credits. Empty map -> "".
 function formatModelCost(buckets: Record<string, Totals>): string {
   const rates = loadRates();
   const parts: string[] = [];
   for (const [key, t] of Object.entries(buckets)) {
+    if (t.usd <= 0 && !hasAnyTokens(t)) continue;
     parts.push(key in rates ? `${key}=${t.usd.toFixed(2)}` : `${key}=null`);
   }
   return parts.join("; ");
@@ -1988,6 +2177,7 @@ function foldFileIntoLedger(
   sessionKey: string,
   workflowKey: string,
   flush: boolean,
+  configured?: ConfiguredLookup,
 ): void {
   // The cursor is keyed by FILE PATH, unique across sessions.
   const cursorKey = path;
@@ -2071,6 +2261,7 @@ function foldFileIntoLedger(
       captured ? captured.stageKey : stageKey(),
       captured?.sessionKey ?? sessionKey,
       captured?.workflowKey ?? workflowKey,
+      configured,
     );
   }
   if (toFold.length > 0) {
@@ -2134,6 +2325,7 @@ export function foldTranscriptIntoLedger(
       const workflowKey = context.workflowKey ?? record().key;
       // Shared by the main and sub-agent files, so one call reads the audit once.
       const stageKey = lazyStageKey(projectDir, stageSlug, record);
+      const configured = configuredLookup(configuredModelReader(projectDir, "claude"));
       const ledger = loadLedger(projectDir);
 
       // Main transcript.
@@ -2147,6 +2339,7 @@ export function foldTranscriptIntoLedger(
         sessionKey,
         workflowKey,
         mode !== "holdback",
+        configured,
       );
 
       // Each sibling sub-agent file, with its sidecar agentType map (rebuilt each
@@ -2180,6 +2373,7 @@ export function foldTranscriptIntoLedger(
           sessionKey,
           workflowKey,
           mode === "flush-all",
+          configured,
         );
       }
 

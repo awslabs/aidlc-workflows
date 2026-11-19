@@ -6,9 +6,11 @@
 // guessed at. Read only in Kiro's home; credits are never turned into USD.
 
 import { openSync, readSync, closeSync, existsSync, readFileSync, fstatSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { kiroChatRecordPaths, kiroChatRecordSession } from "./aidlc-kiro-chat-record.ts";
+import { configuredModelReader } from "./aidlc-model-policy.ts";
 import {
-  loadStageGraph,
+  installedHarnessName,
   recordHookDrop,
   resolveWorkflowSelection,
   stateFilePathForSelection,
@@ -16,10 +18,12 @@ import {
 import type { WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   addCreditsToAggregate,
+  configuredLookup,
   intentUsageKey,
   loadLedger,
   sessionUsageOutsideWorkflow,
   stageBucketKey,
+  stageLeadAgent,
   usageStageFor,
   usageTrace,
   usageTrackingDisabled,
@@ -34,11 +38,14 @@ import { writeRunReportSafely } from "./aidlc-run-report.ts";
 
 const KIRO_DELEGATION_WRAPPER = "sub-agent";
 
+// `models` are the distinct `reasoningModelId`s of the turn's own assistant
+// rows, sorted; a sub-agent's `id` names its record under `sub-executions/`.
 export type KiroTurnUsage = {
   turnId: string;
   credits: number;
   endedAt: string;
-  subAgents: { name: string; ms: number }[];
+  models: string[];
+  subAgents: { name: string; ms: number; id: string }[];
 };
 
 export type KiroUsageRead = {
@@ -102,7 +109,8 @@ export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): Kir
   let safeOffset = start;
   let openTurn: { turnId: string; lineStart: number } | null = null;
   let starts = new Map<string, { name: string; at: number }>();
-  let done: { name: string; ms: number }[] = [];
+  let done: { name: string; ms: number; id: string }[] = [];
+  let models = new Set<string>();
   let lineStart = 0;
   for (let nl = buf.indexOf(0x0a, lineStart); nl !== -1; nl = buf.indexOf(0x0a, lineStart)) {
     const line = buf.subarray(lineStart, nl).toString("utf-8");
@@ -126,7 +134,12 @@ export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): Kir
         openTurn = { turnId, lineStart: thisLine };
         starts = new Map();
         done = [];
+        models = new Set();
       }
+    } else if (type === "assistant") {
+      const model = nonEmptyString(field(payload, "reasoningModelId"));
+      const rowTurn = nonEmptyString(field(payload, "turnId"));
+      if (model !== null && openTurn !== null && (rowTurn === null || rowTurn === openTurn.turnId)) models.add(model);
     } else if (type === "sub_agent_start") {
       const id = nonEmptyString(field(payload, "subSessionId"));
       const name = nonEmptyString(field(payload, "subAgentName"));
@@ -139,7 +152,7 @@ export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): Kir
       const id = nonEmptyString(field(payload, "subSessionId"));
       const begun = id === null ? undefined : starts.get(id);
       if (id !== null && begun !== undefined && Number.isFinite(at)) {
-        done.push({ name: begun.name, ms: Math.max(0, at - begun.at) });
+        done.push({ name: begun.name, ms: Math.max(0, at - begun.at), id });
         starts.delete(id);
       }
     } else if (type === "usage_summary") {
@@ -153,11 +166,14 @@ export function readKiroUsage(path: string, fromOffset: number, seenTo = 0): Kir
           if (field(s, "unit") === "credit" && typeof usage === "number" && Number.isFinite(usage)) credits += usage;
         }
         const own = openTurn?.turnId === turnId;
-        if (lineEnd > seenTo) turns.push({ turnId, credits, endedAt, subAgents: own ? done : [] });
+        if (lineEnd > seenTo) {
+          turns.push({ turnId, credits, endedAt, models: own ? [...models].sort() : [], subAgents: own ? done : [] });
+        }
         if (own) {
           openTurn = null;
           starts = new Map();
           done = [];
+          models = new Set();
         }
       }
     }
@@ -206,11 +222,57 @@ function currentStage(projectDir: string, selection: WorkflowSelection | null): 
 // Kiro reports one figure per turn, with no split by agent, so the turn is the
 // stage lead's, or the conductor's outside a stage.
 export function kiroAgentKey(stageSlug: string | null): string {
-  if (!stageSlug) return "conductor";
+  return stageLeadAgent(stageSlug) ?? "conductor";
+}
+
+// The key a turn's credits are booked under: its one model, or every model it
+// used as one key (sorted, joined with " + "), since Kiro gives one figure per
+// turn and splitting it would be a guess. No model recorded gives null.
+export function kiroModelKey(models: readonly string[]): string | null {
+  const ids = [...new Set(models.filter((m) => m))].sort();
+  return ids.length ? ids.join(" + ") : null;
+}
+
+// The models a sub-agent's own record names. Read once, when its turn is
+// folded; an unreadable record names none.
+export function kiroSubAgentModels(chatRecord: string, subSessionId: string): string[] {
+  if (!/^[A-Za-z0-9_-]+$/.test(subSessionId)) return [];
+  let text: string;
   try {
-    return loadStageGraph().find((s) => s.slug === stageSlug)?.lead_agent || "conductor";
+    text = readFileSync(join(dirname(chatRecord), "sub-executions", `${subSessionId}.jsonl`), "utf-8");
   } catch {
-    return "conductor";
+    return [];
+  }
+  const models = new Set<string>();
+  for (const line of text.split("\n")) {
+    if (!line.includes("reasoningModelId")) continue;
+    try {
+      const payload = field(JSON.parse(line), "payload");
+      const model = field(payload, "type") === "assistant" ? nonEmptyString(field(payload, "reasoningModelId")) : null;
+      if (model !== null) models.add(model);
+    } catch {
+      // A half-written line names nothing.
+    }
+  }
+  return [...models].sort();
+}
+
+// The chat's session model as Kiro saved it beside the record (`auto` on an
+// Auto chat), or null. Read only for an agent that inherits it.
+export function kiroChatSessionModel(chatRecord: string): string | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(dirname(chatRecord), "session.json"), "utf-8")) as unknown;
+    return nonEmptyString(field(parsed, "modelId"));
+  } catch {
+    return null;
+  }
+}
+
+function kiroHarness(projectDir: string): "kiro" | "kiro-ide" {
+  try {
+    return installedHarnessName(projectDir) === "kiro-ide" ? "kiro-ide" : "kiro";
+  } catch {
+    return "kiro";
   }
 }
 
@@ -317,8 +379,15 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
     const outside = outsideWorkflow(projectDir, selection);
     let folded = 0;
     let fallback: KiroTurnOwner | null = null;
+    // Which Kiro runs is asked only when an agent's configured model is first needed.
+    let readConfigured: ReturnType<typeof configuredModelReader> | undefined;
+    const reader = (agent: string) => {
+      readConfigured ??= configuredModelReader(projectDir, kiroHarness(projectDir));
+      return readConfigured(agent);
+    };
     withLedger(projectDir, (ledger) => {
       for (const path of paths) {
+        const configured = configuredLookup(reader, () => kiroChatSessionModel(path));
         const cursor = cursorFor(ledger.cursors, path);
         const read = readKiroUsage(path, cursor.byteOffset ?? 0, cursor.kiroReadTo ?? 0);
         const owners = { ...cursor.kiroOwners };
@@ -336,8 +405,14 @@ export function foldKiroSession(projectDir: string, sessionId: string): number {
           delete owners[turn.turnId];
           const workflow = ledger.workflows[owner.workflowKey] ?? emptyWorkflow();
           const session = workflow.sessions[sessionKey] ?? emptyAggregate();
+          const model = kiroModelKey(turn.models);
+          // Sub-agent activity is kept per stage visit only, so its records are
+          // read only when the turn has one.
+          const subAgents = owner.stageKey === null
+            ? turn.subAgents
+            : turn.subAgents.map((sub) => ({ ...sub, models: kiroSubAgentModels(path, sub.id) }));
           for (const agg of [ledger, workflow, session]) {
-            addCreditsToAggregate(agg, owner.stageKey, owner.agentKey, turn.credits, turn.subAgents);
+            addCreditsToAggregate(agg, owner.stageKey, owner.agentKey, turn.credits, subAgents, model, configured);
           }
           workflow.sessions[sessionKey] = session;
           ledger.workflows[owner.workflowKey] = workflow;
