@@ -77,6 +77,7 @@ import {
   teammateWithLeadsWork,
   teamWorkspace as ownWorkspace,
 } from "../harness/team-build.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
@@ -402,7 +403,7 @@ describe("a team member's clone of the home's workspace", () => {
     const offer = next(bea, chat, ["hi, what is there to build?"]);
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 600)).toBe("unit-take");
     expect(String(offer.question)).toContain("refunds (being built by alice in payments, on another computer)");
-    const command = `bun .claude/tools/aidlc-unit.ts ${takeCommand(plan, "refunds")}`;
+    const command = withCopyLaunchOptions(`bun .claude/tools/aidlc-unit.ts ${takeCommand(plan, "refunds")}`);
     expect(String(offer.question_note)).toContain(
       `When their words ask to carry on a build the question lists as being built, run its command: refunds: \`${command}\`.`,
     );
@@ -3096,7 +3097,7 @@ describe("a team's own workspace that reads the lead's plan where it is shared",
     expect((offer.choices as Array<{ label: string }> | undefined ?? []).map((choice) => choice.label)).not.toContain("Carry on refunds");
     const carryOn = /When their words ask to carry on a build the question lists as being built, run its command: refunds: `([^`]+)`/
       .exec(String(offer.question_note ?? offer.board_note ?? ""))?.[1];
-    expect(carryOn, JSON.stringify(offer).slice(0, 1600)).toBe(`bun .claude/tools/aidlc-unit.ts take refunds --plan ${home.id8} --from ${shellSingleQuote(plan)}`);
+    expect(carryOn, JSON.stringify(offer).slice(0, 1600)).toBe(withCopyLaunchOptions(`bun .claude/tools/aidlc-unit.ts take refunds --plan ${home.id8} --from ${shellSingleQuote(plan)}`));
     const took = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", plan], pay2, chat);
     expect(took.status, took.out).toBe(0);
     expect(took.json).toMatchObject({ resumed: true, space: "default" });

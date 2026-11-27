@@ -35,6 +35,7 @@ import {
   seededStateFile,
 } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 resetAidlcEnv();
@@ -76,7 +77,7 @@ const SKELETON_HANDOUT_LINE = "Nobody has taken a Unit yet, so this session buil
 // The note a step carries for the agent while the person can still say who
 // builds the Units, word for word: before the question an unclear answer waits
 // for it; after a pick in Inception, or the question passed over, it stays.
-const SETTER = "bun .claude/tools/aidlc-state.ts set-unit-ownership";
+const SETTER = withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts set-unit-ownership");
 const SETTERS = `run \`${SETTER} solo --message <id>\` when this session builds them all, or \`${SETTER} team --message <id>\` ` +
   "when other people take some or all of them, whether or not the person builds one too (it leaves every Unit open to " +
   "take), with the id of the message they said it in, and tell them in one plain line of its " +

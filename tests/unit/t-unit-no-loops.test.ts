@@ -190,7 +190,7 @@ describe("no step of the build-out comes back after its own command ran", () => 
     expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-no-loops-team", prompt: "yes, take it back" }).status).toBe(0);
     const redo = runPrinted(alice, chat, offered(ask, "Take refunds back to Code Generation"));
     expect(redo.status, redo.out).toBe(0);
-    const jump = /`(bun \S+aidlc-jump\.ts execute [^`]+)`/.exec(redo.out)?.[1];
+    const jump = /`(bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts execute [^`]+)`/.exec(redo.out)?.[1];
     expect(jump, redo.out).toBeDefined();
     const guard = hook(alice, chat, {
       hook_event_name: "PreToolUse", session_id: "t-unit-no-loops-team", tool_name: "Bash", tool_input: { command: jump },
@@ -863,7 +863,7 @@ describe("a print with no offers reads as it did before the teams' steps became 
       const ran = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts"), "next", "--project-dir", proj, "--scope", "bugfix"],
         { cwd: proj, encoding: "utf-8", env: ENV });
       const step = JSON.parse(ran.stdout.trim()) as Step;
-      const orchestrate = /run `(\S+ \S+aidlc-orchestrate\.ts) next/.exec(String(step.message))?.[1];
+      const orchestrate = /run `(bun (?:--config=\S+ --no-env-file )?\S+aidlc-orchestrate\.ts) next/.exec(String(step.message))?.[1];
       expect(orchestrate, JSON.stringify(step)).toBeDefined();
       expect(JSON.stringify(step).replaceAll(orchestrate!, "<orchestrate>")).toBe(JSON.stringify({
         narration: "I'll use the bugfix plan. What should I work on? Tell me in your own words and I'll start it.",

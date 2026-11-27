@@ -104,7 +104,7 @@ describe("a teammate opens solo work built from another machine", () => {
     // Follow along is the dispatcher's `engine status`: a copied project spells
     // the dispatcher `bun .claude/tools/aidlc.ts`, an installed one `aidlc`, and
     // both run this same route.
-    const follow = /^(?:bun \S+\/tools\/aidlc\.ts|aidlc) (engine status .*)$/.exec(choices[2].command)?.[1];
+    const follow = /^(?:bun (?:--config=\S+ --no-env-file )?\S+\/tools\/aidlc\.ts|aidlc) (engine status .*)$/.exec(choices[2].command)?.[1];
     expect(follow, choices[2].command).toBe(`engine status --space default --intent ${HOME_RECORD}`);
     const shown = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...follow!.split(" ")], {
       cwd: bob, env: { ...ENV, CLAUDE_PROJECT_DIR: bob, AIDLC_PROJECT_DIR: bob }, encoding: "utf-8",
@@ -205,7 +205,7 @@ describe("a teammate opens solo work built from another machine", () => {
     const picked = next(bob, chat, ["--pick", HOME_RECORD]);
     const select = /`([^`]* intent switch [^`]*)`/.exec(String(picked.message))?.[1];
     expect(select, JSON.stringify(picked)).toBeString();
-    const switched = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...select!.split(" ").slice(2)], {
+    const switched = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...select!.replace(/^bun (?:--config=\S+ --no-env-file )?\S+ /, "").split(" ")], {
       cwd: bob, env: { ...chat, CLAUDE_PROJECT_DIR: bob, AIDLC_PROJECT_DIR: bob }, encoding: "utf-8",
     });
     expect(switched.status, switched.stdout + switched.stderr).toBe(0);
@@ -225,7 +225,7 @@ describe("a teammate opens solo work built from another machine", () => {
     const chat = personsChat("chat-bob-2");
     const select = /`([^`]* intent switch [^`]*)`/.exec(String(next(bob, chat, ["--pick", HOME_RECORD]).message))?.[1];
     expect(select).toBeString();
-    const switched = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...select!.split(" ").slice(2)], {
+    const switched = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...select!.replace(/^bun (?:--config=\S+ --no-env-file )?\S+ /, "").split(" ")], {
       cwd: bob, env: { ...chat, CLAUDE_PROJECT_DIR: bob, AIDLC_PROJECT_DIR: bob }, encoding: "utf-8",
     });
     expect(switched.status, switched.stdout + switched.stderr).toBe(0);
@@ -271,7 +271,7 @@ describe("a teammate opens solo work built from another machine", () => {
     const chat = personsChat("chat-bob-again");
     const select = /`([^`]* intent switch [^`]*)`/.exec(String(next(again, chat, ["--pick", HOME_RECORD]).message))?.[1];
     expect(select).toBeString();
-    const switched = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...select!.split(" ").slice(2)], {
+    const switched = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), ...select!.replace(/^bun (?:--config=\S+ --no-env-file )?\S+ /, "").split(" ")], {
       cwd: again, env: { ...chat, CLAUDE_PROJECT_DIR: again, AIDLC_PROJECT_DIR: again }, encoding: "utf-8",
     });
     expect(switched.status, switched.stdout + switched.stderr).toBe(0);

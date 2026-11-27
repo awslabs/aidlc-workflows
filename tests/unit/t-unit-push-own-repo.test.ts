@@ -856,7 +856,7 @@ describe("a Unit on the workspace's own repository", () => {
     // A redo they ask for in words still runs.
     expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "take refunds back to Code Generation" }).status).toBe(0);
     const back = run(ORCH, ["report", "--result", "resumed", "--choice", "redo", "--target", "code-generation"], alice, chat);
-    const jump = /`(bun \S+aidlc-jump\.ts execute [^`]+)`/.exec(String(back.json?.message))?.[1];
+    const jump = /`(bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts execute [^`]+)`/.exec(String(back.json?.message))?.[1];
     expect(jump, back.out).toBeDefined();
     cpSync(AIDLC_SRC, join(alice, ".claude"), { recursive: true });
     const ran = spawnSync("bash", ["-c", bashLine(jump!)], { cwd: alice, encoding: "utf-8", env: chat });

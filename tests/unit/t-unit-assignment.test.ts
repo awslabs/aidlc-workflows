@@ -58,6 +58,7 @@ import {
   UTILITY,
 } from "../harness/team-build.ts";
 import { AT_THE_UNITS_GATE, soloAtTheUnitsGate } from "../harness/team-unit-replan.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
@@ -1326,7 +1327,7 @@ describe("after the share nothing is built at the lead's project until the lead 
     expect(board.kind, JSON.stringify(board)).toBe("print");
     const note = String(board.board_note);
     expect(note).toContain(
-      "when they ask to build a Unit left open here, run `bun .claude/tools/aidlc-unit.ts assign --here <unit> " +
+      `when they ask to build a Unit left open here, run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-unit.ts assign")} --here <unit> ` +
         `--request-file ${REQUEST_TEXT_DIR}/unit-assign.txt\``,
     );
     expect(note).not.toContain("assign <unit>=<team>");
@@ -1789,7 +1790,7 @@ describe("a command that moves no work leaves a record an earlier AI-DLC wrote a
     expect(field(before, "State Version")).toBe("9");
     const status = next(home.dir, ENV, ["--status"]);
     expect(String(status.board_note ?? ""), JSON.stringify(status).slice(0, 600)).toContain(
-      "when they ask to build a Unit left open here, run `bun .claude/tools/aidlc-unit.ts assign --here <unit> ",
+      `when they ask to build a Unit left open here, run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-unit.ts assign")} --here <unit> `,
     );
     expect(stateOf(home.dir)).toBe(before);
   });

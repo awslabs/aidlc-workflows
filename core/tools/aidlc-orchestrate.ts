@@ -6659,7 +6659,7 @@ function unitsNotShared(projectDir: string, target: { remote: string; branch: st
   const plan = relative(projectDir, unitDependencyPath(projectDir)).split("\\").join("/");
   const shown = Bun.spawnSync({
     cmd: ["git", "show", `refs/remotes/${target.remote}/${target.branch}:${plan}`],
-    cwd: projectDir, stdout: "pipe", stderr: "ignore",
+    cwd: projectDir, env: process.env, stdout: "pipe", stderr: "ignore",
   });
   if (shown.exitCode !== 0) return [];
   const there = parseBoltDag(new TextDecoder().decode(shown.stdout));

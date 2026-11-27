@@ -1297,7 +1297,7 @@ describe("at the home", () => {
     const said = hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-push-turned-down", prompt: "yes, take it back" });
     expect(said.status, said.out).toBe(0);
     const back = run(ORCH, ["report", "--result", "resumed", "--choice", "redo", "--target", "code-generation"], alice, chat);
-    const jump = /`(bun \S+aidlc-jump\.ts execute [^`]+)`/.exec(String(back.json?.message))?.[1];
+    const jump = /`(bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts execute [^`]+)`/.exec(String(back.json?.message))?.[1];
     expect(jump, back.out).toBeDefined();
     // The jump as the agent runs it, from the project's own tool tree.
     cpSync(AIDLC_SRC, join(alice, ".claude"), { recursive: true });
@@ -1491,7 +1491,7 @@ describe("a team's done Unit that the lead's Build and Test sends back", () => {
     expect(here.json?.notice, here.out).toBeUndefined();
     const builtHere = "refunds is built here now, on top of what alice merged. checkout-ui is built here now, on top of what alice merged.";
     const print = next(home.dir, chat, ["--stage", "code-generation", "--unit", "refunds"]);
-    const jump = /`(bun \S+aidlc-jump\.ts reopen [^`]+)`/.exec(String(print.message))?.[1];
+    const jump = /`(bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts reopen [^`]+)`/.exec(String(print.message))?.[1];
     expect(jump, String(print.message)).toContain("--units refunds,checkout-ui ");
     const guard = hook(home.dir, chat, { hook_event_name: "PreToolUse", session_id: session, tool_name: "Bash", tool_input: { command: jump! } });
     expect(guard.status, guard.out).toBe(0);
@@ -1842,7 +1842,7 @@ function redoJump(alice: string, chat: NodeJS.ProcessEnv): string {
   const ask = next(alice, chat);
   expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-turned-down");
   const redo = run(ORCH, ["report", "--result", "resumed", "--choice", "redo", "--target", "code-generation"], alice, chat);
-  const jump = /`(bun \S+aidlc-jump\.ts execute [^`]+)`/.exec(String(redo.json?.message))?.[1];
+  const jump = /`(bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts execute [^`]+)`/.exec(String(redo.json?.message))?.[1];
   expect(jump, redo.out).toBeDefined();
   cpSync(AIDLC_SRC, join(alice, ".claude"), { recursive: true });
   return jump!;

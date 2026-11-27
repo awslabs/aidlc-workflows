@@ -932,7 +932,7 @@ describe("the lead's words in a checkout that does not lead the work", () => {
   const wordAgain = (onYes: string, verb: string): string[] => {
     const again = new RegExp(`then \`([^\`]*aidlc-unit\\.ts ${verb}[^\`]*)\``).exec(onYes)?.[1];
     expect(again, onYes).toBeDefined();
-    const args = again!.split(" ").slice(2);
+    const args = again!.replace(/^bun (?:--config=\S+ --no-env-file )?\S+ /, "").split(" ");
     const at = args.indexOf("--project-dir");
     return at === -1 ? args : [...args.slice(0, at), ...args.slice(at + 2)];
   };

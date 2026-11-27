@@ -56,6 +56,7 @@ import {
   planRefOf,
 } from "../harness/team-build.ts";
 import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, teammateTakes } from "../harness/early-start.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
@@ -874,7 +875,7 @@ describe("a change to a shared input", () => {
 
   // The agent's way for the lead's answer to that line: the one Unit it names outright, else the one they mean.
   const routeFor = (unit: string | null): string => "When the person asks to send a Unit already done back to its builder, or to build it " +
-    `again here, run \`bun .claude/tools/aidlc-orchestrate.ts next --stage code-generation --unit ${unit ?? "<unit>"}\`` +
+    `again here, run \`${withCopyLaunchOptions(`bun .claude/tools/aidlc-orchestrate.ts next --stage code-generation --unit ${unit ?? "<unit>"}`)}\`` +
     `${unit === null ? ", with the name of the Unit they mean," : ""} and follow what it returns.`;
 
   const ROUTE_START = "send a Unit already done back to its builder";

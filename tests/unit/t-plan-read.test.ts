@@ -1390,7 +1390,7 @@ describe("a teammate's clone made before the planner's record reached the branch
     const labels = (step: Record<string, unknown>) => (step.choices as Array<{ label: string }>).map((choice) => choice.label);
     expect(labels(bare)).toEqual(labels(units));
     const command = (bare.choices as Array<{ command: string }>)[0].command;
-    const took = run(UNIT, command.replace(/^bun \S+aidlc-unit\.ts /, "").split(" ").map((arg) => arg.replace(/^'|'$/g, "")), bea, chat("bea-chat"));
+    const took = run(UNIT, command.replace(/^bun (?:--config=\S+ --no-env-file )?\S+aidlc-unit\.ts /, "").split(" ").map((arg) => arg.replace(/^'|'$/g, "")), bea, chat("bea-chat"));
     expect(took.status, took.out).toBe(0);
     expect(took.json?.taken).toBe(true);
   });
