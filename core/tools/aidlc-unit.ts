@@ -313,6 +313,7 @@ import {
   aidlcEngineCommand,
   aidlcInvocation,
   aidlcToolInvocation,
+  bunLaunchFlags,
   entrySkillInvocation,
   isCompiledExecutable,
   quoteCommandArgument,
@@ -11334,7 +11335,7 @@ function planBlobOf(pd: string, text: string): string {
 function runEngineUtility(projectDir: string, args: string[]): GitResult {
   const command = isCompiledExecutable()
     ? [process.execPath, "engine", ...args]
-    : [process.execPath, fileURLToPath(new URL("./aidlc-utility.ts", import.meta.url)), ...args];
+    : [process.execPath, ...bunLaunchFlags(), fileURLToPath(new URL("./aidlc-utility.ts", import.meta.url)), ...args];
   const result = spawnSync(command[0], [...command.slice(1), "--project-dir", projectDir], {
     encoding: "utf-8",
     env: process.env,

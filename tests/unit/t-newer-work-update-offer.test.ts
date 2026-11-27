@@ -20,6 +20,7 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { cleanupTeamBuild, cloneOf, git, HOME_RECORD, homeState, makeHome, run as teamRun, sharePlan, STATE } from "../harness/team-build.ts";
 
@@ -264,7 +265,7 @@ describe("work a newer AI-DLC wrote: installs AI-DLC does not update itself", ()
     const message = step.message ?? "";
     expect(message).toContain("This plan was set up with a newer AI-DLC, and this project has AI-DLC");
     expect(message).toContain("copied in by hand");
-    expect(message).toContain("`bun .claude/tools/aidlc.ts config --harness claude --from <that file>`");
+    expect(message).toContain(`\`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness claude --from <that file>")}\``);
     expect(message).toEndWith(" Then stop.");
   });
 
