@@ -63,6 +63,9 @@ import {
   repoNameProblem,
   repoNameRefusal,
   normalizeDriveLetter,
+  inertPath,
+  singleOrSyncUploadLinked,
+  singleOrSyncUploadLinkedArtifact,
   typedHarnessName,
   WORKSPACE_ENGINE_DIR,
   workspaceEngineFile,
@@ -72,6 +75,7 @@ import {
 export {
   ensureWorkspaceEngineFolder,
   entrySkillInvocation,
+  inertPath,
   normalizeDriveLetter,
   REQUEST_TEXT_DIR,
   REQUEST_TEXT_DIRS,
@@ -16629,7 +16633,7 @@ function readStableReviewArtifacts(
         contents.push({ ...entry, state: "not-file", identity: before });
         continue;
       }
-      if (before.nlink !== 1n) return null;
+      if (!singleOrSyncUploadLinkedArtifact(entry.path, before)) return null;
 
       const noFollow =
         typeof fsConstants.O_NOFOLLOW === "number"
@@ -16647,7 +16651,7 @@ function readStableReviewArtifacts(
       const openedIdentity = artifactFdStat(fd);
       if (
         !openedIdentity.isFile() ||
-        openedIdentity.nlink !== 1n ||
+        !singleOrSyncUploadLinkedArtifact(entry.path, openedIdentity) ||
         !sameArtifactIdentity(before, openedIdentity)
       ) return null;
       const openedReal = realpathSync(entry.path);
@@ -22730,12 +22734,12 @@ function sourceSnapshotPathBatches(
   return batches;
 }
 
-// Shape a caller-owned temporary index to the same source boundary used by the
-// fingerprint. The caller seeds and overlays the index first; this helper then
-// restores framework/dependency/cache/generated paths to HEAD and force-adds
-// ignored source candidates plus every explicitly registered path (including
-// binary source). Swarm uses the same helper before writing its immutable
-// Source Commit.
+// Shape a caller-owned temporary index to the fingerprint's source boundary,
+// less the files Git ignores and HEAD does not track. The caller seeds and
+// overlays the index first; this helper then restores framework/dependency/
+// cache/generated paths to HEAD and force-adds the walk's other source candidates
+// plus every explicitly registered path (including binary source). Swarm uses
+// the same helper before writing its immutable Source Commit.
 export interface SourceSnapshotIndexShape {
   externalSymlinkPaths: string[];
   includedRegularPaths: Set<string>;
@@ -22876,10 +22880,9 @@ export function shapeSourceSnapshotIndex(
     if (restored.status !== 0) return null;
   }
 
-  // Files the walk leaves out by name keep HEAD's version here too, so the
-  // snapshot holds exactly what the fingerprint binds. Regular files only: a
-  // symlink with such a name, or its deletion, still counts; a registered path
-  // is re-added below.
+  // Files the walk leaves out by name keep HEAD's version here too, as the
+  // fingerprint leaves them out. Regular files only: a symlink with such a
+  // name, or its deletion, still counts; a registered path is re-added below.
   const byName = sourceSnapshotNameExcludedPathspecs(repoDir, env, sourceIdentity.registeredSnapshotPaths);
   if (byName === null) return null;
   const byNameBatches = sourceSnapshotPathBatches(repoDir, byName);
@@ -22893,7 +22896,9 @@ export function shapeSourceSnapshotIndex(
     if (restored.status !== 0) return null;
   }
 
-  const forcePaths = new Set(sourceIdentity.snapshotPaths);
+  // No force-add past an ignore line: a path Git ignores, HEAD does not track and no registry names stays out (an embedded checkout goes on to bind's check).
+  const ignored = unclaimableIgnoredSourceKeys(repoDir, sourceIdentity.snapshotPaths.filter((path) => !sourceIdentity.embeddedGitPaths.includes(path)).map((path) => `\0${path}`), false);
+  const forcePaths = new Set(sourceIdentity.snapshotPaths.filter((path) => !ignored.has(`\0${path}`)));
   for (const path of sourceIdentity.registeredSnapshotPaths) {
     if (existsSync(join(repoDir, path))) {
       forcePaths.add(path);
@@ -22907,8 +22912,7 @@ export function shapeSourceSnapshotIndex(
     if (tracked.status !== 0) return null;
     if (tracked.stdout.length > 0) forcePaths.add(path);
   }
-  const sortedForcePaths = [...forcePaths].sort();
-  const forceBatches = sourceSnapshotPathBatches(repoDir, sortedForcePaths);
+  const forceBatches = sourceSnapshotPathBatches(repoDir, [...forcePaths].sort());
   if (forceBatches === null) return null;
   for (const batch of forceBatches) {
     const restored = spawnSync(
@@ -28557,7 +28561,7 @@ function plainProjectFile(projectDir: string, rel: string): boolean {
   try {
     const path = assertNoSymlinkInChainOrThrow(realpathSync(projectDir), rel);
     const stat = lstatSync(path, { throwIfNoEntry: false });
-    return stat === undefined || (stat.isFile() && stat.nlink === 1);
+    return stat === undefined || (stat.isFile() && singleOrSyncUploadLinked(path, stat));
   } catch {
     return false;
   }
@@ -41829,16 +41833,6 @@ function appendGuardPolicySetRow(
 }
 
 /** A bounded, human-readable list of changed paths. */
-// A path anyone can name may carry a line break or a control character. In a
-// line the person or the conductor reads it stays one inert line.
-export function inertPath(path: string): string {
-  return path.replace(
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: escaping them is the point
-    /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
-
 export function renderChangedPaths(paths: readonly string[]): string {
   const shown = paths.slice(0, CHANGE_CONTROL_MAX_LISTED_PATHS).map(inertPath);
   const more = paths.length - shown.length;
