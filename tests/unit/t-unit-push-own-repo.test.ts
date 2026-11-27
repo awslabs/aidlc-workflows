@@ -1243,6 +1243,48 @@ describe("a Unit on the workspace's own repository", () => {
   const committed = (host: string, rev: string): string[] =>
     git(host, ["diff-tree", "-r", "--no-commit-id", "--name-only", rev]).split("\n").filter(Boolean);
 
+  // git's push.default=upstream pushes a branch onto the branch it tracks, and
+  // the Unit's branch starts at main: every push of the Unit names its own branch.
+  const tipOn = (host: string, branch: string): string =>
+    spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: host, encoding: "utf-8" }).stdout.trim();
+  test("with push.default=upstream, the Unit's push goes on its own branch with its record, main stays where it was, and the branch tracks its own", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    git(alice, ["config", "push.default", "upstream"]);
+    builtHere(alice, "refunds", "refunds.ts");
+    const mainTip = git(home.remote, ["rev-parse", "refs/heads/main"]);
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(mainTip);
+    expect(tipOn(home.remote, "refunds")).toBe(git(alice, ["rev-parse", "refunds"]));
+    expect(prFiles(home.remote, "main", "refunds")).toEqual(["src/refunds.ts"]);
+    expect(committed(home.remote, "refunds").every((path) => path.startsWith("aidlc/"))).toBe(true);
+    expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
+    expect(String(pushed.json?.notice)).toStartWith("Pushed branch refunds in the repo. Get it merged your usual way.");
+    expect(String(pushed.json?.notice)).toContain(recordWent("refunds"));
+  });
+
+  test("with push.default=upstream, bringing main into a pushed Unit pushes it on its own branch, and main stays where it was", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    git(alice, ["config", "push.default", "upstream"]);
+    builtHere(alice, "refunds", "refunds.ts");
+    const mainBefore = git(home.remote, ["rev-parse", "refs/heads/main"]);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(mainBefore);
+    const mainTip = leadCommits(home, "main", "OPS.md");
+    const chat = personsChat("t-unit-own-repo-upstream-main");
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-own-repo-upstream-main",
+      prompt: "please bring main into my refunds branch" }).status).toBe(0);
+    const merged = run(UNIT, ["push", "--merge-main"], alice, chat);
+    expect(merged.status, merged.out).toBe(0);
+    expect(String(merged.json?.notice)).toBe("Merged origin/main into refunds in the repo and pushed refunds.");
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(mainTip);
+    expect(tipOn(home.remote, "refunds")).toBe(git(alice, ["rev-parse", "refunds"]));
+    expect(spawnSync("git", ["merge-base", "--is-ancestor", mainTip, "refs/heads/refunds"], { cwd: home.remote }).status).toBe(0);
+    expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
+  });
+
   // Main moved under a Unit built here: the lead's own commit of the Unit's file.
   function mainMovedHere() {
     const home = oneRepoTeams();
