@@ -13775,7 +13775,7 @@ function sendBuildRecord(pd: string, remote: string, branch: string, unit: strin
   }
   const head = git(pd, ["rev-parse", "HEAD"]).stdout.trim();
   if (head === before) return { line: null, went: false };
-  const pushed = git(pd, ["push", remote, branch]);
+  const pushed = git(pd, ["push", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
   if (pushed.ok) {
     return { line: [`AI-DLC's record of ${unit} went with it, in a commit of its own.`, ...practicesLeftOut(pd, unit)].join(" "), went: true };
   }
@@ -14144,6 +14144,7 @@ function pushUnit(args: string[], projectDir?: string,
         leavesNothing: () => repo !== "." ||
           (dotStart !== null && (headInByContent(dir, integration) === true || earlierUnitTakenIn(pd, build, dir, integration))),
         fromHere: true,
+        track: false,
       });
       if (fromHere) {
         if (repo !== "." || dotStart !== null) startedHere.add(repo);
@@ -14258,7 +14259,10 @@ function pushUnit(args: string[], projectDir?: string,
     // AI-DLC did not push and this build is on top of stays among its heads.
     const prior = git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branch}^{commit}`]).stdout.trim();
     const lease = leases.get(repo);
-    const pushed = git(dir, ["push", "-u", ...(lease === undefined ? [] : [`--force-with-lease=refs/heads/${branch}:${lease}`]), remote, branch]);
+    // Named in full on both sides, here, for the record and at the catch-up:
+    // with push.default=upstream git pushes a bare name onto the branch it tracks.
+    const pushed = git(dir, ["push", "-u", ...(lease === undefined ? [] : [`--force-with-lease=refs/heads/${branch}:${lease}`]), remote,
+      `refs/heads/${branch}:refs/heads/${branch}`]);
     if (!pushed.ok && replace) {
       saveMark();
       fail(`The push of ${unit} in ${name} was refused: ${pushRefusal(pushed.stderr)}. Nothing was retried. ${newBranchWay(`${branch}-2`, true)}${whereNow()}`);
@@ -15105,7 +15109,7 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
       continue;
     }
     const before = git(dir, ["rev-parse", "--short", `refs/remotes/${entry.remote}/${branch}`]).stdout.trim();
-    const pushed = git(dir, ["push", "-q", entry.remote, branch]);
+    const pushed = git(dir, ["push", "-q", entry.remote, `refs/heads/${branch}:refs/heads/${branch}`]);
     if (mergedHere.includes(name)) mergedHere.splice(mergedHere.indexOf(name), 1);
     if (!pushed.ok) {
       const alone = git(dir, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).stdout.trim() === "1";
