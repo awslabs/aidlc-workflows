@@ -20,7 +20,13 @@ import {
   requireVersion,
 } from "./aidlc-channel.ts";
 import { resolvedReleaseSettings } from "./aidlc-machine-config.ts";
-import { typedHarnessName } from "./aidlc-runtime-paths.ts";
+import {
+  dotenvLoaded,
+  isCompiledExecutable,
+  LAUNCHED_WITHOUT_CONFIG_ENV,
+  setByDotenvFile,
+  typedHarnessName,
+} from "./aidlc-runtime-paths.ts";
 
 export type ReleaseAsset = {
   name: string;
@@ -110,11 +116,26 @@ export class ReleaseUnavailableError extends Error {
     readonly code?:
       | "preview-api-required"
       | "preview-unpublished"
-      | "preview-list-too-large",
+      | "preview-list-too-large"
+      | "transport-failure",
   ) {
     super(message);
     this.name = "ReleaseUnavailableError";
   }
+}
+
+// The line after a download that could not connect, when the guard dropped a project dotenv file's certificate
+// switch: the download checked certificates there, and --ca-bundle is how a network that looks inside secure
+// connections is trusted.
+// The drop happens in the process Bun loaded the files into: this one, or the dispatcher that started this tool
+// with --no-env-file (it says so in LAUNCHED_WITHOUT_CONFIG_ENV, as it does for doctor).
+export function projectTlsSwitchNote(error: unknown): string | null {
+  const dropped = !isCompiledExecutable() &&
+    (dotenvLoaded() || process.env[LAUNCHED_WITHOUT_CONFIG_ENV] === "1") &&
+    setByDotenvFile("NODE_TLS_REJECT_UNAUTHORIZED");
+  return error instanceof ReleaseUnavailableError && error.code === "transport-failure" && dropped
+    ? "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>."
+    : null;
 }
 
 export class ReleaseDownloadSizeError extends Error {
@@ -578,7 +599,8 @@ async function fetchBytes(
           signal: controller.signal,
           ...(headers ? { headers } : {}),
           ...(proxy ? { proxy } : {}),
-          ...(caBundle ? { tls: { ca: readFileSync(caBundle) } } : {}),
+          // From the environment as it stands: Bun 1.3.8 keeps the switch it read at start after the guard drops a project file's.
+          tls: { rejectUnauthorized: process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", ...(caBundle ? { ca: readFileSync(caBundle) } : {}) },
         });
       } catch (error) {
         if (
@@ -590,7 +612,7 @@ async function fetchBytes(
             `${redact(current)} timed out after ${reportedTimeoutMs}ms`,
           );
         }
-        throw new ReleaseUnavailableError(`${redact(current)} transport failure`);
+        throw new ReleaseUnavailableError(`${redact(current)} transport failure`, "transport-failure");
       }
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       const location = response.headers.get("location");

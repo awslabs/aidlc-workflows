@@ -2635,7 +2635,7 @@ async function updateCommand(argv: string[]): Promise<CommandResult> {
       state.state === "unavailable" ||
       state.state === "offline"
     ) {
-      return failure(state.message, EXIT.unavailable);
+      return failure(state.message, EXIT.unavailable, state.remediation);
     }
     if (state.state === "disabled") {
       return failure(state.message, EXIT.failure);

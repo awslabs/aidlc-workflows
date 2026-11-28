@@ -2715,7 +2715,8 @@ function delegatedProjectDir(args: readonly string[]): string | undefined {
 }
 
 // The child always gets the launch's options, so whether this dispatcher ran
-// without them (and the folder's bunfig.toml with it) is handed down for doctor.
+// without them (and the folder's bunfig.toml with it) is handed down for doctor
+// and for the release client's line after a failed download.
 function withLaunchedWithoutConfig(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { [LAUNCHED_WITHOUT_CONFIG_ENV]: _inherited, ...rest } = env;
   return launchedWithConfig() ? rest : { ...rest, [LAUNCHED_WITHOUT_CONFIG_ENV]: "1" };

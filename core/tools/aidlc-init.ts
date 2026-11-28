@@ -111,6 +111,7 @@ import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
 import {
   acquireCopyRuntime,
   copyRuntimeUrl,
+  projectTlsSwitchNote,
   releaseCopyRuntimeAsset,
   releaseHostLabel,
   ReleaseUnavailableError,
@@ -15318,7 +15319,7 @@ export async function main(
         downloadFailed ? `${lead}; the download failed: ${safeMessage}\n  ${offline}` : `${lead}\n  ${offline}`,
         downloadFailed ? EXIT.unavailable : EXIT.integrity,
         downloadFailed
-          ? undefined
+          ? projectTlsSwitchNote(error) ?? undefined
           : configRerunAsking(
             input,
             projectDir,

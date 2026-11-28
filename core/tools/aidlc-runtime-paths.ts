@@ -45,9 +45,14 @@ import { fileURLToPath } from "node:url";
 // engine's own namespace, the host tools' names that steer where it reads,
 // writes or runs, and the names through which a program the engine starts is
 // told to run another (git and the ssh it starts, a Bun or Node child, the
-// loader every child goes through, the editor git falls back to). The engine
+// loader every child goes through, the editor git falls back to) or which
+// certificates to trust. The engine
 // starts those programs with its own environment, so a name left in would hand
 // a file of the repository's to git, to ssh or to a sensor's compiler. The
+// proxy names are not dropped, so a project's .env can still name one: with the
+// certificate check and the trust settled a proxy routes a download but cannot
+// change it, and a company proxy is often named in the shell and a project's
+// .env alike. The
 // person's application names (an AWS profile, a database
 // URL, whatever their tests need) stay as the shell had them, so a command the
 // engine runs for them sees the same environment their terminal does. Two
@@ -73,15 +78,19 @@ const DOTENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm;
 // Names the engine reads as its own, or that the host tools use to tell it
 // where the project, the person's settings or a plugin is (a host hands a hook
 // its plugin's folder as CLAUDE_PLUGIN_ROOT or as PLUGIN_ROOT with no prefix,
-// and plugin sync runs the compose script of every folder so named); then the
+// and plugin sync runs the compose script of every folder so named), or hand a
+// hook its input (Kiro IDE's USER_PROMPT, which the adapter takes before stdin); then the
 // names that tell a program the engine starts what else to run: every `GIT_` name (its
 // configuration, its helpers' folder, its ssh, askpass, diff, editor and pager
 // programs, the repository it reads), ssh's askpass, Bun's and Node's own
 // options and module path, the package registry a `bunx` sensor installs
 // from, the loader's preload and library path, the file a bash script reads
-// before it runs, and the editor git falls back to.
+// before it runs, and the editor git falls back to; then the switch that turns
+// certificate checks off, the files that name the certificates a connection
+// trusts, and the configuration every OpenSSL-linked program (the ssh git
+// starts) loads at start, which can name a library for it to load.
 const DOTENV_GUARDED =
-  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|PLUGIN_ROOT$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH)$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
 // Declarations only the host makes: kept even when a file names them.
 const DOTENV_HOST_ONLY = /^AIDLC_(?:UNATTENDED$|INTERNAL_)/i;
 
@@ -112,7 +121,7 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 }
 
 /**
- * Remove from `env` every AI-DLC, host-tool or program-starting name the
+ * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
  * folder's dotenv files assign (DOTENV_GUARDED), host-only declarations
  * excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
@@ -205,7 +214,9 @@ export function bunLaunchOptionWords(words: readonly string[], at: number): numb
 
 // The variable the dispatcher sets for a Bun child it starts when it was itself
 // started without a copy launch's `--config=` (the child always gets the
-// options, so only the dispatcher knows); doctor reads it. Set or removed for
+// options, so only the dispatcher knows); doctor reads it, and so does the line
+// after a failed download that says a project file's certificate switch was not
+// used (projectTlsSwitchNote in aidlc-release.ts). Set or removed for
 // every child, so no value from a `.env` or the shell stands.
 export const LAUNCHED_WITHOUT_CONFIG_ENV = "AIDLC_INTERNAL_LAUNCHED_WITHOUT_CONFIG";
 
