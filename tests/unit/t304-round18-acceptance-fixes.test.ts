@@ -966,6 +966,33 @@ describe("t304 copied projection configuration", () => {
     }
   }, 120_000);
 
+  // A project .env that switches certificate checks off is not taken for AI-DLC's own downloads. When a download
+  // then fails to connect, the person is told the file's switch was not used and what to pass instead; a download
+  // that works says nothing of it.
+  test("a download that fails to connect says the project .env switch for certificate checks was not used", async () => {
+    const project = configuredFullCopy();
+    writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    writeFileSync(join(project, ".env"), "NODE_TLS_REJECT_UNAUTHORIZED=0\n");
+    const args = ["config", "project", "--mcp", "defaults", "--yes", "--download"];
+    const failed = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" } });
+    expect(failed.status, failed.stdout + failed.stderr).toBe(3);
+    expect(failed.stdout).toContain("the download failed:");
+    expect(fixLine(failed.stdout)).toBe(
+      "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>.",
+    );
+    expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
+
+    const release = releaseServer(OTHER_VERSION);
+    try {
+      const worked = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH } });
+      expect(worked.status, worked.stdout + worked.stderr).toBe(0);
+      expect(worked.stdout + worked.stderr).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+      expect(frameworkVersionOf(project)).toBe(OTHER_VERSION);
+    } finally {
+      release.stop();
+    }
+  }, 180_000);
+
   test("adding a harness to a copied project fetches that harness", async () => {
     const project = fullCopyProject();
     const release = releaseServer(AIDLC_VERSION);
