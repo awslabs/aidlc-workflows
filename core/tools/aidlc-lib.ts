@@ -28021,40 +28021,6 @@ export interface UnitsRepoChange {
   removed: string[];
 }
 
-export function unitsRepoChange(
-  projectDir: string,
-  stateContent: string,
-  intent?: string,
-  space?: string,
-): UnitsRepoChange | null {
-  if (parseCheckboxes(stateContent).find((box) => box.slug === "units-generation")?.state !== "completed") return null;
-  const events = readAuditShardEvents(projectDir, intent, space);
-  const approval = sortAttemptEvents(events.filter((row) =>
-    row.event === "STAGE_COMPLETED" && auditBlockField(row.block, "Stage") === "units-generation")).at(-1);
-  if (approval === undefined) return null;
-  const current = intentRepos(projectDir, intent, space);
-  const approved = new Set(current);
-  // A row in the same second on another shard counts as after the approval.
-  for (const row of sortAttemptEvents(events.filter((candidate) =>
-    candidate.event === "INTENT_REPOS_CHANGED" && !attemptEventDefinitelyBefore(candidate, approval))).reverse()) {
-    // The workspace's own row: the work covered that folder before, so the Units' repos did not change by it.
-    if (auditBlockField(row.block, "Listed At") === ".") continue;
-    for (const name of parseRefsList(auditBlockField(row.block, "Added") ?? "")) approved.delete(name);
-    for (const name of parseRefsList(auditBlockField(row.block, "Removed") ?? "")) approved.add(name);
-  }
-  const before = [...approved].sort();
-  const added = current.filter((name) => !approved.has(name));
-  const removed = before.filter((name) => !current.includes(name));
-  if (added.length === 0 && removed.length === 0) return null;
-  const change = { approvedAt: approval.timestamp, approved: before, current, added, removed };
-  const accepted = unitsRepoChangeAcceptance(change, "");
-  return events.some((row) =>
-      row.event === "CHANGE_ACCEPTED" && auditBlockField(row.block, "Checkpoint") === accepted.checkpoint &&
-      auditBlockField(row.block, "Recorded") === accepted.recorded && auditBlockField(row.block, "Current") === accepted.current)
-    ? null
-    : change;
-}
-
 function repoChangeWords(change: UnitsRepoChange): string {
   const names = (repos: string[]): string => repos.length === 1 ? repos[0] : `${repos.slice(0, -1).join(", ")} and ${repos.at(-1)}`;
   return [
@@ -35679,7 +35645,8 @@ export type SwarmSourceMergeChain =
     };
 
 export type SwarmSourceOpeningFingerprint =
-  | { state: "invalid"; reason: string }
+  // `baseline`: the stage-start record's state, when that is what cannot be read.
+  | { state: "invalid"; reason: string; baseline?: Exclude<SourceBaselineResult["state"], "ready"> }
   | {
       state: "ready";
       fingerprint: string;
@@ -35814,6 +35781,7 @@ export function currentSwarmSourceOpeningFingerprint(
     return {
       state: "invalid",
       reason: "current source baseline is unavailable for the opening aggregate link",
+      baseline: baseline.state,
     };
   }
   return {
@@ -36010,10 +35978,16 @@ export function currentSwarmSourceMergeChain(
     }
     start = end;
   }
+  // A first link that opened from the main checkout as it was, because the
+  // record of what the stage started from could not be read there (the
+  // CHANGE_ACCEPTED row STAGE_START_UNAVAILABLE in aidlc-swarm-source.ts names),
+  // stands whatever that record reads as now.
+  const unchecked = openingPrevious !== null && openingRow !== null &&
+    keptChange("(stage start unavailable)", openingPrevious, openingRow);
   // The opening link was checked against the stage baseline as it stood then:
   // a repo that joined the work after that landing (withRepoBaselineAdditions
   // reads its INTENT_REPOS_CHANGED row) does not move it.
-  const opening = currentSwarmSourceOpeningFingerprint(
+  const opening = unchecked ? null : currentSwarmSourceOpeningFingerprint(
     projectDir,
     slug,
     intent,
@@ -36021,10 +35995,13 @@ export function currentSwarmSourceMergeChain(
     allRows.filter((row) =>
       row.event !== "INTENT_REPOS_CHANGED" || openingRow === null || !attemptEventDefinitelyBefore(openingRow, row)),
   );
-  if (opening.state === "invalid") {
+  // Lost on this machine (a fresh clone, a teammate's), the record proves
+  // nothing against a first link that was checked where it was made.
+  if (opening?.state === "invalid" && opening.baseline !== "missing") {
     return opening;
   }
   if (
+    opening?.state === "ready" &&
     openingPrevious !== opening.fingerprint &&
     !(openingPrevious !== null && openingRow !== null && keptChange(opening.fingerprint, openingPrevious, openingRow))
   ) {

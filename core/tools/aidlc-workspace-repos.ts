@@ -5,7 +5,22 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, lstatSync, readFileSync, realpathSync, existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
-import { isoTimestamp, repoDir, repoIsWorkspace, sessionsDir, writeFileAtomic } from "./aidlc-lib.ts";
+import {
+  attemptEventDefinitelyBefore,
+  auditBlockField,
+  intentRepos,
+  isoTimestamp,
+  parseCheckboxes,
+  parseRefsList,
+  readAuditShardEvents,
+  repoDir,
+  repoIsWorkspace,
+  sessionsDir,
+  sortAttemptEvents,
+  type UnitsRepoChange,
+  unitsRepoChangeAcceptance,
+  writeFileAtomic,
+} from "./aidlc-lib.ts";
 import { readWorkspaceRepos, reposManifestPath } from "./aidlc-workspace-manifest.ts";
 
 // The checkouts repos.json and repos.local.json place at a path of their own.
@@ -174,4 +189,38 @@ export function reposManifestListsOnlyAddedWorkspace(projectDir: string): boolea
   }
   const manifest = readWorkspaceRepos(projectDir).manifest;
   return manifest !== null && manifest.repos.length > 0 && manifest.repos.every((repo) => repoIsWorkspace(projectDir, repo.name));
+}
+
+export function unitsRepoChange(
+  projectDir: string,
+  stateContent: string,
+  intent?: string,
+  space?: string,
+): UnitsRepoChange | null {
+  if (parseCheckboxes(stateContent).find((box) => box.slug === "units-generation")?.state !== "completed") return null;
+  const events = readAuditShardEvents(projectDir, intent, space);
+  const approval = sortAttemptEvents(events.filter((row) =>
+    row.event === "STAGE_COMPLETED" && auditBlockField(row.block, "Stage") === "units-generation")).at(-1);
+  if (approval === undefined) return null;
+  const current = intentRepos(projectDir, intent, space);
+  const approved = new Set(current);
+  // A row in the same second on another shard counts as after the approval.
+  for (const row of sortAttemptEvents(events.filter((candidate) =>
+    candidate.event === "INTENT_REPOS_CHANGED" && !attemptEventDefinitelyBefore(candidate, approval))).reverse()) {
+    // The workspace's own row: the work covered that folder before, so the Units' repos did not change by it.
+    if (auditBlockField(row.block, "Listed At") === ".") continue;
+    for (const name of parseRefsList(auditBlockField(row.block, "Added") ?? "")) approved.delete(name);
+    for (const name of parseRefsList(auditBlockField(row.block, "Removed") ?? "")) approved.add(name);
+  }
+  const before = [...approved].sort();
+  const added = current.filter((name) => !approved.has(name));
+  const removed = before.filter((name) => !current.includes(name));
+  if (added.length === 0 && removed.length === 0) return null;
+  const change = { approvedAt: approval.timestamp, approved: before, current, added, removed };
+  const accepted = unitsRepoChangeAcceptance(change, "");
+  return events.some((row) =>
+      row.event === "CHANGE_ACCEPTED" && auditBlockField(row.block, "Checkpoint") === accepted.checkpoint &&
+      auditBlockField(row.block, "Recorded") === accepted.recorded && auditBlockField(row.block, "Current") === accepted.current)
+    ? null
+    : change;
 }

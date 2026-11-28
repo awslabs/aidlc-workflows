@@ -338,7 +338,6 @@ import {
   governedGuardPolicy,
   noteUnitsReposAsked,
   recordAcceptedChanges,
-  unitsRepoChange,
   unitsRepoChangeAcceptance,
   unitsRepoChangeQuestion,
   unitsReposAskPassedOver,
@@ -847,7 +846,7 @@ import {
   UPDATE_MESSAGE_KEY,
   updateCommitAbout,
 } from "./aidlc-workspace-manifest.ts";
-import { noteReposManifestOffered, reposManifestListsOnlyAddedWorkspace, reposManifestOffered } from "./aidlc-workspace-repos.ts";
+import { noteReposManifestOffered, reposManifestListsOnlyAddedWorkspace, reposManifestOffered, unitsRepoChange } from "./aidlc-workspace-repos.ts";
 import {
   builtFromAnotherMachine,
   catchUpAsk,

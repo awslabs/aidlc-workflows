@@ -173,7 +173,7 @@ import {
   stagingLeftByThisRun,
   takeStagingLeftLines,
 } from "./aidlc-workspace-sync.ts";
-import { noteReposManifestWritten } from "./aidlc-workspace-repos.ts";
+import { noteReposManifestWritten, unitsRepoChange } from "./aidlc-workspace-repos.ts";
 import {
   composedPluginNames,
   copilotCliTrust,
@@ -435,7 +435,6 @@ import {
   governedGuardPolicy,
   recordAcceptedChanges,
   repoBaselineAdditionField,
-  unitsRepoChange,
   unitsRepoChangeAcceptance,
   resolveProjectDir,
   setActiveIntentCursor,
@@ -578,7 +577,7 @@ import {
   parseRulesLevels,
   pluginRulesRecords,
   refreshRulesCopy,
-  sayRulesPlacement,
+  sayAtNextStep,
   noPluginListLine,
   personaTwinRels,
   projectDiffPlan,
@@ -1904,7 +1903,7 @@ async function handlePluginSync(projectDir: string, pluginRoot: string | undefin
     rulesLines.push(...pluginSyncRules(projectDir, item.root));
   }
   refreshRulesCopy(projectDir);
-  sayRulesPlacement(projectDir, rulesLines);
+  sayAtNextStep(projectDir, rulesLines);
 
   process.stdout.write(`plugin sync complete: ${composePaths.length} plugin(s)\n${rulesLines.map((line) => `${line}\n`).join("")}`);
 }
