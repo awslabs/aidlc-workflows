@@ -1285,6 +1285,47 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
   });
 
+  // A team's first Unit in a space of its own is pushed and not merged: its
+  // space's rules are only on that Unit's branch, so the team's next take,
+  // back on main, goes there first.
+  test("a teammate back on main after their team's first Unit is pushed: the next take switches them to where their team's rules are, and its first step starts", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    git(alice, ["switch", "-q", "main"]);
+    const took = run(UNIT, ["take", "checkout-ui", "--plan", fixtureIntentId8(alice, undefined, "default"), "--from", home.remote], alice);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toStartWith("Your team's rules are only on the refunds branch until refunds is merged into main, " +
+      "so I've switched you to that branch to build checkout-ui. checkout-ui is yours. You build it in the payments space under your team's rules,");
+    expect(git(alice, ["branch", "--show-current"])).toBe("refunds");
+    const step = next(alice);
+    expect(step.kind, JSON.stringify(step).slice(0, 500)).toBe("run-stage");
+    expect(JSON.stringify(step)).not.toContain("Cannot load required stage rule");
+  });
+
+  test("the same take where git will not switch them: it stops with git's words and the way on, and nothing is taken", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    git(alice, ["switch", "-q", "main"]);
+    // A file of theirs where the Unit's branch has one: git refuses the switch.
+    mkdirSync(join(alice, "src"), { recursive: true });
+    writeFileSync(join(alice, "src", "refunds.ts"), "my own notes\n");
+    const refused = run(UNIT, ["take", "checkout-ui", "--plan", fixtureIntentId8(alice, undefined, "default"), "--from", home.remote], alice);
+    expect(refused.status, refused.out).not.toBe(0);
+    const said = String(refused.json?.error);
+    expect(said).toStartWith("I couldn't start checkout-ui yet: your team's rules are only on the refunds branch until refunds is merged " +
+      "into main, and git wouldn't switch you there (\"");
+    expect(said).toMatch(/"\)\. Once that is sorted, run git switch refunds and ask me again: \S+ take checkout-ui\.$/);
+    expect(git(alice, ["branch", "--show-current"])).toBe("main");
+    expect(readFileSync(join(alice, "src", "refunds.ts"), "utf-8")).toBe("my own notes\n");
+    expect(tipOn(home.remote, "refunds")).not.toBe("");
+    expect(spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/aidlc/claims/${fixtureIntentId8(home.dir)}/checkout-ui`],
+      { cwd: home.remote }).status).not.toBe(0);
+  });
+
   // Main moved under a Unit built here: the lead's own commit of the Unit's file.
   function mainMovedHere() {
     const home = oneRepoTeams();
