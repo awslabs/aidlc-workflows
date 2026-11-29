@@ -315,7 +315,7 @@ describe("no line about the team's record at a stopping point", () => {
     finishBuild(record);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice), pushed.out).toContain("Pushed branch refunds");
+    expect(String(pushed.json?.notice), pushed.out).toContain("I pushed refunds");
     expect(String(pushed.json?.notice)).not.toMatch(CHECK_IN_SAID);
     expect(pushed.out).not.toContain("own folder");
   });

@@ -284,7 +284,7 @@ describe("a turn-down at a team's build", () => {
     finishBuild(record);
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
-    expect(String(again.json?.notice)).toStartWith("Pushed branch refunds in checkout-api.");
+    expect(String(again.json?.notice)).toStartWith("I pushed refunds on its own branch in checkout-api.");
     expect(String(again.json?.notice)).not.toContain("stays turned down");
   });
 });

@@ -663,7 +663,7 @@ describe("a Unit on the workspace's own repository", () => {
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
     const said = String(pushed.json?.notice);
-    expect(said).toStartWith("Pushed branch refunds in the repo.");
+    expect(said).toStartWith("I pushed refunds on its own branch; get it merged the way your team usually does.");
     expect(said).toContain(besideLine("lib/refund.ts", label));
     expect(said).not.toContain("add-repo");
     expect(committed(home.remote, "refunds~1")).toEqual(["src/refunds.ts"]);
@@ -1095,7 +1095,7 @@ describe("a Unit on the workspace's own repository", () => {
   test("the next Unit's branch starts from the lead's main after the one before was squashed with a review commit on its pull request", () => {
     const { home, alice, pushed } = nextAfterReviewedMerge("squash");
     onlyItsOwn(home, pushed);
-    expect(String(pushed.json?.notice)).toContain("You're on checkout-ui now in the repo. Switch back to refunds any time.");
+    expect(String(pushed.json?.notice)).toContain("You're on that branch now, and you can switch back to refunds any time.");
     // Their earlier branch is as their push left it.
     expect(git(alice, ["log", "--format=%s", "-1", "refunds"])).toBe("refunds: AI-DLC's record");
   });
@@ -1160,7 +1160,7 @@ describe("a Unit on the workspace's own repository", () => {
     builtHere(alice, "refunds", "refunds.ts");
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain("Switch back to helper any time.");
+    expect(String(pushed.json?.notice)).toContain("you can switch back to helper any time.");
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"])).toContain("my helper");
   });
 
@@ -1238,8 +1238,8 @@ describe("a Unit on the workspace's own repository", () => {
   // commit after the Unit's code, AI-DLC's own message, or the person's own
   // with its first line as it is and the record named in its body, so a rule
   // their code commit meets the record meets too.
-  const recordWent = (unit: string): string =>
-    `AI-DLC's record of ${unit} went with it, in a commit of its own.`;
+  const recordWent = (): string =>
+    "AI-DLC's notes on the work went with it, in a commit of their own.";
   const committed = (host: string, rev: string): string[] =>
     git(host, ["diff-tree", "-r", "--no-commit-id", "--name-only", rev]).split("\n").filter(Boolean);
 
@@ -1260,8 +1260,8 @@ describe("a Unit on the workspace's own repository", () => {
     expect(prFiles(home.remote, "main", "refunds")).toEqual(["src/refunds.ts"]);
     expect(committed(home.remote, "refunds").every((path) => path.startsWith("aidlc/"))).toBe(true);
     expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
-    expect(String(pushed.json?.notice)).toStartWith("Pushed branch refunds in the repo. Get it merged your usual way.");
-    expect(String(pushed.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toStartWith("I pushed refunds on its own branch; get it merged the way your team usually does.");
+    expect(String(pushed.json?.notice)).toContain(recordWent());
   });
 
   test("with push.default=upstream, bringing main into a pushed Unit pushes it on its own branch, and main stays where it was", () => {
@@ -1629,7 +1629,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(recorded.filter((path) => path.includes("/.aidlc-"))).toEqual([]);
     expect(git(alice, ["status", "--porcelain", "--", "aidlc/spaces/default"])).toBe("M aidlc/spaces/default/memory/team.md");
     expect(git(alice, ["status", "--porcelain", "--", "aidlc/spaces/payments"])).toBe("");
-    expect(String(pushed.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toContain(recordWent());
     // Their change to the lead's record stays uncommitted; aidlc/ is AI-DLC's record, so the line names no change of theirs.
     expect(String(pushed.json?.notice)).not.toContain("your other changes are still yours");
   });
@@ -1672,7 +1672,7 @@ describe("a Unit on the workspace's own repository", () => {
     const record = builtInClone(clone, home, "refunds", "refunds.ts");
     const pushed = run(UNIT, ["push"], clone);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toContain(recordWent());
     ownOnly(record, clone, committed(home.remote, "refunds"));
     seedsAsLaid(clone);
     mergeLeadRecord();
@@ -1922,7 +1922,7 @@ describe("a Unit on the workspace's own repository", () => {
       finishBuild(record);
       const pushed = run(UNIT, ["push"], alice);
       expect(pushed.status, pushed.out).toBe(0);
-      expect(String(pushed.json?.notice)).toContain("You're on refunds now in the repo. Switch back to main any time.");
+      expect(String(pushed.json?.notice)).toContain("You're on that branch now, and you can switch back to main any time.");
       if (merged) mergeOnHost(home.remote, "refunds", "merge");
       const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-1" };
       expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "chat-1", prompt: "/aidlc" }).status).toBe(0);
@@ -1952,7 +1952,7 @@ describe("a Unit on the workspace's own repository", () => {
     writeFileSync(join(alice, "src", "refunds.ts"), 'export const built = "refunds, fixed";\n');
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
-    expect(String(again.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(again.json?.notice)).toContain(recordWent());
     const sent = shownAt(home.remote, "refunds", relative(alice, trackedLog(record)));
     const rows = rowsOf(trackedLog(record));
     expect(sent.replace(/\r\n/g, "\n")).toBe(readFileSync(trackedLog(record), "utf-8").replace(/\r\n/g, "\n"));
@@ -2083,7 +2083,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(pushed.status, pushed.out).toBe(0);
     const said = String(pushed.json?.notice);
     expect(said).toContain("did not take the result of refunds");
-    expect(said).toContain("Switch back to main any time.");
+    expect(said).toContain("you can switch back to main any time.");
     expect(said).not.toContain("AI-DLC's record of refunds");
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"])).toBe("refunds: fixture");
     const tracked = (): string => git(alice, ["status", "--porcelain", "--untracked-files=no"]);
@@ -2113,8 +2113,8 @@ describe("a Unit on the workspace's own repository", () => {
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
     const said = String(again.json?.notice);
-    expect(said).toContain("You're on refunds now in the repo.");
-    expect(said).toContain(recordWent("refunds"));
+    expect(said).toContain("You're on that branch now");
+    expect(said).toContain(recordWent());
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"]).split("\n")).toEqual(["refunds: AI-DLC's record", "refunds: fixture"]);
     expect(git(alice, ["rev-parse", "main"])).toBe(mainBefore);
     expect(git(alice, ["branch", "--show-current"])).toBe("refunds");
@@ -2156,7 +2156,7 @@ describe("a Unit on the workspace's own repository", () => {
     approvedForItsPush(record);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toContain(recordWent());
     rmSync(theirs);
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-again" };
     const { detail, repo } = sendAgain(alice, chat, "chat-again");
@@ -2187,7 +2187,7 @@ describe("a Unit on the workspace's own repository", () => {
     approvedForItsPush(record);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toContain(recordWent());
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"]).split("\n")).toEqual(["refunds: AI-DLC's record", "refunds: fixture"]);
     mergeOnHost(home.remote, "refunds", "merge");
     const bob = cloneOf(home.remote, "bob");
@@ -2210,7 +2210,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(pushed.status, pushed.out).toBe(0);
     const said = String(pushed.json?.notice);
     expect(said).toContain("before your take could be");
-    expect(said).toContain(recordWent("refunds"));
+    expect(said).toContain(recordWent());
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"]).split("\n")).toEqual(["refunds: AI-DLC's record", "refunds: fixture"]);
   });
 
@@ -2252,14 +2252,14 @@ describe("a Unit on the workspace's own repository", () => {
     const pushed = run(UNIT, ["push"], wen);
     expect(pushed.status, pushed.out).toBe(0);
     const said = String(pushed.json?.notice);
-    expect(said).toEndWith(`${recordWent("refunds")} ${practiceLeft("aidlc/spaces/default/memory/team.md")}`);
+    expect(said).toEndWith(`${recordWent()} ${practiceLeft("aidlc/spaces/default/memory/team.md")}`);
     expect(said.split("The practice you kept").length, said).toBe(2);
     expect(git(wen, ["status", "--porcelain"])).toBe("M aidlc/spaces/default/memory/team.md");
     // The next push of the same Unit, the file unchanged since: not said again.
     writeFileSync(join(wen, "src", "refunds.ts"), 'export const built = "refunds, fixed";\n');
     const again = run(UNIT, ["push"], wen);
     expect(again.status, again.out).toBe(0);
-    expect(String(again.json?.notice)).toContain(recordWent("refunds"));
+    expect(String(again.json?.notice)).toContain(recordWent());
     expect(String(again.json?.notice)).not.toContain("The practice you kept");
   });
 
@@ -2273,7 +2273,7 @@ describe("a Unit on the workspace's own repository", () => {
     const pushed = run(UNIT, ["push"], wen);
     expect(pushed.status, pushed.out).toBe(0);
     const said = String(pushed.json?.notice);
-    expect(said).toEndWith(`${recordWent("refunds")} ${practiceLeft("aidlc/spaces/default/memory/project.md")}`);
+    expect(said).toEndWith(`${recordWent()} ${practiceLeft("aidlc/spaces/default/memory/project.md")}`);
     expect(said).not.toContain("memory/team.md");
   });
 
@@ -2296,13 +2296,13 @@ describe("a Unit on the workspace's own repository", () => {
     const pushed = run(UNIT, ["push"], clone);
     expect(pushed.status, pushed.out).toBe(0);
     const said = String(pushed.json?.notice);
-    expect(said).toContain(recordWent("refunds"));
+    expect(said).toContain(recordWent());
     expect(said).not.toContain("The practice you kept");
     expect(git(clone, ["status", "--porcelain", "--", "aidlc/spaces/default/memory/team.md"])).toBe("?? aidlc/spaces/default/memory/team.md");
     expect(readFileSync(join(clone, "aidlc", "spaces", "default", "memory", "team.md"), "utf-8")).toContain("Test pages without a real browser");
   });
 
-  const OTHER_CHANGES = "; your other changes are still yours, uncommitted.";
+  const OTHER_CHANGES = "; your other changes are still yours, uncommitted,";
   // AI-DLC's install as each teammate's `aidlc config` leaves it in their clone: uncommitted.
   function configured(dir: string, harness: string): string {
     const result = spawnSync(process.execPath, [
@@ -2322,7 +2322,7 @@ describe("a Unit on the workspace's own repository", () => {
       builtHere(alice, "refunds", "refunds.ts");
       const pushed = run(UNIT, ["push"], alice);
       expect(pushed.status, pushed.out).toBe(0);
-      expect(String(pushed.json?.notice)).toContain("You're on refunds now in the repo. Switch back to main any time.");
+      expect(String(pushed.json?.notice)).toContain("You're on that branch now, and you can switch back to main any time.");
       expect(String(pushed.json?.notice)).not.toContain("your other changes are still yours");
       expect(git(alice, ["status", "--porcelain"])).toBe(install);
       if (harness !== "codex") return;
@@ -2599,7 +2599,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(readFileSync(join(dana, "README.md"), "utf-8")).toBe("README.md\nmy edit\n");
     expect(git(dana, ["status", "--porcelain", "--", "README.md"])).toBe("M README.md");
     // Already on the Unit's branch, the push moves nothing, so it names no change of theirs (whereNowLine).
-    expect(String(pushed.json?.notice)).toBe("Pushed branch reporting in the repo. Get it merged your usual way. AI-DLC's record of reporting went with it, in a commit of its own.");
+    expect(String(pushed.json?.notice)).toBe("I pushed reporting on its own branch; get it merged the way your team usually does. AI-DLC's notes on the work went with it, in a commit of their own.");
   });
 
   test("kept by a file of theirs with the Unit's files already written where they were kept: the early take again carries them onto the Unit's branch", () => {
@@ -2811,7 +2811,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(home.remote, ["show", "reporting:src/reporting.ts"])).toBe("export const report = 1;");
     expect(git(dana, ["branch", "--show-current"])).toBe("reporting");
     expect(git(dana, ["rev-parse", "main"])).toBe(mine);
-    expect(String(pushed.json?.notice)).toContain("Pushed branch reporting in the repo. Get it merged your usual way.");
+    expect(String(pushed.json?.notice)).toContain("I pushed reporting on its own branch; get it merged the way your team usually does.");
   });
 
   test("kept by a file of theirs in a chat: the agent's note hands over the early take again, and that command switches them once the file is moved", () => {
@@ -2867,7 +2867,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(pushed.status, pushed.out).toBe(0);
     // Nothing else of theirs is left out of git here, so the line that asks them to check in is not said, and nothing
     // is said to be still theirs: the record this push commits is AI-DLC's.
-    expect(String(pushed.json?.notice)).toEndWith(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toEndWith(recordWent());
     expect(String(pushed.json?.notice)).not.toContain(TEAMMATES_SEE);
     expect(String(pushed.json?.notice)).not.toContain("your other changes are still yours");
     const sent = claimPayload(home.remote, fixtureIntentId8(home.dir), "refunds") as {
@@ -2960,7 +2960,7 @@ describe("a Unit on the workspace's own repository", () => {
       .toEqual(["PAY-7 refund handler for the checkout totals", "PAY-7 refund handler for the checkout totals"]);
     expect(git(home.remote, ["log", "-1", "--format=%b", "refunds"])).toBe("AI-DLC's record of refunds.");
     expect(git(alice, ["rev-parse", "refunds"])).toBe(git(home.remote, ["rev-parse", "refunds"]));
-    expect(String(pushed.json?.notice)).toEndWith(recordWent("refunds"));
+    expect(String(pushed.json?.notice)).toEndWith(recordWent());
   });
 
   // A host rule on the record's files, as a GitLab push rule on file names or a
@@ -2995,7 +2995,7 @@ describe("a Unit on the workspace's own repository", () => {
       "  esac\ndone\nexit 0\n");
     chmodSync(scan, 0o755);
   }
-  const WAY_ON = "Get it merged your usual way.";
+  const WAY_ON = "get it merged the way your team usually does.";
 
   test("a send again after their Not now holds no way-on to merge, so the look after the merge says only what is still true", () => {
     const home = oneRepoTeams();
@@ -3014,7 +3014,7 @@ describe("a Unit on the workspace's own repository", () => {
     squashInto(home.remote, "main", "refunds");
     git(alice, ["fetch", "-q", "origin"]);
     const look = next(alice, chat);
-    expect(look.change_notices, JSON.stringify(look)).toEqual(["Pushed branch refunds in the repo. AI-DLC's record of refunds went with it, in a commit of its own."]);
+    expect(look.change_notices, JSON.stringify(look)).toEqual(["I pushed refunds on its own branch. AI-DLC's notes on the work went with it, in a commit of their own."]);
   });
 
   test("a send again that carries a new commit of the Unit's code says the way-on to merge, as a push of new code does", () => {
@@ -3238,7 +3238,7 @@ describe("a Unit on the workspace's own repository", () => {
         // Against the Unit's commit the file still holds AI-DLC's part alone beside it.
         expect(workToCommit(alice).paths).not.toContain(".gitignore");
         // git refuses their own switch back over that part, so the way back is not offered.
-        expect(said).toContain("You're on refunds now in the repo. AI-DLC's record of refunds went with it");
+        expect(said).toContain("You're on that branch now. AI-DLC's notes on the work went with it");
         expect(spawnSync("git", ["switch", "-q", "main"], { cwd: alice, encoding: "utf-8" }).status).not.toBe(0);
       });
     }
@@ -3599,7 +3599,7 @@ describe("a Unit on the workspace's own repository", () => {
     builtWithRootFiles(alice, "refunds", "refunds.ts", { ".gitignore": appended(IGNORES) });
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain("You're on refunds now in the repo. Switch back to main any time.");
+    expect(String(pushed.json?.notice)).toContain("You're on that branch now, and you can switch back to main any time.");
     expect(git(home.remote, ["show", "refunds:.gitignore"])).toEndWith(`# END AI-DLC:gitignore\n${IGNORES.trim()}`);
     expect(git(alice, ["status", "--porcelain"])).toBe("");
   });
@@ -3618,7 +3618,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(pushed.status, pushed.out).toBe(0);
     expect(`${git(home.remote, ["show", "refunds:.gitignore"])}\n`).toBe(`${head}${IGNORES}`);
     expect(git(alice, ["status", "--porcelain", "--", ".gitignore"])).toBe("M .gitignore");
-    expect(String(pushed.json?.notice)).not.toContain("Switch back to main any time.");
+    expect(String(pushed.json?.notice)).not.toContain("switch back to main any time.");
   });
 
   for (const top of [true, false]) {
@@ -3632,7 +3632,7 @@ describe("a Unit on the workspace's own repository", () => {
       const pushed = run(UNIT, ["push"], alice);
       expect(pushed.status, pushed.out).toBe(0);
       const said = String(pushed.json?.notice);
-      expect(said).toContain("Switch back to main any time.");
+      expect(said).toContain("you can switch back to main any time.");
       expect(git(home.remote, ["show", "refunds:.gitignore"])).not.toContain("*.log");
       if (top) {
         expect(git(home.remote, ["show", "refunds:.gitignore"])).toEndWith(IGNORES.trim());
@@ -3659,7 +3659,7 @@ describe("a Unit on the workspace's own repository", () => {
       const pushed = run(UNIT, ["push"], alice);
       expect(pushed.status, pushed.out).toBe(0);
       const said = String(pushed.json?.notice);
-      expect(said).toContain("You're on refunds now in the repo; your other changes are still yours, uncommitted. Switch back to main any time.");
+      expect(said).toContain("You're on that branch now; your other changes are still yours, uncommitted, and you can switch back to main any time.");
       const sent = git(home.remote, ["show", "refunds:NOTES.md"]);
       expect(sent).not.toContain("mine");
       if (apart) expect(sent).toEndWith("refunds: a line of the Unit's");
@@ -3722,7 +3722,7 @@ describe("a teammate's build of work that lists the workspace beside its first r
     const { own, built, pushed, planned, shop } = teammateBuilds((own) => [{ repo: "billing", path: "lib/refund.ts" }, { repo: own, path: "src/refunds.ts" }]);
     expect(built).toEqual(["billing", own].sort());
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain(`Pushed branch refunds in billing and ${own}.`);
+    expect(String(pushed.json?.notice)).toContain(`I pushed refunds on its own branch in billing and ${own};`);
     expect(String(pushed.json?.notice)).not.toContain("was not in the lead's plan");
     expect(String(pushed.json?.notice)).not.toContain("your other changes are still yours");
     expect(git(shop, ["log", "--format=%s", "--name-only", "main..refunds"])).toContain("src/refunds.ts");
@@ -3737,7 +3737,7 @@ describe("a teammate's build of work that lists the workspace beside its first r
     const { own, pushed } = teammateBuilds((own) => [{ repo: "billing", path: "lib/refund.ts" }, { repo: own, path: "src/refunds.ts" }],
       (dir) => `${dir[0].toLowerCase()}${dir.slice(1)}`);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain(`Pushed branch refunds in billing and ${own}.`);
+    expect(String(pushed.json?.notice)).toContain(`I pushed refunds on its own branch in billing and ${own};`);
     expect(String(pushed.json?.notice)).not.toContain("your other changes are still yours");
   });
 

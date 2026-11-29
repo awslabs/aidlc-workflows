@@ -104,7 +104,7 @@ describe("a Unit branch on its remote ahead of the person's", () => {
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
     expect(String(pushed.json?.notice)).toStartWith("refunds on origin in billing had a commit on top of yours (\"Merge branch 'main' " +
-      "into refunds\"), so I brought it into your refunds here first. Pushed branch refunds in checkout-api and billing.");
+      "into refunds\"), so I brought it into your refunds here first. I pushed refunds on its own branch in checkout-api and billing;");
     expect(git(hosts.billing, ["merge-base", "--is-ancestor", onTop, "refunds"])).toBe("");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe("export const refund = 2;");
   });
@@ -189,7 +189,7 @@ describe("a Unit branch on its remote ahead of the person's", () => {
     expect(String(refused.json?.error)).toContain("unit push --merge-main` to bring it in");
     const yes = run(UNIT, ["push", "--merge-main"], alice);
     expect(yes.status, yes.out).toBe(0);
-    expect(String(yes.json?.notice)).toStartWith("Merged origin/refunds into refunds in billing. Pushed branch refunds in checkout-api and billing.");
+    expect(String(yes.json?.notice)).toStartWith("Merged origin/refunds into refunds in billing. I pushed refunds on its own branch in checkout-api and billing;");
     expect(git(hosts.billing, ["merge-base", "--is-ancestor", suggestion, "refunds"])).toBe("");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe(lines("A2", "E").trim());
     expect(readAuditShardEvents(alice).filter((row) => row.event === "UNIT_PUSHED").length).toBe(2);
@@ -278,7 +278,7 @@ describe("a Unit branch on its remote ahead of the person's", () => {
     codeGeneratedAgain(alice);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toStartWith("Pushed branch refunds in checkout-api and billing.");
+    expect(String(pushed.json?.notice)).toStartWith("I pushed refunds on its own branch in checkout-api and billing;");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe("export const refund = 2;");
   });
 });
@@ -297,7 +297,7 @@ describe("the replace of a pushed Unit branch", () => {
     const short = git(join(alice, "billing"), ["rev-parse", "--short", before]);
     expect(String(replaced.json?.notice)).toContain(`Pushed branch refunds in billing in place of the build pushed there before (it was at ${short}).`);
     // Said for checkout-api's plain push only; the replaced branch goes on as it was.
-    expect(String(replaced.json?.notice)).toContain(`(it was at ${short}). Get it merged in checkout-api your usual way.`);
+    expect(String(replaced.json?.notice)).toContain(`(it was at ${short}). Get it merged in checkout-api the way your team usually does.`);
     // The build replaced is still in this clone, by the commit the line names.
     expect(spawnSync("git", ["cat-file", "-e", `${short}^{commit}`], { cwd: join(alice, "billing") }).status).toBe(0);
   });
@@ -339,7 +339,7 @@ describe("the replace of a pushed Unit branch", () => {
     codeGenerated(alice, record);
     const pushed = run(UNIT, ["push", "--replace"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toStartWith("Pushed branch refunds in checkout-api and billing. Get it merged your usual way.");
+    expect(String(pushed.json?.notice)).toStartWith("I pushed refunds on its own branch in checkout-api and billing; get it merged the way your team usually does.");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe("export const refund = 1;");
   });
 

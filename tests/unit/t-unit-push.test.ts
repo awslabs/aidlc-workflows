@@ -131,8 +131,8 @@ describe("the push", () => {
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
     expect(pushed.json?.notice).toBe(
-      "Pushed branch refunds in checkout-api and billing. Get it merged your usual way. You're on refunds now in " +
-        "checkout-api and billing; your other changes are still yours, uncommitted. Switch back to main any time.",
+      "I pushed refunds on its own branch in checkout-api and billing; get it merged the way your team usually does. You're on that branch now in " +
+        "checkout-api and billing; your other changes are still yours, uncommitted, and you can switch back to main any time.",
     );
     expect(git(hosts["checkout-api"], ["ls-tree", "-r", "--name-only", "refunds"]).split("\n")).toEqual(["README.md", "src/refunds.ts"]);
     // On the Unit's branch, as their own hands would put them; their note came along, uncommitted.
@@ -165,7 +165,7 @@ describe("the push", () => {
     expect(pushed.status, pushed.out).toBe(0);
     const unlisted = (repo: string): string => `Pushed branch refunds in ${repo}, but git could not list the files of that commit ` +
       '(git says "fatal: not a tree object"), so refunds\'s result is not sent. Say when to send it again.';
-    expect(pushed.json?.notice).toBe(`${unlisted("checkout-api")} ${unlisted("billing")} Get it merged your usual way. ` +
+    expect(pushed.json?.notice).toBe(`${unlisted("checkout-api")} ${unlisted("billing")} Get it merged the way your team usually does. ` +
       "You're on refunds now in checkout-api and billing. Switch back to main any time.");
     expect((recordAt(home, "refunds")?.json as { result?: unknown } | undefined)?.result).toBeUndefined();
     expect(JSON.stringify(next(alice))).not.toContain("Its last push did not go through.");
@@ -187,9 +187,9 @@ describe("the push", () => {
     expect(pushed.json?.notice, pushed.out).toBeUndefined();
     const step = next(alice, chat);
     const said = ((step.change_notices ?? []) as string[]).join(" ");
-    expect(said, JSON.stringify(step).slice(0, 800)).toContain("Pushed branch refunds in checkout-api and billing.");
+    expect(said, JSON.stringify(step).slice(0, 800)).toContain("I pushed refunds on its own branch in checkout-api and billing;");
     expect(said).not.toContain(TEAMMATES_SEE);
-    expect(JSON.stringify(next(alice, chat))).not.toContain("Pushed branch refunds");
+    expect(JSON.stringify(next(alice, chat))).not.toContain("I pushed refunds");
   });
 
   test("a file that held their own uncommitted change when the Unit was taken: only the Unit's change goes, theirs stays theirs", () => {
@@ -455,7 +455,7 @@ describe("the push", () => {
     expect(String(ask.question)).toContain("It changed checkout-api and billing.");
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toStartWith("Pushed branch refunds in checkout-api and billing.");
+    expect(String(pushed.json?.notice)).toStartWith("I pushed refunds on its own branch in checkout-api and billing;");
     expect(git(hosts["checkout-api"], ["show", "refunds:src/refunds.ts"])).toBe("export const refunds = 1;");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe("export const refund = 1;");
     // What the lead's checks read names the repos, where the lead's project finds the files; the team's own record is as written.
@@ -500,7 +500,7 @@ describe("the push", () => {
     codeGenerated(alice, record);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toStartWith("Pushed branch refunds in checkout-api.");
+    expect(String(pushed.json?.notice)).toStartWith("I pushed refunds on its own branch in checkout-api;");
     expect(String(pushed.json?.notice)).toContain("lib/refund.ts in billing is not in the commit: billing's .gitignore leaves it out.");
     expect(git(billing, ["branch", "--show-current"])).toBe("main");
     expect(spawnSync("git", ["rev-parse", "--verify", "--quiet", "refs/heads/refunds"], { cwd: hosts.billing }).status).not.toBe(0);
@@ -608,7 +608,7 @@ describe("the push", () => {
     expect(String(badName.json?.error)).toStartWith('"feature/..refunds" is not a branch name git takes, so nothing was pushed.');
     const pushed = run(UNIT, ["push", "--branch", "feature/refunds"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toStartWith("Pushed branch feature/refunds in checkout-api and billing.");
+    expect(String(pushed.json?.notice)).toStartWith("I pushed refunds on the branch feature/refunds in checkout-api and billing;");
     expect(git(hosts.billing, ["log", "-1", "--format=%s", "feature/refunds"])).toBe("refunds: fixture");
     // The branch the refused push made under the Unit's name is the one renamed, as their own hands would.
     expect(spawnSync("git", ["rev-parse", "--verify", "--quiet", "refs/heads/refunds"], { cwd: join(alice, "billing") }).status).not.toBe(0);
@@ -619,7 +619,7 @@ describe("the push", () => {
     writeFileSync(join(alice, "billing", "lib", "refund.ts"), "export const refund = 2;\n");
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
-    expect(String(again.json?.notice)).toStartWith("Pushed branch feature/refunds in");
+    expect(String(again.json?.notice)).toStartWith("I pushed refunds on the branch feature/refunds in");
     expect(git(hosts.billing, ["show", "feature/refunds:lib/refund.ts"])).toBe("export const refund = 2;");
   });
 
@@ -862,10 +862,10 @@ describe("the push", () => {
     expect(pushed.status, pushed.out).toBe(0);
     const notice = String(pushed.json?.notice);
     expect(notice).toStartWith(
-      "Pushed branch refunds in checkout-api and billing. checkout-api's host says: Create a pull request for 'refunds' on GitHub " +
+      "I pushed refunds on its own branch in checkout-api and billing. checkout-api's host says: Create a pull request for 'refunds' on GitHub " +
         "by visiting: https://github.com/owner/checkout-api/pull/new/refunds\nbilling's host says: Create a pull request for " +
         "'refunds' on GitHub by visiting: https://github.com/owner/billing/pull/new/refunds\n" +
-        "You're on refunds now in checkout-api and billing. Switch back to main any time.",
+        "You're on that branch now in checkout-api and billing, and you can switch back to main any time.",
     );
     // Not the repo's alerts, nothing of the claim's push, none of git's own lines.
     for (const absent of ["vulnerabilities", "claim/", "refs/aidlc", "-host-", "[new branch]", "set up to track"]) expect(notice).not.toContain(absent);
@@ -874,7 +874,7 @@ describe("the push", () => {
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
     expect(String(again.json?.notice)).toBe(
-      "Pushed branch refunds in checkout-api and billing. Get it merged your usual way.",
+      "I pushed refunds on its own branch in checkout-api and billing; get it merged the way your team usually does.",
     );
   });
 
@@ -886,8 +886,8 @@ describe("the push", () => {
     expect(pushed.status, pushed.out).toBe(0);
     const notice = String(pushed.json?.notice);
     expect(notice).toStartWith(
-      "Pushed branch checkout-api in checkout-api and billing. checkout-api's host says: Create a pull request for 'checkout-api' " +
-        "on GitHub by visiting: https://github.com/owner/checkout-api/pull/new/checkout-api\nGet it merged in billing your usual way.",
+      "I pushed refunds on the branch checkout-api in checkout-api and billing. checkout-api's host says: Create a pull request for 'checkout-api' " +
+        "on GitHub by visiting: https://github.com/owner/checkout-api/pull/new/checkout-api\nGet it merged in billing the way your team usually does.",
     );
     expect(notice).not.toContain("vulnerabilities");
   });
@@ -901,8 +901,8 @@ describe("the push", () => {
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
     expect(pushed.json?.notice).toBe(
-      "Pushed branch refunds in checkout-api and billing. Get it merged your usual way. You're on refunds now in " +
-        "checkout-api and billing. Switch back to main any time.",
+      "I pushed refunds on its own branch in checkout-api and billing; get it merged the way your team usually does. You're on that branch now in " +
+        "checkout-api and billing, and you can switch back to main any time.",
     );
   });
 
@@ -920,8 +920,8 @@ describe("the push", () => {
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
     expect(again.json?.notice).toBe(
-      "Pushed branch refunds in checkout-api and billing. billing's host says: Create a pull request for 'refunds' on GitHub by " +
-        `visiting: https://github.com/owner/billing/pull/new/refunds\nGet it merged in checkout-api your usual way.`,
+      "I pushed refunds on its own branch in checkout-api and billing. billing's host says: Create a pull request for 'refunds' on GitHub by " +
+        `visiting: https://github.com/owner/billing/pull/new/refunds\nGet it merged in checkout-api the way your team usually does.`,
     );
   });
 
@@ -940,11 +940,11 @@ describe("the push", () => {
     const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "gitlab-chat" };
     const pushed = run(UNIT, ["push", "--branch", "feature/refunds"], alice, chat);
     expect(pushed.status, pushed.out).toBe(0);
-    const said = ((next(alice, chat).change_notices ?? []) as string[]).find((line) => line.startsWith("Pushed branch")) ?? "";
+    const said = ((next(alice, chat).change_notices ?? []) as string[]).find((line) => line.startsWith("I pushed ")) ?? "";
     expect(said).toBe(
-      "Pushed branch feature/refunds in checkout-api. Its host says: To create a merge request for feature/refunds, visit: " +
+      "I pushed refunds on the branch feature/refunds in checkout-api. Its host says: To create a merge request for feature/refunds, visit: " +
         "https://gitlab.example.invalid/team/checkout-api/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature%2Frefunds\n" +
-        `You're on feature/refunds now in checkout-api. Switch back to main any time.`,
+        `You're on that branch now in checkout-api, and you can switch back to main any time.`,
     );
     expect(said).not.toMatch(/\bPR\b|pull request/i);
     // A review fix pushed again, with the merge request open: GitLab's link to it.
@@ -952,7 +952,7 @@ describe("the push", () => {
     const again = run(UNIT, ["push"], alice);
     expect(again.status, again.out).toBe(0);
     expect(again.json?.notice).toBe(
-      "Pushed branch feature/refunds in checkout-api. Its host says: View merge request for feature/refunds: " +
+      "I pushed refunds on the branch feature/refunds in checkout-api. Its host says: View merge request for feature/refunds: " +
         `https://gitlab.example.invalid/team/checkout-api/-/merge_requests/12`,
     );
   });
@@ -1078,8 +1078,8 @@ describe("the push", () => {
     expect(git(billing, ["branch", "--show-current"])).toBe("refunds");
     expect(git(billing, ["rev-parse", "main"])).toBe(mine);
     expect(git(billing, ["status", "--porcelain"])).toBe("");
-    expect(String(pushed.json?.notice)).toContain("Pushed branch refunds in checkout-api and billing. Get it merged your usual way. " +
-      "You're on refunds now in checkout-api and billing. Switch back to main any time.");
+    expect(String(pushed.json?.notice)).toContain("I pushed refunds on its own branch in checkout-api and billing; get it merged the way your team usually does. " +
+      "You're on that branch now in checkout-api and billing, and you can switch back to main any time.");
   });
 
   test("on a detached HEAD at a commit of theirs holding the Unit's file: the push carries it onto its branch as committed", () => {

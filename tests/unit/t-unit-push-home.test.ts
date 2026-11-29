@@ -945,7 +945,7 @@ describe("at the home", () => {
     expect(removed.status, removed.out).toBe(0);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice), pushed.out).toStartWith("Pushed branch refunds in the repo.");
+    expect(String(pushed.json?.notice), pushed.out).toStartWith("I pushed refunds on its own branch;");
     expect(git(home.remote, ["ls-tree", "-r", "--name-only", "refunds"]).split("\n")).toContain("src/refunds.ts");
     expect(git(join(alice, "vendor"), ["status", "--porcelain"])).toBe("");
     expect(spawnSync("git", ["rev-parse", "--verify", "refs/heads/refunds"], { cwd: vendorHost }).status).not.toBe(0);
