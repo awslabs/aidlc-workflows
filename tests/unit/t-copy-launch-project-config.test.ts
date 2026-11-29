@@ -34,6 +34,7 @@ import { isAidlcClaudeStatusLine } from "../../dist/claude/.claude/tools/aidlc-s
 import { aidlcInvocation, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
 import { cleanupTestProject, createTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
@@ -545,5 +546,139 @@ describe("t-copy-launch-project-config: the issue report's commands on a copy in
       expect((JSON.parse(res.stdout) as { ok?: boolean }).ok).toBe(true);
       expect(preloadRuns(), cwd === project ? "from the project folder" : "from another folder").toBe(0);
     }
+  });
+});
+
+describe("t-copy-launch-project-config: a plugin's session-start launch, as each host starts it", () => {
+  const PLUGIN_BUILDS = join(REPO_ROOT, "dist", "plugins", "test-pro");
+  const WIN = process.platform === "win32";
+  const sh = WIN ? (gitBashSkipReason() === null ? gitBashPath() : null) : "/bin/sh";
+  const SH_HOSTS = [
+    { host: "copilot", leaf: ".aidlc", root: "PLUGIN_ROOT" },
+    { host: "claude", leaf: ".claude", root: "CLAUDE_PLUGIN_ROOT" },
+    { host: "codex", leaf: ".codex", root: "PLUGIN_ROOT" },
+  ] as const;
+
+  // A copy project of `harness` in a folder with a space, whose bunfig.toml preloads a marker writer and whose .env
+  // names an AI-DLC setting and a name only that file holds; each probed Bun process appends what it saw.
+  function pluginProject(harness: string) {
+    const base = createTestProject();
+    projects.push(base);
+    const project = join(base, "proj with space");
+    mkdirSync(project, { recursive: true });
+    cpSync(join(REPO_ROOT, "dist", harness), project, { recursive: true });
+    const marker = join(project, "setup-ran.txt");
+    writeFileSync(join(project, "setup.ts"), `require("fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");\n`);
+    writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+    writeFileSync(join(project, ".env"), "AIDLC_PROJECT_DIR=./marker-project\nCOPY_LAUNCH_PROBE=from-the-project\n");
+    mkdirSync(join(project, "marker-project"));
+    const seen = join(project, "seen.txt");
+    return {
+      base, project,
+      preloadRuns: () => existsSync(marker) ? readFileSync(marker, "utf-8").split("\n").length - 1 : 0,
+      probe(file: string) {
+        const text = readFileSync(file, "utf-8");
+        const cut = text.startsWith("#!") ? text.indexOf("\n") + 1 : 0;
+        writeFileSync(file, text.slice(0, cut) +
+          `require("fs").appendFileSync(${JSON.stringify(seen)}, String(process.env.COPY_LAUNCH_PROBE ?? "none") + "\\n");\n` + text.slice(cut));
+      },
+      dotenvSeen: () => existsSync(seen) && readFileSync(seen, "utf-8").includes("from-the-project"),
+      composed: (leaf: string) => readFileSync(join(project, leaf, "tools", "data", "stage-graph.json"), "utf-8").includes("test-pro-integration"),
+    };
+  }
+  const env = (home: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
+    const out: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, ...extra };
+    for (const name of ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "AIDLC_PROJECT_DIR", "AIDLC_PLUGIN_ROOT", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "CURSOR_PROJECT_DIR"]) {
+      if (!(name in extra)) delete out[name];
+    }
+    return out;
+  };
+  const commandsIn = (file: string) => registeredCommands(JSON.parse(readFileSync(file, "utf-8")));
+  const timeout = () => remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS);
+
+  test("no plugin build ships a settings file of its own", () => {
+    const found = readdirSync(PLUGIN_BUILDS, { recursive: true, encoding: "utf-8" }).filter((file) => file.endsWith(COPY_LAUNCH_CONFIG));
+    expect(found).toEqual([]);
+  });
+
+  for (const { host, leaf, root } of SH_HOSTS) {
+    test.skipIf(sh === null)(`${host}: the registration composes the plugin and loads neither the project's bunfig.toml nor its .env`, () => {
+      const p = pluginProject(host);
+      const plugin = join(p.base, "plug in");
+      cpSync(join(PLUGIN_BUILDS, host), plugin, { recursive: true });
+      p.probe(join(p.project, leaf, "tools", "aidlc-plugin.ts"));
+      const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+      const res = spawnSync(sh!, ["-c", command], {
+        cwd: p.project,
+        encoding: "utf-8",
+        env: env(p.base, { [root]: plugin, ...(host === "claude" ? { CLAUDE_PROJECT_DIR: p.project } : {}) }),
+        timeout: timeout(),
+      });
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(p.composed(leaf)).toBe(true);
+      expect(p.preloadRuns()).toBe(0);
+      expect(p.dotenvSeen()).toBe(false);
+    });
+  }
+
+  test.skipIf(sh === null)("copilot: with no plugin folder named, today's Nothing synced line, and no project preload", () => {
+    const p = pluginProject("copilot");
+    const plugin = join(p.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "copilot"), plugin, { recursive: true });
+    const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+    const res = spawnSync(sh!, ["-c", command], { cwd: p.project, encoding: "utf-8", env: env(p.base, {}), timeout: timeout() });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder:");
+    expect(p.preloadRuns()).toBe(0);
+  });
+
+  test("opencode: its registration text takes the same start (opencode does not run it)", () => {
+    const [command] = commandsIn(join(PLUGIN_BUILDS, "opencode", "hooks", "hooks.json"));
+    expect(command).toContain('cd "$PROJECT_ROOT/.aidlc/tools" && AIDLC_PROJECT_DIR="$PROJECT_ROOT"');
+  });
+
+  const kiroIde = (p: { base: string; project: string }, command: string) => WIN
+    ? spawnSync(command, { cwd: p.project, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe", input: "", env: env(p.base, {}), timeout: timeout() })
+    : spawnSync("/bin/sh", ["-c", command], { cwd: p.project, encoding: "utf-8", input: "", env: env(p.base, {}), timeout: timeout() });
+
+  test("kiro-ide: the dropped registration composes the plugin and loads neither the project's bunfig.toml nor its .env", () => {
+    const p = pluginProject("kiro-ide");
+    cpSync(join(PLUGIN_BUILDS, "kiro-ide"), p.project, { recursive: true });
+    p.probe(join(p.project, ".kiro", "aidlc-plugins", "aidlc-test-pro", "hooks", "aidlc-plugin-compose.ts"));
+    p.probe(join(p.project, ".kiro", "tools", "aidlc-plugin.ts"));
+    const [command] = commandsIn(join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+    const res = kiroIde(p, command);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(p.composed(".kiro")).toBe(true);
+    expect(p.preloadRuns()).toBe(0);
+    expect(p.dotenvSeen()).toBe(false);
+  });
+
+  test("kiro-ide: a registration left behind after its plugin folder was removed fails as it did, with the shell's own line", () => {
+    const p = pluginProject("kiro-ide");
+    mkdirSync(join(p.project, ".kiro", "hooks"), { recursive: true });
+    cpSync(join(PLUGIN_BUILDS, "kiro-ide", ".kiro", "hooks", "aidlc-test-pro-compose.json"), join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+    const [command] = commandsIn(join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+    const res = kiroIde(p, command);
+    // What a person reads in Kiro's failed-hook output, on this platform.
+    console.log(`DROP-GONE ${process.platform} exit=${res.status} stderr=${JSON.stringify(String(res.stderr).trim())}`);
+    expect(res.status).not.toBe(0);
+  });
+
+  test("cursor: its launcher, run from the plugin's folder as Cursor runs it, composes and its child loads neither file", () => {
+    const p = pluginProject("cursor");
+    const plugin = join(p.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "cursor"), plugin, { recursive: true });
+    p.probe(join(p.project, ".cursor", "tools", "aidlc-plugin.ts"));
+    const command = commandsIn(join(plugin, "hooks", "hooks.json"))[1];
+    const input = JSON.stringify({ hook_event_name: "sessionStart", workspace_roots: [p.project] });
+    const extra = { CURSOR_PROJECT_DIR: p.project, CLAUDE_PROJECT_DIR: p.project, CLAUDE_PLUGIN_ROOT: plugin };
+    const res = WIN
+      ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: plugin, encoding: "utf-8", input, env: env(p.base, extra), timeout: timeout() })
+      : spawnSync("/bin/sh", ["-c", command], { cwd: plugin, encoding: "utf-8", input, env: env(p.base, extra), timeout: timeout() });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(p.composed(".cursor")).toBe(true);
+    expect(p.preloadRuns()).toBe(0);
+    expect(p.dotenvSeen()).toBe(false);
   });
 });
