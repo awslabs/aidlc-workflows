@@ -2,10 +2,11 @@
 //
 // A file whose name Windows keeps for a device (con.ts, aux.c, nul, com1 to com9, lpt1 to lpt9, with or without an
 // extension) is an ordinary file on macOS and Linux: there the Units are built at the same time and land with it, as
-// with any other name, and so does a space named aux. When the Units cannot be built at the same time for another
-// reason (here a name ending in a dot, which every platform refuses), the person reads one sentence that says so and
-// offers to build them one after another, never that committed files are not committed; their yes switches the build
-// and the plan is not asked again. A change that is not committed still reads the line it always did.
+// with any other name, and so does a space named aux. Git on Windows refuses such a name, so there the person reads
+// that, with the file's own name and its path. When the Units cannot be built at the same time for any other reason
+// (a folder named for a device on Windows, a name ending in a dot on every platform), the person reads one sentence
+// that says so. Both offer to build the Units one after another, never that committed files are not committed; their
+// yes switches the build and the plan is not asked again. A change that is not committed still reads its old line.
 
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -29,6 +30,9 @@ const WINDOWS = process.platform === "win32";
 const ID = ["-c", "user.name=AI-DLC Tests", "-c", "user.email=tests@example.com"];
 const NO_SEPARATE_COPY = "I can't build these Units at the same time, because I couldn't make a separate copy of your code " +
   "for each of them. I can build them one after another instead. Want me to do that?";
+const gitOnWindows = (name: string, path: string) =>
+  `I can't build these Units at the same time: Git on Windows doesn't allow a file named ${name}, so it can't put ${path} ` +
+  "on this computer. I can build them one after another instead. Want me to do that?";
 const NOT_COMMITTED = "prepare source preflight failed before creating worktrees: Approved parent source is not committed. " +
   "Commit the already-approved parent source before prepare, then retry. No child was created and no parent commit was made.";
 
@@ -135,6 +139,31 @@ test.skipIf(WINDOWS)("on macOS and Linux, a committed space named aux does not s
   const prepared = prepare(pd);
   expect(prepared.code, `${prepared.out}\n${prepared.err}`).toBe(0);
   expect(existsSync(wt(pd))).toBe(true);
+});
+
+test.skipIf(!WINDOWS)("on Windows, a teammate's src/aux.c: the person reads that Git on Windows does not allow it, and their yes goes on", () => {
+  const pd = fixture();
+  teammateCommits(pd, "src/aux.c", "int aux(void) { return 0; }\n");
+  approvePlan(pd, "alpha", "after-teammate");
+  expect(refusal(prepare(pd))).toBe(gitOnWindows("aux.c", "src/aux.c"));
+  expect(existsSync(wt(pd))).toBe(false);
+  personSaysYes(pd);
+});
+
+test.skipIf(!WINDOWS)("on Windows, a bare device name deeper in the project is named with its own path", () => {
+  const pd = fixture();
+  teammateCommits(pd, "src/lib/nul", "nothing\n");
+  approvePlan(pd, "alpha", "after-teammate");
+  expect(refusal(prepare(pd))).toBe(gitOnWindows("nul", "src/lib/nul"));
+  expect(existsSync(wt(pd))).toBe(false);
+});
+
+test.skipIf(!WINDOWS)("on Windows, a folder named for a device reads the sentence for any other cause", () => {
+  const pd = fixture();
+  teammateCommits(pd, "src/con/a.ts", "export const a = 1;\n");
+  approvePlan(pd, "alpha", "after-teammate");
+  expect(refusal(prepare(pd))).toBe(NO_SEPARATE_COPY);
+  expect(existsSync(wt(pd))).toBe(false);
 });
 
 test("a committed name ending in a dot: the person reads why and is offered one after another, and their yes goes on", () => {
