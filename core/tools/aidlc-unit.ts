@@ -12424,6 +12424,25 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
   // owner names that space.
   const team = flags.space?.trim() ? spaceAskedFor(pd, flags.space) : home.solo ? home.space : activeSpace(pd);
   const generation = takeGeneration(current);
+  // A team's first Unit in a space of its own, pushed and not merged, holds the
+  // space's rules on its branch alone: the take goes there first, as their own
+  // git switch would, or stops with nothing taken where git will not.
+  const rulesOn = early ? null : teamRulesBranch(pd, home, opening.units, unit, team, depRecord);
+  const into = rulesOn === null ? "" : shareTarget(pd)?.branch || integration.branch;
+  const rulesWhy = rulesOn === null ? ""
+    : `team's rules are only on the ${rulesOn.branch} branch until ${rulesOn.unit} is merged${into ? ` into ${into}` : ""}`;
+  const from = rulesOn === null ? "" : git(pd, ["branch", "--show-current"]).stdout.trim();
+  if (rulesOn !== null) {
+    const switched = CHECKOUT_STEPS.switch.run(pd, rulesOn.branch);
+    if (!switched.ok) {
+      fail(`I couldn't start ${unit} yet: your ${rulesWhy}, and git wouldn't switch you there ("${gitSaid(switched.stderr)}"). ` +
+        `Once that is sorted, run git switch ${rulesOn.branch} and ask me again: ${entrySkillInvocation()} take ${unit}.`);
+    }
+  }
+  // A take refused after the switch leaves them where they were.
+  const backFromRules = (): void => {
+    if (rulesOn !== null && from !== "") CHECKOUT_STEPS.switch.run(pd, from);
+  };
   const payload = takenClaimPayload(current, {
     team, home, unit, ref, generation, me, baseOid: integration.oid, integrationRef: integration.ref,
     gateRhythm: rhythm ?? src.rhythm, earlyOn,
@@ -12438,6 +12457,7 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
   let inTheWay = false;
   if (!pushed.ok) {
     const winner = typedRecordRead(pd, place, recordWork(home), unit, unit);
+    if (winner?.status === "claimed" || "lost" in pushed) backFromRules();
     if (winner?.status === "claimed") fail(takenLine(unit, winner));
     // Git gave no reason when the record moved under the take.
     if ("lost" in pushed) fail(`${unit} was not taken: its record in ${place.repo} changed while I was writing it. Say when to try again.`);
@@ -12503,7 +12523,8 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     withWorkPinned({ space: build.space, intent: build.dirName }, () => noteEngineAskMark(pd, toForkDueMark(unit)));
   }
   const taken = `${closed === null ? "" : `The plan of ${closed.label} in ${closed.repo} was closed by ${closed.name}, ${closed.day}, so its Units are no longer offered. `}` +
-    `${src.moved === undefined ? "" : `${src.moved} `}${unit} is yours. You build it${spaceWords(build.space)} under your team's rules${leadsToo}, from what the lead approved` +
+    `${src.moved === undefined ? "" : `${src.moved} `}${rulesOn === null ? "" : `Your ${rulesWhy}, so I've switched you to that branch to build ${unit}. `}` +
+    `${unit} is yours. You build it${spaceWords(build.space)} under your team's rules${leadsToo}, from what the lead approved` +
     `${changedSinceClause((src.copy.changed ?? []).filter((path) => plan.inputs.includes(path)))}.` +
     // The way back (release, run in this build), said once with the take.
     " If it is not yours to build, tell me and I will hand it back." +
@@ -12531,6 +12552,26 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     record: build.dirName,
     ...(notice === null ? {} : { notice }),
   }));
+}
+
+// The branch here of an earlier Unit of the person's, pushed and not merged,
+// that holds their space's rules while this checkout does not (a team's first
+// Unit in a space of its own commits the space there). Local reads only; null
+// when the rules are here or no such branch is.
+function teamRulesBranch(pd: string, home: HomeWork, units: readonly string[], unit: string, space: string,
+  claimOf: (unit: string) => UnitClaimView | null): { branch: string; unit: string } | null {
+  const rules = `aidlc/spaces/${space}/memory/org.md`;
+  if (existsSync(join(pd, rules))) return null;
+  for (const other of units) {
+    if (other === unit) continue;
+    const place = branchWithBuild(pd, home.uuid, other);
+    if (place === null || place === "" || !("switchTo" in place)) continue;
+    if (!git(pd, ["cat-file", "-e", `refs/heads/${place.switchTo}:${rules}`]).ok) continue;
+    const claim = claimOf(other);
+    if (claim?.status !== "claimed" || !claimIsMine(pd, claim) || claim.payload.done === true) continue;
+    return { branch: place.switchTo, unit: other };
+  }
+  return null;
 }
 
 // The generation a take writes: one more over a take the lead opened again
