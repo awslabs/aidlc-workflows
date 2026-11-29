@@ -837,6 +837,7 @@ import {
   resolveHarnessPath,
   resolveHarnessRoot,
   runtimeHarnessName,
+  shellSingleQuote,
   workspaceSyncInvocation,
   typedHarnessName,
   workspaceEngineFile,
@@ -5439,7 +5440,9 @@ function leadsWorkElsewhereWords(pd: string, stateContent: string, requestId: st
 // The person's words in a teammate's clone of the lead's work built by teams,
 // after the Units offer: read against its choices, with their commands; the
 // lead's work itself is picked only on the lead's own word that they lead it.
-function unitsWordsReplyDirective(requestId: string, offer: AskDirective | PrintDirective, work: string[], lead: string): PrintDirective {
+function unitsWordsReplyDirective(
+  requestId: string, offer: AskDirective | PrintDirective, work: string[], lead: string, here = "next",
+): PrintDirective {
   const orchestrate = aidlcToolInvocation("orchestrate");
   const said = offer.kind === "ask" ? String(offer.question ?? "") : String(offer.narration ?? "");
   const choices = offer.kind !== "ask" ? "" : (offer.choices ?? [])
@@ -5452,7 +5455,7 @@ function unitsWordsReplyDirective(requestId: string, offer: AskDirective | Print
       `${carryOnNote((offer as { carry_on?: CarryOnCommand[] }).carry_on).trimStart()} `.trimStart() +
       "If they ask for a Unit the offer does not list as one to start (waiting or done), tell them in one line " +
       "where it stands, from what the offer says, and run nothing. " +
-      `If they only ask what is here, run \`${orchestrate} next\` with nothing after it. ${lead === "" ? "" : `${lead} `}Otherwise (new work of ` +
+      `If they only ask what is here, run \`${orchestrate} ${here}\` with nothing after it. ${lead === "" ? "" : `${lead} `}Otherwise (new work of ` +
       `their own, or you cannot tell), run \`${orchestrate} next --request ${requestId}\` and follow what it returns: the ` +
       "engine kept their words.",
   );
@@ -10107,7 +10110,7 @@ function withCarryOn(step: PrintDirective, carryOn: readonly CarryOnCommand[]): 
 // held back by other work of theirs here; in a clone of the lead's own
 // workspace, the offer as it is here. Null when there is nothing to offer and
 // the address was not read empty: the step goes on as a plain next.
-function leadAddressStep(projectDir: string, address: string): Directive | null {
+function leadAddressStep(projectDir: string, address: string, options: { theirWords?: true } = {}): Directive | null {
   let looked: ReturnType<typeof unitTakeLook>;
   try {
     looked = unitTakeLook(projectDir, true, { address });
@@ -10136,7 +10139,8 @@ function leadAddressStep(projectDir: string, address: string): Directive | null 
     if (nothing !== null) return lineEndingTurn(nothing);
     return looked.readAtAddress === 0 ? lineEndingTurn(`${maskUserinfo(address)} has no plan shared in it yet.`) : null;
   }
-  return takeOfferOf(looked);
+  const offer = takeOfferOf(looked);
+  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, `next --lead-address ${shellSingleQuote(address)}`) : offer;
 }
 
 // The person asked what they can take with no address (--units): the Units of
@@ -10148,7 +10152,7 @@ function leadAddressStep(projectDir: string, address: string): Directive | null 
 // `quiet`: a look nobody asked for, which says what the plans read hold (their
 // Units, or that nothing is ready to take yet) or nothing: null in place of the
 // ask, the nothing-to-take line, an error or a refused write.
-function unitsAskedStep(projectDir: string, options: { quiet?: true } = {}): Directive | null {
+function unitsAskedStep(projectDir: string, options: { quiet?: true; theirWords?: true } = {}): Directive | null {
   let looked: ReturnType<typeof unitTakeLook>;
   try {
     looked = unitTakeLook(projectDir, true, {});
@@ -10163,7 +10167,39 @@ function unitsAskedStep(projectDir: string, options: { quiet?: true } = {}): Dir
     if (nothing !== null) return lineEndingTurn(nothing);
     return looked.passed.length > 0 ? null : lineEndingTurn(noPlanFoundAsk(looked.read ?? [], looked.unread ?? []));
   }
-  return takeOfferOf(looked);
+  const offer = takeOfferOf(looked);
+  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, "next --units") : offer;
+}
+
+// The person's own line a Units step runs for, as the prompt hook kept it and
+// no step has read it, while no work is selected here: read against the
+// offer's choices and kept, as first words are where the plan is known here.
+// `here` is the step that puts the offer itself, which finds the line read.
+// The offer as it is with no such line: no hook, a pick, a line that sets
+// something or names a plan, one read already, or work selected.
+function offerOnTheirWords(pd: string, offer: Directive, here: string): Directive {
+  if (engineSessionId === undefined || isReadOnlyEngineProbe() || (offer.kind !== "ask" && offer.kind !== "print")) return offer;
+  if (loadStateFileIfPresent(pd) !== null) return offer;
+  const message = chatLatestMessage(pd, engineSessionId);
+  if (message === null || message.source !== "prompt" || message.words === null || message.cut === true) return offer;
+  const { scope, newIntent, skip, add, projectType } = message.route;
+  if (message.settings.length > 0 || scope !== null || newIntent || skip.length > 0 || add.length > 0 || projectType !== null) return offer;
+  if (lineHandedOut(pd, engineSessionId, message.id)) return offer;
+  // Marked read before the words are kept, so a mark that cannot be written
+  // leaves no question behind and the offer is put, never this step again.
+  markLineHandedOut(pd, engineSessionId, message.id);
+  if (!lineHandedOut(pd, engineSessionId, message.id)) return offer;
+  const words = saveReadingQuestion(pd, personsWordsText(message.words), "", "routing", { space: engineSelection(pd).space, targets: [] });
+  return unitsWordsReplyDirective(words.id, offer, [], "", here);
+}
+
+// A teammate's clone with no work recorded in any space (made before the
+// lead's record reached its branch): the plan shared in its own repository,
+// by one quiet look there, as next --units offers it, for the bare step and
+// for first words handed to a plain one. Null otherwise.
+function planSharedHereLook(pd: string): Directive | null {
+  const noWorkHere = listSpaces(pd).every(({ name }) => readIntentRegistry(pd, name).length === 0);
+  return noWorkHere && !isReadOnlyEngineProbe() && planSharedAtHome(pd) ? unitsAskedStep(pd, { quiet: true }) : null;
 }
 
 // The ask when the repositories this workspace has hold no plan: the reply is
@@ -15745,8 +15781,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   if (stateContent !== null) kiroLeadBrief(pd);
   // The plan by the address the person said, or every plan this workspace's
   // repositories hold when they asked with none: its Units to take.
-  const leadAddress = flags.leadAddress !== undefined ? leadAddressStep(pd, flags.leadAddress)
-    : flags.units === true ? unitsAskedStep(pd) : null;
+  const leadAddress = flags.leadAddress !== undefined ? leadAddressStep(pd, flags.leadAddress, { theirWords: true })
+    : flags.units === true ? unitsAskedStep(pd, { theirWords: true }) : null;
   if (leadAddress !== null) {
     emit(leadAddress);
     return;
@@ -16709,7 +16745,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // Units offer while one can be taken, and kept: they may be new work of
     // their own. Else their words go on.
     if (here === null) {
-      const look = unitTakeAsk(pd);
+      const look = unitTakeAsk(pd) ?? planSharedHereLook(pd);
       if (look?.kind === "ask") {
         const words = saveReadingQuestion(pd, flags.intent, "", "routing", { space: engineSelection(pd).space, targets: [] });
         emit(unitsWordsReplyDirective(words.id, look, [], ""));
@@ -16897,11 +16933,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // closed.
     const registry = readIntentRegistry(pd, engineSelection(pd).space);
     if (!flags.resume && registry.every(isArchivedIntent)) {
-      // A teammate's clone with no work recorded in any space (made before the
-      // lead's record reached its branch): the plan shared in its own
-      // repository, by one quiet look there, is offered as next --units offers it.
-      const noWorkHere = registry.length === 0 && listSpaces(pd).every(({ name }) => readIntentRegistry(pd, name).length === 0);
-      const shared = noWorkHere && !isReadOnlyEngineProbe() && planSharedAtHome(pd) ? unitsAskedStep(pd, { quiet: true }) : null;
+      // The plan shared in this clone's own repository (planSharedHereLook).
+      const shared = registry.length === 0 ? planSharedHereLook(pd) : null;
       if (shared !== null) {
         emit(shared);
         return;
