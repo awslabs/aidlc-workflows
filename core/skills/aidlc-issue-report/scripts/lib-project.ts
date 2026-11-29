@@ -358,6 +358,23 @@ export async function importKiroPolicyReader(project: string, scriptDir: string)
   return undefined;
 }
 
+// The Bun options a tree's own launches give a child (its aidlc-runtime-paths.ts bunLaunchFlags: the tree's config by
+// full path, and --no-env-file), from the tree the doctor run starts, so that run keeps the project's bunfig.toml and
+// .env out as the tree's hooks do. None from a tree without them (an older one, or none).
+export async function importBunLaunchFlags(project: string, dir: string | undefined): Promise<() => string[]> {
+  if (!dir) return () => [];
+  const flags = (await importFrom(join(project, dir, "tools", "aidlc-runtime-paths.ts"))).bunLaunchFlags;
+  if (typeof flags !== "function") return () => [];
+  return () => {
+    try {
+      const words: unknown = flags();
+      return Array.isArray(words) && words.every((word) => typeof word === "string") ? words : [];
+    } catch {
+      return [];
+    }
+  };
+}
+
 export async function importSecretRules(file: string | null | undefined): Promise<((text: string) => string) | null> {
   return (await importAidlcTools(file)).secretRules;
 }

@@ -1150,7 +1150,7 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
   for (const file of walk(outRoot)) {
     if (!/\.(?:md|mdc|json|toml|hook)$/.test(file)) continue;
     const value = readFileSync(file, "utf-8");
-    const rewritten = value
+    const rewritten = issueReportRunLine(outRoot, m, file, value)
       .replace(launch, (_match, space: string, quote = "", root = "") =>
         root
           ? `bun${space}${quote}--config=${root}${m.harnessDir}/tools/${BUN_LAUNCH_CONFIG}${quote} --no-env-file ${quote}${root}`
@@ -1159,6 +1159,18 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
     if (rewritten !== value) writeFileSync(file, rewritten);
   }
   writeFileSync(join(outRoot, m.harnessDir, "tools", BUN_LAUNCH_CONFIG), COPY_LAUNCH_CONFIG_TEXT);
+}
+
+// The issue-report skill runs its scripts "from any folder", starting each with
+// the run line its SKILL.md defines. In a copy tree that line carries the two
+// options, the config named from the skill's own folder (`<skill>`), which sits
+// in the same tree at a fixed place.
+const ISSUE_REPORT_RUN_LINE = "- `bun`, when it is found;";
+function issueReportRunLine(outRoot: string, m: HarnessManifest, file: string, value: string): string {
+  if (!file.endsWith(join("aidlc-issue-report", "SKILL.md"))) return value;
+  if (!value.includes(ISSUE_REPORT_RUN_LINE)) throw new Error(`[${m.name}] the issue-report skill's run line moved: ${relative(outRoot, file)}`);
+  const tree = relative(dirname(file), join(outRoot, m.harnessDir)).split(sep).join("/");
+  return value.replace(ISSUE_REPORT_RUN_LINE, `- \`${copyLaunchPrefix(`<skill>/${tree}`)}\`, when it is found;`);
 }
 
 // The finished copy tree, every file but the TypeScript ones, whatever wrote it
@@ -1175,7 +1187,9 @@ function checkCopyLaunches(outRoot: string, m: HarnessManifest): void {
     if (file.endsWith(".ts")) continue;
     const value = readFileSync(file, "utf-8");
     if (value.includes("\0")) continue;
-    if (plain.test(value)) throw new Error(`[${m.name}] a launch without the copy options survived in ${relative(outRoot, file)}`);
+    if (plain.test(value) || value.includes(ISSUE_REPORT_RUN_LINE)) {
+      throw new Error(`[${m.name}] a launch without the copy options survived in ${relative(outRoot, file)}`);
+    }
   }
 }
 

@@ -824,7 +824,7 @@ sync tool or the sibling `compose.ts`. On Kiro the whole plugin sits in its own 
 `.kiro/aidlc-plugins/<name>/`, so a second plugin dropped into the same project
 never lands on the first. Kiro IDE's `v1` SessionStart registration is one
 command that reads the same in `/bin/sh` and cmd.exe:
-`aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/<name> || bun ./.kiro/aidlc-plugins/<name>/hooks/aidlc-plugin-compose.ts .kiro kiro-ide`.
+`aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/<name> || (cd ".kiro/aidlc-plugins/<name>" && bun ./hooks/aidlc-plugin-compose.ts .kiro kiro-ide)`.
 Kiro gives a hook no plugin root, but runs it in the workspace root. Both name their harness, so a project with Claude Code installed
 beside Cursor or Kiro IDE composes into the right one.
 

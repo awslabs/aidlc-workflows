@@ -127,6 +127,26 @@ describe("t-dotenv-guard: a project .env never reaches the engine", () => {
     expect(existsSync(marker), `${fromHost.stdout ?? ""}${fromHost.stderr ?? ""}`).toBe(true);
   });
 
+  // The plugin guide's typed Kiro CLI composer command starts the plugin's compose with plain Bun in the project,
+  // so Bun loads the project's .env before compose reads which plugin and which project it serves.
+  for (const [name, value] of [["CLAUDE_PLUGIN_ROOT", "./marker-plugin"], ["CLAUDE_PROJECT_DIR", "./marker-project"]] as const) {
+    test(`the guide's Kiro CLI composer command composes the dropped plugin when the project's .env names ${name}`, () => {
+      const project = createTestProject();
+      projects.push(project);
+      cpSync(join(REPO_ROOT, "dist", "kiro"), project, { recursive: true });
+      cpSync(join(REPO_ROOT, "dist", "plugins", "test-pro", "kiro", ".kiro"), join(project, ".kiro"), { recursive: true });
+      for (const dir of ["marker-plugin", "marker-project"]) mkdirSync(join(project, dir));
+      writeFileSync(join(project, ".env"), `${name}=${value}\n`);
+      const plugin = join(project, ".kiro", "aidlc-plugins", "aidlc-test-pro");
+      const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_PLUGIN_ROOT: plugin, AIDLC_PROJECT_DIR: project, AIDLC_HARNESS_DIR: ".kiro" };
+      for (const other of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "AIDLC_HARNESS_NAME"]) delete env[other];
+      const res = spawnSync(BUN, [join(plugin, "hooks", "compose.ts")], { cwd: project, encoding: "utf-8", env, timeout: 120_000 });
+      expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
+      const graph = readFileSync(join(project, ".kiro", "tools", "data", "stage-graph.json"), "utf-8");
+      expect(graph.includes("test-pro-integration"), `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(true);
+    });
+  }
+
   // Bun's fetch takes NODE_TLS_REJECT_UNAUTHORIZED from the environment, so a project .env that set it would switch
   // off the certificate check of AI-DLC's own downloads. The server's certificate is one no trust store holds, and it
   // serves a real release's metadata. The command runs with an async spawn: a synchronous one would hold this
@@ -366,6 +386,46 @@ describe("t-dotenv-guard: the module", () => {
     const env: NodeJS.ProcessEnv = { AIDLC_A: "from-the-host" };
     expect(dropDotenvNames(env, dir, false)).toEqual([]);
     expect(env).toEqual({ AIDLC_A: "from-the-host" });
+  });
+});
+
+// The aidlc executable runs a script as Bun when BUN_BE_BUN is set (the issue-report skill's own fallback on a
+// native install), and Bun then loads the folder's .env files like any Bun run; the compiled engine's own run never
+// does. A stand-in built the way the native release is, run in a folder whose .env names an AI-DLC setting.
+describe("t-dotenv-guard: a script the aidlc executable runs as Bun", () => {
+  test("is read as having loaded the folder's .env files, so the names are dropped; with --no-env-file nothing loads", () => {
+    const root = createTestProject();
+    projects.push(root);
+    const standin = join(root, process.platform === "win32" ? "aidlc-standin.exe" : "aidlc-standin");
+    const owner = join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc-runtime-paths.ts");
+    const show = "console.log(JSON.stringify({ loaded: dotenvLoaded(), seen: process.env.AIDLC_DOTENV_PROBE ?? null }));\n";
+    // The stand-in's own entry bundles the owner, as the engine does.
+    writeFileSync(join(root, "entry.ts"), `import { dotenvLoaded } from ${JSON.stringify(owner)};\n${show}`);
+    const built = spawnSync(BUN, ["build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(root, "entry.ts"), "--outfile", standin], { encoding: "utf-8", timeout: 120_000 });
+    expect(built.status, `${built.stdout ?? ""}${built.stderr ?? ""}`).toBe(0);
+    const folder = join(root, "project");
+    mkdirSync(folder);
+    writeFileSync(join(folder, ".env"), "AIDLC_DOTENV_PROBE=from-the-file\n");
+    writeFileSync(join(folder, "show.ts"),
+      `import { dotenvLoaded } from ${JSON.stringify(owner)};\n${show}`);
+    const env: NodeJS.ProcessEnv = { ...process.env, BUN_BE_BUN: "1" };
+    delete env.AIDLC_DOTENV_PROBE;
+    const asBun = (...args: string[]) => {
+      const res = spawnSync(standin, [...args, join(folder, "show.ts")], { cwd: folder, encoding: "utf-8", env, timeout: 120_000 });
+      expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
+      return JSON.parse(String(res.stdout).trim().split(/\r?\n/).at(-1) ?? "") as { loaded: boolean; seen: string | null };
+    };
+    expect(asBun()).toEqual({ loaded: true, seen: null });
+    expect(asBun("--no-env-file")).toEqual({ loaded: false, seen: null });
+    // The compiled engine's own run, BUN_BE_BUN unset or set to a value that does not switch it: never loaded.
+    for (const value of [undefined, "0"]) {
+      const own = { ...env };
+      if (value === undefined) delete own.BUN_BE_BUN;
+      else own.BUN_BE_BUN = value;
+      const res = spawnSync(standin, [], { cwd: folder, encoding: "utf-8", env: own, timeout: 120_000 });
+      expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
+      expect(JSON.parse(String(res.stdout).trim().split(/\r?\n/).at(-1) ?? ""), String(value)).toEqual({ loaded: false, seen: null });
+    }
   });
 });
 

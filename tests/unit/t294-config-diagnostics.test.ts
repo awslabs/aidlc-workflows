@@ -1966,7 +1966,7 @@ describe("t294 trust diagnostics", () => {
       // and its session-start registration, which a switch to Kiro CLI keeps.
       cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
       const registration = join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json");
-      expect(readFileSync(registration, "utf-8")).toContain("bun ./.kiro/aidlc-plugins/aidlc-test-pro/hooks/aidlc-plugin-compose.ts");
+      expect(readFileSync(registration, "utf-8")).toContain('(cd \\".kiro/aidlc-plugins/aidlc-test-pro\\" && bun ./hooks/aidlc-plugin-compose.ts');
       const dropped = await kiroNativeTrust(project, harness);
       expect(dropped.pass, dropped.label).toBe(true);
       writeFileSync(join(project, ".kiro", "hooks", "aidlc-left-over.kiro.hook"), LEFT_OVER_KIRO_HOOK);
