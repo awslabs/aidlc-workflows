@@ -101,7 +101,9 @@ import { mainCheckoutChangeStep } from "./aidlc-message-store.ts";
 import { reviewedSourceMoved, swarmSourceChanged, swarmSourceChangedSince } from "./aidlc-swarm-source.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import { captureCodeGenerationDiscardApproval } from "./aidlc-testing-posture.ts";
-import { STAGE_START_UNAVAILABLE, stageStartUncheckedLine } from "./aidlc-swarm-source.ts";
+import {
+  STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, teamGuardPolicyLock,
+} from "./aidlc-swarm-source.ts";
 
 // kebab-case slug shape: lowercase letter, then lowercase letters / digits /
 // hyphens. Mirrors SLUG_RE in aidlc-stage-schema.ts: the codebase already
@@ -2144,21 +2146,34 @@ function assertAggregateSourceBeforeMerge(
     // The record of what the stage started from cannot be read here: the
     // landing starts from the main checkout as it is, unless strict holds it.
     const stage = findStageBySlug(record.stage)?.name ?? record.stage;
-    const unchecked = opening.baseline === undefined ? null : stageStartUncheckedLine(opening.baseline, stage, acceptsChanges);
+    const baseline = opening.baseline;
+    const unchecked = baseline === undefined ? null : stageStartUncheckedLine(baseline, stage, acceptsChanges);
     if (unchecked !== null) {
       // A landing finished after it stopped staged opens where its first run did.
       const opened = resuming ? keptByStagedLanding(pd, record, STAGE_START_UNAVAILABLE, intent, space).opened : undefined;
       if (opened !== undefined) return { state: current, openingFingerprint: opened, kept: unchecked };
       return keepChange(STAGE_START_UNAVAILABLE, null, null, unchecked);
     }
+    if (baseline === undefined) {
+      errorWithSlug(
+        slug,
+        `refusing to merge: the current stage has no verifiable predecessor for the first aggregate link (${opening.reason})`,
+      );
+    }
+    // The person's sentence, then the agent's step for their go-ahead: under
+    // the team's lock that is a run of the merge once the team changed its
+    // file, with the setter too when the work's own setting is strict as well.
+    const lock = teamGuardPolicyLock(pd, undefined, { intent, space });
+    const setter = `run \`${aidlcDispatcherInvocation("config set guard-policy relaxed")} --message <id>\` with <id> the message ` +
+      "they said it in, then run the merge again.";
     errorWithSlug(
       slug,
-      opening.baseline === undefined
-        ? `refusing to merge: the current stage has no verifiable predecessor for the first aggregate link (${opening.reason})`
-        : `refusing to merge: AI-DLC ${opening.baseline === "unbindable" ? "could not record" : "has no usable record of"} what ` +
-          `${stage} started from, so changes outside the units cannot be checked. Restart the stage with ` +
-          `\`${entrySkillInvocation()} --stage ${record.stage}\` to check again from here, or, with the person's go-ahead, ` +
-          "set Guard Policy relaxed for this piece of work and run the merge again.",
+      `${stageStartHeldLine(baseline, { name: stage, slug: record.stage }, { mergeUnit: record.unit, lock })} ` +
+        (lock === null
+          ? `If they tell you to go ahead without it, ${setter}`
+          : lock.ownStrict
+            ? `If they tell you to go ahead once their team changed it, ${setter}`
+            : "If they tell you their team changed it, run the merge again."),
     );
   }
   if (resuming) {

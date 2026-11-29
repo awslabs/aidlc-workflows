@@ -12,7 +12,7 @@
 // landing also read for a review: there an ignored file can be source.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import {
   type AuditShardEvent,
@@ -21,17 +21,20 @@ import {
   aidlcOwnedSourceKey,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
+  entrySkillInvocation,
   isLinkTargetListingKey,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
   repoDir,
+  resolveGuardPolicy,
   sourceChangedOutsideAidlc,
   sourceKeysChangedOutsideAidlcSince,
   sourceListingChangedKeys,
   sourcePathIsRegistered,
   splitSourcePathKey,
+  unitPlainName,
   withRepoBaselineAdditions,
   writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
@@ -222,8 +225,69 @@ export function stageStartUncheckedLine(
   acceptsChanges: boolean,
 ): string | null {
   return acceptsChanges || state === "missing"
-    ? `I could not check ${stageName} for files changed outside the units on this machine; carrying on.`
+    ? `I couldn't check whether anything else in your project changed during ${stageName}, so I carried on without that check.`
     : null;
+}
+
+// A strict Guard Policy a memory layer holds (team.md and its siblings), as the
+// person finds it: that file from the project's folder, the same on every
+// teammate's machine. `ownStrict`: the work's own setting is strict too, so
+// once the team changes its file the work still goes ahead only on the
+// person's word. Null when no layer holds it or the policy cannot be read.
+export interface TeamGuardPolicyLock {
+  file: string;
+  ownStrict: boolean;
+}
+
+export function teamGuardPolicyLock(
+  projectDir: string,
+  stateContent?: string | null,
+  selection?: { intent?: string; space?: string },
+): TeamGuardPolicyLock | null {
+  try {
+    const resolved = resolveGuardPolicy(projectDir, stateContent, { selection });
+    if (resolved.memoryStrict === null) return null;
+    return {
+      file: relative(projectDir, resolved.memoryStrict.path).split(sep).join("/"),
+      ownStrict: resolved.stateValue === "strict",
+    };
+  } catch {
+    return null;
+  }
+}
+
+// What the person reads when strict holds the work because the record of where
+// the stage started cannot be read (stageStartUncheckedLine returned null), at
+// stage completion or, with `mergeUnit`, at the first landing: why the check
+// cannot run, then each way on that works from there. The landing names no
+// restart over a damaged snapshot, since the new one would take its name and
+// the restart fails; only the landing offers to go ahead without the check
+// (completion's message reaches the person as it is, with no step for the
+// agent), and under the team's lock that offer gives way to where they set it.
+export function stageStartHeldLine(
+  state: "legacy" | "unbindable" | "invalid" | "missing",
+  stage: { name: string; slug: string },
+  options: { mergeUnit?: string; lock: TeamGuardPolicyLock | null },
+): string {
+  const unit = options.mergeUnit;
+  const merge = unit !== undefined;
+  const taken = state !== "unbindable";
+  const why = `${merge ? `I can't merge the ${unitPlainName(unit)} Unit yet: your` : "Your"} project is set ` +
+    "to check first whether anything else in it changed, and I can't do that check, because " +
+    (taken
+      ? `I have no usable snapshot of your project from before ${stage.name} started.`
+      : `I couldn't take a snapshot of your project before ${stage.name} started.`);
+  const restart = !merge || !taken
+    ? `You can restart ${stage.name} (${entrySkillInvocation()} --stage ${stage.slug}) so I ${taken ? "take a new one" : "can take one"}`
+    : null;
+  const goAhead = merge && options.lock === null;
+  const ways = restart === null
+    ? goAhead ? "Tell me to go ahead without the check for this piece of work and I'll merge it." : ""
+    : goAhead ? `${restart}, or tell me to go ahead without the check for this piece of work.` : `${restart}.`;
+  const lock = options.lock === null
+    ? ""
+    : `Your team set this in ${options.lock.file}; once they change it there, tell me and I'll go ahead without the check.`;
+  return [why, ways, lock].filter(Boolean).join(" ");
 }
 
 // Whether the person's source is as the build last verified it (the last

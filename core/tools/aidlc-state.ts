@@ -307,7 +307,9 @@ import { personGitNameField } from "./aidlc-git-name.ts";
 import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, standingPersonTurn,
 } from "./aidlc-message-store.ts";
-import { STAGE_START_UNAVAILABLE, stageStartUncheckedLine, swarmSourceChangedSince } from "./aidlc-swarm-source.ts";
+import {
+  STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, swarmSourceChangedSince, teamGuardPolicyLock,
+} from "./aidlc-swarm-source.ts";
 import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts, withStageProgressRow } from "./aidlc-graph.ts";
 import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire } from "./aidlc-sensor-record.ts";
 import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
@@ -5885,11 +5887,7 @@ function verifyReviewerPrecondition(
       });
       return;
     }
-    error(
-      `Refusing to complete "${stage.slug}": the record of what this stage started from is missing or ` +
-        `does not match on this machine, so changes outside the units cannot be checked. Restart the ` +
-        `stage with \`${entrySkillInvocation()} --stage ${stage.slug}\` to check again from here.`,
-    );
+    error(stageStartHeldLine(receipts.sourceBaseline.state, stage, { lock: teamGuardPolicyLock(pd, content) }));
   }
   if (
     receipts.sourceBaseline.state === "ready" &&
