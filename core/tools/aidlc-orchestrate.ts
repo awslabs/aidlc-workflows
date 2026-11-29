@@ -6494,8 +6494,9 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
   if (added === null && teamSharedHere(projectDir)) return null;
   // A thin slice built here first: nothing is open to a team until it is approved, so the plan is shared then, as main does.
   if (added === null && sliceBuiltFirst(projectDir, readStateFile(projectDir)) !== null) return null;
-  // After the share, the code of Units built here that is not in main yet.
-  if (added !== null && added.length === 0) return builtHereCodeOffer(projectDir, target);
+  // After the share, the code of Units built here that is not in main yet;
+  // on a branch of the lead's own the share pushes nothing, so not there.
+  if (added !== null && added.length === 0) return refused?.off === undefined ? builtHereCodeOffer(projectDir, target) : null;
   const shareKey = added === null ? "plan" : `plan-${added.join("-")}`;
   const mark = teamHandoverMarkName("share", shareKey);
   if (handoverOffered(projectDir, mark)) return null;
