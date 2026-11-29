@@ -173,6 +173,7 @@ import {
   nextCompose,
   personaTwinRels,
   pluginRulesStripWrites,
+  pluginTemplateStripRemovals,
   type StageContribRecord,
   stripRecordedAdds,
 } from "./aidlc-plugin.ts";
@@ -191,7 +192,11 @@ import {
 } from "./aidlc-utility.ts";
 import {
   aidlcInvocation,
+  BUN_LAUNCH_CONFIG,
+  bunLaunchAt,
+  bunLaunchFlags,
   compiledExecutable,
+  copyLaunchPrefix,
   discoverProjectHarnesses,
   isCompiledExecutable,
   projectedDispatcher,
@@ -469,6 +474,8 @@ type PreparedRefreshSource = {
   emptiedSidecars?: Set<string>;
   /** The team's rule files without the rules of a plugin the refresh turns off. */
   ruleStrips?: Array<{ rel: string; content: string }>;
+  /** Template files of a plugin the refresh turns off, to remove (a person's own file stays). */
+  templateStrips?: string[];
   /** What to record for each composed file it carried over: the file without the plugin's additions. */
   composedRecords?: ReadonlyMap<string, string>;
   /** Composed files this row no longer ships whose record proves them AI-DLC's. */
@@ -2924,12 +2931,15 @@ function configInvocationFor(projectDir = process.cwd()): string {
   const harnessDir = ran === null
     ? configTargetHarnessDir ?? runtimeHarnessDir()
     : basename(dirname(dirname(ran)));
-  const own = `bun ${harnessDir}/tools/aidlc.ts`;
+  // A tool spelled from the project folder, or by its full path, with its tree's launch options.
+  const relativeIn = (root: string) =>
+    `${existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir) : "bun"} ${harnessDir}/tools/aidlc.ts`;
+  const full = (tool: string) => `${bunLaunchAt(dirname(tool))} ${quoteCommandArgument(tool)}`;
   const toolIn = (root: string) => join(root, harnessDir, "tools", "aidlc.ts");
   if (ran === null || sameFile(ran, toolIn(projectDir))) {
-    return ranFromProject(projectDir) ? own : `bun ${quoteCommandArgument(toolIn(projectDir))}`;
+    return ranFromProject(projectDir) ? relativeIn(projectDir) : full(toolIn(projectDir));
   }
-  return sameFile(ran, toolIn(process.cwd())) ? own : `bun ${quoteCommandArgument(ran)}`;
+  return sameFile(ran, toolIn(process.cwd())) ? relativeIn(process.cwd()) : full(ran);
 }
 
 // The copied tool that handed this config run over, if one did.
@@ -6973,7 +6983,7 @@ export function runnerGenerator(
   }
   const tool = join(stagedHarness, "tools", "aidlc-runner-gen.ts");
   if (!existsSync(tool)) return null;
-  return { release, commands: [[process.execPath, tool, "write"], [process.execPath, tool, "scopes"]] };
+  return { release, commands: [[process.execPath, ...bunLaunchFlags(), tool, "write"], [process.execPath, ...bunLaunchFlags(), tool, "scopes"]] };
 }
 
 // What the pinned release's generator said when it could not write the runner
@@ -7522,6 +7532,7 @@ function prepareRefreshSource(
   }
   const emptiedSidecars = new Set<string>();
   const ruleStrips: Array<{ rel: string; content: string }> = [];
+  const templateStrips: string[] = [];
   if (retiredEdges.size > 0 && pathPresent(dataDir) && lstatSync(dataDir).isDirectory()) {
     for (const file of readdirSync(dataDir).filter((name) => /^plugin-contrib-.+\.json$/.test(name))) {
       const rel = `${descriptor.harnessDir}/tools/data/${file}`;
@@ -7613,8 +7624,12 @@ function prepareRefreshSource(
     const recorded = sidecars();
     stripPluginsTurnedOff();
     // The team's rule files are not in this staged tree: a plugin turned off
-    // loses its rules sections there through the refresh's own writes.
-    for (const plugin of pluginsTurnedOff()) ruleStrips.push(...pluginRulesStripWrites(projectDir, plugin));
+    // loses its rules sections and its template files there through the
+    // refresh's own writes.
+    for (const plugin of pluginsTurnedOff()) {
+      ruleStrips.push(...pluginRulesStripWrites(projectDir, plugin));
+      templateStrips.push(...pluginTemplateStripRemovals(projectDir, plugin));
+    }
     const kept = new Set(sidecars());
     for (const file of recorded.filter((name) => !kept.has(name))) {
       const rel = `${descriptor.harnessDir}/tools/data/${file}`;
@@ -7709,6 +7724,7 @@ function prepareRefreshSource(
     unproven,
     emptiedSidecars,
     ruleStrips,
+    templateStrips,
     composedRecords,
     provenRetired,
     modelWritten,
@@ -8837,7 +8853,7 @@ function runConfigChild(
   const commandArgs = isCompiledExecutable()
     ? ["config", ...typedArgs]
     : [fileURLToPath(import.meta.url), "config", ...typedArgs];
-  const result = spawnSync(process.execPath, commandArgs, {
+  const result = spawnSync(process.execPath, [...bunLaunchFlags(), ...commandArgs], {
     cwd,
     env,
     encoding: "utf-8",
@@ -12816,10 +12832,11 @@ function treesLeftBehindLines(
   // and an older tool may not read its files. Its --harness names are that
   // release's.
   const writtenTool = join(projectDir, written.harnessDir, "tools", "aidlc.ts");
+  const writtenTools = dirname(writtenTool);
   const tool = source.copyChannel
-    ? `bun ${
-      quoteCommandArgument(ranFromProject(projectDir) ? `${written.harnessDir}/tools/aidlc.ts` : writtenTool)
-    }`
+    ? ranFromProject(projectDir)
+      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
+      : `${bunLaunchAt(writtenTools)} ${quoteCommandArgument(writtenTool)}`
     : configInvocationFor(projectDir);
   const command = (args: string): string => `\`${tool} config ${args}${projectTarget(projectDir)}\``;
   return behind.map((tree) => {
@@ -14107,7 +14124,7 @@ export async function main(
       }
       const args = stripVerb([...input]);
       if (downloadCleanup && !args.includes("--download")) args.push("--download");
-      const handed = spawnSync(process.execPath, [newerTool, "config", ...args], {
+      const handed = spawnSync(process.execPath, [...bunLaunchFlags(), newerTool, "config", ...args], {
         cwd: process.cwd(),
         env: { ...process.env, AIDLC_CONFIG_HANDOFF: ranTool, AIDLC_PROJECT_DIR: projectDir },
         stdio: "inherit",
@@ -14366,6 +14383,12 @@ export async function main(
       if (!regularFile(target) || operations.some((operation) => operation.path === strip.rel)) continue;
       operations.push(writeOperation(strip.rel, strip.content, expected(target)));
       actions.push({ path: strip.rel, action: "update", detail: "rules of a plugin turned off taken out" });
+    }
+    for (const rel of prepared.templateStrips ?? []) {
+      const target = join(projectDir, rel);
+      if (!regularFile(target) || operations.some((operation) => operation.path === rel)) continue;
+      operations.push({ kind: "remove", path: rel, expected: expected(target) });
+      actions.push({ path: rel, action: "remove", detail: "template of a plugin turned off taken out" });
     }
     // An explicit Bedrock choice for OpenCode owns the region and profile leaves
     // of the team's opencode.json from now on, and says so once when it changes

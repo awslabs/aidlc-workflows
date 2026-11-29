@@ -54,6 +54,7 @@ import {
   pluginRootIn,
 } from "../harness/plugin-kit.ts";
 import { writeWindowsBunLauncher } from "../harness/windows-native-executable.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "../../core/tools/aidlc-runtime-budget.ts";
 import { readPluginTargets } from "../../core/tools/aidlc-plugin-emit.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
@@ -73,7 +74,7 @@ const CODEX_DIST = join(REPO_ROOT, "dist", "codex", ".codex");
 const CURSOR_DIST = join(REPO_ROOT, "dist", "cursor");
 const CURSOR_INSTALLER_SOURCE = join(REPO_ROOT, "harness", "cursor", "install.ts");
 const STAGE_TABLE_BEGIN =
-  "<!-- BEGIN: compiled stage graph via `bun .claude/tools/aidlc.ts engine gen stage-table` - do NOT hand-edit -->";
+  `<!-- BEGIN: compiled stage graph via \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine gen stage-table")}\` - do NOT hand-edit -->`;
 const STAGE_TABLE_END = "<!-- END: compiled stage graph -->";
 
 function fileInventory(root: string, relative = ""): string[] {
@@ -992,11 +993,13 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(invocation.argv).toEqual(["engine", "plugin", "sync"]);
     expect(invocation.status).toBe(0);
     expect(invocation.signal).toBeNull();
-    // test-pro ships rules, so the sync says once where they went.
+    // test-pro ships rules and a template, so the sync says once where each went.
     expect(invocation.stdout).toBe(
       "plugin sync complete: 1 plugin(s)\n" +
         "test-pro's rules are in team.md (and phases/inception.md), in a section of their own at the end. " +
-        "To keep them in org.md or project.md instead: /aidlc plugin select --rules-level test-pro=org\n",
+        "To keep them in org.md or project.md instead: /aidlc plugin select --rules-level test-pro=org\n" +
+        "test-pro's templates are in each space's memory/templates: test-pro-integration-test-plan.md. " +
+        "The required-sections sensor checks their ## headings at the gate; a file of your own at the same path is kept as yours (the plugin owns only the unedited copies it placed).\n",
     );
     expect(invocation.stderr).toBe("");
     expect(invocation.error).toBeNull();
@@ -1281,7 +1284,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   test("composed plugin stages project {{INVOKE}} for the copy channel", () => {
     const body = stageBody(project, "construction", "test-pro-integration");
     expect(body).not.toContain("{{INVOKE}}");
-    expect(body).toContain("bun .claude/tools/aidlc.ts engine orchestrate report");
+    expect(body).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate report"));
   });
 
   test("composed plugin stages project {{INVOKE}} for the native channel without bun", () => {
