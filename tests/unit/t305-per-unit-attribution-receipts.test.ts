@@ -1937,9 +1937,9 @@ describe("t305 real receipt and guard flows", () => {
     const syntheticSecond=Math.floor(Date.now()/1000); while(Math.floor(Date.now()/1000)===syntheticSecond){}
     review(late.project,late.record,"alpha",[{path:"app.ts"}]); review(late.project,late.record,"beta",[]); const lateState=readFileSync(state,"utf-8"); const lateReceipts=freshReviewReceipts(late.project,lateState,{slug:"code-generation",phase:"construction",for_each:"unit-of-work",reviewer:REVIEWER,review_artifact:"code-generation-plan",reviewer_max_iterations:2,workspace_requires:true,produces:["code-generation-plan","unit-test-instructions","code-summary","traceability"]}); expect(lateReceipts.sourceBaseline.state).toBe("ready"); if (lateReceipts.sourceBaseline.state === "ready") expect(lateReceipts.sourceBaseline.listing.has("\0late.ts")).toBe(false); expect(approve(late.project).out).toContain("late.ts");
     const destroyed=runtimeFixture(); review(destroyed.project,destroyed.record,"alpha",[{path:"app.ts"}]); review(destroyed.project,destroyed.record,"beta",[]);
-    const audit=readAllAuditShards(destroyed.project); const hash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(audit)![1]; rmSync(join(destroyed.record,".aidlc-engine/source-review","code-generation",`baseline-${hash.slice(0,12)}.tsv`)); const carried=approve(destroyed.project); expect(carried.rc,carried.out).toBe(0); expect(carried.out).toContain("I could not check Code Generation for files changed outside the units on this machine; carrying on.");
+    const audit=readAllAuditShards(destroyed.project); const hash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(audit)![1]; rmSync(join(destroyed.record,".aidlc-engine/source-review","code-generation",`baseline-${hash.slice(0,12)}.tsv`)); const carried=approve(destroyed.project); expect(carried.rc,carried.out).toBe(0); expect(carried.out).toContain("I couldn't check whether anything else in your project changed during Code Generation, so I carried on without that check.");
     const changed=runtimeFixture(); review(changed.project,changed.record,"alpha",[{path:"app.ts"}]); review(changed.project,changed.record,"beta",[]);
-    const changedHash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(readAllAuditShards(changed.project))![1]; writeFileSync(join(changed.record,".aidlc-engine/source-review","code-generation",`baseline-${changedHash.slice(0,12)}.tsv`),"workspace\nnot the listing it was\n"); const held=approve(changed.project); expect(held.rc).toBe(1); expect(held.out).toContain("the record of what this stage started from is missing");
+    const changedHash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(readAllAuditShards(changed.project))![1]; writeFileSync(join(changed.record,".aidlc-engine/source-review","code-generation",`baseline-${changedHash.slice(0,12)}.tsv`),"workspace\nnot the listing it was\n"); const held=approve(changed.project); expect(held.rc).toBe(1); expect(held.out).toContain("because I have no usable snapshot of your project from before Code Generation started");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   test("7 manifest tamper and 8 claimed deletion make only the owning unit stale", () => {
@@ -1991,7 +1991,7 @@ describe("t305 real receipt and guard flows", () => {
     const refused = approve(modern.project);
     expect(refused.rc).toBe(1);
     expect(refused.out).toContain(
-      "the record of what this stage started from is missing or does not match",
+      "because I have no usable snapshot of your project from before Code Generation started",
     );
 
     const legacy = runtimeFixture();
