@@ -13818,7 +13818,7 @@ function sendBuildRecord(pd: string, remote: string, branch: string, unit: strin
   if (head === before) return { line: null, went: false };
   const pushed = git(pd, ["push", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
   if (pushed.ok) {
-    return { line: [`AI-DLC's record of ${unit} went with it, in a commit of its own.`, ...practicesLeftOut(pd, unit)].join(" "), went: true };
+    return { line: ["AI-DLC's notes on the work went with it, in a commit of their own.", ...practicesLeftOut(pd, unit)].join(" "), went: true };
   }
   git(pd, ["update-ref", `refs/heads/${branch}`, before, head]);
   git(pd, ["reset", "-q", "--", ...paths]);
@@ -14135,8 +14135,8 @@ function pushUnit(args: string[], projectDir?: string,
   // The code repositories whose Unit branch this run made from where they were.
   const startedHere = new Set<string>();
   // A push that stops after a level step still says what it brought in; the pushed line says it first.
-  const whereNow = (done = false): string =>
-    whereNowLine(branch, moved, done && ownChanges(pd, planned) ? "; your other changes are still yours, uncommitted" : "") +
+  const whereNow = (done = false, pushed = false): string =>
+    whereNowLine(branch, moved, done && ownChanges(pd, planned) ? "; your other changes are still yours, uncommitted" : "", pushed) +
       [...along, ...(done ? [] : broughtIn)].map((line) => ` ${line}`).join("");
   // Each commit this push makes, by repo, as it is made; saved at a refusal
   // too, so the next push question says the last push did not go through.
@@ -14442,15 +14442,25 @@ function pushUnit(args: string[], projectDir?: string,
   // never for a replaced branch, which goes on as it was (a pull request open
   // from it stays the same one), nor on a send again.
   const quiet = sendAgain ? [] : hostSaid.filter((said) => said.words === "" && !replacedFrom.has(said.name)).map((said) => said.name);
+  // The push in its own words, the way on in the same sentence where nothing
+  // comes between them; the workspace's own repository is not named.
+  const between = [
+    ...[...replacedFrom].map(([name, was]) => `Pushed branch ${branch} in ${name} in place of the build pushed there before (it was at ${was}).`),
+    ...unlisted.values(),
+    ...hostSaid.filter((said) => said.words !== "").map((said) => hostSaysLine(names.length === 1 ? null : said.name, said.words)),
+  ];
+  const mergeWay = quiet.length === 0 ? ""
+    : `get it merged${quiet.length < names.length ? ` in ${joinNames(quiet)}` : ""} the way your team usually does.`;
+  const joined = plain.length > 0 && mergeWay !== "" && between.length === 0;
   const lines = [
     joinSaid([
       ...broughtIn,
-      plain.length === 0 ? "" : `Pushed branch ${branch} in ${joinNames(plain)}.`,
-      ...[...replacedFrom].map(([name, was]) => `Pushed branch ${branch} in ${name} in place of the build pushed there before (it was at ${was}).`),
-      ...unlisted.values(),
-      ...hostSaid.filter((said) => said.words !== "").map((said) => hostSaysLine(names.length === 1 ? null : said.name, said.words)),
-      quiet.length === 0 ? "" : getItMerged(quiet.length < names.length ? joinNames(quiet) : undefined),
-      whereNow(true).trimStart(),
+      plain.length === 0 ? "" : `I pushed ${unit} on ${branch === unit ? "its own branch" : `the branch ${branch}`}` +
+        `${plain.length === 1 && plain[0] === "the repo" ? "" : ` in ${joinNames(plain)}`}` +
+        (joined ? `; ${mergeWay}` : "."),
+      ...between,
+      joined || mergeWay === "" ? "" : `G${mergeWay.slice(1)}`,
+      whereNow(true, plain.length > 0).trimStart(),
     ]),
   ];
   // The lead's turn-down is about the commits it was said of: a push of those
@@ -16457,14 +16467,20 @@ function moveInTheWay(repo: { dir: string; onto: string; rebase: string[] }): bo
 export const moveRefusedMark = (dep: string): string => `unit-move-refused-${dep}`;
 
 // Where a command that switched the person onto the Unit's branch left them,
-// and the way back, in one wording for the push and the move; not said where
-// git would refuse it over AI-DLC's uncommitted part.
-function whereNowLine(unit: string, moved: Array<{ name: string; from: string; dir?: string }>, also = ""): string {
+// and the way back, in one wording for the move and a push that stops; not
+// said where git would refuse it over AI-DLC's uncommitted part. After the
+// push's own "I pushed <unit> on its own branch" (`pushed`) the branch is that
+// one, and the workspace's own repository is not named.
+function whereNowLine(unit: string, moved: Array<{ name: string; from: string; dir?: string }>, also = "", pushed = false): string {
   if (moved.length === 0) return "";
   const back = [...new Set(moved.map((entry) => entry.from))];
   const refused = moved.some((entry) => entry.dir !== undefined && backRefusedOverOwnPart(entry.dir, entry.from));
-  return ` You're on ${unit} now in ${joinNames(moved.map((entry) => entry.name))}${also}.` + (refused ? "" : ` ${
-    CHECKOUT_STEPS.switch.undo(back.length === 1 ? back[0] : joinNames(moved.map((entry) => `${entry.from} in ${entry.name}`)))}`);
+  const to = back.length === 1 ? back[0] : joinNames(moved.map((entry) => `${entry.from} in ${entry.name}`));
+  if (pushed) {
+    const where = moved.length === 1 && moved[0].name === "the repo" ? "" : ` in ${joinNames(moved.map((entry) => entry.name))}`;
+    return ` You're on that branch now${where}${also}${refused ? "." : `, and you can switch back to ${to} any time.`}`;
+  }
+  return ` You're on ${unit} now in ${joinNames(moved.map((entry) => entry.name))}${also}.` + (refused ? "" : ` ${CHECKOUT_STEPS.switch.undo(to)}`);
 }
 
 // The way back to `from` in the workspace's own repository, as one sentence, or

@@ -838,7 +838,7 @@ Your other uncommitted work comes along uncommitted and is never committed. Ever
 before the first push, so a hook that stops one pushes nothing. Each repo's push
 goes to the remote git would push it to; with several remotes and none set, the
 offer names each. The line says where you are and the way back ("You're on
-refunds now in checkout-api and billing. Switch back to main any time."). What
+that branch now in checkout-api and billing, and you can switch back to main any time."). What
 your host prints about your branch after the push, with a link in it, such as
 GitHub's link to create a pull request or GitLab's to create or view a merge
 request, comes with the line, as the host printed it. Where the branch started
@@ -890,7 +890,7 @@ never the lead's space, the lead's record or another build's. Its message is "re
 message with its first line as it is and "AI-DLC's record of refunds." as the
 first paragraph of its body, so a ticket key, a rule on the subject's length or
 a sign-off your code commit meets, the record meets too. The line then says "AI-DLC's
-record of refunds went with it, in a commit of its own." AI-DLC never pushes the record again to an open pull
+notes on the work went with it, in a commit of their own." AI-DLC never pushes the record again to an open pull
 request; a later push of the Unit (a redo) carries it as it is then. When your
 hook or your host refuses the record, the code stays pushed, the branch stays
 where the code's push left it, the line says so once in their words, and the
