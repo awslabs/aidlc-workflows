@@ -2216,11 +2216,14 @@ function assertAggregateSourceBeforeMerge(
     );
   }
   // A rejection an earlier release wrote kept no listing: compare fingerprints.
+  // One whose listing is not on this machine carries on, as the next landing does.
   if (
     opening.source === "prior-accepted" &&
     openingListing === undefined &&
     !sameWorkspaceSource(opening.fingerprint, current.fingerprint)
   ) {
+    const unlisted = landingListUncheckedLine(pd, record.stage, { listing: opening.keptListing }, intent, space);
+    if (unlisted !== null) return keepChange(opening.fingerprint, null, null, unlisted);
     if (acceptsChanges) return keepChange(opening.fingerprint, null);
     errorWithSlug(
       slug,

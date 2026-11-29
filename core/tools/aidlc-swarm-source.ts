@@ -185,7 +185,8 @@ export function swarmSourceChanged(
 // The same since the listing the last landing kept (`Source Listing` on its
 // row); a repo that joined the work since that landing counts from what it held
 // when it joined (withRepoBaselineAdditions). Null when no listing was kept or
-// it does not read back exactly: the caller then compares fingerprints.
+// it does not read back exactly: the caller then compares fingerprints, unless
+// the list is not on this machine (landingListUncheckedLine).
 export function swarmSourceChangedSince(
   projectDir: string,
   stageSlug: string,

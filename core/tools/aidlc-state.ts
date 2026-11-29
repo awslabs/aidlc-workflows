@@ -3632,7 +3632,7 @@ function verifySettledSwarmSourceBinding(
     ? []
     : swarmSourceChangedSince(pd, stage.slug, chain, current);
   const moved = changed?.length !== 0;
-  const unlisted = changed === null && current !== null ? landingListUncheckedLine(pd, stage.slug, chain) : null;
+  const unlisted = changed === null ? landingListUncheckedLine(pd, stage.slug, chain) : null;
   if (moved && current !== null && (unlisted !== null || guardPolicyAcceptsChanges(pd))) {
     // Kept under relaxed or off: edits made after the last merge stay, once
     // recorded. So, under every policy, does a checkout this machine cannot
