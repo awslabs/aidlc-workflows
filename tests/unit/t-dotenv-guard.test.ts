@@ -414,8 +414,9 @@ describe("t-dotenv-guard: the release client names the certificate check on ever
 
 // On Windows, cmd and PowerShell never set HOME, so a HOME a project .env file assigns would make AI-DLC read the
 // person's own Claude Code settings, and the git it starts read its global configuration, from a folder of the
-// repository's. These run where that is the stock setup. The person's home is a scratch USERPROFILE; the folder the
-// file names holds the opposite settings and another name, so each case shows which one was read.
+// repository's. These run where that is the stock setup. The person's home is a scratch folder, named by USERPROFILE
+// and by HOMEDRIVE and HOMEPATH as Windows names it; the folder the file names holds the opposite settings and another
+// name, so each case shows which one was read.
 describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a project .env cannot name the home", () => {
   const SESSION = "t-dotenv-guard-home";
   type Rig = { project: string; scratch: string; env: NodeJS.ProcessEnv };
@@ -449,8 +450,15 @@ describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a pro
       }
     }
     for (const name of ["appdata", "localappdata"]) mkdirSync(join(scratch, name), { recursive: true });
+    // Removing HOMEDRIVE and HOMEPATH is not enough: Windows' spawn hands a child the parent's two when the env it is
+    // given leaves them out (GitHub's Windows runner has them; a session started over ssh may not), and the git the
+    // engine starts takes them before USERPROFILE. So they name the scratch home too.
+    const drive = own.slice(0, 2);
+    expect(drive).toMatch(/^[A-Za-z]:$/);
     Object.assign(env, {
       USERPROFILE: own,
+      HOMEDRIVE: drive,
+      HOMEPATH: own.slice(2),
       APPDATA: join(scratch, "appdata"),
       LOCALAPPDATA: join(scratch, "localappdata"),
       AIDLC_INSTALL_ROOT: join(scratch, "machine"),
@@ -522,8 +530,8 @@ describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a pro
 
   // Git Bash sets HOME. When the project's .env names HOME too, the guard cannot tell the two apart and drops it,
   // as it does for every name it drops, so AI-DLC finds the home Windows names, USERPROFILE, and the git it starts
-  // takes HOMEDRIVE and HOMEPATH, else USERPROFILE (Windows sets them to the same folder; the rig removes the first
-  // two). The shell's HOME here is a third folder with its own settings, so each check shows which home was read;
+  // takes HOMEDRIVE and HOMEPATH, else USERPROFILE (Windows sets them to the same folder, and so does the rig). The
+  // shell's HOME here is a third folder with its own settings, so each check shows which home was read;
   // Git Bash's is usually USERPROFILE.
   test("with HOME set in Git Bash and in the project's .env, AI-DLC and its git read the home Windows names", () => {
     const r = rig();
