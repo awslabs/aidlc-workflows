@@ -117,26 +117,40 @@ export class ReleaseUnavailableError extends Error {
       | "preview-api-required"
       | "preview-unpublished"
       | "preview-list-too-large"
-      | "transport-failure",
+      | "certificate-untrusted",
   ) {
     super(message);
     this.name = "ReleaseUnavailableError";
   }
 }
 
-// The line after a download that could not connect, when the guard dropped a project dotenv file's certificate
-// switch: the download checked certificates there, and --ca-bundle is how a network that looks inside secure
-// connections is trusted.
+// The line after a download whose certificate check failed on an authority no trust store here holds, when the
+// guard dropped a project dotenv file's certificate switch: the download checked certificates there, and --ca-bundle
+// is how a network that looks inside secure connections is trusted. A refused or lost connection checked no
+// certificate and gets no line.
 // The drop happens in the process Bun loaded the files into: this one, or the dispatcher that started this tool
 // with --no-env-file (it says so in LAUNCHED_WITHOUT_CONFIG_ENV, as it does for doctor).
 export function projectTlsSwitchNote(error: unknown): string | null {
   const dropped = !isCompiledExecutable() &&
     (dotenvLoaded() || process.env[LAUNCHED_WITHOUT_CONFIG_ENV] === "1") &&
     setByDotenvFile("NODE_TLS_REJECT_UNAUTHORIZED");
-  return error instanceof ReleaseUnavailableError && error.code === "transport-failure" && dropped
+  return error instanceof ReleaseUnavailableError && error.code === "certificate-untrusted" && dropped
     ? "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>."
     : null;
 }
+
+// The codes Bun gives a failed certificate check that a certificate file mends: the site's certificate chains to an
+// authority no trust store here holds, as behind a network that looks inside secure connections. Bun gives these
+// the names Node gives them; its names for a refused or lost connection differ between Bun 1.3.8 and 1.4.4, so
+// nothing keys on those.
+const UNTRUSTED_CERTIFICATE_CODES = new Set([
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "CERT_UNTRUSTED",
+]);
 
 export class ReleaseDownloadSizeError extends Error {
   constructor(message: string) {
@@ -612,7 +626,11 @@ async function fetchBytes(
             `${redact(current)} timed out after ${reportedTimeoutMs}ms`,
           );
         }
-        throw new ReleaseUnavailableError(`${redact(current)} transport failure`, "transport-failure");
+        const code = (error as { code?: unknown } | null)?.code;
+        throw new ReleaseUnavailableError(
+          `${redact(current)} transport failure`,
+          typeof code === "string" && UNTRUSTED_CERTIFICATE_CODES.has(code) ? "certificate-untrusted" : undefined,
+        );
       }
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       const location = response.headers.get("location");

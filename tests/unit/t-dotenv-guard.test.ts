@@ -22,7 +22,8 @@ import { createTestProject, removeWorkspaceRecord, REPO_ROOT, seededStateFile, s
 import { writeReleaseFixture } from "../harness/release-fixture.ts";
 
 const BUN = process.execPath;
-// What a person reads after a download that failed to connect while a project .env set the certificate switch.
+// What a person reads after a download whose certificate no trust store holds, while a project .env set the
+// certificate switch.
 const TLS_SWITCH_NOTE =
   "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>.";
 // The copy-channel shape: the project's own copied dispatcher, as its hooks run it.

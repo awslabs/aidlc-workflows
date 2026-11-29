@@ -571,8 +571,10 @@ and the names that say what a connection trusts, so a project file never switche
 check of AI-DLC's downloads or of a program the engine starts: `NODE_TLS_REJECT_UNAUTHORIZED`,
 `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `OPENSSL_CONF`. The release client also
 names its certificate check on every request from the environment so settled, since Bun 1.3.8 keeps
-the switch it read at start; after a download that fails to connect while a project file set the
-switch, it says so and names `--ca-bundle`. The proxy names (`HTTPS_PROXY`, `NO_PROXY`) are not
+the switch it read at start; after a download whose certificate comes from an authority no trust
+store on the machine holds, while a project file set the switch, it says so and names `--ca-bundle`
+(any other failure, an expired certificate or one for another site among them, prints its failure
+alone). The proxy names (`HTTPS_PROXY`, `NO_PROXY`) are not
 dropped, so a project file can still name one: with the check and the trust settled, a proxy routes a
 download but cannot change it. On Windows it drops `HOME` too: cmd and PowerShell never set it, so a
 `HOME` a project file assigns would have AI-DLC read the person's own settings, and the git it starts
