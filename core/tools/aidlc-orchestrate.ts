@@ -10186,7 +10186,7 @@ function offerOnTheirWords(pd: string, offer: Directive, here: string, address?:
   const { scope, newIntent, skip, add, projectType } = message.route;
   if (message.settings.length > 0 || scope !== null || newIntent || skip.length > 0 || add.length > 0 || projectType !== null) return offer;
   if (lineHandedOut(pd, engineSessionId, message.id)) return offer;
-  if (address !== undefined && sameGitAddress(personsWordsText(message.words).trim(), address)) return offer;
+  if (address !== undefined && personsWordsText(message.words).trim() === address.trim()) return offer;
   // Marked read before the words are kept, so a mark that cannot be written
   // leaves no question behind and the offer is put, never this step again.
   markLineHandedOut(pd, engineSessionId, message.id);
