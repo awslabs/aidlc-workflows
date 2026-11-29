@@ -18,8 +18,8 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { seedBoltDagBatches, seededStateFile } from "../harness/fixtures.ts";
 import {
-  cleanupCheckpointFixtures, fixtureWithSource, humanChoice, prepare, reviewRevisedSource, runCheckpointTool,
-  STAGE, swarm, writeUnitSource,
+  approvePlan, cleanupCheckpointFixtures, fixtureWithSource, humanChoice, ISOLATED_GIT_ENV, prepare, publish,
+  reviewRevisedSource, runCheckpointTool, STAGE, swarm, writeUnitSource,
 } from "../harness/swarm-checkpoint.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
@@ -121,6 +121,29 @@ function checkpoint(pd: string, action: string, extra: string[] = []): Run {
   ]));
 }
 
+// The person sends Code Generation back at its gate, and alpha is built again
+// in the new attempt: planned, approved, prepared, checked, reviewed, finalized.
+function sentBackAndRevised(pd: string): void {
+  const rejected = runCheckpointTool(pd, "tools/aidlc-state.ts", [
+    "reject", STAGE, "--feedback", "Revise alpha", "--project-dir", pd,
+  ], undefined, { ...ISOLATED_GIT_ENV, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" });
+  ok(rejected);
+  const boundary = Math.floor(Date.now() / 1000);
+  while (Math.floor(Date.now() / 1000) === boundary) {}
+  publish(pd, ["alpha"]);
+  approvePlan(pd, "alpha", "revised");
+  ok(prepare(pd, ["alpha"]));
+  writeUnitSource(pd, "alpha", 5);
+  ok(swarm(pd, ["check", "alpha"]));
+  reviewRevisedSource(pd, "alpha");
+  ok(swarm(pd, ["finalize", "--batch", "1", "--units", "alpha", "--claimed", "alpha"]));
+}
+
+function priorAggregate(pd: string): string {
+  const row = readAuditShardEvents(pd).filter((event) => event.event === "GATE_REJECTED").at(-1)!;
+  return auditBlockField(row.block, "Prior Accepted Source Fingerprint")!;
+}
+
 // The person approves the batch and Code Generation; every step's output.
 // `beforeApproval` runs between the approval question and the approval.
 function completes(pd: string, beforeApproval?: () => void): Run[] {
@@ -199,6 +222,25 @@ describe("a teammate's machine has no copy of the last landing's list of files, 
     keptAfter(rows[0], "beta", landed(pd, "alpha"));
     keptAfter(rows[1], null, landed(pd, "beta"));
   });
+
+  // After the send-back the revised Unit's landing opens from the last landing
+  // of the attempt before, read through the gate's record of the send-back.
+  for (const policy of ["strict", "off"]) {
+    test(`${policy}: after Code Generation is sent back, the revised Unit lands with one line`, () => {
+      const pd = converged(policy);
+      ok(land(pd, "alpha"));
+      ok(land(pd, "beta"));
+      sentBackAndRevised(pd);
+      teammate(pd);
+      const revised = ok(land(pd, "alpha"));
+      expect(revised.err).toContain(`note: ${LINE}`);
+      expect(revised.err).not.toContain("during the build");
+      expect(said([revised])).toBe(1);
+      const rows = kept(pd);
+      expect(rows).toHaveLength(1);
+      keptAfter(rows[0], "alpha", priorAggregate(pd));
+    });
+  }
 
   // The person's own pre-commit hook refuses the landing; they fix it and run
   // the same merge again, which finishes the landing it staged.
