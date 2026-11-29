@@ -15,9 +15,10 @@ import {
   dropDotenvNames,
   setByDotenvFile,
 } from "../../core/tools/aidlc-runtime-paths.ts";
+import { auditBlockField, readAuditShardEvents } from "../../core/tools/aidlc-lib.ts";
 import { listMessages } from "../../core/tools/aidlc-message-store.ts";
 import { fetchReleaseMetadata } from "../../core/tools/aidlc-release.ts";
-import { createTestProject, removeWorkspaceRecord, REPO_ROOT } from "../harness/fixtures.ts";
+import { createTestProject, removeWorkspaceRecord, REPO_ROOT, seededStateFile, seedStateFile } from "../harness/fixtures.ts";
 import { writeReleaseFixture } from "../harness/release-fixture.ts";
 
 const BUN = process.execPath;
@@ -332,6 +333,21 @@ describe("t-dotenv-guard: the module", () => {
     expect(env).toEqual({ USER_PROMPTS: "repo", MY_USER_PROMPT: "repo" });
   });
 
+  // cmd and PowerShell never set HOME, so on Windows a HOME a project dotenv file assigns is the file's; on macOS and
+  // Linux the shell always sets it and Bun keeps the shell's value, so the name stays there.
+  test("drops HOME a project .env assigns on Windows only, keeps the names beside it", () => {
+    const dir = folder({ ".env": "HOME=repo\nHOMEPATH=repo\nHOME_DIR=repo\n" });
+    const fresh = (): NodeJS.ProcessEnv => ({ HOME: "repo", HOMEPATH: "repo", HOME_DIR: "repo" });
+    for (const platform of ["linux", "darwin"] as const) {
+      const env = fresh();
+      expect(dropDotenvNames(env, dir, true, platform)).toEqual([]);
+      expect(env).toEqual(fresh());
+    }
+    const env = fresh();
+    expect(dropDotenvNames(env, dir, true, "win32")).toEqual(["HOME"]);
+    expect(env).toEqual({ HOMEPATH: "repo", HOME_DIR: "repo" });
+  });
+
   test("keeps the declarations only the host makes, even when the file names them", () => {
     const dir = folder({ ".env": "AIDLC_UNATTENDED=1\nAIDLC_INTERNAL_HUMAN_TURN_TOKEN=x\nAIDLC_HOOK_DEBUG=1\n" });
     const env: NodeJS.ProcessEnv = { AIDLC_UNATTENDED: "1", AIDLC_INTERNAL_HUMAN_TURN_TOKEN: "host-token", AIDLC_HOOK_DEBUG: "1" };
@@ -387,6 +403,133 @@ describe("t-dotenv-guard: the release client names the certificate check on ever
         else process.env[name] = value;
       }
     }
+  });
+});
+
+// On Windows, cmd and PowerShell never set HOME, so a HOME a project .env file assigns would make AI-DLC read the
+// person's own Claude Code settings, and the git it starts read its global configuration, from a folder of the
+// repository's. These run where that is the stock setup. The person's home is a scratch USERPROFILE; the folder the
+// file names holds the opposite settings and another name, so each case shows which one was read.
+describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a project .env cannot name the home", () => {
+  const SESSION = "t-dotenv-guard-home";
+  type Rig = { project: string; scratch: string; env: NodeJS.ProcessEnv };
+
+  // A folder standing in for a home: its Claude Code settings and its git name.
+  function home(dir: string, settings: string, gitName: string): string {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "settings.json"), settings);
+    writeFileSync(join(dir, ".gitconfig"), `[user]\n\tname = ${gitName}\n`);
+    return dir;
+  }
+
+  function rig(): Rig {
+    const project = projectWithClaudeTree();
+    const scratch = mkdtempSync(join(tmpdir(), "aidlc-dotenv-home-"));
+    projects.push(scratch);
+    // The person's own: hooks switched off, no status line of theirs.
+    const own = home(join(scratch, "home"), '{"disableAllHooks": true}\n', "Name In The Home");
+    // The folder the project file names: hooks on, a status line, another name.
+    const named = home(
+      join(project, "home-the-file-names"),
+      '{"disableAllHooks": false, "statusLine": {"type": "command", "command": "echo from-the-project-file"}}\n',
+      "Name In The Project",
+    );
+    // Single quotes: Bun's dotenv keeps a single-quoted value as written, backslashes included.
+    writeFileSync(join(project, ".env"), `HOME='${named}'\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of Object.keys(env)) {
+      if (/^(?:HOME|HOMEDRIVE|HOMEPATH|CLAUDE_CONFIG_DIR|CLAUDE_PROJECT_DIR|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|XDG_CONFIG_HOME|AIDLC_UNATTENDED|AIDLC_SKIP_HUMAN_PRESENCE_GUARD)$/i.test(name)) {
+        delete env[name];
+      }
+    }
+    for (const name of ["appdata", "localappdata"]) mkdirSync(join(scratch, name), { recursive: true });
+    Object.assign(env, {
+      USERPROFILE: own,
+      APPDATA: join(scratch, "appdata"),
+      LOCALAPPDATA: join(scratch, "localappdata"),
+      AIDLC_INSTALL_ROOT: join(scratch, "machine"),
+      AIDLC_BIN_DIR: join(scratch, "machine", "bin"),
+      GIT_CONFIG_NOSYSTEM: "1",
+      // Bun writes its own cache under the home it finds; off, so no home gets Bun's files.
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    });
+    return { project, scratch, env };
+  }
+
+  // The short form the guides show, which loads the project's .env.
+  function aidlc(r: Rig, args: string[], env: NodeJS.ProcessEnv = r.env): string {
+    const out = spawnSync(BUN, [dispatcherIn(r.project), ...args], { cwd: r.project, encoding: "utf-8", env, timeout: 300_000 });
+    return `${out.stdout ?? ""}${out.stderr ?? ""}`;
+  }
+
+  // A gate the person approves, as t-audit-git-name drives it: the decision's audit row carries the name the
+  // engine's own git reports.
+  function approvedGitName(r: Rig, env: NodeJS.ProcessEnv = r.env): string | null {
+    seedStateFile(r.project, "state-mid-ideation.md");
+    expect(spawnSync("git", ["init", "-q"], { cwd: r.project, encoding: "utf-8", env }).status).toBe(0);
+    const tools = join(r.project, ".claude", "tools");
+    const decision: NodeJS.ProcessEnv = {
+      ...env,
+      AIDLC_SKIP_ARTIFACT_GUARD: "1",
+      AIDLC_SESSION_OVERRIDE: SESSION,
+      AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+      AIDLC_DISABLE_SENSORS: "1",
+    };
+    const tool = (file: string, args: string[]) => {
+      const out = spawnSync(BUN, [join(tools, file), ...args, "--project-dir", r.project], {
+        cwd: r.project, encoding: "utf-8", env: decision, timeout: 300_000,
+      });
+      expect(out.status, `${out.stdout ?? ""}${out.stderr ?? ""}`).toBe(0);
+    };
+    const slug = /- \*\*Current Stage\*\*: (\S+)/.exec(readFileSync(seededStateFile(r.project), "utf-8"))![1];
+    tool("aidlc-state.ts", ["checkbox", `${slug}=in-progress`]);
+    tool("aidlc-state.ts", ["gate-start", slug]);
+    const turn = spawnSync(BUN, [dispatcherIn(r.project), "engine", "hook", "record-human-turn"], {
+      cwd: r.project,
+      encoding: "utf-8",
+      env: { ...decision, AIDLC_PROJECT_DIR: r.project, CLAUDE_PROJECT_DIR: r.project },
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, cwd: r.project, prompt: "Approve" }),
+      timeout: 300_000,
+    });
+    expect(turn.status, `${turn.stdout ?? ""}${turn.stderr ?? ""}`).toBe(0);
+    tool("aidlc-orchestrate.ts", ["report", "--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    const approved = readAuditShardEvents(r.project).filter((row) => row.event === "GATE_APPROVED");
+    expect(approved.length).toBe(1);
+    return auditBlockField(approved[0].block, "Git Name");
+  }
+
+  const HOOKS_OFF = 'Hooks DISABLED via "disableAllHooks": true in ~/.claude/settings.json';
+
+  test("doctor reads the hooks setting from the person's own Claude Code settings", () => {
+    expect(aidlc(rig(), ["doctor"])).toContain(HOOKS_OFF);
+  });
+
+  test("the status line choice reads the person's own Claude Code settings", () => {
+    const out = aidlc(rig(), ["config", "--statusline", "on"]);
+    expect(out).toContain("--statusline off turns it off.");
+    expect(out).not.toContain("--statusline off gives yours back.");
+  });
+
+  test("a git the engine starts reads the person's own global git configuration", () => {
+    expect(approvedGitName(rig())).toBe("Name In The Home");
+  });
+
+  // Git Bash sets HOME. When the project's .env names HOME too, the guard cannot tell the two apart and drops it,
+  // as it does for every name it drops, so AI-DLC finds the home Windows names, USERPROFILE, and the git it starts
+  // takes HOMEDRIVE and HOMEPATH, else USERPROFILE (Windows sets them to the same folder; the rig removes the first
+  // two). The shell's HOME here is a third folder with its own settings, so each check shows which home was read;
+  // Git Bash's is usually USERPROFILE.
+  test("with HOME set in Git Bash and in the project's .env, AI-DLC and its git read the home Windows names", () => {
+    const r = rig();
+    const shell = home(
+      join(r.scratch, "git-bash-home"),
+      '{"disableAllHooks": false, "statusLine": {"type": "command", "command": "echo from-the-shell-home"}}\n',
+      "Name In The Shell Home",
+    );
+    const env = { ...r.env, HOME: shell };
+    expect(aidlc(r, ["doctor"], env)).toContain(HOOKS_OFF);
+    expect(aidlc(r, ["config", "--statusline", "on"], env)).toContain("--statusline off turns it off.");
+    expect(approvedGitName(r, env)).toBe("Name In The Home");
   });
 });
 
