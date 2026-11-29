@@ -19,7 +19,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { isLifecycleBoundaryCommand } from "../../dist/claude/.claude/hooks/aidlc-state-transition-guard.ts";
 import { aidlcHookTarget } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
@@ -500,5 +500,50 @@ describe("t-copy-launch-project-config: every copy allowlist pre-approves the ne
     expect(decision([...flagged, ".codex/tools/aidlc-worktree.ts", "merge", "--slug", "u1"])).toBe("allow");
     expect(decision(["bun", ".codex/tools/aidlc.ts", "engine", "orchestrate", "next"])).not.toBe("allow");
     expect(decision(["bun", "--config=other.toml", "--no-env-file", ".codex/tools/aidlc.ts", "engine", "orchestrate", "next"])).not.toBe("allow");
+  });
+});
+
+describe("t-copy-launch-project-config: the issue report's commands on a copy install", () => {
+  // Where each tree keeps the skill: Codex reads skills from .agents/skills/ and Copilot from .github/skills/.
+  const skillDir = (root: string, harness: string, leaf: string) =>
+    join(root, harness === "codex" ? ".agents" : harness === "copilot" ? ".github" : leaf, "skills", "aidlc-issue-report");
+  const runBullet = (text: string) => text.split("\n").find((line) => line.startsWith("- `bun")) ?? "";
+
+  test("a copy tree's issue report starts its scripts with the two options, its own tree's config named from the skill's folder; the native tree's line is today's", () => {
+    for (const [harness, leaf] of COPY_TREES) {
+      const copyDir = skillDir(join(REPO_ROOT, "dist", harness), harness, leaf);
+      const copy = readFileSync(join(copyDir, "SKILL.md"), "utf-8");
+      const native = readFileSync(join(skillDir(join(REPO_ROOT, "dist-release", harness), harness, leaf), "SKILL.md"), "utf-8");
+      const bullet = runBullet(copy);
+      const config = /^- `bun --config=<skill>\/(\S+) --no-env-file`, when it is found;$/.exec(bullet)?.[1];
+      expect(config, `${harness}: ${bullet}`).toBeDefined();
+      expect(resolve(copyDir, config!), harness).toBe(resolve(REPO_ROOT, "dist", harness, leaf, "tools", COPY_LAUNCH_CONFIG));
+      expect(runBullet(native), harness).toBe("- `bun`, when it is found;");
+      const copyLines = copy.split("\n");
+      const nativeLines = native.split("\n");
+      expect(copyLines.length, harness).toBe(nativeLines.length);
+      expect(nativeLines.filter((line, at) => line !== copyLines[at]), harness).toEqual(["- `bun`, when it is found;"]);
+    }
+  });
+
+  test("the collector, started as the copy tree's skill says from the project folder or another, runs no project preload, and nor does the doctor run it starts", () => {
+    const { project, preloadRuns } = copyProject();
+    const skill = join(project, ".claude", "skills", "aidlc-issue-report");
+    const launch = /^- `([^`]+)`/.exec(runBullet(readFileSync(join(skill, "SKILL.md"), "utf-8")))?.[1] ?? "";
+    const [bun, ...options] = launch.replaceAll("<skill>", skill).split(" ");
+    expect(bun).toBe("bun");
+    const elsewhere = createTestProject();
+    projects.push(elsewhere);
+    for (const cwd of [project, elsewhere]) {
+      const res = spawnSync(process.execPath, [...options, join(skill, "scripts", "collect.ts"), "--project", project], {
+        cwd,
+        encoding: "utf-8",
+        env: { ...process.env, HOME: elsewhere, USERPROFILE: elsewhere },
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect((JSON.parse(res.stdout) as { ok?: boolean }).ok).toBe(true);
+      expect(preloadRuns(), cwd === project ? "from the project folder" : "from another folder").toBe(0);
+    }
   });
 });
