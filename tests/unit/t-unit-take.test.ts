@@ -372,7 +372,8 @@ describe("a team member's clone of the home's workspace", () => {
     const plan = planShared(home);
     const alice = cloneOf(home.remote, "alice");
     const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-chat" };
-    expect(next(alice, chat, ["hi, what is ours to build?"]).ask_type).toBe("unit-take");
+    // Their first words are read against the Units offer too.
+    expect(next(alice, chat, ["hi, what is ours to build?"]).kind).toBe("print");
     const words = next(alice, chat, ["refunds is ours, we want to start it now"]);
     expect(words.kind, JSON.stringify(words).slice(0, 600)).toBe("print");
     expect(String(words.message)).not.toContain("--pick");
@@ -400,10 +401,15 @@ describe("a team member's clone of the home's workspace", () => {
     git(alice, ["push", "-q", "origin", "HEAD:main"]);
     const bea = cloneOf(home.remote, "bea");
     const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" };
-    const offer = next(bea, chat, ["hi, what is there to build?"]);
-    expect(offer.ask_type, JSON.stringify(offer).slice(0, 600)).toBe("unit-take");
-    expect(String(offer.question)).toContain("refunds (being built by alice in payments, on another computer)");
     const command = withCopyLaunchOptions(`bun .claude/tools/aidlc-unit.ts ${takeCommand(plan, "refunds")}`);
+    // Their first words are read against the Units offer, which names the build being carried on.
+    const first = next(bea, chat, ["hi, what is there to build?"]);
+    expect(first.kind, JSON.stringify(first).slice(0, 600)).toBe("print");
+    expect(String(first.message)).toContain("refunds (being built by alice in payments, on another computer)");
+    expect(String(first.message)).toContain(`run its command: refunds: \`${command}\``);
+    // What is here, the bare next the step names, is the offer itself.
+    const offer = next(bea, chat);
+    expect(offer.ask_type, JSON.stringify(offer).slice(0, 600)).toBe("unit-take");
     expect(String(offer.question_note)).toContain(
       `When their words ask to carry on a build the question lists as being built, run its command: refunds: \`${command}\`.`,
     );
@@ -423,11 +429,15 @@ describe("a team member's clone of the home's workspace", () => {
     expect(JSON.stringify(after)).toContain("Carrying on refunds, alice's build in the payments space.");
   });
 
-  test("a teammate's first words are answered with the Units to take, never the pick of the work itself", () => {
+  test("a teammate's first words are read against the Units to take, never the pick of the work itself", () => {
     const home = homeWithTeams();
     const alice = cloneOf(home.remote, "alice");
     const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-chat" };
-    const ask = next(alice, chat, ["hi, I am on the payments team. what is ours to build?"]);
+    const words = next(alice, chat, ["hi, I am on the payments team. what is ours to build?"]);
+    expect(words.kind, JSON.stringify(words).slice(0, 400)).toBe("print");
+    expect(String(words.message)).toContain("Start refunds: `");
+    // What is ours, the bare next the step names, is the Units offer.
+    const ask = next(alice, chat);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
     expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual([
       "Start refunds",
@@ -723,11 +733,11 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     const { laptop } = leadsSecondClone(false);
     const chat = "t-unit-take-i-lead";
     const first = says(laptop, chat, "where do things stand?");
-    expect(first.json?.ask_type).toBe("unit-take");
-    // First words that already say so are read for it before the offer is put.
-    expect(String(first.json?.board_note)).toStartWith(`If the words they already gave say ${LEAD}, run \``);
-    expect(String(first.json?.board_note)).toContain(` intent switch ${HOME}\`, then \``);
-    expect(String(first.json?.board_note)).toEndWith("` in place of this question, and follow what it returns.");
+    expect(first.json?.kind).toBe("print");
+    // First words are read against the Units offer, for that they lead this work too.
+    const firstText = String(first.json?.message);
+    expect(firstText).toContain(`If they say ${LEAD}, run \``);
+    expect(firstText).toContain(` intent switch ${HOME}\`, then \``);
     const text = String(says(laptop, chat, I_LEAD).json?.message);
     expect(text).toContain(`If they say ${LEAD}, run \``);
     expect(text).toContain(` intent switch ${HOME}\`, then \``);
@@ -750,7 +760,7 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     const { home, plan } = leadsSecondClone(true);
     const kai = cloneOf(home.remote, "kai");
     const chat = "t-unit-take-teammate-moved";
-    expect(says(kai, chat, "what is ready for us?").json?.ask_type).toBe("unit-take");
+    expect(says(kai, chat, "what is ready for us?").json?.kind).toBe("print");
     const text = String(says(kai, chat, "we will take refunds").json?.message);
     expect(text).toContain("The Units offer says: fixture is shared in web");
     expect(text).toContain(`take refunds --plan ${plan.id8} --from ${shellSingleQuote(plan.hosts.web)}`);
@@ -2755,6 +2765,28 @@ describe("the way back from a take, and the lead's release", () => {
     expect((offer.choices as Array<{ label: string }>).map((choice) => choice.label)).toContain("Start refunds");
   });
 
+  test("a teammate's first words in a clone of the lead's work are read against the Units offer and kept", () => {
+    const home = makeHome();
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    asLeadsOwnCheckout(home.dir);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    planShared(home);
+    const alice = cloneOf(home.remote, "alice");
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-chat" };
+    const words = next(alice, chat, ["take refunds"]);
+    expect(words.kind, JSON.stringify(words).slice(0, 400)).toBe("print");
+    const message = String(words.message);
+    expect(message).toContain("Start refunds: `");
+    const id = /next --request (\S+)`/.exec(message)?.[1];
+    expect(id, message).toBeString();
+    expect(JSON.stringify(next(alice, chat, ["--request", id!]))).toContain("take refunds");
+    // What is here is still the same offer, from the bare next the step names.
+    const offer = next(alice, chat);
+    expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
+    expect((offer.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual(["Start refunds", "Start checkout-ui"]);
+  });
+
   // The lead frees a Unit while its taker builds it: the build is still the
   // taker's own here, never "being built" by someone else.
   test("a build whose claim the lead freed is the taker's own to carry on, named by its own last hand", () => {
@@ -2873,12 +2905,14 @@ describe("a take builds where the person works, or in the space they ask for", (
     const home = homeWithTeams();
     const bea = cloneOf(home.remote, "bea");
     const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" };
-    const offer = next(bea, chat, ["Hi, I'm Bea from the web team. The checkout field is ours, let's take it."]);
-    expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
-    const start = (offer.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Start checkout-ui");
-    expect(start?.command, JSON.stringify(offer.choices)).not.toContain("--space");
-    expect(start?.command).not.toContain("--team");
-    expect(String(offer.question_note)).toContain("naming themselves or their team is not that");
+    const words = next(bea, chat, ["Hi, I'm Bea from the web team. The checkout field is ours, let's take it."]);
+    expect(words.kind, JSON.stringify(words).slice(0, 400)).toBe("print");
+    const message = String(words.message);
+    const start = /Start checkout-ui: `([^`]+)`/.exec(message)?.[1];
+    expect(start, message).toBeString();
+    expect(start).not.toContain("--space");
+    expect(start).not.toContain("--team");
+    expect(message).toContain("naming themselves or their team is not that");
     const took = take(bea, "checkout-ui");
     expect(took.status, took.out).toBe(0);
     expect(took.json?.space).toBe("default");
