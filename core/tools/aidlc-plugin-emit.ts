@@ -510,8 +510,11 @@ function composeCommand(target: PluginTarget, hostName: string): string {
     // One entry, as Kiro IDE shows a card for each hook; || reads the same in
     // /bin/sh and cmd.exe. Kiro gives a hook no plugin root, but runs it in the
     // workspace the plugin was dropped into, where the plugin has its own folder.
+    // The launcher starts from the plugin's folder, so Bun reads none of the
+    // project's bunfig.toml and .env (it reads no parent folder's); the
+    // launcher works out the project from its own place in the drop.
     const folder = droppedPluginFolder(target.harnessLeaf, hostName);
-    return `${nativePluginSync(target)} --plugin-root ./${folder} || ${kiroIdeLauncher(target, `${folder}/`)}`;
+    return `${nativePluginSync(target)} --plugin-root ./${folder} || (cd "${folder}" && ${kiroIdeLauncher(target, "")})`;
   }
   const composePath = `${rootExpr}/hooks/compose.ts`;
   // Probe aidlc on PATH first, then bun on PATH / ~/.bun/bin. If neither is
@@ -525,13 +528,19 @@ function composeCommand(target: PluginTarget, hostName: string): string {
     '[ -z "$BUN" ] && [ -x "$HOME/.bun/bin/bun" ] && BUN="$HOME/.bun/bin/bun"; ' +
     `[ -z "$BUN" ] && { echo "${trustedCommand("plugin compose")}: aidlc and bun not found, skipping" >&2; exit 0; }`;
   // Source/tree installs without an aidlc binary still prefer the project's
-  // shared plugin tool over the vendored compose fallback.
+  // shared plugin tool over the vendored compose fallback. Bun reads the
+  // bunfig.toml and .env of the folder it starts in, so each launch starts in a
+  // folder with none of the project's files and is handed the project: the
+  // tool in the install's own tools folder, compose in the plugin's folder
+  // when the host names it.
   const sharedToolExpr =
     `PROJECT_ROOT="\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}"; ` +
     `PLUGIN_TOOL="$PROJECT_ROOT/${target.harnessLeaf}/tools/aidlc-plugin.ts"; ` +
-    `[ -f "$PLUGIN_TOOL" ] && { AIDLC_HARNESS_DIR=${target.harnessLeaf} AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "$PLUGIN_TOOL" sync; exit $?; }; `;
+    `[ -f "$PLUGIN_TOOL" ] && { cd "$PROJECT_ROOT/${target.harnessLeaf}/tools" && AIDLC_PROJECT_DIR="$PROJECT_ROOT" ` +
+    `AIDLC_HARNESS_DIR=${target.harnessLeaf} AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "$PLUGIN_TOOL" sync; exit $?; }; `;
   return (
-    `sh -c '${aidlcExpr}${bunExpr}; ${sharedToolExpr}AIDLC_HARNESS_DIR=${target.harnessLeaf} ` +
+    `sh -c '${aidlcExpr}${bunExpr}; ${sharedToolExpr}[ -d "${rootExpr}" ] && cd "${rootExpr}"; ` +
+    `AIDLC_PROJECT_DIR="$PROJECT_ROOT" AIDLC_HARNESS_DIR=${target.harnessLeaf} ` +
     `AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "${composePath}"'`
   );
 }
@@ -579,12 +588,13 @@ function composeRegistration(
 
 // The session-start registrations Kiro IDE builds have written for a plugin,
 // so a drop from an earlier build still reads as the plugin's. For a plugin in
-// its own folder: this build's; its command without a timeout, which builds
-// from 2.11.1-preview.20261019.1 wrote until the registration carried one;
-// then the launcher alone, which 2.11.1-preview.20261018.1 wrote. With no
-// folder (null): the launcher from the workspace root, which 2.11.0 and the
-// 2.11.1 previews before that one wrote, as their projection was dropped whole
-// into the workspace. No build wrote either launcher with a timeout.
+// its own folder: this build's; the command that started the launcher from the
+// workspace root, with the timeout builds from 2.11.3 wrote and without it, as
+// builds from 2.11.1-preview.20261019.1 wrote it until the registration
+// carried one; then the launcher alone, which 2.11.1-preview.20261018.1 wrote.
+// With no folder (null): the launcher from the workspace root, which 2.11.0 and
+// the 2.11.1 previews before that one wrote, as their projection was dropped
+// whole into the workspace. No build wrote either launcher with a timeout.
 function writtenRegistrations(
   target: PluginTarget,
   pluginName: string,
@@ -592,10 +602,13 @@ function writtenRegistrations(
 ): Array<{ path: string; text: string }> {
   const untimed = (command: string) => composeRegistration(target, pluginName, command, null);
   if (hostName === null) return [untimed(kiroIdeLauncher(target, ""))];
+  const folder = droppedPluginFolder(target.harnessLeaf, hostName);
+  const fromWorkspace = `${nativePluginSync(target)} --plugin-root ./${folder} || ${kiroIdeLauncher(target, `${folder}/`)}`;
   return [
     kiroIdeComposeRegistration(target, pluginName, hostName),
-    untimed(composeCommand(target, hostName)),
-    untimed(kiroIdeLauncher(target, `${droppedPluginFolder(target.harnessLeaf, hostName)}/`)),
+    composeRegistration(target, pluginName, fromWorkspace),
+    untimed(fromWorkspace),
+    untimed(kiroIdeLauncher(target, `${folder}/`)),
   ];
 }
 

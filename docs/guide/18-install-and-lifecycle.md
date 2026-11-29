@@ -1996,7 +1996,7 @@ for CVE-2026-111497; the native `aidlc` executable is not required. Updating
 a copied runtime does not update the Bun installation that runs it.
 AI-DLC's own hooks and commands in a copy add two Bun options,
 `--config=<harness folder>/tools/aidlc-bunfig.toml --no-env-file`, so your
-project's `bunfig.toml` and `.env` stay your project's and never load into AI-DLC.
+project's `bunfig.toml` and `.env` stay your project's.
 Native installations instead need an AI-DLC release built with the fixed Bun:
 updating a separate Bun installation does not replace the runtime embedded in
 the `aidlc` executable. Markdown analysis (summary confirmation,

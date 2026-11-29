@@ -407,7 +407,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
           expect(hook?.timeout).toBe(1800);
           const command = hook?.action?.command ?? "";
           expect(command).toBe(
-            `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-${PLUGIN} || bun ./.kiro/aidlc-plugins/aidlc-${PLUGIN}/hooks/aidlc-plugin-compose.ts .kiro kiro-ide`,
+            `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-${PLUGIN} || (cd ".kiro/aidlc-plugins/aidlc-${PLUGIN}" && bun ./hooks/aidlc-plugin-compose.ts .kiro kiro-ide)`,
           );
           expect(command).not.toContain("sh -c");
           expect(existsSync(join(root, "hooks", "aidlc-plugin-compose.ts"))).toBe(true);
@@ -542,14 +542,20 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
         readFileSync(join(kiroProject, ".kiro", "hooks", `aidlc-${plugin}-compose.json`), "utf-8"),
       ) as { hooks?: Array<{ action?: { command?: string } }> };
       const command = registration.hooks?.[0]?.action?.command ?? "";
-      const [runtime, script, ...args] = (command.split(" || ")[1] ?? "").split(" ");
-      expect(runtime, plugin).toBe("bun");
-      const compose = spawnSync(BUN, [script, ...args], {
-        cwd: kiroProject,
-        encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
-        env,
-      });
+      // Where aidlc is missing, the Bun launcher, started from the plugin's own folder, through the shell Kiro
+      // runs a hook in.
+      const launcher = command.split(" || ")[1] ?? "";
+      expect(launcher, plugin).toStartWith('(cd ".kiro/aidlc-plugins/');
+      const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+      const shellEnv = { ...env, [pathKey]: dirname(BUN) };
+      const compose = process.platform === "win32"
+        ? spawnSync(launcher, {
+          cwd: kiroProject, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe",
+          timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS), env: shellEnv,
+        })
+        : spawnSync("/bin/sh", ["-c", launcher], {
+          cwd: kiroProject, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS), env: shellEnv,
+        });
       expect(compose.status, `${plugin}: ${compose.stderr}`).toBe(0);
     }
 

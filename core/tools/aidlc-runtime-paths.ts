@@ -100,9 +100,14 @@ const DOTENV_GUARDED_ON_WINDOWS = /^HOME$/i;
 // Declarations only the host makes: kept even when a file names them.
 const DOTENV_HOST_ONLY = /^AIDLC_(?:UNATTENDED$|INTERNAL_)/i;
 
-/** Whether Bun loaded the folder's dotenv files into this process at all. */
+/**
+ * Whether Bun loaded the folder's dotenv files into this process at all. A run
+ * whose main module is a file did, plain Bun or the aidlc executable run as Bun
+ * (BUN_BE_BUN), unless it passed --no-env-file; the compiled engine, whose main
+ * module sits in its own bundle even when it imports a file, never does.
+ */
 export function dotenvLoaded(): boolean {
-  return !isCompiledExecutable() && !process.execArgv.includes("--no-env-file");
+  return !isCompiledModuleUrl(Bun.main) && !process.execArgv.includes("--no-env-file");
 }
 
 /** Every name the folder's Bun dotenv files assign, in file order, duplicates included. */
