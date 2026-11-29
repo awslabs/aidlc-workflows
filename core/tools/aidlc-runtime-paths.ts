@@ -91,6 +91,12 @@ const DOTENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm;
 // starts) loads at start, which can name a library for it to load.
 const DOTENV_GUARDED =
   /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+// On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
+// a file assigns is the file's, and the readers that take HOME before USERPROFILE
+// (and the git the engine starts) would find the person's settings in a folder of
+// the repository's. On macOS and Linux the shell always sets it and Bun keeps the
+// shell's value.
+const DOTENV_GUARDED_ON_WINDOWS = /^HOME$/i;
 // Declarations only the host makes: kept even when a file names them.
 const DOTENV_HOST_ONLY = /^AIDLC_(?:UNATTENDED$|INTERNAL_)/i;
 
@@ -122,16 +128,22 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 
 /**
  * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
- * folder's dotenv files assign (DOTENV_GUARDED), host-only declarations
- * excepted; returns what was dropped. Nothing is
+ * folder's dotenv files assign (DOTENV_GUARDED, and HOME when `platform` is
+ * Windows), host-only declarations excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
  * came from the host.
  */
-export function dropDotenvNames(env: NodeJS.ProcessEnv = process.env, dir = process.cwd(), loaded = dotenvLoaded()): string[] {
+export function dropDotenvNames(
+  env: NodeJS.ProcessEnv = process.env,
+  dir = process.cwd(),
+  loaded = dotenvLoaded(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   if (!loaded) return [];
   const dropped: string[] = [];
   for (const name of dotenvAssignedNames(dir)) {
-    if (!DOTENV_GUARDED.test(name) || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
+    const guarded = DOTENV_GUARDED.test(name) || (platform === "win32" && DOTENV_GUARDED_ON_WINDOWS.test(name));
+    if (!guarded || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
     delete env[name];
     dropped.push(name);
   }

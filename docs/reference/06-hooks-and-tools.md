@@ -574,7 +574,11 @@ names its certificate check on every request from the environment so settled, si
 the switch it read at start; after a download that fails to connect while a project file set the
 switch, it says so and names `--ca-bundle`. The proxy names (`HTTPS_PROXY`, `NO_PROXY`) are not
 dropped, so a project file can still name one: with the check and the trust settled, a proxy routes a
-download but cannot change it.
+download but cannot change it. On Windows it drops `HOME` too: cmd and PowerShell never set it, so a
+`HOME` a project file assigns would have AI-DLC read the person's own settings, and the git it starts
+read its global configuration, from a folder of the repository's; without it they find the person's
+own home as Windows names it. On macOS and Linux the shell always sets `HOME` and it stays as the shell
+had it.
 A child the engine starts gets the environment as settled this way: every spawn passes it, Bun's own
 spawn included, which would otherwise hand a child the environment Bun started with.
 The person's own application names stay as the shell had them, and so do the two
