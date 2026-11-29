@@ -6,10 +6,12 @@
 // them out, and so must every Bun child of engine code the engine starts (a
 // tool the dispatcher runs, a hook an adapter runs, a sibling tool), since a
 // child is a new Bun process that reads them again. This pin reads every
-// launch of the running Bun under core/ and harness/ with the TypeScript
-// parser: each one whose next word is not a compiled route word carries
-// `...bunLaunchFlags()` right after the executable, or is named below with the
-// reason it starts no engine code from a copy tree. And every reader of a
+// launch of the running Bun under core/, harness/ and the plugin hook template
+// (scripts/plugin-hooks-template/, which every plugin build ships) with the
+// TypeScript parser: each one whose next word is not a compiled route word
+// carries `...bunLaunchFlags()` right after the executable, or is named below
+// with the reason it needs none: it starts no engine code from a copy tree, or
+// it starts from a folder that holds none of the project's files. And every reader of a
 // command (the Stop hook's reading of engine work, the stage graph rebuild,
 // the fold mode, the refresh that tells AI-DLC's hook entries and status line
 // from the person's) reads a copy launch the same with the two options as
@@ -43,9 +45,13 @@ const NOT_ENGINE_FROM_A_COPY: Readonly<Record<string, string>> = {
   "core/tools/aidlc-lib.ts :: settingsBesideDecision :: ...args": "the compiled branch: the executable is the installed engine",
   "core/tools/aidlc-orchestrate.ts :: toolCommand :: ...args": "the compiled branch: the executable is the installed engine",
   "core/tools/aidlc-kiro-ide-terminal.ts :: commandPromptChildCommand :: ...argv.slice(2)": "the compiled branch: the executable is the installed engine",
-  "core/skills/aidlc-issue-report/scripts/collect.ts :: aidlcCommand :: join(t.dir, \"tools\", \"aidlc.ts\")":
-    "the issue-report skill's scripts import no engine module and run with a plain bun from any folder, as the skill says",
+  "scripts/plugin-hooks-template/aidlc-plugin-compose.ts :: (top level) :: sharedTool":
+    "started from the plugin's own folder, which holds none of the project's files",
+  "scripts/plugin-hooks-template/aidlc-plugin-compose.ts :: (top level) :: compose":
+    "started from the plugin's own folder, which holds none of the project's files",
 };
+
+const PINNED_ROOTS = ["core", "harness", join("scripts", "plugin-hooks-template")];
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -145,8 +151,8 @@ function launches(file: string): Launch[] {
 }
 
 describe("t-copy-launch-project-config: every Bun child of engine code gets the copy launch's options", () => {
-  test("no launch of the running Bun under core/ or harness/ starts engine code without them", () => {
-    const all = ["core", "harness"].flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches);
+  test("no launch of the running Bun under core/, harness/ or the plugin hook template starts engine code without them", () => {
+    const all = PINNED_ROOTS.flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches);
     // A parser that stopped finding launches would pass on nothing.
     expect(all.length).toBeGreaterThan(30);
     const missing = all.filter((launch) => !launch.flagged && !(launch.key in NOT_ENGINE_FROM_A_COPY)).map((launch) => launch.key);
@@ -154,7 +160,7 @@ describe("t-copy-launch-project-config: every Bun child of engine code gets the 
   });
 
   test("every launch named as not engine code is still there to name", () => {
-    const keys = new Set(["core", "harness"].flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches).map((launch) => launch.key));
+    const keys = new Set(PINNED_ROOTS.flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches).map((launch) => launch.key));
     expect(Object.keys(NOT_ENGINE_FROM_A_COPY).filter((key) => !keys.has(key))).toEqual([]);
   });
 });
