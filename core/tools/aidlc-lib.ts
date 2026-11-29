@@ -65,7 +65,7 @@ import {
 export { entrySkillInvocation, inertPath, repoNameProblem, repoNameRefusal, SPACE_NAME_REGEX } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { gitCommonDirOf, hasRealGitEntry, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import { NEXT_VALUELESS_FLAGS, nextFlagTakesFollowing, unitCommandArgv } from "./aidlc-command.ts";
 import { pluginCommandOnLine, projectPluginCommands } from "./aidlc-plugin-commands.ts";
@@ -22419,8 +22419,7 @@ export function gitTreeLeafEntries(
       path
         .split("/")
         .some((part) => part.length === 0 || part === "." || part === ".." ||
-          /[. ]$/.test(part) ||
-          (process.platform === "win32" && /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part))) ||
+          /[. ]$/.test(part) || (process.platform === "win32" && isWindowsDeviceName(part))) ||
       seen.has(path)
     ) {
       return noteSourceFailure(null, "excluded-path", `Raw tree path is nonportable or duplicated; path hex ${pathBytes.subarray(0, 256).toString("hex")}; commit ${commit}`, path);

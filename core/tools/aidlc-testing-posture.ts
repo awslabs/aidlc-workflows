@@ -8,7 +8,7 @@
 // swarm referee consume the same contract.
 
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
-import { gitCommonDirOf, gitSubmoduleNames } from "./aidlc-git.ts";
+import { gitCommonDirOf, gitSubmoduleNames, isWindowsDeviceName } from "./aidlc-git.ts";
 import { markdownBlocks, withoutCommentBlocks } from "./aidlc-markdown.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { spawnSync } from "node:child_process";
@@ -51,6 +51,7 @@ import {
   isGitRepoDir,
   latestLedgerSession,
   latestMainWorkflowStageRunFloorForProject,
+  lastWorkspaceSourceFailure,
   legacyBoltName,
   legacyWorktreePath,
   maximalAttemptEvents,
@@ -5953,9 +5954,17 @@ export function validateCodeGenerationForkApproval(
   const parentHead = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const committed = gitCommitSourceListing(repo.cwd, parentHead, repo.repo === null);
   // A commit that cannot be copied for a Unit says nothing of whether the
-  // approved source is committed; one after another needs no copy.
+  // approved source is committed; one after another needs no copy. Named only
+  // when the file's own name is the device Git on Windows refused (a folder so
+  // named is no file), from the reason the raw tree read recorded.
   if (!committed) {
-    throw new UnitsNotBuiltAtOnceError("I can't build these Units at the same time, because I couldn't make a separate copy of your code for each of them. I can build them one after another instead. Want me to do that?");
+    const failure = lastWorkspaceSourceFailure();
+    const name = failure?.path?.split("/").pop();
+    throw new UnitsNotBuiltAtOnceError(
+      process.platform === "win32" && failure?.code === "excluded-path" && name !== undefined && isWindowsDeviceName(name)
+        ? `I can't build these Units at the same time: Git on Windows doesn't allow a file named ${name}, so it can't put ${failure.path} on this computer. I can build them one after another instead. Want me to do that?`
+        : "I can't build these Units at the same time, because I couldn't make a separate copy of your code for each of them. I can build them one after another instead. Want me to do that?",
+    );
   }
   if (theirs(committed) !== expectedBytes) {
     throw new Error("Approved parent source is not committed. Commit the already-approved parent source before prepare, then retry. No child was created and no parent commit was made.");
