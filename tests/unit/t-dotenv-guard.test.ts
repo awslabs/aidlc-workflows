@@ -199,6 +199,11 @@ describe("t-dotenv-guard: a project .env never reaches the engine", () => {
       expect(fromFile.status, fromFile.output).toBe(3);
       expect(fromFile.output).toContain(`fix: ${TLS_SWITCH_NOTE}`);
 
+      // The same .env, and nothing listens: no certificate was checked, so the failure stands alone.
+      const refused = await check({ ...env, AIDLC_RELEASE_BASE_URL: "https://127.0.0.1:9/releases" });
+      expect(refused.status, refused.output).toBe(3);
+      expect(refused.output).not.toContain(TLS_SWITCH_NOTE);
+
       // The .env still sets it, and the certificate is trusted by --ca-bundle: the check works and says nothing more.
       const trusted = await check(env, ["--ca-bundle", cert]);
       expect(trusted.status, trusted.output).toBe(0);
