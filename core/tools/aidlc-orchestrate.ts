@@ -758,6 +758,10 @@ import {
   shareOfferTarget,
   changesReachMain,
   shareTarget,
+  builtHereCode,
+  builtHereCodeChanges,
+  builtHereNotDone,
+  skeletonCodeInMain,
   practicesBranchOffCheckout,
   leadsKeptPlan,
   teamHandoverMarkName,
@@ -6418,6 +6422,59 @@ function sliceBuiltFirst(projectDir: string, stateContent: string): string | nul
   return completedUnits(progress).has(first) ? null : first;
 }
 
+// After the share, the Units built and done here whose code is not in the branch
+// the work merges into yet, while a Unit waits on them: the offer to commit their
+// code with AI-DLC's notes on the work and push it, with the share's own
+// commands, once for those Units.
+function builtHereCodeOffer(projectDir: string, target: { remote: string; branch: string }): AskDirective | PrintDirective | null {
+  const built = builtHereCode(projectDir).units;
+  if (built.length === 0) return null;
+  // Done here as the step's own Unit Progress has it, before the file's projection catches up.
+  const stateContent = readStateFile(projectDir);
+  let model: TeamUnitProgressModel | null = null;
+  try {
+    model = deriveTeamUnitProgressModel(projectDir, stateContent, sortAttemptEvents(readAuditShardEvents(projectDir)));
+  } catch {
+    // The file's own rows stand.
+  }
+  const done = completedUnits(model?.section ?? stateContent);
+  const units = built.filter((unit) => done.has(unit) && !skeletonCodeInMain(projectDir, unit));
+  if (units.length === 0) return null;
+  const waiting = [...unitDependencies(projectDir)].filter(([unit, deps]) => !units.includes(unit) && deps.some((dep) => units.includes(dep)))
+    .map(([unit]) => unit);
+  const files = builtHereCodeChanges(projectDir);
+  if (waiting.length === 0 || files.paths.length === 0) return null;
+  const key = `code-${units.join("-")}`;
+  const mark = teamHandoverMarkName("share", key);
+  if (handoverOffered(projectDir, mark)) return null;
+  const message = shareMessageStep(projectDir, key, planShareWords(projectDir));
+  if ("draft" in message) return message.draft;
+  // The file's Unit Progress written first, as the step writes it before the
+  // board: the push commits it, and the lead's look after the merge reads it.
+  if (model !== null) refreshTeamUnitProgress(projectDir, model);
+  const names = namesInProse(units);
+  const one = units.length === 1;
+  const count = `${files.paths.length} changed ${files.paths.length === 1 ? "file" : "files"}`;
+  const fresh = files.added.length === 0 ? "" : ` (including the new ${namesInProse(files.added)})`;
+  return teamHandoverAsk(projectDir, {
+    handovers: ["share"],
+    marks: [mark],
+    question: `${names} ${one ? "is" : "are"} built on your computer but ${one ? "is" : "are"} not in ${target.branch} yet, so nobody can ` +
+      `start ${namesInProse(waiting)}. Do you want me to commit ${one ? "its" : "their"} ${count}${fresh} and AI-DLC's notes on the work, ` +
+      `with the commit message below, and push them? I can push them to a branch of their own, so you can open a pull request, or ` +
+      `straight to ${target.branch}.\n\n${message.text}`,
+    choices: shareWays(changesReachMain(projectDir), {
+      label: `Push ${names} straight to ${target.branch}`,
+      command: `${aidlcInvocation()} unit share --plan${message.flag}`,
+    }, {
+      label: `Push ${names} to ${one ? "its" : "their"} own branch for a pull request`,
+      command: `${aidlcInvocation()} unit share --branch --plan${message.flag}`,
+    }),
+    notNow: { label: "Not now", detail: `Nothing is pushed; ${names} ${one ? "stays" : "stay"} on your computer until you say.` },
+    ...(message.file === undefined ? {} : { messageFile: message.file }),
+  });
+}
+
 // At a home whose teams build across repos: every Unit is open, and the plan
 // reaches the teams' clones only once the home's main is pushed, so main's
 // share question is put here too, once; Not now is kept. A Unit the lead adds
@@ -6437,7 +6494,8 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
   if (added === null && teamSharedHere(projectDir)) return null;
   // A thin slice built here first: nothing is open to a team until it is approved, so the plan is shared then, as main does.
   if (added === null && sliceBuiltFirst(projectDir, readStateFile(projectDir)) !== null) return null;
-  if (added !== null && added.length === 0) return null;
+  // After the share, the code of Units built here that is not in main yet.
+  if (added !== null && added.length === 0) return builtHereCodeOffer(projectDir, target);
   const shareKey = added === null ? "plan" : `plan-${added.join("-")}`;
   const mark = teamHandoverMarkName("share", shareKey);
   if (handoverOffered(projectDir, mark)) return null;
@@ -20322,6 +20380,10 @@ function unitBoardRows(
     if (claim?.status === "claimed" && claim.payload.turned_down) return false;
     return standing.get(unit)?.done ?? mergedHere.has(unit);
   };
+  // A Unit built here, in work on the workspace's own repository, that the plan
+  // does not say done yet: its code is not in the branch the work merges into.
+  const mainName = shareTarget(projectDir)?.branch ?? "";
+  const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir).filter((unit) => done(unit)));
   const named = namedPullRequests(projectDir);
   // A Unit whose build is a pull request the lead named: where its merge stands, or that its repository is not here to read.
   const namedStatus = (unit: string): string | null => {
@@ -20345,7 +20407,16 @@ function unitBoardRows(
     // named, so its row has no column. A pushed or done one says who built it.
     const team = claim?.status === "claimed" && !own.has(unit) ? (claim.owner === DEFAULT_SPACE ? "" : `${claim.owner} space`) : null;
     const builtBy = team === null ? "" : `built by ${builderOf(claim!)}, `;
+    if (team === null && notInMain.has(unit)) {
+      const after = [...dependencies].filter(([other, deps]) => deps.includes(unit) && !done(other)).map(([other]) => other);
+      return { unit, team: "here", status: `built, but not in ${mainName} yet` +
+        (after.length === 0 ? "" : `, so ${namesInProse(after)} ${after.length === 1 ? "is" : "are"} waiting for it`) };
+    }
     if (done(unit)) return { unit, team: team ?? "here", status: `${builtBy}done` };
+    const waitsHere = (dependencies.get(unit) ?? []).filter((dep) => notInMain.has(dep));
+    if (team === null && left.has(unit) && waitsHere.length > 0) {
+      return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
+    }
     if (team === null && left.has(unit)) return { unit, team: null, status: "waiting for someone to take it" };
     if (team === null) {
       const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));

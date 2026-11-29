@@ -6867,10 +6867,10 @@ export type PlanWait =
   | { state: "merged"; name: string; offer: string | null };
 
 export function planWait(projectDir: string): PlanWait | null {
-  // At the lead's own work teams build, the branch waits for the skeleton's
-  // code to reach main, whatever the plan's ref says.
+  // At the lead's own work teams build, the branch waits for the code built
+  // here to reach main, whatever the plan's ref says.
   const codeWaits = (pd: string, target: { remote: string; branch: string }): boolean =>
-    skeletonCodeName(pd) !== null || planUnshared(pd, target);
+    sliceCodeWaits(pd) || planUnshared(pd, target);
   try {
     const pd = resolveProjectDir(projectDir);
     if (!teamSharedHere(pd)) return null;
@@ -15559,9 +15559,10 @@ function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, Uni
   if (plan === null) return new Set();
   const own = leadsOwnClaims(pd, state, claims);
   const completed = completedUnits(state);
+  const builtHere = new Set(builtHereCode(pd).units);
   return new Set(plan.units.filter((entry) => completed.has(entry.name) && (entry.word as UnitWord).done !== true &&
     (own.has(entry.name) || claims.get(entry.name)?.status !== "claimed") &&
-    (entry.name !== plan.skeleton || skeletonCodeInMain(pd, entry.name))).map((entry) => entry.name));
+    ((entry.name !== plan.skeleton && !builtHere.has(entry.name)) || skeletonCodeInMain(pd, entry.name))).map((entry) => entry.name));
 }
 
 // The walking skeleton's code is in main: it wrote nothing in the workspace's
@@ -15576,7 +15577,30 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
   if (target === null) return false;
   quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
   const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
-  return paths.every((path) => blob("HEAD", path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === blob("HEAD", path));
+  // A file it wrote that a later commit here removed or renamed holds nothing back.
+  return paths.filter((path) => blob("HEAD", path) !== "" || existsSync(join(pd, path)))
+    .every((path) => blob("HEAD", path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === blob("HEAD", path));
+}
+
+// The Units built here, in work on the workspace's own repository, that the
+// kept plan does not say done: their code is not in the branch the work merges
+// into yet (leadsOwnDone writes done once it is). The plan's own word, no fetch.
+export function builtHereNotDone(projectDir: string): string[] {
+  const pd = resolveProjectDir(projectDir);
+  const { units } = builtHereCode(pd);
+  const plan = units.length === 0 ? null : keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
+  if (plan === null) return [];
+  return units.filter((unit) => (plan.units.find((entry) => entry.name === unit)?.word as UnitWord | undefined)?.done !== true);
+}
+
+// The files of the Units built here that a commit here would take now, and
+// those of them that are new.
+export function builtHereCodeChanges(projectDir: string): { paths: string[]; added: string[] } {
+  const pd = resolveProjectDir(projectDir);
+  const code = builtHereCode(pd).paths;
+  const ofCode = (path: string): boolean => code.some((own) => path === own || (own.endsWith("/") && path.startsWith(own)));
+  const work = workToCommit(pd);
+  return { paths: work.paths.filter(ofCode), added: work.untracked.filter(ofCode) };
 }
 
 // The lead's merge rule for a Unit's result, read only, the same at the lead's
