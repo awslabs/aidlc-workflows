@@ -10140,7 +10140,7 @@ function leadAddressStep(projectDir: string, address: string, options: { theirWo
     return looked.readAtAddress === 0 ? lineEndingTurn(`${maskUserinfo(address)} has no plan shared in it yet.`) : null;
   }
   const offer = takeOfferOf(looked);
-  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, `next --lead-address ${shellSingleQuote(address)}`) : offer;
+  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, `next --lead-address ${shellSingleQuote(address)}`, address) : offer;
 }
 
 // The person asked what they can take with no address (--units): the Units of
@@ -10176,8 +10176,9 @@ function unitsAskedStep(projectDir: string, options: { quiet?: true; theirWords?
 // offer's choices and kept, as first words are where the plan is known here.
 // `here` is the step that puts the offer itself, which finds the line read.
 // The offer as it is with no such line: no hook, a pick, a line that sets
-// something or names a plan, one read already, or work selected.
-function offerOnTheirWords(pd: string, offer: Directive, here: string): Directive {
+// something or names a plan, one read already, work selected, or a line
+// that is the `address` alone (their reply to the address question).
+function offerOnTheirWords(pd: string, offer: Directive, here: string, address?: string): Directive {
   if (engineSessionId === undefined || isReadOnlyEngineProbe() || (offer.kind !== "ask" && offer.kind !== "print")) return offer;
   if (loadStateFileIfPresent(pd) !== null) return offer;
   const message = chatLatestMessage(pd, engineSessionId);
@@ -10185,6 +10186,7 @@ function offerOnTheirWords(pd: string, offer: Directive, here: string): Directiv
   const { scope, newIntent, skip, add, projectType } = message.route;
   if (message.settings.length > 0 || scope !== null || newIntent || skip.length > 0 || add.length > 0 || projectType !== null) return offer;
   if (lineHandedOut(pd, engineSessionId, message.id)) return offer;
+  if (address !== undefined && sameGitAddress(personsWordsText(message.words).trim(), address)) return offer;
   // Marked read before the words are kept, so a mark that cannot be written
   // leaves no question behind and the offer is put, never this step again.
   markLineHandedOut(pd, engineSessionId, message.id);
@@ -16746,7 +16748,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // their own. Else their words go on.
     if (here === null) {
       const look = unitTakeAsk(pd) ?? planSharedHereLook(pd);
-      if (look?.kind === "ask") {
+      if (look !== null && (look.kind === "ask" || (look.kind === "print" && (look.offers ?? []).length === 0))) {
         const words = saveReadingQuestion(pd, flags.intent, "", "routing", { space: engineSelection(pd).space, targets: [] });
         emit(unitsWordsReplyDirective(words.id, look, [], ""));
         return;
