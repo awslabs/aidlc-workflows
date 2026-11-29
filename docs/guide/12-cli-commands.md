@@ -2353,6 +2353,10 @@ only with explicit authorization, then retry with current approval evidence.
 If the application source or plan changed, re-present any required Plan Approval.
 The requirement concerns application source, not a blanket commit of unrelated
 framework records or other files.
+Git on Windows doesn't allow some file names (CON, AUX, NUL, COM1 and a few
+others, with any extension), so it can't check out a file named that way. If
+your code has one, AI-DLC can't build your Units at the same time on Windows: it
+tells you which file and offers to build them one after another.
 
 The same preflight names nested repositories whose source files would become
 empty folders in a Unit worktree because their gitlinks have no `.gitmodules`

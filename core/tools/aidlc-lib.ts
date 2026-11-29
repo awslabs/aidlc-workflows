@@ -65,7 +65,7 @@ import {
 export { entrySkillInvocation, inertPath, repoNameProblem, repoNameRefusal, SPACE_NAME_REGEX } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { gitCommonDirOf, hasRealGitEntry, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import { NEXT_VALUELESS_FLAGS, nextFlagTakesFollowing, unitCommandArgv } from "./aidlc-command.ts";
 import { pluginCommandOnLine, projectPluginCommands } from "./aidlc-plugin-commands.ts";
@@ -22408,7 +22408,9 @@ export function gitTreeLeafEntries(
     const pathBytes = record.subarray(tab + 1);
     const path = pathBytes.toString("utf-8");
     // Git paths may originate on POSIX but be materialized on Windows. Reject
-    // Windows separators, streams, devices, and aliases on every platform.
+    // Windows separators, streams and aliases on every platform. A device
+    // name is refused only on Windows, where Git cannot check it out; on
+    // macOS and Linux it is an ordinary file the project may hold.
     if (
       path.length === 0 ||
       !Buffer.from(path, "utf-8").equals(pathBytes) ||
@@ -22417,7 +22419,7 @@ export function gitTreeLeafEntries(
       path
         .split("/")
         .some((part) => part.length === 0 || part === "." || part === ".." ||
-          /[. ]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)) ||
+          /[. ]$/.test(part) || (process.platform === "win32" && isWindowsDeviceName(part))) ||
       seen.has(path)
     ) {
       return noteSourceFailure(null, "excluded-path", `Raw tree path is nonportable or duplicated; path hex ${pathBytes.subarray(0, 256).toString("hex")}; commit ${commit}`, path);
