@@ -27312,7 +27312,7 @@ export function readBaselineSourceSnapshot(
 // The baseline file is AI-DLC's own ignored copy, so a fresh clone or another
 // machine has none; that is lost bookkeeping, not a mismatch. A file that is
 // here (even a dangling link) and does not match is not this.
-function baselineSourceSnapshotMissing(
+export function baselineSourceSnapshotMissing(
   projectDir: string,
   stageSlug: string,
   fingerprint: string,
@@ -35567,6 +35567,8 @@ export type SwarmSourceOpeningFingerprint =
       fingerprint: string;
       source: "stage-baseline" | "prior-accepted";
       listing?: WorkspaceSourceListing;
+      // The `Prior Accepted Source Listing` the rejection names, read back or not.
+      keptListing?: string;
     };
 
 /** Only an exact, current Unit checkpoint rejection opens another source merge.
@@ -35670,6 +35672,7 @@ export function currentSwarmSourceOpeningFingerprint(
         fingerprint: prior,
         source: "prior-accepted",
         ...(listing === null ? {} : { listing }),
+        ...(recorded === null ? {} : { keptListing: recorded }),
       };
     }
   }
@@ -35756,7 +35759,9 @@ export function currentSwarmSourceMergeChain(
   let openingPrevious: string | null = null;
   let openingRow: AuditShardEvent | null = null;
   // A link may start from a main checkout the person changed during the build
-  // when that change was kept and recorded first (relaxed or off).
+  // when that change was kept and recorded first (relaxed or off, or a change
+  // they asked for), or from one this machine could not compare with the last
+  // landing's list (landingListUncheckedLine in aidlc-swarm-source.ts).
   const keptChange = (recorded: string, current: string, merge: AuditShardEvent): boolean =>
     allRows.some((row) =>
       row.event === "CHANGE_ACCEPTED" &&

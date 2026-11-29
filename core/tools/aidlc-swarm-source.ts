@@ -19,9 +19,11 @@ import {
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
   aidlcOwnedSourceKey,
+  baselineSourceSnapshotMissing,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
   entrySkillInvocation,
+  findStageBySlug,
   isLinkTargetListingKey,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
@@ -183,7 +185,8 @@ export function swarmSourceChanged(
 // The same since the listing the last landing kept (`Source Listing` on its
 // row); a repo that joined the work since that landing counts from what it held
 // when it joined (withRepoBaselineAdditions). Null when no listing was kept or
-// it does not read back exactly: the caller then compares fingerprints.
+// it does not read back exactly: the caller then compares fingerprints, unless
+// the list is not on this machine (landingListUncheckedLine).
 export function swarmSourceChangedSince(
   projectDir: string,
   stageSlug: string,
@@ -218,7 +221,8 @@ export const STAGE_START_UNAVAILABLE = "(stage start unavailable)";
 // landing both decide here (a record of an earlier release, `legacy`, reaches
 // neither: completion skips its check, and a converged Unit is modern
 // evidence). The line the person reads when it carries on; null when strict
-// holds it.
+// holds it. The last landing's list, when it is not here, takes the same line
+// (landingListUncheckedLine).
 export function stageStartUncheckedLine(
   state: "legacy" | "unbindable" | "invalid" | "missing",
   stageName: string,
@@ -226,6 +230,24 @@ export function stageStartUncheckedLine(
 ): string | null {
   return acceptsChanges || state === "missing"
     ? `I couldn't check whether anything else in your project changed during ${stageName}, so I carried on without that check.`
+    : null;
+}
+
+// The list of files the last landing left (`Source Listing` on its row) when
+// this machine has no copy of it: AI-DLC's own ignored file, lost on a fresh
+// clone or a teammate's machine as the stage-start record is, so the next
+// landing and the stage's completion carry on under every Guard Policy with
+// that record's line. Null when no list was kept, or it is here: one that does
+// not read back keeps the caller's compare.
+export function landingListUncheckedLine(
+  projectDir: string,
+  stageSlug: string,
+  landed: { listing?: string },
+  intent?: string,
+  space?: string,
+): string | null {
+  return landed.listing !== undefined && baselineSourceSnapshotMissing(projectDir, stageSlug, landed.listing, intent, space)
+    ? stageStartUncheckedLine("missing", findStageBySlug(stageSlug)?.name ?? stageSlug, false)
     : null;
 }
 

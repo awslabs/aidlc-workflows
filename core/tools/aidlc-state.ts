@@ -308,7 +308,8 @@ import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, standingPersonTurn,
 } from "./aidlc-message-store.ts";
 import {
-  STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, swarmSourceChangedSince, teamGuardPolicyLock,
+  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, swarmSourceChangedSince,
+  teamGuardPolicyLock,
 } from "./aidlc-swarm-source.ts";
 import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts, withStageProgressRow } from "./aidlc-graph.ts";
 import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire } from "./aidlc-sensor-record.ts";
@@ -3631,13 +3632,18 @@ function verifySettledSwarmSourceBinding(
     ? []
     : swarmSourceChangedSince(pd, stage.slug, chain, current);
   const moved = changed?.length !== 0;
-  if (moved && current !== null && guardPolicyAcceptsChanges(pd)) {
-    // Kept under relaxed or off: edits made after the last merge stay, once recorded.
+  const unlisted = changed === null ? landingListUncheckedLine(pd, stage.slug, chain) : null;
+  if (moved && current !== null && (unlisted !== null || guardPolicyAcceptsChanges(pd))) {
+    // Kept under relaxed or off: edits made after the last merge stay, once
+    // recorded. So, under every policy, does a checkout this machine cannot
+    // compare, the last landing's list not being here: recorded as not checked,
+    // as the stage-start record's row is, so a file Git ignores that moves
+    // before the approval does not say it again.
     if (changeControlPreflight) return;
     const notices = recordAcceptedChanges(pd, [{
       checkpoint: "swarm-batch", stage: stage.slug, unit: null, changed: null,
-      recorded: chain.fingerprint, current: current.fingerprint,
-      notice: "Files in the main checkout changed after the last unit was merged. Kept them.",
+      recorded: chain.fingerprint, current: unlisted === null ? current.fingerprint : "(not checked)",
+      notice: unlisted ?? "Files in the main checkout changed after the last unit was merged. Kept them.",
     }]);
     if (notices.length > 0) console.log(JSON.stringify({ change_notices: notices }));
     return;
