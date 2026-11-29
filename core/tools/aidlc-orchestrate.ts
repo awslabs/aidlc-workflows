@@ -16621,15 +16621,24 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       return;
     }
     // A teammate's first words in a clone of work teams build ("what's ours?",
-    // "take u1"): the Units to take are what is theirs, put as a bare `next`
-    // puts them, once in a chat; picking the work itself is the lead's, and in
-    // the lead's own checkout "Carry on ... here, as the lead" stays among the
-    // choices.
-    const take = here !== null && here.selectable.length > 0 && !takeOfferedOnWords(pd) ? unitTakeAsk(pd) ?? soloElsewhereAsk(pd) : null;
+    // "take u1"): the Units to take are what is theirs, once in a chat, and the
+    // words are kept and read against that offer, as words after it are; the
+    // bare `next` the step names puts the offer itself. Picking the work itself
+    // is the lead's. The offer is put as it is where its line carries an offer
+    // of its own (the lead's own copy with nothing ready, offered once), and for
+    // solo work made elsewhere.
+    const first = here !== null && here.selectable.length > 0 && !takeOfferedOnWords(pd);
+    const units = first ? unitTakeAsk(pd) : null;
+    const take = first ? units ?? soloElsewhereAsk(pd) : null;
     // The lead's work here made elsewhere.
     const leadWorks = here === null ? [] : leadsWorkMadeElsewhere(pd, here);
     if (take !== null) {
       noteTakeOfferedOnWords(pd);
+      if (here !== null && units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
+        const words = saveReadingQuestion(pd, flags.intent, "", "routing", { space: here.space, targets: [] });
+        emit(unitsWordsReplyDirective(words.id, units, here.selectable.map(({ selector }) => selector), leadHereSentence(leadWorks, false)));
+        return;
+      }
       // First words that already say they lead this work are read for that before the offer is put.
       emit(leadWorks.length === 0 ? take : Object.assign({}, take, {
         board_note: `If the words they already gave say ${LEAD_HERE_WORDS}, ${leadHereRun(leadWorks, false, true)}.`,
