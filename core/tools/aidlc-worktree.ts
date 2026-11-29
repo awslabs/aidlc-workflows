@@ -2261,7 +2261,7 @@ function stagedTreeOid(repoCwd: string): string | null {
 // their hooks see only the landing, as on any `git commit -- <paths>`. A landing
 // that is not a fast-forward cannot start over staged files: for that one git
 // merge their entries go back to the last commit's and come back at once. With
-// nothing staged, every git call is as it was.
+// nothing staged, the git calls are the ones every landing makes.
 
 interface StagedEntry {
   /** The path's bytes, for comparing with other git listings. */
@@ -2350,28 +2350,34 @@ function writeIndexEntries(repoCwd: string, records: Buffer, waitMs: number, env
 // returns, so the listeners keep the default action from ending the tool first,
 // and a signal that stopped git ends the tool once the entries are back. A kill
 // nothing catches leaves them unstaged, every byte on disk. When they cannot be
-// set aside the merge runs as it always did, and git refuses in its own words.
+// set aside the merge runs over them, and git refuses in its own words.
 function mergeAroundStaged(repoCwd: string, entries: readonly StagedEntry[], args: string[]): { merge: GitResult; notBack: string | null } {
-  if (writeIndexEntries(repoCwd, Buffer.concat(entries.map((entry) => entry.head)), 0) !== null) {
-    return { merge: runGit(args, repoCwd), notBack: null };
-  }
   let notBack: string | null | undefined;
   const putBack = () => {
     notBack ??= writeIndexEntries(repoCwd, Buffer.concat(entries.map((entry) => entry.staged)), 10_000);
   };
   const held = () => {};
   const stops: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  // Held before the set-aside too: a stop during it must not end the tool with their entries out.
   for (const signal of stops) process.on(signal, held);
   process.on("exit", putBack);
   let merge: GitResult;
   try {
+    if (writeIndexEntries(repoCwd, Buffer.concat(entries.map((entry) => entry.head)), 0) !== null) {
+      notBack = null;
+      return { merge: runGit(args, repoCwd), notBack: null };
+    }
     merge = runGit(args, repoCwd);
   } finally {
     putBack();
     for (const signal of stops) process.off(signal, held);
     process.off("exit", putBack);
   }
-  if (merge.signal) process.kill(process.pid, merge.signal as NodeJS.Signals);
+  // A stop the tool held ends it once their entries are back; git ended any
+  // other way (a crash, a kill) leaves the failure and the notice to be said.
+  if (merge.signal && stops.includes(merge.signal as NodeJS.Signals) && notBack === null) {
+    process.kill(process.pid, merge.signal as NodeJS.Signals);
+  }
   return { merge, notBack: notBack ?? null };
 }
 
@@ -2381,12 +2387,16 @@ interface LandingIndex { index: string; tree: string }
 // the commit and the hooks see what they see there) with the person's paths at
 // the last commit's, in a folder of its own in the system temp folder, gone on
 // every way out. Null `landing` when it cannot be made: the commit is then the
-// checkout's own, as it always was.
+// checkout's own.
 function withLandingIndex<T>(repoCwd: string, entries: readonly StagedEntry[], use: (landing: LandingIndex | null) => T): T {
   if (entries.length === 0) return use(null);
   let dir: string | null = null;
   const remove = () => {
-    if (dir !== null) rmSync(dir, { recursive: true, force: true });
+    try {
+      if (dir !== null) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Held open by another program: the folder stays in the system temp folder.
+    }
   };
   process.on("exit", remove);
   try {
@@ -2455,6 +2465,8 @@ function namedFiles(names: readonly string[]): string {
 // ` -- <files>` for a command, or null when one cannot be quoted for every
 // shell or there are more than a line names (as `landingWayBack` does).
 function commandFiles(names: readonly string[]): string | null {
+  // A name that is not UTF-8 reads with U+FFFD and names no file when typed.
+  if (names.some((name) => name.includes("\uFFFD"))) return null;
   const quotedNames = names.map((name) => quoted(name));
   return names.length <= LANDED_PATHS_NAMED && quotedNames.every((name) => name !== null) ? ` -- ${quotedNames.join(" ")}` : null;
 }
@@ -3392,7 +3404,7 @@ function handleMerge(args: string[]): void {
   // Files the person staged themselves stay out of the landing. One the Unit
   // changes too either lands with it byte for byte (git carries it on a
   // fast-forward) or stops the landing before anything changes; with the
-  // Unit's paths unknown the landing is as it always was.
+  // Unit's paths unknown the landing commits what the checkout has staged.
   const staged = resuming || strategy === "rebase" ? [] : stagedEntries(repoCwd) ?? [];
   const unitPaths = staged.length === 0 || staged.some((entry) => entry.unmerged) ? null : unitChangedPaths(repoCwd, mergeTarget);
   const theirs = unitPaths === null ? [] : staged.filter((entry) => !unitPaths.has(entry.key));
@@ -3423,7 +3435,7 @@ function handleMerge(args: string[]): void {
     const hooked = unsynced.names.length === 0 ? null : hookChangeNotStagedLine(landingUnit, repoCwd, unsynced.names, stopped, notBack !== null);
     if (notBack === null) return hooked === null ? null : `${hooked} Git said: ${unsynced.gitSaid}`;
     const line = notStagedAgainLine(landingUnit, repoCwd, theirs, statusBefore, notBack, stopped);
-    return hooked === null ? line : line.replace(" Git said: ", ` ${hooked} Git said: `);
+    return hooked === null ? line : line.replace(" Git said: ", () => ` ${hooked} Git said: `);
   };
   const withNotice = (text: string) => {
     const line = notStagedAgain(false);

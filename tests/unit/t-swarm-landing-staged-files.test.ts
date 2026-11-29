@@ -12,12 +12,14 @@
 // keep their files out of the Unit's commit, and the way to drop the landing
 // unstages their files first, so it deletes nothing of theirs. A stop or a kill
 // while git merges, git's own maintenance, and another program holding the
-// index leave every change of theirs on disk. With nothing staged, the landing
-// is exactly what it was.
+// index leave every change of theirs on disk; the stop and held-index cases
+// drive git through a POSIX shell, so they run on Linux and macOS, and on
+// Windows, where Ctrl+C is the only stop, the rest run. With nothing staged,
+// the landing makes the git calls every landing makes.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditBlockField, boltSlugForUnit, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -28,7 +30,17 @@ import { AIDLC_SRC } from "../harness/fixtures.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
-afterEach(cleanupCheckpointFixtures);
+// Temp folders a case makes beside its fixture.
+const scratch: string[] = [];
+const scratchDir = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratch.push(dir);
+  return dir;
+};
+afterEach(() => {
+  cleanupCheckpointFixtures();
+  while (scratch.length) rmSync(scratch.pop()!, { recursive: true, force: true });
+});
 
 const POSIX = process.platform !== "win32";
 const PART = ["line1", "line2", "line3", "line4", "line5", "line6", "line7", "line8"];
@@ -128,7 +140,7 @@ function onDisk(pd: string, paths: string[]): string {
 
 // A system temp folder of the landing's own, to see what it leaves there.
 function ownTemp(): { env: NodeJS.ProcessEnv; left: () => string[] } {
-  const dir = mkdtempSync(join(tmpdir(), "aidlc-test-temp-"));
+  const dir = scratchDir("aidlc-test-temp-");
   return { env: { ...ISOLATED_GIT_ENV, TMPDIR: dir, TEMP: dir, TMP: dir }, left: () => readdirSync(dir) };
 }
 
@@ -316,6 +328,25 @@ describe("a staged change to a file the Unit also changes stops the landing as i
   }
 });
 
+describe("git refuses a later landing over a change of yours not staged", () => {
+  test("the stop names the file it always named, and your staged file is staged as before", () => {
+    const pd = built();
+    expect(land(pd, "alpha").code).toBe(0);
+    writeFileSync(join(pd, "src", "beta.ts"), "export const beta = 9;\n");
+    const paths = stage(pd, ["notes"], "beta");
+    const before = theirs(pd, paths);
+    const head = git(pd, ["rev-parse", "HEAD"]);
+    const r = land(pd, "beta");
+    expect(r.code).toBe(1);
+    expect((JSON.parse(r.err) as { error: string }).error).toContain(
+      `Unit beta's landing changes src/beta.ts, which has changes not committed in ${pd}, so git did not start it and nothing in the checkout changed.`,
+    );
+    expect(git(pd, ["rev-parse", "HEAD"])).toBe(head);
+    expect(theirs(pd, paths)).toBe(before);
+    expect(readFileSync(join(pd, "src", "beta.ts"), "utf-8")).toBe("export const beta = 9;\n");
+  });
+});
+
 describe("at a stop, the step keeps your staged files out of the Unit's commit and the drop deletes nothing of yours", () => {
   const refuse = ["echo 'lint: not today' >&2", "exit 1"];
 
@@ -365,6 +396,22 @@ describe("at a stop, the step keeps your staged files out of the Unit's commit a
     expect(readFileSync(join(pd, "README.md"), "utf-8")).toBe("seed, edited again after staging\n");
     expect(onDisk(pd, paths)).toBe(onDisk(pd, ["notes.md"]));
     expect(readFileSync(join(pd, "notes.md"), "utf-8")).toBe("my notes\n");
+  });
+
+  test("landed as a merge commit, your hook refuses: the steps it names drop it and keep your file, and nothing is left in the temp folder", () => {
+    const pd = built();
+    hook(pd, refuse);
+    stage(pd, ["notes"]);
+    const temp = ownTemp();
+    const r = land(pd, "alpha", "merge", temp.env);
+    expect(r.code).toBe(1);
+    expect(temp.left().filter((name) => name.startsWith("aidlc-landing-index-"))).toEqual([]);
+    const next = (JSON.parse(r.out) as Notices).next!;
+    expect(next).toContain("so your own staged file (notes.md) would be committed together with Unit alpha's changes.");
+    runNamedDrop(pd, next);
+    expect(existsSync(join(pd, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(readFileSync(join(pd, "notes.md"), "utf-8")).toBe("my notes\n");
+    expect(readFileSync(join(pd, "src", "alpha.ts"), "utf-8")).toBe("export const alpha = 1;\n");
   });
 
   test("a hook that formats, stages and then refuses: the steps it names still go through", () => {
@@ -424,13 +471,16 @@ describe("at a stop, the step keeps your staged files out of the Unit's commit a
 
 // A `git` first on PATH that runs the real one, and around `git merge` can wait,
 // mark when it starts and ends, or take the index's lock the way another program would.
-function slowGit(pd: string, opts: { wait?: boolean; lock?: boolean }): { env: NodeJS.ProcessEnv; mark: string } {
-  const bin = mkdtempSync(join(tmpdir(), "aidlc-test-git-"));
+// `waitOn: "set-aside"` waits instead in the first write to the checkout's own index.
+function slowGit(pd: string, opts: { wait?: boolean; lock?: boolean; waitOn?: "set-aside" }): { env: NodeJS.ProcessEnv; mark: string } {
+  const bin = scratchDir("aidlc-test-git-");
   const mark = join(bin, "merge");
   const real = Bun.which("git")!;
   writeFileSync(join(bin, "git"), [
     "#!/bin/sh",
-    `if [ "$1" = merge ]; then : > "${mark}.started"; ${opts.wait ? "sleep 3; " : ""}fi`,
+    opts.waitOn === "set-aside"
+      ? `if [ "$1" = update-index ] && [ -z "$GIT_INDEX_FILE" ] && [ ! -e "${mark}.started" ]; then : > "${mark}.started"; sleep 3; fi`
+      : `if [ "$1" = merge ]; then : > "${mark}.started"; ${opts.wait ? "sleep 3; " : ""}fi`,
     `"${real}" "$@"`,
     "status=$?",
     `if [ "$1" = merge ]; then : > "${mark}.done"; ${opts.lock ? `: > "${join(pd, ".git", "index.lock")}"; ` : ""}fi`,
@@ -467,6 +517,21 @@ describe("a stop or a kill while git merges leaves every change of yours", () =>
     const paths = stage(pd, ["notes", "hunk"], "beta");
     const before = theirs(pd, paths);
     const { env, mark } = slowGit(pd, { wait: true });
+    const run = landInBackground(pd, "beta", env);
+    await until(`${mark}.started`);
+    process.kill(run.pid, "SIGTERM");
+    const ended = await run.ended;
+    expect(ended.code, ended.out).toBe(0);
+    expect(landed(pd)).toEqual(["src/beta.ts"]);
+    expect(theirs(pd, paths)).toBe(before);
+  });
+
+  test.skipIf(!POSIX)("a stop sent while your files are being unstaged for the merge: the Unit still lands and they are staged as before", async () => {
+    const pd = built();
+    expect(land(pd, "alpha").code).toBe(0);
+    const paths = stage(pd, ["notes", "hunk"], "beta");
+    const before = theirs(pd, paths);
+    const { env, mark } = slowGit(pd, { waitOn: "set-aside" });
     const run = landInBackground(pd, "beta", env);
     await until(`${mark}.started`);
     process.kill(run.pid, "SIGTERM");
@@ -628,7 +693,7 @@ describe("with nothing staged, the landing is what it was", () => {
     const pd = built();
     const saw = join(pd, ".git", "hook-saw");
     hook(pd, [`echo "$GIT_INDEX_FILE" >> "${saw}"`]);
-    const trace = join(mkdtempSync(join(tmpdir(), "aidlc-test-trace-")), "git.trace");
+    const trace = join(scratchDir("aidlc-test-trace-"), "git.trace");
     const temp = ownTemp();
     const r = land(pd, "alpha", "squash", { ...temp.env, GIT_TRACE: trace });
     expect(r.code, `${r.out}\n${r.err}`).toBe(0);
