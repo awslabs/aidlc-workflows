@@ -13,16 +13,18 @@
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, readdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { clearEngineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { teamHandoverMarkName } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
-import { fixtureIntentId8, REPO_ROOT } from "../harness/fixtures.ts";
+import { fixtureIntentId8, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript, type StandInOptions } from "../harness/scope-run.ts";
 import { asLeadsOwnCheckout } from "../harness/team-unit-merge.ts";
 import {
+  bashLine,
   cleanupTeamBuild,
   cloneCode,
   cloneOf,
@@ -588,5 +590,98 @@ describe("a team's change waiting for the lead's answer", () => {
     const board = teamBoard(bob);
     expect(board).toMatch(/^- refunds, payments space: building since \d{1,2} [A-Z][a-z]{2}, taken by alice$/m);
     expect(board).not.toContain("waits for your answer");
+  });
+});
+
+// Work on the workspace's own repository: a Unit the lead builds here after
+// sharing the plan is done in the plan only once its code is in main, so the
+// Units that wait on it are not offered before then.
+describe("a Unit the lead builds here after the share, on the workspace's own repository", () => {
+  const UNITS = "# Unit dependencies\n\n```yaml\nunits:\n" +
+    "  - name: refunds\n    kind: service\n    depends_on: []\n" +
+    "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
+    "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
+  const OFFER = "refunds is built on your computer but is not in main yet, so nobody can start reporting.";
+  function builtHereAfterShare(): { home: ReturnType<typeof makeHome>; last: Directive } {
+    const home = makeHome({ repos: {}, dependencies: UNITS });
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    const path = seededStateFile(home.dir);
+    const state = readFileSync(path, "utf-8");
+    if (!state.includes("- **Home Location**:")) {
+      writeFileSync(path, state.replace("## Runtime State\n", `## Runtime State\n- **Home Location**: ${home.remote}\n`));
+    }
+    git(home.dir, ["add", "-A"]);
+    git(home.dir, ["commit", "-q", "-m", "teams"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    expect(run(UNIT, ["assign", "--here", "refunds"], home.dir).status).toBe(0);
+    cpSync(join(REPO_ROOT, "dist", "claude"), home.dir, { recursive: true, force: false, errorOnExist: false });
+    const host = hostFor("claude", home.dir, GIT_ENV);
+    const person = new PersonScript(host);
+    let last: Directive | undefined;
+    const agent = new AgentStandIn(host, person, {
+      units: ["refunds", "checkout-ui", "reporting"],
+      codeRepo: () => undefined,
+      until: (d: Directive) => {
+        last = d;
+        return (d.kind === "print" && d.board_note !== undefined) || (d.kind === "ask" && String(d.question).startsWith(OFFER));
+      },
+    });
+    host.sessionStart("startup");
+    person.say("/aidlc");
+    agent.drive(agent.next());
+    return { home, last: last! };
+  }
+  const planWord = (home: ReturnType<typeof makeHome>): Record<string, unknown> | undefined =>
+    (JSON.parse(git(home.remote, ["show", `refs/aidlc/plans/${fixtureIntentId8(home.dir)}:plan.json`])) as {
+      units: Array<{ name: string; word: Record<string, unknown> }>;
+    }).units.find((entry) => entry.name === "refunds")?.word;
+
+  test("its row, the row of the Unit waiting on it and a teammate's offer say it is not in main yet, and the lead is offered once to put it there", () => {
+    const { home, last } = builtHereAfterShare();
+    expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
+    expect(String(last.question)).toStartWith(`${OFFER} Do you want me to commit its 2 changed files (including the new ` +
+      "src/refunds.ts and test/refunds.test.ts) and AI-DLC's notes on the work, with the commit message below, and push them? " +
+      "I can push them to a branch of their own, so you can open a pull request, or straight to main.\n\n");
+    const choices = last.choices as Array<{ label: string; detail?: string; command?: string }>;
+    expect(choices.map((choice) => choice.label.replace(" (Recommended)", "")).sort()).toEqual([
+      "Not now", "Push refunds straight to main", "Push refunds to its own branch for a pull request",
+    ]);
+    expect(choices.at(-1)).toMatchObject({ label: "Not now", detail: "Nothing is pushed; refunds stays on your computer until you say." });
+    const board = run(ORCH, ["team-board"], home.dir).out;
+    expect(board).toContain("- refunds, here: built, but not in main yet, so reporting is waiting for it\n");
+    expect(board).toContain("- reporting, waiting: can be taken once refunds is in main");
+    expect(planWord(home)?.done).toBeUndefined();
+    const theirs = next(cloneOf(home.remote, "bea"), { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
+    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toContain("Waiting: reporting (on refunds).");
+    expect(String(theirs.question)).not.toContain("reporting (open)");
+    // Asked once: the lead's next step after it is the board.
+    expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
+  });
+
+  test("its pull request way puts its code and AI-DLC's notes on a branch of their own; once that is in main, the plan says it done and reporting opens", () => {
+    const { home, last } = builtHereAfterShare();
+    const byPullRequest = (last.choices as Array<{ label: string; command?: string }>)
+      .find((choice) => choice.label.startsWith("Push refunds to its own branch for a pull request"));
+    expect(byPullRequest?.command, JSON.stringify(last.choices)).toBeString();
+    const ran = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    const branch = git(home.dir, ["branch", "--show-current"]);
+    expect(branch).not.toBe("main");
+    expect(git(home.remote, ["show", `refs/heads/${branch}:src/refunds.ts`])).toBe(readFileSync(join(home.dir, "src", "refunds.ts"), "utf-8").trim());
+    expect(spawnSync("git", ["cat-file", "-e", "refs/heads/main:src/refunds.ts"], { cwd: home.remote }).status).not.toBe(0);
+    mergeOnHost(home.remote, branch, "merge");
+    git(home.dir, ["fetch", "-q", "origin"]);
+    // The lead is asked back to main first, and says yes; then the board.
+    const back = next(home.dir);
+    expect(String(back.question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
+    const yes = (back.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Switch back to main");
+    const switched = spawnSync("bash", ["-c", bashLine(yes!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(switched.status, `${switched.stdout}${switched.stderr}`).toBe(0);
+    next(home.dir);
+    expect(planWord(home)?.done).toBe(true);
+    expect(run(ORCH, ["team-board"], home.dir).out).toContain("- refunds, here: done\n");
+    const theirs = next(cloneOf(home.remote, "cara"), { ...ENV, AIDLC_SESSION_OVERRIDE: "cara-chat" });
+    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toContain("reporting (open)");
   });
 });
