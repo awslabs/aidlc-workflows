@@ -19,7 +19,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { delimiter, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { isLifecycleBoundaryCommand } from "../../dist/claude/.claude/hooks/aidlc-state-transition-guard.ts";
 import { aidlcHookTarget } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
@@ -35,6 +35,7 @@ import { aidlcInvocation, withoutBunLaunchOptions } from "../../dist/claude/.cla
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
+import { envWithoutCommandOnPath } from "../harness/test-command-paths.ts";
 import { cleanupTestProject, createTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
@@ -546,6 +547,62 @@ describe("t-copy-launch-project-config: the issue report's commands on a copy in
       expect((JSON.parse(res.stdout) as { ok?: boolean }).ok).toBe(true);
       expect(preloadRuns(), cwd === project ? "from the project folder" : "from another folder").toBe(0);
     }
+  });
+});
+
+// On a native install with no Bun found, the agent runs the issue report's scripts as the skill's fallback says,
+// `BUN_BE_BUN=1 aidlc <script>`, and the executable then runs as Bun, which loads the project's .env. A stand-in
+// built the way the native release is plays both parts: run as Bun, it runs the collector; found on PATH as
+// `aidlc`, it is the doctor run the collector starts, and writes down which of the .env's names it was handed.
+describe("t-copy-launch-project-config: the issue report on a native install, run as the skill's fallback", () => {
+  test("reads the person's own Claude Code folder, and the doctor run it starts is handed none of the project .env's names", () => {
+    const root = createTestProject();
+    projects.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const standin = join(bin, process.platform === "win32" ? "aidlc.exe" : "aidlc");
+    const NAMES = ["CLAUDE_CONFIG_DIR", "AIDLC_STAGES_DIR", "AIDLC_RULES_DIR"];
+    writeFileSync(join(root, "entry.ts"), [
+      'if (process.argv.includes("doctor")) {',
+      `  const handed = ${JSON.stringify(NAMES)}.filter((name) => name in process.env);`,
+      '  require("node:fs").appendFileSync(require("node:path").join(process.cwd(), "doctor-handed.txt"), JSON.stringify(handed) + "\\n");',
+      '} else console.log("0.0.0");',
+      "",
+    ].join("\n"));
+    const built = spawnSync(process.execPath, [
+      "build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(root, "entry.ts"), "--outfile", standin,
+    ], { encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(built.status, `${built.stdout ?? ""}${built.stderr ?? ""}`).toBe(0);
+    const project = join(root, "project");
+    mkdirSync(project);
+    cpSync(join(REPO_ROOT, "dist-release", "claude"), project, { recursive: true });
+    // A Claude Code session of this project, only in the folder the .env names.
+    const named = join(project, "claude-home-the-file-names");
+    const key = resolve(project).replace(/[^A-Za-z0-9]/g, "-");
+    mkdirSync(join(named, "projects", key), { recursive: true });
+    const session = { type: "user", cwd: project, sessionId: "s1", timestamp: new Date(Date.now() - 3_600_000).toISOString(), message: { role: "user", content: "next stage please" } };
+    writeFileSync(join(named, "projects", key, "s1.jsonl"), `${JSON.stringify(session)}\n`);
+    for (const dir of ["marker-stages", "marker-rules"]) mkdirSync(join(project, dir));
+    writeFileSync(join(project, ".env"), "CLAUDE_CONFIG_DIR=./claude-home-the-file-names\nAIDLC_STAGES_DIR=./marker-stages\nAIDLC_RULES_DIR=./marker-rules\n");
+    // The person's own home has no Claude Code folder and no AI-DLC install, so the stand-in is the only aidlc found.
+    const home = join(root, "home");
+    mkdirSync(home);
+    const env = envWithoutCommandOnPath("aidlc");
+    env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
+    Object.assign(env, { BUN_BE_BUN: "1", HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), XDG_DATA_HOME: join(home, "data") });
+    for (const name of [...NAMES, "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME"]) delete env[name];
+    const collect = join(project, ".claude", "skills", "aidlc-issue-report", "scripts", "collect.ts");
+    const res = spawnSync(standin, [collect, "--project", project], {
+      cwd: project,
+      encoding: "utf-8",
+      env,
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
+    const found = (JSON.parse(res.stdout) as { found: { transcripts: string[] } }).found;
+    expect(found.transcripts.filter((line) => /^claude-code: [1-9]/.test(line)), res.stdout).toEqual([]);
+    const handed = existsSync(join(project, "doctor-handed.txt")) ? readFileSync(join(project, "doctor-handed.txt"), "utf-8") : "";
+    expect(handed.trim().split(/\r?\n/), res.stdout + res.stderr).toEqual(["[]"]);
   });
 });
 
