@@ -323,8 +323,8 @@ one Unit's side; while the batch is out they are the main checkout's only files
 you can write. Then `git add` them (`git rm` one that stays deleted) and run the
 same merge again: it finishes the landing and returns one
 notice naming the files combined; say it once. If the two plans want different
-things there, stop and say which files clash and that `git reset --merge` in
-that checkout drops the landing; run it only when the person asks. A landing
+things there, stop and say which files clash and how the merge's `next` says
+to drop the landing; run it only when the person asks. A landing
 git did not start because files it changes hold changes not committed in the
 main checkout (an AI-DLC update to `.gitignore` the person has not committed,
 say) names them and the step: say it in one line, commit those changes only on

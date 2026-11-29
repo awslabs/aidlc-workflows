@@ -116,7 +116,7 @@ function stage(pd: string, shapes: Shape[], unit = "alpha"): string[] {
 // Their staged entries, what differs on disk from them, and the bytes, path by path.
 function theirs(pd: string, paths: string[]): string {
   const cached = raw(pd, ["diff-index", "--cached", "--no-renames", "--ita-invisible-in-index", "HEAD", "--", ...paths]).out;
-  const files = raw(pd, ["diff-files", "--no-renames", "--", ...paths]).out;
+  const files = raw(pd, ["diff", "--name-status", "--no-renames", "--", ...paths]).out;
   const untracked = raw(pd, ["ls-files", "--others", "--", ...paths]).out;
   const bytes = paths.map((path) => `${path}=${existsSync(join(pd, path)) ? JSON.stringify(readFileSync(join(pd, path), "utf-8")) : "absent"}`);
   return [cached, files, untracked, ...bytes].join("\n");
@@ -124,6 +124,12 @@ function theirs(pd: string, paths: string[]): string {
 
 function onDisk(pd: string, paths: string[]): string {
   return paths.map((path) => `${path}=${existsSync(join(pd, path)) ? JSON.stringify(readFileSync(join(pd, path), "utf-8")) : "absent"}`).join("\n");
+}
+
+// A system temp folder of the landing's own, to see what it leaves there.
+function ownTemp(): { env: NodeJS.ProcessEnv; left: () => string[] } {
+  const dir = mkdtempSync(join(tmpdir(), "aidlc-test-temp-"));
+  return { env: { ...ISOLATED_GIT_ENV, TMPDIR: dir, TEMP: dir, TMP: dir }, left: () => readdirSync(dir) };
 }
 
 const landed = (pd: string) => raw(pd, ["diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "HEAD^1", "HEAD"]).out
@@ -138,12 +144,15 @@ function hook(pd: string, body: string[]): void {
   chmodSync(join(dir, "pre-commit"), 0o755);
 }
 
-// The steps a stop's `next` names for keeping their files out: the unstage command, then `git reset --merge`.
+// The steps a stop's `next` names for dropping the landing, in order: a copy of
+// a staged version the unstage would drop, the unstage, then `git reset --merge`.
 function runNamedDrop(pd: string, next: string): void {
   const spans = [...next.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+  const copy = spans.find((span) => span.startsWith("git checkout-index --prefix=staged-versions/ -- "));
   const restore = spans.find((span) => span.startsWith("git restore --staged -- "));
   expect(restore, next).toBeDefined();
   expect(spans).toContain("git reset --merge");
+  if (copy !== undefined) git(pd, copy.split(" ").slice(1));
   git(pd, restore!.split(" ").slice(1));
   git(pd, ["reset", "--merge"]);
 }
@@ -153,11 +162,13 @@ describe("a file you staged yourself stays out of the batch's first landing", ()
     const pd = built();
     const paths = stage(pd, ["notes"]);
     const before = theirs(pd, paths);
-    const r = land(pd, "alpha");
+    const temp = ownTemp();
+    const r = land(pd, "alpha", "squash", temp.env);
     expect(r.code, `${r.out}\n${r.err}`).toBe(0);
     expect(notices(r)).toEqual([kept("alpha", ["notes.md"])]);
     expect(landed(pd)).toEqual(["src/alpha.ts"]);
     expect(theirs(pd, paths)).toBe(before);
+    expect(temp.left().filter((name) => name.startsWith("aidlc-landing-index-"))).toEqual([]);
   });
 
   for (const shape of ["hunk", "deletion", "rename", "inside"] as const) {
@@ -322,7 +333,7 @@ describe("at a stop, the step keeps your staged files out of the Unit's commit a
       expect(stop.next).toBe(
         `Fix what it named (edit and \`git add\` in ${pd}, or pass --message for a commit-message rule), then run this same merge again: it finishes the staged landing. ` +
           `Finishing it commits everything staged in ${pd}, so your own staged files (${paths.join(", ")}) would be committed together with Unit alpha's changes. ` +
-          `To keep them out, first run \`git restore --staged -- ${listed}\` in ${pd}: it only unstages them, and every change stays in the files. ` +
+          `To keep them out, first run \`git restore --staged -- ${listed}\` in ${pd}: it only unstages them, and the files stay exactly as they are now. ` +
           "To leave Unit alpha's changes out instead, unstage your files with that command first, because `git reset --merge` on its own would also wipe what you staged yourself (a new file deleted, an edited one put back to its last commit); " +
           "then run `git reset --merge` there. Once Unit alpha's changes are committed or left out, stage your files again whenever you like.",
       );
@@ -332,6 +343,29 @@ describe("at a stop, the step keeps your staged files out of the Unit's commit a
       expect(existsSync(join(pd, ".git", "SQUASH_MSG"))).toBe(false);
     });
   }
+
+  test("a file you changed again after staging it: the steps it names keep a copy of the version you staged", () => {
+    const pd = built();
+    hook(pd, refuse);
+    writeFileSync(join(pd, "README.md"), "seed, staged version\n");
+    git(pd, ["add", "README.md"]);
+    writeFileSync(join(pd, "README.md"), "seed, edited again after staging\n");
+    const paths = stage(pd, ["notes"]);
+    const r = land(pd, "alpha");
+    expect(r.code).toBe(1);
+    const next = (JSON.parse(r.out) as Notices).next!;
+    expect(next).toContain(
+      "To keep them out, unstage them. README.md is not the same as the version you staged, and unstaging drops that version, so if you want a copy of it, " +
+        `first run \`git checkout-index --prefix=staged-versions/ -- README.md\` in ${pd}: it writes that version to staged-versions/README.md. ` +
+        `Then run \`git restore --staged -- README.md notes.md\` in ${pd}: it only unstages them, and the files stay exactly as they are now. ` +
+        "To leave Unit alpha's changes out instead, take the same steps first, because `git reset --merge` on its own",
+    );
+    runNamedDrop(pd, next);
+    expect(readFileSync(join(pd, "staged-versions", "README.md"), "utf-8")).toBe("seed, staged version\n");
+    expect(readFileSync(join(pd, "README.md"), "utf-8")).toBe("seed, edited again after staging\n");
+    expect(onDisk(pd, paths)).toBe(onDisk(pd, ["notes.md"]));
+    expect(readFileSync(join(pd, "notes.md"), "utf-8")).toBe("my notes\n");
+  });
 
   test("a hook that formats, stages and then refuses: the steps it names still go through", () => {
     const pd = built();
@@ -367,8 +401,8 @@ describe("at a stop, the step keeps your staged files out of the Unit's commit a
         expect(clash.status).toBe("conflict");
         expect(theirs(pd, paths)).toBe(before);
         expect(clash.next).toContain(
-          `Finishing it commits everything staged in ${pd}, so your own staged files (notes.md) would be committed together with Unit beta's changes. ` +
-            `To keep them out, first run \`git restore --staged -- notes.md\` in ${pd}`,
+          `Finishing it commits everything staged in ${pd}, so your own staged file (notes.md) would be committed together with Unit beta's changes. ` +
+            `To keep it out, first run \`git restore --staged -- notes.md\` in ${pd}: it only unstages it, and the file stays exactly as it is now.`,
         );
         if (way === "drop") {
           runNamedDrop(pd, clash.next!);
@@ -490,8 +524,30 @@ describe("another program holds the index when your files go back", () => {
       "To bring in Unit beta's changes I had to unstage README.md and notes.md for a moment, and afterwards git would not let me stage them again, so they are no longer staged. " +
         `Every change is still in the files. Stage them again with \`git add -- README.md notes.md\` in ${pd} as soon as git lets you. Git said: `,
     );
+    // Their files are not charged to their hooks.
+    expect((notices(r) ?? []).filter((line) => line.includes("hooks"))).toEqual([]);
     expect(raw(pd, ["diff-index", "--cached", "--name-only", "HEAD", "--", ...paths]).out).toBe("");
     expect(onDisk(pd, paths)).toBe(files);
+  });
+
+  test.skipIf(!POSIX)("a file you changed again after staging it: the step it names stages that exact version again", () => {
+    const pd = built();
+    expect(land(pd, "alpha").code).toBe(0);
+    writeFileSync(join(pd, "README.md"), "seed, staged version\n");
+    git(pd, ["add", "README.md"]);
+    writeFileSync(join(pd, "README.md"), "seed, edited again after staging\n");
+    const paths = [...stage(pd, ["notes"], "beta"), "README.md"].sort();
+    const before = theirs(pd, paths);
+    const { env } = slowGit(pd, { lock: true });
+    const r = land(pd, "beta", "squash", env);
+    renameSync(join(pd, ".git", "index.lock"), join(pd, ".git", "index.lock.held"));
+    expect(r.code, `${r.out}\n${r.err}`).toBe(0);
+    const said = (notices(r) ?? []).find((line) => line.startsWith("To bring in Unit beta's changes"))!;
+    expect(said).toContain(`Every change in notes.md is still on disk: stage it again with \`git add -- notes.md\` in ${pd} as soon as git lets you.`);
+    expect(said).toContain("README.md is untouched too, but it is not the same as the version you staged, so `git add` would stage the file as it is now; to stage the version you had staged instead, without changing the file, run `git update-index --add --cacheinfo 100644 ");
+    const spans = [...said.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    for (const span of spans.filter((step) => step.startsWith("git add -- ") || step.startsWith("git update-index "))) git(pd, span.split(" ").slice(1));
+    expect(theirs(pd, paths)).toBe(before);
   });
 
   test.skipIf(!POSIX)("the landing clashes instead: the stop says it too, and to stage them again once the Unit is in or left out", () => {
@@ -505,14 +561,65 @@ describe("another program holds the index when your files go back", () => {
     const clash = JSON.parse(r.out) as Notices;
     expect(clash.status).toBe("conflict");
     expect(clash.next).toContain(
-      "To bring in Unit beta's changes I had to unstage notes.md for a moment, and afterwards git would not let me stage them again, so they are no longer staged. " +
-        `Every change is still in the files. Stage them again with \`git add -- notes.md\` in ${pd}, but only after Unit beta's changes are in or you have left them out: ` +
-        "staged sooner, your files would go into Unit beta's commit. Git said: ",
+      "To bring in Unit beta's changes I had to unstage notes.md for a moment, and afterwards git would not let me stage it again, so it is no longer staged. " +
+        `Every change is still in the file. Stage it again with \`git add -- notes.md\` in ${pd}, but only after Unit beta's changes are in or you have left them out: ` +
+        "staged sooner, your file would go into Unit beta's commit. Git said: ",
     );
     // Their files are not staged at this stop, so the drop is main's own step.
     expect(clash.next).not.toContain("git restore --staged");
     expect(clash.next).toContain(`To drop the landing instead: \`git reset --merge\` in ${pd}.`);
     expect(readFileSync(join(pd, paths[0]), "utf-8")).toBe("my notes\n");
+  });
+});
+
+describe("another program holds the index, and your hook changed a file of the Unit's", () => {
+  const formatter = `for f in $(git diff --cached --name-only -- 'src/*.ts'); do echo '// formatted' >> "$f"; git add -- "$f"; done`;
+
+  test.skipIf(!POSIX)("once it has landed: the notice names that file too, and its git add keeps the hook's change", () => {
+    const pd = built();
+    expect(land(pd, "alpha").code).toBe(0);
+    hook(pd, [formatter]);
+    stage(pd, ["notes"], "beta");
+    const { env } = slowGit(pd, { lock: true });
+    const r = land(pd, "beta", "squash", env);
+    renameSync(join(pd, ".git", "index.lock"), join(pd, ".git", "index.lock.held"));
+    expect(r.code, `${r.out}\n${r.err}`).toBe(0);
+    expect(git(pd, ["show", "HEAD:src/beta.ts"])).toBe("export const beta = 3;\n// formatted");
+    const said = (notices(r) ?? []).find((line) => line.startsWith("To bring in Unit beta's changes"))!;
+    expect(said).toContain(
+      "Your hook also changed src/beta.ts, Unit beta's own file, and git would not let me record that change in what is staged: " +
+        `stage it with \`git add -- src/beta.ts\` in ${pd} as soon as git lets you, or a plain commit of what is staged would undo your hook's change.`,
+    );
+    const spans = [...said.matchAll(/`([^`]+)`/g)].map((match) => match[1]).filter((step) => step.startsWith("git add -- "));
+    for (const step of spans) git(pd, step.split(" ").slice(1));
+    expect(raw(pd, ["status", "--porcelain=v1", "--", "src/beta.ts"]).out).toBe("");
+  });
+
+  test.skipIf(!POSIX)("when the hook then refuses: the stop's step names that file too", () => {
+    const pd = built();
+    expect(land(pd, "alpha").code).toBe(0);
+    hook(pd, [formatter, "echo 'lint: not today' >&2", "exit 1"]);
+    stage(pd, ["notes"], "beta");
+    const { env } = slowGit(pd, { lock: true });
+    const r = land(pd, "beta", "squash", env);
+    renameSync(join(pd, ".git", "index.lock"), join(pd, ".git", "index.lock.held"));
+    expect(r.code).toBe(1);
+    const next = (JSON.parse(r.out) as Notices).next!;
+    expect(next).toContain(
+      "Your hook also changed src/beta.ts, Unit beta's own file, and git would not let me record that change in what is staged: " +
+        `stage it with \`git add -- src/beta.ts\` in ${pd}, or a plain commit of what is staged would undo your hook's change.`,
+    );
+  });
+
+  test.skipIf(!POSIX)("with no hook changing a file, the notice says nothing of one", () => {
+    const pd = built();
+    expect(land(pd, "alpha").code).toBe(0);
+    stage(pd, ["notes"], "beta");
+    const { env } = slowGit(pd, { lock: true });
+    const r = land(pd, "beta", "squash", env);
+    renameSync(join(pd, ".git", "index.lock"), join(pd, ".git", "index.lock.held"));
+    expect(r.code, `${r.out}\n${r.err}`).toBe(0);
+    expect((notices(r) ?? []).join(" ")).not.toContain("Your hook also changed");
   });
 });
 
@@ -522,11 +629,12 @@ describe("with nothing staged, the landing is what it was", () => {
     const saw = join(pd, ".git", "hook-saw");
     hook(pd, [`echo "$GIT_INDEX_FILE" >> "${saw}"`]);
     const trace = join(mkdtempSync(join(tmpdir(), "aidlc-test-trace-")), "git.trace");
-    const r = land(pd, "alpha", "squash", { ...ISOLATED_GIT_ENV, GIT_TRACE: trace });
+    const temp = ownTemp();
+    const r = land(pd, "alpha", "squash", { ...temp.env, GIT_TRACE: trace });
     expect(r.code, `${r.out}\n${r.err}`).toBe(0);
     expect(readFileSync(saw, "utf-8")).toBe(".git/index\n");
     expect(readFileSync(trace, "utf-8")).not.toContain("update-index");
     expect(landed(pd)).toEqual(["src/alpha.ts"]);
-    expect(readdirSync(tmpdir()).filter((name) => name.startsWith("aidlc-landing-index-"))).toEqual([]);
+    expect(temp.left().filter((name) => name.startsWith("aidlc-landing-index-"))).toEqual([]);
   });
 });
