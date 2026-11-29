@@ -3,12 +3,14 @@
 // A teammate carries on Code Generation's Units on their own machine after a
 // Unit landed on another one. AI-DLC's own copy of the list of files that
 // landing left is not here (it is kept in the folder Git ignores), and their
-// project holds a file Git ignores of their own (a .env). The next landing and
-// the stage's completion treat that list as they treat the stage-start record
-// that is not here: the work carries on under every Guard Policy, the one line
-// is said where that machine could not check, recorded at the batch checkpoint
-// against the last landing, and the batch and the stage complete. A list that
-// is here and does not read back is compared as before.
+// project holds a file Git ignores of their own (a .env). The next landing, the
+// first one after Code Generation is sent back, which reads that list through
+// the gate's record of the send-back, and the stage's completion treat that
+// list as they treat the stage-start record that is not here: the work carries
+// on under every Guard Policy, the one line is said where that machine could
+// not check, recorded at the batch checkpoint against the landing before, and
+// the batch and the stage complete. A list that is here and does not read back
+// is compared as before.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
