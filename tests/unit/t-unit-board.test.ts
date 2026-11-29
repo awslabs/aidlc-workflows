@@ -657,6 +657,10 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(String(theirs.question)).not.toContain("reporting (open)");
     // Asked once: the lead's next step after it is the board.
     expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
+    // On a branch of the lead's own the share pushes nothing, so the offer is not made there.
+    clearEngineAskMark(home.dir, teamHandoverMarkName("share", "code-refunds"));
+    git(home.dir, ["switch", "-q", "-c", "lead-notes"]);
+    expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
   });
 
   test("its pull request way puts its code and AI-DLC's notes on a branch of their own; once that is in main, the plan says it done and reporting opens", () => {
