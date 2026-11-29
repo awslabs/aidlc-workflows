@@ -26,6 +26,7 @@ import {
   codeGenerated,
   codeHost,
   ENV,
+  finishBuild,
   finishInception,
   git,
   type Home,
@@ -38,6 +39,7 @@ import {
   next,
   offerText,
   ORCH,
+  personsChat,
   type PlanHome,
   planRefOf,
   recordAt,
@@ -1333,8 +1335,12 @@ describe("a teammate's clone made before the planner's record reached the branch
   // The planner's workspace on one repository whose main holds a README alone and takes pull requests only, so the
   // planner's record stays out of it; teams chosen and the plan shared in that repository unless `share` is false,
   // then `edit` applied to its plan.json. A teammate's clone of main holds no AI-DLC record.
-  function planBeforeRecord(share = true, edit?: (json: Record<string, unknown>) => Record<string, unknown>) {
-    const home = makeHome({ repos: {}, dependencies: ONE_UNIT });
+  function planBeforeRecord(
+    share = true,
+    edit?: (json: Record<string, unknown>) => Record<string, unknown>,
+    shape: { dependencies?: string; practices?: true } = {},
+  ) {
+    const home = makeHome({ repos: {}, dependencies: shape.dependencies ?? ONE_UNIT });
     mkdirSync(join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, "audit"), { recursive: true });
     asLeadsOwnCheckout(home.dir);
     const seed = join(tempDir("seed"), "repo");
@@ -1351,6 +1357,10 @@ describe("a teammate's clone made before the planner's record reached the branch
     let id8 = "";
     if (share) {
       expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+      if (shape.practices) {
+        const practices = join(home.dir, "aidlc", "spaces", "default", "memory", "team.md");
+        writeFileSync(practices, readFileSync(practices, "utf-8").replace("## Testing Posture\n", "## Testing Posture\nTDD: each Unit's tests are written first.\n"));
+      }
       const plan = sharePlan(home);
       id8 = plan.id8;
       if (edit !== undefined) pushEditedPlan(plan, edit);
@@ -1513,6 +1523,147 @@ describe("a teammate's clone made before the planner's record reached the branch
     git(home.remote, ["push", "-q", mirror, `+refs/aidlc/plans/*:refs/aidlc/plans/*`]);
     const fan = cloneOf(mirror, "fan");
     expect(next(fan, chat("fan-chat")).narration).toBe(NOTHING_YET);
+  });
+
+  // A teammate's first message in such a clone, kept by their tool's prompt hook before any work exists, then the
+  // step their agent runs for it: the Units step their skill names for a Unit asked for by name or for what there is
+  // to take (`next --units`, nothing of their words), the words handed to a plain step (a tool whose skill names no
+  // Units step), the typed /aidlc line's first step (`next --entry`), or the address step (`next --lead-address`).
+  describe("a teammate's first words are read against the plan's Units, by every step their agent can take", () => {
+    const FOUR_UNITS = "# Unit dependencies\n\n```yaml\nunits:\n" +
+      "  - name: u1-refunds\n    kind: service\n    depends_on: []\n" +
+      "  - name: u2-checkout-ui\n    kind: ui\n    depends_on: []\n" +
+      "  - name: u3-receipts\n    kind: service\n    depends_on: []\n" +
+      "  - name: u4-reporting\n    kind: service\n    depends_on: [u3-receipts]\n```\n";
+    const sharedWithPractices = () => planBeforeRecord(true, undefined, { dependencies: FOUR_UNITS, practices: true });
+    // The store keeps whole seconds, so each message goes in a second of its own, as a person's typing does.
+    const says = (dir: string, session: string, prompt: string): void => {
+      Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+      expect(hook(dir, personsChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt }).status).toBe(0);
+    };
+    const labels = (step: Record<string, unknown>): string[] => ((step.choices ?? []) as Array<{ label: string }>).map((choice) => choice.label);
+    const takeArgs = (command: string): string[] =>
+      command.replace(/^bun (?:--config=\S+ --no-env-file )?\S+aidlc-unit\.ts /, "").split(" ").map((arg) => arg.replace(/^'|'$/g, ""));
+    // The Units question as a clone with no words on record gets it.
+    const bareOffer = (home: { remote: string }): Record<string, unknown> => next(cloneOf(home.remote, "control"), chat("control-chat"), ["--units"]);
+
+    test("a Unit asked for by name: the Units step reads their words against its choices, once, and keeps them", () => {
+      const { home, bea } = sharedWithPractices();
+      says(bea, "bea-chat", "take refunds");
+      const step = next(bea, personsChat("bea-chat"), ["--units"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      const message = String(step.message);
+      expect(message).toContain("The Units offer says: fixture is shared in");
+      expect(message).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
+      // The choice under the team's own rules only comes with its command as the offer gives it.
+      expect(message).toMatch(/Start one under your team's own rules only: `[^`]* take '<the Unit>' --plan \S+ --from \S+`/);
+      expect(message).toContain("--units` with nothing after it");
+      const id = /next --request (\S+)`/.exec(message)?.[1];
+      expect(id, message).toBeString();
+      expect(JSON.stringify(next(bea, personsChat("bea-chat"), ["--request", id!]))).toContain("take refunds");
+      // Their line is read once: the Units step after it is the question itself.
+      const again = next(bea, personsChat("bea-chat"), ["--units"]);
+      expect(again.ask_type, JSON.stringify(again).slice(0, 400)).toBe("unit-take");
+      expect(offerText(again.question)).toBe(offerText(bareOffer(home).question));
+    });
+
+    test("asking what there is to take: the same reading, and the step it names for that is the Units question as it was", () => {
+      const { home, bea } = sharedWithPractices();
+      says(bea, "bea-chat", "what can I take?");
+      const step = next(bea, personsChat("bea-chat"), ["--units"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      const here = /If they only ask what is here, run `([^`]+)` with nothing after it/.exec(String(step.message))?.[1];
+      expect(here, String(step.message)).toEndWith(" next --units");
+      const offer = next(bea, personsChat("bea-chat"), ["--units"]);
+      const control = bareOffer(home);
+      expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
+      expect(offerText(offer.question)).toBe(offerText(control.question));
+      expect(labels(offer)).toEqual(labels(control));
+      expect(String(offer.question)).toContain("Ready to take: u1-refunds (open), u2-checkout-ui (open), u3-receipts (open). Waiting: u4-reporting (on u3-receipts).");
+    });
+
+    test("a Unit that waits, asked for by name: the reading says where it stands and offers nothing for it", () => {
+      const { bea } = sharedWithPractices();
+      says(bea, "bea-chat", "take u4-reporting");
+      const step = next(bea, personsChat("bea-chat"), ["--units"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      const message = String(step.message);
+      expect(message).toContain("Waiting: u4-reporting (on u3-receipts).");
+      expect(message).toContain("If they ask for a Unit the offer does not list as one to start (waiting or done), tell them in one line where it stands");
+      expect(message).not.toContain("Start u4-reporting");
+    });
+
+    test("no words on record, or a line that also sets something: the Units question, as before", () => {
+      const { home, bea } = sharedWithPractices();
+      const control = bareOffer(home);
+      // No prompt hook ran in this chat: nothing of theirs is on record.
+      const silent = next(bea, chat("bea-chat"), ["--units"]);
+      expect(silent.ask_type, JSON.stringify(silent).slice(0, 400)).toBe("unit-take");
+      expect(offerText(silent.question)).toBe(offerText(control.question));
+      const other = cloneOf(home.remote, "cat");
+      says(other, "cat-chat", "/aidlc take refunds --review none");
+      const setting = next(other, personsChat("cat-chat"), ["--units"]);
+      expect(setting.ask_type, JSON.stringify(setting).slice(0, 400)).toBe("unit-take");
+    });
+
+    for (const finished of [false, true]) {
+      test(`a Unit of theirs already ${finished ? "built" : "in hand"}: the next one asked for by name gets the Units question, as before`, () => {
+        const { bea } = sharedWithPractices();
+        says(bea, "bea-chat", "what can I take?");
+        next(bea, personsChat("bea-chat"), ["--units"]);
+        const offer = next(bea, personsChat("bea-chat"), ["--units"]);
+        const start = (offer.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Start u1-refunds");
+        const took = run(UNIT, takeArgs(start!.command!), bea, personsChat("bea-chat"));
+        expect(took.status, took.out).toBe(0);
+        if (finished) finishBuild(join(bea, "aidlc", "spaces", String(took.json?.space), "intents", String(took.json?.record)));
+        says(bea, "bea-chat", "take receipts");
+        const step = next(bea, personsChat("bea-chat"), ["--units"]);
+        expect(step.ask_type, JSON.stringify(step).slice(0, 400)).toBe("unit-take");
+        expect(labels(step)).toContain("Carry on u1-refunds");
+      });
+    }
+
+    test("the words handed to a plain step, as a tool whose skill names no Units step does: the same reading", () => {
+      const { home, bea } = sharedWithPractices();
+      says(bea, "bea-chat", "take refunds");
+      const step = next(bea, personsChat("bea-chat"), ["take", "refunds"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      expect(String(step.message)).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
+      // What is here, the bare step it names, is the Units question.
+      const offer = next(bea, personsChat("bea-chat"));
+      expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
+      expect(offerText(offer.question)).toBe(offerText(bareOffer(home).question));
+    });
+
+    test("the typed /aidlc line: its first step reads the same words against the Units", () => {
+      const { bea } = sharedWithPractices();
+      says(bea, "bea-chat", "/aidlc take refunds");
+      const step = next(bea, personsChat("bea-chat"), ["--entry"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      expect(String(step.message)).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
+    });
+
+    test("a person's first request in a repository with a remote and no plan shared: the new work's step, as before", () => {
+      const { bea } = planBeforeRecord(false);
+      says(bea, "bea-chat", "add a dark mode to the admin site");
+      const step = next(bea, personsChat("bea-chat"), ["add", "a", "dark", "mode", "to", "the", "admin", "site"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      expect(String(step.message)).toStartWith("The person asked for new work: \"add a dark mode to the admin site\".");
+    });
+
+    test("a Unit asked for by name with the address of the plan's repository: the address step reads their words against its Units", () => {
+      const { home } = sharedWithPractices();
+      const pay = cloneOf(codeHost("payments"), "pay");
+      says(pay, "pay-chat", `take refunds from ${home.remote}`);
+      const step = next(pay, personsChat("pay-chat"), ["--lead-address", home.remote]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      const message = String(step.message);
+      expect(message).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
+      const here = /If they only ask what is here, run `([^`]+)` with nothing after it/.exec(message)?.[1];
+      expect(here, message).toContain(" next --lead-address ");
+      const offer = next(pay, personsChat("pay-chat"), ["--lead-address", home.remote]);
+      expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
+    });
   });
 });
 
