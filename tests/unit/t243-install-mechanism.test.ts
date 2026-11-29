@@ -7648,6 +7648,59 @@ describe("t243 release lifecycle", () => {
     }
   });
 
+  // Kiro IDE hands its hooks a cwd with a lower-case drive letter (`c:\...`)
+  // while `config --pin` registered `C:\...`; a drive letter is never
+  // case-sensitive on Windows, so either spelling finds the one registration.
+  test.skipIf(process.platform !== "win32")("a pin registered under one drive-letter case dispatches from the other", () => {
+    const machine = temp("aidlc-t243-pin-drive-machine-");
+    const project = temp("aidlc-t243-pin-drive-project-");
+    mkdirSync(join(project, ".git"));
+    const env = {
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+    };
+    expect(run(LIFECYCLE, [
+      "versions", "install", NEXT_VERSION, "--from", fixtureReleaseBytes(NEXT_VERSION),
+    ], project, env).status).toBe(0);
+    const upper = project[0].toUpperCase() + project.slice(1);
+    const lower = project[0].toLowerCase() + project.slice(1);
+    const pinned = run(INIT, ["config", "--pin", NEXT_VERSION, "--project-dir", lower], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    const pinsPath = join(machine, "pins.json");
+    const keys = () => Object.keys(JSON.parse(readFileSync(pinsPath, "utf-8")) as Record<string, string>);
+    expect(keys().every((key) => /^[A-Z]:/.test(key))).toBe(true);
+
+    const saved = {
+      root: process.env.AIDLC_INSTALL_ROOT,
+      bin: process.env.AIDLC_BIN_DIR,
+    };
+    process.env.AIDLC_INSTALL_ROOT = machine;
+    process.env.AIDLC_BIN_DIR = join(machine, "bin");
+    const runsNext = {
+      kind: "execute",
+      executable: join(machine, "versions", NEXT_VERSION, INSTALLED_EXECUTABLE),
+      version: NEXT_VERSION,
+    };
+    try {
+      for (const key of [upper, lower]) {
+        writeFileSync(pinsPath, `${JSON.stringify({ [key]: NEXT_VERSION }, null, 2)}\n`);
+        for (const dir of [upper, lower]) {
+          expect(resolvePinnedDispatch(["engine", "status", "--project-dir", dir])).toEqual(runsNext);
+        }
+      }
+      // Both spellings already present are one registration, rewritten as one.
+      writeFileSync(pinsPath, `${JSON.stringify({ [upper]: NEXT_VERSION, [lower]: NEXT_VERSION }, null, 2)}\n`);
+      expect(resolvePinnedDispatch(["engine", "status", "--project-dir", lower])).toEqual(runsNext);
+      expect(run(INIT, ["config", "--pin", NEXT_VERSION, "--project-dir", lower], project, env).status).toBe(0);
+      expect(keys()).toHaveLength(1);
+    } finally {
+      if (saved.root === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+      else process.env.AIDLC_INSTALL_ROOT = saved.root;
+      if (saved.bin === undefined) delete process.env.AIDLC_BIN_DIR;
+      else process.env.AIDLC_BIN_DIR = saved.bin;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("fresh-clone pins require target and registry reconciliation before dispatch", () => {
     const release = fixtureReleaseBytes(NEXT_VERSION);
     const machine = temp("aidlc-t243-pin-reconcile-machine-");
