@@ -211,6 +211,7 @@ import {
   readCodeGenerationWorktreeSourceBaseline,
   validateCodeGenerationWorktreeApproval,
   validateCodeGenerationForkApproval,
+  UnitsNotBuiltAtOnceError,
   WorktreeHoldsItsOwnWorkError,
 } from "./aidlc-testing-posture.ts";
 
@@ -2998,6 +2999,7 @@ function handlePrepare(rest: string[]): void {
         }
       }
     } catch (error) {
+      if (error instanceof UnitsNotBuiltAtOnceError) fail(error.message);
       fail(`prepare source preflight failed before creating worktrees: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
