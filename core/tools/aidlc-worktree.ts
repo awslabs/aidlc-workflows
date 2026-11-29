@@ -102,7 +102,7 @@ import { reviewedSourceMoved, swarmSourceChanged, swarmSourceChangedSince } from
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import { captureCodeGenerationDiscardApproval } from "./aidlc-testing-posture.ts";
 import {
-  STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, teamGuardPolicyLock,
+  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, teamGuardPolicyLock,
 } from "./aidlc-swarm-source.ts";
 
 // kebab-case slug shape: lowercase letter, then lowercase letters / digits /
@@ -2051,7 +2051,8 @@ function assertAggregateSourceBeforeMerge(
   state: WorkspaceSourceState;
   openingFingerprint: string;
   // What this landing says once it has landed: the person's own change it
-  // keeps, or that the record of where the stage started could not be read.
+  // keeps, or that the record of where the stage started, or the last
+  // landing's list, could not be read here.
   kept?: string;
 } | null {
   if (!record || record.kind === "bypass") return null;
@@ -2061,8 +2062,9 @@ function assertAggregateSourceBeforeMerge(
   // change is recorded once so the merge chain stays readable. Under strict so
   // are the files the person asked to change (swarm allow-change), recorded
   // with the message they asked in; that step already told them. A first
-  // landing that cannot read the record of where the stage started starts from
-  // the checkout as it is too, with its own line. The line is not said here:
+  // landing that cannot read the record of where the stage started, or a next
+  // one whose last landing's list is not on this machine, starts from the
+  // checkout as it is too, with its own line. The line is not said here:
   // the merge can still stop, and a run that stopped already wrote the row the
   // run that lands finds.
   const keepChange = (
@@ -2121,6 +2123,8 @@ function assertAggregateSourceBeforeMerge(
       ? []
       : swarmSourceChangedSince(pd, record.stage, chain, current, intent, space);
     if (changed?.length !== 0) {
+      const unlisted = changed === null ? landingListUncheckedLine(pd, record.stage, chain, intent, space) : null;
+      if (unlisted !== null) return keepChange(chain.fingerprint, null, null, unlisted);
       if (acceptsChanges) return keepChange(chain.fingerprint, null);
       const asked = mainCheckoutChangeAllowed(pd, changed, { intent, space });
       if (asked !== null) return keepChange(chain.fingerprint, changed, asked);
