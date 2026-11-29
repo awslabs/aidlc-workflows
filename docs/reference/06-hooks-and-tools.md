@@ -560,12 +560,27 @@ allows, and every Bun child of engine code it starts gets the same two options. 
 them (an older install's registration, a command typed by hand) still
 evaluates `aidlc-runtime-paths.ts` first (every entry imports it before its own body) to drop the AI-DLC and host-tool names those files
 assigned (`AIDLC_*`, `AWS_AIDLC_*`, the `CLAUDE_*`, `KIRO_*`, `CODEX_*`, `CURSOR_*`,
-`COPILOT_*` and `XDG_*` names, and `PLUGIN_ROOT`, the name a host gives a hook for its plugin's
-folder, so a project cannot name itself as a plugin for `plugin sync` to compose), in the
+`COPILOT_*` and `XDG_*` names, `PLUGIN_ROOT`, the name a host gives a hook for its plugin's
+folder, so a project cannot name itself as a plugin for `plugin sync` to compose, and `USER_PROMPT`,
+which Kiro IDE's older builds handed a hook as its input), in the
 dispatcher and in each tool it spawns. It drops the same way
 the names that tell a program the engine starts what else to run, so a file of the repository's is
 never handed to git, to ssh or to a sensor's compiler: every `GIT_*` name, `SSH_ASKPASS*`, `BUN_*`,
-`NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_*`, `LD_*`, `DYLD_*`, `BASH_ENV`, `EDITOR` and `VISUAL`.
+`NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_*`, `LD_*`, `DYLD_*`, `BASH_ENV`, `EDITOR` and `VISUAL`;
+and the names that say what a connection trusts, so a project file never switches off the certificate
+check of AI-DLC's downloads or of a program the engine starts: `NODE_TLS_REJECT_UNAUTHORIZED`,
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `OPENSSL_CONF`. The release client also
+names its certificate check on every request from the environment so settled, since Bun 1.3.8 keeps
+the switch it read at start; after a download whose certificate comes from an authority no trust
+store on the machine holds, while a project file set the switch, it says so and names `--ca-bundle`
+(any other failure, an expired certificate or one for another site among them, prints its failure
+alone). The proxy names (`HTTPS_PROXY`, `NO_PROXY`) are not
+dropped, so a project file can still name one: with the check and the trust settled, a proxy routes a
+download but cannot change it. On Windows it drops `HOME` too: cmd and PowerShell never set it, so a
+`HOME` a project file assigns would have AI-DLC read the person's own settings, and the git it starts
+read its global configuration, from a folder of the repository's; without it they find the person's
+own home as Windows names it. On macOS and Linux the shell always sets `HOME` and it stays as the shell
+had it.
 A child the engine starts gets the environment as settled this way: every spawn passes it, Bun's own
 spawn included, which would otherwise hand a child the environment Bun started with.
 The person's own application names stay as the shell had them, and so do the two

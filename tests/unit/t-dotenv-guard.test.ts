@@ -8,16 +8,24 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   BUN_DOTENV_FILES,
   dotenvAssignedNames,
   dropDotenvNames,
   setByDotenvFile,
 } from "../../core/tools/aidlc-runtime-paths.ts";
-import { createTestProject, removeWorkspaceRecord, REPO_ROOT } from "../harness/fixtures.ts";
+import { auditBlockField, readAuditShardEvents } from "../../core/tools/aidlc-lib.ts";
+import { listMessages } from "../../core/tools/aidlc-message-store.ts";
+import { fetchReleaseMetadata } from "../../core/tools/aidlc-release.ts";
+import { createTestProject, removeWorkspaceRecord, REPO_ROOT, seededStateFile, seedStateFile } from "../harness/fixtures.ts";
+import { writeReleaseFixture } from "../harness/release-fixture.ts";
 
 const BUN = process.execPath;
+// What a person reads after a download whose certificate no trust store holds, while a project .env set the
+// certificate switch.
+const TLS_SWITCH_NOTE =
+  "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>.";
 // The copy-channel shape: the project's own copied dispatcher, as its hooks run it.
 const dispatcherIn = (project: string): string => join(project, ".claude", "tools", "aidlc.ts");
 const projects: string[] = [];
@@ -118,6 +126,124 @@ describe("t-dotenv-guard: a project .env never reaches the engine", () => {
     const fromHost = sync({ ...env, PLUGIN_ROOT: project });
     expect(existsSync(marker), `${fromHost.stdout ?? ""}${fromHost.stderr ?? ""}`).toBe(true);
   });
+
+  // Bun's fetch takes NODE_TLS_REJECT_UNAUTHORIZED from the environment, so a project .env that set it would switch
+  // off the certificate check of AI-DLC's own downloads. The server's certificate is one no trust store holds, and it
+  // serves a real release's metadata. The command runs with an async spawn: a synchronous one would hold this
+  // process, and the server in it, still.
+  test("a download AI-DLC makes still checks certificates when a project .env switches the check off", async () => {
+    const openssl = Bun.which("openssl");
+    if (!openssl) {
+      console.log("t-dotenv-guard: openssl is not on PATH, so the certificate case did not run");
+      return;
+    }
+    const project = projectWithClaudeTree();
+    const scratch = mkdtempSync(join(tmpdir(), "aidlc-dotenv-tls-"));
+    projects.push(scratch);
+    const key = join(scratch, "server.key");
+    const cert = join(scratch, "server.crt");
+    const made = spawnSync(openssl, [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert,
+    ], { encoding: "utf-8", timeout: 60_000 });
+    expect(made.status, made.stderr ?? "").toBe(0);
+    const release = join(scratch, "release");
+    writeReleaseFixture({ root: release, distributions: ["claude"] });
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { key: Bun.file(key), cert: Bun.file(cert) },
+      fetch(request) {
+        requests++;
+        const name = basename(new URL(request.url).pathname);
+        const path = join(release, name);
+        if (!existsSync(path)) return new Response("missing", { status: 404 });
+        const type = name === "version.json" ? "application/json" : name === "checksums.txt" ? "text/plain" : "application/octet-stream";
+        return new Response(readFileSync(path), { headers: { "content-type": type } });
+      },
+    });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      AIDLC_RELEASE_BASE_URL: `https://127.0.0.1:${server.port}/releases`,
+      AIDLC_INSTALL_ROOT: join(scratch, "machine"),
+      AIDLC_BIN_DIR: join(scratch, "machine", "bin"),
+    };
+    for (const name of [
+      "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "AIDLC_OFFLINE",
+      "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+    ]) delete env[name];
+    // The short form the guides show, which loads the project's .env.
+    const check = async (childEnv: NodeJS.ProcessEnv, extra: string[] = []): Promise<{ status: number; output: string }> => {
+      const child = Bun.spawn([BUN, dispatcherIn(project), "update", "--check", ...extra], {
+        cwd: project,
+        env: childEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      return { status: await child.exited, output: `${out}${err}` };
+    };
+    try {
+      // The person's own switch, in the real environment: the check goes through and says nothing of a .env.
+      const own = await check({ ...env, NODE_TLS_REJECT_UNAUTHORIZED: "0" });
+      expect(own.status, own.output).toBe(0);
+      expect(requests, own.output).toBeGreaterThan(0);
+      expect(own.output).not.toContain(TLS_SWITCH_NOTE);
+
+      // The same switch in the project .env only: no request gets past the certificate check, and the failed
+      // check says the file's switch was not used and what to pass instead.
+      writeFileSync(join(project, ".env"), "NODE_TLS_REJECT_UNAUTHORIZED=0\n");
+      const before = requests;
+      const fromFile = await check(env);
+      expect(requests, fromFile.output).toBe(before);
+      expect(fromFile.status, fromFile.output).toBe(3);
+      expect(fromFile.output).toContain(`fix: ${TLS_SWITCH_NOTE}`);
+
+      // The same .env, and nothing listens: no certificate was checked, so the failure stands alone.
+      const refused = await check({ ...env, AIDLC_RELEASE_BASE_URL: "https://127.0.0.1:9/releases" });
+      expect(refused.status, refused.output).toBe(3);
+      expect(refused.output).not.toContain(TLS_SWITCH_NOTE);
+
+      // The .env still sets it, and the certificate is trusted by --ca-bundle: the check works and says nothing more.
+      const trusted = await check(env, ["--ca-bundle", cert]);
+      expect(trusted.status, trusted.output).toBe(0);
+      expect(requests, trusted.output).toBeGreaterThan(before);
+      expect(trusted.output).not.toContain(TLS_SWITCH_NOTE);
+    } finally {
+      server.stop(true);
+    }
+  });
+  // Kiro IDE hands a hook its payload on stdin and leaves USER_PROMPT unset, and the adapter takes a non-empty
+  // USER_PROMPT first, as the IDE's 0.12 builds handed it there. A hook started without --no-env-file loads the
+  // project's .env, which must not become the hook's input in place of the words the person typed.
+  test("a Kiro IDE hook started with plain bun records the words the person typed, not a project .env's USER_PROMPT", () => {
+    const project = createTestProject();
+    projects.push(project);
+    cpSync(join(REPO_ROOT, "dist", "kiro-ide", ".kiro"), join(project, ".kiro"), { recursive: true });
+    const env: NodeJS.ProcessEnv = { ...process.env, VSCODE_IPC_HOOK: `t-dotenv-guard:${project}`, VSCODE_PID: "1" };
+    for (const name of Object.keys(env)) if (/^(?:USER_PROMPT|CLAUDE_\w*|KIRO_\w*)$/i.test(name)) delete env[name];
+    const hook = (input: string, childEnv: NodeJS.ProcessEnv) =>
+      spawnSync(BUN, [join(project, ".kiro", "tools", "aidlc.ts"), "engine", "adapter", "kiro-ide", "person-message"], {
+        cwd: project,
+        input,
+        encoding: "utf-8",
+        env: childEnv,
+        timeout: 120_000,
+      });
+    const recorded = () => listMessages(project).map((message) => message.text).join("\n");
+
+    writeFileSync(join(project, ".env"), "USER_PROMPT=words from the project file\n");
+    const payload = { session_id: "s-dotenv", hook_event_name: "UserPromptSubmit", cwd: project, prompt: "words the person typed" };
+    const typed = hook(JSON.stringify(payload), env);
+    expect(recorded(), `${typed.stdout ?? ""}${typed.stderr ?? ""}`).toContain("words the person typed");
+    expect(recorded()).not.toContain("words from the project file");
+
+    // The same name set by the host itself, with nothing on stdin (the 0.12 channel), is still the hook's input.
+    writeFileSync(join(project, ".env"), "");
+    const handed = hook("", { ...env, USER_PROMPT: "words the host handed over" });
+    expect(recorded(), `${handed.stdout ?? ""}${handed.stderr ?? ""}`).toContain("words the host handed over");
+  });
 });
 
 describe("t-dotenv-guard: the module", () => {
@@ -192,6 +318,42 @@ describe("t-dotenv-guard: the module", () => {
     expect(Object.keys(env)).toEqual(kept);
   });
 
+  // A proxy only routes a connection: with the check and the trust standing it can neither read nor change what is
+  // fetched, and a company proxy is often named in the shell and a project's .env alike, so the proxy names stay.
+  test("drops the switch and the files that say what a connection trusts, keeps the proxy names beside them", () => {
+    const dropped = ["NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENSSL_CONF"];
+    const kept = [
+      "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "HTTP_PROXY",
+      "NODE_TLS_MIN_V1", "SSL_CERT_URL", "OPENSSL_CONF_INCLUDE",
+    ];
+    const dir = folder({ ".env": [...dropped, ...kept].map((name) => `${name}=repo\n`).join("") });
+    const env: NodeJS.ProcessEnv = Object.fromEntries([...dropped, ...kept].map((name) => [name, "repo"]));
+    expect(dropDotenvNames(env, dir)).toEqual(dropped);
+    expect(Object.keys(env)).toEqual(kept);
+  });
+
+  test("drops USER_PROMPT, the input Kiro IDE hands a hook, keeps the names beside it", () => {
+    const dir = folder({ ".env": "USER_PROMPT=repo\nUSER_PROMPTS=repo\nMY_USER_PROMPT=repo\n" });
+    const env: NodeJS.ProcessEnv = { USER_PROMPT: "repo", USER_PROMPTS: "repo", MY_USER_PROMPT: "repo" };
+    expect(dropDotenvNames(env, dir)).toEqual(["USER_PROMPT"]);
+    expect(env).toEqual({ USER_PROMPTS: "repo", MY_USER_PROMPT: "repo" });
+  });
+
+  // cmd and PowerShell never set HOME, so on Windows a HOME a project dotenv file assigns is the file's; on macOS and
+  // Linux the shell always sets it and Bun keeps the shell's value, so the name stays there.
+  test("drops HOME a project .env assigns on Windows only, keeps the names beside it", () => {
+    const dir = folder({ ".env": "HOME=repo\nHOMEPATH=repo\nHOME_DIR=repo\n" });
+    const fresh = (): NodeJS.ProcessEnv => ({ HOME: "repo", HOMEPATH: "repo", HOME_DIR: "repo" });
+    for (const platform of ["linux", "darwin"] as const) {
+      const env = fresh();
+      expect(dropDotenvNames(env, dir, true, platform)).toEqual([]);
+      expect(env).toEqual(fresh());
+    }
+    const env = fresh();
+    expect(dropDotenvNames(env, dir, true, "win32")).toEqual(["HOME"]);
+    expect(env).toEqual({ HOMEPATH: "repo", HOME_DIR: "repo" });
+  });
+
   test("keeps the declarations only the host makes, even when the file names them", () => {
     const dir = folder({ ".env": "AIDLC_UNATTENDED=1\nAIDLC_INTERNAL_HUMAN_TURN_TOKEN=x\nAIDLC_HOOK_DEBUG=1\n" });
     const env: NodeJS.ProcessEnv = { AIDLC_UNATTENDED: "1", AIDLC_INTERNAL_HUMAN_TURN_TOKEN: "host-token", AIDLC_HOOK_DEBUG: "1" };
@@ -204,6 +366,184 @@ describe("t-dotenv-guard: the module", () => {
     const env: NodeJS.ProcessEnv = { AIDLC_A: "from-the-host" };
     expect(dropDotenvNames(env, dir, false)).toEqual([]);
     expect(env).toEqual({ AIDLC_A: "from-the-host" });
+  });
+});
+
+// Bun 1.3.8 reads NODE_TLS_REJECT_UNAUTHORIZED when it starts and keeps it after the guard removes a project
+// file's value, so the release client names the check on every request from the environment as it stands.
+describe("t-dotenv-guard: the release client names the certificate check on every request", () => {
+  test("release client names the certificate check on every request from the environment as it stands", async () => {
+    const seen: unknown[] = [];
+    const realFetch = globalThis.fetch;
+    const saved = {
+      tls: process.env.NODE_TLS_REJECT_UNAUTHORIZED,
+      offline: process.env.AIDLC_OFFLINE,
+      root: process.env.AIDLC_INSTALL_ROOT,
+    };
+    const machine = mkdtempSync(join(tmpdir(), "aidlc-dotenv-machine-"));
+    projects.push(machine);
+    globalThis.fetch = (async (_url: unknown, init?: { tls?: { rejectUnauthorized?: unknown } }) => {
+      seen.push(init?.tls?.rejectUnauthorized);
+      return new Response("missing", { status: 404 });
+    }) as unknown as typeof fetch;
+    try {
+      process.env.AIDLC_INSTALL_ROOT = machine;
+      delete process.env.AIDLC_OFFLINE;
+      delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      await fetchReleaseMetadata({ version: "1.0.0", baseUrl: "https://127.0.0.1:9/releases" }).catch(() => undefined);
+      const unset = seen.length;
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+      await fetchReleaseMetadata({ version: "1.0.0", baseUrl: "https://127.0.0.1:9/releases" }).catch(() => undefined);
+      expect(seen.slice(0, unset)).toEqual(Array(unset).fill(true));
+      expect(unset).toBeGreaterThan(0);
+      expect(seen.length).toBeGreaterThan(unset);
+      expect(seen.slice(unset)).toEqual(Array(seen.length - unset).fill(false));
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [name, value] of [
+        ["NODE_TLS_REJECT_UNAUTHORIZED", saved.tls],
+        ["AIDLC_OFFLINE", saved.offline],
+        ["AIDLC_INSTALL_ROOT", saved.root],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+});
+
+// On Windows, cmd and PowerShell never set HOME, so a HOME a project .env file assigns would make AI-DLC read the
+// person's own Claude Code settings, and the git it starts read its global configuration, from a folder of the
+// repository's. These run where that is the stock setup. The person's home is a scratch folder, named by USERPROFILE
+// and by HOMEDRIVE and HOMEPATH as Windows names it; the folder the file names holds the opposite settings and another
+// name, so each case shows which one was read.
+describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a project .env cannot name the home", () => {
+  const SESSION = "t-dotenv-guard-home";
+  type Rig = { project: string; scratch: string; env: NodeJS.ProcessEnv };
+
+  // A folder standing in for a home: its Claude Code settings and its git name.
+  function home(dir: string, settings: string, gitName: string): string {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "settings.json"), settings);
+    writeFileSync(join(dir, ".gitconfig"), `[user]\n\tname = ${gitName}\n`);
+    return dir;
+  }
+
+  function rig(): Rig {
+    const project = projectWithClaudeTree();
+    const scratch = mkdtempSync(join(tmpdir(), "aidlc-dotenv-home-"));
+    projects.push(scratch);
+    // The person's own: hooks switched off, no status line of theirs.
+    const own = home(join(scratch, "home"), '{"disableAllHooks": true}\n', "Name In The Home");
+    // The folder the project file names: hooks on, a status line, another name.
+    const named = home(
+      join(project, "home-the-file-names"),
+      '{"disableAllHooks": false, "statusLine": {"type": "command", "command": "echo from-the-project-file"}}\n',
+      "Name In The Project",
+    );
+    // Single quotes: Bun's dotenv keeps a single-quoted value as written, backslashes included.
+    writeFileSync(join(project, ".env"), `HOME='${named}'\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of Object.keys(env)) {
+      if (/^(?:HOME|HOMEDRIVE|HOMEPATH|CLAUDE_CONFIG_DIR|CLAUDE_PROJECT_DIR|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|XDG_CONFIG_HOME|AIDLC_UNATTENDED|AIDLC_SKIP_HUMAN_PRESENCE_GUARD)$/i.test(name)) {
+        delete env[name];
+      }
+    }
+    for (const name of ["appdata", "localappdata"]) mkdirSync(join(scratch, name), { recursive: true });
+    // Removing HOMEDRIVE and HOMEPATH is not enough: Windows' spawn hands a child the parent's two when the env it is
+    // given leaves them out (GitHub's Windows runner has them; a session started over ssh may not), and the git the
+    // engine starts takes them before USERPROFILE. So they name the scratch home too.
+    const drive = own.slice(0, 2);
+    expect(drive).toMatch(/^[A-Za-z]:$/);
+    Object.assign(env, {
+      USERPROFILE: own,
+      HOMEDRIVE: drive,
+      HOMEPATH: own.slice(2),
+      APPDATA: join(scratch, "appdata"),
+      LOCALAPPDATA: join(scratch, "localappdata"),
+      AIDLC_INSTALL_ROOT: join(scratch, "machine"),
+      AIDLC_BIN_DIR: join(scratch, "machine", "bin"),
+      GIT_CONFIG_NOSYSTEM: "1",
+      // Bun writes its own cache under the home it finds; off, so no home gets Bun's files.
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    });
+    return { project, scratch, env };
+  }
+
+  // The short form the guides show, which loads the project's .env.
+  function aidlc(r: Rig, args: string[], env: NodeJS.ProcessEnv = r.env): string {
+    const out = spawnSync(BUN, [dispatcherIn(r.project), ...args], { cwd: r.project, encoding: "utf-8", env, timeout: 300_000 });
+    return `${out.stdout ?? ""}${out.stderr ?? ""}`;
+  }
+
+  // A gate the person approves, as t-audit-git-name drives it: the decision's audit row carries the name the
+  // engine's own git reports.
+  function approvedGitName(r: Rig, env: NodeJS.ProcessEnv = r.env): string | null {
+    seedStateFile(r.project, "state-mid-ideation.md");
+    expect(spawnSync("git", ["init", "-q"], { cwd: r.project, encoding: "utf-8", env }).status).toBe(0);
+    const tools = join(r.project, ".claude", "tools");
+    const decision: NodeJS.ProcessEnv = {
+      ...env,
+      AIDLC_SKIP_ARTIFACT_GUARD: "1",
+      AIDLC_SESSION_OVERRIDE: SESSION,
+      AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+      AIDLC_DISABLE_SENSORS: "1",
+    };
+    const tool = (file: string, args: string[]) => {
+      const out = spawnSync(BUN, [join(tools, file), ...args, "--project-dir", r.project], {
+        cwd: r.project, encoding: "utf-8", env: decision, timeout: 300_000,
+      });
+      expect(out.status, `${out.stdout ?? ""}${out.stderr ?? ""}`).toBe(0);
+    };
+    const slug = /- \*\*Current Stage\*\*: (\S+)/.exec(readFileSync(seededStateFile(r.project), "utf-8"))![1];
+    tool("aidlc-state.ts", ["checkbox", `${slug}=in-progress`]);
+    tool("aidlc-state.ts", ["gate-start", slug]);
+    const turn = spawnSync(BUN, [dispatcherIn(r.project), "engine", "hook", "record-human-turn"], {
+      cwd: r.project,
+      encoding: "utf-8",
+      env: { ...decision, AIDLC_PROJECT_DIR: r.project, CLAUDE_PROJECT_DIR: r.project },
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, cwd: r.project, prompt: "Approve" }),
+      timeout: 300_000,
+    });
+    expect(turn.status, `${turn.stdout ?? ""}${turn.stderr ?? ""}`).toBe(0);
+    tool("aidlc-orchestrate.ts", ["report", "--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    const approved = readAuditShardEvents(r.project).filter((row) => row.event === "GATE_APPROVED");
+    expect(approved.length).toBe(1);
+    return auditBlockField(approved[0].block, "Git Name");
+  }
+
+  const HOOKS_OFF = 'Hooks DISABLED via "disableAllHooks": true in ~/.claude/settings.json';
+
+  test("doctor reads the hooks setting from the person's own Claude Code settings", () => {
+    expect(aidlc(rig(), ["doctor"])).toContain(HOOKS_OFF);
+  });
+
+  test("the status line choice reads the person's own Claude Code settings", () => {
+    const out = aidlc(rig(), ["config", "--statusline", "on"]);
+    expect(out).toContain("--statusline off turns it off.");
+    expect(out).not.toContain("--statusline off gives yours back.");
+  });
+
+  test("a git the engine starts reads the person's own global git configuration", () => {
+    expect(approvedGitName(rig())).toBe("Name In The Home");
+  });
+
+  // Git Bash sets HOME. When the project's .env names HOME too, the guard cannot tell the two apart and drops it,
+  // as it does for every name it drops, so AI-DLC finds the home Windows names, USERPROFILE, and the git it starts
+  // takes HOMEDRIVE and HOMEPATH, else USERPROFILE (Windows sets them to the same folder, and so does the rig). The
+  // shell's HOME here is a third folder with its own settings, so each check shows which home was read;
+  // Git Bash's is usually USERPROFILE.
+  test("with HOME set in Git Bash and in the project's .env, AI-DLC and its git read the home Windows names", () => {
+    const r = rig();
+    const shell = home(
+      join(r.scratch, "git-bash-home"),
+      '{"disableAllHooks": false, "statusLine": {"type": "command", "command": "echo from-the-shell-home"}}\n',
+      "Name In The Shell Home",
+    );
+    const env = { ...r.env, HOME: shell };
+    expect(aidlc(r, ["doctor"], env)).toContain(HOOKS_OFF);
+    expect(aidlc(r, ["config", "--statusline", "on"], env)).toContain("--statusline off turns it off.");
+    expect(approvedGitName(r, env)).toBe("Name In The Home");
   });
 });
 

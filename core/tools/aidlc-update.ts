@@ -20,6 +20,7 @@ import {
 } from "./aidlc-machine-config.ts";
 import {
   fetchReleaseMetadata,
+  projectTlsSwitchNote,
   ReleaseUnavailableError,
   resolvePreviewVersion,
 } from "./aidlc-release.ts";
@@ -59,6 +60,8 @@ export type UpdateState = {
   checkedAt?: string;
   stale?: boolean;
   message: string;
+  // What to do about a failed refresh, for `update --check` to print after it; doctor's row shows the message only.
+  remediation?: string;
 };
 
 function validateCache(value: unknown): UpdateCache {
@@ -296,6 +299,8 @@ export async function refreshUpdateState(
     });
     return cacheState(cache);
   } catch (error) {
+    const note = projectTlsSwitchNote(error);
+    const remediation = note ? { remediation: note } : {};
     const previous = cachedUpdateState(channel);
     if (
       (previous.state === "behind" || previous.state === "current" || previous.state === "stale") &&
@@ -307,6 +312,7 @@ export async function refreshUpdateState(
         message: `could not check for a newer release; binary ${AIDLC_VERSION}, ${
           latestKnown(previous.channel, previous.latestVersion, previous.checkedAt)
         }`,
+        ...remediation,
       };
     }
     // Parser and transport errors can contain mirror-controlled text. Preserve
@@ -329,6 +335,7 @@ export async function refreshUpdateState(
       currentVersion: AIDLC_VERSION,
       channel,
       message,
+      ...remediation,
     };
   } finally {
     if (release?.cleanup) rmSync(release.cleanup, { recursive: true, force: true });

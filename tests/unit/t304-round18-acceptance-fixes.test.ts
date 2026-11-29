@@ -966,6 +966,63 @@ describe("t304 copied projection configuration", () => {
     }
   }, 120_000);
 
+  // A project .env that switches certificate checks off is not taken for AI-DLC's own downloads. When a download
+  // then fails on a certificate from an authority no trust store holds, the person is told the file's switch was not
+  // used and what to do; a refused connection checked no certificate and gets the failure lines alone, and a
+  // download that works says nothing of it.
+  test("a download refused a certificate no trust store holds says the project .env switch for certificate checks was not used", async () => {
+    const project = configuredFullCopy();
+    writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    writeFileSync(join(project, ".env"), "NODE_TLS_REJECT_UNAUTHORIZED=0\n");
+    const args = ["config", "project", "--mcp", "defaults", "--yes", "--download"];
+    const refused = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" } });
+    expect(refused.status, refused.stdout + refused.stderr).toBe(3);
+    expect(refused.stdout).toContain("the download failed:");
+    expect(refused.stdout + refused.stderr).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+    expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
+
+    const openssl = Bun.which("openssl");
+    if (openssl) {
+      const scratch = temp("aidlc-t304-tls-");
+      const key = join(scratch, "server.key");
+      const cert = join(scratch, "server.crt");
+      const made = spawnSync(openssl, [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert,
+      ], { encoding: "utf-8", timeout: 60_000 });
+      expect(made.status, made.stderr ?? "").toBe(0);
+      // A certificate no trust store holds, so every request fails the check before any answer.
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        tls: { key: Bun.file(key), cert: Bun.file(cert) },
+        fetch: () => new Response("missing", { status: 404 }),
+      });
+      try {
+        const rejected = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: `https://127.0.0.1:${server.port}` } });
+        expect(rejected.status, rejected.stdout + rejected.stderr).toBe(3);
+        expect(rejected.stdout).toContain("the download failed:");
+        expect(fixLine(rejected.stdout)).toBe(
+          "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>.",
+        );
+      } finally {
+        server.stop(true);
+      }
+      expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
+    } else {
+      console.log("t304: openssl is not on PATH, so the certificate check case did not run");
+    }
+
+    const release = releaseServer(OTHER_VERSION);
+    try {
+      const worked = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH } });
+      expect(worked.status, worked.stdout + worked.stderr).toBe(0);
+      expect(worked.stdout + worked.stderr).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+      expect(frameworkVersionOf(project)).toBe(OTHER_VERSION);
+    } finally {
+      release.stop();
+    }
+  }, 180_000);
+
   test("adding a harness to a copied project fetches that harness", async () => {
     const project = fullCopyProject();
     const release = releaseServer(AIDLC_VERSION);
