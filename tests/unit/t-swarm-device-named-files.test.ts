@@ -1,12 +1,12 @@
 // covers: subcommand:aidlc-swarm:prepare, function:validateCodeGenerationForkApproval, function:gitTreeLeafEntries
 //
-// A file whose name Windows keeps for a device (con.ts, aux.c, nul, com1 to com9, lpt1 to lpt9, with or without an
+// A file named like a Windows device (con.ts, aux.c, nul, com1 to com9, lpt1 to lpt9, with or without an
 // extension) is an ordinary file on macOS and Linux: there the Units are built at the same time and land with it, as
 // with any other name, and so does a space named aux. Git on Windows refuses such a name, so there the person reads
 // that, with the file's own name and its path. When the Units cannot be built at the same time for any other reason
 // (a folder named for a device on Windows, a name ending in a dot on every platform), the person reads one sentence
 // that says so. Both offer to build the Units one after another, never that committed files are not committed; their
-// yes switches the build and the plan is not asked again. A change that is not committed still reads its old line.
+// yes switches the build and the plan is not asked again. A change that is not committed reads the not-committed line.
 
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -72,7 +72,7 @@ function treeWith(pd: string, tree: string | null, parts: string[], blob: string
 }
 
 // A teammate's commit on main that adds `path`, as it arrives from macOS or Linux: this machine never writes the
-// file (Windows cannot), so the checkout keeps what it had.
+// file (Git on Windows would not), so the checkout keeps what it had.
 function teammateCommits(pd: string, path: string, text: string): void {
   const blob = rawGit(pd, ["hash-object", "-w", "--stdin"], text);
   const tree = treeWith(pd, rawGit(pd, ["rev-parse", "HEAD^{tree}"]), path.split("/"), blob);
@@ -166,6 +166,13 @@ test.skipIf(!WINDOWS)("on Windows, a folder named for a device reads the sentenc
   expect(existsSync(wt(pd))).toBe(false);
 });
 
+test.skipIf(WINDOWS)("on macOS and Linux, aux.c under a folder whose name ends in a dot reads the sentence for any other cause", () => {
+  const pd = withFiles({ "src/notes./aux.c": "int aux(void) { return 0; }\n" });
+  expect(git(pd, ["ls-files", "src"]).split("\n")).toContain("src/notes./aux.c");
+  expect(refusal(prepare(pd))).toBe(NO_SEPARATE_COPY);
+  expect(existsSync(wt(pd))).toBe(false);
+});
+
 test("a committed name ending in a dot: the person reads why and is offered one after another, and their yes goes on", () => {
   let pd: string;
   if (WINDOWS) {
@@ -181,7 +188,7 @@ test("a committed name ending in a dot: the person reads why and is offered one 
   personSaysYes(pd);
 });
 
-test("a change that is not committed still reads the line it always did", () => {
+test("a change that is not committed reads the not-committed line", () => {
   const pd = fixture();
   writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 9;\n");
   approvePlan(pd, "alpha", "uncommitted");

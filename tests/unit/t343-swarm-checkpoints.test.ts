@@ -922,8 +922,8 @@ describe("t343 completed swarm batch checkpoints", () => {
       "trail.", "nested/trail ", "file:stream", "C:drive-relative", "C:\\absolute",
       "\\\\server\\share", "\\rooted",
     ];
-    // Git for Windows cannot check these out; on macOS and Linux they are
-    // ordinary names, read as the same name with its device part changed.
+    // Git for Windows cannot check these out; elsewhere they are ordinary
+    // names, read as the same name with its device part changed.
     const devicePaths = ["nul", "con.txt", "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext"];
     const modes = ["100644", "120000", "160000"] as const;
     const rawCommit = (path: string, mode: typeof modes[number]): string => {
