@@ -1651,6 +1651,42 @@ describe("a teammate's clone made before the planner's record reached the branch
       expect(String(step.message)).toStartWith("The person asked for new work: \"add a dark mode to the admin site\".");
     });
 
+    test("asked for the address after asking for a Unit, a reply of the address alone: the Units question at that address, as before", () => {
+      const { home } = sharedWithPractices();
+      const pay = cloneOf(codeHost("payments"), "pay");
+      says(pay, "pay-chat", "take refunds");
+      const asked = next(pay, personsChat("pay-chat"), ["--units"]);
+      expect(String(asked.narration), JSON.stringify(asked).slice(0, 400)).toEndWith("What is the address of the repository it is shared in?");
+      says(pay, "pay-chat", home.remote);
+      const offer = next(pay, personsChat("pay-chat"), ["--lead-address", home.remote]);
+      expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
+      expect(labels(offer)).toContain("Start u1-refunds");
+    });
+
+    test("nothing ready to take, a Unit asked for by name: the reading says so by either step, and never starts new work", () => {
+      const { home, bea } = sharedWithPractices();
+      const dan = cloneOf(home.remote, "dan");
+      says(dan, "dan-chat", "what can I take?");
+      next(dan, personsChat("dan-chat"), ["--units"]);
+      const offer = next(dan, personsChat("dan-chat"), ["--units"]);
+      for (const unit of ["u1-refunds", "u2-checkout-ui", "u3-receipts"]) {
+        const start = (offer.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === `Start ${unit}`);
+        const took = run(UNIT, takeArgs(start!.command!), dan, personsChat("dan-chat"));
+        expect(took.status, took.out).toBe(0);
+      }
+      says(bea, "bea-chat", "take refunds");
+      const step = next(bea, personsChat("bea-chat"), ["--units"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      expect(String(step.message)).toContain("Nothing is ready to take yet.");
+      expect(String(step.message)).toContain("tell them in one line where it stands");
+      const cat = cloneOf(home.remote, "cat");
+      says(cat, "cat-chat", "take refunds");
+      const plain = next(cat, personsChat("cat-chat"), ["take", "refunds"]);
+      expect(plain.kind, JSON.stringify(plain).slice(0, 600)).toBe("print");
+      expect(String(plain.message)).toContain("Nothing is ready to take yet.");
+      expect(String(plain.message)).not.toContain("The person asked for new work");
+    });
+
     test("a Unit asked for by name with the address of the plan's repository: the address step reads their words against its Units", () => {
       const { home } = sharedWithPractices();
       const pay = cloneOf(codeHost("payments"), "pay");
