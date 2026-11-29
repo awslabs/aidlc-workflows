@@ -683,8 +683,12 @@ missing unit snapshot keeps the unit's verdict. An attempt's first swarm landing
 rule: when it is missing on this machine, or corrupt or `unbindable` under relaxed or off, the merge starts from
 the main checkout as it is, says the one line, and records it once as `CHANGE_ACCEPTED` at the `swarm-batch`
 checkpoint with `Recorded: (stage start unavailable)`, which every later reader of the merge chain takes as that
-attempt's opening link; under strict a corrupt or `unbindable` one stops the merge, naming a restart of the stage
-or, with the person's go-ahead, Guard Policy relaxed for this piece of work. `AIDLC_SKIP_SOURCE_FRESHNESS=1` bypasses both global and
+attempt's opening link; under strict a corrupt or `unbindable` one stops the merge, naming, with the person's
+go-ahead, Guard Policy relaxed for this piece of work, and a restart of the stage for an `unbindable` one (over a
+corrupt one, while the main checkout has not changed since, the restart's new snapshot takes the corrupt copy's
+name and the restart fails). When a memory layer holds strict, the
+stop names that layer's file in place of the go-ahead, which the person can give once that file changes; stage
+completion's stop names the restart and, under such a layer, the same file. `AIDLC_SKIP_SOURCE_FRESHNESS=1` bypasses both global and
 per-unit checks; missing/invalid-manifest receipts explicitly record
 `Unit Source Binding Bypass: true`, so the switch must be present again at
 completion. In a modern Bolt, finalize also verifies the attested base-to-

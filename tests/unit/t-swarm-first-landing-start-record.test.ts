@@ -6,7 +6,8 @@
 // here (a fresh clone, a teammate's machine) is said once and the work carries
 // on, under every Guard Policy; one that is here and does not match, or that
 // could not be taken, carries on under relaxed or off, and under strict stops
-// naming the two steps that work there. It is never said as a change of the
+// naming the steps that work there: going ahead without the check, and a
+// restart when no snapshot could be taken. It is never said as a change of the
 // person's, the next Unit's landing, the batch checkpoint and the stage's
 // completion do not say it again, and the stage completes. A first Unit that
 // landed where the record was read stands where its copy is lost: the next Unit
@@ -30,7 +31,18 @@ setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupCheckpointFixtures, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
 type Run = { code: number | null; out: string; err: string };
-const LINE = "I could not check Code Generation for files changed outside the units on this machine; carrying on.";
+const LINE = "I couldn't check whether anything else in your project changed during Code Generation, so I carried on without that check.";
+// What the merge says when strict holds it: the person's sentence, then the
+// agent's step for going ahead without the check.
+const DAMAGED = "I can't merge the alpha Unit yet: your project is set to check first whether anything else in it changed, " +
+  "and I can't do that check, because I have no usable snapshot of your project from before Code Generation started. " +
+  "Tell me to go ahead without the check for this piece of work and I'll merge it.";
+const NOT_TAKEN = "I can't merge the alpha Unit yet: your project is set to check first whether anything else in it changed, " +
+  "and I can't do that check, because I couldn't take a snapshot of your project before Code Generation started. " +
+  "You can restart Code Generation (/aidlc --stage code-generation) so I can take one, or tell me to go ahead without " +
+  "the check for this piece of work.";
+const GO_AHEAD_STEP = "If they tell you to go ahead without it, run `";
+const SETTER = " engine config set guard-policy relaxed --message <id>` with <id> the message they said it in, then run the merge again.";
 const UNITS = ["alpha", "beta"];
 
 function ok(run: Run): Run {
@@ -200,15 +212,18 @@ describe("the record is here but does not match, or could not be taken", () => {
     expect(said(runs)).toBe(1);
   });
 
-  test("strict: a changed record stops naming it and both steps, and Guard Policy relaxed then lands it", () => {
+  test("strict: a changed record stops naming the way on that works, and Guard Policy relaxed then lands it", () => {
     const pd = converged("strict");
     change(pd);
     const refused = land(pd, "alpha");
     expect(refused.code).toBe(1);
-    expect(refused.err).toContain("AI-DLC has no usable record of what Code Generation started from");
-    expect(refused.err).toContain("--stage code-generation` to check again from here");
-    expect(refused.err).toContain("with the person's go-ahead, set Guard Policy relaxed for this piece of work and run the merge again");
-    expect(refused.err).not.toContain("no verifiable predecessor");
+    const stop = JSON.parse(refused.err.trim().split(/\r?\n/).at(-1)!).error as string;
+    expect(stop).toBe(`[slug=alpha] ${DAMAGED} ${stop.slice(stop.indexOf(GO_AHEAD_STEP))}`);
+    expect(stop).toContain(GO_AHEAD_STEP);
+    expect(stop.endsWith(SETTER)).toBe(true);
+    // The restart would take a new snapshot under the damaged copy's own name.
+    expect(stop).not.toContain("--stage code-generation");
+    expect(stop).not.toContain("refusing to merge");
     expect(unchecked(pd)).toHaveLength(0);
     humanChoice(pd, "set guard policy relaxed for this work", "relax");
     const asked = auditBlockField(readAuditShardEvents(pd).filter((row) => row.event === "HUMAN_TURN").at(-1)!.block, "Message Id")!;
@@ -236,8 +251,9 @@ describe("the record is here but does not match, or could not be taken", () => {
     unbindable(pd);
     const refused = land(pd, "alpha");
     expect(refused.code).toBe(1);
-    expect(refused.err).toContain("AI-DLC could not record what Code Generation started from");
-    expect(refused.err).toContain("--stage code-generation` to check again from here");
+    const stop = JSON.parse(refused.err.trim().split(/\r?\n/).at(-1)!).error as string;
+    expect(stop).toBe(`[slug=alpha] ${NOT_TAKEN} ${stop.slice(stop.indexOf(GO_AHEAD_STEP))}`);
+    expect(stop.endsWith(SETTER)).toBe(true);
     const restart = ok(runCheckpointTool(pd, "tools/aidlc-orchestrate.ts", ["next", "--stage", STAGE, "--project-dir", pd]));
     // The jump it names, whatever runtime flags come before the tool's path.
     const jump = /aidlc-jump\.ts (execute [^`]+)`/.exec(restart.out);
@@ -245,5 +261,58 @@ describe("the record is here but does not match, or could not be taken", () => {
     ok(runCheckpointTool(pd, "tools/aidlc-jump.ts", [...jump![1].split(" "), "--project-dir", pd]));
     expect(currentStageSourceBaseline(pd, STAGE, true).state).toBe("ready");
     expect(nextDirective(pd)).toMatchObject({ kind: "ask", ask_type: "plan-approval", stage: STAGE });
+  });
+});
+
+// A memory layer of the project's space (org.md, team.md or project.md) holds
+// strict: the stop names that file, and once it changes there the person's word
+// lets the landing go ahead.
+function lockIn(pd: string, layer: "team" | "project", mode: "strict" | null): void {
+  const path = join(pd, "aidlc", "spaces", "default", "memory", `${layer}.md`);
+  const text = readFileSync(path, "utf-8").replace(/\nMode: [a-z]+\n/, "\n");
+  writeFileSync(path, mode === null ? text : text.replace("## Guard Policy\n", `## Guard Policy\n\nMode: ${mode}\n`));
+}
+
+function stopped(run: Run): string {
+  expect(run.code).toBe(1);
+  return JSON.parse(run.err.trim().split(/\r?\n/).at(-1)!).error as string;
+}
+
+describe("the team holds strict in the project's memory", () => {
+  test("off underneath, a changed record: the stop names project.md, and the landing goes ahead once it changes", () => {
+    const pd = converged("off (from scope feature)");
+    lockIn(pd, "project", "strict");
+    change(pd);
+    expect(stopped(land(pd, "alpha"))).toBe(
+      "[slug=alpha] I can't merge the alpha Unit yet: your project is set to check first whether anything else in it " +
+        "changed, and I can't do that check, because I have no usable snapshot of your project from before Code " +
+        "Generation started. Your team set this in aidlc/spaces/default/memory/project.md; once they change it there, " +
+        "tell me and I'll go ahead without the check. If they tell you their team changed it, run the merge again.",
+    );
+    lockIn(pd, "project", null);
+    const runs = landsAndCompletes(pd);
+    expect(runs[0].err).toContain(`note: ${LINE}`);
+  });
+
+  test("strict underneath, no record taken: the stop names team.md and the restart, and the go-ahead lands it once it changes", () => {
+    const pd = converged("strict (set by you)");
+    lockIn(pd, "team", "strict");
+    unbindable(pd);
+    const stop = stopped(land(pd, "alpha"));
+    expect(stop).toBe(
+      "[slug=alpha] I can't merge the alpha Unit yet: your project is set to check first whether anything else in it " +
+        "changed, and I can't do that check, because I couldn't take a snapshot of your project before Code Generation " +
+        "started. You can restart Code Generation (/aidlc --stage code-generation) so I can take one. Your team set this " +
+        "in aidlc/spaces/default/memory/team.md; once they change it there, tell me and I'll go ahead without the check. " +
+        `If they tell you to go ahead once their team changed it, ${stop.slice(stop.indexOf("run `"))}`,
+    );
+    expect(stop.endsWith(SETTER)).toBe(true);
+    lockIn(pd, "team", null);
+    expect(stopped(land(pd, "alpha"))).toContain(`[slug=alpha] ${NOT_TAKEN} ${GO_AHEAD_STEP}`);
+    humanChoice(pd, "they changed it, go ahead without the check", "relax");
+    const asked = auditBlockField(readAuditShardEvents(pd).filter((row) => row.event === "HUMAN_TURN").at(-1)!.block, "Message Id")!;
+    ok(runCheckpointTool(pd, "tools/aidlc.ts", ["engine", "config", "set", "guard-policy", "relaxed", "--message", asked, "--project-dir", pd]));
+    const runs = landsAndCompletes(pd);
+    expect(runs[0].err).toContain(`note: ${LINE}`);
   });
 });
