@@ -983,7 +983,7 @@ describe("work that records no repos", () => {
       expect(rows[1]).toMatch(/\*\*Listed At\*\*: \.$/m);
       expect(rows[1]).toMatch(new RegExp(`\\*\\*Repos\\*\\*: ${["billing", own()].sort().join(", ")}$`, "m"));
       expect(reposCommitOffer(proj, false)?.question).toBe(
-        `repos.json now lists billing and ${own()}. Want me to commit AI-DLC's record in aidlc/, with the list, using this commit message?`,
+        `repos.json now lists billing and ${own()}. Want me to commit AI-DLC's notes on the work, the list included, with the commit message below?`,
       );
       // The workspace added again by its folder changes nothing, so no second offer is put.
       const list = readFileSync(join(proj, "aidlc", "repos.json"), "utf-8");

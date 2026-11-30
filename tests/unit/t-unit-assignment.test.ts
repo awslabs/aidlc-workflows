@@ -1031,8 +1031,8 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
     const names = [...parsed.repos.map((repo) => repo.name), "notify"];
     writeFileSync(list, `${JSON.stringify({ repos: [...parsed.repos, { name: "notify", url: "https://git.example.invalid/notify.git" }] }, null, 2)}\n`);
     const listed = names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-    const question = `repos.json now lists ${listed}. Want me to commit AI-DLC's record in ` +
-      "aidlc/, with the list, using this commit message?\n\nUpdate AI-DLC's record";
+    const question = `repos.json now lists ${listed}. Want me to commit AI-DLC's notes on the work, ` +
+      "the list included, with the commit message below?\n\nUpdate AI-DLC's record";
     const file = `${REQUEST_TEXT_DIR}/unit-record-message-${git(dir, ["hash-object", "repos.json"]).slice(0, 12)}.txt`;
     // At the stage boundary, after the questions about the work's own step, which the person answers first:
     // this folder's code stays a new project, and one person builds the Units.
@@ -1171,7 +1171,7 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
     expect(isShare(ask), JSON.stringify(ask).slice(0, 600)).toBe(true);
     const file = String(ask.commit_message_file);
     expect(file).toMatch(new RegExp(`^${REQUEST_TEXT_DIR}/unit-share-message-[a-z-]+\\.txt$`));
-    expect(String(ask.question)).toContain(" with this commit message and push");
+    expect(String(ask.question)).toContain(" with the commit message below and push");
     expect(String(ask.question)).toEndWith("\n\nShare the plan");
     const choices = ask.choices as Array<{ label: string; command?: string }>;
     for (const choice of choices.slice(0, -1)) expect(String(choice.command), choice.label).toEndWith(` --commit-message-file ${file}`);
@@ -1722,6 +1722,84 @@ describe("work that is never asked", () => {
 // A live run: with the orders API built alone at the lead's project and its
 // approval open, the lead's word about the other Units held the API for a
 // team, and the lead's approval of it was refused.
+// The share's own words for what it commits: the plan, a Unit's code built
+// in the lead's own repository, and AI-DLC's notes on the work, with the commit
+// message shown after the question.
+describe("the share at the lead's project, with a Unit's code built in its own repository", () => {
+  function builtHere(dir: string): void {
+    expect(run(UNIT, ["assign", "--here", "refunds"], dir).status).toBe(0);
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "refunds.ts"), "export const refunds = 1;\n");
+    const stage = join(seededRecordDir(dir), "construction", "refunds", "code-generation");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "source-manifest.json"),
+      `${JSON.stringify({ stage: "code-generation", unit: "refunds", version: 1, writes: [{ path: "src/refunds.ts" }] }, null, 2)}\n`);
+  }
+
+  // The person's pick: the choice's own command, as the agent runs it.
+  function pick(dir: string, step: Record<string, unknown>, label: string): Record<string, unknown> {
+    const choice = ((step.choices ?? []) as Array<{ label: string; command?: string }>).find((c) => c.label.startsWith(label));
+    expect(choice, JSON.stringify(step)).toBeDefined();
+    const words = String(choice?.command).split(/\s+/);
+    const took = run(UNIT, words.slice(words.indexOf("unit") + 1), dir);
+    expect(took.status, took.out).toBe(0);
+    return took.json ?? {};
+  }
+
+  function addedToPlan(dir: string): void {
+    const path = join(seededRecordDir(dir), "inception", "units-generation", "unit-of-work-dependency.md");
+    const plan = readFileSync(path, "utf-8");
+    writeFileSync(path, plan.replace("```\n", "  - name: receipts\n    kind: service\n    depends_on: []\n```\n"));
+    expect(readFileSync(path, "utf-8")).toContain("name: receipts");
+  }
+
+  test("the first share commits AI-DLC's notes on the work with the commit message below, and its pull request puts them on the plan's branch", () => {
+    const home = makeHome({ repos: {} });
+    chooseTeams(home.dir);
+    builtHere(home.dir);
+    const step = next(home.dir);
+    expect(isShare(step), JSON.stringify(step)).toBe(true);
+    const [question, message] = String(step.question).split("\n\n");
+    expect(question).toContain("I'd also commit refunds's code, the 4 changed files here (new: src/refunds.ts), and AI-DLC's notes on the work, " +
+      "with the commit message below, and push that on its own branch for a pull request.");
+    expect(message ?? "").not.toBe("");
+    const byPullRequest = ((step.choices ?? []) as Array<{ label: string; detail?: string }>).find((c) => c.label.startsWith("Share the plan, refunds by pull request"));
+    expect(byPullRequest?.detail).toContain("and puts refunds's code and AI-DLC's notes on the work on its own branch, aidlc-plan-fixture,");
+    const shared = String(pick(home.dir, step, "Share the plan, refunds by pull request").notice);
+    expect(shared).toContain("refunds's code and AI-DLC's notes on the work are on their own branch, aidlc-plan-fixture,");
+    expect(question).not.toContain("AI-DLC's record");
+  });
+
+  test("a Unit added after the share: the share again commits the plan here, AI-DLC's notes on the work, on main and on a branch of the lead's own", () => {
+    const home = makeHome({ repos: {} });
+    chooseTeams(home.dir);
+    builtHere(home.dir);
+    pick(home.dir, next(home.dir), "Share the plan and push main");
+    addedToPlan(home.dir);
+    const again = next(home.dir);
+    expect(isShare(again), JSON.stringify(again)).toBe(true);
+    const [question, message] = String(again.question).split("\n\n");
+    expect(question).toBe("receipts was added to the plan since you shared it, so nobody else can take it yet. Share the plan now? " +
+      "I'd commit the plan here (AI-DLC's notes on the work, nothing else of yours) with the commit message below and push it on its own branch " +
+      "for a pull request, so anyone can take a Unit once it is in main, by opening their own clone and running /aidlc.");
+    expect(message ?? "").not.toBe("");
+
+    const off = makeHome({ repos: {} });
+    chooseTeams(off.dir);
+    builtHere(off.dir);
+    pick(off.dir, next(off.dir), "Share the plan and push main");
+    git(off.dir, ["checkout", "-q", "-b", "my-work"]);
+    addedToPlan(off.dir);
+    const here = next(off.dir);
+    expect(isShare(here), JSON.stringify(here)).toBe(true);
+    expect(String(here.question).split("\n\n")[0]).toContain("I'd also commit AI-DLC's notes on the work here on my-work, with the commit message below; I wouldn't push my-work.");
+    expect(here.choices).toContainEqual(expect.objectContaining({
+      label: "Share the plan, commit AI-DLC's notes here",
+      detail: expect.stringContaining("AI-DLC's notes on the work are committed on my-work, which is not pushed."),
+    }));
+  });
+});
+
 describe("a Unit the lead's project started stays there", () => {
   test("with no claim it stays the lead's: the walk builds it, and a teammate's take of it is refused", () => {
     const home = makeHome();

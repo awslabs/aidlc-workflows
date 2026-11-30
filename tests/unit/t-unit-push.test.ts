@@ -690,7 +690,7 @@ describe("the push", () => {
     writeFileSync(statePath, readFileSync(statePath, "utf-8").replace("## Runtime State\n", "## Runtime State\n- **Unit Branch**: feature/refunds\n"));
     const ask = next(alice);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-push");
-    expect(String(ask.question)).toContain("Commit its changes on branch feature/refunds in each and push them, with this commit message?");
+    expect(String(ask.question)).toContain("Commit its changes on branch feature/refunds in each and push them, with the commit message below?");
   });
 
   test("push --help and rebase --help print their usage and change nothing", () => {
@@ -1287,7 +1287,7 @@ describe("the push", () => {
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-push");
     expect(ask.question).toBe(
       "refunds is built and you approved it. It changed checkout-api and billing. Commit its changes on branch " +
-        "refunds in each and push them, with this commit message?\n\nrefunds: fixture",
+        "refunds in each and push them, with the commit message below?\n\nrefunds: fixture",
     );
     const choices = ask.choices as Array<{ label: string; command: string }>;
     expect(choices.map((choice) => choice.label)).toEqual(["Push", "Not now"]);
@@ -1299,7 +1299,7 @@ describe("the push", () => {
     const end = next(alice);
     expect(end.kind, JSON.stringify(end)).toBe("done");
     expect((end.change_notices ?? []) as string[]).toContain(
-      "refunds is built and approved, and not pushed yet. Do you want me to push it now, with this commit message?\n\nrefunds: fixture",
+      "refunds is built and approved, and not pushed yet. Do you want me to push it now, with the commit message below?\n\nrefunds: fixture",
     );
     expect(String(end.done_note)).toContain(`aidlc-unit.ts push --commit-message-file ${commitMessageFile(record)}\` and say its notice line;`);
   });
@@ -1320,7 +1320,7 @@ const UNREAD = "push --commit-message-file needs the commit message in a file di
   "aidlc/.aidlc-engine/request-text/ in this project, written with your file tool. Nothing was committed or pushed.";
 const BOTH = "refunds is built and you approved it. It changed checkout-api and billing.";
 const pushBoth = (message: string, refused = false): string =>
-  `${BOTH}${refused ? ` ${LAST_PUSH}` : ""} Commit its changes on branch refunds in each and push them, with this commit message?\n\n${message}`;
+  `${BOTH}${refused ? ` ${LAST_PUSH}` : ""} Commit its changes on branch refunds in each and push them, with the commit message below?\n\n${message}`;
 const wentBefore = (repo: string): string => `${repo} keeps refunds's commit as it went before, so your message is not on it there.`;
 const notOurs = (repo: string): string => `${repo} keeps its last commit as it is, so your message is not on it there: it is not ` +
   "the commit AI-DLC made for refunds and could not push.";
@@ -1741,7 +1741,7 @@ describe("the person's own commit message", () => {
     const end = next(alice);
     expect(end.kind, JSON.stringify(end)).toBe("done");
     expect((end.change_notices ?? []) as string[]).toContain(
-      "refunds is built and approved, and not pushed yet. Do you want me to push it now, with this commit message?\n\n" +
+      "refunds is built and approved, and not pushed yet. Do you want me to push it now, with the commit message below?\n\n" +
         "feat(refunds): add the refund handler",
     );
     const file = commitMessageFile(record);

@@ -279,7 +279,7 @@ describe("nothing else moves", () => {
     const shared = run(UNIT, ["share"], home.dir);
     expect(shared.status, shared.out).toBe(0);
     expect(shared.json?.shared).toBe(false);
-    expect(String(shared.json?.notice)).toStartWith("This checkout is on my-work, not main, so AI-DLC's record of this work is committed here and nothing is pushed.");
+    expect(String(shared.json?.notice)).toStartWith("This checkout is on my-work, not main, so AI-DLC's notes on the work are committed here and nothing is pushed.");
     expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(main);
     expect(git(home.remote, ["for-each-ref", "refs/heads/my-work"])).toBe("");
     const status = git(home.dir, ["status", "--porcelain", "--", "app.txt", "draft.txt"]);
@@ -1953,7 +1953,7 @@ describe("at the lead's own work whose plan is its own ref, the lines that named
     git(home.dir, ["push", "-q", "origin", "main"]);
     return home;
   };
-  const OFF_BRANCH = "This checkout is on my-work, not main, so AI-DLC's record of this work is committed here and nothing is pushed.";
+  const OFF_BRANCH = "This checkout is on my-work, not main, so AI-DLC's notes on the work are committed here and nothing is pushed.";
 
   test("before the plan is shared, a share without --plan on a branch of the lead's own says the plan was not shared by it, with the offer, and hands the agent the command for the yes", () => {
     const home = teamsChosenNotShared();
@@ -2195,7 +2195,7 @@ describe("the lead asks for the plan on main in her own words, on the workspace'
     expect(git(home.remote, ["for-each-ref", "--format=%(refname)", "refs/heads/my-work"])).toBe("");
     const notice = String(shared.json?.notice);
     expect(notice).toStartWith("The plan is shared in ");
-    expect(notice).toContain("AI-DLC's record is committed on my-work and not pushed: push my-work and get it merged your usual way.");
+    expect(notice).toContain("AI-DLC's notes on the work are committed on my-work and not pushed: push my-work and get it merged your usual way.");
     expect(notice).not.toContain("its Units can be taken once it is in main");
     expect(notice).not.toContain("The plan was not shared by this");
     const after = next(home.dir);
@@ -2367,7 +2367,7 @@ describe("the lead asks for the plan on main in her own words, on the workspace'
     git(home.dir, ["checkout", "-q", "-b", "my-work"]);
     const plain = run(UNIT, ["share"], home.dir);
     expect(plain.status, plain.out).toBe(0);
-    expect(String(plain.json?.notice)).toBe("This checkout is on my-work, not main, so AI-DLC's record of this work is committed here and nothing is pushed.");
+    expect(String(plain.json?.notice)).toBe("This checkout is on my-work, not main, so AI-DLC's notes on the work are committed here and nothing is pushed.");
     expect(String(plain.json?.step)).not.toMatch(/When they say yes/);
   });
 });

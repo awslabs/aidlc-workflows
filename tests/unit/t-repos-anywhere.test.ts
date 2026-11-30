@@ -705,7 +705,7 @@ describe("the one offer to write repos.json", () => {
     expect(isWriteOffer(after), JSON.stringify(after)).toBe(false);
     expect(after.question).toBe(
       "repos.json now lists habits, tracker-cli and tracker-core. Want me to " +
-        "commit AI-DLC's record in aidlc/, with the list, using this commit message?\n\nUpdate AI-DLC's record",
+        "commit AI-DLC's notes on the work, the list included, with the commit message below?\n\nUpdate AI-DLC's record",
     );
   });
 

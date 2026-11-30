@@ -140,8 +140,8 @@ describe("with a thin slice first on the workspace's own repository, the share c
     expect(String(end.question)).toMatch(new RegExp(
       `^Do you want me to share the plan\\? I'd put it in ${basename(home.remote)}: the Units and what each is built from` +
         `(, with your [a-z' ]+)?; everyone who can read ${basename(home.remote)} can read it\\. I'd also commit checkout-ui's code, ` +
-        "the \\d+ changed files here \\(new: src/checkout-ui\\.ts, test/checkout-ui\\.test\\.ts\\), and AI-DLC's record, using this " +
-        "commit message, and push that on its own branch for a pull request\\. The other Units wait on checkout-ui until it is in main\\.\n\n",
+        "the \\d+ changed files here \\(new: src/checkout-ui\\.ts, test/checkout-ui\\.test\\.ts\\), and AI-DLC's notes on the work, with the " +
+        "commit message below, and push that on its own branch for a pull request\\. The other Units wait on checkout-ui until it is in main\\.\n\n",
     ));
     const choices = (end.choices ?? []) as Array<{ label: string; detail?: string }>;
     expect(choices.map((choice) => choice.label)).toEqual([
@@ -170,8 +170,8 @@ describe("with a thin slice first on the workspace's own repository, the share c
     git(home.dir, ["commit", "-q", "-m", "checkout-ui"]);
     clearEngineAskMark(home.dir, teamHandoverMarkName("share", "plan"));
     const again = next(home.dir);
-    expect(String(again.question), JSON.stringify(again).slice(0, 600)).toContain("can read it. I'd also commit AI-DLC's record, using this " +
-      "commit message, and push that on its own branch for a pull request. The other Units wait on checkout-ui until it is in main.\n\n");
+    expect(String(again.question), JSON.stringify(again).slice(0, 600)).toContain("can read it. I'd also commit AI-DLC's notes on the work, with the " +
+      "commit message below, and push that on its own branch for a pull request. The other Units wait on checkout-ui until it is in main.\n\n");
     expect(String(again.question)).not.toContain("null");
   });
 });
@@ -199,16 +199,16 @@ describe("with a thin slice first, on a branch of the lead's own, the share says
     expect(isShare(end), JSON.stringify(end).slice(0, 600)).toBe(true);
     const repo = basename(home.remote);
     expect(String(end.question)).toStartWith(`This checkout is on my-work, not main. Do you want me to share the plan? I'd put it in ${repo}: `);
-    expect(String(end.question)).toContain("and AI-DLC's record here on my-work, using this commit message; I would not push my-work. " +
+    expect(String(end.question)).toContain("and AI-DLC's notes on the work here on my-work, with the commit message below; I wouldn't push my-work. " +
       "The other Units wait on checkout-ui until it is in main.\n\n");
     const choices = (end.choices ?? []) as Array<{ label: string; detail?: string; command?: string }>;
     expect(choices[0].label).toBe("Share the plan, commit checkout-ui here");
-    expect(choices[0].detail).toBe(`One push to ${repo} with your own git; checkout-ui's code and AI-DLC's record are committed on my-work, which is not pushed.`);
+    expect(choices[0].detail).toBe(`One push to ${repo} with your own git; checkout-ui's code and AI-DLC's notes on the work are committed on my-work, which is not pushed.`);
     const shared = run(UNIT, ["share", "--plan"], home.dir);
     expect(shared.status, shared.out).toBe(0);
     const said = String(shared.json?.notice);
     expect(said).toStartWith(`The plan is shared in ${repo}. AI-DLC sends no notice of it, so tell whoever will take a Unit. Anyone whose workspace has no ${repo} needs this address: `);
-    expect(said).toEndWith("checkout-ui's code and AI-DLC's record are committed on my-work and not pushed: push my-work and get it merged your " +
+    expect(said).toEndWith("checkout-ui's code and AI-DLC's notes on the work are committed on my-work and not pushed: push my-work and get it merged your " +
       "usual way. The other Units wait on checkout-ui until it is in main.");
     expect(git(home.remote, ["rev-parse", "main"])).toBe(main);
     expect(git(home.remote, ["for-each-ref", "refs/heads/my-work"])).toBe("");
@@ -232,8 +232,8 @@ describe("with a thin slice first, on a branch of the lead's own, the share says
     clearEngineAskMark(home.dir, teamHandoverMarkName("plan-here", "my-work"));
     return { home, repo: basename(home.remote) };
   }
-  const RECORD_ONLY = "I'd also commit AI-DLC's record here on my-work, using this commit message; I would not push my-work.";
-  const COMMITTED = " AI-DLC's record is committed on my-work and not pushed: push my-work and get it merged your usual way.";
+  const RECORD_ONLY = "I'd also commit AI-DLC's notes on the work here on my-work, with the commit message below; I wouldn't push my-work.";
+  const COMMITTED = " AI-DLC's notes on the work are committed on my-work and not pushed: push my-work and get it merged your usual way.";
   const WAITS = " The other Units wait on checkout-ui until it is in main.";
 
   test("with the slice's code already committed on that branch, the question and the result name only AI-DLC's record, and the Units still wait", () => {
@@ -242,8 +242,8 @@ describe("with a thin slice first, on a branch of the lead's own, the share says
     expect(String(again.question), JSON.stringify(again).slice(0, 600)).toContain(`everyone who can read ${repo} can read it. ${RECORD_ONLY}${WAITS}\n\n`);
     expect(String(again.question)).not.toContain("null");
     const choices = (again.choices ?? []) as Array<{ label: string; detail?: string }>;
-    expect(choices[0].label).toBe("Share the plan, commit AI-DLC's record here");
-    expect(choices[0].detail).toBe(`One push to ${repo} with your own git; AI-DLC's record is committed on my-work, which is not pushed.`);
+    expect(choices[0].label).toBe("Share the plan, commit AI-DLC's notes here");
+    expect(choices[0].detail).toBe(`One push to ${repo} with your own git; AI-DLC's notes on the work are committed on my-work, which is not pushed.`);
     const shared = run(UNIT, ["share", "--plan"], home.dir);
     expect(shared.status, shared.out).toBe(0);
     expect(String(shared.json?.notice)).toEndWith(`${COMMITTED}${WAITS}`);

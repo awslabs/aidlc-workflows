@@ -188,7 +188,7 @@ describe("step 1: the lead shares the plan with the teams", () => {
     // Each carries the file the share's commit message was drafted in.
     expect(commandFor(offer, "Share by direct push")).toMatch(/ unit share --commit-message-file \S+\/unit-share-message-alpha\.txt$/);
     expect(commandFor(offer, "Share by pull request (Recommended)")).toMatch(/ unit share --branch --commit-message-file \S+\/unit-share-message-alpha\.txt$/);
-    expect(String(offer.question)).toEndWith("with this commit message and push the plan on its own branch for a pull request, so anyone " +
+    expect(String(offer.question)).toEndWith("with the commit message below and push the plan on its own branch for a pull request, so anyone " +
       "can take a Unit once it is in main, by opening their own clone and running /aidlc.\n\nShare the plan");
     expect(commandFor(offer, "Build them here for now")).toMatch(/ next$/);
     expect(detailFor(offer, "Share by direct push")).toBe(`Pushes ${PLAIN_PUSH}`);
@@ -263,7 +263,7 @@ describe("step 1: the lead shares the plan with the teams", () => {
     const offer = nextDirective(lead);
     expect(isHandover(offer, "share"), JSON.stringify(offer)).toBe(true);
     const question = String(offer.question);
-    const words = question.match(/I'd commit (the \d+ changed files here \(.*\)) with this commit message and push the plan on its own branch for a pull request, /)?.[1];
+    const words = question.match(/I'd commit (the \d+ changed files here \(.*\)) with the commit message below and push the plan on its own branch for a pull request, /)?.[1];
     expect(words, question).toEndWith(` here ${OWN_EDITS_NAMED}`);
     const shared = runMergeTool(UNIT, ["share"], lead);
     expect(shared.status, shared.out).toBe(0);
@@ -325,7 +325,7 @@ describe("step 1: the lead shares the plan with the teams", () => {
     const offer = nextDirective(lead);
     expect(isHandover(offer, "share"), JSON.stringify(offer)).toBe(true);
     const question = String(offer.question);
-    const words = question.match(/I'd commit (the \d+ changed files here \(.*\)) with this commit message and push the plan on its own branch for a pull request, /)?.[1];
+    const words = question.match(/I'd commit (the \d+ changed files here \(.*\)) with the commit message below and push the plan on its own branch for a pull request, /)?.[1];
     expect(words, question).toEndWith(" here (new: docs/new-name.md; deleted: docs/gone.md, docs/old-name.md)");
     const shared = runMergeTool(UNIT, ["share"], lead);
     expect(shared.status, shared.out).toBe(0);
@@ -414,7 +414,7 @@ describe("step 1: the lead shares the plan with the teams", () => {
     const offer = nextDirective(lead);
     expect(isHandover(offer, "share"), JSON.stringify(offer).slice(0, 2000)).toBe(true);
     const question = String(offer.question);
-    const words = question.match(/I'd commit (the \d+ changed files here \(.*\)) with this commit message and push the plan on its own branch for a pull request, /)?.[1];
+    const words = question.match(/I'd commit (the \d+ changed files here \(.*\)) with the commit message below and push the plan on its own branch for a pull request, /)?.[1];
     expect(words, question).toEndWith(` here ${ten}; \`git status\` shows the rest)`);
     expect(question.length).toBeLessThan(1_500);
     expect(git(remote, ["rev-parse", "main"])).toBe(git(lead, ["rev-parse", "HEAD"]));
@@ -867,7 +867,7 @@ describe("step 5: main is pushed after a land", () => {
     expect(isHandover(offer, "push"), JSON.stringify(offer)).toBe(true);
     expect(String(offer.question)).toBe(
       "Push main to origin now so everyone else sees alpha landed? I'd commit the 3 changed files here " +
-        "(changed: src/shared.ts; new: z-deploy.env) first, with this commit message.\n\nRecord the alpha landing",
+        "(changed: src/shared.ts; new: z-deploy.env) first, with the commit message below.\n\nRecord the alpha landing",
     );
     const shared = runMergeTool(UNIT, ["share"], lead);
     expect(shared.status, shared.out).toBe(0);
@@ -882,7 +882,7 @@ describe("step 5: main is pushed after a land", () => {
     addManyNewFiles(lead, 400);
     const offer = nextDirective(lead);
     expect(isHandover(offer, "push"), JSON.stringify(offer).slice(0, 2000)).toBe(true);
-    expect(String(offer.question)).toMatch(/shows the rest\) first, with this commit message\.\n\nRecord the alpha landing$/);
+    expect(String(offer.question)).toMatch(/shows the rest\) first, with the commit message below\.\n\nRecord the alpha landing$/);
     expectTenNamedAndTheCount(offer, lead);
   });
 

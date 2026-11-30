@@ -339,7 +339,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(choice, JSON.stringify(ask.choices)).toBeDefined();
     return String(choice?.detail);
   };
-  const NEW_SPACE = "AI-DLC's record of refunds in a commit of its own, with your team's new space payments as it is now " +
+  const NEW_SPACE = "AI-DLC's notes on the work in a commit of their own, with your team's new space payments as it is now " +
     "(its codekb, knowledge and memory folders)";
   // A Unit built here and approved, waiting for its push: every stage of its
   // walk done, Code Generation the last.
@@ -374,7 +374,7 @@ describe("a Unit on the workspace's own repository", () => {
     const record = builtHere(alice, "refunds", "refunds.ts", "default");
     finishBuild(record);
     expect(choiceDetail(alice, "Push")).toBe(
-      "Only the files its Code Generation wrote, then AI-DLC's record of refunds in a commit of its own; nothing else of yours is committed.",
+      "Only the files its Code Generation wrote, then AI-DLC's notes on the work in a commit of their own; nothing else of yours is committed.",
     );
   });
 
@@ -758,7 +758,7 @@ describe("a Unit on the workspace's own repository", () => {
     const other = "t-unit-own-repo-held-message-other";
     expect(personsNext(alice, personsChat(other), other).ask_type).toBe("unit-take");
     expect(JSON.stringify(personsNext(alice, personsChat(other), other)))
-      .toContain("refunds is built and approved, and not pushed yet. Do you want me to push it now, with this commit message?");
+      .toContain("refunds is built and approved, and not pushed yet. Do you want me to push it now, with the commit message below?");
   });
 
   // Some of the Unit's code here and some beside, with a merge of theirs under
@@ -2041,7 +2041,7 @@ describe("a Unit on the workspace's own repository", () => {
     finishBuild(record);
     const pushed = run(UNIT, ["push", "--commit-message-file", commitMessage(alice, record, "PAY-7 refund handler for the checkout totals\n")], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain("AI-DLC's record of refunds did not go with it");
+    expect(String(pushed.json?.notice)).toContain("AI-DLC's notes on the work did not go with it");
     git(alice, ["add", "-A", "--", "aidlc"]);
     git(alice, ["commit", "-q", "-m", "PAY-7 the build's record"]);
     newChat(alice, "chat-1");
@@ -2142,7 +2142,7 @@ describe("a Unit on the workspace's own repository", () => {
     hostTakesOnlyTheBranch(home.remote);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     const { detail, repo } = sendAgain(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-waits" }, "chat-waits");
-    expect(detail).toBe(`The result is sent to ${repo} again; once ${repo} takes it, ${NEW_SPACE.replace("in a commit", "goes in a commit")}.`);
+    expect(detail).toBe(`The result is sent to ${repo} again; once ${repo} takes it, ${NEW_SPACE.replace("in a commit", "go in a commit")}.`);
   });
 
   // Send it again after an earlier record commit: the first push made AI-DLC's
@@ -2160,7 +2160,7 @@ describe("a Unit on the workspace's own repository", () => {
     rmSync(theirs);
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-again" };
     const { detail, repo } = sendAgain(alice, chat, "chat-again");
-    expect(detail).toBe(`The result is sent to ${repo} again; once ${repo} takes it, AI-DLC's record of refunds goes in a commit of its own.`);
+    expect(detail).toBe(`The result is sent to ${repo} again; once ${repo} takes it, AI-DLC's notes on the work go in a commit of their own.`);
     const sent = run(UNIT, ["push"], alice, chat);
     expect(sent.status, sent.out).toBe(0);
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"]).split("\n").filter((line) => line === "refunds: AI-DLC's record").length)
@@ -2285,7 +2285,7 @@ describe("a Unit on the workspace's own repository", () => {
     practiceKept(wen, record, "team", "Test pages without a real browser");
     const pushed = run(UNIT, ["push", "--commit-message-file", commitMessage(wen, record, "PAY-7 refund handler for the checkout totals\n")], wen);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toContain("AI-DLC's record of refunds did not go with it");
+    expect(String(pushed.json?.notice)).toContain("AI-DLC's notes on the work did not go with it");
     expect(String(pushed.json?.notice)).not.toContain("The practice you kept");
   });
 
@@ -2922,8 +2922,8 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(home.remote, ["log", "--format=%s", "main..refunds"])).toBe("PAY-7 refund handler");
     expect(git(alice, ["rev-parse", "refunds"])).toBe(git(home.remote, ["rev-parse", "refunds"]));
     const said = String(pushed.json?.notice);
-    expect(said.split("AI-DLC's record of refunds did not go with it").length, said).toBe(2);
-    expect(said).toEndWith("AI-DLC's record of refunds did not go with it: commit-msg: a subject the last commit already has.");
+    expect(said.split("AI-DLC's notes on the work did not go with it").length, said).toBe(2);
+    expect(said).toEndWith("AI-DLC's notes on the work did not go with it: commit-msg: a subject the last commit already has.");
     expect(git(alice, ["diff", "--cached", "--name-only"])).toBe("");
     // The record is still theirs to check in: every file of it there, untracked.
     const folder = relative(alice, record).split(/[\\/]/).join("/");
@@ -2980,8 +2980,8 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(alice, ["rev-parse", "refunds"])).toBe(git(home.remote, ["rev-parse", "refunds"]));
     expect(git(alice, ["status", "--porcelain", "--", "aidlc/spaces/payments"])).toBe("?? aidlc/spaces/payments/");
     const said = String(pushed.json?.notice);
-    expect(said.split("AI-DLC's record of refunds did not go with it").length, said).toBe(2);
-    expect(said).toEndWith("AI-DLC's record of refunds did not go with it: GitLab: File name aidlc/ is prohibited (pre-receive hook declined).");
+    expect(said.split("AI-DLC's notes on the work did not go with it").length, said).toBe(2);
+    expect(said).toEndWith("AI-DLC's notes on the work did not go with it: GitLab: File name aidlc/ is prohibited (pre-receive hook declined).");
   });
 
   // A push-time scan in their clone (a pre-push hook) that refuses the push of
