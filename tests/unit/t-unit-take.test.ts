@@ -4078,3 +4078,66 @@ describe("a take of a plan whose Units start at Code Generation", () => {
     expect(ran.end?.ask_type).toBe("unit-push");
   });
 });
+
+// A teammate's later words over their finished, pushed build are read against
+// the plan's Units as first words are, by the entry step and by the words on
+// the command; each step that reading names goes on, never back to it.
+describe("a teammate's later words over their finished Unit build", () => {
+  // The store keeps whole seconds, so each message goes in a second of its own, as a person's typing does.
+  const says = (dir: string, session: string, prompt: string): void => {
+    Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+    expect(hook(dir, personsChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt }).status).toBe(0);
+  };
+  const WORDS = "What else is there for us to take right now?";
+  const isReading = (step: Record<string, unknown>): boolean => String(step.message ?? "").includes("The Units offer says: ");
+
+  test("are read against the plan's Units, and the new-work step, the Units step, the go-back and a take each go on", () => {
+    const { alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    const session = "t-unit-take-later-words";
+    const chat = personsChat(session);
+    says(alice, session, "build refunds");
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    // The Units still open are offered once in the chat after the push; then the build is finished.
+    expect(next(alice, chat).ask_type).toBe("unit-take");
+    expect(next(alice, chat).kind).toBe("done");
+    // The entry step, step 1 of a skill, with their plain words on record.
+    says(alice, session, WORDS);
+    const reading = next(alice, chat, ["--entry"]);
+    const message = String(reading.message ?? "");
+    expect(isReading(reading), JSON.stringify(reading).slice(0, 800)).toBe(true);
+    expect(message).toContain("You can start checkout-ui");
+    expect(message).toContain("alice built refunds in the payments space and has pushed it; it is waiting to be merged.");
+    expect(message).toMatch(/next --units` with nothing after it\./);
+    // The way back to a stage of the finished build is still named.
+    expect(message).toContain("is finished. Their words may ask to go back to one of its stages");
+    // New work they describe: the plan step, not the reading again.
+    const request = /next --request (\S+?)`/.exec(message)?.[1];
+    expect(request, message).toBeDefined();
+    const plan = next(alice, chat, ["--request", request!]);
+    expect(String(plan.message ?? ""), JSON.stringify(plan).slice(0, 800)).toStartWith(`The person said: "${WORDS}".`);
+    expect(isReading(plan)).toBe(false);
+    // Only what is here: the Units question itself.
+    const units = next(alice, chat, ["--units"]);
+    expect(units.ask_type, JSON.stringify(units).slice(0, 800)).toBe("unit-take");
+    expect(String(units.question)).toContain("You can start checkout-ui");
+    // A go-back to a stage of the build: the jump step.
+    const back = next(alice, chat, ["--stage", "code-generation"]);
+    expect(String(back.message ?? ""), JSON.stringify(back).slice(0, 800)).toContain("execute --target code-generation --direction redo");
+    expect(isReading(back)).toBe(false);
+    // The words on the command, as a tool whose skill runs next with them: the same reading.
+    says(alice, session, WORDS);
+    const onCommand = next(alice, chat, [WORDS]);
+    expect(isReading(onCommand), JSON.stringify(onCommand).slice(0, 800)).toBe(true);
+    // A choice's own command takes that Unit, and its first stage starts.
+    const start = /Start checkout-ui: `[^`]*aidlc-unit\.ts (take [^`]*)`/.exec(String(onCommand.message ?? ""))?.[1];
+    expect(start, String(onCommand.message)).toBeDefined();
+    const took = run(UNIT, start!.split(" ").map((arg) => arg.replace(/^'|'$/g, "")), alice, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(took.json?.unit).toBe("checkout-ui");
+    const first = next(alice, chat);
+    expect(first.kind, JSON.stringify(first).slice(0, 800)).toBe("run-stage");
+    expect(isReading(first)).toBe(false);
+  });
+});
