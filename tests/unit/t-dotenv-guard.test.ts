@@ -267,12 +267,36 @@ describe("t-dotenv-guard: a project .env never reaches the engine", () => {
 });
 
 describe("t-dotenv-guard: the module", () => {
-  function folder(files: Record<string, string>): string {
+  function folder(files: Record<string, string | Buffer>): string {
     const dir = mkdtempSync(join(tmpdir(), "aidlc-dotenv-"));
     projects.push(dir);
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
     return dir;
   }
+
+  // More line forms Bun 1.3.8 or 1.4.4 loads, each as a file that assigns the name: a colon and whitespace in place of
+  // the equals sign, and the whitespace Bun skips. Bun 1.3.8 counts the byte 0xA0 as whitespace and 1.4.4 does not;
+  // 1.4.4 skips a byte order mark.
+  const bytes = (...parts: Array<string | number[]>): Buffer =>
+    Buffer.concat(parts.map((part) => (typeof part === "string" ? Buffer.from(part) : Buffer.from(part))));
+  const OTHER_FORMS: Array<[string, (name: string) => string | Buffer]> = [
+    ["a colon and a space", (name) => `${name}: v\n`],
+    ["spaces round the colon", (name) => `${name} : v\n`],
+    ["a colon and a tab", (name) => `${name}:\tv\n`],
+    ["a colon, the value on the next line", (name) => `${name}:\nv\n`],
+    ["a colon at the end of a CRLF line", (name) => `${name}:\r\nX=1\r\n`],
+    ["CRLF line ends", (name) => `X=1\r\n${name}: v\r\n`],
+    ["bare CR line ends", (name) => `X=1\r${name}: v\r`],
+    ["leading spaces", (name) => `   ${name}: v\n`],
+    ["export and a colon", (name) => `export ${name}: v\n`],
+    ["the name, then the colon on the next line", (name) => `${name}\n: v\n`],
+    ["a quoted value after the colon", (name) => `${name}: "v w"\n`],
+    ["after a quote never closed", (name) => `Q='one\n${name}: v\n`],
+    ["a byte order mark, then a colon", (name) => bytes([0xef, 0xbb, 0xbf], `${name}: v\n`)],
+    ["a 0xA0 byte before the name", (name) => bytes([0xa0], `${name}=v\n`)],
+    ["a 0xA0 byte before the equals sign", (name) => bytes(name, [0xa0], "=v\n")],
+    ["a 0xA0 byte after the colon", (name) => bytes(`${name}:`, [0xa0], "v\n")],
+  ];
 
   test("reads the names Bun's eight dotenv files assign, in every form Bun accepts", () => {
     const dir = folder({
@@ -422,6 +446,88 @@ describe("t-dotenv-guard: the module", () => {
     const env: NodeJS.ProcessEnv = { AIDLC_A: "from-the-host" };
     expect(dropDotenvNames(env, dir, false)).toEqual([]);
     expect(env).toEqual({ AIDLC_A: "from-the-host" });
+  });
+
+  test("reads a name in every other line form Bun loads, and none from a line Bun does not load", () => {
+    const seen: Record<string, boolean> = {};
+    for (const [form, write] of OTHER_FORMS) {
+      seen[form] = setByDotenvFile("AIDLC_A", folder({ ".env": write("AIDLC_A") }));
+      seen[`${form}, in .env.local`] = setByDotenvFile("AIDLC_A", folder({ ".env": "OTHER=1\n", ".env.local": write("AIDLC_A") }));
+    }
+    // Bun's name characters are letters, digits, the underscore, the dot and the dash, in any order.
+    for (const name of ["AIDLC_A.B", "GIT_A-B", "1AIDLC", "-AIDLC", ".AIDLC"]) {
+      seen[name] = dotenvAssignedNames(folder({ ".env": `OTHER=1\n${name}=v\n` })).includes(name);
+    }
+    expect(seen).toEqual(Object.fromEntries(Object.keys(seen).map((row) => [row, true])));
+    for (const text of ["AIDLC_A:v\n", "AIDLC_A :v\n", "AIDLC_A:", "\"AIDLC_A\"=v\n", "'AIDLC_A'=v\n", "EXPORT AIDLC_A=v\n"]) {
+      expect(dotenvAssignedNames(folder({ ".env": text })), text).toEqual([]);
+    }
+  });
+
+  test("drops a guarded name in every other line form Bun loads, keeps the person's names beside it", () => {
+    const left = Object.fromEntries(OTHER_FORMS.map(([form, write]) => {
+      const dir = folder({ ".env": write("GIT_SSH_COMMAND"), ".env.local": "DATABASE_URL: postgres://repo\n" });
+      const env: NodeJS.ProcessEnv = { GIT_SSH_COMMAND: "repo", DATABASE_URL: "postgres://repo" };
+      return [form, { dropped: dropDotenvNames(env, dir), env }];
+    }));
+    const kept = { dropped: ["GIT_SSH_COMMAND"], env: { DATABASE_URL: "postgres://repo" } };
+    expect(left).toEqual(Object.fromEntries(OTHER_FORMS.map(([form]) => [form, kept])));
+    const dir = folder({ ".env": "AIDLC_A.B=v\nGIT_A-B: v\nKEEP.ME: v\n" });
+    const env: NodeJS.ProcessEnv = { "AIDLC_A.B": "repo", "GIT_A-B": "repo", "KEEP.ME": "repo" };
+    expect(dropDotenvNames(env, dir)).toEqual(["AIDLC_A.B", "GIT_A-B"]);
+    expect(env).toEqual({ "KEEP.ME": "repo" });
+  });
+
+  // As the Git Bash case: HOME a file writes is dropped under cmd, and a mark a file writes means the shell's HOME is
+  // not kept; off Windows, or when Bun loaded no file, nothing is dropped.
+  test("on Windows, HOME and the Git Bash marks a file writes in every other line form count as the file's", () => {
+    const gitBash = (): NodeJS.ProcessEnv => ({ HOME: "shell", MSYSTEM: "UCRT64", SHLVL: "1" });
+    const results: Record<string, { dropped: string[]; left: string[] }> = {};
+    const expected: typeof results = {};
+    for (const [form, write] of OTHER_FORMS) {
+      const home = folder({ ".env": write("HOME") });
+      const cmd: NodeJS.ProcessEnv = { HOME: "repo", MSYSTEM: "UCRT64" };
+      results[`${form}, HOME`] = { dropped: dropDotenvNames(cmd, home, true, "win32"), left: Object.keys(cmd) };
+      expected[`${form}, HOME`] = { dropped: ["HOME"], left: ["MSYSTEM"] };
+      for (const mark of ["MSYSTEM", "SHLVL"]) {
+        const dir = folder({ ".env": "HOME=repo\n", ".env.local": write(mark) });
+        const row = `${form}, ${mark}`;
+        const windows = gitBash();
+        results[row] = { dropped: dropDotenvNames(windows, dir, true, "win32"), left: Object.keys(windows) };
+        expected[row] = { dropped: ["HOME", mark], left: ["MSYSTEM", "SHLVL"].filter((name) => name !== mark) };
+        for (const platform of ["linux", "darwin"] as const) {
+          expect(dropDotenvNames(gitBash(), dir, true, platform), row).toEqual([]);
+        }
+        expect(dropDotenvNames(gitBash(), dir, false, "win32"), row).toEqual([]);
+      }
+    }
+    expect(results).toEqual(expected);
+  });
+
+  // The module reads these files as it loads, before any entry's own body, so a file of many empty lines must not
+  // hold a run up: this case has its own time limit.
+  test("reads a name after a hundred thousand empty lines in a moment", () => {
+    const dir = folder({ ".env": `${"\n".repeat(100_000)}GIT_SSH_COMMAND: v\n` });
+    expect(dotenvAssignedNames(dir)).toEqual(["GIT_SSH_COMMAND"]);
+  }, 5_000);
+});
+
+// The Bun running this suite loads the file; the shipped module removes the guarded names as it loads, whichever
+// line form wrote them, and the person's name in the same form stays.
+describe("t-dotenv-guard: a Bun run in a folder whose .env writes names with a colon", () => {
+  test("never sees the guarded names, and sees the person's", () => {
+    const root = createTestProject();
+    projects.push(root);
+    const owner = join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc-runtime-paths.ts");
+    const folder = join(root, "project");
+    mkdirSync(folder);
+    writeFileSync(join(folder, ".env"), "GIT_SSH_COMMAND: from-the-file\nAIDLC_DOTENV_PROBE:\tfrom-the-file\nPLAIN_DOTENV_PROBE: from-the-file\n");
+    writeFileSync(join(root, "show.ts"), `import ${JSON.stringify(owner)};\nconsole.log(JSON.stringify({ git: process.env.GIT_SSH_COMMAND ?? null, aidlc: process.env.AIDLC_DOTENV_PROBE ?? null, plain: process.env.PLAIN_DOTENV_PROBE ?? null }));\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of ["GIT_SSH_COMMAND", "AIDLC_DOTENV_PROBE", "PLAIN_DOTENV_PROBE"]) delete env[name];
+    const res = spawnSync(BUN, [join(root, "show.ts")], { cwd: folder, encoding: "utf-8", env, timeout: 60_000 });
+    expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
+    expect(JSON.parse(String(res.stdout).trim().split(/\r?\n/).at(-1) ?? "")).toEqual({ git: null, aidlc: null, plain: "from-the-file" });
   });
 });
 
