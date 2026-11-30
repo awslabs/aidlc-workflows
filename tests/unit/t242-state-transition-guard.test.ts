@@ -836,6 +836,8 @@ describe("t242 state-transition ownership guard", () => {
       `/home/me/.local/share/aidlc/versions/2.11.5/aidlc engine issue-report cover --out "${out}"`,
       `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine issue-report collect --project "${project}"`,
       "aidlc engine issue-report collect --project C:\\Users\\me\\proj",
+      "aidlc engine issue-report collect --project .",
+      "aidlc engine issue-report cover --out aidlc/diagnostics/issue-reports/20261130-010203",
     ];
     const powerShell = [
       'aidlc engine issue-report collect --project "C:\\Users\\me\\my proj"',
@@ -848,7 +850,7 @@ describe("t242 state-transition ownership guard", () => {
     }
     expect(call(`BUN_BE_BUN=1 aidlc .claude/skills/aidlc-issue-report/scripts/collect.ts --project ${project}`)).toBe(true);
     const env = { ...unownedEnv(), AIDLC_HARNESS_DIR: ".claude", AIDLC_PROJECT_DIR: project, CLAUDE_PROJECT_DIR: project };
-    for (const command of [posix[0], posix[6], posix[9]]) {
+    for (const command of [posix[0], posix[6], posix[9], posix[11], posix[12]]) {
       const input = JSON.stringify({
         session_id: "issue-report-check", hook_event_name: "PreToolUse", tool_name: "Bash",
         tool_input: { command, description: "Collect AI-DLC issue report data" }, cwd: project, transcript_path: `${project}/transcript.jsonl`,

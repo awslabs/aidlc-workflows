@@ -1080,6 +1080,8 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
       `aidlc engine issue-report collect --project "${p}"`,
       `aidlc engine issue-report hide --out "${out}"`,
       `aidlc engine issue-report finish --out "${out}"`,
+      "aidlc engine issue-report collect --project .",
+      "aidlc engine issue-report hide --out aidlc/diagnostics/issue-reports/20261130-010203",
     ]) {
       const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } };
       expect(runHook(p, bash).code, command).toBe(0);

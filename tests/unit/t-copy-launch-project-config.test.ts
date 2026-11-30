@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, relative, resolve } from "node:path";
+import { basename, delimiter, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { isLifecycleBoundaryCommand } from "../../dist/claude/.claude/hooks/aidlc-state-transition-guard.ts";
 import { aidlcHookTarget } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
@@ -511,18 +511,26 @@ describe("t-copy-launch-project-config: every copy allowlist pre-approves the ne
 // Each step of the issue report is one AI-DLC command, the install's own launch (`{{INVOKE}}`) followed by
 // `engine issue-report <step>`, the step named as the skill's script is: `aidlc` on a native tree, the copy launch
 // with its two Bun options on a copy tree. The step names and the flags a line passes are a contract between a
-// project's skill text and the engine that runs it, which can be of another release.
+// project's skill text and the engine that runs it, which can be of another release. Run from the project folder,
+// a line names the project as `.` and a report folder by its path under it: no line needs quotes in any shell.
 const STEP_LINES = [
-  "engine issue-report collect --project '<project folder>' [--since <ISO>] [--until <ISO>]",
-  "engine issue-report set-version --out '<out>' --tool <key>",
-  "engine issue-report hide --out '<out>'",
-  "engine issue-report hide --out '<out>' --everywhere",
-  "engine issue-report collect --from '<from>'",
-  "engine issue-report finish --discard --out '<the earlier out>'",
-  "engine issue-report cover --out '<out>'",
-  "engine issue-report check --out '<out>'",
-  "engine issue-report finish --out '<out>'",
+  "engine issue-report collect --project . [--since <ISO>] [--until <ISO>]",
+  "engine issue-report set-version --out aidlc/diagnostics/issue-reports/<name> --tool <key>",
+  "engine issue-report hide --out aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report hide --out aidlc/diagnostics/issue-reports/<name> --everywhere",
+  "engine issue-report collect --from aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report finish --discard --out aidlc/diagnostics/issue-reports/<the earlier name>",
+  "engine issue-report cover --out aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report check --out aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report finish --out aidlc/diagnostics/issue-reports/<name>",
 ];
+// A step line filled in as the skill says: `<name>` is the last part of the folder a step printed.
+const filledStepLine = (line: string, name = "20261130-101010", earlier = name) =>
+  line
+    .replace(" [--since <ISO>] [--until <ISO>]", " --since 2026-10-17T08:00:00Z")
+    .replace("<the earlier name>", earlier)
+    .replace("<name>", name)
+    .replace("<key>", "claude");
 // Where each tree keeps the skill: Codex reads skills from .agents/skills/ and Copilot from .github/skills/.
 const skillDir = (root: string, harness: string, leaf: string) =>
   join(root, harness === "codex" ? ".agents" : harness === "copilot" ? ".github" : leaf, "skills", "aidlc-issue-report");
@@ -563,21 +571,16 @@ describe("t-copy-launch-project-config: the issue report's commands on every tre
 
   // The Stop hook lets a turn end at the skill's questions only when the turn did no workflow work since the
   // person's message; the turn classifier reads an `aidlc` line it cannot take apart word by word as such work. Each
-  // line as the trees write it, its folder a POSIX path, a Windows one or one with a space, is not.
-  test("every command line of every tree, its folders filled in as each shell hands them, is not read as workflow work", () => {
-    const folders = ["/home/me/proj", "C:\\Users\\me\\proj", "C:\\Users\\me\\my proj", "/home/me/my proj"];
+  // line as the trees write it, filled in as the skill says, holds nothing a shell reads as its own and is not.
+  test("every command line of every tree, filled in as the skill says, needs no quotes and is not read as workflow work", () => {
     for (const [harness, leaf] of COPY_TREES) {
       for (const dist of ["dist", "dist-release"] as const) {
         const lines = stepLinesOf(skillText(dist, harness, leaf));
         expect(lines.length, `${dist} ${harness}`).toBe(STEP_LINES.length);
-        for (const folder of folders) {
-          for (const line of lines) {
-            const command = line
-              .replace(" [--since <ISO>] [--until <ISO>]", " --since 2026-10-17T08:00:00Z")
-              .replace(/<(?:project folder|out|from|the earlier out)>/g, folder)
-              .replace("<key>", "claude");
-            expect(isEngineToolCall("Bash", { command }), `${dist} ${harness}: ${command}`).toBe(false);
-          }
+        for (const line of lines) {
+          const command = filledStepLine(line);
+          expect(command, `${dist} ${harness}`).not.toMatch(/['"<>\\]/);
+          expect(isEngineToolCall("Bash", { command }), `${dist} ${harness}: ${command}`).toBe(false);
         }
       }
     }
@@ -727,43 +730,65 @@ describe("t-copy-launch-project-config: the issue report on a native install wit
     }
   });
 
-  test("every step of the report runs through the program, each with its own answer, to the folder that goes", () => {
+  // The words after `aidlc engine issue-report` of the native skill's own line for a step (its place in STEP_LINES),
+  // filled in as the skill says, its optional window left out.
+  const skillWords = (at: number, name = "", earlier = name) =>
+    filledStepLine(stepLinesOf(skillText("dist-release", "claude", ".claude"))[at].replace(" [--since <ISO>] [--until <ISO>]", ""), name, earlier)
+      .split(" ")
+      .slice(3);
+
+  test("every step of the report, each as the skill writes it, runs through the program from the project folder to the folder that goes", () => {
     const { root, project, preloaded } = nativeProject("claude");
     const before = projectState(project);
-    const collected = step(project, root, ["collect", "--project", project]);
+    const collected = step(project, root, skillWords(0));
     expect([collected.status, collected.json.ok], collected.stdout + collected.stderr).toEqual([0, true]);
     const first = String(collected.json.out);
     writeFileSync(join(first, "local", "version-claude.json"), '{ "version": "2.1.332" }\n');
-    expect(step(project, root, ["set-version", "--out", first, "--tool", "claude"]).json).toEqual(expect.objectContaining({ ok: true, version: "2.1.332" }));
+    expect(step(project, root, skillWords(1, basename(first))).json).toEqual(expect.objectContaining({ ok: true, version: "2.1.332" }));
     writeFileSync(join(first, "local", "hide-names.json"), '[{ "kind": "person", "name": "Zed Quorra" }]\n');
-    expect(step(project, root, ["hide", "--out", first]).json).toEqual(expect.objectContaining({ ok: true, added: 1 }));
-    for (const verb of ["cover", "check"]) expect([verb, step(project, root, [verb, "--out", first]).json.ok]).toEqual([verb, true]);
-    const again = step(project, root, ["collect", "--from", first]);
+    expect(step(project, root, skillWords(2, basename(first))).json).toEqual(expect.objectContaining({ ok: true, added: 1 }));
+    for (const at of [6, 7]) expect([at, step(project, root, skillWords(at, basename(first))).json.ok]).toEqual([at, true]);
+    const again = step(project, root, skillWords(4, basename(first)));
     expect([again.status, again.json.ok], again.stdout + again.stderr).toEqual([0, true]);
     const out = String(again.json.out);
-    expect(step(project, root, ["finish", "--discard", "--out", first]).json).toEqual({ ok: true, discarded: first });
+    expect(step(project, root, skillWords(5, basename(out), basename(first))).json).toEqual({ ok: true, discarded: first });
     expect(existsSync(first)).toBe(false);
-    for (const verb of ["cover", "check"]) expect([verb, step(project, root, [verb, "--out", out]).json.ok]).toEqual([verb, true]);
-    const finished = step(project, root, ["finish", "--out", out, "--no-open"]);
+    for (const at of [6, 7]) expect([at, step(project, root, skillWords(at, basename(out))).json.ok]).toEqual([at, true]);
+    const finished = step(project, root, [...skillWords(8, basename(out)), "--no-open"]);
     expect([finished.status, finished.json.ok, finished.json.localRemoved], finished.stdout).toEqual([0, true, true]);
     expect([...(finished.json.files as string[])].sort()).toEqual(["aidlc-issue-report.md", "safe.json"]);
     expect(preloaded()).toEqual([]);
     expect(projectState(project)).toEqual(before);
   });
 
-  test.skipIf(process.platform !== "win32")("on Windows a step runs as PowerShell and cmd hand it over, from a folder whose name holds a space", () => {
+  test.skipIf(process.platform !== "win32")("on Windows the skill's lines run as written in cmd.exe and PowerShell, from a folder whose name holds a space", () => {
     const { root, project } = nativeProject("claude", "my project");
     const env = noBun(join(root, "home"));
-    const collected = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `& '${program}' engine issue-report collect --project '${project}'`], {
-      cwd: project, encoding: "utf-8", env, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    expect(collected.status, `${collected.stdout}${collected.stderr}`).toBe(0);
-    const out = String((JSON.parse(collected.stdout) as { out?: string }).out);
-    for (const verb of ["cover", "check"]) {
-      const res = spawnSync("cmd.exe", ["/d", "/s", "/c", `""${program}" engine issue-report ${verb} --out "${out}""`], {
-        cwd: project, encoding: "utf-8", env, windowsVerbatimArguments: true, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-      });
-      expect([verb, res.status, (JSON.parse(res.stdout) as { ok?: boolean }).ok], `${res.stdout}${res.stderr}`).toEqual([verb, 0, true]);
+    const shells: Record<string, (line: string) => [string, string[], boolean]> = {
+      cmd: (line) => ["cmd.exe", ["/d", "/s", "/c", `"${line}"`], true],
+      powershell: (line) => ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", line], false],
+    };
+    for (const [shell, launch] of Object.entries(shells)) {
+      const run = (words: string[]) => {
+        const [file, args, windowsVerbatimArguments] = launch(["aidlc", "engine", "issue-report", ...words].join(" "));
+        const res = spawnSync(file, args, {
+          cwd: project, encoding: "utf-8", env, windowsVerbatimArguments, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        });
+        let json: { ok?: boolean; out?: string } = {};
+        try {
+          json = JSON.parse(res.stdout ?? "") as typeof json;
+        } catch {
+          // Not a step's answer: the expectation below shows what the shell printed.
+        }
+        return { status: res.status, json, text: `${res.stdout}${res.stderr}` };
+      };
+      const collected = run(skillWords(0));
+      expect([shell, collected.status, collected.json.ok], collected.text).toEqual([shell, 0, true]);
+      const name = basename(String(collected.json.out));
+      for (const at of [6, 7]) {
+        const res = run(skillWords(at, name));
+        expect([shell, at, res.status, res.json.ok], res.text).toEqual([shell, at, 0, true]);
+      }
     }
   });
 

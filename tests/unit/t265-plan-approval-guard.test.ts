@@ -2112,6 +2112,8 @@ describe("t265b hook lifecycle", () => {
         `aidlc engine issue-report cover --out "${out}"`,
         `aidlc engine issue-report finish --out "${out}"`,
         `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine issue-report check --out "${out}"`,
+        "aidlc engine issue-report collect --project .",
+        "aidlc engine issue-report cover --out aidlc/diagnostics/issue-reports/20261130-010203",
       ]) {
         const result = runHook(proj, BASH(command));
         expect(result.code, `${command}\n${result.stderr}`).toBe(0);
