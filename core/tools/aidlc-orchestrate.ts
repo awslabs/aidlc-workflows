@@ -10700,7 +10700,9 @@ function unitTakeLook(
     // to start reads as nothing, so the one own-rules row starts either.
     let ownEarly = false;
     const withRules = (offered: AskChoice[], early = false): AskChoice[] => {
-      if (names.length === 0) return offered;
+      // In the lead's own space the take reads the flag as nothing (takeUnit);
+      // a start sent from there to a space of the team's follows them too.
+      if (names.length === 0) return lead.paths.length === 0 ? offered : offered.map((choice) => ({ ...choice, command: `${choice.command} --lead-rules` }));
       ownRules.push(...offered);
       ownEarly ||= early;
       return offered.map((choice) => ({

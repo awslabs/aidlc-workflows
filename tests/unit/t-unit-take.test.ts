@@ -1387,8 +1387,9 @@ describe("taking a Unit starts its build in the team's space", () => {
     const dee = cloneOf(home.remote, "dee");
     const ask = next(dee);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
-    const said = JSON.stringify(ask);
-    expect(said).not.toContain("--lead-rules");
+    // What the person reads: no choice about the lead's rules, which a build here follows as its own.
+    const said = `${String(ask.question)} ${JSON.stringify((ask.choices as Array<{ label: string; detail?: string }>).map(({ label, detail }) => ({ label, detail })))}`;
+    expect(said).not.toContain("apply to its build too");
     expect(said).not.toContain("under your team's own rules only");
     const took = take(dee, "refunds", ["--lead-rules"]);
     expect(took.status, took.out).toBe(0);
