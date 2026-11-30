@@ -2038,6 +2038,63 @@ describe("who takes what", () => {
     expect(took.json?.space).toBe("default");
   });
 
+  // The lead's own take carries the fact that the lead's project builds the Unit, in the record it already
+  // writes; a teammate's take does not, and a hand-back leaves nothing of it to read.
+  function leadKeepsRefunds(dependencies?: string) {
+    const home = homeWithTeams(dependencies);
+    git(home.dir, ["config", "user.name", "lee"]);
+    const here = run(UNIT, ["assign", "--here", "refunds"], home.dir);
+    expect(here.status, here.out).toBe(0);
+    commitAll(home.dir, "refunds here");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    return home;
+  }
+
+  test("the lead's own take records that the lead's project builds it, in the take's one commit; a teammate's take does not", () => {
+    const home = leadKeepsRefunds();
+    const lead = recordAt(home, "refunds");
+    expect(lead?.json).toMatchObject({ status: "claimed", taken_by: "lee", lead_builds: true });
+    expect(lead?.message).toContain("taken");
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    expect(recordAt(home, "checkout-ui")?.json.lead_builds).toBeUndefined();
+  });
+
+  test("a Unit waiting on one the lead's project builds is never said to start early, and is asked about once it is in main", () => {
+    // The Units list no repositories of their own, so refunds' code goes in the plan's own, whose branch is main.
+    const home = leadKeepsRefunds(DEPENDENCIES.replace(/\n {4}repos: \[[^\]]*\]/g, ""));
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const words = "The lead's plan for fixture is in app. reporting is waiting for refunds. lee is building refunds. " +
+      "wen is building checkout-ui. There's nothing you can start yet; ask me again once refunds is in main.";
+    const riley = cloneOf(home.remote, "riley");
+    expect(offerText(String(next(riley).narration))).toBe(words);
+    // The lead's project pushes no build of it, so nothing a push could open is said after a push's try either.
+    expect(run(UNIT, ["push"], home.dir).out).toContain("push is for a Unit's build; this work is not one.");
+    expect(offerText(String(next(riley, { ...ENV, AIDLC_SESSION_OVERRIDE: "riley-later" }).narration))).toBe(words);
+    const refused = take(riley, "reporting");
+    expect(refused.status).not.toBe(0);
+    expect(String(refused.json?.error)).toBe("reporting waits on refunds, which is not done yet. It opens once it is done.");
+  });
+
+  test("where the plan names no branch for that Unit's repositories, the look keeps saying merged", () => {
+    // refunds' code goes in checkout-api and billing, which the lead's plan names with no branch.
+    const home = leadKeepsRefunds();
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toEndWith(" wen is building checkout-ui. There's nothing you can start yet; ask me again once refunds is merged.");
+    expect(said).not.toContain("can start early");
+  });
+
+  test("once the lead gives the Unit back and a teammate takes it, its record holds nothing of the lead's, and the early start is said again", () => {
+    const home = leadKeepsRefunds();
+    const released = run(UNIT, ["release", "refunds"], home.dir);
+    expect(released.status, released.out).toBe(0);
+    expect(take(cloneOf(home.remote, "alice"), "refunds").status).toBe(0);
+    expect(recordAt(home, "refunds")?.json).toMatchObject({ status: "claimed", taken_by: "alice" });
+    expect(recordAt(home, "refunds")?.json.lead_builds).toBeUndefined();
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    expect(offerText(String(next(cloneOf(home.remote, "riley")).narration))).toContain(" reporting can start early once refunds is pushed.");
+  });
+
   test("a Unit the lead builds here on their word is not offered in a fresh clone: it says who builds it", () => {
     const home = homeWithTeams();
     git(home.dir, ["config", "user.name", "lee"]);

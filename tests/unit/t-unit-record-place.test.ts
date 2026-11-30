@@ -51,7 +51,7 @@ afterEach(cleanupTeamBuild);
 // The builder's side of a Unit: every key a record's unit.json may hold.
 const RECORD_KEYS = new Set([
   "version", "status", "unit", "intent_uuid", "owner", "taken_by", "generation", "nonce",
-  "base_oid", "integration_ref", "predecessor_oid", "early_on", "result", "proposals",
+  "base_oid", "integration_ref", "predecessor_oid", "early_on", "result", "proposals", "lead_builds",
 ]);
 
 // What a code clone holds of git's own: its refs, its remotes and its settings.
