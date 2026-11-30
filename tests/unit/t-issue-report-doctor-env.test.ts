@@ -70,6 +70,29 @@ test("doctor checks the harness tree the skill runs from; elsewhere, the first",
   expect(at(".cursor/skills/aidlc-issue-report/scripts")).toBe(".claude");
 });
 
+// The engine runs the scripts from the copy packaged beside its program, outside the project, so the script's folder
+// names no tree there: the harness the engine runs on (AIDLC_HARNESS_DIR, which it sets for the step) does, then the
+// first tree. A script inside the project still names its own tree first.
+test("run from outside the project, doctor checks the harness the engine runs on, else the first", () => {
+  const trees = [{ dir: ".claude" }, { dir: ".kiro" }];
+  const outside = "/opt/aidlc/versions/2.11.5/runtime/kiro/.kiro/skills/aidlc-issue-report/scripts";
+  const before = process.env.AIDLC_HARNESS_DIR;
+  try {
+    process.env.AIDLC_HARNESS_DIR = ".kiro";
+    const own = ownTree(trees, "/p", outside);
+    expect(own?.dir).toBe(".kiro");
+    expect(doctorEnv(["/home/u/.local/bin/aidlc"], AIDLC_EXE, process.env, own?.dir).AIDLC_HARNESS_DIR).toBe(".kiro");
+    expect(ownTree(trees, "/p", "/p/.claude/skills/aidlc-issue-report/scripts")?.dir).toBe(".claude");
+    process.env.AIDLC_HARNESS_DIR = ".codex";
+    expect(ownTree(trees, "/p", outside)?.dir).toBe(".claude");
+    delete process.env.AIDLC_HARNESS_DIR;
+    expect(ownTree(trees, "/p", outside)?.dir).toBe(".claude");
+  } finally {
+    if (before === undefined) delete process.env.AIDLC_HARNESS_DIR;
+    else process.env.AIDLC_HARNESS_DIR = before;
+  }
+});
+
 test("Kiro CLI's policy reader comes from the harness tree the skill runs from, else from another tree that has it", async () => {
   const project = mkdtempSync(join(tmpdir(), "kiro-policy-reader-"));
   const none = mkdtempSync(join(tmpdir(), "kiro-policy-none-"));

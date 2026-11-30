@@ -2099,6 +2099,29 @@ describe("t265b hook lifecycle", () => {
     }
   });
 
+  // An issue report is likely asked while a plan waits: each of its steps is AI-DLC's own command and writes only
+  // its report folder, so it passes as the engine's own.
+  test("the issue report's steps pass while the plan waits", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "u1", { plan: true, answer: null });
+      const out = `${proj}/aidlc/diagnostics/issue-reports/20261130-010203`;
+      for (const command of [
+        `aidlc engine issue-report collect --project "${proj}"`,
+        `aidlc engine issue-report cover --out "${out}"`,
+        `aidlc engine issue-report finish --out "${out}"`,
+        `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine issue-report check --out "${out}"`,
+      ]) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      }
+      expect(runHook(proj, BASH("printf code > src/inline.ts")).code).toBe(2);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
   // `next` takes no `--bypass`, so on its line, behind `--` or among their
   // words, the token is the person's: a request to build such an option turns
   // no check off.

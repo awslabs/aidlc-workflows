@@ -194,3 +194,29 @@ describe("Codex native channel: the shipped rules match the aidlc engine command
     expect(codexAllows(NATIVE_RULES, ["aidlc", "update"])).toBe(false);
   });
 });
+
+// Each step of the issue report, as the built skills spell it: the shipped rules allow it, so Codex runs it outside
+// its sandbox, where the report reads the AI tools' chat logs and opens its folder.
+describe("Codex: the issue report's steps run as the rules have them", () => {
+  const steps = [
+    ["collect", "--project", "/p", "--since", "2026-10-17T08:00:00Z"],
+    ["set-version", "--out", "/p/aidlc/diagnostics/issue-reports/1", "--tool", "codex"],
+    ["hide", "--out", "/p/aidlc/diagnostics/issue-reports/1", "--everywhere"],
+    ["collect", "--from", "/p/aidlc/diagnostics/issue-reports/1"],
+    ["cover", "--out", "/p/aidlc/diagnostics/issue-reports/1"],
+    ["check", "--out", "/p/aidlc/diagnostics/issue-reports/1"],
+    ["finish", "--discard", "--out", "/p/aidlc/diagnostics/issue-reports/1"],
+  ];
+  const native = steps.map((step) => ["aidlc", TRUSTED_ROUTE_NAMESPACE, "issue-report", ...step]);
+  const copy = steps.map((step) => [...LAUNCH, tool("aidlc.ts"), TRUSTED_ROUTE_NAMESPACE, "issue-report", ...step]);
+
+  test("the native and the copy rules allow each step", () => {
+    expect(native.filter((argv) => !allowed(readRules(NATIVE_RULES), argv)).map((argv) => argv.join(" "))).toEqual([]);
+    expect(copy.filter((argv) => !allowed(readRules(COPY_RULES), argv)).map((argv) => argv.join(" "))).toEqual([]);
+  });
+
+  test.skipIf(!codexOnPath)("Codex's own evaluator agrees", () => {
+    for (const argv of native) expect([argv.join(" "), codexAllows(NATIVE_RULES, argv)]).toEqual([argv.join(" "), true]);
+    for (const argv of copy) expect([argv.join(" "), codexAllows(COPY_RULES, argv)]).toEqual([argv.join(" "), true]);
+  });
+});
