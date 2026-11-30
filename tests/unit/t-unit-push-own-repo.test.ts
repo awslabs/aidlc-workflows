@@ -1301,7 +1301,8 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(alice, ["branch", "--show-current"])).toBe("refunds");
     const step = next(alice);
     expect(step.kind, JSON.stringify(step).slice(0, 500)).toBe("run-stage");
-    expect(JSON.stringify(step)).not.toContain("Cannot load required stage rule");
+    // Every line of a rules file that cannot be read starts so (ruleFileLine).
+    expect(JSON.stringify(step)).not.toContain("AI-DLC can't go on");
   });
 
   test("the same take where git will not switch them: it stops with git's words and the way on, and nothing is taken", () => {
