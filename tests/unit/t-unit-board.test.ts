@@ -14,7 +14,7 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { clearEngineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -604,7 +604,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
     "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
   const OFFER = "refunds is built on your computer but is not in main yet, so nobody can start reporting.";
-  function builtHereAfterShare(): { home: ReturnType<typeof makeHome>; last: Directive } {
+  function builtHereAfterShare(here = "refunds"): { home: ReturnType<typeof makeHome>; last: Directive } {
     const home = makeHome({ repos: {}, dependencies: UNITS });
     expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
     const path = seededStateFile(home.dir);
@@ -616,7 +616,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     git(home.dir, ["commit", "-q", "-m", "teams"]);
     git(home.dir, ["push", "-q", "origin", "main"]);
     expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
-    expect(run(UNIT, ["assign", "--here", "refunds"], home.dir).status).toBe(0);
+    expect(run(UNIT, ["assign", "--here", here], home.dir).status).toBe(0);
     cpSync(join(REPO_ROOT, "dist", "claude"), home.dir, { recursive: true, force: false, errorOnExist: false });
     const host = hostFor("claude", home.dir, GIT_ENV);
     const person = new PersonScript(host);
@@ -626,7 +626,8 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
       codeRepo: () => undefined,
       until: (d: Directive) => {
         last = d;
-        return (d.kind === "print" && d.board_note !== undefined) || (d.kind === "ask" && String(d.question).startsWith(OFFER));
+        return (d.kind === "print" && d.board_note !== undefined) ||
+          (d.kind === "ask" && (String(d.question).startsWith(OFFER) || / built on your computer but /.test(String(d.question))));
       },
     });
     host.sessionStart("startup");
@@ -696,6 +697,36 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     mergeOnHost(home.remote, branch, "merge");
     git(home.dir, ["fetch", "-q", "origin"]);
     expect(String(next(home.dir).question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
+  });
+
+  test("on its pull request's branch, with a second Unit the lead keeps here, nothing more is started there: her step is the board", () => {
+    const { home, last } = builtHereAfterShare("refunds,checkout-ui");
+    expect(String(last.question), JSON.stringify(last).slice(0, 400)).toContain(" built on your computer but ");
+    const byPullRequest = (last.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label.includes("pull request"));
+    const ran = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    const branch = git(home.dir, ["branch", "--show-current"]);
+    const step = next(home.dir);
+    expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+    expect(String(step.narration)).toContain("- refunds, here: built, but not in main yet, so reporting is waiting for it");
+    expect(JSON.stringify(step)).not.toContain("Now working on checkout-ui");
+    expect(git(home.dir, ["branch", "--show-current"])).toBe(branch);
+  });
+
+  test("its code committed on main by a push main refused, and the branch offered and put off: the line and the agent's command stay", () => {
+    const { home, last } = builtHereAfterShare();
+    const refuse = join(home.remote, "hooks", "pre-receive");
+    writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = refs/heads/main ] && { echo 'main takes pull requests only' >&2; exit 1; }; done\nexit 0\n");
+    chmodSync(refuse, 0o755);
+    const straight = (last.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label.startsWith("Push refunds straight to main"));
+    spawnSync("bash", ["-c", bashLine(straight!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(git(home.dir, ["branch", "--show-current"])).toBe("main");
+    const offered = next(home.dir);
+    expect(String(offered.question), JSON.stringify(offered).slice(0, 600)).toStartWith("Want me to put refunds's code on its own branch and push that");
+    const line = next(home.dir);
+    expect(String(line.narration), JSON.stringify(line).slice(0, 600)).toBe(
+      "refunds's code is committed here and not pushed yet: say when you want me to put it on its own branch and push that.");
+    expect(String(line.board_note)).toContain("unit share --branch --plan");
   });
 
   test("its pull request way puts its code and AI-DLC's notes on a branch of their own; once that is in main, the plan says it done and reporting opens", () => {
