@@ -1,7 +1,8 @@
 // covers: subcommand:aidlc-swarm:prepare, function:swarmSourceUnchangedInStage, function:gitCommitSourceListing
 //
 // t-swarm-prepare-list-missing, continued. A real clone of a project that commits
-// its records carries on the next batch without the plan being asked about again;
+// its records carries on the next batch without the plan being asked about again,
+// its files checked out with CRLF line endings too;
 // a shallow clone, or one made after the branch was rewritten, does not hold the
 // landing's commit, so nothing there can tell, and it builds as one checkout does.
 // After a send-back, the list the last landing kept is not on a teammate's machine
@@ -11,7 +12,7 @@
 // ignores that moved since the approval.
 
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,6 +72,15 @@ function since(pd: string) {
 describe("a teammate's real clone of a project that commits its records", () => {
   test("carries on the later batch without the plan asked about again", () => {
     const clone = cloneOf(committedProject("after"));
+    const told = since(clone);
+    expect(ok(prepareLater(clone)).notices).toEqual([]);
+    expect(told).toMatchObject({ state: "unchanged" });
+  });
+
+  // Git writes the files with CRLF line endings there, as a Windows checkout does.
+  test("a clone whose files are checked out with CRLF line endings carries on the same", () => {
+    const clone = cloneOf(committedProject("after"), ["--config", "core.autocrlf=true"]);
+    expect(readFileSync(join(clone, "src", "alpha.ts"), "utf-8")).toContain("\r\n");
     const told = since(clone);
     expect(ok(prepareLater(clone)).notices).toEqual([]);
     expect(told).toMatchObject({ state: "unchanged" });
