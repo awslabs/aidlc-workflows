@@ -20,19 +20,25 @@ import {
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
   aidlcOwnedSourceKey,
+  attemptEventDefinitelyBefore,
+  auditBlockField,
   baselineSourceSnapshotMissing,
   committedTextBytes,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
   entrySkillInvocation,
   findStageBySlug,
+  gitCommitSourceListing,
+  intentRepos,
   isLinkTargetListingKey,
+  namesSourceCheckout,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
   repoDir,
   resolveGuardPolicy,
+  sortAttemptEvents,
   sourceChangedOutsideAidlc,
   sourceKeysChangedOutsideAidlcSince,
   sourceListingChangedKeys,
@@ -336,26 +342,104 @@ export function stageStartHeldLine(
 
 // Whether the person's source is as the build last verified it (the last
 // landing's listing, else the stage's opening listing): the comparison a landing
-// makes. False when no listing reads back or the evidence cannot be read; the
-// caller then keeps its fingerprint compare.
+// makes; where AI-DLC's own copy of the last landing's listing is not on this
+// machine (a clone, a teammate's), from the commits the landings made. A copy
+// here that does not read back, or evidence that cannot be read, shows nothing
+// unchanged. A stage-start record not here, or after a send-back the listing the
+// last landing kept, is lost bookkeeping no commit is read for: `cannot-tell`.
 export function swarmSourceUnchangedInStage(
   projectDir: string,
   slug: string,
   current: WorkspaceSourceState,
-): boolean {
+): SwarmSourceInStage {
   try {
     const chain = currentSwarmSourceMergeChain(projectDir, slug);
-    if (chain.state === "ready") return swarmSourceChangedSince(projectDir, slug, chain, current)?.length === 0;
-    if (chain.state !== "none") return false;
+    if (chain.state === "ready") {
+      const files = swarmSourceChangedSince(projectDir, slug, chain, current);
+      if (files !== null) return files.length === 0 ? { state: "unchanged", since: chain.row } : { state: "changed", files };
+      return chain.listing !== undefined && baselineSourceSnapshotMissing(projectDir, slug, chain.listing)
+        ? sourceSinceLandedCommits(projectDir, slug, chain.row, current)
+        : { state: "changed" };
+    }
+    if (chain.state !== "none") return { state: "changed" };
     const opening = currentSwarmSourceOpeningFingerprint(projectDir, slug);
-    return opening.state === "ready" && opening.listing !== undefined && swarmSourceChanged(
+    if (opening.state === "invalid" ? opening.baseline === "missing" : opening.listing === undefined &&
+      opening.keptListing !== undefined && baselineSourceSnapshotMissing(projectDir, slug, opening.keptListing)) {
+      return { state: "cannot-tell" };
+    }
+    if (opening.state !== "ready" || opening.listing === undefined) return { state: "changed" };
+    const files = swarmSourceChanged(
       projectDir,
       recordedSourceListingUnderCurrentBoundary(opening.listing, current.listing),
       current.listing,
-    ).length === 0;
+    );
+    return files.length === 0 ? { state: "unchanged", since: null } : { state: "changed", files };
   } catch {
-    return false;
+    return { state: "changed" };
   }
+}
+
+// `unchanged` since the landing `since` (null: the stage start); `changed`, the
+// compare's `files`, none when nothing could show them unchanged; `cannot-tell`.
+export type SwarmSourceInStage =
+  | { state: "unchanged"; since: AuditShardEvent | null }
+  | { state: "changed"; files?: string[] }
+  | { state: "cannot-tell" };
+
+// What the landings left, from their commits: each repository's last landing in
+// the attempt of `landing`, up to it, compared as the listing is on the files a
+// commit holds; a change there is `changed`. Else anything no commit answers for
+// is `cannot-tell`: a repository not landed yet, a commit this clone lacks or
+// cannot read (on Windows, a file named like a device), the workspace root of
+// several repositories, what a tracked link leads to, a recorded checkout.
+function sourceSinceLandedCommits(
+  projectDir: string, slug: string, landing: AuditShardEvent, current: WorkspaceSourceState,
+): SwarmSourceInStage {
+  const floor = auditBlockField(landing.block, "Run floor");
+  const landings = readAuditShardEvents(projectDir).filter((row) =>
+    row.event === "SWARM_SOURCE_MERGED" && auditBlockField(row.block, "Stage") === slug &&
+    auditBlockField(row.block, "Run floor") === floor &&
+    ((row.shard === landing.shard && row.pos === landing.pos) || attemptEventDefinitelyBefore(row, landing)));
+  const repos = intentRepos(projectDir);
+  const before: WorkspaceSourceListing = new Map();
+  const answered = new Set<string>();
+  for (const repo of repos.length === 0 ? [""] : repos) {
+    const row = sortAttemptEvents(landings.filter((merge) => auditBlockField(merge.block, "Repo") === (repo || "-"))).at(-1);
+    const commit = row === undefined ? null : auditBlockField(row.block, "Merge commit");
+    const left = commit === null ? null : landedCommitListing(repo === "" ? projectDir : repoDir(projectDir, repo), commit, repo === "");
+    if (left === null) continue;
+    for (const [key, entry] of left) before.set(`${repo}${key}`, entry);
+    answered.add(repo);
+  }
+  const answers = (key: string): boolean => {
+    const parsed = splitSourcePathKey(key);
+    return parsed !== null && answered.has(parsed.repo) && !isLinkTargetListingKey(current.listing, key) &&
+      !(parsed.repo === "" && namesSourceCheckout(parsed.path));
+  };
+  const theirs = (listing: ReadonlyMap<string, string>) => new Map([...listing].filter(([key]) => answers(key)));
+  const files = swarmSourceChanged(
+    projectDir, recordedSourceListingForCompare(projectDir, theirs(before), current), theirs(current.listing),
+  );
+  if (files.length > 0) return { state: "changed", files };
+  return repos.length === 0 && answered.has("") && [...current.listing.keys()].every(answers)
+    ? { state: "unchanged", since: landing }
+    : { state: "cannot-tell" };
+}
+
+// One read per commit in a process: a batch's Units and each one's two checks
+// ask for the same landing, and a commit's files do not change.
+const landedCommitListings = new Map<string, WorkspaceSourceListing | null>();
+
+function landedCommitListing(checkout: string, commit: string, root: boolean): WorkspaceSourceListing | null {
+  const key = `${checkout}\0${commit}`;
+  if (!landedCommitListings.has(key)) {
+    try {
+      landedCommitListings.set(key, gitCommitSourceListing(checkout, commit, root));
+    } catch {
+      landedCommitListings.set(key, null);
+    }
+  }
+  return landedCommitListings.get(key) ?? null;
 }
 
 /**
