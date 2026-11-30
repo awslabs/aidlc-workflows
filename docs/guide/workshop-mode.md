@@ -444,7 +444,8 @@ you for review and joins main when its team finishes it. Once every Unit is
 in, status counts the Unit stages as done. If you build the Units yourself and
 leave some unbuilt, the work can finish while status still lists them; going
 back to the first Unit stage (for example `/aidlc --stage functional-design`)
-picks them up here. Once a team has
+picks them up here, and the Units you already finished go through that stage
+again. Once a team has
 taken a Unit, a redo of a Unit stage for every Unit on main ("redo the functional
 design") reopens it only for the Units main itself is building and says which it
 left and why ("Redoing Functional Design for unit beta. alpha is finished and
