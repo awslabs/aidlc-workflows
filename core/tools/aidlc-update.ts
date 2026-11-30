@@ -307,9 +307,11 @@ export async function refreshUpdateState(
     const note = projectTlsSwitchNote(error);
     const remediation = note ? { remediation: note } : {};
     // The release site did not send its version list. Anything else (an
-    // answer that cannot be read, a release older than this one) keeps the
-    // words below.
-    const noVersionList = error instanceof ReleaseUnavailableError
+    // answer that cannot be read, a release older than this one, a preview
+    // list that came and says why it gives no version) keeps the words below.
+    const previewCode = error instanceof ReleaseUnavailableError &&
+      (error.code === "preview-api-required" || error.code === "preview-unpublished" || error.code === "preview-list-too-large");
+    const noVersionList = error instanceof ReleaseUnavailableError && !previewCode
       ? `AI-DLC couldn't check for a newer version: it couldn't get the version list from ${releaseHostLabel(settings.baseUrl)}.`
       : null;
     const previous = cachedUpdateState(channel);
