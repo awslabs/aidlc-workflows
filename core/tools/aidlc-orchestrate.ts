@@ -6281,13 +6281,6 @@ function claimlessTeamCheckout(projectDir: string): boolean {
   return !(planMadeElsewhere(projectDir) && claimsOpenHere(projectDir));
 }
 
-// `next` here shows the teams' board, not a walk of the Units here (routeNext's
-// team block). The board reads its Unit Progress from the Unit stages, so a move
-// on past them keeps them open then (aidlc-jump.ts).
-export function teamBoardHere(projectDir: string, stateContent: string): boolean {
-  return homeLocation(stateContent) === null && !claimlessTeamCheckout(projectDir);
-}
-
 const NOT_NOW_DETAIL = "Nothing changes now.";
 
 // A team hand-over question, put once in its state: the mark is written as it
