@@ -215,7 +215,7 @@ describe("the offer after the push, and its yes", () => {
     const rows = pushedRows(alice);
     const yes = run(UNIT, ["push", "--merge-main"], alice);
     expect(yes.status, yes.out).toBe(0);
-    expect(String(yes.json?.notice)).toBe("Merged origin/main into refunds in billing and pushed refunds.");
+    expect(String(yes.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(git(billing, ["log", "-1", "--format=%s", "refunds"])).toBe("Merge remote-tracking branch 'origin/main' into refunds");
     expect(onHost(hosts.billing, "refunds")).toBe(git(billing, ["rev-parse", "refunds"]));
     expect(spawnSync("git", ["merge-base", "--is-ancestor", "main", "refunds"], { cwd: hosts.billing }).status).toBe(0);
@@ -224,7 +224,7 @@ describe("the offer after the push, and its yes", () => {
     expect(next(alice).ask_type ?? null).not.toBe("unit-main-moved");
     expect(String(next(alice).board_note ?? "")).not.toContain("--merge-main");
     const again = run(UNIT, ["push", "--merge-main"], alice);
-    expect(String(again.json?.notice)).toBe("refunds already has origin/main's changes to its files in billing; nothing was merged or pushed.");
+    expect(String(again.json?.notice)).toBe("refunds already has the latest main's changes in billing, so there was nothing to bring in or push.");
   });
 
   test("a clash is left for her; a plain push and a bare next commit nothing over it; once resolved the same command finishes and pushes", () => {
@@ -250,7 +250,7 @@ describe("the offer after the push, and its yes", () => {
     git(billing, ["add", "README.md"]);
     const done = run(UNIT, ["push", "--merge-main"], alice);
     expect(done.status, done.out).toBe(0);
-    expect(String(done.json?.notice)).toBe("Merged origin/main into refunds in billing and pushed refunds.");
+    expect(String(done.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(mergeWaits(billing)).toBe(false);
     expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("Keeps two ledgers and refunds.");
   });
@@ -269,7 +269,7 @@ describe("the offer after the push, and its yes", () => {
     git(billing, ["add", "README.md"]);
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toBe("Merged origin/main into refunds in billing and pushed refunds.");
+    expect(String(pushed.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(mergeWaits(billing)).toBe(false);
     expect(git(billing, ["log", "-1", "--format=%s"])).toMatch(/^Merge /);
     expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("Keeps two ledgers and refunds.");
@@ -324,7 +324,7 @@ describe("the offer after the push, and its yes", () => {
     git(billing, ["commit", "-q", "-am", "merge main"]);
     const pushed = run(UNIT, ["push", "--merge-main"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toBe("Pushed refunds in billing, with origin/main merged into it.");
+    expect(String(pushed.json?.notice)).toBe("The latest main was already in refunds in billing, so I only pushed it.");
     expect(onHost(hosts.billing, "refunds")).toBe(git(billing, ["rev-parse", "HEAD"]));
   });
 
@@ -381,7 +381,7 @@ describe("the offer after the push, and its yes", () => {
     const file = commitMessage(alice, record, "PAY-12 bring main in\n");
     const done = run(UNIT, ["push", "--commit-message-file", file], alice);
     expect(done.status, done.out).toBe(0);
-    expect(String(done.json?.notice)).toBe("Merged origin/main into refunds in billing and pushed refunds.");
+    expect(String(done.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(git(hosts.billing, ["log", "-1", "--format=%s", "refunds"])).toBe("PAY-12 bring main in");
     expect(existsSync(join(alice, ...file.split("/")))).toBe(false);
   });
@@ -571,7 +571,7 @@ describe("the offer after the push, and its yes", () => {
     expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-main-moved-words", prompt: words }).status).toBe(0);
     const yes = run(UNIT, ["push", "--merge-main"], alice, chat);
     expect(yes.status, yes.out).toBe(0);
-    expect(String(yes.json?.notice)).toBe("Merged origin/main into refunds in billing and pushed refunds.");
+    expect(String(yes.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("# Billing service");
     const rows = readAuditShardEvents(alice).filter((row) => row.event === "QUESTION_ANSWERED" && row.block.includes("unit-main-moved"));
     expect(rows.length).toBe(1);
@@ -600,7 +600,7 @@ describe("the offer after the push, and its yes", () => {
     expect(next(alice).ask_type ?? null).not.toBe("unit-main-moved");
     const pushed = run(UNIT, ["push"], alice);
     expect(pushed.status, pushed.out).toBe(0);
-    expect(String(pushed.json?.notice)).toBe("Merged origin/main into refunds in billing and pushed refunds.");
+    expect(String(pushed.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(mergeWaits(billing)).toBe(false);
     expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("Keeps two ledgers and refunds.");
   });

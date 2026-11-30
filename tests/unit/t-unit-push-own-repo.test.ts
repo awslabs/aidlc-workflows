@@ -1278,7 +1278,7 @@ describe("a Unit on the workspace's own repository", () => {
       prompt: "please bring main into my refunds branch" }).status).toBe(0);
     const merged = run(UNIT, ["push", "--merge-main"], alice, chat);
     expect(merged.status, merged.out).toBe(0);
-    expect(String(merged.json?.notice)).toBe("Merged origin/main into refunds in the repo and pushed refunds.");
+    expect(String(merged.json?.notice)).toBe("I brought the latest main into refunds and pushed it.");
     expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(mainTip);
     expect(tipOn(home.remote, "refunds")).toBe(git(alice, ["rev-parse", "refunds"]));
     expect(spawnSync("git", ["merge-base", "--is-ancestor", mainTip, "refs/heads/refunds"], { cwd: home.remote }).status).toBe(0);
@@ -1420,7 +1420,7 @@ describe("a Unit on the workspace's own repository", () => {
     const { home, alice } = recordInTheWay(TEAM, leadsRule, learning);
     const yes = run(UNIT, ["push", "--merge-main", "--put-aside"], alice);
     expect(yes.status, yes.out).toBe(0);
-    expect(String(yes.json?.notice)).toContain("Merged origin/main into refunds in the repo and pushed refunds.");
+    expect(String(yes.json?.notice)).toContain("I brought the latest main into refunds and pushed it.");
     expect(String(yes.json?.notice)).toContain("The change to aidlc/spaces/default/memory/team.md is back, on top of origin/main's, still not committed.");
     const now = readFileSync(join(alice, TEAM), "utf-8");
     expect(now).toContain("A learning kept here.");
@@ -3326,7 +3326,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(next(alice).ask_type).toBe("unit-main-moved");
     const merged = run(UNIT, ["push", "--merge-main"], alice);
     expect(merged.status, merged.out).toBe(0);
-    expect(String(merged.json?.notice)).toContain("Merged origin/main into refunds in the repo and pushed refunds.");
+    expect(String(merged.json?.notice)).toContain("I brought the latest main into refunds and pushed it.");
     expect(blob(home.remote, "refunds:.gitattributes").toString("utf-8")).toBe(`*.svg text\n*.png binary\n${ATTRIBUTES}`);
     const now = readFileSync(join(alice, ".gitattributes"), "utf-8");
     expect(now).toStartWith(OWN_ATTRIBUTES);
@@ -3481,7 +3481,7 @@ describe("a Unit on the workspace's own repository", () => {
   test("bringing main in over config's part: the part is set aside for the merge and back after it, never in the Unit's commit", () => {
     const { home, alice, merged } = mainMovesIgnore(true);
     expect(merged.status, merged.out).toBe(0);
-    expect(String(merged.json?.notice)).toContain("Merged origin/main into refunds in the repo and pushed refunds.");
+    expect(String(merged.json?.notice)).toContain("I brought the latest main into refunds and pushed it.");
     const sent = git(home.remote, ["show", "refunds:.gitignore"]);
     expect(sent).toStartWith("dist/");
     expect(sent).toEndWith("node_modules/");
@@ -3571,7 +3571,7 @@ describe("a Unit on the workspace's own repository", () => {
       const merged = run(UNIT, ["push", "--merge-main"], alice);
       expect(merged.status, merged.out).toBe(0);
       const said = String(merged.json?.notice);
-      expect(said).toContain("Merged origin/main into refunds in the repo and pushed refunds.");
+      expect(said).toContain("I brought the latest main into refunds and pushed it.");
       expect(said).toContain("You're on refunds now in the repo.");
       expect(said).not.toContain("Switch back to main any time.");
       expect(git(alice, ["branch", "--show-current"])).toBe("refunds");

@@ -189,7 +189,7 @@ describe("a Unit branch on its remote ahead of the person's", () => {
     expect(String(refused.json?.error)).toContain("unit push --merge-main` to bring it in");
     const yes = run(UNIT, ["push", "--merge-main"], alice);
     expect(yes.status, yes.out).toBe(0);
-    expect(String(yes.json?.notice)).toStartWith("Merged origin/refunds into refunds in billing. I pushed refunds on its own branch in checkout-api and billing;");
+    expect(String(yes.json?.notice)).toStartWith("refunds in billing had newer changes that were not on this computer yet, so I brought them in first. I pushed refunds on its own branch in checkout-api and billing;");
     expect(git(hosts.billing, ["merge-base", "--is-ancestor", suggestion, "refunds"])).toBe("");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe(lines("A2", "E").trim());
     expect(readAuditShardEvents(alice).filter((row) => row.event === "UNIT_PUSHED").length).toBe(2);
@@ -216,7 +216,7 @@ describe("a Unit branch on its remote ahead of the person's", () => {
     writeFileSync(join(alice, "billing", "lib", "refund.ts"), lines("A3", "e"));
     const yes = run(UNIT, ["push", "--merge-main"], alice);
     expect(yes.status, yes.out).toBe(0);
-    expect(String(yes.json?.notice)).toStartWith("Merged origin/refunds into refunds in billing.");
+    expect(String(yes.json?.notice)).toStartWith("refunds in billing had newer changes that were not on this computer yet, so I brought them in first.");
     expect(git(hosts.billing, ["merge-base", "--is-ancestor", suggestion, "refunds"])).toBe("");
     expect(git(hosts.billing, ["show", "refunds:lib/refund.ts"])).toBe(lines("A3", "E").trim());
   });
