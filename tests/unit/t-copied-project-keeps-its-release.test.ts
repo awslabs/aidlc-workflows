@@ -17,7 +17,7 @@
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { copyChannelOmits, projectionFiles, walkFiles } from "../../core/tools/aidlc-distribution.ts";
@@ -335,7 +335,18 @@ function stepWithRules(project: string, env: NodeJS.ProcessEnv, chat: string, ar
 }
 
 describe("a copied project's stages are handed the team's rule files", () => {
-  test("a stage asked for on its own before any work starts", () => {
+  for (const harness of ["claude", "codex"] as const) {
+    test(`${typedHarnessName(harness)}, set up as the guide says: every stage names team.md and project.md, and the graph reads as current`, () => {
+      const env = gitMachine();
+      const project = freshCopy(harness, env);
+      expect(existsSync(join(project, MEMORY, "team.md"))).toBe(false);
+      expectReleaseRules(project, harness);
+      const check = engine(project, harness, ["graph", "compile", "--check"], env);
+      expect(check.status, check.out).toBe(0);
+    });
+  }
+
+  test("a stage asked for on its own before any work starts, and is handed no rule from the team's files yet", () => {
     const env = gitMachine();
     const project = freshCopy("claude", env);
     startChat(project, env, CHAT_A);
@@ -343,6 +354,22 @@ describe("a copied project's stages are handed the team's rule files", () => {
     const step = stepWithRules(project, env, CHAT_A, ["next", "--stage", "requirements-analysis", "--single"]);
     expect(step.kind, step.out).not.toBe("error");
     expect(step.stage, step.out).toBe("requirements-analysis");
+    expect(step.text).not.toContain("# Team-Level Rules");
+    expect(step.text).not.toContain("# Project-Level Rules");
+    expect(existsSync(join(project, MEMORY, "team.md"))).toBe(false);
+  });
+
+  test("after the first piece of work, a deleted team.md stops the stage with the line to put it back", () => {
+    const env = gitMachine();
+    const project = freshCopy("claude", env);
+    startWorkWithRules(project, "claude", env);
+    rmSync(join(project, MEMORY, "team.md"));
+    startChat(project, env, CHAT_A);
+    const result = engine(project, "claude", ["orchestrate", "next"], chatEnv(env, project, CHAT_A));
+    const step = JSON.parse(result.stdout.trim()) as { kind: string; message?: string };
+    expect(step.kind, result.out).toBe("error");
+    expect(step.message).toContain('Cannot load required stage rule "aidlc/spaces/default/memory/team.md"');
+    expect(step.message).toContain("Put the file back (for example `git checkout -- aidlc/spaces/default/memory/team.md` when the project tracks it)");
   });
 
   for (const [harness, extra] of [["claude", []], ["claude", ["--yes"]], ["codex", []]] as const) {
