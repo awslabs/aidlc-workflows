@@ -587,6 +587,29 @@ describe("a team member's clone of the home's workspace", () => {
     expect(ready.change_notices ?? []).toEqual([]);
   });
 
+  // A Unit another teammate pushed, seen from a clone with no build of it: where this clone has the Unit's
+  // repositories, the merge is read and said; where it has none, the row stays as it is.
+  test("a Unit someone else pushed, seen from another clone: waiting to be merged, then merged, where the clone can read it", () => {
+    const { home, alice, record } = refundsTakenHere();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const erin = cloneOf(home.remote, "erin");
+    for (const repo of ["checkout-api", "billing"]) cloneCode(home.hosts[repo], erin, repo, "erin");
+    const waiting = offerText(String(next(erin, { ...ENV, AIDLC_SESSION_OVERRIDE: "erin-pushed" }).question));
+    expect(waiting).toContain(" alice built refunds in the payments space and has pushed it; it is waiting to be merged. ");
+    expect(waiting).not.toContain("alice is building refunds");
+    for (const repo of ["checkout-api", "billing"]) mergeOnHost(home.hosts[repo], "refunds", "merge");
+    for (const repo of ["checkout-api", "billing"]) git(join(erin, repo), ["fetch", "-q", "origin"]);
+    const merged = offerText(String(next(erin, { ...ENV, AIDLC_SESSION_OVERRIDE: "erin-merged" }).question));
+    expect(merged).toContain(" refunds is merged (alice built it in the payments space).");
+    expect(merged).not.toContain("alice is building refunds");
+    // A clone with none of the Unit's repositories cannot read the merge: its row is as before.
+    const dana = cloneOf(home.remote, "dana");
+    inSpace(dana, "data");
+    const unread = next(dana);
+    expect(offerText(String(unread.question ?? unread.narration))).toContain(" alice is building refunds in the payments space.");
+  });
+
   // Both Units it waits on pushed, each by its own taker: the early start is built on both branches.
   test("a Unit waiting on two Units others built and pushed: its early start is built on both pushed branches", () => {
     const both = DEPENDENCIES.replace("depends_on: [refunds]", "depends_on: [refunds, checkout-ui]");
