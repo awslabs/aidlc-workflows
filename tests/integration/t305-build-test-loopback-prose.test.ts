@@ -317,7 +317,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
       "the jump establishes a new exact stage-attempt `Run floor`\nboundary token (`<event>:<timestamp>#<ordinal>`",
     );
     expect(LOOPBACK_PROTOCOL).toContain("prior-attempt rows no longer count and all units\nre-dispatch by default");
-    expect(LOOPBACK_PROTOCOL).toContain("after\n`prepare`, run\n`check <unit> --check-cmd");
+    expect(LOOPBACK_PROTOCOL).toContain("after\n`prepare`, run\n`check <unit>` on every unit\nFIRST.");
     expect(LOOPBACK_PROTOCOL).toContain(
       "A unit already green needs no builder turn, but before putting it in\n`finalize --claimed`, dispatch code-generation's reviewer",
     );
