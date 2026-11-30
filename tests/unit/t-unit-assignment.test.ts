@@ -1770,6 +1770,28 @@ describe("the share at the lead's project, with a Unit's code built in its own r
     expect(question).not.toContain("AI-DLC's record");
   });
 
+  // No thin slice first: the plan names no walking skeleton, so only the Unit
+  // that waits on refunds waits for its code to be in main, as the board says.
+  test("a Unit that waits on the code built here: the share question and its line say it can be taken once that code is in main", () => {
+    const home = makeHome({ repos: {} });
+    chooseTeams(home.dir);
+    expect(stateOf(home.dir)).toContain("- **Skeleton Stance**: off");
+    builtHere(home.dir);
+    const onMain = String(next(home.dir).question).split("\n\n")[0];
+    expect(onMain).toEndWith("and push that on its own branch for a pull request. reporting can be taken once refunds is in main.");
+    expect(onMain).not.toContain("The other Units wait on");
+
+    const off = makeHome({ repos: {} });
+    chooseTeams(off.dir);
+    builtHere(off.dir);
+    git(off.dir, ["checkout", "-q", "-b", "my-work"]);
+    const step = next(off.dir);
+    expect(String(step.question).split("\n\n")[0]).toEndWith("I wouldn't push my-work. reporting can be taken once refunds is in main.");
+    const line = String(pick(off.dir, step, "Share the plan, commit refunds here").notice);
+    expect(line).toContain("committed on my-work and not pushed: push my-work and get it merged your usual way. reporting can be taken once refunds is in main.");
+    expect(line).not.toContain("The other Units wait on");
+  });
+
   test("a Unit added after the share: the share again commits the plan here, AI-DLC's notes on the work, on main and on a branch of the lead's own", () => {
     const home = makeHome({ repos: {} });
     chooseTeams(home.dir);

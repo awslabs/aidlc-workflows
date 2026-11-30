@@ -262,6 +262,38 @@ describe("with a thin slice first, on a branch of the lead's own, the share says
   });
 });
 
+// With no thin slice first the plan names no walking skeleton: code built here
+// before the first share holds back only the Units that wait on it.
+describe("Skeleton Stance off, a Unit built at the lead's project before the first share", () => {
+  const UNITS = "# Unit dependencies\n\n```yaml\nunits:\n" +
+    "  - name: refunds\n    kind: service\n    depends_on: []\n" +
+    "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
+    "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
+  const atBuildAndTest = (d: Directive): boolean =>
+    (d.kind === "run-stage" && (d as { stage?: string }).stage === "build-and-test") || /verification-command/.test(JSON.stringify(d));
+
+  test("nothing waits on it, so neither the share question nor its line says that the other Units wait on it", () => {
+    const home = makeHome({ repos: {}, dependencies: UNITS });
+    expect(readFileSync(seededStateFile(home.dir), "utf-8")).toContain("- **Skeleton Stance**: off");
+    leadsChat(home.dir, { until: atBuildAndTest, codeRepo: () => undefined });
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    const onMain = String(next(home.dir).question ?? "").split("\n\n")[0];
+    expect(onMain).toContain("I'd also commit checkout-ui's code,");
+    expect(onMain).toEndWith("and push that on its own branch for a pull request.");
+    expect(onMain).not.toContain("wait on checkout-ui");
+    git(home.dir, ["checkout", "-q", "-b", "my-work"]);
+    clearEngineAskMark(home.dir, teamHandoverMarkName("share", "plan"));
+    const off = String(next(home.dir).question ?? "").split("\n\n")[0];
+    expect(off).toStartWith("This checkout is on my-work, not main.");
+    expect(off).toEndWith("I wouldn't push my-work.");
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    const line = String(shared.json?.notice);
+    expect(line).toContain("committed on my-work and not pushed: push my-work and get it merged your usual way.");
+    expect(line).not.toContain("wait on checkout-ui");
+  });
+});
+
 describe("a Unit the lead's project builds reads where its Unit Progress has it", () => {
   test("built through their gates, refunds and reporting read done, and reporting never waits on refunds", () => {
     const { home } = leadKeepsTwo();
