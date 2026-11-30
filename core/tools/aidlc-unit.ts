@@ -16043,13 +16043,21 @@ export function pastUnitStages(stateContent: string): { at: string; back: string
 
 // The work is past Unit stages that the move past them kept open (its jump row's `Unit Work: kept`): a team's result
 // is recorded on whichever step the lead's checkout runs then (routeNext), never held until the work is back on them.
+// The latest jump that decides it is one that kept them, or one into or before them; a jump that stays past them and
+// keeps nothing (a redo of a later stage, a move back to one) leaves them as the move left them.
 export function unitStagesKeptPast(projectDir: string, stateContent: string): boolean {
   if (pastUnitStages(stateContent) === null) return false;
-  let last: AuditShardEvent | undefined;
-  for (const row of readAuditShardEvents(projectDir)) {
-    if (row.event === "STAGE_JUMPED" && (last === undefined || row.timestamp >= last.timestamp)) last = row;
+  const order = loadStageGraph().map((stage) => stage.slug);
+  const lastUnit = Math.max(...unitMajorConstructionStageSlugs(getField(stateContent, "Scope") ?? "", "", true).map((slug) => order.indexOf(slug)));
+  const jumps = readAuditShardEvents(projectDir).filter((row) => row.event === "STAGE_JUMPED")
+    .sort((a, b) => (a.timestamp === b.timestamp ? a.shardIndex - b.shardIndex || a.pos - b.pos : a.timestamp < b.timestamp ? -1 : 1));
+  let kept = false;
+  for (const row of jumps) {
+    const target = order.indexOf(auditBlockField(row.block, "Target") ?? "");
+    if (target !== -1 && target <= lastUnit) kept = false;
+    else if (auditBlockField(row.block, "Unit Work") === "kept") kept = true;
   }
-  return last !== undefined && auditBlockField(last.block, "Unit Work") === "kept";
+  return kept;
 }
 
 // Why a team's result back here is not recorded yet, for the step.
