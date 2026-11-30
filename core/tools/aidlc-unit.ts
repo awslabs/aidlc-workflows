@@ -15266,10 +15266,17 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
     }
   }
   const fromHost = plan.filter((entry) => entry.hostAhead);
+  // The person's words for what came in: the branch by its own name ("the
+  // latest main"), and the repository named unless it is the workspace's own
+  // alone, as the push line says it.
+  const alone = new Set(plan.map((entry) => entry.repo)).size === 1 && plan[0].repo === ".";
+  const inRepo = (name: string): string => (alone ? "" : ` in ${name}`);
+  const branchOf = (entry: { remote: string; into: string }): string =>
+    entry.into.startsWith(`${entry.remote}/`) ? entry.into.slice(entry.remote.length + 1) : entry.into;
   for (const entry of plan.filter((each) => !each.hostAhead)) {
     const { dir, name, into } = entry;
     if (entry.step === "level") {
-      lines.push(`${unit} already has ${into}'s changes to its files in ${name}; nothing was merged or pushed.`);
+      lines.push(`${unit} already has the latest ${branchOf(entry)}'s changes${inRepo(name)}, so there was nothing to bring in or push.`);
       continue;
     }
     const before = git(dir, ["rev-parse", "--short", `refs/remotes/${entry.remote}/${branch}`]).stdout.trim();
@@ -15282,13 +15289,14 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
         (alone ? "If it is the merge's message, tell me the one to use, and I will merge with that and push again." : "Say when to push again."));
     }
     // A merge already on the branch here (theirs, or one made here whose push was refused) is pushed as it is.
-    lines.push(entry.step === "push" ? `Pushed ${unit} in ${name}, with ${into} merged into it.` : `Merged ${into} into ${unit} in ${name} and pushed ${unit}.`);
+    lines.push(entry.step === "push" ? `The latest ${branchOf(entry)} was already in ${unit}${inRepo(name)}, so I only pushed it.`
+      : `I brought the latest ${branchOf(entry)} into ${unit}${inRepo(name)} and pushed it.`);
   }
   // Brought in from the host's branch: the push itself goes on from here, so
   // its result is sent as after any push, with these lines said first.
   if (fromHost.length > 0) {
     const merged = fromHost.filter((entry) => entry.step === "merge" || entry.step === "finish")
-      .map((entry) => `Merged ${entry.into} into ${unit} in ${entry.name}.`);
+      .map((entry) => `${unit}${inRepo(entry.name)} had newer changes that were not on this computer yet, so I brought them in first.`);
     const back = putBack().trim();
     pushUnit([], pd, { lines: [...merged, ...lines, ...(back === "" ? [] : [back])], moved });
     for (const entry of waitsForHost) {
