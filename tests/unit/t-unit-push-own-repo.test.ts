@@ -19,6 +19,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { auditBlockField, noteEngineAskMark, personRepliedAfter, readAuditShardEvents, readUnitSourceSnapshot, sourcePathKey, engineAskMark } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { bringBranchLevel, unitBranchInTheWay, workToCommit } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { unitsStillOpenLine } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { namesRepoOfItsOwn } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import { AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
@@ -1283,6 +1284,18 @@ describe("a Unit on the workspace's own repository", () => {
     expect(tipOn(home.remote, "refunds")).toBe(git(alice, ["rev-parse", "refunds"]));
     expect(spawnSync("git", ["merge-base", "--is-ancestor", mainTip, "refs/heads/refunds"], { cwd: home.remote }).status).toBe(0);
     expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
+  });
+
+  // In team work through the lead's plan a claim's owner is the space it was
+  // taken in, and the default space is named by no word.
+  test("the line of the Units still open names a Unit taken in the default space with no bracket, and one taken in a team's space with it", () => {
+    const home = oneRepoTeams();
+    builtHere(cloneOf(home.remote, "alice"), "refunds", "refunds.ts");
+    const took = takeIn("default", ["checkout-ui", ...fromHome(home)], cloneOf(home.remote, "bea"));
+    expect(took.status, took.out).toBe(0);
+    // The lead's look fetches the teams' claims.
+    expect(run(UTILITY, ["status"], home.dir).status).toBe(0);
+    expect(unitsStillOpenLine(home.dir)).toBe("Still open on main, and landing as they finish: checkout-ui; refunds (payments); reporting, not taken yet.");
   });
 
   // A pushed Unit is said where it stands from any branch of the clone, the

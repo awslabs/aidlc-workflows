@@ -275,6 +275,18 @@ describe("a lead's main whose team holds a Unit moves on to Build and Test", () 
     expect(rowOf(lead, "alpha")).toBe(alphaRow);
   });
 
+  test("a team that took its Unit under the label default is named with it, as every team is", () => {
+    const { lead, remote } = leadsCheckout();
+    expect(unitVerb(lead, "start", "alpha").status).toBe(0);
+    finish(lead, "alpha");
+    nextDirective(lead);
+    commitAndPush(lead, "the lead's alpha");
+    const claimed = runMergeTool(UNIT, ["claim", "gamma", "--team", "default"], clone(remote, "team-default"));
+    expect(claimed.status, claimed.out).toBe(0);
+    const moved = moveOn(lead);
+    expect(moved.said).toEqual([`${MOVED} Still open on main, and landing as they finish: gamma (default); beta, not taken yet.`]);
+  });
+
   test("the move asked again on the way back into the work says the same, once", () => {
     const { lead } = gammaClaimed();
     const reentry = runMergeTool(ORCH, ["report", "--result", "resumed", "--choice", "jump", "--target", BT], lead);
