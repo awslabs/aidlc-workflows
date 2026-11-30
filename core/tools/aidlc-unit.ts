@@ -7314,7 +7314,7 @@ export function builtHereCode(projectDir: string): { units: string[]; paths: str
 // alone, AI-DLC's record.
 function planShareName(pd: string): string {
   const code = skeletonCodeName(pd);
-  if (code !== null) return `${code.name} and AI-DLC's record`;
+  if (code !== null) return `${code.name} and AI-DLC's notes on the work`;
   const { units } = builtHereCode(pd);
   return planShareWork(pd) === null ? "the plan" : `the plan and ${units.length === 1 ? `${units[0]}'s code` : `the code of ${joinNames(units)}`}`;
 }
@@ -7339,7 +7339,7 @@ export function planToCommit(projectDir: string): boolean {
 export function planShareWords(projectDir: string): string {
   const pd = resolveProjectDir(projectDir);
   const files = planShareWork(pd);
-  return files === null ? "the plan here (AI-DLC's record, nothing else of yours)" : `${planShareName(pd)}, ${files},`;
+  return files === null ? "the plan here (AI-DLC's notes on the work, nothing else of yours)" : `${planShareName(pd)}, ${files},`;
 }
 
 // `branch` brought level with `remote`'s (bringBranchLevel), then this
@@ -7506,7 +7506,7 @@ export function reposCommitOffer(pd: string, unitBuild: boolean): { mark: string
   return {
     mark: teamHandoverMarkName("repos-commit", key),
     key,
-    question: `repos.json now lists ${joinNames(due.names)}. Want me to commit AI-DLC's record in aidlc/, with the list, using this commit message?`,
+    question: `repos.json now lists ${joinNames(due.names)}. Want me to commit AI-DLC's notes on the work, the list included, with the commit message below?`,
   };
 }
 
@@ -8655,14 +8655,14 @@ function shareMain(args: string[], projectDir?: string): void {
       const sharedFirst = planFirst !== null && "said" in planFirst && (codeHere !== null || onMain) && refused.off !== undefined
         ? [planFirst.said,
           ...(codeCommits || committed > 0
-            ? [`${codeCommits && codeHere !== null ? `${codeHere.name} and AI-DLC's record are` : "AI-DLC's record is"} committed on ` +
+            ? [`${codeCommits && codeHere !== null ? `${codeHere.name} and AI-DLC's notes on the work are` : "AI-DLC's notes on the work are"} committed on ` +
               `${refused.off.current} and not pushed: push ${refused.off.current} and get it merged your usual way.`]
             : []),
           ...(codeWaits && codeHere !== null ? [`The other Units wait on ${codeHere.units} until ${codeHere.is === "is" ? "it is" : "they are"} in ${branch}.`] : [])].join(" ")
         : null;
       const notShared = sharedFirst !== null || refused.off === undefined ? null : planNotSharedByThis(pd);
       const committedHere = refused.off === undefined ? null
-        : `This checkout is on ${refused.off.current}, not ${branch}, so AI-DLC's record of this work is committed here and nothing is pushed.`;
+        : `This checkout is on ${refused.off.current}, not ${branch}, so AI-DLC's notes on the work are committed here and nothing is pushed.`;
       // A plan already shared as its own ref: nothing to say of it, and it never waits for this branch.
       const planShared = committedHere !== null && sharesPlanRef(pd) && planUnitsKept(pd) !== null;
       console.log(JSON.stringify({
@@ -13025,7 +13025,7 @@ export function resultWaitsLine(unit: string, repo: string): string {
 // not put again until a push, so it shows the message the push will carry.
 export function notPushedYetLine(unit: string, held: { text: string } | null): string {
   return `${unit} is built and approved, and not pushed yet. Do you want me to push it now` +
-    (held === null ? "?" : `, with this commit message?\n\n${held.text}`);
+    (held === null ? "?" : `, with the commit message below?\n\n${held.text}`);
 }
 
 // That line in both its forms as the project holds them now.
@@ -13916,7 +13916,7 @@ function practicesLeftOut(pd: string, unit: string): string[] {
 // (resultAtTip leaves the record out). The line to say; nothing new to send
 // says nothing.
 function sendBuildRecord(pd: string, remote: string, branch: string, unit: string, given: string | null): { line: string | null; went: boolean } {
-  const notSent = (said: string) => ({ line: `AI-DLC's record of ${unit} did not go with it: ${gitSaid(said).replace(/([^.!?])$/, "$1.")}`, went: false });
+  const notSent = (said: string) => ({ line: `AI-DLC's notes on the work did not go with it: ${gitSaid(said).replace(/([^.!?])$/, "$1.")}`, went: false });
   const paths = buildRecordPaths(pd);
   // Git keeps none of it (aidlc/ kept out of git): no commit to make, and nothing to say.
   if (paths.length === 0) return { line: null, went: false };

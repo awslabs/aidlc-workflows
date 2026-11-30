@@ -6386,7 +6386,7 @@ function teamShareOffer(
   return teamHandoverAsk(projectDir, {
     handovers: ["share"],
     marks: [mark],
-    question: `${plural} I'd ${work === null ? "" : `commit ${work} with this commit message and `}` +
+    question: `${plural} I'd ${work === null ? "" : `commit ${work} with the commit message below and `}` +
       (way === "pull request"
         ? `push the plan on its own branch for a pull request, so anyone can take a Unit once it is in ${target.branch}, `
         : `push ${target.branch} to ${target.remote}, so anyone can take a Unit `) +
@@ -6520,13 +6520,13 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
         handovers: ["share"],
         marks: [hereMark],
         question: `${refused.reason} Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}; ` +
-          `everyone who can read ${place.repo} can read it. I'd also commit ${files === null ? "" : `${code.name}, ${files}, and `}AI-DLC's record here ` +
-          `on ${here}, using this commit message; I would not push ${here}.` +
+          `everyone who can read ${place.repo} can read it. I'd also commit ${files === null ? "" : `${code.name}, ${files}, and `}AI-DLC's notes on the work ` +
+          `here on ${here}, with the commit message below; I wouldn't push ${here}.` +
           (waits ? ` The other Units wait on ${code.units} until ${code.is === "is" ? "it is" : "they are"} in ${refused.off.branch}.` : "") +
           `\n\n${message.text}`,
         choices: [{
-          label: `Share the plan, commit ${files === null ? "AI-DLC's record" : code.units} here`,
-          detail: `One push to ${place.repo} with your own git; ${files === null ? "AI-DLC's record is" : `${code.name} and AI-DLC's record are`} ` +
+          label: `Share the plan, commit ${files === null ? "AI-DLC's notes" : code.units} here`,
+          detail: `One push to ${place.repo} with your own git; ${files === null ? "AI-DLC's notes on the work are" : `${code.name} and AI-DLC's notes on the work are`} ` +
             `committed on ${here}, which is not pushed.`,
           command: `${aidlcInvocation()} unit share --plan${message.flag}`,
         }],
@@ -6537,7 +6537,7 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
     return teamHandoverAsk(projectDir, {
       handovers: ["share"],
       marks: [hereMark],
-      question: `${refused.reason} Want me to commit the plan here with this commit message, so you can push it on a branch and get ` +
+      question: `${refused.reason} Want me to commit the plan here with the commit message below, so you can push it on a branch and get ` +
         `it merged your usual way?\n\n${message.text}`,
       choices: [{
         label: "Commit the plan here",
@@ -6568,7 +6568,7 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
     handovers: ["share"],
     marks: [mark],
     question: `${said} Share the plan now? I'd commit ${planShareWords(projectDir)} ` +
-      `${message === null ? "" : "with this commit message "}` +
+      `${message === null ? "" : "with the commit message below "}` +
       `and ${byPullRequest ? "push it on its own branch for a pull request" : `push ${target.branch} to ${target.remote}`}` +
       `, so anyone can take a Unit ` +
       `${byPullRequest ? `once it is in ${target.branch}, ` : ""}by opening their own clone and running ${entrySkillInvocation()}.` +
@@ -6610,7 +6610,7 @@ function skeletonShareOffer(
     marks: [mark],
     question: `Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}; ` +
       `everyone who can read ${place.repo} can read it. I'd also commit ${files === null ? "" : `${code.name}, ${files}, and `}AI-DLC's ` +
-      "record, using this commit message, and " +
+      "notes on the work, with the commit message below, and " +
       // After a push to main it has the code, so only the pull request's form says what waits.
       (way === "direct push" ? `push ${target.branch} to ${target.remote}.`
         : `push that on its own branch for a pull request. The other Units wait on ${code.units} until ` +
@@ -6622,7 +6622,7 @@ function skeletonShareOffer(
       command: `${aidlcInvocation()} unit share --plan${message.flag}`,
     }, {
       label: `Share the plan, ${code.units} by pull request`,
-      detail: `Pushes the plan to ${place.repo}, and puts ${code.name} and AI-DLC's record on its own branch, ${planBranchOffered(projectDir)}, ` +
+      detail: `Pushes the plan to ${place.repo}, and puts ${code.name} and AI-DLC's notes on the work on its own branch, ${planBranchOffered(projectDir)}, ` +
         `with the host's link for the pull request; you work on that branch until it is merged; ${target.branch} stays as it is.`,
       command: `${aidlcInvocation()} unit share --branch --plan${message.flag}`,
     }),
@@ -6844,7 +6844,7 @@ function teamPushOffer(projectDir: string): AskDirective | PrintDirective | null
     handovers: ["push"],
     marks: fresh.map((row) => teamHandoverMarkName("push", row.commit.slice(0, 12))),
     question: `Push ${target.branch} to ${target.remote} now so everyone else sees ${units.join(" and ")} landed?` +
-      (message === null ? "" : ` I'd commit ${work} first, with this commit message.\n\n${message.text}`),
+      (message === null ? "" : ` I'd commit ${work} first, with the commit message below.\n\n${message.text}`),
     choices: [{
       label: `Push ${target.branch}`,
       detail: `${work === null ? "Pushes" : "Commits, then pushes"} ${target.branch} to ${target.remote} as a plain push; ` +
@@ -11234,7 +11234,7 @@ function unitPushAsk(projectDir: string, stateContent: string | null): AskDirect
         {
           label: "Send it again",
           detail: record === null ? `Nothing new is committed; the result goes to ${unit}'s record in ${repo}.`
-            : `The result is sent to ${repo} again; once ${repo} takes it, AI-DLC's record of ${unit} goes in a commit of its own${record.space}.`,
+            : `The result is sent to ${repo} again; once ${repo} takes it, AI-DLC's notes on the work go in a commit of their own${record.space}.`,
           command: `${unitTool} push`,
         },
         { label: "Not now", detail: `Its record in ${repo} has no result until you send it.`, command: `${unitTool} push --later` },
@@ -11282,8 +11282,8 @@ function unitPushAsk(projectDir: string, stateContent: string | null): AskDirect
   const finishing = toFinish.length > 0;
   const detail = finishing
     ? "The merge is finished first, with your git; then only the files its Code Generation wrote" +
-      `${record === null ? "," : `, and AI-DLC's record of ${unit} in a commit of its own${record.space};`} nothing else of yours.`
-    : `Only the files its Code Generation wrote${record === null ? "" : `, then AI-DLC's record of ${unit} in a commit of its own${record.space}`}; ` +
+      `${record === null ? "," : `, and AI-DLC's notes on the work in a commit of their own${record.space};`} nothing else of yours.`
+    : `Only the files its Code Generation wrote${record === null ? "" : `, then AI-DLC's notes on the work in a commit of their own${record.space}`}; ` +
       "nothing else of yours is committed.";
   const verb = finishing ? "Finish the merge and push" : "Push";
   const finishFlag = `${finishing ? " --finish-merge" : ""}${ownBranch !== null ? ` --branch ${shellArg(ownBranch)}` : ""}`;
@@ -11304,7 +11304,7 @@ function unitPushAsk(projectDir: string, stateContent: string | null): AskDirect
     response_route: "command",
     question: `${unit} is built and you approved it.${changed}${several}${merging}${refused} ` +
       `${finishing ? "Finish the merge, then commit" : "Commit"} its changes on ` +
-      `branch ${branch} in ${names.length > 1 ? "each" : "it"} and push ${names.length > 1 ? "them" : "it"}, with this commit message?` +
+      `branch ${branch} in ${names.length > 1 ? "each" : "it"} and push ${names.length > 1 ? "them" : "it"}, with the commit message below?` +
       `\n\n${message.text}`,
     choices: [
       ...pushes,
