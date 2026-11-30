@@ -14449,8 +14449,9 @@ function cutMessageStep(shape: ParsedFlags, message: StoredMessage, reply: boole
 // typed, so it always says where their flags go; a shortcut's own arguments stay
 // on that step's command, and anything else the agent put after
 // `--entry` is the command there instead (`main`). One plain message on record
-// goes on itself: a reply while a plan or routing question waits, or while work
-// here is in progress and none is selected, which routeNext reads only as
+// goes on itself: a reply while a plan or routing question waits, while work
+// here is in progress and none is selected, or while a plan is shared in this
+// clone's own repository (planSharedHere), which routeNext reads only as
 // words with no `--` mark, and a request file always adds one. It goes on as
 // the one argument the agent would have passed, and only whole, so a message
 // the record cut keeps the step. Returns the step, the bare `next`, or the

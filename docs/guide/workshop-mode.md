@@ -821,7 +821,7 @@ no folder of the lead's and no remote are added.
 
 When your Unit's last stage is approved, AI-DLC offers the push: "Refunds is
 built and you approved it. It changed checkout-api and billing. Commit its
-changes on branch refunds in each and push them, with this commit message?",
+changes on branch refunds in each and push them, with the commit message below?",
 followed by the message. The agent drafts it first in the style the repos' own
 commits follow (their recent commits, a commitlint config or a contributing
 guide), or leaves `<unit>: <work>` when that fits; say the message you want and
