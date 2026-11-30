@@ -22,8 +22,8 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { seedBoltDagBatches, seededStateFile } from "../harness/fixtures.ts";
 import {
-  CHECK, cleanupCheckpointFixtures, fixture, humanChoice, nextDirective, prepare, reviewRevisedSource, runCheckpointTool,
-  STAGE, swarm, writeUnitSource,
+  CHECK, cleanupCheckpointFixtures, fixture, humanChoice, ISOLATED_GIT_ENV, nextDirective, plan, prepare,
+  reviewRevisedSource, runCheckpointTool, STAGE, swarm, writeUnitSource,
 } from "../harness/swarm-checkpoint.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
@@ -86,6 +86,38 @@ function unbindable(pd: string): void {
     const path = join(dir, name);
     writeFileSync(path, readFileSync(path, "utf-8").replace(/(\*\*Source Baseline\*\*: )sha256:[0-9a-f]+/g, "$1unbindable"));
   }
+}
+
+// The start snapshot changed by hand, or a folder in its place; its own bytes,
+// by path, to compare after.
+function damage(pd: string, way: "changed" | "folder"): Map<string, Buffer> {
+  const kept = new Map(baselines(pd).map((path) => [path, readFileSync(path)]));
+  for (const path of kept.keys()) {
+    if (way === "changed") writeFileSync(path, "workspace\nnot the listing it was\n");
+    else {
+      rmSync(path);
+      mkdirSync(path);
+    }
+  }
+  return kept;
+}
+
+// The restart `/aidlc --stage code-generation` runs (the jump it names), the
+// step after it, and the same merge again: the steps of the loop a damaged
+// start snapshot held a person in.
+function restartThenMerge(pd: string) {
+  const asked = ok(runCheckpointTool(pd, "tools/aidlc-orchestrate.ts", ["next", "--stage", STAGE, "--project-dir", pd]));
+  const jump = /aidlc-jump\.ts (execute [^`]+)`/.exec(asked.out);
+  expect(jump, asked.out).not.toBeNull();
+  const restarted = runCheckpointTool(pd, "tools/aidlc-jump.ts", [...jump![1].split(" "), "--project-dir", pd]);
+  const next = nextDirective(pd) as { kind: string; ask_type?: string };
+  const again = land(pd, "alpha");
+  return {
+    restarted: restarted.code,
+    next: `${next.kind}${next.ask_type ? ` ${next.ask_type}` : ""}`,
+    start: currentStageSourceBaseline(pd, STAGE, true).state,
+    heldAgain: again.err.includes("no usable snapshot"),
+  };
 }
 
 function land(pd: string, unit: string): Run {
@@ -236,6 +268,42 @@ describe("the record is here but does not match, or could not be taken", () => {
     expect(said([refused, ...runs])).toBe(1);
   });
 
+  // Nothing changed since the snapshot was taken, so the restart's snapshot
+  // belongs at the damaged one's own address: it is put back, the new attempt
+  // asks for its plans again, sets the earlier attempt's Units aside, builds
+  // them again, and the batch lands with the check and the stage completes.
+  for (const way of ["changed", "folder"] as const) {
+    test(`strict: over a ${way} snapshot with nothing changed since, the restart works and the stage completes`, () => {
+      const pd = converged("strict");
+      const kept = damage(pd, way);
+      expect(land(pd, "alpha").code).toBe(1);
+      expect(restartThenMerge(pd)).toEqual({ restarted: 0, next: "ask plan-approval", start: "ready", heldAgain: false });
+      for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
+      for (const unit of UNITS) plan(pd, unit, "restart");
+      humanChoice(pd, "approve all", "restart-plans");
+      ok(runCheckpointTool(pd, "tools/aidlc-log.ts", [
+        "answer", "--stage", STAGE, "--checkpoint", "plan-approval", "--details", "Approve all", "--project-dir", pd,
+      ], undefined, { ...ISOLATED_GIT_ENV, AIDLC_SESSION_OVERRIDE: "restart-plans" }));
+      expect(nextDirective(pd)).toMatchObject({ kind: "invoke-swarm", plan_approval: { status: "approved" } });
+      for (const unit of UNITS) {
+        ok(runCheckpointTool(pd, "tools/aidlc-bolt.ts", [
+          "abort", "--name", unit, "--slug", boltSlugForUnit(unit), "--reason", "Code Generation restarted", "--discard",
+          "--project-dir", pd,
+        ]));
+      }
+      ok(prepare(pd, UNITS));
+      for (const unit of UNITS) {
+        writeUnitSource(pd, unit, 3);
+        ok(swarm(pd, ["check", unit]));
+        reviewRevisedSource(pd, unit);
+      }
+      ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+      const runs = landsAndCompletes(pd);
+      expect(said(runs)).toBe(0);
+      expect(unchecked(pd)).toHaveLength(0);
+    });
+  }
+
   test("off: a record that could not be taken lands with the one line, and the stage completes", () => {
     const pd = converged("off");
     unbindable(pd);
@@ -292,6 +360,15 @@ describe("the team holds strict in the project's memory", () => {
     lockIn(pd, "project", null);
     const runs = landsAndCompletes(pd);
     expect(runs[0].err).toContain(`note: ${LINE}`);
+  });
+
+  test("off underneath, a changed record with nothing changed since: the restart works there too", () => {
+    const pd = converged("off (from scope feature)");
+    lockIn(pd, "team", "strict");
+    const kept = damage(pd, "changed");
+    expect(stopped(land(pd, "alpha"))).toContain("aidlc/spaces/default/memory/team.md");
+    expect(restartThenMerge(pd)).toEqual({ restarted: 0, next: "ask plan-approval", start: "ready", heldAgain: false });
+    for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
   });
 
   test("strict underneath, no record taken: the stop names team.md and the restart, and the go-ahead lands it once it changes", () => {
