@@ -53,7 +53,9 @@ import {
   ticketKeyRule,
   sharePlan,
   planFrom,
+  inSpace,
 } from "../harness/team-build.ts";
+import { cleanupTestProject, createOrchestrationTestProject, runOrchestrateNext } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 // AI-DLC never says what a teammate sees: a team's record in aidlc/ is the team's to share.
@@ -190,6 +192,63 @@ describe("the push", () => {
     expect(said, JSON.stringify(step).slice(0, 800)).toContain("I pushed refunds on its own branch in checkout-api and billing;");
     expect(said).not.toContain(TEAMMATES_SEE);
     expect(JSON.stringify(next(alice, chat))).not.toContain("I pushed refunds");
+  });
+
+  // A teammate's last push while the plan is still open: the step after it
+  // says their own work is done, never that the lead's plan is.
+  test("a Unit's push with nothing left to start: the step after it says their work is finished, never that the plan is", () => {
+    const waitsOnCheckout = "# Unit dependencies\n\n```yaml\nunits:\n" +
+      "  - name: refunds\n    kind: service\n    depends_on: []\n" +
+      "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
+      "  - name: reporting\n    kind: service\n    depends_on: [checkout-ui]\n```\n";
+    const { hosts, home, alice, record } = refundsTakenInClone(undefined, waitsOnCheckout);
+    const bob = cloneOf(home.remote, "bob");
+    for (const [name, host] of Object.entries(hosts)) cloneCode(host, bob, name, "bob");
+    inSpace(bob, "web");
+    const bobs = run(UNIT, ["take", "checkout-ui", ...planFrom(home)], bob);
+    expect(bobs.status, bobs.out).toBe(0);
+    codeGenerated(alice, record);
+    finishBuild(record);
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "push-chat" };
+    expect(run(UNIT, ["push"], alice, chat).status).toBe(0);
+    const step = next(alice, chat);
+    expect(step.kind, JSON.stringify(step).slice(0, 800)).toBe("done");
+    expect(step.narration).toBe("Your work is finished and written up.");
+    expect(((step.change_notices ?? []) as string[]).join(" ")).toContain("I pushed refunds on its own branch");
+    // A later look in the same chat says the same end, with the push line said once.
+    const again = next(alice, chat);
+    expect(again.narration).toBe("Your work is finished and written up.");
+    expect(JSON.stringify(again)).not.toContain("I pushed refunds");
+  });
+
+  test("a person's own work with every stage done: the end of the plan, as before", async () => {
+    const lib = await import("../../dist/claude/.claude/tools/aidlc-lib.ts");
+    const tools = join(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools");
+    // The run to its end as complete-workflow leaves it, set directly as a fixture, from no chat.
+    const direct: NodeJS.ProcessEnv = { ...process.env, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" };
+    for (const key of ["AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_THREAD_ID", "KIRO_SESSION_ID"]) delete direct[key];
+    const tool = (name: string, proj: string, args: string[]) => {
+      const res = spawnSync(process.execPath, [join(tools, name), ...args, "--project-dir", proj], { cwd: proj, encoding: "utf-8", env: direct });
+      expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+    };
+    const proj = createOrchestrationTestProject();
+    try {
+      tool("aidlc-utility.ts", proj, ["intent-create", "--scope", "express"]);
+      const intents = join(proj, "aidlc", "spaces", "default", "intents");
+      const state = readFileSync(join(intents, readFileSync(join(intents, "active-intent"), "utf-8").trim(), "aidlc-state.md"), "utf-8");
+      const grid = lib.scopeGridOnProject(lib.loadScopeMapping().express, state);
+      const runs = lib.loadStageGraph().filter((stage) => grid[stage.slug] === "EXECUTE");
+      const last = runs.at(-1)!;
+      tool("aidlc-state.ts", proj, ["checkbox", ...runs.map((stage) => `${stage.slug}=completed`)]);
+      tool("aidlc-state.ts", proj, ["set", `Current Stage=${last.slug}`, "Status=Running", `Lifecycle Phase=${last.phase.toUpperCase()}`,
+        "Next Stage=none", "In Progress=none", `Last Completed Stage=${last.slug}`]);
+      tool("aidlc-state.ts", proj, ["complete-workflow", last.slug]);
+      const step = runOrchestrateNext(join(tools, "aidlc-orchestrate.ts"), proj, [], { cwd: proj, env: direct }).directive as Record<string, unknown>;
+      expect(step.kind, JSON.stringify(step).slice(0, 800)).toBe("done");
+      expect(step.narration).toBe("That is everything on the plan. Your work is finished and written up.");
+    } finally {
+      cleanupTestProject(proj);
+    }
   });
 
   test("a file that held their own uncommitted change when the Unit was taken: only the Unit's change goes, theirs stays theirs", () => {
