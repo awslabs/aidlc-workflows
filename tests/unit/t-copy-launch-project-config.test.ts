@@ -742,3 +742,20 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     expect(p.dotenvSeen()).toBe(false);
   });
 });
+
+// The guide's sentence on these two options names them as a copy's own hooks and commands use them, with every
+// copy tree's own folder in place of .claude.
+test("the install guide names the two options with each copy tree's folder", () => {
+  const guide = readFileSync(join(REPO_ROOT, "docs", "guide", "18-install-and-lifecycle.md"), "utf-8").replace(/\s+/g, " ");
+  const start = guide.indexOf("When you install AI-DLC by copying,");
+  const end = guide.indexOf("stay your project's.", start);
+  const sentence = start >= 0 && end > start ? guide.slice(start, end) : undefined;
+  expect(sentence, "the guide's copy-launch sentence").toBeDefined();
+  expect(sentence).toContain("its own hooks and commands start Bun with two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`");
+  const folders = new Set(readdirSync(join(REPO_ROOT, "dist")).flatMap((tree) => {
+    const root = join(REPO_ROOT, "dist", tree);
+    return existsSync(root) ? readdirSync(root).filter((name) => name.startsWith(".") && existsSync(join(root, name, "tools", "aidlc-bunfig.toml"))) : [];
+  }));
+  expect(folders.size).toBeGreaterThan(1);
+  for (const folder of folders) expect(sentence).toContain(`\`${folder}\``);
+});
