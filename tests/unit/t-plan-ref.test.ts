@@ -34,6 +34,7 @@ import {
   makePlanHomeWithRemote,
   mergeOnHost,
   next,
+  offerText,
   ORCH,
   personsChat,
   type PlanHome,
@@ -43,7 +44,9 @@ import {
   STATE,
   teamWorkspace,
   tempDir,
+  TICKET_HOOK_WORDS,
   TICKET_RULE_WORDS,
+  ticketKeyHook,
   ticketKeyRule,
   UNIT,
   UTILITY,
@@ -1940,27 +1943,60 @@ describe("at the lead's own work whose plan is its own ref, the lines that named
     expect(said(next(home.dir, chat("lead-chat")))).toEqual([]);
   });
 
-  test("a share without --plan on a branch of the lead's own says the plan was not shared by it, with the offer, and hands the agent the command for the yes", () => {
-    const home = makePlanHomeWithRemote();
+  // The lead's home as makePlanHomeWithRemote makes it, teams chosen, committed and pushed, the plan not shared yet.
+  const teamsChosenNotShared = () => {
+    const home = makeHome({ repos: { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") } });
+    const chose = run(STATE, ["set-unit-ownership", "team"], home.dir);
+    expect(chose.status, chose.out).toBe(0);
+    git(home.dir, ["add", "-A"]);
+    git(home.dir, ["commit", "-q", "-m", "teams"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    return home;
+  };
+  const OFF_BRANCH = "This checkout is on my-work, not main, so AI-DLC's record of this work is committed here and nothing is pushed.";
+
+  test("before the plan is shared, a share without --plan on a branch of the lead's own says the plan was not shared by it, with the offer, and hands the agent the command for the yes", () => {
+    const home = teamsChosenNotShared();
     git(home.dir, ["checkout", "-q", "-b", "my-work"]);
     writeFileSync(join(home.dir, "draft.txt"), "mine\n");
     const shared = run(UNIT, ["share"], home.dir);
     expect(shared.status, shared.out).toBe(0);
     const notice = String(shared.json?.notice);
-    expect(notice).toStartWith("This checkout is on my-work, not main, so AI-DLC's record of this work is committed here and nothing is pushed. " +
-      "The plan was not shared by this: I can share it in checkout-api when you say so, or you can run `");
+    expect(notice).toStartWith(`${OFF_BRANCH} The plan was not shared by this: I can share it in checkout-api when you say so, or you can run \``);
     expect(notice).toEndWith(" unit share --plan`.");
     expect(String(shared.json?.step)).toMatch(/When they say yes, run `[^`]* unit share --plan`/);
   });
 
-  test("a share without --plan on main itself commits and pushes only AI-DLC's record, never the person's other changes, and says the plan was not shared by it, with the offer", () => {
+  test("after the plan's share, a share without --plan on a branch of the lead's own says only what it committed there", () => {
     const home = makePlanHomeWithRemote();
+    git(home.dir, ["checkout", "-q", "-b", "my-work"]);
+    writeFileSync(join(home.dir, "draft.txt"), "mine\n");
+    const shared = run(UNIT, ["share"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(String(shared.json?.notice)).toBe(OFF_BRANCH);
+    expect(String(shared.json?.step)).not.toMatch(/When they say yes/);
+  });
+
+  // The person's own work in the tree: app.txt committed and pushed, then changed, and draft.txt new.
+  const theirOwnWork = (home: { dir: string }) => {
     writeFileSync(join(home.dir, "app.txt"), "one\n");
     git(home.dir, ["add", "app.txt"]);
     git(home.dir, ["commit", "-q", "-m", "app"]);
     git(home.dir, ["push", "-q", "origin", "main"]);
     writeFileSync(join(home.dir, "app.txt"), "two\n");
     writeFileSync(join(home.dir, "draft.txt"), "mine\n");
+  };
+  const theirsUncommitted = (home: { dir: string; remote: string }) => {
+    const status = git(home.dir, ["status", "--porcelain", "--", "app.txt", "draft.txt"]);
+    expect(status).toMatch(/^ ?M app\.txt$/m);
+    expect(status).toContain("?? draft.txt");
+    expect(git(home.remote, ["show", "refs/heads/main:app.txt"])).toBe("one");
+    expect(git(home.remote, ["ls-tree", "--name-only", "refs/heads/main", "--", "draft.txt"])).toBe("");
+  };
+
+  test("before the plan is shared, a share without --plan on main itself commits and pushes only AI-DLC's record, never the person's other changes, and says the plan was not shared by it, with the offer", () => {
+    const home = teamsChosenNotShared();
+    theirOwnWork(home);
     const shared = run(UNIT, ["share"], home.dir);
     expect(shared.status, shared.out).toBe(0);
     expect(shared.json?.shared).toBe(true);
@@ -1969,11 +2005,18 @@ describe("at the lead's own work whose plan is its own ref, the lines that named
     expect(notice).toContain("The plan was not shared by this: I can share it in checkout-api when you say so, or you can run `");
     expect(notice).toEndWith(" unit share --plan`.");
     expect(String(shared.json?.step)).toMatch(/When they say yes, run `[^`]* unit share --plan`/);
-    const status = git(home.dir, ["status", "--porcelain", "--", "app.txt", "draft.txt"]);
-    expect(status).toMatch(/^ ?M app\.txt$/m);
-    expect(status).toContain("?? draft.txt");
-    expect(git(home.remote, ["show", "refs/heads/main:app.txt"])).toBe("one");
-    expect(git(home.remote, ["ls-tree", "--name-only", "refs/heads/main", "--", "draft.txt"])).toBe("");
+    theirsUncommitted(home);
+  });
+
+  test("after the plan's share, a share without --plan on main itself commits and pushes only AI-DLC's record and says nothing of the plan", () => {
+    const home = makePlanHomeWithRemote();
+    theirOwnWork(home);
+    const shared = run(UNIT, ["share"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(shared.json?.shared).toBe(true);
+    expect(String(shared.json?.notice ?? "")).not.toContain("The plan was not shared by this");
+    expect(String(shared.json?.step)).not.toMatch(/When they say yes/);
+    theirsUncommitted(home);
   });
 });
 
@@ -2076,5 +2119,111 @@ describe("a stage's documents the lead changed after approving them", () => {
         "Generation finished. Anyone who takes a Unit from now gets them as they are; anyone already building keeps the " +
         "versions they have until you redo Requirements Analysis with your changes.",
     );
+  });
+});
+
+// A live run: the lead answered the share question with "Share it on main,
+// please: commit the plan to main and push it". The agent made the plans
+// branch the question said would not be added, asked her again, and pushed
+// main with its own git. Her words have one recorded step, `unit share --plan
+// --main`: the plan to its place, then AI-DLC's notes on main as a plain share
+// commits and pushes them.
+describe("the lead asks for the plan on main in her own words, on the workspace's own repository", () => {
+  // The lead's own work on the workspace's own repository, teams chosen, the
+  // plan not shared, and her own work in the tree: one file changed, one new.
+  const leadsHome = () => {
+    const home = makeHome({ repos: {} });
+    writeFileSync(join(home.dir, "app.txt"), "one\n");
+    git(home.dir, ["add", "app.txt"]);
+    git(home.dir, ["commit", "-q", "-m", "app"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const chose = run(STATE, ["set-unit-ownership", "team"], home.dir);
+    expect(chose.status, chose.out).toBe(0);
+    writeFileSync(join(home.dir, "app.txt"), "two\n");
+    writeFileSync(join(home.dir, "draft.txt"), "mine\n");
+    return { ...home, main: git(home.remote, ["rev-parse", "refs/heads/main"]) };
+  };
+  const hersUntouched = (home: { dir: string; remote: string }) => {
+    const status = git(home.dir, ["status", "--porcelain", "--", "app.txt", "draft.txt"]);
+    expect(status).toMatch(/^ ?M app\.txt$/m);
+    expect(status).toContain("?? draft.txt");
+    expect(git(home.remote, ["show", "refs/heads/main:app.txt"])).toBe("one");
+    expect(git(home.remote, ["ls-tree", "--name-only", "refs/heads/main", "--", "draft.txt"])).toBe("");
+  };
+  // The step after the share she was offered (`unit share --plan`), for the
+  // steps after hers to match: the lead's home once the plan is shared.
+  const afterOfferedShare = () => {
+    const home = leadsHome();
+    share(home.dir);
+    return next(home.dir);
+  };
+  const stepWords = (step: Record<string, unknown>) =>
+    offerText(String(step.question ?? step.narration ?? "")).replace(/aidlc-team-home-host-[A-Za-z0-9]+/g, "<repo>");
+
+  test("after the plan's share, a plain share of main never says the plan was not shared by it", () => {
+    const home = leadsHome();
+    share(home.dir);
+    const plain = run(UNIT, ["share"], home.dir);
+    expect(plain.status, plain.out).toBe(0);
+    expect(String(plain.json?.notice ?? "")).not.toContain("The plan was not shared by this");
+    expect(String(plain.json?.step)).not.toMatch(/When they say yes/);
+    hersUntouched(home);
+  });
+
+  test("the team's words on its branch still to be read: the reading step comes first, and the share it hands back keeps her main", () => {
+    const home = leadsHome();
+    const team = join(home.dir, "aidlc", "spaces", "default", "memory", "team.md");
+    writeFileSync(team, readFileSync(team, "utf-8").replace("## Way of Working\n", "## Way of Working\n\n`main` is the branch our work merges into.\n"));
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(shared.json?.shared).toBe(false);
+    const step = String(shared.json?.step);
+    expect(step).toContain('read the "Way of Working" section of aidlc/spaces/default/memory/team.md');
+    expect(step).toMatch(/then run `[^`]* unit share --plan --main` again/);
+    expect(git(home.remote, ["for-each-ref", "--format=%(refname)", "refs/aidlc/plans/"])).toBe("");
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+  });
+
+  test("on a branch of her own: the plan is shared, nothing is pushed from her branch, and her next step is the one after the share she was offered", () => {
+    const control = afterOfferedShare();
+    const home = leadsHome();
+    git(home.dir, ["checkout", "-q", "-b", "my-work"]);
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(git(home.remote, ["for-each-ref", "--format=%(refname)", "refs/aidlc/plans/"])).not.toBe("");
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+    expect(git(home.remote, ["for-each-ref", "--format=%(refname)", "refs/heads/my-work"])).toBe("");
+    const notice = String(shared.json?.notice);
+    expect(notice).toStartWith("The plan is shared in ");
+    expect(notice).toContain("AI-DLC's record is committed on my-work and not pushed: push my-work and get it merged your usual way.");
+    expect(notice).not.toContain("its Units can be taken once it is in main");
+    expect(notice).not.toContain("The plan was not shared by this");
+    const after = next(home.dir);
+    expect(stepWords(after), JSON.stringify(after).slice(0, 600)).toBe(stepWords(control));
+  });
+
+  test("a commit her own hook refuses after the plan is shared: the stop says the plan is shared, and her next step is the one after the share she was offered", () => {
+    const control = afterOfferedShare();
+    const home = leadsHome();
+    ticketKeyHook(home.dir);
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).not.toBe(0);
+    expect(shared.out).toContain("The plan is shared in ");
+    expect(shared.out).toContain(TICKET_HOOK_WORDS);
+    expect(git(home.remote, ["for-each-ref", "--format=%(refname)", "refs/aidlc/plans/"])).not.toBe("");
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+    hersUntouched(home);
+    const after = next(home.dir);
+    expect(stepWords(after), JSON.stringify(after).slice(0, 600)).toBe(stepWords(control));
+  });
+
+  test("after the plan's share, a plain share on a branch of her own says only what it committed there", () => {
+    const home = leadsHome();
+    share(home.dir);
+    git(home.dir, ["checkout", "-q", "-b", "my-work"]);
+    const plain = run(UNIT, ["share"], home.dir);
+    expect(plain.status, plain.out).toBe(0);
+    expect(String(plain.json?.notice)).toBe("This checkout is on my-work, not main, so AI-DLC's record of this work is committed here and nothing is pushed.");
+    expect(String(plain.json?.step)).not.toMatch(/When they say yes/);
   });
 });
