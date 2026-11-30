@@ -35,7 +35,7 @@ import type { UnitClaimView } from "../../dist/claude/.claude/tools/aidlc-unit.t
 import { AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seedAidlcMemory } from "../harness/fixtures.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
-import { driveCodeGeneration, teammateTakes } from "../harness/early-start.ts";
+import { driveCodeGeneration, recordOf, teammateTakes } from "../harness/early-start.ts";
 import {
   cleanupTeamBuild,
   cloneCode,
@@ -585,6 +585,40 @@ describe("a team member's clone of the home's workspace", () => {
     expect(ready.ask_type, JSON.stringify(ready)).toBe("unit-take");
     expect((ready.choices as Array<{ label: string }>).map((choice) => choice.label)).toContain("Start reporting");
     expect(ready.change_notices ?? []).toEqual([]);
+  });
+
+  // Both Units it waits on pushed, each by its own taker: the early start is built on both branches.
+  test("a Unit waiting on two Units others built and pushed: its early start is built on both pushed branches", () => {
+    const both = DEPENDENCIES.replace("depends_on: [refunds]", "depends_on: [refunds, checkout-ui]");
+    const { home, alice, record } = refundsTakenHere(undefined, both);
+    const wen = cloneOf(home.remote, "wen");
+    expect(take(wen, "checkout-ui").status).toBe(0);
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const billing = cloneCode(home.hosts.billing, wen, "billing", "wen");
+    mkdirSync(join(billing, "ui"), { recursive: true });
+    writeFileSync(join(billing, "ui", "ui.ts"), "export const ui = 1;\n");
+    const stage = join(recordOf(wen, "default", "checkout-ui"), "construction", "checkout-ui", "code-generation");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "source-manifest.json"),
+      `${JSON.stringify({ stage: "code-generation", unit: "checkout-ui", version: 1, writes: [{ repo: "billing", path: "ui/ui.ts" }] }, null, 2)}\n`);
+    expect(run(UNIT, ["push"], wen).status).toBe(0);
+    const dana = cloneOf(home.remote, "dana");
+    inSpace(dana, "data");
+    const look = next(dana);
+    expect(look.choices).toContainEqual(expect.objectContaining({
+      label: "Start reporting early",
+      detail: "Built on refunds's and checkout-ui's pushed branches, which may still change before they are merged.",
+    }));
+  });
+
+  // Another person's build in this same clone: who builds it, and that it is on this computer.
+  test("another person's build in this clone is said as theirs, on this computer", () => {
+    const { alice } = refundsTakenHere();
+    git(alice, ["config", "user.name", "bob"]);
+    git(alice, ["config", "user.email", "bob@example.test"]);
+    const look = next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "bob-chat" }, ["--units"]);
+    expect(offerText(String(look.question))).toContain(" alice is building refunds in the payments space on this computer. ");
   });
 
   // A Unit that waits on Units others have taken and not pushed yet: what it

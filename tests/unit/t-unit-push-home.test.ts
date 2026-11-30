@@ -166,7 +166,10 @@ describe("at the home", () => {
     const line = `checkout-api has ${squash} "refunds (squashed)" changing every file of refunds; if that is refunds merged, say so.`;
     // Nothing git can read proves it: the team's own look waits for the lead's word too.
     expect(teamMergeSeen(alice, claimPayload(recordHost(home), home.id8, "refunds") as unknown as Parameters<typeof teamMergeSeen>[1])).toBe(false);
-    expect(labels(unitsLook(alice))).toContain("Start reporting early");
+    const look = unitsLook(alice);
+    expect(labels(look)).toContain("Start reporting early");
+    const early = (look.choices as Array<{ label: string; detail?: string }>).find((choice) => choice.label === "Start reporting early");
+    expect(early?.detail).toStartWith("Built on refunds's pushed branch, which may still change before it is merged.");
     const chat = personsChat("t-unit-push-maybe-merged");
     const seen = personsNext(home.dir, chat, "t-unit-push-maybe-merged");
     expect(planWordAt(home, "refunds")?.verdicts).toEqual([
