@@ -1285,6 +1285,40 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
   });
 
+  // A pushed Unit is said where it stands from any branch of the clone, the
+  // person's own as anyone's: the branch it was pushed from is no carry-on of it.
+  test("a person's own pushed Unit, seen from main in the same clone, is said as pushed and then merged, and is never offered to carry on", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    git(alice, ["switch", "-q", "main"]);
+    const labels = (d: Record<string, unknown>): string[] => ((d.choices ?? []) as Array<{ label: string }>).map((c) => c.label);
+    const pushed = next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-pushed-main" }, ["--units"]);
+    expect(String(pushed.question), JSON.stringify(pushed).slice(0, 1500))
+      .toContain("alice built refunds in the payments space and has pushed it; it is waiting to be merged.");
+    expect(labels(pushed)).not.toContain("Carry on refunds");
+    mergeOnHost(home.remote, "refunds", "merge");
+    git(alice, ["fetch", "-q", "origin"]);
+    const merged = next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-merged-main" }, ["--units"]);
+    expect(String(merged.question), JSON.stringify(merged).slice(0, 1500)).toContain("refunds is merged (alice built it in the payments space).");
+    expect(labels(merged)).not.toContain("Carry on refunds");
+  });
+
+  test("a person's own pushed Unit the lead turned down, seen from main, is still theirs to carry on on its branch", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    git(alice, ["switch", "-q", "main"]);
+    const down = run(UNIT, ["turned-down", "refunds", "--repo", planRepoName(home), "--person-words", "the retry logic belongs in the client"], home.dir);
+    expect(down.status, down.out).toBe(0);
+    const look = next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-down-main" }, ["--units"]);
+    const carry = ((look.choices ?? []) as Array<{ label: string; detail?: string }>).find((c) => c.label === "Carry on refunds");
+    expect(carry?.detail, JSON.stringify(look).slice(0, 1500)).toBe("Your build of it, on branch refunds; I switch you there.");
+    expect(String(look.question)).not.toContain("has pushed it");
+  });
+
   // A team's first Unit in a space of its own is pushed and not merged: its
   // space's rules are only on that Unit's branch, so the team's next take,
   // back on main, goes there first.
