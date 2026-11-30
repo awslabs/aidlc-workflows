@@ -49,9 +49,11 @@ or a machine. It does not guess what is safe; it refuses.
 
 ## Steps
 
-Each step is one AI-DLC command, `{{INVOKE}} engine issue-report <step>`, run from the project folder. Its answer
-is JSON; one that names a step by its script (`hide.ts`) means that step. If `aidlc` is not found (an editor opened
-before AI-DLC was installed), use the executable named in `~/.local/share/aidlc/active-executable` (Windows:
+Each step is one AI-DLC command, `{{INVOKE}} engine issue-report <step>`, run from the project folder (the one that
+holds `aidlc/`). A command names a report folder by its path under it, `aidlc/diagnostics/issue-reports/<name>`,
+`<name>` being the last part of the folder a step printed (`20261130-101010`). Its answer is JSON; one that names a
+step by its script (`hide.ts`) means that step. If `aidlc` is not found (an editor opened before AI-DLC was
+installed), use the executable named in `~/.local/share/aidlc/active-executable` (Windows:
 `%LOCALAPPDATA%\aidlc\active-executable`) in its place.
 
 ### 1. When
@@ -65,11 +67,11 @@ window is the last 7 days before the last AI-DLC activity. What they said does n
 ### 2. Collect
 
 Tell them in one line first: "I'll run AI-DLC's diagnostics once. It adds one line to the project's record and
-refreshes AI-DLC's memory copy. It does not change your code." Then run (always pass the project folder — the one that
-holds `aidlc/`; when unsure, the folder open in the tool):
+refreshes AI-DLC's memory copy. It does not change your code." Then run it from the project folder (when unsure, the
+folder open in the tool):
 
 ```bash
-{{INVOKE}} engine issue-report collect --project '<project folder>' [--since <ISO>] [--until <ISO>]
+{{INVOKE}} engine issue-report collect --project . [--since <ISO>] [--until <ISO>]
 ```
 
 Do not pass `--out`: the script picks the folder. It prints a short JSON with `out` (the folder,
@@ -90,7 +92,7 @@ Record each answer: write the version as they gave it to `<out>/local/version-<k
 with your file-writing tool, never in a command (`{ "version": "1.4.13" }`), then run
 
 ```bash
-{{INVOKE}} engine issue-report set-version --out '<out>' --tool <key>
+{{INVOKE}} engine issue-report set-version --out aidlc/diagnostics/issue-reports/<name> --tool <key>
 ```
 
 It accepts only a version-shaped value; when it refuses the value (`not-a-version`), or the person does not know, move
@@ -103,7 +105,7 @@ apostrophe as its own syntax (`[{ "kind": "customer", "name": "<name>" }, …]`,
 `person` or `other`), then run
 
 ```bash
-{{INVOKE}} engine issue-report hide --out '<out>'
+{{INVOKE}} engine issue-report hide --out aidlc/diagnostics/issue-reports/<name>
 ```
 
 When it refuses, correct what it names in the file (`entries` are places in it) and run it again; a name of one
@@ -115,13 +117,13 @@ anyway: each of AI-DLC's words or messages holding the name, or each value holdi
 the team reads less of the run. If they say yes, write only those names to `<out>/local/hide-everywhere.json` and run
 
 ```bash
-{{INVOKE}} engine issue-report hide --out '<out>' --everywhere
+{{INVOKE}} engine issue-report hide --out aidlc/diagnostics/issue-reports/<name> --everywhere
 ```
 
 then collect a new report from this one (the folder it prints in `from`):
 
 ```bash
-{{INVOKE}} engine issue-report collect --from '<from>'
+{{INVOKE}} engine issue-report collect --from aidlc/diagnostics/issue-reports/<name>
 ```
 
 It makes a new folder with the same window, the names already hidden, the versions the person gave and doctor's result
@@ -130,7 +132,7 @@ and from then on use its `out`. If it says `project-not-found`, the project move
 Then remove the earlier folder, which is not sent:
 
 ```bash
-{{INVOKE}} engine issue-report finish --discard --out '<the earlier out>'
+{{INVOKE}} engine issue-report finish --discard --out aidlc/diagnostics/issue-reports/<the earlier name>
 ```
 
 `emptyFolderLeft`: only the empty folder could not be removed (a window or shell has it open); tell the person they can
@@ -143,8 +145,8 @@ again.
 ### 4. Cover, check, hand over
 
 ```bash
-{{INVOKE}} engine issue-report cover --out '<out>'
-{{INVOKE}} engine issue-report check --out '<out>'
+{{INVOKE}} engine issue-report cover --out aidlc/diagnostics/issue-reports/<name>
+{{INVOKE}} engine issue-report check --out aidlc/diagnostics/issue-reports/<name>
 ```
 
 `cover` writes `aidlc-issue-report.md` from `safe.json`: the window, the versions, what the folder holds and what
@@ -162,7 +164,7 @@ and go on only when they say it can go. Do not ask twice.
 Then:
 
 ```bash
-{{INVOKE}} engine issue-report finish --out '<out>'
+{{INVOKE}} engine issue-report finish --out aidlc/diagnostics/issue-reports/<name>
 ```
 
 It runs the same check once more, then deletes `local/` and opens the folder. Pass the same `<out>` collect printed: it
