@@ -306,10 +306,11 @@ export function teamGuardPolicyLock(
 // What the person reads when strict holds the work because the record of where
 // the stage started cannot be read (stageStartUncheckedLine returned null), at
 // stage completion or, with `mergeUnit`, at the first landing: why the check
-// cannot run, then the ways on from there. The landing names no restart over
-// a damaged snapshot; only the landing offers to go ahead without the check
-// (completion's message reaches the person as it is, with no step for the
-// agent), and under the team's lock that offer gives way to where they set it.
+// cannot run, then each way on from there: the restart, which takes the
+// snapshot again (over a damaged one too), and, only at the landing, going
+// ahead without the check (completion's message reaches the person as it is,
+// with no step for the agent); under the team's lock that offer gives way to
+// where they set it.
 export function stageStartHeldLine(
   state: "legacy" | "unbindable" | "invalid" | "missing",
   stage: { name: string; slug: string },
@@ -323,13 +324,10 @@ export function stageStartHeldLine(
     (taken
       ? `I have no usable snapshot of your project from before ${stage.name} started.`
       : `I couldn't take a snapshot of your project before ${stage.name} started.`);
-  const restart = !merge || !taken
-    ? `You can restart ${stage.name} (${entrySkillInvocation()} --stage ${stage.slug}) so I ${taken ? "take a new one" : "can take one"}`
-    : null;
+  const restart =
+    `You can restart ${stage.name} (${entrySkillInvocation()} --stage ${stage.slug}) so I ${taken ? "take a new one" : "can take one"}`;
   const goAhead = merge && options.lock === null;
-  const ways = restart === null
-    ? goAhead ? "Tell me to go ahead without the check for this piece of work and I'll merge it." : ""
-    : goAhead ? `${restart}, or tell me to go ahead without the check for this piece of work.` : `${restart}.`;
+  const ways = goAhead ? `${restart}, or tell me to go ahead without the check for this piece of work.` : `${restart}.`;
   const lock = options.lock === null
     ? ""
     : `Your team set this in ${options.lock.file}; once they change it there, tell me and I'll go ahead without the check.`;

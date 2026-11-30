@@ -36,7 +36,8 @@ const LINE = "I couldn't check whether anything else in your project changed dur
 // agent's step for going ahead without the check.
 const DAMAGED = "I can't merge the alpha Unit yet: your project is set to check first whether anything else in it changed, " +
   "and I can't do that check, because I have no usable snapshot of your project from before Code Generation started. " +
-  "Tell me to go ahead without the check for this piece of work and I'll merge it.";
+  "You can restart Code Generation (/aidlc --stage code-generation) so I take a new one, or tell me to go ahead without " +
+  "the check for this piece of work.";
 const NOT_TAKEN = "I can't merge the alpha Unit yet: your project is set to check first whether anything else in it changed, " +
   "and I can't do that check, because I couldn't take a snapshot of your project before Code Generation started. " +
   "You can restart Code Generation (/aidlc --stage code-generation) so I can take one, or tell me to go ahead without " +
@@ -244,7 +245,7 @@ describe("the record is here but does not match, or could not be taken", () => {
     expect(said(runs)).toBe(1);
   });
 
-  test("strict: a changed record stops naming the way on that works, and Guard Policy relaxed then lands it", () => {
+  test("strict: a changed record stops naming both ways on that work, and Guard Policy relaxed then lands it", () => {
     const pd = converged("strict");
     change(pd);
     const refused = land(pd, "alpha");
@@ -253,8 +254,7 @@ describe("the record is here but does not match, or could not be taken", () => {
     expect(stop).toBe(`[slug=alpha] ${DAMAGED} ${stop.slice(stop.indexOf(GO_AHEAD_STEP))}`);
     expect(stop).toContain(GO_AHEAD_STEP);
     expect(stop.endsWith(SETTER)).toBe(true);
-    // The restart would take a new snapshot under the damaged copy's own name.
-    expect(stop).not.toContain("--stage code-generation");
+    expect(stop).toContain("/aidlc --stage code-generation");
     expect(stop).not.toContain("refusing to merge");
     expect(unchecked(pd)).toHaveLength(0);
     humanChoice(pd, "set guard policy relaxed for this work", "relax");
@@ -354,7 +354,8 @@ describe("the team holds strict in the project's memory", () => {
     expect(stopped(land(pd, "alpha"))).toBe(
       "[slug=alpha] I can't merge the alpha Unit yet: your project is set to check first whether anything else in it " +
         "changed, and I can't do that check, because I have no usable snapshot of your project from before Code " +
-        "Generation started. Your team set this in aidlc/spaces/default/memory/project.md; once they change it there, " +
+        "Generation started. You can restart Code Generation (/aidlc --stage code-generation) so I take a new one. " +
+        "Your team set this in aidlc/spaces/default/memory/project.md; once they change it there, " +
         "tell me and I'll go ahead without the check. If they tell you their team changed it, run the merge again.",
     );
     lockIn(pd, "project", null);
