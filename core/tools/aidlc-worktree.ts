@@ -2433,7 +2433,8 @@ interface Unsynced { records: Buffer[]; names: string[]; gitSaid: string }
 function commitLanding(repoCwd: string, landing: LandingIndex, entries: readonly StagedEntry[], message: string, unsynced: Unsynced): GitResult {
   const env = { GIT_INDEX_FILE: landing.index };
   const commit = runGit(["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-m", message], repoCwd, env);
-  const after = commit.ok ? "HEAD" : runGit(["write-tree"], repoCwd, env).stdout.trim();
+  // The landing's own index after the commit holds what a post-commit hook staged, too.
+  const after = runGit(["write-tree"], repoCwd, env).stdout.trim() || (commit.ok ? "HEAD" : "");
   const hooked = after ? gitBytes(["diff-tree", "-r", "-z", "--no-renames", landing.tree, after], repoCwd) : null;
   if (hooked?.ok) {
     const theirs = new Set(entries.map((entry) => entry.key));
