@@ -7617,6 +7617,11 @@ function sharePlanRef(pd: string, given: ReturnType<typeof givenCommitMessage>, 
     console.log(JSON.stringify({ shared: false, ...plan.notShared }));
     return;
   }
+  planRefSaid(pd, plan, given, needs);
+}
+
+// The plan's share as its own ref, written: marked, and said.
+function planRefSaid(pd: string, plan: Exclude<SharedPlan, { notShared: unknown }>, given: ReturnType<typeof givenCommitMessage>, needs: string | null): void {
   noteTeamShared(pd);
   given?.spend();
   const claims = claimsAskedHereWithShare(pd);
@@ -7671,7 +7676,10 @@ function changedSharedLine(pd: string, before: PlanJson | null, after: PlanJson 
 
 // The share's write of the plan: where it goes, written on its tip, and what
 // the share says of it; a write that did not go stops the share with its line.
-type SharedPlan = { repo: string; address: string; commit: string; said: string; step?: string } | { notShared: { notice: string; step: string } };
+// `afterShared`: what `said` says after "The plan is shared in <repo>.", for a
+// line that says that first in its own words.
+type SharedPlan = { repo: string; address: string; commit: string; said: string; afterShared?: string; step?: string } |
+  { notShared: { notice: string; step: string } };
 // `carry`: the lead's words this computer wrote where the plan was before it
 // moved, and the plan now lacks, written on it as they were given.
 // `visible`: the lead's own words for a branch people can open (--visible).
@@ -7813,6 +7821,11 @@ function writeSharedPlan(pd: string, message?: string, named?: string, carry?: C
   if (written.kind === "written") {
     // A Unit of the plan as written that still lists `unit` in what it waits on.
     const stillWaitedOn = (unit: string): boolean => keptPlan(pd, place.id8)?.plan.units.some((entry) => entry.waits_on.includes(unit)) ?? false;
+    // A first share's own line, then the sentences after it, which a line that
+    // says the share in its own words takes alone (afterShared).
+    const sharedIn = `The plan is shared in ${repo}${written.created && place.branch !== undefined ? ` on the branch ${place.branch.ref.slice("refs/heads/".length)}` : ""}.`;
+    const firstShare = `${place.branch === undefined ? "" : `${PLAN_BRANCH_IS(repo)} ${BRANCH_PATTERN.slice(0, -1)}. `}AI-DLC sends no notice of it, so ` +
+      `tell whoever will take a Unit. Anyone whose workspace has no ${repo} needs this address: ${address}`;
     const said = written.underNote
       ? `The plan was no longer in ${repo}, so I shared it again, with what was decided on each Unit as the plan had it when it moved.`
       : written.regained
@@ -7824,15 +7837,15 @@ function writeSharedPlan(pd: string, message?: string, named?: string, carry?: C
           ? "with what was decided on each Unit as the plan last had it."
           : "from your own record here. What you had decided on its Units was not there to carry, so it is not on the plan now.")
       : written.created
-        ? `The plan is shared in ${repo}${place.branch === undefined ? "" : ` on the branch ${place.branch.ref.slice("refs/heads/".length)}. ` +
-          `${PLAN_BRANCH_IS(repo)} ${BRANCH_PATTERN.slice(0, -1)}`}. AI-DLC sends no notice of it, so tell whoever will take a Unit. Anyone whose workspace has no ` +
-          `${repo} needs this address: ${address}`
+        ? `${sharedIn} ${firstShare}`
         : added.length > 0 || released !== null
           ? [...(added.length > 0 ? [`The plan in ${repo} has ${namesInProse(added)} now.`] : []),
             ...(released !== null ? [`The plan in ${repo} has your answer now${stillWaitedOn(released) ? "." : `: no Unit in it waits on ${released}.`}`] : [])].join(" ")
-          : `The plan is shared in ${repo}.`;
-    const told = written.back === undefined ? said : `${said} ${planBackLine(repo, written.back)}`;
-    return { repo, address, commit: written.commit, said: [...followedLine, told, ...(changedLine === null ? [] : [changedLine])].join(" ") };
+          : sharedIn;
+    const told = (line: string): string =>
+      [...followedLine, line, ...(written.back === undefined ? [] : [planBackLine(repo, written.back)]), ...(changedLine === null ? [] : [changedLine])]
+        .filter((part) => part !== "").join(" ");
+    return { repo, address, commit: written.commit, said: told(said), afterShared: told(said.startsWith(sharedIn) ? said.slice(sharedIn.length).trimStart() : said) };
   }
   if (written.kind === "unreached") {
     fail(`${repo} could not be reached, so the plan is not shared${written.words === null ? "." : `: git says "${written.words}".`} Say when to try again.`);
@@ -8440,13 +8453,40 @@ function planNotSharedByThis(pd: string): { line: string; onYes: string } | null
 
 // What the lead reads, and the agent's step, when her share of the plan on
 // main too (`--main`) meets a rule of main's host after the plan is shared:
-// the one place for its words.
-function onMainRefused(plan: { said: string }, remote: string, branch: string, words: string, needs: string | null): { notice: string; step: string } {
+// the one place for its words, then what the plan's own line says after its
+// first sentence.
+function onMainRefused(plan: { repo: string; said: string; afterShared?: string }, branch: string, words: string, needs: string | null):
+  { notice: string; step: string } {
   return {
-    notice: `${plan.said} ${remote} takes no direct push to ${branch} (${words}).${needs === null ? "" : ` ${needs}`}`,
-    step: "Tell the person in plain words what it reports, then end your turn. When they want AI-DLC's record on a branch for a " +
-      `pull request, run \`${aidlcInvocation()} unit share --branch\` and tell them in plain words what it reports.`,
+    notice: [`I shared the plan in ${plan.repo}, but ${plan.repo} doesn't take direct pushes to ${branch} (${words}), so I've committed ` +
+      "AI-DLC's notes here instead. Say when you want them on a branch for a pull request.", plan.afterShared ?? plan.said, needs ?? ""]
+      .filter((part) => part !== "").join(" "),
+    step: "Tell the person in plain words what it reports, then end your turn. When they say yes, run " +
+      `\`${aidlcInvocation()} unit share --branch\` and tell them in plain words what it reports.`,
   };
+}
+
+// What the lead reads of main when her share of the plan on main too
+// (`--main`) pushed it, by the commits of AI-DLC's notes alone the push put
+// there: the one place for its words.
+function onMainTaken(notes: number, branch: string): string | null {
+  return notes === 0 ? null : `AI-DLC's notes on the work are on ${branch} too${notes === 1 ? ", in one commit" : ""}.`;
+}
+
+// The commits from `from` to HEAD that are AI-DLC's notes alone: not a merge,
+// and nothing changed outside what a commit of AI-DLC's record takes.
+function notesCommitsSince(pd: string, from: string): number {
+  const record = recordPaths(pd);
+  const own = (file: string): boolean => record.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path));
+  return git(pd, ["rev-list", "--no-merges", `${from}..HEAD`]).stdout.split("\n").map((oid) => oid.trim()).filter(Boolean)
+    .filter((oid) => git(pd, ["diff-tree", "-r", "--root", "--no-commit-id", "--name-only", "-z", oid]).stdout.split("\0").filter(Boolean).every(own)).length;
+}
+
+// The plan's place is the workspace's own repository (its remote's address),
+// where her words for main put the plan and AI-DLC's notes in one repository.
+export function planInOwnRepo(projectDir: string, address: string | null): boolean {
+  const own = address === null ? "" : workspaceRemote(resolveProjectDir(projectDir)).url;
+  return own !== "" && address !== null && repoCopyKey(withoutCredentials(own)) === repoCopyKey(address);
 }
 
 // `aidlc unit share`: commit the work here and push the integration branch to
@@ -8492,10 +8532,19 @@ function shareMain(args: string[], projectDir?: string): void {
   }
   const planOnly = flags.has("plan");
   // The lead's own words for the plan on main too (`--main`), where the plan
-  // is its own ref and no Unit's code is built here: the plan to its place,
-  // then AI-DLC's record committed and pushed as a plain share does, so its
-  // refusal is a plain share's, which never pushes a branch of theirs as main.
-  const onMain = flags.has("main") && planOnly && !flags.has("branch") && sharesPlanRef(pd);
+  // is its own ref in the workspace's own repository and no Unit's code is
+  // built here: the plan to its place, then AI-DLC's record committed and
+  // pushed as a plain share does, so its refusal is a plain share's, which
+  // never pushes a branch of theirs as main. A plan that lives in another
+  // repository has no such step: the switch stops before anything is written.
+  // While the team's words on its branch are still to be read, the share's
+  // reading step comes first, as for a plain share, and hands the same command back.
+  const mainAsked = flags.has("main") && planOnly && !flags.has("branch") && sharesPlanRef(pd);
+  const readFirst = mainAsked && integrationBranchToRead(pd) !== null;
+  const mainPlace = mainAsked && !readFirst ? planPlaceForShare(pd, repoNamed) : null;
+  const mainAt = mainPlace !== null && "address" in mainPlace ? mainPlace.address : null;
+  if (mainAt !== null && !planInOwnRepo(pd, mainAt)) fail(`usage: ${unitUsage("share")}`);
+  const onMain = mainAt !== null || readFirst;
   const refused = shareRefusal(pd, planOnly && !onMain);
   // On a branch of the person's own, the share goes on to commit AI-DLC's
   // record there and pushes nothing (below).
@@ -8550,6 +8599,13 @@ function shareMain(args: string[], projectDir?: string): void {
   const codeWaits = codeHere !== null && (codeCommits || sliceCodeWaits(pd));
   if (planFirst !== null && "notShared" in planFirst) {
     console.log(JSON.stringify({ shared: false, ...planFirst.notShared }));
+    return;
+  }
+  // A plan the write followed to another repository (moved from another
+  // computer): her words for main have no step there, so the share is the
+  // plan's alone, as without `--main`.
+  if (onMain && planFirst !== null && !planInOwnRepo(pd, planFirst.address)) {
+    planRefSaid(pd, planFirst, given, needs);
     return;
   }
   // For main too, the plan is shared from here on, whatever stops the commit
@@ -8634,6 +8690,8 @@ function shareMain(args: string[], projectDir?: string): void {
     given?.spend();
     return;
   }
+  // Where the remote's branch was before this push, as this clone last read it: what the push adds to it.
+  const pushedFrom = onMain ? git(pd, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branch}`]).stdout.trim() : "";
   const pushed = git(pd, ["push", remote, `HEAD:refs/heads/${branch}`], { GIT_TERMINAL_PROMPT: "0" });
   // The plan's push to a home that does not answer: there is nothing to pull,
   // and its question is not put again each turn; the person asks when it can.
@@ -8662,7 +8720,7 @@ function shareMain(args: string[], projectDir?: string): void {
         noteEngineAskMark(pd, teamHandoverMarkName("plan-branch", head.slice(0, 12)));
       }
       given?.spend();
-      console.log(JSON.stringify({ shared: false, ...onMainRefused(planFirst, remote, branch, pushRefusal(pushed.stderr), needs) }));
+      console.log(JSON.stringify({ shared: false, ...onMainRefused(planFirst, branch, pushRefusal(pushed.stderr), needs) }));
       return;
     }
     if (earlier === null || (madeNow === null && earlier.length === 0)) {
@@ -8698,8 +8756,10 @@ function shareMain(args: string[], projectDir?: string): void {
   given?.spend();
   const claims = claimsAskedHereWithShare(pd);
   const notShared = planOnly ? null : planNotSharedByThis(pd);
+  const mainLine = onMain && pushedFrom !== "" ? onMainTaken(notesCommitsSince(pd, pushedFrom), branch) : null;
   const notice = [
     ...(planFirst === null ? [] : [planFirst.said]),
+    ...(mainLine === null ? [] : [mainLine]),
     ...claims.lines,
     ...(needs === null ? [] : [needs]),
     ...(notShared === null ? [] : [notShared.line]),
@@ -9647,20 +9707,24 @@ function planRepos(pd: string, dirName?: string, space?: string): PlanJson["repo
 }
 
 function workspaceRepoEntry(pd: string, space?: string): PlanJson["repos"][number] {
-  // The workspace's own remote by the rule its claims use (origin, its one
-  // remote, else the one at its recorded address).
+  const { remote, url } = workspaceRemote(pd);
+  return {
+    name: (url === "" ? "" : repoNameOf(url)) || folderRepoName(basename(pd)) || "project",
+    address: url === "" ? null : withoutCredentials(url),
+    branch: affirmedIntegrationBranch(pd, space)?.branch ?? (remote === null ? null : integrationBranch(pd, remote)),
+  };
+}
+
+// The workspace's own remote by the rule its claims use (origin, its one
+// remote, else the one at its recorded address), and its URL ("" with none).
+function workspaceRemote(pd: string): { remote: string | null; url: string } {
   let remote: string | null = null;
   try {
     remote = repositoryRemote(pd);
   } catch {
     // Several remotes and none of them the work's: no address.
   }
-  const url = remote === null ? "" : git(pd, ["remote", "get-url", remote]).stdout.trim();
-  return {
-    name: (url === "" ? "" : repoNameOf(url)) || folderRepoName(basename(pd)) || "project",
-    address: url === "" ? null : withoutCredentials(url),
-    branch: affirmedIntegrationBranch(pd, space)?.branch ?? (remote === null ? null : integrationBranch(pd, remote)),
-  };
+  return { remote, url: remote === null ? "" : git(pd, ["remote", "get-url", remote]).stdout.trim() };
 }
 
 // Where the plan goes when the lead names nowhere else: the first repository

@@ -661,6 +661,7 @@ import {
   reposCommitOffer,
   claimIsMine,
   buildClaimHere,
+  planInOwnRepo,
   planPlaceForShare,
   planUnitsAllDone,
   planUnitsKept,
@@ -6643,9 +6644,9 @@ function skeletonShareOffer(
 // For the agent, on the plan's share question: the person may name the
 // repository. Once the plan is shared, `--repo` moves it, and the move carries
 // the added Units only as this question's yes.
-const PLAN_REPO_NOTE = (added: string[] | null = null): string =>
+const PLAN_REPO_NOTE = (added: string[] | null = null, onMain = ""): string =>
   "When the person names another repository for the plan, add `--repo <its name or address>` to the share's command. " +
-  "When they want the plan on a branch people can open, add `--visible` to it. " +
+  "When they want the plan on a branch people can open, add `--visible` to it. " + onMain +
   (added === null ? "" : `When the person wants the plan moved and ${namesInProse(added)} not shared yet, run the question's Not now first, then the move. `) +
   teamCommandsNote();
 
@@ -6709,8 +6710,12 @@ function planRefShareOffer(projectDir: string): AskDirective | PrintDirective | 
     }],
     notNow: { label: "Not now", detail: PLAN_NOT_NOW },
   });
+  // Her words for the plan on main too have a step only where the plan lives
+  // in the workspace's own repository, whose branch takes AI-DLC's notes.
+  const target = shareOfferTarget(projectDir);
+  const onMain = target !== null && planInOwnRepo(projectDir, place.address) ? `When they want the plan on ${target.branch} too, add \`--main\` to it. ` : "";
   // An ask's board note rides as at every team-home step (atTeamHome's note).
-  return Object.assign(ask, { board_note: PLAN_REPO_NOTE(added) });
+  return Object.assign(ask, { board_note: PLAN_REPO_NOTE(added, onMain) });
 }
 
 // The plan's Units here that the remote's main, as this clone last fetched it,
