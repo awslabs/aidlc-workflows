@@ -74,7 +74,19 @@ export const BUN_DOTENV_FILES = [
   ".env.test.local",
 ];
 
-const DOTENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm;
+// A name as the dotenv parser of Bun 1.3.8 and 1.4.4 takes one: at the start of
+// the file or after an LF or CR, past whitespace and an optional `export` and
+// whitespace, the name's characters (letters, digits, `_`, `.`, `-`), then
+// whitespace (line ends included) and `=`, or a colon and one whitespace
+// character. Every line start is tried, so the whitespace before the name or
+// `export` is taken only to the end of its line: taken across line ends, as Bun
+// skips it, it would run over every empty line below from every line start, and a
+// file of many empty lines would take seconds to read. The files are read byte for
+// byte, as Bun reads them, so `\s` is Bun 1.3.8's whitespace (the byte 0xA0
+// included) and holds 1.4.4's; a byte order mark at the start is skipped, as 1.4.4
+// skips it. A line inside a quoted value over several lines is read as a name too,
+// which costs at most the shell's own value of a name the file does not set.
+const DOTENV_ASSIGNMENT = /^[^\S\r\n]*(?:export\s+)?([A-Za-z0-9_.-]+)\s*(?:=|:\s)/gm;
 // Names the engine reads as its own, or that the host tools use to tell it
 // where the project, the person's settings or a plugin is (a host hands a hook
 // its plugin's folder as CLAUDE_PLUGIN_ROOT or as PLUGIN_ROOT with no prefix,
@@ -115,13 +127,13 @@ export function dotenvLoaded(): boolean {
   return !isCompiledModuleUrl(Bun.main) && !process.execArgv.includes("--no-env-file");
 }
 
-/** Every name the folder's Bun dotenv files assign, in file order, duplicates included. */
+/** Every name the folder's Bun dotenv files assign, in any line form Bun loads, in file order, duplicates included. */
 export function dotenvAssignedNames(dir = process.cwd()): string[] {
   const names: string[] = [];
   for (const file of BUN_DOTENV_FILES) {
     let text: string;
     try {
-      text = readFileSync(join(dir, file), "utf-8");
+      text = readFileSync(join(dir, file), "latin1").replace(/^\xEF\xBB\xBF/, "");
     } catch {
       continue;
     }
