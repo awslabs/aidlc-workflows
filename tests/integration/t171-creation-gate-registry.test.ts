@@ -419,7 +419,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       const routing = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
       expect(routing.ask_type, JSON.stringify(routing).slice(0, 300)).toBe("new-work-routing");
       for (const text of [routing.question, routing.numbered_prose_question]) {
-        expect(text).toContain("This project already has 1 piece of work in progress, and none is currently selected:");
+        expect(text).toContain("This project already has 1 piece of work in progress that this chat hasn't opened yet:");
         expect(text).not.toContain("New work routing");
         expect(text).toContain(here);
         expect(text).not.toContain(elsewhere);
@@ -431,6 +431,71 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         routing.select_commands[0].command, routing.new_intent_command, routing.reshape_commands[0].command,
       ]);
       expect(recordDirs(proj)).toEqual([here]); // read-only
+    });
+
+    test("two pieces of work: the question names each by its name, and a pick by name maps to its record", () => {
+      expect(util(["intent-create", "--scope", "poc", "--label", "csv-export"]).status).toBe(0);
+      expect(util(["intent-create", "--scope", "feature", "--label", "login-timeout"]).status).toBe(0);
+      rmSync(cursorPath(proj), { force: true });
+      const records = recordDirs(proj);
+      const routing = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
+      expect(routing.ask_type, JSON.stringify(routing).slice(0, 300)).toBe("new-work-routing");
+      expect(routing.question).toStartWith("This project already has 2 pieces of work in progress that this chat hasn't opened yet: ");
+      for (const name of ["csv-export", "login-timeout"]) expect(routing.question).toContain(`\`${name}\` (`);
+      expect(routing.question).not.toContain("record:");
+      expect(routing.question).toContain(
+        "Is this (1) part of one of them - I carry on with the one it belongs to; (2) a separate new piece of work - " +
+          'I start it as new "poc" work and leave them as they are; or (3) a change to what is still planned for one ' +
+          "of them - I change the rest of that one's plan?",
+      );
+      expect(routing.choices.map((c: { label: string; detail: string }) => [c.label, c.detail.replace(/ \(.*\)/, "")])).toEqual([
+        ["Part of the work in progress", "Carry on with the one it belongs to"],
+        ["Separate new piece of work", 'Start it as new "poc" work and leave the work in progress as it is'],
+        ["Change its plan", "Change the rest of that one's plan"],
+      ]);
+      // The agent reads the person's pick by name; each entry pairs that name with its record.
+      for (const name of ["csv-export", "login-timeout"]) {
+        const record = records.find((dir) => dir.endsWith(name));
+        expect(record).toBeDefined();
+        for (const field of ["select_commands", "reshape_commands"]) {
+          const entry = (routing[field] as Array<{ name?: string; selector: string; command: string }>).find((row) => row.name === name);
+          expect(entry?.selector, `${field} ${name}`).toBe(record);
+          expect(entry?.command).toContain(record!);
+        }
+      }
+      // The plain pick question keeps its words.
+      const pick = JSON.parse(next(["--scope", "poc"]).stdout.trim());
+      expect(pick.ask_type).toBe("intent-pick");
+      expect(pick.question).toStartWith("This project has 2 pieces of work in progress, and none is selected here: ");
+      for (const record of records) expect(pick.question).toContain(`(record: \`${record}\`)`);
+      expect(recordDirs(proj).length).toBe(2); // read-only
+    });
+
+    test("one piece of work: the question names it, and two pieces with the same name keep their records", () => {
+      expect(util(["intent-create", "--scope", "poc", "--label", "csv-export"]).status).toBe(0);
+      rmSync(cursorPath(proj), { force: true });
+      const one = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
+      expect(one.ask_type).toBe("new-work-routing");
+      expect(one.question).toStartWith("This project already has 1 piece of work in progress that this chat hasn't opened yet: `csv-export` (");
+      expect(one.question).toContain(
+        "Is this (1) part of `csv-export` - I carry on with it; (2) a separate new piece of work - I start it as new " +
+          '"poc" work and leave `csv-export` as it is; or (3) a change to what is still planned for `csv-export` - I change ' +
+          "the rest of its plan?",
+      );
+      expect(one.choices.map((c: { detail: string }) => c.detail.replace(/ \(.*\)/, ""))).toEqual([
+        "Carry on with it", 'Start it as new "poc" work and leave the work in progress as it is', "Change the rest of its plan",
+      ]);
+      expect(one.numbered_prose_question).toContain("that this chat hasn't opened yet: `csv-export` (");
+      expect(one.numbered_prose_question).toContain("What should I do?");
+
+      expect(util(["intent-create", "--scope", "feature", "--label", "csv-export"]).status).toBe(0);
+      rmSync(cursorPath(proj), { force: true });
+      const records = recordDirs(proj);
+      const two = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
+      for (const record of records) expect(two.question).toContain(`\`csv-export\` (record: \`${record}\`)`);
+      const names = (two.select_commands as Array<{ name?: string; selector: string }>).map((row) => [row.name, row.selector]);
+      expect(new Set(names.map(([name]) => name)).size).toBe(2);
+      for (const [name, selector] of names) expect(name).toBe(`csv-export (record: ${selector})`);
     });
 
     test("new work beside a record that cannot be selected here counts it without naming it", () => {
