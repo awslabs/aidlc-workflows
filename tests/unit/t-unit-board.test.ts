@@ -34,10 +34,12 @@ import {
   git,
   GIT_ENV,
   homeState,
+  hook,
   makeHome,
   mergeOnHost,
   next,
   ORCH,
+  personsChat,
   planWordAt,
   recordHostOf,
   refundsTakenInClone,
@@ -661,6 +663,39 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     clearEngineAskMark(home.dir, teamHandoverMarkName("share", "code-refunds"));
     git(home.dir, ["switch", "-q", "-c", "lead-notes"]);
     expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
+  });
+
+  test("on its pull request's branch, before the merge, every look of the lead's shows the board, and a teammate's Unit is never said to wait on it", () => {
+    const { home, last } = builtHereAfterShare();
+    const byPullRequest = (last.choices as Array<{ label: string; command?: string }>)
+      .find((choice) => choice.label.startsWith("Push refunds to its own branch for a pull request"));
+    const ran = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    const branch = git(home.dir, ["branch", "--show-current"]);
+    expect(branch).not.toBe("main");
+    const ROWS = ["- refunds, here: built, but not in main yet, so reporting is waiting for it", "- reporting, waiting: can be taken once refunds is in main"];
+    const status = run(join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc.ts"), ["engine", "status"], home.dir);
+    expect(status.status, status.out).toBe(0);
+    // The lead's own look, in the chat that built it: their line through the prompt hook, then the entry step.
+    const chat = "scope-run-session-1";
+    expect(hook(home.dir, personsChat(chat), { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: "/aidlc" }).status).toBe(0);
+    const step = next(home.dir, personsChat(chat), ["--entry"]);
+    for (const [look, text] of [["board", teamBoard(home.dir)], ["status", status.out], ["step", String(step.narration ?? step.message ?? "")]] as const) {
+      for (const row of ROWS) expect(text, `${look}: ${text.slice(0, 600)}`).toContain(row);
+      expect(text, look).not.toContain("The other Units wait on");
+    }
+    // A teammate takes checkout-ui, which does not wait on refunds: nothing says it does.
+    const bea = cloneOf(home.remote, "bea");
+    const took = run(UNIT, ["take", "checkout-ui", "--plan", fixtureIntentId8(home.dir), "--from", home.remote], bea, { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice ?? took.out)).not.toContain("refunds");
+    const after = teamBoard(home.dir);
+    expect(after).toMatch(/- checkout-ui, [^\n]*bea/);
+    expect(after).not.toContain("The other Units wait on");
+    // The way on stays: once its pull request is merged, the lead is asked back to main.
+    mergeOnHost(home.remote, branch, "merge");
+    git(home.dir, ["fetch", "-q", "origin"]);
+    expect(String(next(home.dir).question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
   });
 
   test("its pull request way puts its code and AI-DLC's notes on a branch of their own; once that is in main, the plan says it done and reporting opens", () => {
