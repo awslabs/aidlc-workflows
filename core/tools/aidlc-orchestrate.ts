@@ -10820,11 +10820,14 @@ function unitTakeLook(
         continue;
       }
       if (claim?.status === "claimed") {
-        const onBranch = ownBuildBranch(projectDir, intent.uuid, claim);
+        // A pushed build is said from any branch of the clone, as one built here is (buildStanding), and is
+        // the person's to carry on again only once the lead turned it down.
+        const onBranch = claim.payload.result === undefined || claim.payload.turned_down !== undefined
+          ? ownBuildBranch(projectDir, intent.uuid, claim) : null;
         if (onBranch !== null) {
           choices.push({ label: `Carry on ${unit}`, detail: `Your build of it, on branch ${onBranch}; I switch you there.`, command: take.replace("%s", shellArg(unit)) });
         } else {
-          // Someone else's push, read from this clone as far as it can read the merge.
+          // A push, the person's own or someone else's, read from this clone as far as it can read the merge.
           if (claim.payload.result === undefined) building.push(`${builderOf(claim)} is building ${unit}${spaceWords(claim.owner)}.`);
           else pushedSaid(unit, builderOf(claim), spaceWords(claim.owner), teamMergeSeen(projectDir, claim.payload));
         }
