@@ -49,6 +49,7 @@ setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
 const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
 const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
+const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
 const REVIEWER = "aidlc-architecture-reviewer-agent";
 const dirs: string[] = [];
 
@@ -300,6 +301,96 @@ describe("the record of where the stage started is missing or changed on this ma
     expect(restart.rc, restart.out).toBe(0);
     expect(restart.out).not.toContain('"kind":"error"');
   });
+
+  // A review keeps the listing it saw under the same name as the snapshot. With
+  // nothing changed since the snapshot was taken that is the snapshot's own
+  // listing, so a copy damaged before the reviews is put right by them: the
+  // stage completes with the check, and the stop never shows.
+  test("strict: a record damaged before a review of the same project is put right by it, and the stage completes", () => {
+    const { project: dir, record } = project("strict", "set by you");
+    const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
+    const kept = new Map(readdirSync(snapshots).filter((name) => name.startsWith("baseline-"))
+      .map((name) => [join(snapshots, name), readFileSync(join(snapshots, name))]));
+    for (const path of kept.keys()) writeFileSync(path, "workspace\nnot the listing it was\n");
+    review(dir, record, "alpha", ["app.ts"]);
+    review(dir, record, "beta", []);
+    for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
+    const done = approve(dir);
+    expect(done.rc, done.out).toBe(0);
+    expect(done.out).not.toContain(CARRIED_ON);
+  });
+
+  // The same gate in a project whose `next --stage` names the restart's jump.
+  // Nothing changed since the snapshot was taken, so the restart's snapshot
+  // belongs at the damaged one's own address: it is put back and the new
+  // attempt asks for the plans again, under the person's strict and the team's.
+  function restartable(policy: Policy, source: string): { project: string; record: string } {
+    const project = createTestProject();
+    dirs.push(project);
+    seedAidlcMemory(project);
+    const record = seededRecordDir(project);
+    git(project, ["init", "-q"]);
+    git(project, ["config", "user.email", "t@test"]);
+    git(project, ["config", "user.name", "t"]);
+    writeFileSync(join(project, "app.ts"), "export const app = 1;\n");
+    git(project, ["add", "-A"]);
+    git(project, ["commit", "-qm", "seed"]);
+    writeFileSync(join(record, "aidlc-state.md"), readFileSync(join(FIXTURES_DIR, "state-mid-ideation.md"), "utf-8")
+      .replace("- **Change Control**: strict (from scope feature)", `- **Guard Policy**: ${policy} (${source})`)
+      .replace("- **Current Stage**: feasibility", "- **Current Stage**: code-generation\n- **Construction Iteration**: stage-major")
+      .replace("- [ ] units-generation \u2014 EXECUTE", "- [x] units-generation \u2014 EXECUTE")
+      .replace("- [ ] code-generation \u2014 EXECUTE", "- [?] code-generation \u2014 EXECUTE"));
+    const dag = join(record, "inception", "units-generation");
+    mkdirSync(dag, { recursive: true });
+    writeFileSync(
+      join(dag, "unit-of-work-dependency.md"),
+      "```yaml\nunits:\n  - name: alpha\n    depends_on: []\n  - name: beta\n    depends_on: []\n```\n",
+    );
+    const baseline = writeBaselineSourceSnapshot(project, "code-generation", workspaceSourceListing(project)!);
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature", "Source Baseline": baseline }, project);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", Agent: "aidlc-developer-agent", "Source Baseline": baseline }, project);
+    const second = Math.floor(Date.now() / 1000);
+    while (Math.floor(Date.now() / 1000) === second) {}
+    return { project, record };
+  }
+
+  for (const [policy, source, way, team] of [
+    ["strict", "set by you", "changed", false],
+    ["strict", "set by you", "folder", false],
+    ["off", "from scope feature", "changed", true],
+  ] as const) {
+    test(`${team ? "a team's strict over off" : "strict"}: over a ${way} snapshot with nothing changed since, the restart works`, () => {
+      const { project: dir, record } = restartable(policy, source);
+      review(dir, record, "alpha", ["app.ts"]);
+      review(dir, record, "beta", []);
+      if (team) {
+        const org = join(dir, "aidlc", "spaces", "default", "memory", "org.md");
+        writeFileSync(org, readFileSync(org, "utf-8").replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n"));
+      }
+      const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
+      const kept = new Map(readdirSync(snapshots).filter((name) => name.startsWith("baseline-"))
+        .map((name) => [join(snapshots, name), readFileSync(join(snapshots, name))]));
+      for (const path of kept.keys()) {
+        if (way === "changed") writeFileSync(path, "workspace\nnot the listing it was\n");
+        else {
+          rmSync(path);
+          mkdirSync(path);
+        }
+      }
+      expect(JSON.parse(approve(dir).out.trim().split(/\r?\n/).at(-1)!).error).toStartWith(NO_USABLE_SNAPSHOT);
+      const asked = cli(ORCHESTRATE, ["next", "--stage", "code-generation"], dir);
+      const jump = /aidlc-jump\.ts (execute [^`]+)`/.exec(asked.out);
+      expect(jump, asked.out).not.toBeNull();
+      const restarted = cli(JUMP, jump![1].split(" "), dir);
+      const next = JSON.parse(cli(ORCHESTRATE, ["next"], dir).out.trim().split(/\r?\n/).at(-1)!) as { kind: string; ask_type?: string };
+      expect({
+        restarted: restarted.rc,
+        next: `${next.kind}${next.ask_type ? ` ${next.ask_type}` : ""}`,
+        heldAgain: approve(dir).out.includes("no usable snapshot"),
+      }).toEqual({ restarted: 0, next: "ask plan-approval", heldAgain: false });
+      for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
+    });
+  }
 
   // A memory layer of the space holds strict (org.md here): the stop names that
   // file, and once it changes there the stage completes.
