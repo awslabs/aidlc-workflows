@@ -8113,7 +8113,8 @@ function seedDefaultMemory(projectDir: string): void {
       }
     }
   }
-  // A graph an earlier release compiled names neither team file: compile it again.
+  // A graph compiled while the project held neither team file names neither:
+  // compile it again.
   if (delivered) recompileForRuleFiles(projectDir);
 }
 

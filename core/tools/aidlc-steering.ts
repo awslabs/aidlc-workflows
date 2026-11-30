@@ -8,7 +8,6 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
-  anyIntentRecordExists,
   DEFAULT_SPACE,
   resolveWorkflowSelection,
   toPosix,
@@ -19,6 +18,7 @@ import {
   frameworkMemorySeedDir,
   type GraphStage,
   memoryDirFor,
+  teamFileSeed,
 } from "./aidlc-graph.ts";
 import { withoutCommentBlocks } from "./aidlc-markdown.ts";
 
@@ -85,9 +85,7 @@ export function rulesContentEntries(
   // work puts them in the default space; until then a missing one is read from
   // the bundled copy that work delivers, which holds no rule. After it, one
   // missing is the team's to put back.
-  const teamSeed = !configuredMemoryDir && space === DEFAULT_SPACE && !anyIntentRecordExists(projectDir)
-    ? frameworkMemorySeedDir()
-    : null;
+  const teamSeed = !configuredMemoryDir && space === DEFAULT_SPACE ? teamFileSeed(projectDir) : null;
   const seedPhases = configuredMemoryDir || space === DEFAULT_SPACE
     ? null
     : join(frameworkMemorySeedDir(), "phases");

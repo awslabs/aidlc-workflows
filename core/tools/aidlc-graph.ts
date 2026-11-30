@@ -63,6 +63,7 @@ import {
   _resetHarnessDataForTests,
   _resetScopeMappingForTests,
   _resetStageGraphForTests,
+  anyIntentRecordExists,
   auditLockOwnedByProcess,
   type AgentMetadata,
   CEREMONY_ENV,
@@ -1180,13 +1181,25 @@ function parseRuleHeadings(raw: string): Map<string, string> {
   return out;
 }
 
+/** The bundled copies of the team's own rule files (TEAM_MEMORY_FILES), which
+ *  stand in for a missing one until the project's first piece of work delivers
+ *  them. Null once work has begun: a compile then names only the files the
+ *  project holds, and a stage reads each file its graph names from the project.
+ *  The one check for the compile (teamRuleFolders) and the stage's read of its
+ *  rules (rulesContentEntries). */
+export function teamFileSeed(projectDir: string): string | null {
+  return anyIntentRecordExists(projectDir) ? null : frameworkMemorySeedDir();
+}
+
 /** Where a compile reads the team's own rule files (TEAM_MEMORY_FILES) that
  *  the rules folder it walks leaves out: a copy runtime's leaves them out so a
  *  copy never replaces the team's own, and config compiles in that runtime.
  *  The project's own first; until its first piece of work delivers them, the
- *  bundled copies, so every stage names them from the setup on. */
+ *  bundled copies (teamFileSeed), so every stage names them from the setup on. */
 export function teamRuleFolders(projectDir: string): string[] {
-  return [join(projectDir, ...MEMORY_SEGMENTS), frameworkMemorySeedDir()];
+  const own = join(projectDir, ...MEMORY_SEGMENTS);
+  const seed = teamFileSeed(projectDir);
+  return seed ? [own, seed] : [own];
 }
 
 /** Walk the rules directory and return parsed + validated rule files in
