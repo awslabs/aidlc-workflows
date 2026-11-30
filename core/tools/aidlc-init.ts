@@ -4,11 +4,13 @@ import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { proveMessage } from "./aidlc-message-store.ts";
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -8295,6 +8297,33 @@ class ProjectSettingsError extends Error {
   }
 }
 
+// The project path, as the person names it, of a file or folder this user may
+// not read that stopped config: every copy and read of the project's files
+// throws it, so it is named here once rather than at each of them. Only a path
+// inside the project that a read still refuses counts; a write that failed, a
+// file another program holds and any other failure keep their own words.
+function unreadableProjectPath(error: unknown, projectDir: string): string | null {
+  const denied = (code: unknown): boolean => code === "EACCES" || code === "EPERM";
+  const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
+  if (!denied(code) || typeof path !== "string") return null;
+  let rel: string;
+  try {
+    // Bun's realpath opens the file itself, so the folder holding it is
+    // resolved instead.
+    rel = relative(realpathSync(projectDir), join(realpathSync(dirname(path)), basename(path)));
+  } catch {
+    return null;
+  }
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  try {
+    if (lstatSync(path).isDirectory()) readdirSync(path);
+    else closeSync(openSync(path, "r"));
+    return null;
+  } catch (read) {
+    return denied((read as NodeJS.ErrnoException).code) ? rel.replaceAll("\\", "/") : null;
+  }
+}
+
 // The files an install record names, or null when there is none to read.
 function recordedFiles(path: string): string[] | null {
   try {
@@ -15405,6 +15434,18 @@ export async function main(
     }
     if (acquiring) {
       emitResult(failure(`${safeMessage}; the project was not changed`, EXIT.integrity), options);
+      return;
+    }
+    const unreadable = unreadableProjectPath(error, projectDir);
+    if (unreadable !== null) {
+      const rerun = configRerunWith(input, projectDir, []);
+      emitResult(failure(
+        `AI-DLC isn't allowed to read ${shownValue(unreadable)}`,
+        EXIT.integrity,
+        `make ${shownValue(unreadable)} readable (or move it out of the project if you don't need it), then run ${
+          rerun ? `\`${rerun}\`${sameMirror(input)}` : "the same command"
+        } again`,
+      ), options);
       return;
     }
     const copiedHarness = discoverProjectHarnesses(projectDir).find((candidate) =>
