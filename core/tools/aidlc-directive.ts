@@ -809,10 +809,10 @@ export interface NewWorkRoutingAskDirective extends AskDirectiveBase {
   proposed_scope: string;
   /** Existing unselected intent record-dir selectors, when the clone-local cursor is missing. */
   available_intents?: string[];
-  /** One complete `next intent` command per available_intents selector. */
-  select_commands?: Array<{ selector: string; command: string }>;
+  /** One complete `next intent` command per available_intents selector, with the name the question shows for it. */
+  select_commands?: Array<{ selector: string; command: string; name?: string }>;
   /** Option 3 for a listed record: one complete command per selector that selects it, then reshapes it. */
-  reshape_commands?: Array<{ selector: string; command: string }>;
+  reshape_commands?: Array<{ selector: string; command: string; name?: string }>;
   /** Engine-authored numbered rendering for prose-only harnesses such as Kiro. */
   numbered_prose_question: string;
   /** Option 2 with the proposed scope. */
@@ -1832,7 +1832,7 @@ export function knownDirectiveFieldNames(): string[] {
   const names = new Set<string>();
   for (const fields of Object.values(KNOWN_FIELDS_BY_KIND)) for (const field of fields) names.add(field);
   for (const field of ["mode", "ask", "reused_from", "notice", "status", "skipped", "feedback", "targets", "plan_path",
-    "instructions_path", "questions_path", "summary", "editing", "selector", "scope", "stages", "label", "detail",
+    "instructions_path", "questions_path", "summary", "editing", "selector", "name", "scope", "stages", "label", "detail",
     "command", "op", "description", "action", "interaction", "operation", "executableNow", "requiresHuman",
     "expected", "path", "text", "warning", "earliest_affected_stage", "answered", "replies", "offer_autonomy",
     "iteration", "execution", "autonomy", "human_completion_required", "completion_only"]) names.add(field);
@@ -2323,8 +2323,8 @@ export function validateDirective(obj: unknown): ValidationResult {
         checkString(o, "compose_command", kind, errors);
         if ("available_intents" in o || "select_commands" in o || "reshape_commands" in o) {
           checkStringArray(o, "available_intents", kind, errors);
-          checkSelectCommands(o, kind, errors);
-          checkCommandRows(o, "reshape_commands", "selector", kind, errors);
+          checkSelectCommands(o, kind, errors, ["name"]);
+          checkCommandRows(o, "reshape_commands", "selector", kind, errors, ["name"]);
         }
         rejectUnexpected(
           "new-work-routing",
@@ -3708,8 +3708,9 @@ function checkSelectCommands(
   o: Record<string, unknown>,
   kind: DirectiveKind,
   errors: string[],
+  optional: readonly string[] = [],
 ): void {
-  checkCommandRows(o, "select_commands", "selector", kind, errors);
+  checkCommandRows(o, "select_commands", "selector", kind, errors, optional);
 }
 
 // A required array of `{ <key>: string, command: string }` rows.

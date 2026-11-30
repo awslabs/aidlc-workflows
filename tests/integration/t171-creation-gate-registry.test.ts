@@ -421,7 +421,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       for (const text of [routing.question, routing.numbered_prose_question]) {
         expect(text).toContain("This project already has 1 piece of work in progress that this chat hasn't opened yet:");
         expect(text).not.toContain("New work routing");
-        expect(text).toContain(here);
+        expect(text).toContain(`\`${routing.select_commands[0].name}\``);
+        expect(routing.select_commands[0].selector).toBe(here);
         expect(text).not.toContain(elsewhere);
       }
       expect(routing.available_intents).toEqual([here]);
@@ -1065,7 +1066,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
     // reshape reaches it through every print between the answer and the dispatch.
     const OTHER_ANSWER = "Treat this as a documentation update for the work I pick instead.";
     const reshapeNamed = (message: string): string => {
-      const at = message.indexOf('"Reshape existing work": ');
+      const at = message.indexOf('"Change its plan": ');
       expect(at, message).toBeGreaterThanOrEqual(0);
       return message.slice(at).match(/`([^`]+)`/)![1];
     };
@@ -1128,9 +1129,9 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         ask.numbered_prose_question.split("\n").find((line) => line.startsWith(`${n}. `))!;
       const reply = (ask: { numbered_prose_question: string }, text: string): string =>
         text.startsWith("<line ") ? numberedLine(ask, Number(text[6])) : text;
-      const CONTINUE = "Part of existing work";
+      const CONTINUE = "Part of the work in progress";
       const SEPARATE = "Separate new piece of work";
-      const RESHAPE = "Reshape existing work";
+      const RESHAPE = "Change its plan";
       const commandsOf = (rows: Array<{ command: string }>) => rows.map((row) => row.command);
       // A reshape answer hands the composer, which has no chat, the person's reply: as the agent runs it, and
       // as `next` names it, in a request file of each record's own, so running one leaves the others whole.
@@ -1169,8 +1170,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       test("its options render from the same labels the reply is read against", () => {
         seedTwoIntentsNoCursor();
         const ask = routingAsk();
-        expect(numberedLine(ask, 1)).toBe("1. **Part of existing work** - Select one of the above and continue it");
-        expect(numberedLine(ask, 3)).toBe("3. **Reshape existing work** - Select one of the above, then reshape its remaining plan");
+        expect(numberedLine(ask, 1)).toBe("1. **Part of the work in progress** - Carry on with the one it belongs to");
+        expect(numberedLine(ask, 3)).toBe("3. **Change its plan** - Change the rest of that one's plan");
       });
 
       for (const text of ["2", "Separate new piece of work", "<line 2>"]) {
@@ -1184,8 +1185,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       }
 
       for (const [route, field, texts] of [
-        ["continue", "select_commands", ["1", "Part of existing work", "<line 1>"]],
-        ["reshape", "reshape_commands", ["3", "Reshape existing work", "<line 3>"]],
+        ["continue", "select_commands", ["1", "Part of the work in progress", "<line 1>"]],
+        ["reshape", "reshape_commands", ["3", "Change its plan", "<line 3>"]],
       ] as const) {
         for (const text of texts) {
           test(`the ${route} option (${JSON.stringify(text)}) with two records names each record's own command, each a typed choice`, () => {
@@ -1211,7 +1212,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const record = seedOneIntentNoCursor();
         const ask = routingAsk();
         expect(ask.available_intents).toEqual([record]);
-        for (const text of ["1", "Part of existing work"]) {
+        for (const text of ["1", "Part of the work in progress"]) {
           expect(agentRuns(text, CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
         }
       });
@@ -1222,7 +1223,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         expect(ask.ask_type, JSON.stringify(ask).slice(0, 300)).toBe("new-work-routing");
         // Its select command carries the setting, and a reply naming the option runs the same.
         expect(ask.select_commands[0].command).toContain("--depth comprehensive");
-        for (const text of ["1", "Part of existing work"]) expect(agentRuns(text, CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
+        for (const text of ["1", "Part of the work in progress"]) expect(agentRuns(text, CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
         // It selects the record, then continues it with the setting.
         const step = emitted(ask.select_commands[0].command);
         expect(step.kind, JSON.stringify(step).slice(0, 300)).toBe("print");
@@ -1278,7 +1279,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       test("with one record listed, the reshape option reshapes it, exactly as its reshape command does", () => {
         seedOneIntentNoCursor();
         const ask = routingAsk();
-        for (const text of ["3", "Reshape existing work"]) {
+        for (const text of ["3", "Change its plan"]) {
           expect(agentRuns(text, RESHAPE)).toEqual(emitted(withReply(ask.reshape_commands[0].command, text)));
         }
       });
@@ -1311,7 +1312,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const ask = routingAsk();
         progressRecord(record);
         expect(agentRuns("1", CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
-        expect(agentRuns("Reshape existing work", RESHAPE)).toEqual(emitted(withReply(ask.reshape_commands[0].command, "Reshape existing work")));
+        expect(agentRuns("Change its plan", RESHAPE)).toEqual(emitted(withReply(ask.reshape_commands[0].command, "Change its plan")));
       });
 
       for (const [text, field] of [["1", "select_commands"], ["3", "reshape_commands"]] as const) {
@@ -1335,9 +1336,9 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
 
       for (const [text, field] of [
         ["1", "select_commands"],
-        ["Part of existing work", "select_commands"],
+        ["Part of the work in progress", "select_commands"],
         ["3", "reshape_commands"],
-        ["Reshape existing work", "reshape_commands"],
+        ["Change its plan", "reshape_commands"],
       ] as const) {
         test(`${JSON.stringify(text)} after other work was added names the listed work, each choice usable`, () => {
           seedTwoIntentsNoCursor();
@@ -1362,7 +1363,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const [uuid] = registry.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/) ?? [];
         expect(uuid).toBeDefined();
         writeFileSync(registryPath, registry.replaceAll(uuid!, "01a10000-0000-7000-8000-000000000000"), "utf-8");
-        const named = namedCommands(routeNamed("Part of existing work").message, CONTINUE);
+        const named = namedCommands(routeNamed("Part of the work in progress").message, CONTINUE);
         expect(named).toEqual(commandsOf(ask.select_commands));
         expect(ask.select_commands).toHaveLength(1);
         expect(ask.available_intents).toEqual([record]);
@@ -1408,7 +1409,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const created = runEmittedCommand(printedCommand(emitted(ask.new_intent_command).message));
         expect(created.status, created.out).toBe(0);
         rmSync(cursorPath(proj), { force: true });
-        for (const text of ["2", "Separate new piece of work", "Part of existing work"]) {
+        for (const text of ["2", "Separate new piece of work", "Part of the work in progress"]) {
           const d = asked(text);
           expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("ask");
           expect(JSON.stringify(d)).not.toContain("Already started");
@@ -1419,7 +1420,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
 
       test("control: an option with no routing question asked is asked about, never acted on", () => {
         seedTwoIntentsNoCursor();
-        for (const text of ["1", "Part of existing work"]) {
+        for (const text of ["1", "Part of the work in progress"]) {
           const d = asked(text);
           expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("ask");
           expect(d.message ?? "").not.toContain("but not which piece of work");
@@ -1464,11 +1465,14 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         expect(d.new_work_description).toContain("Hello World");
         expect(d.available_intents).toEqual(selectors);
         expect(d.numbered_prose_question).toContain(
-          "1. **Part of existing work**",
+          "1. **Part of the work in progress**",
         );
         expect(d.numbered_prose_question).toContain("4. **Other**");
+        // The prose names each piece; its record rides the entry with that name.
         for (const selector of selectors) {
-          expect(d.numbered_prose_question).toContain(selector);
+          const entry = (d.select_commands as Array<{ selector: string; name?: string }>).find((row) => row.selector === selector);
+          expect(entry?.name).toBeDefined();
+          expect(d.numbered_prose_question).toContain(`\`${entry!.name}\``);
         }
       });
     }
