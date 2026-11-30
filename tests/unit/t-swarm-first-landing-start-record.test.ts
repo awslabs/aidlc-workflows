@@ -6,8 +6,9 @@
 // here (a fresh clone, a teammate's machine) is said once and the work carries
 // on, under every Guard Policy; one that is here and does not match, or that
 // could not be taken, carries on under relaxed or off, and under strict stops
-// naming the steps that work there: going ahead without the check, and a
-// restart when no snapshot could be taken. It is never said as a change of the
+// naming the steps that work there: a restart, which takes the snapshot again
+// (over a damaged one, with nothing changed since, the same one goes back),
+// and going ahead without the check. It is never said as a change of the
 // person's, the next Unit's landing, the batch checkpoint and the stage's
 // completion do not say it again, and the stage completes. A first Unit that
 // landed where the record was read stands where its copy is lost: the next Unit
