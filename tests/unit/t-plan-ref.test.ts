@@ -2217,6 +2217,150 @@ describe("the lead asks for the plan on main in her own words, on the workspace'
     expect(stepWords(after), JSON.stringify(after).slice(0, 600)).toBe(stepWords(control));
   });
 
+  const ON_MAIN = (branch: string, one = true) => `AI-DLC's notes on the work are on ${branch} too${one ? ", in one commit" : ""}.`;
+  const planOf = (shared: { json?: Record<string, unknown> }) => shared.json?.plan as { repo: string; address: string };
+  const refuseMain = (host: string) => {
+    const refuse = join(host, "hooks", "pre-receive");
+    writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = refs/heads/main ] && { echo 'main takes pull requests only' >&2; exit 1; }; done\nexit 0\n");
+    chmodSync(refuse, 0o755);
+  };
+  const noPlansBranch = (remote: string) => expect(git(remote, ["for-each-ref", "--format=%(refname)", "refs/heads/aidlc/"])).toBe("");
+  // AI-DLC's notes alone: a commit that is not a merge and changes nothing outside aidlc/ and repos.json.
+  const notesCommits = (dir: string, from: string): number =>
+    git(dir, ["rev-list", "--no-merges", `${from}..HEAD`]).split("\n").filter(Boolean)
+      .filter((oid) => git(dir, ["diff-tree", "-r", "--no-commit-id", "--name-only", oid]).split("\n").filter(Boolean)
+        .every((file) => file.startsWith("aidlc/") || file === "repos.json")).length;
+
+  test("the share question asks as it does, and the agent's note has the switch for her words, in the branch's own name", () => {
+    const home = leadsHome();
+    const ask = next(home.dir);
+    expect(ask.kind, JSON.stringify(ask).slice(0, 600)).toBe("ask");
+    const repo = /I'd put it in ([^:]+):/.exec(String(ask.question))?.[1] ?? "";
+    expect(String(ask.question)).toEndWith(`Nothing is added to a branch or to your files. Everyone who can read ${repo} can read it.`);
+    expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual(["Share the plan", "Not now"]);
+    expect(String(ask.board_note)).toContain("When they want the plan on main too, add `--main` to it.");
+  });
+
+  test("one step: the plan to its place, no plans branch, and AI-DLC's notes in one commit on main, nothing else of hers", () => {
+    const home = leadsHome();
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(shared.json?.shared).toBe(true);
+    const plan = planOf(shared);
+    expect(git(home.remote, ["for-each-ref", "--format=%(refname)", "refs/aidlc/plans/"])).not.toBe("");
+    noPlansBranch(home.remote);
+    expect(git(home.remote, ["rev-list", "--count", `${home.main}..refs/heads/main`])).toBe("1");
+    const files = git(home.remote, ["diff-tree", "-r", "--no-commit-id", "--name-only", "refs/heads/main"]).split("\n").filter(Boolean);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.filter((file) => !file.startsWith("aidlc/") && file !== "repos.json")).toEqual([]);
+    hersUntouched(home);
+    const notice = String(shared.json?.notice);
+    expect(notice).toStartWith(`The plan is shared in ${plan.repo}. `);
+    expect(notice).toContain(`needs this address: ${plan.address} ${ON_MAIN("main")}`);
+    expect(String(shared.json?.step)).toBe("Tell the person in plain words what it reports, then end your turn.");
+  });
+
+  test("main refuses direct pushes: her line says so once with git's words, then the first share's own sentences; her next step asks nothing again, and the branch is one step", () => {
+    const home = leadsHome();
+    refuseMain(home.remote);
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(shared.json?.shared).toBe(false);
+    const { repo, address } = planPlaceForShare(home.dir) as { repo: string; address: string };
+    expect(String(shared.json?.notice)).toStartWith(
+      `I shared the plan in ${repo}, but ${repo} doesn't take direct pushes to main (main takes pull requests only (pre-receive hook declined)), ` +
+        "so I've committed AI-DLC's notes here instead. Say when you want them on a branch for a pull request. " +
+        `AI-DLC sends no notice of it, so tell whoever will take a Unit. Anyone whose workspace has no ${repo} needs this address: ${address}`);
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+    noPlansBranch(home.remote);
+    hersUntouched(home);
+    expect(String(shared.json?.step)).toMatch(/When they say yes, run `[^`]* unit share --branch` /);
+    const after = JSON.stringify(next(home.dir));
+    expect(after).not.toContain("on its own branch and push that");
+    expect(after).not.toContain("not shared yet");
+    const branch = run(UNIT, ["share", "--branch"], home.dir);
+    expect(branch.status, branch.out).toBe(0);
+    expect(String(branch.json?.notice)).toStartWith("The plan is on its own branch, ");
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+    expect(git(home.remote, ["rev-parse", `refs/heads/${String(branch.json?.branch)}`])).toBe(git(home.dir, ["rev-parse", "HEAD"]));
+    hersUntouched(home);
+  });
+
+  test("main refuses direct pushes with a commit of hers ahead: the same line, main as it was, and nothing asked again", () => {
+    const home = leadsHome();
+    writeFileSync(join(home.dir, "notes.txt"), "hers\n");
+    git(home.dir, ["add", "notes.txt"]);
+    git(home.dir, ["commit", "-q", "-m", "hers"]);
+    refuseMain(home.remote);
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    const { repo } = planPlaceForShare(home.dir) as { repo: string };
+    expect(String(shared.json?.notice)).toStartWith(`I shared the plan in ${repo}, but ${repo} doesn't take direct pushes to main (`);
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+    const after = JSON.stringify(next(home.dir));
+    expect(after).not.toContain("on its own branch and push that");
+    expect(after).not.toContain("not shared yet");
+  });
+
+  test("main moved on the host: the stop says the plan is shared; after the pull, the line says the notes are on main, in one commit or more", () => {
+    for (const more of [false, true]) {
+      const home = leadsHome();
+      const other = cloneOf(home.remote, "kai");
+      writeFileSync(join(other, "theirs.txt"), "kai\n");
+      git(other, ["add", "theirs.txt"]);
+      git(other, ["commit", "-q", "-m", "theirs"]);
+      git(other, ["push", "-q", "origin", "main"]);
+      const first = run(UNIT, ["share", "--plan", "--main"], home.dir);
+      expect(first.status, first.out).not.toBe(0);
+      expect(first.out).toContain("The plan is shared in ");
+      expect(first.out).toContain("did not take main");
+      console.log(`SHE READS (try 1${more ? ", then more notes" : ""}): ${first.out.trim()}`);
+      git(home.dir, ["pull", "--no-rebase", "-q", "origin", "main"]);
+      if (more) appendAuditEntry("HUMAN_TURN", { "Person Reply": "share it again" }, home.dir);
+      const was = git(home.dir, ["rev-parse", "refs/remotes/origin/main"]);
+      const again = run(UNIT, ["share", "--plan", "--main"], home.dir);
+      expect(again.status, again.out).toBe(0);
+      const count = notesCommits(home.dir, was);
+      expect(count, `${count} commits of notes`).toBe(more ? 2 : 1);
+      const notice = String(again.json?.notice);
+      console.log(`SHE READS (try 2, ${count} of notes): ${notice}`);
+      expect(notice).toContain(ON_MAIN("main", count === 1));
+      if (count > 1) expect(notice).not.toContain(", in one commit");
+      expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(git(home.dir, ["rev-parse", "HEAD"]));
+    }
+  });
+
+  test("a team whose branch is master: the agent's sentence and her line name master", () => {
+    const home = leadsHome();
+    const team = join(home.dir, "aidlc", "spaces", "default", "memory", "team.md");
+    writeFileSync(team, readFileSync(team, "utf-8").replace("## Way of Working\n", "## Way of Working\n\n- **Integration branch**: master\n"));
+    git(home.dir, ["checkout", "-q", "-b", "master"]);
+    git(home.dir, ["push", "-q", "origin", "master"]);
+    const ask = next(home.dir);
+    expect(String(ask.board_note), JSON.stringify(ask).slice(0, 600)).toContain("When they want the plan on master too, add `--main` to it.");
+    const before = git(home.remote, ["rev-parse", "refs/heads/master"]);
+    const shared = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(String(shared.json?.notice)).toContain(ON_MAIN("master"));
+    expect(git(home.remote, ["rev-list", "--count", `${before}..refs/heads/master`])).toBe("1");
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
+  });
+
+  test("a plan that lives in another repository: the question's note has no switch, and one typed anyway writes and pushes nothing", () => {
+    const home = makeHome();
+    const chose = run(STATE, ["set-unit-ownership", "team"], home.dir);
+    expect(chose.status, chose.out).toBe(0);
+    const ask = next(home.dir);
+    expect(String(ask.question), JSON.stringify(ask).slice(0, 600)).toContain("I'd put it in app:");
+    expect(String(ask.board_note)).not.toContain("--main");
+    const main = git(home.remote, ["rev-parse", "refs/heads/main"]);
+    const typed = run(UNIT, ["share", "--plan", "--main"], home.dir);
+    expect(typed.status, typed.out).not.toBe(0);
+    expect(typed.out).toContain("usage:");
+    expect(planUnitsKept(home.dir)).toBeNull();
+    expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(main);
+  });
+
   test("after the plan's share, a plain share on a branch of her own says only what it committed there", () => {
     const home = leadsHome();
     share(home.dir);
