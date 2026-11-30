@@ -16,7 +16,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { auditBlockField, noteEngineAskMark, personRepliedAfter, readAuditShardEvents, readUnitSourceSnapshot, sourcePathKey, engineAskMark } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, nextInScopeStage, noteEngineAskMark, personRepliedAfter, readAuditShardEvents, readUnitSourceSnapshot, sourcePathKey, engineAskMark } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { bringBranchLevel, unitBranchInTheWay, workToCommit } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { unitsStillOpenLine } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
@@ -1332,6 +1332,53 @@ describe("a Unit on the workspace's own repository", () => {
     for (const stage of ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"]) {
       expect(state, stage).toMatch(new RegExp(`^- \\[x\\] ${stage} `, "m"));
     }
+  });
+
+  // The work's end past Unit stages the move kept: while a Unit someone took is
+  // not in, the lead's plain step names the Units taken and not in yet in place
+  // of the finished line; with only Units nobody took, the finished line, as
+  // before. The plan closes at the work's end, as it does.
+  test("at the work's end past Unit stages the move kept, the lead's plain step names the Units taken and not in yet, then the finished line", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const lead = { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-work-end" };
+    // The fixture's record lists its stages to CI Pipeline: the rest of the plan's stages go on it, still to run.
+    const path = seededStateFile(home.dir);
+    const record = readFileSync(path, "utf-8");
+    const rest: string[] = [];
+    for (let at = nextInScopeStage("ci-pipeline", "feature", record); at !== null; at = nextInScopeStage(at.slug, "feature", record)) rest.push(at.slug);
+    writeFileSync(path, record.replace("\n## Current Status", `\n### OPERATION PHASE\n${rest.map((slug) => `- [ ] ${slug} — EXECUTE\n`).join("")}\n## Current Status`));
+    // The lead moves on to Build and Test, then approves it and each stage after it to the work's end.
+    let step = next(home.dir, lead, ["--stage", "build-and-test"]);
+    for (let left = 20; step.kind === "run-stage" && left > 0; left--) {
+      for (const result of ["awaiting-approval", "approved"]) {
+        const reported = run(ORCH, ["report", "--stage", String(step.stage), "--result", result, ...(result === "approved" ? ["--user-input", "Approve"] : [])], home.dir, lead);
+        expect(reported.status, reported.out).toBe(0);
+      }
+      step = next(home.dir, lead);
+    }
+    expect(readFileSync(seededStateFile(home.dir), "utf-8")).toContain("- **Status**: Completed");
+    const open = "Still open on main, and landing as they finish: refunds (payments).";
+    const end = step;
+    expect([end.kind, end.narration], JSON.stringify(end).slice(0, 1200)).toEqual(["done", open]);
+    // The same plain step again: the same, and nothing written.
+    const state = readFileSync(seededStateFile(home.dir), "utf-8");
+    expect([next(home.dir, lead).kind, next(home.dir, lead).narration]).toEqual(["done", open]);
+    expect(readFileSync(seededStateFile(home.dir), "utf-8")).toBe(state);
+    // The last Unit someone took is in: its merged line, then the finished line, though Units nobody took are left.
+    mergeOnHost(home.remote, "refunds", "merge");
+    const landed = next(home.dir, lead);
+    expect(landed.kind).toBe("done");
+    expect(((landed.change_notices ?? []) as string[]).join(" "), JSON.stringify(landed).slice(0, 1200)).toContain("refunds is merged in the repo. Written on the plan.");
+    expect(landed.narration).toBe("That is everything on the plan. Your work is finished and written up.");
+    const after = next(home.dir, lead);
+    expect([after.kind, after.narration]).toEqual(["done", "That is everything on the plan. Your work is finished and written up."]);
+    expect(JSON.stringify(after)).not.toContain("refunds is merged");
+    // A teammate with no Unit reads the closed plan, as before.
+    const riley = next(cloneOf(home.remote, "riley"), { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-work-end-riley" }, ["--units"]);
+    expect(String(riley.narration), JSON.stringify(riley).slice(0, 600)).toMatch(/^Nothing to take: the plan of fixture in \S+ is closed\.$/);
   });
 
   // In team work through the lead's plan a claim's owner is the space it was
