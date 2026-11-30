@@ -31,7 +31,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AIDLC_SRC,
@@ -285,6 +285,76 @@ describe("t184 stage-graph drift detection (issue #364)", () => {
       // ADVISORY: an uncompiled stage alone must NOT fail the health check.
       // (A clean sandbox doctor exits 0; injecting only this drift keeps it 0.)
       expect(r.status).toBe(0);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  });
+
+  // ===========================================================================
+  // 2b. doctor -- a rule file in the project that the stages are not handed
+  //     (ruleFilesNotHanded), as a graph an earlier release's copy setup wrote
+  //     names neither team.md nor project.md. A warning: the exit code stays.
+  // ===========================================================================
+  describe("subcommand:aidlc-utility:doctor -- rule files the stages are not handed", () => {
+    const COMPILE = withCopyLaunchOptions("bun .claude/tools/aidlc-graph.ts compile");
+    const BOTH =
+      "Some of AI-DLC's stages are working without team.md and project.md (in aidlc/spaces/default/memory/), " +
+      "so the work in those stages won't follow the rules in them: AI-DLC has not picked them up since they were added.";
+    const BOTH_FIX = `run \`${COMPILE}\` in this project's folder; from the next stage on, the work follows them.`;
+
+    // The graph as it would be had it been compiled without the named files.
+    function graphWithout(proj: string, names: string[]): void {
+      const path = join(proj, ".claude", "tools", "data", "stage-graph.json");
+      const graph = JSON.parse(readFileSync(path, "utf-8")) as Array<{ rules_in_context?: Array<{ path: string }> }>;
+      for (const stage of graph) {
+        stage.rules_in_context = (stage.rules_in_context ?? []).filter((rule) => !names.some((name) => rule.path.endsWith(`/memory/${name}`)));
+      }
+      writeFileSync(path, `${JSON.stringify(graph, null, 2)}\n`);
+    }
+
+    test("a graph that names neither file: the row and its fix line, a warning in the JSON, exit 0", () => {
+      const proj = newSandbox();
+      graphWithout(proj, ["team.md", "project.md"]);
+      const r = doctor(proj);
+      expect(r.out).toContain(BOTH);
+      expect(r.out).toContain(`fix: ${BOTH_FIX}`);
+      expect(r.status).toBe(0);
+      const util = join(proj, ".claude", "tools", "aidlc-utility.ts");
+      const json = spawnSync(BUN, [util, "doctor", "--json", "--project-dir", proj], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+      });
+      const report = JSON.parse(json.stdout) as { code: number; status: string; data: { checks: Array<{ pass: boolean; severity?: string; label: string; fix?: string }> } };
+      expect(report.code).toBe(0);
+      expect(report.data.checks.filter((check) => check.label === BOTH)).toEqual([
+        { pass: true, severity: "warn", label: BOTH, fix: BOTH_FIX },
+      ]);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("one file left out: the row names it alone", () => {
+      const proj = newSandbox();
+      graphWithout(proj, ["project.md"]);
+      const r = doctor(proj);
+      expect(r.out).toContain(
+        "Some of AI-DLC's stages are working without project.md (in aidlc/spaces/default/memory/), " +
+          "so the work in those stages won't follow the rules in it: AI-DLC has not picked it up since it was added.",
+      );
+      expect(r.out).toContain(`fix: run \`${COMPILE}\` in this project's folder; from the next stage on, the work follows it.`);
+      expect(r.out).not.toContain("without team.md");
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("its fix line's command, run as written in the project's folder, puts it right: the row is gone", () => {
+      const proj = newSandbox();
+      graphWithout(proj, ["team.md", "project.md"]);
+      expect(doctor(proj).out).toContain(BOTH);
+      const [command, ...args] = COMPILE.split(" ");
+      expect(command).toBe("bun");
+      const compiled = spawnSync(BUN, args, { cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+      expect(compiled.status, `${compiled.stdout}${compiled.stderr}`).toBe(0);
+      expect(doctor(proj).out).not.toContain("Some of AI-DLC's stages are working without");
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("a project whose every stage is handed every rule file: no such row", () => {
+      const proj = newSandbox();
+      expect(doctor(proj).out).not.toContain("Some of AI-DLC's stages are working without");
     }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
   });
 
