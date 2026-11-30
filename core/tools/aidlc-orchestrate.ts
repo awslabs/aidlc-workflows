@@ -5436,7 +5436,7 @@ function leadsWorkElsewhereWords(pd: string, stateContent: string, requestId: st
 // after the Units offer: read against its choices, with their commands; the
 // lead's work itself is picked only on the lead's own word that they lead it.
 function unitsWordsReplyDirective(
-  requestId: string, offer: AskDirective | PrintDirective, work: string[], lead: string, here = "next",
+  requestId: string, offer: AskDirective | PrintDirective, work: string[], lead: string, here = "next", finished?: FinishedWorkHere,
 ): PrintDirective {
   const orchestrate = aidlcToolInvocation("orchestrate");
   const said = offer.kind === "ask" ? String(offer.question ?? "") : String(offer.narration ?? "");
@@ -5450,7 +5450,8 @@ function unitsWordsReplyDirective(
       `${carryOnNote((offer as { carry_on?: CarryOnCommand[] }).carry_on).trimStart()} `.trimStart() +
       "If they ask for a Unit the offer does not list as one to start (waiting or done), tell them in one line " +
       "where it stands, from what the offer says, and run nothing. " +
-      `If they only ask what is here, run \`${orchestrate} ${here}\` with nothing after it. ${lead === "" ? "" : `${lead} `}Otherwise (new work of ` +
+      `If they only ask what is here, run \`${orchestrate} ${here}\` with nothing after it. ${lead === "" ? "" : `${lead} `}` +
+      `${finished === undefined ? "" : `${finishedWorkReading(finished, "")} `}Otherwise (new work of ` +
       `their own, or you cannot tell), run \`${orchestrate} next --request ${requestId}\` and follow what it returns: the ` +
       "engine kept their words.",
   );
@@ -9011,6 +9012,17 @@ function freshWorkRoute(
 
 // The selected workflow has nothing left to run: its current stage is done or
 // skipped and no in-scope stage follows, the state Branch 10 reports as `done`.
+// Work that is over, for words over it (Branch 4d): no stage left and, for a Unit's build, its push made and no
+// turn-down or send-back of it waiting for the team (turnedDownBuildWaits reopens a build the lead turned down).
+function overForWords(pd: string, stateContent: string, scope: string): boolean {
+  return workflowFinished(stateContent, scope) && !unitPushToOffer(pd, stateContent) && turnedDownBuildWaits(pd, stateContent) === null;
+}
+// A teammate's finished Unit build selected here, whose later words are read against the plan's Units: its record
+// read as it is, never brought up to date.
+function unitBuildOverHere(pd: string): boolean {
+  const state = stateFileAsItIs(pd);
+  return state !== null && unitBuildOf(state) !== null && overForWords(pd, state, getField(state, "Scope") ?? "");
+}
 function workflowFinished(stateContent: string, scope: string): boolean {
   const current = getField(stateContent, "Current Stage");
   if (!current) return false;
@@ -10093,10 +10105,10 @@ function newerTeamWorkHere(projectDir: string): string | null {
   return null;
 }
 
-function unitTakeAsk(projectDir: string): AskDirective | PrintDirective | null {
-  // Each home's claims once per chat; while nothing is ready the person waits,
-  // so each look fetches them again.
-  let looked = unitTakeLook(projectDir, false);
+function unitTakeAsk(projectDir: string, now = false): AskDirective | PrintDirective | null {
+  // Each home's claims once per chat unless `now`; while nothing is ready the
+  // person waits, so each look fetches them again.
+  let looked = unitTakeLook(projectDir, now);
   if (looked.choices.length === 0 && looked.sentences.length > 0 && looked.stale) looked = unitTakeLook(projectDir, true);
   const { sentences, choices, carryOn, homeHere } = looked;
   const active = engineSelection(projectDir).space;
@@ -14507,9 +14519,12 @@ function cutMessageStep(shape: ParsedFlags, message: StoredMessage, reply: boole
 // on that step's command, and anything else the agent put after
 // `--entry` is the command there instead (`main`). One plain message on record
 // goes on itself: a reply while a plan or routing question waits, while work
-// here is in progress and none is selected, or while a plan is shared in this
-// clone's own repository (planSharedHere), which routeNext reads only as
-// words with no `--` mark, and a request file always adds one. It goes on as
+// here is in progress and none is selected, while a plan is shared in this
+// clone's own repository (planSharedHere), or over a teammate's finished Unit
+// build selected here (unitBuildOverHere: its record read as it is, whose
+// turn-down test reopens a build the lead turned down, as the next `next`
+// would), which routeNext reads only as words with no `--` mark, and a
+// request file always adds one. It goes on as
 // the one argument the agent would have passed, and only whole, so a message
 // the record cut keeps the step. Returns the step, the bare `next`, or the
 // arguments the reply runs as.
@@ -14524,7 +14539,7 @@ function entryLine(pd: string, selection: WorkflowSelection, unjoined: boolean):
   // Presence alone: reading the record would bring an older one up to date.
   const unselected = !existsSync(engineStateFilePath(pd)) ? unselectedRecords(pd) : null;
   const waits = openRoutingQuestion(pd) !== null || openFrontQuestion(pd) !== null || (unselected?.selectable.length ?? 0) > 0 ||
-    planSharedHere(pd);
+    planSharedHere(pd) || (unselected === null && unitBuildOverHere(pd));
   return waits ? [reply] : "step";
 }
 // The words of the message the human-turn hook named by id, when the agent
@@ -16451,7 +16466,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // starts that work with that scope, as it does on a fresh workspace, and as a
   // second intent (Branch 4a): this session may hold the finished one's context.
   // Prose alone gets the fresh-start answer (Branch 8), beside the way back to
-  // a stage of the finished work, since the words may ask for that. A jump or
+  // a stage of the finished work, since the words may ask for that; over a
+  // teammate's Unit build, the plan's Units are read first. A jump or
   // --resume is a move on the finished workflow itself and keeps its own path.
   // A Unit's own checkout is never finished work: its claim ends when the Unit
   // lands, and until then its step is the Unit's (below).
@@ -16463,16 +16479,21 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     !flags.stage &&
     !flags.phase &&
     !flags.resume &&
-    workflowFinished(stateContent, scope) &&
-    // A Unit's build is not over while its push is still to offer, nor while
-    // the lead's turn-down or send-back of it waits for the team.
-    !unitPushToOffer(pd, stateContent) &&
-    turnedDownBuildWaits(pd, stateContent) === null
+    overForWords(pd, stateContent, scope)
   ) {
     const typedScope = flags.scope ?? flags.positionalScope;
     if (typedScope) {
       flags.newIntent = true;
       emit(createPrintDirective(typedScope, flags, pd, finishedWorkDescription));
+      return;
+    }
+    // A teammate's later words over their finished Unit build are read against the plan's Units, fetched now, as
+    // first words are; the step it names for new work (--request) comes back here and goes on to the plan step.
+    const units = onlyProse && flags.markedWords !== true && flags.request === undefined && unitBuildOf(stateContent) !== null
+      ? unitTakeAsk(pd, true) : null;
+    if (units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
+      const words = saveReadingQuestion(pd, finishedWorkDescription, "", "routing", { space: engineSelection(pd).space, targets: [] });
+      emit(unitsWordsReplyDirective(words.id, units, [], "", "next --units", finishedSelectedWork(pd)));
       return;
     }
     emit(freshWorkRoute(flags, flags.intent!, pd, question?.id, finishedSelectedWork(pd)));
