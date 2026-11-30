@@ -1284,7 +1284,7 @@ describe("t354 every line that sends the person to sync names a command that wor
   test.each([["kiro", ".kiro"], ["opencode", ".aidlc"]] as const)(
     "on %s, a sync with no folder says nothing was updated and names each composed plugin's folder command",
     (harness, leaf) => {
-      const { run } = composedAlpha(harness, leaf);
+      const { dir, run } = composedAlpha(harness, leaf);
       const bare = run("aidlc.ts", ["engine", "plugin", "sync"]);
       expect(bare.status).toBe(1);
       const host = harness === "kiro" ? "Kiro CLI" : "opencode";
@@ -1293,8 +1293,8 @@ describe("t354 every line that sends the person to sync names a command that wor
           `with the folder that plugin is in: \`${launch(leaf)} engine plugin sync --plugin-root <alpha's folder>\`.\n`,
       );
       // The command's other errors keep its name before them.
-      const unknown = run("aidlc.ts", ["engine", "plugin", "nonsense"]);
-      expect(unknown.stderr).toStartWith("aidlc engine plugin: ");
+      const refused = run("aidlc.ts", ["engine", "plugin", "sync", "--plugin-root", join(dir, "no-such-plugin")]);
+      expect(refused.stderr).toStartWith("aidlc engine plugin: ");
     },
   );
 

@@ -68,6 +68,7 @@ import {
   runtimeHarnessName,
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
+import { HARNESS_PRODUCT_NAMES, isModelHarness } from "./aidlc-model-policy.ts";
 import {
   executePlan,
   TransactionBusyError,
@@ -3047,8 +3048,13 @@ export function noPluginListLine(projectDir: string, harnessDir: string): string
   if (hostListsPlugins(harnessName)) return null;
   const keys = [...projectEvidence(projectDir, harnessDir).stamps.keys()].sort();
   const commands = (keys.length > 0 ? keys : ["plugin"]).map((key) => `\`${syncCommand(harnessName, key, null)}\``);
-  return `Nothing synced: this tool keeps no list of your plugins, so name each one's folder: ${commands.join(", ")}.`;
+  const host = isModelHarness(harnessName) ? HARNESS_PRODUCT_NAMES[harnessName] : harnessName;
+  return `${host} doesn't tell AI-DLC which plugins you have, so nothing was updated. ` +
+    `Run this once for each plugin, with the folder that plugin is in: ${commands.join(", ")}.`;
 }
+
+// That line, thrown: the command prints it with nothing before it.
+class NoPluginListError extends Error {}
 
 // When a plugin composes next, for every line that says so. Kiro CLI and
 // opencode run no compose hook (opencode reads no hooks.json), so there it is
@@ -3355,7 +3361,8 @@ async function syncPluginsLocked(
           synced: [], pruned: [], operations: 0, held: [], newlyHeld: [], paused: [], superseded: [], skippedCommands: [], rules: [],
           nothingToSync: true,
         };
-      throw new Error(line ?? "host inventory unavailable; run sync through an installed plugin's host hook");
+      if (line !== null) throw new NoPluginListError(line);
+      throw new Error("host inventory unavailable; run sync through an installed plugin's host hook");
     }
     // An old aidlc-<name> copy's own hook leaves the composing to the rebuilt
     // copy the host also lists, so the two never take turns.
@@ -3682,7 +3689,7 @@ export async function main(argv: string[]): Promise<void> {
     const message = withTransactionFix(error, errorMessage(error));
     const code = error instanceof PluginUsageError ? 2 : 1;
     if (flags.json === "true") process.stdout.write(jsonEnvelope(code, message, null));
-    else process.stderr.write(`aidlc engine plugin: ${message}\n`);
+    else process.stderr.write(error instanceof NoPluginListError ? `${message}\n` : `aidlc engine plugin: ${message}\n`);
     process.exitCode = code;
   }
 }
