@@ -325,7 +325,6 @@ import {
   type ModelHarness,
   type ModelPolicyRecord,
   type ModelProfile,
-  HARNESS_PRODUCT_NAMES,
   isModelHarness,
 } from "./aidlc-model-policy.ts";
 import { resolveTierCap } from "./aidlc-tiers.ts";
