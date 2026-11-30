@@ -1277,7 +1277,7 @@ export function loadRules(teamFolders: readonly string[] = []): RuleFile[] {
  *  included; nothing drops. Length 3 (org+team+project) when no phase
  *  rule applies, 4 (org+team+project+phase) when the stage's
  *  `phase: <name>` matches a phase-rule filename. Length 0 only when
- *  the rules directory is empty.
+ *  loadRules found no rule file.
  *
  *  Pull authoring: org/team/project attach by filename to every stage
  *  (universal-default tier); the matching phase rule attaches because
@@ -2640,7 +2640,7 @@ export function recompileForRuleFiles(projectDir: string): void {
     if (ruleFilesNotHanded().length === 0) return;
     writeCompiledGraphLocked(projectDir);
   } catch {
-    // The graph stays as it was; doctor names a rule file a stage is not handed.
+    // The graph stays as it was.
   } finally {
     __resetGraphCache();
   }
