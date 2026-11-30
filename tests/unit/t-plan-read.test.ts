@@ -1643,6 +1643,22 @@ describe("a teammate's clone made before the planner's record reached the branch
       expect(String(step.message)).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
     });
 
+    test("a plain line, with its tool's entry step run first as a skill runs it: the same reading", () => {
+      const { bea } = sharedWithPractices();
+      says(bea, "bea-chat", "take refunds");
+      const step = next(bea, personsChat("bea-chat"), ["--entry"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      expect(String(step.message)).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
+    });
+
+    test("a plain first request with the entry step where no plan is shared: the step that asks for their words, as before", () => {
+      const { bea } = planBeforeRecord(false);
+      says(bea, "bea-chat", "add a dark mode to the admin site");
+      const step = next(bea, personsChat("bea-chat"), ["--entry"]);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      expect(String(step.message)).toStartWith("AI-DLC has no copy of what the person typed in this chat.");
+    });
+
     test("a person's first request in a repository with a remote and no plan shared: the new work's step, as before", () => {
       const { bea } = planBeforeRecord(false);
       says(bea, "bea-chat", "add a dark mode to the admin site");
