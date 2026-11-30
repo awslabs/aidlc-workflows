@@ -17666,8 +17666,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       reason: `Workflow complete - no in-scope stage remains after ${currentSlug} (scope: ${scope}).${NEW_WORK_HINT}`,
       // The genuine end of the work. The other `done` emissions in this file are
       // loop bookkeeping (a report landed, a read-only command already ran) and
-      // stay silent: the user did not ask about the round-trip.
-      narration: "That is everything on the plan. Your work is finished and written up.",
+      // stay silent: the user did not ask about the round-trip. A Unit's build
+      // ends only the Unit: the plan is the lead's, its other Units maybe open.
+      narration: build !== null ? "Your work is finished and written up." : "That is everything on the plan. Your work is finished and written up.",
       ...(notPushed ? { done_note: unitPushDoneNote(pd) } : {}),
     });
     return;
