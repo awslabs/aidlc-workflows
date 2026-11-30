@@ -947,7 +947,12 @@ and its Unit is never started there too. In a clone with no copy of the work's
 records yet (a second computer's fresh clone), the look that says a team's result
 past the Unit stages, and the one that sends the lead's approved change, run there
 too, once that clone leads the work (`unit lead-here`); in a clone that does not lead
-it, the lead's writes to the plan write nothing. Each of these fetches on a step nobody typed (`quietFetch`) looks
+it, the lead's writes to the plan write nothing. Past Unit stages that the move kept
+open (its jump row says `Unit Work: kept`, `unitStagesKeptPast`), that look records a
+team's merged Unit at whichever step runs, as the walk does on a Unit stage
+(`teamHomeClaims`, never where the plan was made elsewhere), settles the Unit stages
+once every Unit is done, and holds the catch-up question until then; it says a
+result is back but not recorded only where an earlier move skipped the Unit stages. Each of these fetches on a step nobody typed (`quietFetch`) looks
 first with an `ls-remote` of the refs it names and fetches only what the remote
 has that is not here yet.
 That fetch and the merge check's git go through `quietly`, whose env is built

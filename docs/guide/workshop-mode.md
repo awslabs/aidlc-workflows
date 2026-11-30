@@ -644,6 +644,13 @@ the way), the line says so in git's words and nothing changes. **Run Build and
 Test on what is here** starts the stage as it is, and says once what it
 lacks.
 
+When the lead moves the work on past the Unit stages while the teams are still
+building, each Unit merged after that is recorded at the lead's next step ("refunds
+is merged in the repo. Written on the plan."), as it is during the Unit stages,
+and Build and Test runs on what is here, saying once what it lacks; the question
+above comes once every Unit is done. In a clone that does not lead the work,
+nothing is recorded.
+
 ### The three layouts
 
 - **One workspace for everyone.** Each team member clones the lead's

@@ -646,6 +646,7 @@ import {
   defaultTeamLabel,
   homeResultsPastUnitStages,
   pastUnitStages,
+  unitStagesKeptPast,
   landedNotOnRemote,
   landedNotPushedLine,
   landingPushRefusedHere,
@@ -17599,6 +17600,23 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // A home past every Unit stage while teams build: said on whichever step runs.
   const resultsNotRecorded = stateContent ? homeResultsPastUnitStages(pd, stateContent, engineSessionId) : null;
   if (resultsNotRecorded !== null) sayWithStepOnce(pd, resultsNotRecorded);
+  // Past Unit stages the move kept open, a team's result is checked and recorded on whichever step runs, as the walk
+  // records it on a Unit stage, and once every Unit is done the Unit stages read done. Never in a checkout that did not
+  // make the plan (the walk's own stop), and nothing here stops the step; this step reads only the current stage,
+  // which the settle leaves as it is.
+  if (stateContent && homeLocation(stateContent) !== null && unitBuildOf(stateContent) === null && !isReadOnlyEngineProbe() &&
+    unitStagesKeptPast(pd, stateContent) && !planMadeElsewhere(pd)) {
+    try {
+      teamHomeClaims(pd, true, false, true);
+      const live = readStateFile(pd);
+      const model = deriveTeamUnitProgressModel(pd, live, sortAttemptEvents(readAuditShardEvents(pd)));
+      const stillOpen = unitMajorConstructionStageSlugs(getField(live, "Scope") ?? "", live).length > 0;
+      if (stillOpen && Object.values(model.stageStates).every((state) => state === "completed")) refreshTeamUnitProgress(pd, model);
+    } catch (e) {
+      if (e instanceof GitWriteRefused) throw e;
+      // The next step checks again.
+    }
+  }
   // The lead's own approved change reaches the teams from whichever step the
   // lead's project takes, not only the Units' board (teamHomeClaims): after a
   // redo past the Units, the next step is Build and Test. Sent once; each line
@@ -20372,6 +20390,8 @@ function teamHomeClaims(
   projectDir: string,
   teamHome: boolean,
   query = false,
+  // A step that shows no board (past the Unit stages) says nothing of a host it could not reach.
+  quietUnreached = false,
 ): { overview: UnitClaimOverview | null; results: ReturnType<typeof checkTeamResults>; heldElsewhere: Set<string>; keepsWalk: boolean } {
   const readOverview = () => teamHome && hasAnyUnitClaimRefs(projectDir)
     ? cachedUnitClaimOverview(projectDir, { writeCache: !query && !isReadOnlyEngineProbe() })
@@ -20467,7 +20487,7 @@ function teamHomeClaims(
       handoverFollowUps.set(unsent[0].line, `When the person says yes, run \`${aidlcInvocation()} unit share --plan${repo}\` and tell them in plain words what it reports.`);
     }
   }
-  if (unreached.length > 0) {
+  if (unreached.length > 0 && !quietUnreached) {
     sayWithStepOnce(projectDir, `${[...new Set(unreached)].join(", ")} could not be reached just now, so the board may be behind: it shows what I last read from it.`);
   }
   return { overview, results, heldElsewhere, keepsWalk: left.keepsWalk };
@@ -20650,7 +20670,7 @@ function unitBoardRows(
           .map(([dependent]) => dependent)
         : null;
       const named = opens === null || opens.length === 0 ? "" : opens.length === 1 ? opens[0] : `${opens.slice(0, -1).join(", ")} and ${opens.at(-1)}`;
-      const past = opens === null ? null : pastUnitStages(stateContent);
+      const past = opens === null || unitStagesKeptPast(projectDir, stateContent) ? null : pastUnitStages(stateContent);
       const unrecorded = opens === null || !leadsHere ? "" : past !== null
         ? `, not recorded yet: it is recorded once the work is back on ${past.back}`
         : `, not recorded yet: the next step here records it${named ? ` and opens ${named}` : ""}`;
@@ -23015,8 +23035,10 @@ function catchUpStep(projectDir: string, stateContent: string, node: GraphStage)
   }
   const offer = catchUpOffer(projectDir, node.name);
   if (offer === null) return null;
+  // Past Unit stages a move kept open, the question waits until every Unit is done, as its own words say.
+  const unitsOpen = unitStagesKeptPast(projectDir, stateContent) && unitsStillOpenLine(projectDir) !== null;
   const mark = offer.ask === null ? null : teamHandoverMarkName("catch-up", offer.ask.mark);
-  if (offer.ask === null || mark === null || handoverOffered(projectDir, mark)) {
+  if (offer.ask === null || unitsOpen || mark === null || handoverOffered(projectDir, mark)) {
     sayWithStepOnce(projectDir, offer.said);
     return null;
   }

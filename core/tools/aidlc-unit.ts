@@ -16041,6 +16041,17 @@ export function pastUnitStages(stateContent: string): { at: string; back: string
   return { at: name(order[at]), back: name(stages.find((slug) => !done.has(slug)) ?? stages.at(-1)!) };
 }
 
+// The work is past Unit stages that the move past them kept open (its jump row's `Unit Work: kept`): a team's result
+// is recorded on whichever step the lead's checkout runs then (routeNext), never held until the work is back on them.
+export function unitStagesKeptPast(projectDir: string, stateContent: string): boolean {
+  if (pastUnitStages(stateContent) === null) return false;
+  let last: AuditShardEvent | undefined;
+  for (const row of readAuditShardEvents(projectDir)) {
+    if (row.event === "STAGE_JUMPED" && (last === undefined || row.timestamp >= last.timestamp)) last = row;
+  }
+  return last !== undefined && auditBlockField(last.block, "Unit Work") === "kept";
+}
+
 // Why a team's result back here is not recorded yet, for the step.
 function notRecordedPastUnitStages(past: { at: string; back: string }, one: boolean): string {
   return `this work moved on to ${past.at} past the Unit stages, so ${one ? "it is" : "they are"} recorded once the work is ` +
@@ -16056,14 +16067,14 @@ function resultsBackLine(back: UnitClaimView[], past: { at: string; back: string
 const resultsBack = (projectDir: string): UnitClaimView[] => [...cachedClaims(projectDir).values()]
   .filter((claim) => claim.status === "claimed" && claim.payload.result !== undefined && !claim.payload.done);
 
-// At a home teams build for, once the work moved on past the Unit stages: a
-// team's result that came back stays on its claim, said once, and the Unit
-// walk records it once the work is back on a Unit stage. While a team Unit is
+// At a home teams build for, once the work moved on past the Unit stages and they were skipped (an earlier release's
+// move): a team's result that came back stays on its claim, said once, and the Unit walk records it once the work is
+// back on a Unit stage. While a team Unit is
 // not done, the claims are fetched once per chat and again after the person speaks.
 export function homeResultsPastUnitStages(projectDir: string, stateContent: string, sessionId?: string): string | null {
   if (homeLocation(stateContent) === null) return null;
   const past = pastUnitStages(stateContent);
-  if (past === null) return null;
+  if (past === null || unitStagesKeptPast(projectDir, stateContent)) return null;
   let back: UnitClaimView[];
   try {
     let cached = cachedClaims(projectDir);
