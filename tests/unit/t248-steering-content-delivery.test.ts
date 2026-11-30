@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
   unlinkSync,
   cpSync,
   existsSync,
@@ -1628,12 +1629,13 @@ describe("t248 deterministic steering delivery", () => {
     const args = ["--scope", "mvp", "--stage", "intent-capture"];
     const result = invoke(proj, "next", args).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Cannot load required stage rule");
-    expect(result.message).toContain("The stage has not started");
-    expect(result.message).toContain("run `next` again");
-    // It names how to put the file back, and not the doctor, which has no check for it.
-    expect(result.message).toContain("git checkout -- aidlc/spaces/default/memory/org.md");
-    expect(result.message).not.toContain("--doctor");
+    // A copy: the two git ways, never a config command its copy cannot run alone.
+    expect(result.message).toBe(
+      "AI-DLC can't go on with Intent Capture & Framing: its rules file aidlc/spaces/default/memory/org.md is missing " +
+        "from this project. To put it back: `git checkout -- aidlc/spaces/default/memory/org.md` if it was committed on " +
+        "this branch, or `git checkout <the other branch> -- aidlc/spaces/default/memory/org.md` if your team keeps it " +
+        "on another branch. Then type /aidlc to carry on.",
+    );
     // The named step works: with the file back, the same request starts the stage.
     writeFileSync(orgPath, org);
     expect(invoke(proj, "next", args).directive.kind).not.toBe("error");
@@ -1647,13 +1649,58 @@ describe("t248 deterministic steering delivery", () => {
     const args = ["--scope", "mvp", "--stage", "intent-capture"];
     const result = invoke(proj, "next", args).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Keep a copy of the file, then fix its permissions or save it as UTF-8");
-    expect(result.message).not.toContain("--doctor");
-    expect(result.message).not.toContain("git checkout");
+    expect(result.message).toBe(
+      "AI-DLC can't go on with Intent Capture & Framing: it can't read its rules file aidlc/spaces/default/memory/org.md, " +
+        "because it isn't saved as UTF-8 text. Keep a copy of it, save it as UTF-8, then type /aidlc to carry on.",
+    );
     // The named step works: saved as UTF-8, the same request starts the stage.
     writeFileSync(orgPath, org);
     expect(invoke(proj, "next", args).directive.kind).not.toBe("error");
   });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a rules file that is there but not readable says so and how to fix it",
+    () => {
+      const proj = project();
+      const orgPath = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
+      chmodSync(orgPath, 0o000);
+      try {
+        const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+        expect(result.kind).toBe("error");
+        expect(result.message).toBe(
+          "AI-DLC can't go on with Intent Capture & Framing: it isn't allowed to open its rules file " +
+            "aidlc/spaces/default/memory/org.md. Give yourself permission to read that file, then type /aidlc to carry on.",
+        );
+      } finally {
+        chmodSync(orgPath, 0o644);
+      }
+    },
+  );
+
+  // A native install names config for the tool the person is in, filled in from the running tool's own name.
+  test.each([["claude", ".claude", "/aidlc"], ["codex", ".codex", "$aidlc"]] as const)(
+    "natively on %s, a missing rules file names that tool's config command",
+    (harness, leaf, entry) => {
+      const proj = mkdtempSync(join(tmpdir(), `aidlc-t248-native-${harness}-`));
+      projects.push(proj);
+      cpSync(join(REPO_ROOT, "dist-release", harness), proj, { recursive: true });
+      const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+      rmSync(join(proj, rule));
+      const res = spawnSync(
+        BUN,
+        [join(proj, leaf, "tools", "aidlc-orchestrate.ts"), "next", "--scope", "mvp", "--stage", "intent-capture", "--project-dir", proj],
+        { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env } },
+      );
+      const directive = JSON.parse((res.stdout ?? "").trim()) as WireDirective;
+      expect(directive.kind, res.stdout + res.stderr).toBe("error");
+      expect(directive.message).toBe(
+        `AI-DLC can't go on with Intent Capture & Framing: its rules file ${rule} is missing from this project. ` +
+          `To put it back: \`git checkout -- ${rule}\` if it was committed on this branch, \`git checkout <the other branch> -- ${rule}\` ` +
+          `if your team keeps it on another branch, or \`aidlc config --harness ${harness} --yes\` for AI-DLC's starting copy. ` +
+          `Then type ${entry} to carry on.`,
+      );
+    },
+  );
 
   test("rejected background dispatch leaves no in-flight ledger", () => {
     const proj = project();
