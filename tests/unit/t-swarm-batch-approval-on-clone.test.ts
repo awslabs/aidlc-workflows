@@ -12,12 +12,20 @@
 // the review recorded. A landing the person's own Git changed, a Unit whose change
 // was kept at finalize (nothing recorded says its landing is what was kept), and a
 // clone that does not hold the landing either (a shallow clone, a branch rewritten)
-// read as they do without the reviewed commit, so nothing is asked there. With the
-// reviewed commit here, nothing changes.
+// read as they do without the reviewed commit, so nothing is asked there.
+//
+// With the reviewed commit here, under strict, a Unit's files as its own landing
+// left them count as checked: what the person's own Git did to them as they landed
+// (a pre-commit hook that stages its change, or leaves it unstaged), and a fix
+// staged after their hook refused the landing, are asked about with Approve and
+// Request Changes, and the approval holds when the Guard Policy changes after it.
+// The listing the landing kept is read, or its commit where that listing is not on
+// the machine. A change after the landing, or a clash combined by hand, still
+// sends the batch back. Relaxed and off keep such a change with its line, as before.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,7 +44,7 @@ import {
   ISOLATED_GIT_ENV, nextDirective, plan, prepare, projects, publish, recordCommand, reviewRevisedSource,
   runCheckpointTool, STAGE, swarm, writeUnitSource, wt,
 } from "../harness/swarm-checkpoint.ts";
-import { land, ok, UNITS } from "../harness/swarm-landing-list.ts";
+import { land, ok, type Run, snapshots, UNITS } from "../harness/swarm-landing-list.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -49,8 +57,10 @@ const DRIFT = "alpha: claimed source differs from the verified native Source Com
 type Shape = {
   policy?: string;
   // The person's own pre-commit hook adds a line to src/alpha.ts as it lands,
-  // or, with "revert", writes it back as it was reviewed.
-  hook?: boolean | "revert";
+  // or, with "revert", writes it back as it was reviewed; with "unstaged" it
+  // adds the line and stages nothing; with "refuse" it refuses alpha's landing
+  // over a console.log, and the fix is staged before the same merge again.
+  hook?: boolean | "revert" | "unstaged" | "refuse";
   // alpha's code changes after its review, and finalize keeps the change.
   keep?: boolean;
   // A project that commits its records, as AI-DLC's own .gitignore part has it.
@@ -71,16 +81,30 @@ function built(shape: Shape = {}, made?: () => string): string {
   if (!made) ok(prepare(pd, UNITS));
   for (const unit of UNITS) {
     writeUnitSource(pd, unit, 2);
+    if (unit === "alpha" && shape.hook === "refuse") writeFileSync(join(wt(pd, unit), "src", "alpha.ts"), LOGGED);
     if (made || shape.repo) copyDocuments(pd, unit);
     ok(swarm(pd, ["check", unit]));
     reviewRevisedSource(pd, unit);
   }
   if (shape.keep) writeUnitSource(pd, "alpha", 7);
   ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
-  if (shape.hook) formatOnCommit(pd, shape.hook === "revert" ? "export const alpha = 2;\\n" : null);
-  for (const unit of UNITS) ok(land(pd, unit));
+  const code = shape.repo ? join(pd, shape.repo) : pd;
+  if (shape.hook) formatOnCommit(code, shape.hook);
+  const runs: Run[] = [];
+  if (shape.hook === "refuse") {
+    const refused = land(pd, "alpha");
+    expect(JSON.parse(refused.out)).toMatchObject({ status: "commit-refused", staged: ["src/alpha.ts"] });
+    writeFileSync(join(code, "src", "alpha.ts"), "export const alpha = 2;\n");
+    git(code, ["add", "src/alpha.ts"]);
+  }
+  for (const unit of UNITS) runs.push(ok(land(pd, unit)));
+  landings.set(pd, runs);
   return pd;
 }
+
+// What each Unit's landing printed, by project.
+const landings = new Map<string, Run[]>();
+const LOGGED = "export const alpha = 2;\nconsole.log('debug');\n";
 
 // In a workspace the records stay at its root: the worker writes the stage's
 // documents in its worktree, as the swarm protocol has it.
@@ -88,16 +112,19 @@ function copyDocuments(pd: string, unit: string): void {
   cpSync(codeGenerationRecordDir(pd, unit), codeGenerationRecordDir(wt(pd, unit), unit), { recursive: true, force: false });
 }
 
-function formatOnCommit(pd: string, content: string | null): void {
-  const hooks = join(pd, ".git", "hooks");
+// The person's pre-commit hook in the repository `code`, for `file`.
+function formatOnCommit(code: string, hook: NonNullable<Shape["hook"]>, file = "src/alpha.ts"): void {
+  const hooks = join(code, ".git", "hooks");
   mkdirSync(hooks, { recursive: true });
-  writeFileSync(join(hooks, "pre-commit"), [
-    "#!/bin/sh",
-    "if git diff --cached --name-only | grep -q '^src/alpha.ts$'; then",
-    content === null ? "  printf '// formatted\\n' >> src/alpha.ts" : `  printf '${content}' > src/alpha.ts`,
-    "  git add src/alpha.ts",
-    "fi", "",
-  ].join("\n"));
+  writeFileSync(join(hooks, "pre-commit"), ["#!/bin/sh", ...(hook === "refuse" ? [
+    `if git diff --cached -- ${file} | grep -q 'console.log'; then`,
+    `  echo 'lint: ${file} has a console.log' >&2`,
+    "  exit 1",
+  ] : [
+    `if git diff --cached --name-only | grep -q '^${file}$'; then`,
+    hook === "revert" ? `  printf 'export const alpha = 2;\\n' > ${file}` : `  printf '// formatted\\n' >> ${file}`,
+    ...(hook === "unstaged" ? [] : [`  git add ${file}`]),
+  ]), "fi", ""].join("\n"));
   chmodSync(join(hooks, "pre-commit"), 0o755);
 }
 
@@ -328,8 +355,7 @@ describe("where the landing does not stand in, the batch reads as it does withou
     for (const asked of [true, false]) {
       test(`${policy}: a landing the person's pre-commit hook changed, pruned ${asked ? "after its question" : "before anyone asked"}`, () => {
         const pd = built({ policy, hook: true });
-        if (asked && policy === "strict") ok(batchCommand(pd, "ask"));
-        if (asked && policy !== "strict") approveBatch(pd);
+        if (asked) approveBatch(pd);
         prune(pd);
         const read = status(pd);
         expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
@@ -380,7 +406,168 @@ describe("where the landing does not stand in, the batch reads as it does withou
   });
 });
 
-test("with the reviewed commit here, a landing the person's hook changed is read against it, as before", () => {
-  const pd = built({ hook: true });
-  expect(status(pd)).toMatchObject({ ready: false, approved: false, send_back_only: true, errors: [DRIFT] });
+// The batch question's choices, as the last ask recorded them.
+function asked(pd: string): string | null {
+  const row = readAuditShardEvents(pd).filter((event) => event.event === "DECISION_RECORDED" &&
+    auditBlockField(event.block, "Checkpoint") === "Swarm Batch Approval").at(-1);
+  return row ? auditBlockField(row.block, "Options") : null;
+}
+
+function batchRows(pd: string, event: string) {
+  return readAuditShardEvents(pd).filter((row) => row.event === event && auditBlockField(row.block, "Checkpoint") === "swarm-batch");
+}
+
+// The person approves at the question, which offers both choices, and only
+// their Approve is recorded.
+function approvedByThem(pd: string, batch = 1, units = UNITS): void {
+  const question = JSON.parse(ok(batchCommand(pd, "ask", batch, units)).out);
+  expect(question).toMatchObject({ ready: true, send_back_only: false });
+  expect(question.notices).toBeUndefined();
+  expect(asked(pd)).toBe("Approve,Request Changes");
+  humanChoice(pd, "Approve", "batch");
+  expect(JSON.parse(ok(batchCommand(pd, "approve", batch, units, ["--user-input", "Approve"])).out).approved).toBe(true);
+  expect(auditBlockField(batchRows(pd, "GATE_APPROVED").at(-1)!.block, "User Input")).toBe("Approve");
+}
+
+function setPolicy(pd: string, value: string): void {
+  const path = seededStateFile(pd);
+  writeFileSync(path, readFileSync(path, "utf-8").replace(/^- \*\*(Change Control|Guard Policy)\*\*: .*$/m, `- **Guard Policy**: ${value}`));
+}
+
+// AI-DLC's own copy of what alpha's landing left (its row's Source Listing),
+// moved out of the record as on a machine that lost it, or written over.
+function ownListing(pd: string): string {
+  const row = readAuditShardEvents(pd).filter((event) => event.event === "SWARM_SOURCE_MERGED" &&
+    auditBlockField(event.block, "Unit name") === "alpha").at(-1)!;
+  const listing = auditBlockField(row.block, "Source Listing")!.replace(/^sha256:/, "");
+  return join(snapshots(pd), `baseline-${listing.slice(0, 12)}.tsv`);
+}
+
+function moveAside(path: string): void {
+  const aside = mkdtempSync(join(tmpdir(), "t-batch-aside-"));
+  projects.push(aside);
+  renameSync(path, join(aside, basename(path)));
+}
+
+describe("under strict, a Unit's files as its own landing left them were checked", () => {
+  test("a file your pre-commit hook changed as the Unit landed: the hook's line once, then Approve and Request Changes, and your Approve approves the batch", () => {
+    const pd = built({ hook: true });
+    expect(landings.get(pd)![0].out).toContain("Your pre-commit hook changed 1 file while landing Unit alpha: src/alpha.ts.");
+    expect(status(pd)).toMatchObject({ ready: true, approved: false, send_back_only: false, changed_after_check: false, errors: [] });
+    approvedByThem(pd);
+    expect(status(pd)).toMatchObject({ ready: true, approved: true });
+    expect(batchRows(pd, "CHANGE_ACCEPTED")).toHaveLength(0);
+  });
+
+  test("a file changed by hand after the landing still sends the batch back, before its question and after its approval", () => {
+    const pd = built({ hook: true });
+    writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 9;\n");
+    expect(status(pd)).toMatchObject({ ready: false, send_back_only: true, errors: [DRIFT] });
+    ok(batchCommand(pd, "ask"));
+    expect(asked(pd)).toBe("Request Changes");
+    const approved = built({ hook: true });
+    approvedByThem(approved);
+    writeFileSync(join(approved, "src", "alpha.ts"), "export const alpha = 9;\n");
+    expect(status(approved)).toMatchObject({ ready: false, approved: false, send_back_only: true, errors: [DRIFT] });
+  });
+
+  test("a fix staged after your hook refused the landing rides along with it: the batch is asked with both choices", () => {
+    const pd = built({ hook: "refuse" });
+    expect(landings.get(pd)![0].out).toContain("Landed Unit alpha with 1 file changed since your hook refused it: src/alpha.ts.");
+    expect(status(pd)).toMatchObject({ ready: true, send_back_only: false, errors: [] });
+    approvedByThem(pd);
+  });
+
+  test("a file your hook changed and left unstaged counts as checked too: the landing named it once", () => {
+    const pd = built({ hook: "unstaged" });
+    expect(landings.get(pd)![0].out).toContain("Your git hooks or filters changed 1 file while landing Unit alpha: src/alpha.ts.");
+    expect(git(pd, ["status", "--porcelain", "--", "src"])).toBe("M src/alpha.ts");
+    expect(status(pd)).toMatchObject({ ready: true, send_back_only: false, errors: [] });
+    approvedByThem(pd);
+  });
+
+  test("where the landing's own listing is not on this machine, or was written over, its commit answers", () => {
+    const lost = built({ hook: true });
+    moveAside(ownListing(lost));
+    expect(status(lost)).toMatchObject({ ready: true, errors: [] });
+    approvedByThem(lost);
+    const damaged = built({ hook: true });
+    writeFileSync(ownListing(damaged), "damaged\n");
+    expect(status(damaged)).toMatchObject({ ready: true, errors: [] });
+    approvedByThem(damaged);
+  });
+
+  test("in a workspace of several repositories, the hook of the Units' repository: asked with both choices, with the listing here and without it", () => {
+    const pd = built({ repo: "repo-a", hook: true });
+    expect(landings.get(pd)![0].out).toContain("Your pre-commit hook changed 1 file while landing Unit alpha: repo-a/src/alpha.ts.");
+    approvedByThem(pd);
+    const lost = built({ repo: "repo-a", hook: true });
+    moveAside(ownListing(lost));
+    expect(status(lost)).toMatchObject({ ready: true, errors: [] });
+    approvedByThem(lost);
+  });
+
+  test("a later batch your hook changes is asked with both choices, and the first stays approved", () => {
+    const pd = built({ hook: true });
+    approvedByThem(pd);
+    const first = status(pd);
+    publish(pd, ["later"]);
+    approvePlan(pd, "later");
+    git(pd, ["add", "-A"]);
+    git(pd, [...ID, "commit", "-qm", "plan for later"]);
+    ok(swarm(pd, ["prepare", "--batch", "2", "--units", "later", "--base", "main"]));
+    writeUnitSource(pd, "later", 2);
+    ok(swarm(pd, ["check", "later"]));
+    reviewRevisedSource(pd, "later");
+    ok(swarm(pd, ["finalize", "--batch", "2", "--units", "later", "--claimed", "later"]));
+    formatOnCommit(pd, true, "src/later.ts");
+    expect(ok(land(pd, "later")).out).toContain("Your pre-commit hook changed 1 file while landing Unit later: src/later.ts.");
+    expect(status(pd, 2, ["later"])).toMatchObject({ ready: true, errors: [] });
+    approvedByThem(pd, 2, ["later"]);
+    expect(status(pd)).toMatchObject({ ready: true, approved: true, fingerprint: first.fingerprint });
+  });
+
+  test("a Guard Policy changed after the approval keeps it, either way", () => {
+    const strict = built({ hook: true });
+    approvedByThem(strict);
+    const strictApproval = status(strict);
+    setPolicy(strict, "relaxed (set by you)");
+    expect(status(strict)).toMatchObject({ ready: true, approved: true, fingerprint: strictApproval.fingerprint });
+    const relaxed = built({ policy: "relaxed", hook: true });
+    approveBatch(relaxed);
+    const relaxedApproval = status(relaxed);
+    setPolicy(relaxed, "strict (set by you)");
+    expect(status(relaxed)).toMatchObject({ ready: true, approved: true, fingerprint: relaxedApproval.fingerprint });
+  });
+
+  test("a clash you combined by hand still sends the batch back", () => {
+    const pd = fixture(UNITS, CHECK, false, null, "strict");
+    ok(prepare(pd, UNITS));
+    UNITS.forEach((unit, index) => {
+      writeUnitSource(pd, unit, index + 2);
+      writeFileSync(join(wt(pd, unit), "src", "shared.ts"), `export const shared = ${index + 2};\n`);
+      ok(swarm(pd, ["check", unit]));
+      reviewRevisedSource(pd, unit, [`src/${unit}.ts`, "src/shared.ts"]);
+    });
+    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+    ok(land(pd, "alpha"));
+    expect(JSON.parse(land(pd, "beta").out)).toMatchObject({ status: "conflict", conflict_files: ["src/shared.ts"] });
+    writeFileSync(join(pd, "src", "shared.ts"), "export const shared = 2;\nexport const sharedBeta = 3;\n");
+    git(pd, ["add", "src/shared.ts"]);
+    ok(land(pd, "beta"));
+    const read = status(pd);
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true });
+    expect(read.errors).toContain(DRIFT);
+  });
 });
+
+for (const policy of ["relaxed", "off"]) {
+  test(`${policy}: a file your hook changed as the Unit landed is kept with its one line, as before`, () => {
+    const pd = built({ policy, hook: true });
+    const question = JSON.parse(ok(batchCommand(pd, "ask")).out);
+    expect(question.notices).toEqual(["Files from the alpha Unit changed after its batch was checked: src/alpha.ts. Kept them."]);
+    expect(batchRows(pd, "CHANGE_ACCEPTED")).toHaveLength(1);
+    humanChoice(pd, "Approve", "batch");
+    expect(JSON.parse(ok(batchCommand(pd, "approve", 1, UNITS, ["--user-input", "Approve"])).out).approved).toBe(true);
+  });
+}
