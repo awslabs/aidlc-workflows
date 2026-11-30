@@ -8490,7 +8490,7 @@ function planNotSharedByThis(pd: string): { line: string; onYes: string } | null
   };
 }
 
-// What the lead reads, and the agent's step, when her share of the plan on
+// What the lead reads, and the agent's step, when their share of the plan on
 // main too (`--main`) meets a rule of main's host after the plan is shared:
 // the one place for its words, then what the plan's own line says after its
 // first sentence.
@@ -8505,7 +8505,7 @@ function onMainRefused(plan: { repo: string; said: string; afterShared?: string 
   };
 }
 
-// What the lead reads of main when her share of the plan on main too
+// What the lead reads of main when their share of the plan on main too
 // (`--main`) pushed it, by the commits of AI-DLC's notes alone the push put
 // there: the one place for its words.
 function onMainTaken(notes: number, branch: string): string | null {
@@ -8522,7 +8522,7 @@ function notesCommitsSince(pd: string, from: string): number {
 }
 
 // The plan's place is the workspace's own repository (its remote's address),
-// where her words for main put the plan and AI-DLC's notes in one repository.
+// where the lead's words for main put the plan and AI-DLC's notes in one repository.
 export function planInOwnRepo(projectDir: string, address: string | null): boolean {
   const own = address === null ? "" : workspaceRemote(resolveProjectDir(projectDir)).url;
   return own !== "" && address !== null && repoCopyKey(withoutCredentials(own)) === repoCopyKey(address);
@@ -8641,7 +8641,7 @@ function shareMain(args: string[], projectDir?: string): void {
     return;
   }
   // A plan the write followed to another repository (moved from another
-  // computer): her words for main have no step there, so the share is the
+  // computer): the lead's words for main have no step there, so the share is the
   // plan's alone, as without `--main`.
   if (onMain && planFirst !== null && !planInOwnRepo(pd, planFirst.address)) {
     planRefSaid(pd, planFirst, given, needs);
@@ -8750,8 +8750,8 @@ function shareMain(args: string[], projectDir?: string): void {
   // of its own (planWait); otherwise the person's own way on.
   if (!pushed.ok && refusedByHostRule(pushed.stderr)) {
     if (!planOnly) clearTeamHandoverMarks(pd, ["share", "push"]);
-    // Main's rule refused her words for main too, the plan shared: said once.
-    // With nothing of hers ahead, the share's commit is noted, and so is the
+    // Main's rule refused the lead's words for main too, the plan shared: said once.
+    // With nothing of theirs ahead, the share's commit is noted, and so is the
     // offer of its branch, which the share's own step carries instead.
     if (onMain && planFirst !== null) {
       if (earlier !== null && (madeNow !== null || earlier.length > 0)) {
