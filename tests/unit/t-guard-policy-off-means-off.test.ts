@@ -302,6 +302,24 @@ describe("the record of where the stage started is missing or changed on this ma
     expect(restart.out).not.toContain('"kind":"error"');
   });
 
+  // A review keeps the listing it saw under the same name as the snapshot. With
+  // nothing changed since the snapshot was taken that is the snapshot's own
+  // listing, so a copy damaged before the reviews is put right by them: the
+  // stage completes with the check, and the stop never shows.
+  test("strict: a record damaged before a review of the same project is put right by it, and the stage completes", () => {
+    const { project: dir, record } = project("strict", "set by you");
+    const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
+    const kept = new Map(readdirSync(snapshots).filter((name) => name.startsWith("baseline-"))
+      .map((name) => [join(snapshots, name), readFileSync(join(snapshots, name))]));
+    for (const path of kept.keys()) writeFileSync(path, "workspace\nnot the listing it was\n");
+    review(dir, record, "alpha", ["app.ts"]);
+    review(dir, record, "beta", []);
+    for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
+    const done = approve(dir);
+    expect(done.rc, done.out).toBe(0);
+    expect(done.out).not.toContain(CARRIED_ON);
+  });
+
   // The same gate in a project whose `next --stage` names the restart's jump.
   // Nothing changed since the snapshot was taken, so the restart's snapshot
   // belongs at the damaged one's own address: it is put back and the new

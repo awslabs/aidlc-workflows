@@ -27119,13 +27119,13 @@ function sourceSnapshotReadPath(
 
 // `path` lies under `recordRoot` (the engine folder's copy, or the committed
 // evidence beside a Unit's manifest); it is never written through a link.
-function writeSourceSnapshot(recordRoot: string, path: string, serialized: string): string {
+function writeSourceSnapshot(recordRoot: string, path: string, serialized: string, putBack = false): string {
   const hash = sourceListingSha256(serialized);
   mkdirSync(recordRoot, { recursive: true });
   assertRecordPathNoFollow(recordRoot, path);
   mkdirSync(dirname(path), { recursive: true });
   assertRecordPathNoFollow(recordRoot, path);
-  if (existsSync(path)) {
+  if (existsSync(path) && !(putBack && (require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts")).baselineSnapshotDamaged(path, hash))) {
     const existing = readFileSync(path);
     if (existing.equals(Buffer.from(serialized, "utf-8"))) return `sha256:${hash}`;
     // A different payload at the same 12-hex address is either corruption or
@@ -27149,7 +27149,7 @@ export function writeBaselineSourceSnapshot(
   if (dir === null || record === null) throw new Error("Cannot write source baseline without a valid active record and stage slug");
   const serialized = serializeSourceListing(listing);
   const hash = sourceListingSha256(serialized);
-  return writeSourceSnapshot(record, join(dir, `baseline-${hash.slice(0, 12)}.tsv`), serialized);
+  return writeSourceSnapshot(record, join(dir, `baseline-${hash.slice(0, 12)}.tsv`), serialized, true);
 }
 
 /** The same listing kept under each slug, so every stage the boundary reaches reads it. Returns the one fingerprint. */
