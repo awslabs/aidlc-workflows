@@ -1,6 +1,7 @@
 /** Human review of a completed native swarm batch, independent of its driver. */
 import { createHash } from "node:crypto";
 import { appendAuditEntries, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import { git } from "./aidlc-git.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
   autonomyGranted, checkpointRecordForms, loadConstructionEvidence, type ApprovalFindingDispositions,
@@ -93,6 +94,10 @@ function latest(rows: readonly AuditShardEvent[]): AuditShardEvent | null {
   const frontier = maximalAttemptEvents(rows);
   return frontier.length === 1 ? frontier[0] : null;
 }
+
+// Asked only after the commit could not be read, so a commit that is here
+// keeps the answer it has.
+const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oid) && git(repo, ["cat-file", "-e", `${oid}^{commit}`]) === null;
 
 function locked<T>(
   pd: string,
@@ -257,9 +262,19 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         throw new Error("source merge does not identify the claimed repository");
       }
       if (!commit) throw new Error("immutable reviewed Source Commit is unavailable");
-      const manifest = readCommittedUnitSourceManifest(
-        repos.length ? repoDir(pd, repo!) : pd, commit, repos.length === 0, STAGE, unit, bytes,
-      );
+      const sourceRepo = repos.length ? repoDir(pd, repo!) : pd;
+      const readAt = (at: string) => readCommittedUnitSourceManifest(sourceRepo, at, repos.length === 0, STAGE, unit, bytes);
+      const reviewed = readAt(commit);
+      // The reviewed commit stays only where the batch was built, until git
+      // prunes it: its landing deletes its ref. Where it is gone, the landing
+      // this row names (on every clone) stands in for it, only for a Unit with
+      // no change kept at finalize: nothing recorded shows that a kept Unit's
+      // landing is what was kept (git merges a file both sides changed without
+      // naming it in Landed changes).
+      const landing = merged && auditBlockField(merged.block, "Merge commit");
+      const landed = review && keptRows.length === 0 && !reviewed.ok && landing && commitMissing(sourceRepo, commit)
+        ? readAt(landing) : null;
+      const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
       const committed = manifest.listing;
       if (!review) throw new Error("source manifest or claimed source does not match the native reviewed binding");
@@ -267,6 +282,9 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // A list of files changed after that is kept under relaxed or off.
       const bound = unitSourceFingerprint(committed, manifest, manifest.rawBytesSha256);
       const reviewedBinding = currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
+      // A landing that is not what was reviewed cannot say what changed
+      // without the reviewed commit: the batch reads as it does without it.
+      if (!reviewed.ok && bound !== reviewedBinding) throw new Error(reviewed.reason);
       if (keptRows.length === 0 && bound !== reviewedBinding) {
         const error = "source manifest or claimed source does not match the native reviewed binding";
         if (!acceptsChanges) throw new Error(error);
