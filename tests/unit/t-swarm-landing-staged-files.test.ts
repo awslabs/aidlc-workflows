@@ -587,7 +587,7 @@ describe("another program holds the index when your files go back", () => {
     expect(said).toHaveLength(1);
     expect(said[0]).toContain(
       "To bring in Unit beta's changes I had to unstage README.md and notes.md for a moment, and afterwards git would not let me stage them again, so they are no longer staged. " +
-        `Every change is still in the files. Stage them again with \`git add -- README.md notes.md\` in ${pd} as soon as git lets you. Git said: `,
+        `Nothing you changed is lost. Stage them again with \`git add -- README.md notes.md\` in ${pd} as soon as git lets you. Git said: `,
     );
     // Their files are not charged to their hooks.
     expect((notices(r) ?? []).filter((line) => line.includes("hooks"))).toEqual([]);
@@ -627,7 +627,7 @@ describe("another program holds the index when your files go back", () => {
     expect(clash.status).toBe("conflict");
     expect(clash.next).toContain(
       "To bring in Unit beta's changes I had to unstage notes.md for a moment, and afterwards git would not let me stage it again, so it is no longer staged. " +
-        `Every change is still in the file. Stage it again with \`git add -- notes.md\` in ${pd}, but only after Unit beta's changes are in or you have left them out: ` +
+        `Nothing you changed is lost. Stage it again with \`git add -- notes.md\` in ${pd}, but only after Unit beta's changes are in or you have left them out: ` +
         "staged sooner, your file would go into Unit beta's commit. Git said: ",
     );
     // Their files are not staged at this stop, so the drop is main's own step.
@@ -652,7 +652,7 @@ describe("another program holds the index, and your hook changed a file of the U
     expect(git(pd, ["show", "HEAD:src/beta.ts"])).toBe("export const beta = 3;\n// formatted");
     const said = (notices(r) ?? []).find((line) => line.startsWith("To bring in Unit beta's changes"))!;
     expect(said).toContain(
-      "Your hook also changed src/beta.ts, Unit beta's own file, and git would not let me record that change in what is staged: " +
+      "Your hook changed src/beta.ts, Unit beta's own file, and git would not let me stage that change either: " +
         `stage it with \`git add -- src/beta.ts\` in ${pd} as soon as git lets you, or a plain commit of what is staged would undo your hook's change.`,
     );
     const spans = [...said.matchAll(/`([^`]+)`/g)].map((match) => match[1]).filter((step) => step.startsWith("git add -- "));
@@ -671,9 +671,13 @@ describe("another program holds the index, and your hook changed a file of the U
     expect(r.code).toBe(1);
     const next = (JSON.parse(r.out) as Notices).next!;
     expect(next).toContain(
-      "Your hook also changed src/beta.ts, Unit beta's own file, and git would not let me record that change in what is staged: " +
-        `stage it with \`git add -- src/beta.ts\` in ${pd}, or a plain commit of what is staged would undo your hook's change.`,
+      "Your hook changed src/beta.ts, Unit beta's own file, and git would not let me stage that change either: " +
+        `stage it first with \`git add -- src/beta.ts\` in ${pd}, before Unit beta's changes go in or are left out, or they could go in without your hook's change.`,
     );
+    // Staged first, the drop the stop names goes through and keeps their file.
+    git(pd, ["add", "--", "src/beta.ts"]);
+    git(pd, ["reset", "--merge"]);
+    expect(readFileSync(join(pd, "notes.md"), "utf-8")).toBe("my notes\n");
   });
 
   test.skipIf(!POSIX)("with no hook changing a file, the notice says nothing of one", () => {
@@ -684,7 +688,7 @@ describe("another program holds the index, and your hook changed a file of the U
     const r = land(pd, "beta", "squash", env);
     renameSync(join(pd, ".git", "index.lock"), join(pd, ".git", "index.lock.held"));
     expect(r.code, `${r.out}\n${r.err}`).toBe(0);
-    expect((notices(r) ?? []).join(" ")).not.toContain("Your hook also changed");
+    expect((notices(r) ?? []).join(" ")).not.toContain("Your hook changed");
   });
 });
 

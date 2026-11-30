@@ -2501,10 +2501,13 @@ function keepStagedOutSteps(unit: string, repoCwd: string, beside: ReadonlyArray
 // A file of the Unit's a hook changed while it was committed, whose change
 // the checkout's index could not take: a plain commit of what is staged would
 // undo it, and `git add` keeps it.
-function hookChangeNotStagedLine(unit: string, repoCwd: string, names: readonly string[], stopped: boolean, also: boolean): string {
+function hookChangeNotStagedLine(unit: string, repoCwd: string, names: readonly string[], stopped: boolean, either: boolean): string {
   const one = names.length === 1;
-  return `Your hook${also ? " also" : ""} changed ${andNames(names)}, Unit ${unit}'s own file${one ? "" : "s"}, and git would not let me record that change in what is staged: ` +
-    `stage ${one ? "it" : "them"} with ${gitCommand("git add", names)} in ${repoCwd}${stopped ? "" : " as soon as git lets you"}, or a plain commit of what is staged would undo your hook's change.`;
+  const it = one ? "it" : "them";
+  const step = stopped
+    ? `stage ${it} first with ${gitCommand("git add", names)} in ${repoCwd}, before Unit ${unit}'s changes go in or are left out, or they could go in without your hook's change.`
+    : `stage ${it} with ${gitCommand("git add", names)} in ${repoCwd} as soon as git lets you, or a plain commit of what is staged would undo your hook's change.`;
+  return `Your hook changed ${andNames(names)}, Unit ${unit}'s own file${one ? "" : "s"}, and git would not let me stage that change${either ? " either" : ""}: ${step}`;
 }
 
 // The person's staged files could not be staged again after the merge: said
@@ -2520,7 +2523,7 @@ function notStagedAgainLine(unit: string, repoCwd: string, entries: readonly Sta
   const unstaged = `To bring in Unit ${unit}'s changes I had to unstage ${andNames(names)} for a moment, and afterwards git would not let me stage ` +
     `${pick(names.length, "it again, so it is", "them again, so they are")} no longer staged.`;
   if (changed.length === 0) {
-    return `${unstaged} Every change is still in the ${pick(names.length, "file", "files")}. Stage ${pick(names.length, "it", "them")} again with ` +
+    return `${unstaged} Nothing you changed is lost. Stage ${pick(names.length, "it", "them")} again with ` +
       `${gitCommand("git add", same)} in ${repoCwd}${stopped ? `, but ${after}` : soon}. Git said: ${gitSaid}`;
   }
   const wait = stopped ? ` Stage ${pick(names.length, "it", "them")} again ${after}.` : "";
