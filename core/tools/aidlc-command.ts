@@ -151,6 +151,9 @@ export const PINNED_TOP_LEVEL_ROUTES = [
 
 export const PINNED_SYSTEM_GROUPS = ["workspace-sync"] as const;
 
+// The engine nouns that run on the active install, as doctor does, never on a project's pin.
+const ACTIVE_ENGINE_GROUPS: readonly string[] = ["issue-report"];
+
 /**
  * The words AI-DLC's own commands answer to as the first word of `aidlc <word>`
  * or `/aidlc <word>`: the dispatcher's public verbs and nouns, its namespaces,
@@ -309,7 +312,7 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
   }
   const [head, noun] = route;
   if (head === "engine") {
-    return Boolean(noun && noun !== "--help" && noun !== "-h");
+    return Boolean(noun && noun !== "--help" && noun !== "-h" && !ACTIVE_ENGINE_GROUPS.includes(noun));
   }
   if (head === "system") {
     return PINNED_SYSTEM_GROUPS.includes(

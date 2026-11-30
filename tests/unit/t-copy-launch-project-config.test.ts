@@ -16,10 +16,12 @@
 // the fold mode, the refresh that tells AI-DLC's hook entries and status line
 // from the person's) reads a copy launch the same with the two options as
 // without them, so a launch AI-DLC prints with them is still its own.
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, delimiter, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { isLifecycleBoundaryCommand } from "../../dist/claude/.claude/hooks/aidlc-state-transition-guard.ts";
 import { aidlcHookTarget } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
@@ -31,7 +33,8 @@ import {
   literalOrchestrateVerb,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { isAidlcClaudeStatusLine } from "../../dist/claude/.claude/tools/aidlc-statusline-choice.ts";
-import { aidlcInvocation, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, copyLaunchPrefix, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { ROUTES } from "../../core/tools/aidlc.ts";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
@@ -505,104 +508,336 @@ describe("t-copy-launch-project-config: every copy allowlist pre-approves the ne
   });
 });
 
-describe("t-copy-launch-project-config: the issue report's commands on a copy install", () => {
-  // Where each tree keeps the skill: Codex reads skills from .agents/skills/ and Copilot from .github/skills/.
-  const skillDir = (root: string, harness: string, leaf: string) =>
-    join(root, harness === "codex" ? ".agents" : harness === "copilot" ? ".github" : leaf, "skills", "aidlc-issue-report");
-  const runBullet = (text: string) => text.split("\n").find((line) => line.startsWith("- `bun")) ?? "";
+// Each step of the issue report is one AI-DLC command, the install's own launch (`{{INVOKE}}`) followed by
+// `engine issue-report <step>`, the step named as the skill's script is: `aidlc` on a native tree, the copy launch
+// with its two Bun options on a copy tree. The step names and the flags a line passes are a contract between a
+// project's skill text and the engine that runs it, which can be of another release. Run from the project folder,
+// a line names the project as `.` and a report folder by its path under it: no line needs quotes in any shell.
+const STEP_LINES = [
+  "engine issue-report collect --project . [--since <ISO>] [--until <ISO>]",
+  "engine issue-report set-version --out aidlc/diagnostics/issue-reports/<name> --tool <key>",
+  "engine issue-report hide --out aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report hide --out aidlc/diagnostics/issue-reports/<name> --everywhere",
+  "engine issue-report collect --from aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report finish --discard --out aidlc/diagnostics/issue-reports/<the earlier name>",
+  "engine issue-report cover --out aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report check --out aidlc/diagnostics/issue-reports/<name>",
+  "engine issue-report finish --out aidlc/diagnostics/issue-reports/<name>",
+];
+// A step line filled in as the skill says: `<name>` is the last part of the folder a step printed.
+const filledStepLine = (line: string, name = "20261130-101010", earlier = name) =>
+  line
+    .replace(" [--since <ISO>] [--until <ISO>]", " --since 2026-10-17T08:00:00Z")
+    .replace("<the earlier name>", earlier)
+    .replace("<name>", name)
+    .replace("<key>", "claude");
+// Where each tree keeps the skill: Codex reads skills from .agents/skills/ and Copilot from .github/skills/.
+const skillDir = (root: string, harness: string, leaf: string) =>
+  join(root, harness === "codex" ? ".agents" : harness === "copilot" ? ".github" : leaf, "skills", "aidlc-issue-report");
+const skillText = (dist: "dist" | "dist-release", harness: string, leaf: string) =>
+  readFileSync(join(skillDir(join(REPO_ROOT, dist, harness), harness, leaf), "SKILL.md"), "utf-8");
+// The skill's command lines, as its code blocks hold them.
+const stepLinesOf = (text: string) => text.split(/\r?\n/).filter((line) => / engine issue-report /.test(line) && !line.includes("`"));
+const launchOf = (dist: "dist" | "dist-release", leaf: string) =>
+  dist === "dist-release" ? "aidlc" : `${copyLaunchPrefix(leaf)} ${leaf}/tools/aidlc.ts`;
 
-  test("a copy tree's issue report starts its scripts with the two options, its own tree's config named from the skill's folder; the native tree's line is today's", () => {
+describe("t-copy-launch-project-config: the issue report's commands on every tree", () => {
+  test("every tree's skill, native and copy, starts each command with its own launch and names no script to run by hand", () => {
     for (const [harness, leaf] of COPY_TREES) {
-      const copyDir = skillDir(join(REPO_ROOT, "dist", harness), harness, leaf);
-      const copy = readFileSync(join(copyDir, "SKILL.md"), "utf-8");
-      const native = readFileSync(join(skillDir(join(REPO_ROOT, "dist-release", harness), harness, leaf), "SKILL.md"), "utf-8");
-      const bullet = runBullet(copy);
-      const config = /^- `bun --config=<skill>\/(\S+) --no-env-file`, when it is found;$/.exec(bullet)?.[1];
-      expect(config, `${harness}: ${bullet}`).toBeDefined();
-      expect(resolve(copyDir, config!), harness).toBe(resolve(REPO_ROOT, "dist", harness, leaf, "tools", COPY_LAUNCH_CONFIG));
-      expect(runBullet(native), harness).toBe("- `bun`, when it is found;");
-      const copyLines = copy.split("\n");
-      const nativeLines = native.split("\n");
-      expect(copyLines.length, harness).toBe(nativeLines.length);
-      expect(nativeLines.filter((line, at) => line !== copyLines[at]), harness).toEqual(["- `bun`, when it is found;"]);
+      for (const dist of ["dist", "dist-release"] as const) {
+        const text = skillText(dist, harness, leaf);
+        expect(stepLinesOf(text), `${dist} ${harness}`).toEqual(STEP_LINES.map((line) => `${launchOf(dist, leaf)} ${line}`));
+        for (const gone of ["BUN_BE_BUN", "<run>", "<skill>", "/scripts/"]) expect(text.includes(gone), `${dist} ${harness}: ${gone}`).toBe(false);
+      }
+      const native = skillText("dist-release", harness, leaf).split("\n");
+      const copy = skillText("dist", harness, leaf).split("\n").map((line) => line.replaceAll(launchOf("dist", leaf), "aidlc"));
+      expect(native.filter((line, at) => line !== copy[at]), harness).toEqual([]);
     }
   });
 
-  test("the collector, started as the copy tree's skill says from the project folder or another, runs no project preload, and nor does the doctor run it starts", () => {
-    const { project, preloadRuns } = copyProject();
-    const skill = join(project, ".claude", "skills", "aidlc-issue-report");
-    const launch = /^- `([^`]+)`/.exec(runBullet(readFileSync(join(skill, "SKILL.md"), "utf-8")))?.[1] ?? "";
-    const [bun, ...options] = launch.replaceAll("<skill>", skill).split(" ");
-    expect(bun).toBe("bun");
-    const elsewhere = createTestProject();
-    projects.push(elsewhere);
-    for (const cwd of [project, elsewhere]) {
-      const res = spawnSync(process.execPath, [...options, join(skill, "scripts", "collect.ts"), "--project", project], {
-        cwd,
+  test("the steps the skill names are the route's, and each flag a line passes is one its script reads", () => {
+    const route = ROUTES.find((candidate) => candidate.namespace === "engine" && candidate.group === "issue-report");
+    expect(route?.verbs).toEqual(["collect", "set-version", "hide", "cover", "check", "finish"]);
+    const scripts = join(REPO_ROOT, "core", "skills", "aidlc-issue-report", "scripts");
+    for (const line of STEP_LINES) {
+      const [, , step, ...rest] = line.split(" ");
+      expect(route?.verbs, line).toContain(step);
+      const source = readFileSync(join(scripts, `${step}.ts`), "utf-8");
+      for (const flag of rest.filter((word) => /^\[?--[a-z-]+$/.test(word)).map((word) => word.replace(/^\[?--/, ""))) {
+        expect(source.includes(`("${flag}"`) || source.includes(`"--${flag}"`), `${step} reads --${flag}`).toBe(true);
+      }
+    }
+  });
+
+  // The Stop hook lets a turn end at the skill's questions only when the turn did no workflow work since the
+  // person's message; the turn classifier reads an `aidlc` line it cannot take apart word by word as such work. Each
+  // line as the trees write it, filled in as the skill says, holds nothing a shell reads as its own and is not.
+  test("every command line of every tree, filled in as the skill says, needs no quotes and is not read as workflow work", () => {
+    for (const [harness, leaf] of COPY_TREES) {
+      for (const dist of ["dist", "dist-release"] as const) {
+        const lines = stepLinesOf(skillText(dist, harness, leaf));
+        expect(lines.length, `${dist} ${harness}`).toBe(STEP_LINES.length);
+        for (const line of lines) {
+          const command = filledStepLine(line);
+          expect(command, `${dist} ${harness}`).not.toMatch(/['"<>\\]/);
+          expect(isEngineToolCall("Bash", { command }), `${dist} ${harness}: ${command}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  test("a copy tree's own collect line, run from the project folder, runs no project preload, nor does the doctor run it starts", () => {
+    for (const [harness, leaf] of COPY_TREES.filter(([name]) => ["claude", "codex", "copilot"].includes(name))) {
+      const root = createTestProject();
+      projects.push(root);
+      const project = join(root, "project");
+      cpSync(join(REPO_ROOT, "dist", harness), project, { recursive: true });
+      const marker = join(root, "preload-ran.txt");
+      writeFileSync(join(project, "setup.ts"), `require("fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");\n`);
+      writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+      const line = stepLinesOf(skillText("dist", harness, leaf))[0];
+      const words = line.slice(0, line.indexOf(" --project ")).split(" ");
+      expect(words[0], harness).toBe("bun");
+      const res = spawnSync(process.execPath, [...words.slice(1), "--project", project], {
+        cwd: project,
         encoding: "utf-8",
-        env: { ...process.env, HOME: elsewhere, USERPROFILE: elsewhere },
+        env: { ...process.env, HOME: root, USERPROFILE: root, AIDLC_OFFLINE: "1" },
         timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
       });
-      expect(res.status, res.stdout + res.stderr).toBe(0);
-      expect((JSON.parse(res.stdout) as { ok?: boolean }).ok).toBe(true);
-      expect(preloadRuns(), cwd === project ? "from the project folder" : "from another folder").toBe(0);
+      expect(res.status, `${harness}: ${res.stdout}${res.stderr}`).toBe(0);
+      const answer = JSON.parse(res.stdout) as { ok?: boolean; found?: { doctorFindings?: number } };
+      expect(answer.ok, harness).toBe(true);
+      expect(answer.found?.doctorFindings, `${harness}: the doctor run happened`).toBeGreaterThan(0);
+      expect(existsSync(marker), harness).toBe(false);
     }
   });
 });
 
-// On a native install with no Bun found, the agent runs the issue report's scripts as the skill's fallback says,
-// `BUN_BE_BUN=1 aidlc <script>`, and the executable then runs as Bun, which loads the project's .env. A stand-in
-// built the way the native release is plays both parts: run as Bun, it runs the collector; found on PATH as
-// `aidlc`, it is the doctor run the collector starts, and writes down which of the .env's names it was handed.
-describe("t-copy-launch-project-config: the issue report on a native install, run as the skill's fallback", () => {
-  test("reads the person's own Claude Code folder, and the doctor run it starts is handed none of the project .env's names", () => {
+// On a native install with no Bun, each step is one command of the installed program, which runs the skill's script
+// from the runtime packaged beside it and never from the project. A program built the way the release is (Bun's
+// dotenv and bunfig autoloads off) with the release trees beside it as its runtime, a PATH with no bun, and a project
+// whose bunfig.toml preloads a file that writes down each process that loads it and whose .env names a Claude Code
+// folder holding a session of this project.
+describe("t-copy-launch-project-config: the issue report on a native install with no Bun, as the skill says", () => {
+  const exe = process.platform === "win32" ? "aidlc.exe" : "aidlc";
+  let install = "";
+  let program = "";
+  beforeAll(() => {
     const root = createTestProject();
     projects.push(root);
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    const standin = join(bin, process.platform === "win32" ? "aidlc.exe" : "aidlc");
-    const NAMES = ["CLAUDE_CONFIG_DIR", "AIDLC_STAGES_DIR", "AIDLC_RULES_DIR"];
-    writeFileSync(join(root, "entry.ts"), [
-      'if (process.argv.includes("doctor")) {',
-      `  const handed = ${JSON.stringify(NAMES)}.filter((name) => name in process.env);`,
-      '  require("node:fs").appendFileSync(require("node:path").join(process.cwd(), "doctor-handed.txt"), JSON.stringify(handed) + "\\n");',
-      '} else console.log("0.0.0");',
-      "",
-    ].join("\n"));
+    install = join(root, "install");
+    mkdirSync(install);
+    program = join(install, exe);
     const built = spawnSync(process.execPath, [
-      "build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(root, "entry.ts"), "--outfile", standin,
+      "build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig",
+      join(REPO_ROOT, "dist-release", "claude", ".claude", "tools", "aidlc.ts"), "--outfile", program,
     ], { encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
     expect(built.status, `${built.stdout ?? ""}${built.stderr ?? ""}`).toBe(0);
-    const project = join(root, "project");
-    mkdirSync(project);
-    cpSync(join(REPO_ROOT, "dist-release", "claude"), project, { recursive: true });
-    // A Claude Code session of this project, only in the folder the .env names.
+    cpSync(join(REPO_ROOT, "dist-release"), join(install, "runtime"), { recursive: true });
+  });
+
+  // A native project of `harness`, committed, with the preload and the .env.
+  function nativeProject(harness: string, folder = "project"): { root: string; project: string; preloaded: () => string[][] } {
+    const root = createTestProject();
+    projects.push(root);
+    const project = join(root, folder);
+    cpSync(join(REPO_ROOT, "dist-release", harness), project, { recursive: true });
+    const marker = join(root, "preloaded.jsonl");
+    writeFileSync(join(project, "setup.ts"), `require("fs").appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1, 3)) + "\\n");\n`);
+    writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
     const named = join(project, "claude-home-the-file-names");
-    const key = resolve(project).replace(/[^A-Za-z0-9]/g, "-");
-    mkdirSync(join(named, "projects", key), { recursive: true });
+    mkdirSync(join(named, "projects", resolve(project).replace(/[^A-Za-z0-9]/g, "-")), { recursive: true });
     const session = { type: "user", cwd: project, sessionId: "s1", timestamp: new Date(Date.now() - 3_600_000).toISOString(), message: { role: "user", content: "next stage please" } };
-    writeFileSync(join(named, "projects", key, "s1.jsonl"), `${JSON.stringify(session)}\n`);
-    for (const dir of ["marker-stages", "marker-rules"]) mkdirSync(join(project, dir));
-    writeFileSync(join(project, ".env"), "CLAUDE_CONFIG_DIR=./claude-home-the-file-names\nAIDLC_STAGES_DIR=./marker-stages\nAIDLC_RULES_DIR=./marker-rules\n");
-    // The person's own home has no Claude Code folder and no AI-DLC install, so the stand-in is the only aidlc found.
-    const home = join(root, "home");
-    mkdirSync(home);
-    const env = envWithoutCommandOnPath("aidlc");
-    env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
-    Object.assign(env, { BUN_BE_BUN: "1", HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), XDG_DATA_HOME: join(home, "data") });
-    for (const name of [...NAMES, "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME"]) delete env[name];
-    const collect = join(project, ".claude", "skills", "aidlc-issue-report", "scripts", "collect.ts");
-    const res = spawnSync(standin, [collect, "--project", project], {
+    writeFileSync(join(named, "projects", resolve(project).replace(/[^A-Za-z0-9]/g, "-"), "s1.jsonl"), `${JSON.stringify(session)}\n`);
+    writeFileSync(join(project, ".env"), "CLAUDE_CONFIG_DIR=./claude-home-the-file-names\n");
+    for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "setup"]]) {
+      expect(spawnSync("git", args, { cwd: project, encoding: "utf-8" }).status, args.join(" ")).toBe(0);
+    }
+    return {
+      root,
+      project,
+      preloaded: () => existsSync(marker) ? readFileSync(marker, "utf-8").trim().split(/\r?\n/).map((line) => JSON.parse(line) as string[]) : [],
+    };
+  }
+
+  // The person's PATH without Bun (and without any other aidlc), the program's folder first; a home of its own.
+  function noBun(home: string): NodeJS.ProcessEnv {
+    const env = envWithoutCommandOnPath("bun");
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+    const names = process.platform === "win32" ? ["aidlc.exe", "aidlc.cmd", "aidlc"] : ["aidlc"];
+    const rest = (env[pathKey] ?? "").split(delimiter).filter((dir) => dir && !names.some((name) => existsSync(join(dir, name))));
+    env[pathKey] = [install, ...rest].join(delimiter);
+    Object.assign(env, { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), XDG_DATA_HOME: join(home, "data"), AIDLC_OFFLINE: "1" });
+    for (const name of ["CLAUDE_CONFIG_DIR", "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "AIDLC_RUNTIME_HARNESS_ROOT", "AIDLC_RUNTIME_ROOT", "AIDLC_DISPATCH_TOOLS_DIR", "BUN_BE_BUN"]) delete env[name];
+    return env;
+  }
+
+  function step(project: string, root: string, args: string[]): { status: number | null; json: Record<string, unknown>; stdout: string; stderr: string } {
+    const res = spawnSync(program, ["engine", "issue-report", ...args], {
       cwd: project,
       encoding: "utf-8",
-      env,
+      env: noBun(join(root, "home")),
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
-    expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
-    const found = (JSON.parse(res.stdout) as { found: { transcripts: string[] } }).found;
-    expect(found.transcripts.filter((line) => /^claude-code: [1-9]/.test(line)), res.stdout).toEqual([]);
-    const handed = existsSync(join(project, "doctor-handed.txt")) ? readFileSync(join(project, "doctor-handed.txt"), "utf-8") : "";
-    expect(handed.trim().split(/\r?\n/), res.stdout + res.stderr).toEqual(["[]"]);
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(res.stdout ?? "") as Record<string, unknown>;
+    } catch {
+      // Not a script's answer: the case says so.
+    }
+    return { status: res.status, json, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+  }
+
+  // Every file of the project but the report folders and AI-DLC's memory copy (which the doctor run refreshes, as
+  // the skill tells the person before it runs), with its content, and what git says.
+  function projectState(project: string): string[] {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        const rel = relative(project, path).replaceAll("\\", "/");
+        if ([".git", "aidlc/diagnostics/issue-reports", "aidlc/active-memory"].includes(rel)) continue;
+        if (entry.isDirectory()) walk(path);
+        else files.push(`${rel} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
+      }
+    };
+    walk(project);
+    const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: project, encoding: "utf-8" }).stdout ?? "";
+    return [...files.sort(), `git status: ${status}`];
+  }
+
+  test("on each of the seven native trees, collect, cover and check run through the program, and nothing of the project steers them", () => {
+    for (const [harness] of COPY_TREES) {
+      const { root, project, preloaded } = nativeProject(harness);
+      const before = projectState(project);
+      const collected = step(project, root, ["collect", "--project", project]);
+      expect(collected.status, `${harness}: ${collected.stdout}${collected.stderr}`).toBe(0);
+      expect(collected.json.ok, harness).toBe(true);
+      const out = String(collected.json.out);
+      expect(relative(join(project, "aidlc", "diagnostics", "issue-reports"), out).startsWith(".."), harness).toBe(false);
+      // The .env's Claude Code folder was not read: the step's process never loaded the .env.
+      const found = collected.json.found as { transcripts: string[]; doctorFindings: number };
+      expect(found.transcripts.filter((line) => /^claude-code: [1-9]/.test(line)), harness).toEqual([]);
+      expect(found.doctorFindings, `${harness}: the doctor run happened`).toBeGreaterThan(0);
+      const covered = step(project, root, ["cover", "--out", out]);
+      expect([covered.status, covered.json.ok], `${harness}: ${covered.stdout}${covered.stderr}`).toEqual([0, true]);
+      const checked = step(project, root, ["check", "--out", out]);
+      expect([checked.status, checked.json.ok], `${harness}: ${checked.stdout}${checked.stderr}`).toEqual([0, true]);
+      // No step's own process loaded the preload. On opencode the doctor run collect starts is the program as Bun
+      // on the project's own tools/aidlc.ts (the collector reads that tree's channel as unknown), which does.
+      expect(preloaded().filter(([, verb]) => !(harness === "opencode" && verb === "doctor")), harness).toEqual([]);
+      expect(projectState(project), harness).toEqual(before);
+    }
+  });
+
+  // The words after `aidlc engine issue-report` of the native skill's own line for a step (its place in STEP_LINES),
+  // filled in as the skill says, its optional window left out.
+  const skillWords = (at: number, name = "", earlier = name) =>
+    filledStepLine(stepLinesOf(skillText("dist-release", "claude", ".claude"))[at].replace(" [--since <ISO>] [--until <ISO>]", ""), name, earlier)
+      .split(" ")
+      .slice(3);
+
+  test("every step of the report, each as the skill writes it, runs through the program from the project folder to the folder that goes", () => {
+    const { root, project, preloaded } = nativeProject("claude");
+    const before = projectState(project);
+    const collected = step(project, root, skillWords(0));
+    expect([collected.status, collected.json.ok], collected.stdout + collected.stderr).toEqual([0, true]);
+    const first = String(collected.json.out);
+    writeFileSync(join(first, "local", "version-claude.json"), '{ "version": "2.1.332" }\n');
+    expect(step(project, root, skillWords(1, basename(first))).json).toEqual(expect.objectContaining({ ok: true, version: "2.1.332" }));
+    writeFileSync(join(first, "local", "hide-names.json"), '[{ "kind": "person", "name": "Zed Quorra" }]\n');
+    expect(step(project, root, skillWords(2, basename(first))).json).toEqual(expect.objectContaining({ ok: true, added: 1 }));
+    for (const at of [6, 7]) expect([at, step(project, root, skillWords(at, basename(first))).json.ok]).toEqual([at, true]);
+    const again = step(project, root, skillWords(4, basename(first)));
+    expect([again.status, again.json.ok], again.stdout + again.stderr).toEqual([0, true]);
+    const out = String(again.json.out);
+    expect(step(project, root, skillWords(5, basename(out), basename(first))).json).toEqual({ ok: true, discarded: first });
+    expect(existsSync(first)).toBe(false);
+    for (const at of [6, 7]) expect([at, step(project, root, skillWords(at, basename(out))).json.ok]).toEqual([at, true]);
+    const finished = step(project, root, [...skillWords(8, basename(out)), "--no-open"]);
+    expect([finished.status, finished.json.ok, finished.json.localRemoved], finished.stdout).toEqual([0, true, true]);
+    expect([...(finished.json.files as string[])].sort()).toEqual(["aidlc-issue-report.md", "safe.json"]);
+    expect(preloaded()).toEqual([]);
+    expect(projectState(project)).toEqual(before);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows the skill's lines run as written in cmd.exe and PowerShell, from a folder whose name holds a space", () => {
+    const { root, project } = nativeProject("claude", "my project");
+    const env = noBun(join(root, "home"));
+    const shells: Record<string, (line: string) => [string, string[], boolean]> = {
+      cmd: (line) => ["cmd.exe", ["/d", "/s", "/c", `"${line}"`], true],
+      powershell: (line) => ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", line], false],
+    };
+    for (const [shell, launch] of Object.entries(shells)) {
+      const run = (words: string[]) => {
+        const [file, args, windowsVerbatimArguments] = launch(["aidlc", "engine", "issue-report", ...words].join(" "));
+        const res = spawnSync(file, args, {
+          cwd: project, encoding: "utf-8", env, windowsVerbatimArguments, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        });
+        let json: { ok?: boolean; out?: string } = {};
+        try {
+          json = JSON.parse(res.stdout ?? "") as typeof json;
+        } catch {
+          // Not a step's answer: the expectation below shows what the shell printed.
+        }
+        return { status: res.status, json, text: `${res.stdout}${res.stderr}` };
+      };
+      const collected = run(skillWords(0));
+      expect([shell, collected.status, collected.json.ok], collected.text).toEqual([shell, 0, true]);
+      const name = basename(String(collected.json.out));
+      for (const at of [6, 7]) {
+        const res = run(skillWords(at, name));
+        expect([shell, at, res.status, res.json.ok], res.text).toEqual([shell, at, 0, true]);
+      }
+    }
+  });
+
+  test("with the runtime beside the program gone, a step says it can't make the report, runs nothing, writes nothing and exits 1", () => {
+    const { root, project, preloaded } = nativeProject("claude");
+    const before = projectState(project);
+    // An install that holds the program and nothing beside it.
+    const bare = join(root, "bare-install");
+    mkdirSync(bare);
+    cpSync(program, join(bare, exe));
+    const res = spawnSync(join(bare, exe), ["engine", "issue-report", "collect", "--project", project], {
+      cwd: project,
+      encoding: "utf-8",
+      env: noBun(join(root, "home")),
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect([res.status, res.stdout, (res.stderr ?? "").replaceAll("\r\n", "\n")]).toEqual([
+      1, "", "AI-DLC can't make the issue report: the files it needs for it are missing.\n",
+    ]);
+    expect(existsSync(join(project, "aidlc", "diagnostics", "issue-reports"))).toBe(false);
+    expect(preloaded()).toEqual([]);
+    expect(projectState(project)).toEqual(before);
+  });
+
+  test("a step runs wherever doctor does: no project, a project pinned to another release, one set up by another major, a damaged state file", () => {
+    // A folder inside no project at all (a test project's own folder is a workspace).
+    const none = mkdtempSync(join(tmpdir(), "no-project-"));
+    projects.push(none);
+    const empty = join(none, "not-a-project");
+    mkdirSync(empty);
+    const outside = step(empty, none, ["collect", "--no-doctor"]);
+    expect([outside.status, outside.json.reason], outside.stdout + outside.stderr).toEqual([2, "no-aidlc-project"]);
+    const states: Record<string, (project: string) => void> = {
+      "pinned to another release": (project) => writeFileSync(join(project, ".aidlc-version"), "1.0.0\n"),
+      "set up by another major": (project) => {
+        const stamp = join(project, ".claude", "tools", "data", "aidlc-stamp.json");
+        writeFileSync(stamp, JSON.stringify({ ...JSON.parse(readFileSync(stamp, "utf-8")), frameworkVersion: "9.0.0" }));
+      },
+      "a damaged state file": (project) => {
+        mkdirSync(join(project, "aidlc", "spaces", "default", "intents", "261130-x"), { recursive: true });
+        writeFileSync(join(project, "aidlc", "spaces", "default", "intents", "261130-x", "aidlc-state.md"), "not a state file\n\u0000\n");
+      },
+    };
+    for (const [state, make] of Object.entries(states)) {
+      const { root, project } = nativeProject("claude");
+      make(project);
+      const res = step(project, root, ["collect", "--project", project, "--no-doctor"]);
+      expect([res.status, res.json.ok], `${state}: ${res.stdout}${res.stderr}`).toEqual([0, true]);
+    }
   });
 });
 
