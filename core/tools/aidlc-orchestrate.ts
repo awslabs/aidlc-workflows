@@ -14124,15 +14124,19 @@ function claimsOpenAtPlanChange(projectDir: string, stateContent: string, target
 // jump tool says it with its own line (handleExecute). null when none is.
 export function unitsStillOpenLine(projectDir: string): string | null {
   let overview: UnitClaimOverview;
+  // Through the lead's plan (a Home Location) a claim's owner is the space it was taken in, and the default space
+  // is named by no word; elsewhere the owner is who took it (a team's label, else a git name), always named.
+  let bySpace: boolean;
   try {
     overview = cachedUnitClaimOverview(projectDir, { writeCache: false });
+    bySpace = homeLocation(readStateFile(projectDir)) !== null;
   } catch {
     return null;
   }
   const taken = [...overview.claimed].sort((a, b) => compareBoardKeys(a.unit, b.unit));
   const untaken = [...overview.claimable, ...overview.waiting.map((row) => row.unit)].sort(compareBoardKeys);
   const open = [
-    ...taken.map((claim) => `${claim.unit} (${claim.owner})`),
+    ...taken.map((claim) => (bySpace && claim.owner === DEFAULT_SPACE ? claim.unit : `${claim.unit} (${claim.owner})`)),
     ...untaken.map((unit) => `${unit}, not taken yet`),
   ];
   return open.length === 0 ? null : `Still open on main, and landing as they finish: ${open.join("; ")}.`;
