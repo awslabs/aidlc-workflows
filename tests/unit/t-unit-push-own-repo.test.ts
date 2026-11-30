@@ -1301,8 +1301,9 @@ describe("a Unit on the workspace's own repository", () => {
     const said = (d: Record<string, unknown>): string => ((d.change_notices ?? []) as string[]).join(" ");
     const moved = next(home.dir, lead, ["--stage", "build-and-test"]);
     expect([moved.kind, moved.stage]).toEqual(["run-stage", "build-and-test"]);
-    expect(said(moved), JSON.stringify(moved).slice(0, 1500))
-      .toContain("Still open on main, and landing as they finish: checkout-ui (web); refunds (payments); reporting, not taken yet.");
+    // Going back is an ordinary jump here, so the move names the way back too.
+    expect(said(moved), JSON.stringify(moved).slice(0, 1500)).toContain("Moved to Build and Test. You can go back to Functional Design any time. " +
+      "Still open on main, and landing as they finish: checkout-ui (web); refunds (payments); reporting, not taken yet.");
     expect(said(moved)).not.toContain("back but not recorded yet");
     const status = (): string => run(UTILITY, ["status"], home.dir, lead).out;
     expect(status()).not.toContain("skipped:");
