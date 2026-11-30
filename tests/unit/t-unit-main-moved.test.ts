@@ -209,6 +209,23 @@ describe("the offer after the push, and its yes", () => {
     expect(String(after.board_note ?? "")).toContain("unit push --merge-main");
   });
 
+  // A clone that pushes to the person's fork starts the Unit's branch from the team's main all the same.
+  test("in a clone that pushes to her fork, the yes says the team's branch by its own name: the latest main", () => {
+    const taken = takenThenMainMoves({ "README.md": README.replace("# billing", "# Billing service") });
+    codeWrote(taken.alice, taken.record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    const billing = join(taken.alice, "billing");
+    const fork = join(tempDir("fork"), "billing-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    git(billing, ["remote", "add", "fork", fork]);
+    git(billing, ["config", "remote.pushDefault", "fork"]);
+    expect(run(UNIT, ["push"], taken.alice).status).toBe(0);
+    expect(next(taken.alice).question).toBe(OFFER);
+    const yes = run(UNIT, ["push", "--merge-main"], taken.alice);
+    expect(yes.status, yes.out).toBe(0);
+    expect(String(yes.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
+    expect(onHost(fork, "refunds")).toBe(git(billing, ["rev-parse", "refunds"]));
+  });
+
   test("the yes merges main with her git and pushes refunds; nothing else is recorded, and the offer is not put again", () => {
     const { alice, hosts, billing } = movedAndPushed();
     next(alice);
