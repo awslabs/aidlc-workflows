@@ -10196,12 +10196,21 @@ function offerOnTheirWords(pd: string, offer: Directive, here: string, address?:
 }
 
 // A teammate's clone with no work recorded in any space (made before the
-// lead's record reached its branch): the plan shared in its own repository,
-// by one quiet look there, as next --units offers it, for the bare step and
-// for first words handed to a plain one. Null otherwise.
-function planSharedHereLook(pd: string): Directive | null {
+// lead's record reached its branch) whose own repository holds a plan shared
+// there, by one quiet look there, never on a read-only probe; asked once per
+// command. Its Units, as next --units offers them, are the bare step's, and
+// what first words handed to a plain step, or a plain line at the entry, are
+// read against.
+let planSharedHereSeen: { pd: string; shared: boolean } | null = null;
+function planSharedHere(pd: string): boolean {
+  if (planSharedHereSeen?.pd === pd) return planSharedHereSeen.shared;
   const noWorkHere = listSpaces(pd).every(({ name }) => readIntentRegistry(pd, name).length === 0);
-  return noWorkHere && !isReadOnlyEngineProbe() && planSharedAtHome(pd) ? unitsAskedStep(pd, { quiet: true }) : null;
+  const shared = noWorkHere && !isReadOnlyEngineProbe() && planSharedAtHome(pd);
+  planSharedHereSeen = { pd, shared };
+  return shared;
+}
+function planSharedHereLook(pd: string): Directive | null {
+  return planSharedHere(pd) ? unitsAskedStep(pd, { quiet: true }) : null;
 }
 
 // The ask when the repositories this workspace has hold no plan: the reply is
@@ -14412,7 +14421,8 @@ function entryLine(pd: string, selection: WorkflowSelection, unjoined: boolean):
   if (reply === null) return "step";
   // Presence alone: reading the record would bring an older one up to date.
   const unselected = !existsSync(engineStateFilePath(pd)) ? unselectedRecords(pd) : null;
-  const waits = openRoutingQuestion(pd) !== null || openFrontQuestion(pd) !== null || (unselected?.selectable.length ?? 0) > 0;
+  const waits = openRoutingQuestion(pd) !== null || openFrontQuestion(pd) !== null || (unselected?.selectable.length ?? 0) > 0 ||
+    planSharedHere(pd);
   return waits ? [reply] : "step";
 }
 // The words of the message the human-turn hook named by id, when the agent
