@@ -62,7 +62,6 @@ import {
   claimAttemptFields,
   effectiveUnitGateRhythm,
   isTeamUnitOwnership,
-  cachedClaimFanoutActive,
   unitMajorConstructionStageSlugs,
 } from "./aidlc-lib.js";
 
@@ -838,21 +837,22 @@ async function handleExecute(args: string[]): Promise<void> {
   // add's own line said what changed or an update added it (the person sees it
   // start), so the move says nothing.
   const addedBack = direction === "backward" && addedStagesPassedOver(content, pd).includes(targetSlug);
-  // Under team ownership, once a team has taken a Unit, a move past the Unit
-  // stages leaves them to the Units' claims, as going back before them does:
-  // each Unit still lands into them as it finishes. The teams' claims are read
-  // as the remote has them now (the board's own one fetch of the claim refs).
+  // Under team ownership a move past the Unit stages leaves them open while one
+  // is still open, as going back before them does, whether or not a team has
+  // taken a Unit yet: the Units are the teams', and each still lands into them
+  // as it finishes. With every Unit stage done the move is like any other. The
+  // teams' claims are fetched first only so the line names who has each Unit.
   const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
-  const pastUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
-    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]);
-  if (pastUnitStages) {
+  const keepsUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
+    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]) &&
+    unitMajorConstructionStageSlugs(scope, content).length > 0;
+  if (keepsUnitStages) {
     try {
       (await import("./aidlc-unit.ts")).refreshClaimRefs(pd);
     } catch {
       // The claims as this checkout last saw them.
     }
   }
-  const keepsUnitStages = pastUnitStages && cachedClaimFanoutActive(pd);
   // A Construction that runs one unit at a time: what this jump does to each
   // unit, read before the jump writes the state, for the jump's own line.
   // The orchestrator owns the walk; it is loaded only here, so the jump's
@@ -992,8 +992,9 @@ async function handleExecute(args: string[]): Promise<void> {
   let notice: string | undefined;
   if (direction === "forward") {
     const skipped = graph.filter((node) => stagesSkipped.includes(node.slug));
-    // Going back after a move that kept the Unit stages reopens only the Units
-    // this checkout builds (teamRedoNarrowed), so the line names no way back.
+    // With the teams' claims as refs in this repository, a move that kept the
+    // Unit stages names no way back: once a team has taken a Unit, going back
+    // reopens only the Units this checkout builds (teamRedoNarrowed).
     notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages) +
       (stillOpen ? ` ${stillOpen}` : "");
   } else if (direction === "redo" && targetSlug === "reverse-engineering" && from && from.slug !== targetSlug) {

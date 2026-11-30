@@ -3840,8 +3840,9 @@ function landGit(
 }
 
 // Why main has no Unit stages left to record a landed Unit in, or null while
-// it has: a forward jump on main skips every Unit stage (functional-design to
-// code-generation, say) for every Unit at once.
+// it has: every Unit stage (functional-design to code-generation, say) was
+// skipped on main for every Unit at once, as an earlier release's move did. A
+// team-owned move past them keeps them while one is open (aidlc-jump.ts).
 function unitStagesSkippedOnMain(
   projectDir: string,
   transaction: UnitMergeTransaction,
@@ -4070,8 +4071,8 @@ function landUnit(args: string[], projectDir?: string): void {
   }
   if (runGitStep && transaction.status === "approved") {
     // The state step records the Unit in main's Unit stages; with none left
-    // (a forward jump on main skipped them), merging would leave a merge on
-    // main that nothing records, so nothing is merged.
+    // (skipped on main for every Unit), merging would leave a merge on main
+    // that nothing records, so nothing is merged.
     const skipped = unitStagesSkippedOnMain(pd, transaction);
     if (skipped) {
       fail(
