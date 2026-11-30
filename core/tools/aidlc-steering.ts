@@ -144,8 +144,9 @@ function ruleFileLine(stage: string | undefined, rel: string, error: unknown, mi
   const head = stage === undefined ? "AI-DLC can't go on" : `AI-DLC can't go on with ${stage}`;
   if (missing) {
     const branch = `\`git checkout <the other branch> -- ${rel}\` if your team keeps it on another branch`;
-    const config = aidlcInvocation() === "aidlc" && rel.startsWith(`aidlc/spaces/${DEFAULT_SPACE}/memory/`)
-      ? `\`aidlc config --harness ${typedHarnessName(runtimeHarnessName())} --yes\` for AI-DLC's starting copy`
+    const invoke = aidlcInvocation();
+    const config = invoke === "aidlc" && rel.startsWith(`aidlc/spaces/${DEFAULT_SPACE}/memory/`)
+      ? `\`${invoke} config --harness ${typedHarnessName(runtimeHarnessName())} --yes\` for AI-DLC's starting copy`
       : null;
     return `${head}: its rules file ${rel} is missing from this project. To put it back: ` +
       `\`git checkout -- ${rel}\` if it was committed on this branch, ` +
