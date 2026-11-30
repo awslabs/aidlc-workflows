@@ -236,6 +236,36 @@ describe("a file you staged yourself stays out of the batch's first landing", ()
     expect(theirs(pd, paths)).toBe(before);
   });
 
+  test("a post-commit hook that stages a file: it stays staged, and so does yours", () => {
+    const pd = built();
+    const dir = join(pd, ".git", "hooks");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "post-commit"), "#!/bin/sh\necho generated > gen.txt\ngit add gen.txt\n");
+    chmodSync(join(dir, "post-commit"), 0o755);
+    const paths = stage(pd, ["notes"]);
+    const before = theirs(pd, paths);
+    const r = land(pd, "alpha");
+    expect(r.code, `${r.out}\n${r.err}`).toBe(0);
+    expect(landed(pd)).toEqual(["src/alpha.ts"]);
+    expect(raw(pd, ["status", "--porcelain=v1", "--", "gen.txt"]).out).toBe("A  gen.txt\n");
+    expect(theirs(pd, paths)).toBe(before);
+  });
+
+  test("a hook that also stages a file of yours leaves it staged as you staged it", () => {
+    const pd = built();
+    const dir = join(pd, ".git", "hooks");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "post-commit"), "#!/bin/sh\necho generated > gen.txt\necho 'from the hook' >> notes.md\ngit add gen.txt notes.md\n");
+    chmodSync(join(dir, "post-commit"), 0o755);
+    const paths = stage(pd, ["notes"]);
+    const staged = raw(pd, ["diff-index", "--cached", "--no-renames", "HEAD", "--", ...paths]).out;
+    const r = land(pd, "alpha");
+    expect(r.code, `${r.out}\n${r.err}`).toBe(0);
+    expect(raw(pd, ["status", "--porcelain=v1", "--", "gen.txt"]).out).toBe("A  gen.txt\n");
+    expect(raw(pd, ["diff-index", "--cached", "--no-renames", "HEAD", "--", ...paths]).out).toBe(staged);
+    expect(readFileSync(join(pd, "notes.md"), "utf-8")).toBe("my notes\nfrom the hook\n");
+  });
+
   test("a change you staged that is the Unit's own, byte for byte, lands whole with the Unit", () => {
     const pd = built();
     writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 2;\n");
