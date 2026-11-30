@@ -1,6 +1,8 @@
-// On a native install the skill's scripts run as `BUN_BE_BUN=1 aidlc <script>`.
-// The doctor run they start must not inherit that switch, or the nested
-// `aidlc doctor` starts Bun instead of AI-DLC and the doctor findings are lost.
+// An earlier release's skill text, kept in a project until `aidlc config` runs
+// there, runs the scripts on a native install as `BUN_BE_BUN=1 aidlc <script>`
+// (the tool-call guard refuses it in a chat). The doctor run they start must not
+// inherit that switch, or the nested `aidlc doctor` starts Bun instead of AI-DLC
+// and the doctor findings are lost.
 // Also which harness tree doctor checks, and which tree's tools the skill takes
 // AI-DLC's own Kiro policy reader from.
 

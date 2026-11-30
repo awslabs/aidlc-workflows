@@ -19,7 +19,7 @@ The person ran AI-DLC and something went wrong. Their part ends when they send a
 team analyses it on their own machines. Your job is to gather that folder — **as much of the run's records as
 possible, with nothing that could identify a person, a company or a project.** You do not diagnose, rank or explain
 what went wrong: the scripts gather and filter, the team reads. You never fix the workflow, never run `/aidlc` or any
-AI-DLC command except the one doctor run below, and never send anything anywhere.
+AI-DLC command but this skill's own steps below, and never send anything anywhere.
 
 The output is files in a folder, nothing else. Do not open a GitHub issue, a pull request or a comment, do not run
 `gh`, `git push` or any upload, and do not post to Slack or email — not even when the person asks you to "just file
@@ -49,19 +49,10 @@ or a machine. It does not guess what is safe; it refuses.
 
 ## Steps
 
-The scripts are in this skill's `scripts/` folder (`<skill>` below is this skill's folder). Each command below starts
-with `<run>`, which runs one of them from any folder:
-
-- `bun`, when it is found;
-- otherwise (a native AI-DLC install brings no Bun) AI-DLC's own `aidlc` command, with `BUN_BE_BUN` set for that one
-  command:
-  - macOS, Linux, WSL: `BUN_BE_BUN=1 aidlc <script> …`
-  - Windows PowerShell: `& { $env:BUN_BE_BUN = '1'; try { aidlc <script> … } finally { Remove-Item Env:BUN_BE_BUN } }`
-  - Windows cmd: `cmd /c "set BUN_BE_BUN=1&& aidlc <script> …"`
-
-Never leave `BUN_BE_BUN` set in the shell: any `aidlc` run with it starts Bun instead of AI-DLC. If `aidlc` is
-not found either (an editor opened before AI-DLC was installed), use the executable named in
-`~/.local/share/aidlc/active-executable` (Windows: `%LOCALAPPDATA%\aidlc\active-executable`) in its place.
+Each step is one AI-DLC command, `{{INVOKE}} engine issue-report <step>`, run from the project folder. Its answer
+is JSON; one that names a step by its script (`hide.ts`) means that step. If `aidlc` is not found (an editor opened
+before AI-DLC was installed), use the executable named in `~/.local/share/aidlc/active-executable` (Windows:
+`%LOCALAPPDATA%\aidlc\active-executable`) in its place.
 
 ### 1. When
 
@@ -78,7 +69,7 @@ refreshes AI-DLC's memory copy. It does not change your code." Then run (always 
 holds `aidlc/`; when unsure, the folder open in the tool):
 
 ```bash
-<run> <skill>/scripts/collect.ts --project <project folder> [--since <ISO>] [--until <ISO>]
+{{INVOKE}} engine issue-report collect --project '<project folder>' [--since <ISO>] [--until <ISO>]
 ```
 
 Do not pass `--out`: the script picks the folder. It prints a short JSON with `out` (the folder,
@@ -99,7 +90,7 @@ Record each answer: write the version as they gave it to `<out>/local/version-<k
 with your file-writing tool, never in a command (`{ "version": "1.4.13" }`), then run
 
 ```bash
-<run> <skill>/scripts/set-version.ts --out <out> --tool <key>
+{{INVOKE}} engine issue-report set-version --out '<out>' --tool <key>
 ```
 
 It accepts only a version-shaped value; when it refuses the value (`not-a-version`), or the person does not know, move
@@ -112,7 +103,7 @@ apostrophe as its own syntax (`[{ "kind": "customer", "name": "<name>" }, …]`,
 `person` or `other`), then run
 
 ```bash
-<run> <skill>/scripts/hide.ts --out <out>
+{{INVOKE}} engine issue-report hide --out '<out>'
 ```
 
 When it refuses, correct what it names in the file (`entries` are places in it) and run it again; a name of one
@@ -124,13 +115,13 @@ anyway: each of AI-DLC's words or messages holding the name, or each value holdi
 the team reads less of the run. If they say yes, write only those names to `<out>/local/hide-everywhere.json` and run
 
 ```bash
-<run> <skill>/scripts/hide.ts --out <out> --everywhere
+{{INVOKE}} engine issue-report hide --out '<out>' --everywhere
 ```
 
 then collect a new report from this one (the folder it prints in `from`):
 
 ```bash
-<run> <skill>/scripts/collect.ts --from <from>
+{{INVOKE}} engine issue-report collect --from '<from>'
 ```
 
 It makes a new folder with the same window, the names already hidden, the versions the person gave and doctor's result
@@ -139,7 +130,7 @@ and from then on use its `out`. If it says `project-not-found`, the project move
 Then remove the earlier folder, which is not sent:
 
 ```bash
-<run> <skill>/scripts/finish.ts --discard --out <the earlier out>
+{{INVOKE}} engine issue-report finish --discard --out '<the earlier out>'
 ```
 
 `emptyFolderLeft`: only the empty folder could not be removed (a window or shell has it open); tell the person they can
@@ -152,26 +143,26 @@ again.
 ### 4. Cover, check, hand over
 
 ```bash
-<run> <skill>/scripts/cover.ts --out <out>
-<run> <skill>/scripts/check.ts --out <out>
+{{INVOKE}} engine issue-report cover --out '<out>'
+{{INVOKE}} engine issue-report check --out '<out>'
 ```
 
-`cover.ts` writes `aidlc-issue-report.md` from `safe.json`: the window, the versions, what the folder holds and what
-was replaced by labels. Do not edit it; run it again after any change to `safe.json`. `check.ts` prints, for each hit,
+`cover` writes `aidlc-issue-report.md` from `safe.json`: the window, the versions, what the folder holds and what
+was replaced by labels. Do not edit it; run it again after any change to `safe.json`. `check` prints, for each hit,
 the file, the line or the `safe.json` field, and the reason — never the value. In `safe.json`, replace the named value
 with `<redacted>`; `refused`: only the cover and `safe.json` are sent, so move any other file out of the folder;
 `pending`: an answer you wrote is not applied yet (the run stopped before its script), so run the command it names, or
 delete its file when the person took the answer back. Run
-`cover.ts` and `check.ts` again until `ok: true`. Do not hand over anything until the check passes.
+`cover` and `check` again until `ok: true`. Do not hand over anything until the check passes.
 
 **Then the person reads the cover.** "Please open `<out>/aidlc-issue-report.md` and read it once. It says what is in
-the folder. Is there anything you would not send?" Hide what they name (step 3), run `cover.ts` and `check.ts` again,
+the folder. Is there anything you would not send?" Hide what they name (step 3), run `cover` and `check` again,
 and go on only when they say it can go. Do not ask twice.
 
 Then:
 
 ```bash
-<run> <skill>/scripts/finish.ts --out <out>
+{{INVOKE}} engine issue-report finish --out '<out>'
 ```
 
 It runs the same check once more, then deletes `local/` and opens the folder. Pass the same `<out>` collect printed: it
