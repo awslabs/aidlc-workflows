@@ -2280,10 +2280,19 @@ describe("the lead asks for the plan on main in her own words, on the workspace'
     expect(after).not.toContain("not shared yet");
     const branch = run(UNIT, ["share", "--branch"], home.dir);
     expect(branch.status, branch.out).toBe(0);
-    expect(String(branch.json?.notice)).toStartWith("The plan is on its own branch, ");
+    const name = String(branch.json?.branch);
+    // The teams already read the plan at its ref: the branch carries AI-DLC's notes on the work.
+    expect(String(branch.json?.notice)).toStartWith(`The teams already have the plan. AI-DLC's notes on the work are on their own branch, ${name}, ` +
+      "pushed to origin, and your checkout is on it; main is as it was. Get it merged your usual way.");
     expect(git(home.remote, ["rev-parse", "refs/heads/main"])).toBe(home.main);
-    expect(git(home.remote, ["rev-parse", `refs/heads/${String(branch.json?.branch)}`])).toBe(git(home.dir, ["rev-parse", "HEAD"]));
+    expect(git(home.remote, ["rev-parse", `refs/heads/${name}`])).toBe(git(home.dir, ["rev-parse", "HEAD"]));
     hersUntouched(home);
+    // Merged on the host, the way her team merges: her next step offers the way back to main.
+    unlinkSync(join(home.remote, "hooks", "pre-receive"));
+    mergeOnHost(home.remote, name, "merge");
+    const back = next(home.dir);
+    expect(back.kind, JSON.stringify(back).slice(0, 600)).toBe("ask");
+    expect(String(back.question)).toBe("AI-DLC's notes on the work are in main now. Want me to switch you back to main?");
   });
 
   test("main refuses direct pushes with a commit of hers ahead: the same line, main as it was, and nothing asked again", () => {
