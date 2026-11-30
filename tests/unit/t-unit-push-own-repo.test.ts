@@ -1334,6 +1334,39 @@ describe("a Unit on the workspace's own repository", () => {
     }
   });
 
+  // A later jump that stays past the Unit stages and keeps nothing (a redo of
+  // Build and Test, the yes to its own question, or a move back to it from a
+  // later stage) leaves them kept: a team's merged Unit is still recorded.
+  test("after a kept move, a redo of Build and Test or a move back to it still records a team's merged Unit at the next step", () => {
+    for (const later of ["redo", "back"] as const) {
+      const home = oneRepoTeams();
+      const alice = cloneOf(home.remote, "alice");
+      builtHere(alice, "refunds", "refunds.ts");
+      expect(run(UNIT, ["push"], alice).status).toBe(0);
+      builtHere(cloneOf(home.remote, "bea"), "checkout-ui", "checkout.ts", "web");
+      const lead = { ...ENV, AIDLC_SESSION_OVERRIDE: `t-unit-own-repo-later-${later}` };
+      next(home.dir, lead, ["--stage", "build-and-test"]);
+      if (later === "back") {
+        for (const result of ["awaiting-approval", "approved"]) {
+          const reported = run(ORCH, ["report", "--stage", "build-and-test", "--result", result, ...(result === "approved" ? ["--user-input", "Approve"] : [])], home.dir, lead);
+          expect(reported.status, reported.out).toBe(0);
+        }
+        expect(next(home.dir, lead).stage).toBe("ci-pipeline");
+      }
+      const jumped = run(join(AIDLC_SRC, "tools", "aidlc-jump.ts"),
+        ["execute", "--target", "build-and-test", "--direction", later === "redo" ? "redo" : "backward"], home.dir, lead);
+      expect(jumped.status, jumped.out).toBe(0);
+      mergeOnHost(home.remote, "refunds", "merge");
+      expect(run(UTILITY, ["status"], home.dir, lead).out, later)
+        .toContain("- refunds, payments space: built by alice, the repo merged, not recorded yet: the next step here records it");
+      const step = next(home.dir, lead);
+      const said = ((step.change_notices ?? []) as string[]).join(" ");
+      expect(said, `${later}: ${JSON.stringify(step).slice(0, 1200)}`).toContain("refunds is merged in the repo. Written on the plan.");
+      expect(said).not.toContain("back but not recorded yet");
+      expect(readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_MERGED")).toHaveLength(1);
+    }
+  });
+
   // The work's end past Unit stages the move kept: while a Unit someone took is
   // not in, the lead's plain step names the Units taken and not in yet in place
   // of the finished line; with only Units nobody took, the finished line, as
