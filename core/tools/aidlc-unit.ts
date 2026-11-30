@@ -15310,8 +15310,12 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
   // alone, as the push line says it.
   const alone = new Set(plan.map((entry) => entry.repo)).size === 1 && plan[0].repo === ".";
   const inRepo = (name: string): string => (alone ? "" : ` in ${name}`);
-  const branchOf = (entry: { remote: string; into: string }): string =>
-    entry.into.startsWith(`${entry.remote}/`) ? entry.into.slice(entry.remote.length + 1) : entry.into;
+  // Named by whichever of the clone's remotes it came from: a clone that pushes to a fork starts from the team's.
+  const branchOf = (entry: { dir: string; into: string }): string => {
+    const from = git(entry.dir, ["remote"]).stdout.split(/\r?\n/).map((name) => name.trim())
+      .filter((name) => name !== "" && entry.into.startsWith(`${name}/`)).sort((a, b) => b.length - a.length)[0];
+    return from === undefined ? entry.into : entry.into.slice(from.length + 1);
+  };
   for (const entry of plan.filter((each) => !each.hostAhead)) {
     const { dir, name, into } = entry;
     if (entry.step === "level") {
