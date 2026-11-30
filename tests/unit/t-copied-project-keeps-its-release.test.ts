@@ -372,6 +372,27 @@ describe("a copied project's stages are handed the team's rule files", () => {
     expect(step.message).toContain("Put the file back (for example `git checkout -- aidlc/spaces/default/memory/team.md` when the project tracks it)");
   });
 
+  // A work record and neither file: the state an earlier release's move of a
+  // flat aidlc-docs/ project leaves, since that move never delivered them.
+  test("a copy whose work began without team.md and project.md carries on after a refresh, and its next piece of work brings both to every stage", () => {
+    const env = gitMachine();
+    const project = freshCopy("claude", env);
+    const created = engine(project, "claude", ["intent", "create", "--scope", "mvp"], env);
+    expect(created.status, created.out).toBe(0);
+    rmSync(join(project, MEMORY, "team.md"));
+    rmSync(join(project, MEMORY, "project.md"));
+    git(project, ["add", "-A"], env);
+    git(project, ["commit", "-q", "-m", "work without the team files"], env);
+    const refreshed = run(project, "claude", ["--from", copyRuntime("claude"), "--harness", typedHarnessName("claude"), "--mcp", "none", "--yes"], env);
+    expect(refreshed.status, refreshed.out).toBe(0);
+    startChat(project, env, CHAT_A);
+    const step = stepWithRules(project, env, CHAT_A, ["next"]);
+    expect(step.kind, step.out).toBe("run-stage");
+    const next = engine(project, "claude", ["intent", "create", "--scope", "mvp"], env);
+    expect(next.status, next.out).toBe(0);
+    expectReleaseRules(project, "claude");
+  });
+
   for (const [harness, extra] of [["claude", []], ["claude", ["--yes"]], ["codex", []]] as const) {
     test(`${typedHarnessName(harness)}, refreshed with --download${extra.length ? " --yes" : ""}: every stage still names team.md and project.md, and git sees no change to the graph`, async () => {
       const env = gitMachine();
