@@ -525,9 +525,10 @@ Dependents become claimable from the merged row. After the last row merges,
 the per-Unit block settles and main routes Build and Test (3.6), then CI
 Pipeline (3.7), exactly as solo Construction does. Main can also move on to
 Build and Test before then, typed (`/aidlc --stage build-and-test`) or asked
-in plain words: once someone has taken a Unit, the Unit stages stay open on
-main, the move says once which Units are still open and whose ("Still open on
-main, and landing as they finish: gamma (team-g); beta, not taken yet."), and
+in plain words: once the plan is shared with the teams or someone has taken a
+Unit, the Unit stages stay open on main, the move says once which Units are
+still open and whose ("Still open on main, and landing as they finish: gamma
+(team-g); beta, not taken yet."), and
 each Unit still comes up for review and lands as it finishes. Once someone has
 taken a Unit, a redo of a Unit stage for every Unit on main ("redo the functional
 design") reopens it only for the Units main itself is building and says which it

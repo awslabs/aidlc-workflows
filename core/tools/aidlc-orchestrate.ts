@@ -5335,22 +5335,6 @@ function reentryReplyDirective(requestId: string, pd: string, undo = "", work: s
   ));
 }
 
-// The same words in team mode (Unit Ownership: team), where the stage, gate and
-// plan readings above belong to the project's main checkout: go on, or a
-// request the engine asks the person about.
-function teamWordsReplyDirective(requestId: string, pd: string): PrintDirective {
-  const orchestrate = aidlcToolInvocation("orchestrate");
-  return saysWaitingLines(printDirective(
-    "Work is in progress, and the person's words may only ask for it to go on, or be new work or a change to this " +
-      "work. Read them. If they only ask for the work to go on (such as \"carry on\" or \"proceed\"), run " +
-      `\`${orchestrate} next\` with nothing after it: the work continues where it stands. ` +
-      `${workQuestionReading(WORK_ITSELF)} Otherwise, or if you cannot tell, run ` +
-      `\`${orchestrate} next --request ${requestId}\` and follow what it returns: the engine kept their words ` +
-      "and asks the person where that work belongs. When their words describe new work, add `--propose <plan>` to " +
-      `that command, the plan below that fits the work, so the question can name it. Plans: ${planChoicesLine(pd)}`,
-  ));
-}
-
 // Words alone where work is in progress but none is selected in this chat (a
 // teammate's clone, a chat that has not joined the work): the agent reads
 // whether they only ask to go on (the bare `next` asks which piece to pick up),
@@ -6275,6 +6259,13 @@ function claimlessTeamCheckout(projectDir: string): boolean {
   if (existsSync(unitParticipantPath(projectDir)) || hasAnyUnitClaimRefs(projectDir) || journal.length > 0) return false;
   if (teamSharedHere(projectDir)) return false;
   return !(planMadeElsewhere(projectDir) && claimsOpenHere(projectDir));
+}
+
+// `next` here shows the teams' board, not a walk of the Units here (routeNext's
+// team block). The board reads its Unit Progress from the Unit stages, so a move
+// on past them keeps them open then (aidlc-jump.ts).
+export function teamBoardHere(projectDir: string, stateContent: string): boolean {
+  return homeLocation(stateContent) === null && !claimlessTeamCheckout(projectDir);
 }
 
 const NOT_NOW_DETAIL = "Nothing changes now.";
@@ -17137,10 +17128,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       return;
     }
   }
-  // In team mode (Unit Ownership: team) the readings above belong to the main
-  // checkout, so words alone are read here: go on, or a request. A checkout
-  // that claimed a Unit reads them as re-entry too: its redo or jump is that
-  // Unit's own reopen (emitTypedResumeChoice, then claimedCheckoutMove).
+  // In team mode (Unit Ownership: team) the stage, gate and plan readings above
+  // are not given, so words alone get the re-entry reading here, on the lead's
+  // main as in a checkout that claimed a Unit, whose redo or jump is that Unit's
+  // own reopen (emitTypedResumeChoice, then claimedCheckoutMove).
   if (
     flags.intent && !flags.scope && !flags.positionalScope && !flags.resume && question === undefined &&
     isTeamUnitOwnership(stateContent) && nextArgsAreOnlyWords(args)
@@ -17149,9 +17140,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       pd, flags.intent, "", "routing", { space: selection.space, targets: routingTargets() }, false, undefined,
       undefined, routingSettings(carriedRoutingFlags(flags)),
     );
-    emit(unitScope
-      ? reentryReplyDirective(words.id, pd, "", workNamesHere(pd, selection), activeWorkLabel(stateContent))
-      : leadsWorkElsewhereWords(pd, stateContent, words.id, () => teamWordsReplyDirective(words.id, pd)));
+    const reading = () => reentryReplyDirective(words.id, pd, "", workNamesHere(pd, selection), activeWorkLabel(stateContent));
+    emit(unitScope ? reading() : leadsWorkElsewhereWords(pd, stateContent, words.id, reading));
     return;
   }
   // A Unit's build its lead turned down or sent back waits for the team's way

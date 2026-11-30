@@ -838,10 +838,12 @@ async function handleExecute(args: string[]): Promise<void> {
   // add's own line said what changed or an update added it (the person sees it
   // start), so the move says nothing.
   const addedBack = direction === "backward" && addedStagesPassedOver(content, pd).includes(targetSlug);
-  // Under team ownership, once a team has taken a Unit, a move past the Unit
-  // stages leaves them to the Units' claims, as going back before them does:
-  // each Unit still lands into them as it finishes. The teams' claims are read
-  // as the remote has them now (the board's own one fetch of the claim refs).
+  // Under team ownership, once the Units are the teams' (a team has taken one,
+  // or `next` here shows the teams' board, which the plan shared from here is
+  // enough for), a move past the Unit stages leaves them to the Units' claims,
+  // as going back before them does: each Unit still lands into them as it
+  // finishes, and the board reads them. The teams' claims are read as the
+  // remote has them now (the board's own one fetch of the claim refs).
   const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
   const pastUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
     stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]);
@@ -853,7 +855,7 @@ async function handleExecute(args: string[]): Promise<void> {
       // The claims as this checkout last saw them.
     }
   }
-  const keepsUnitStages = pastUnitStages && cachedClaimFanoutActive(pd, content);
+  let keepsUnitStages = pastUnitStages && cachedClaimFanoutActive(pd, content);
   // A Construction that runs one unit at a time: what this jump does to each
   // unit, read before the jump writes the state, for the jump's own line.
   // The orchestrator owns the walk; it is loaded only here, so the jump's
@@ -862,11 +864,13 @@ async function handleExecute(args: string[]): Promise<void> {
   let stillOpen: string | null = null;
   if (direction === "forward") {
     try {
-      const { forwardJumpUnitSteps, unitsStillOpenLine } = await import("./aidlc-orchestrate.ts");
+      const { forwardJumpUnitSteps, teamBoardHere, unitsStillOpenLine } = await import("./aidlc-orchestrate.ts");
+      if (pastUnitStages && !keepsUnitStages) keepsUnitStages = teamBoardHere(pd, content);
       unitSteps = forwardJumpUnitSteps(pd, scope, content, targetSlug);
       if (keepsUnitStages) stillOpen = unitsStillOpenLine(pd);
     } catch {
-      // The line names the stages instead; the jump never fails for it.
+      // The line names the stages instead, and the claims alone decide the
+      // Unit stages; the jump never fails for it.
     }
   }
   const moved = movedState(content, targetSlug, targetStage, direction, scope, suffixes, scopeMapping, keepsUnitStages);

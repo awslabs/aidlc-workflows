@@ -1,5 +1,5 @@
-// covers: subcommand:aidlc-orchestrate:next, function:reentryReplyDirective, function:teamWordsReplyDirective,
-// function:finishedWorkReading, function:workQuestionReading
+// covers: subcommand:aidlc-orchestrate:next, function:reentryReplyDirective, function:finishedWorkReading,
+// function:workQuestionReading
 //
 // t-question-about-the-work: a question about where the work stands, typed with /aidlc beside work in progress (open,
 // parked, a second chat, team mode) or beside finished work, gets a reading step that names the status command for the
