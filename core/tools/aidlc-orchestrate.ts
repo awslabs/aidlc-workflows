@@ -14116,7 +14116,7 @@ function claimsOpenAtPlanChange(projectDir: string, stateContent: string, target
 // Main moving on past the Unit stages while teams build them: one line naming
 // each Unit still open there and whose it is, as the board names them. The
 // jump tool says it with its own line (handleExecute). null when none is.
-export function unitsStillOpenLine(projectDir: string): string | null {
+export function unitsStillOpenLine(projectDir: string, options: { takenOnly?: true } = {}): string | null {
   let overview: UnitClaimOverview;
   // Through the lead's plan (a Home Location) a claim's owner is the space it was taken in, and the default space
   // is named by no word; elsewhere the owner is who took it (a team's label, else a git name), always named.
@@ -14127,13 +14127,20 @@ export function unitsStillOpenLine(projectDir: string): string | null {
   } catch {
     return null;
   }
-  const taken = [...overview.claimed].sort((a, b) => compareBoardKeys(a.unit, b.unit));
-  const untaken = [...overview.claimable, ...overview.waiting.map((row) => row.unit)].sort(compareBoardKeys);
+  // A Unit recorded done on its claim is in, whatever the Unit Progress rows still say past the Unit stages.
+  const taken = takenNotIn(overview).sort((a, b) => compareBoardKeys(a.unit, b.unit));
+  const untaken = options.takenOnly ? [] : [...overview.claimable, ...overview.waiting.map((row) => row.unit)].sort(compareBoardKeys);
   const open = [
     ...taken.map((claim) => (bySpace && claim.owner === DEFAULT_SPACE ? claim.unit : `${claim.unit} (${claim.owner})`)),
     ...untaken.map((unit) => `${unit}, not taken yet`),
   ];
   return open.length === 0 ? null : `Still open on main, and landing as they finish: ${open.join("; ")}.`;
+}
+
+// The Units someone has taken that are not in yet. While one is, the end of work past Unit stages the move kept names
+// them in place of the finished line (Branch 10); the plan closes there as it does.
+function takenNotIn(overview: UnitClaimOverview): UnitClaimOverview["claimed"] {
+  return overview.claimed.filter((claim) => overview.claims.get(claim.unit)?.payload.done !== true);
 }
 
 // Main is redoing a stage that comes before the per-Unit block (Units
@@ -17846,7 +17853,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       // loop bookkeeping (a report landed, a read-only command already ran) and
       // stay silent: the user did not ask about the round-trip. A Unit's build
       // ends only the Unit: the plan is the lead's, its other Units maybe open.
-      narration: build !== null ? "Your work is finished and written up." : "That is everything on the plan. Your work is finished and written up.",
+      narration: build !== null ? "Your work is finished and written up."
+        : (stateContent && unitStagesKeptPast(pd, stateContent) ? unitsStillOpenLine(pd, { takenOnly: true }) : null) ??
+          "That is everything on the plan. Your work is finished and written up.",
       ...(notPushed ? { done_note: unitPushDoneNote(pd) } : {}),
     });
     return;
