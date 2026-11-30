@@ -137,7 +137,7 @@ describe("scenario 1: one shared workspace repo, the repos side by side", () => 
     for (const name of ["checkout-api", "billing"]) cloneCode(hosts[name as keyof typeof hosts], join(alice, ".."), name, "alice");
     const offer = cursor.next(alice);
     expect(offer.ask_type, JSON.stringify(offer)).toBe("unit-take");
-    expect(String(offer.question)).toContain("refunds (open; likely checkout-api, billing)");
+    expect(String(offer.question)).toContain("refunds (its code probably goes in checkout-api and billing)");
     const took = takeWith(cursor.unit, "payments", ["take", "refunds", ...planFrom(plan)], alice);
     expect(took.status, took.out).toBe(0);
     const record = buildRecord(alice, "payments", "refunds");

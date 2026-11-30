@@ -224,9 +224,9 @@ describe("at the home", () => {
       const api = join(alice, "checkout-api");
       const refsBefore = git(api, ["for-each-ref", "--format=%(refname)"]);
       const look = unitsLook(alice);
-      expect(String(look.question), JSON.stringify(look)).toContain("Merged: refunds (pushed by alice in payments).");
-      expect(String(look.question)).not.toContain("Being built: refunds");
-      expect(String(look.question)).toContain("reporting (open");
+      expect(String(look.question), JSON.stringify(look)).toContain("refunds is merged (alice built it in the payments space).");
+      expect(String(look.question)).not.toContain("is building refunds");
+      expect(String(look.question)).toMatch(/You can start[^.]*\breporting\b/);
       expect(labels(look)).toContain("Start reporting");
       expect(labels(look).filter((label) => label.includes("early"))).toEqual([]);
       // A look writes nothing on the plan and keeps nothing in the team's code clone.
@@ -251,17 +251,17 @@ describe("at the home", () => {
     commitOnHost(hosts["checkout-api"], "refunds", { "src/refunds.ts": "export const refunds = 1; // reviewed\n" }, "review fix");
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     const waiting = unitsLook(alice);
-    expect(String(waiting.question), JSON.stringify(waiting)).toContain("refunds (pushed by alice in payments, waiting for its merge)");
+    expect(String(waiting.question), JSON.stringify(waiting)).toContain("alice built refunds in the payments space and has pushed it; it is waiting to be merged.");
     expect(labels(waiting)).toContain("Start reporting early");
     mergeOnHost(hosts.billing, "refunds", "squash");
     const merged = unitsLook(alice);
-    expect(String(merged.question), JSON.stringify(merged)).toContain("Merged: refunds (pushed by alice in payments).");
-    expect(String(merged.question)).not.toContain("Being built: refunds");
+    expect(String(merged.question), JSON.stringify(merged)).toContain("refunds is merged (alice built it in the payments space).");
+    expect(String(merged.question)).not.toContain("is building refunds");
     expect(labels(merged)).toContain("Start reporting");
     const bob = cloneOf(home.remote, "bob");
     for (const [name, host] of Object.entries(hosts)) cloneCode(host, bob, name, "bob");
     const bobs = next(bob, ENV, ["--units"]);
-    expect(String(bobs.question), JSON.stringify(bobs)).toContain("reporting (open");
+    expect(String(bobs.question), JSON.stringify(bobs)).toMatch(/You can start[^.]*\breporting\b/);
     const took = takeIn("reports", ["reporting", ...planFrom(home)], bob);
     expect(took.status, took.out).toBe(0);
     expect(String(took.json?.notice)).toContain("reporting is yours.");

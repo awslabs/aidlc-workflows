@@ -106,7 +106,7 @@ describe("asked what they can take, where the plans read offer nothing", () => {
     const step = next(sam, later, ["--units"]);
     expect(step.narration, JSON.stringify(step).slice(0, 800)).toBe("Nothing to take: the plan of fixture in checkout-api is closed.");
     expect(JSON.stringify(step)).not.toContain("Start ");
-    expect(JSON.stringify(step)).not.toContain("is shared in checkout-api");
+    expect(JSON.stringify(step)).not.toContain("The lead's plan for fixture is in checkout-api");
   });
 
   test("a closed plan at the address the person said: the same answer, never that nothing is shared there", () => {
@@ -155,12 +155,12 @@ describe("asked what they can take, where the plans read offer nothing", () => {
     anotherPlanOnHost(host, home.id8, "000000b2", "orders", () => {});
     const sam = teamWorkspace(hosts, "sam", ["checkout-api"]);
     const question = String(next(sam, ENV, ["--units"]).question);
-    const own = "Being built: refunds (by alice in payments), checkout-ui (by wen). reporting can start early once refunds is pushed.";
+    const own = "alice is building refunds in the payments space. wen is building checkout-ui. reporting can start early once refunds is pushed.";
     expect(question, question).toContain(own);
     expect(question.split("can start early once")).toHaveLength(2);
     // The one clause sits in fixture's own sentence, whichever plan is read first.
-    const fixture = question.indexOf("fixture is shared in");
-    const orders = question.indexOf("orders is shared in");
+    const fixture = question.indexOf("The lead's plan for fixture is in");
+    const orders = question.indexOf("The lead's plan for orders is in");
     const clause = question.indexOf("can start early once");
     expect(orders, question).toBeGreaterThan(-1);
     expect(clause).toBeGreaterThan(fixture);
@@ -193,7 +193,7 @@ describe("asked what they can take, where the plans read offer nothing", () => {
     expect(labels(step), said.slice(0, 800)).toContain("Carry on checkout-ui");
     expect(said).not.toContain("Start refunds");
     expect(said).not.toContain("Start reporting");
-    expect(said).not.toContain("is shared in checkout-api");
+    expect(said).not.toContain("plan for fixture is in checkout-api");
     expect(said).not.toContain("Nothing to take");
   });
 });

@@ -329,8 +329,8 @@ describe("a teammate's take offer", () => {
     const bob = cloneOf(home.remote, "bob");
     const offer = next(bob);
     expect(offer.ask_type, JSON.stringify(offer)).toBe("unit-take");
-    expect(String(offer.question)).not.toContain("Being built: refunds");
-    expect(String(offer.question)).toContain("Ready to take: checkout-ui (open; likely checkout-web), reporting (open; likely billing).");
+    expect(String(offer.question)).not.toContain("is building refunds");
+    expect(String(offer.question)).toContain("You can start checkout-ui (its code probably goes in checkout-web), or reporting (its code probably goes in billing).");
   });
 });
 
@@ -656,8 +656,8 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(board).toContain("- reporting, waiting: can be taken once refunds is in main");
     expect(planWord(home)?.done).toBeUndefined();
     const theirs = next(cloneOf(home.remote, "bea"), { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
-    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toContain("Waiting: reporting (on refunds).");
-    expect(String(theirs.question)).not.toContain("reporting (open)");
+    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toContain("reporting is waiting for refunds.");
+    expect(String(theirs.question)).not.toMatch(/You can start[^.]*\breporting\b/);
     // Asked once: the lead's next step after it is the board.
     expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
     // On a branch of the lead's own the share pushes nothing, so the offer is not made there.
@@ -752,6 +752,6 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(planWord(home)?.done).toBe(true);
     expect(run(ORCH, ["team-board"], home.dir).out).toContain("- refunds, here: done\n");
     const theirs = next(cloneOf(home.remote, "cara"), { ...ENV, AIDLC_SESSION_OVERRIDE: "cara-chat" });
-    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toContain("reporting (open)");
+    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toMatch(/You can start[^.]*\breporting\b/);
   });
 });

@@ -456,11 +456,11 @@ describe("a teammate on Copilot CLI and the open Units", () => {
     // x2783-s9 5: his words name the Unit alice took. The offer says who builds
     // it, and the agent's take of it all the same is told who has it.
     const said = sam.agent.personTypes("/aidlc We are the web team. Can we take refunds instead?");
-    expect(String(said.message), JSON.stringify(said).slice(0, 400)).toContain("Being built: refunds (by alice in payments)");
+    expect(String(said.message), JSON.stringify(said).slice(0, 400)).toContain("alice is building refunds in the payments space.");
     expect(String(said.message)).not.toContain("Start refunds:");
     const offer = goOn(sam, said);
     expect(offer.ask_type, JSON.stringify(offer)).toBe("unit-take");
-    expect(String(offer.question)).toContain("Being built: refunds (by alice in payments)");
+    expect(String(offer.question)).toContain("alice is building refunds in the payments space.");
     expect((offer.choices as Array<{ label: string }>).map((c) => c.label)).not.toContain("Start refunds");
     const mine = startChoice(offer, "checkout-ui");
     const asked = sam.agent.host.bash(mine.command.replace(/ take \S+/, " take refunds"));

@@ -97,7 +97,7 @@ describe("Carry on in a shared workspace", () => {
     const fresh = next(abe);
     expect(carryOns(fresh), JSON.stringify(fresh)).toEqual([]);
     expect(String(fresh.narration ?? fresh.question), JSON.stringify(fresh)).toContain(
-      "Being built: refunds (being built by ana in payments, on another computer), checkout-ui (being built by bea in web, on another computer).",
+      "ana is building refunds in the payments space on another computer. bea is building checkout-ui in the web space on another computer.",
     );
 
     // Ana's own second clone, also in the default space: her build is offered, bea's is said.
@@ -106,7 +106,7 @@ describe("Carry on in a shared workspace", () => {
     expect(carryOns(own), JSON.stringify(own)).toEqual([
       expect.objectContaining({ label: "Carry on refunds", detail: "Your build of it in the payments space, from another computer." }),
     ]);
-    expect(String(own.question), JSON.stringify(own)).toContain("checkout-ui (being built by bea in web, on another computer)");
+    expect(String(own.question), JSON.stringify(own)).toContain("bea is building checkout-ui in the web space on another computer.");
     const mine = run(UNIT, ["take", "refunds", ...planFrom(home)], laptop);
     expect(mine.status, mine.out).toBe(0);
     expect(mine.json?.notice).toBe("Carrying on refunds, your build in the payments space.");
@@ -131,14 +131,14 @@ describe("Carry on in a shared workspace", () => {
     checkIn(alice, "payments: refunds pushed");
     const look = next(cloneOf(home.remote, "alice"));
     expect(carryOns(look), JSON.stringify(look)).toEqual([]);
-    expect(String(look.question), JSON.stringify(look)).toContain("refunds (pushed by alice in payments, waiting for its merge)");
+    expect(String(look.question), JSON.stringify(look)).toContain("alice built refunds in the payments space and has pushed it; it is waiting to be merged.");
 
     // The lead turns it down in billing: it is back with alice.
     git(home.dir, ["fetch", "-q", "origin"]);
     const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", "needs the ledger entry"], home.dir);
     expect(down.status, down.out).toBe(0);
     const again = next(cloneOf(home.remote, "alice"));
-    expect(String(again.question), JSON.stringify(again)).not.toContain("waiting for its merge");
+    expect(String(again.question), JSON.stringify(again)).not.toContain("it is waiting to be merged");
     expect(carryOns(again), JSON.stringify(again)).toEqual([
       expect.objectContaining({
         label: "Carry on refunds",
@@ -148,7 +148,7 @@ describe("Carry on in a shared workspace", () => {
     // Someone else hears where it is, and is not offered it.
     const other = next(cloneOf(home.remote, "abe"));
     expect(carryOns(other), JSON.stringify(other)).toEqual([]);
-    expect(String(other.question), JSON.stringify(other)).toContain("refunds (turned down in billing, back with alice in payments)");
+    expect(String(other.question), JSON.stringify(other)).toContain("refunds was turned down in billing and is back with alice in the payments space.");
   });
 
   // A live run (Windows Server): a team's look said the Unit was waiting for its
@@ -166,12 +166,12 @@ describe("Carry on in a shared workspace", () => {
       return String(next(alice).question);
     };
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
-    expect(look()).toContain("refunds (pushed by alice in payments, waiting for its merge)");
+    expect(look()).toContain("alice built refunds in the payments space and has pushed it; it is waiting to be merged.");
     mergeOnHost(hosts.billing, "refunds", "squash");
     const merged = look();
-    expect(merged).toContain("Merged: refunds (pushed by alice in payments).");
-    expect(merged).not.toContain("Being built: refunds");
-    expect(merged).not.toContain("waiting for its merge");
+    expect(merged).toContain("refunds is merged (alice built it in the payments space).");
+    expect(merged).not.toContain("is building refunds");
+    expect(merged).not.toContain("it is waiting to be merged");
     expect(planWordAt(home, "refunds")?.verdicts).toBeUndefined();
   });
 
@@ -292,7 +292,7 @@ describe("Carry on in a shared workspace", () => {
     ]);
     expect(JSON.stringify(look)).not.toContain("your Build and Test");
     const other = next(cloneOf(home.remote, "abe"));
-    expect(String(other.question), JSON.stringify(other)).toContain("refunds (sent back from the lead's Build and Test, back with alice in payments)");
+    expect(String(other.question), JSON.stringify(other)).toContain("refunds was sent back from the lead's Build and Test and is back with alice in the payments space.");
   });
 });
 

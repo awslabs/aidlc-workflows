@@ -363,7 +363,7 @@ describe("a team takes a Unit from the plan where it is shared", () => {
     expect(bare.out).toContain("--lead-address requires the address of the repository the plan is shared in.");
   });
 
-  test("the offer names the plan's repository, and who made the plan's last commit and when, as that commit says", async () => {
+  test("the offer names the plan's repository, and who last changed the plan and when, as its last commit says", async () => {
     const home = makePlanHome();
     const { planLastChange } = await tools();
     const sam = teamWorkspace(home.hosts, "sam", ["checkout-api"]);
@@ -371,7 +371,7 @@ describe("a team takes a Unit from the plan where it is shared", () => {
     expect(planLastChange(home.hosts["checkout-api"], home.plan!)?.what).toBe("shared");
     const edited = pushEditedPlan(home, (json) => json);
     const ask = next(sam, ENV, ["--units"]);
-    expect(String(ask.question), JSON.stringify(ask).slice(0, 600)).toStartWith("fixture is shared in checkout-api (the plan's last commit: lead, 1 Jan).");
+    expect(String(ask.question), JSON.stringify(ask).slice(0, 600)).toStartWith("The lead's plan for fixture is in checkout-api (lead last changed it on 1 Jan).");
     expect(planLastChange(sam, edited)).toEqual({ what: "edited", name: "lead", day: "1 Jan" });
   });
 
@@ -1022,7 +1022,7 @@ describe("a build follows a plan the lead moved to another repository", () => {
     const ask = next(pay, ENV, ["--lead-address", home.hosts["checkout-api"]]);
     expect(ask.ask_type, JSON.stringify(ask).slice(0, 900)).toBe("unit-take");
     expect(notices(ask)).toEqual(["The plan of fixture moved to billing."]);
-    expect(String(ask.question)).toStartWith("fixture is shared in billing");
+    expect(String(ask.question)).toStartWith("The lead's plan for fixture is in billing");
     const start = (ask.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Start refunds");
     expect(start?.command?.replaceAll("'", "")).toContain(`take refunds --plan ${home.id8} --from ${home.hosts.billing}`);
     expect(JSON.parse(readFileSync(join(pay, "aidlc", ".aidlc-engine", "units", "claim-registry.json"), "utf-8")).said_plans)
@@ -1500,7 +1500,7 @@ describe("a teammate's clone made before the planner's record reached the branch
     expect(took.status, took.out).toBe(0);
     const bare = next(bea, chat("bea-chat"));
     expect(offerText(bare.narration)).toBe(offerText(next(cloneOf(home.remote, "bob"), chat("bob-chat"), ["--units"]).narration));
-    expect(String(bare.narration)).toEndWith("reporting can start early once refunds is pushed. Nothing is ready to take yet.");
+    expect(String(bare.narration)).toEndWith("reporting can start early once refunds is pushed. There's nothing you can start yet; ask me again once refunds is pushed.");
   });
 
   test("a closed plan, a plan of a newer format, or one whose every Unit is done: the step of today", () => {
@@ -1553,7 +1553,7 @@ describe("a teammate's clone made before the planner's record reached the branch
       const step = next(bea, personsChat("bea-chat"), ["--units"]);
       expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
       const message = String(step.message);
-      expect(message).toContain("The Units offer says: fixture is shared in");
+      expect(message).toContain("The Units offer says: The lead's plan for fixture is in");
       expect(message).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
       // The choice under the team's own rules only comes with its command as the offer gives it.
       expect(message).toMatch(/Start one under your team's own rules only: `[^`]* take '<the Unit>' --plan \S+ --from \S+`/);
@@ -1579,7 +1579,7 @@ describe("a teammate's clone made before the planner's record reached the branch
       expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
       expect(offerText(offer.question)).toBe(offerText(control.question));
       expect(labels(offer)).toEqual(labels(control));
-      expect(String(offer.question)).toContain("Ready to take: u1-refunds (open), u2-checkout-ui (open), u3-receipts (open). Waiting: u4-reporting (on u3-receipts).");
+      expect(String(offer.question)).toContain("You can start u1-refunds, u2-checkout-ui or u3-receipts. u4-reporting is waiting for u3-receipts.");
     });
 
     test("a Unit that waits, asked for by name: the reading says where it stands and offers nothing for it", () => {
@@ -1588,7 +1588,7 @@ describe("a teammate's clone made before the planner's record reached the branch
       const step = next(bea, personsChat("bea-chat"), ["--units"]);
       expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
       const message = String(step.message);
-      expect(message).toContain("Waiting: u4-reporting (on u3-receipts).");
+      expect(message).toContain("u4-reporting is waiting for u3-receipts.");
       expect(message).toContain("If they ask for a Unit the offer does not list as one to start (waiting or done), tell them in one line where it stands");
       expect(message).not.toContain("Start u4-reporting");
     });
@@ -1693,13 +1693,13 @@ describe("a teammate's clone made before the planner's record reached the branch
       says(bea, "bea-chat", "take refunds");
       const step = next(bea, personsChat("bea-chat"), ["--units"]);
       expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
-      expect(String(step.message)).toContain("Nothing is ready to take yet.");
+      expect(String(step.message)).toContain("There's nothing you can start yet; ask me again once u3-receipts is pushed.");
       expect(String(step.message)).toContain("tell them in one line where it stands");
       const cat = cloneOf(home.remote, "cat");
       says(cat, "cat-chat", "take refunds");
       const plain = next(cat, personsChat("cat-chat"), ["take", "refunds"]);
       expect(plain.kind, JSON.stringify(plain).slice(0, 600)).toBe("print");
-      expect(String(plain.message)).toContain("Nothing is ready to take yet.");
+      expect(String(plain.message)).toContain("There's nothing you can start yet; ask me again once u3-receipts is pushed.");
       expect(String(plain.message)).not.toContain("The person asked for new work");
     });
 

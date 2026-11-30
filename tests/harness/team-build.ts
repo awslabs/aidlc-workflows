@@ -402,7 +402,7 @@ export function run(tool: string, args: string[], cwd: string, env: NodeJS.Proce
 }
 
 /** A take offer's text without who last changed the plan and when, for a case that reads the rest of it. */
-export const offerText = (text: unknown): string => String(text).replace(/ \(the plan's last commit: [^)]*\)/, "");
+export const offerText = (text: unknown): string => String(text).replace(/ \([^()]* last changed it on [^)]*\)/, "");
 
 /**
  * `next`, with rules delivered in parts taken as the agent takes them, and the

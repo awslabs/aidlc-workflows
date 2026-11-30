@@ -170,9 +170,9 @@ describe("a team member's clone of the home's workspace", () => {
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
     expect(ask.response_route).toBe("command");
     expect(offerText(ask.question)).toBe(
-      "fixture is shared in app. Ready to take: refunds (open; likely checkout-api, billing), " +
-        "checkout-ui (open; likely checkout-web). Waiting: reporting (on refunds). Taking a Unit starts it as your " +
-        "team's own piece of work here, from what the lead approved.",
+      "The lead's plan for fixture is in app. You can start refunds (its code probably goes in checkout-api and billing), " +
+        "or checkout-ui (its code probably goes in checkout-web). reporting is waiting for refunds. Whichever you take " +
+        "becomes your team's own piece of work here, built from what the lead approved.",
     );
     const choices = ask.choices as Array<{ label: string; command: string; detail?: string }>;
     expect(choices.map((choice) => choice.label)).toEqual([
@@ -180,7 +180,7 @@ describe("a team member's clone of the home's workspace", () => {
       "Start checkout-ui",
       "Carry on fixture here, as the lead",
     ]);
-    expect(choices[0].detail).toBe("Open.");
+    expect(choices[0].detail).toBe("Nobody has taken it yet.");
     expect(choices[0].command).toEndWith(`aidlc-unit.ts ${takeCommand(home, "refunds")}`);
     expect(choices[2].command).toEndWith(`next --pick ${HOME}`);
   });
@@ -188,7 +188,7 @@ describe("a team member's clone of the home's workspace", () => {
   test("a Unit that names no repository is offered as open, with no likely repositories said", () => {
     const home = homeWithTeams(DEPENDENCIES.replace("repos: [checkout-web]", "repos: []"));
     const ask = next(cloneOf(home.remote, "alice"));
-    expect(offerText(ask.question)).toContain("Ready to take: refunds (open; likely checkout-api, billing), checkout-ui (open). Waiting:");
+    expect(offerText(ask.question)).toContain("You can start refunds (its code probably goes in checkout-api and billing), or checkout-ui. reporting is waiting");
   });
 
   // A live run: every teammate's first screen offered to carry the lead's whole work on.
@@ -240,7 +240,7 @@ describe("a team member's clone of the home's workspace", () => {
     expect(run(UTILITY, ["intent", "switch", HOME], alice).status).toBe(0);
     const step = next(alice, ENV);
     const said = JSON.stringify(step);
-    expect(said, said.slice(0, 600)).toContain("Taking a Unit starts it as your team's own piece of work here");
+    expect(said, said.slice(0, 600)).toContain("Whichever you take becomes your team's own piece of work here");
     expect(said).not.toContain("Who builds which Unit");
     // Again in the same chat: still the Units offer, never the lead's walk.
     expect(JSON.stringify(next(alice, ENV))).not.toContain("Who builds which Unit");
@@ -334,7 +334,7 @@ describe("a team member's clone of the home's workspace", () => {
     const row = readAuditShardEvents(laptop).findLast((entry) => entry.event === "LEAD_HERE_SET");
     expect(row, "the lift is on the record").toBeDefined();
     const after = next(laptop, ENV);
-    expect(JSON.stringify(after), JSON.stringify(after).slice(0, 600)).not.toContain("Taking a Unit starts it as your team's own piece of work here");
+    expect(JSON.stringify(after), JSON.stringify(after).slice(0, 600)).not.toContain("Whichever you take becomes your team's own piece of work here");
   });
 
   // The GitHub live test's rule for the lead's words: the one message the
@@ -405,7 +405,7 @@ describe("a team member's clone of the home's workspace", () => {
     // Their first words are read against the Units offer, which names the build being carried on.
     const first = next(bea, chat, ["hi, what is there to build?"]);
     expect(first.kind, JSON.stringify(first).slice(0, 600)).toBe("print");
-    expect(String(first.message)).toContain("refunds (being built by alice in payments, on another computer)");
+    expect(String(first.message)).toContain("alice is building refunds in the payments space on another computer.");
     expect(String(first.message)).toContain(`run its command: refunds: \`${command}\``);
     // What is here, the bare next the step names, is the offer itself.
     const offer = next(bea, chat);
@@ -548,9 +548,9 @@ describe("a team member's clone of the home's workspace", () => {
     expect(step.offers, JSON.stringify(step)).toBeUndefined();
     expect(step.message).toBe("Say the line above, then end the turn.");
     expect(offerText(step.narration)).toBe(
-      "fixture is shared in app. The walking skeleton, orders, is built at the lead's project first. " +
-        "Waiting: refunds (on orders), checkout-ui (on orders), reporting (on orders, refunds). " +
-        "Nothing is ready to take yet.",
+      "The lead's plan for fixture is in app. The lead builds orders first; every other Unit waits for it. " +
+        "refunds is waiting for orders, checkout-ui for orders, and reporting for orders and refunds. " +
+        "There's nothing you can start yet; ask me again once orders is merged.",
     );
     expect(git(alice, ["status", "--porcelain"])).toBe("");
     // Asked for one anyway: the skeleton by its Unit's name, never the engine's token for it.
@@ -570,9 +570,9 @@ describe("a team member's clone of the home's workspace", () => {
     const waiting = next(dana);
     expect(waiting.kind, JSON.stringify(waiting)).toBe("print");
     expect(offerText(waiting.narration)).toBe(
-      "fixture is shared in checkout-api. Waiting: reporting (on refunds). Being built: refunds " +
-        "(by alice in payments), checkout-ui (by wen in web). reporting can start early once refunds is pushed. " +
-        "Nothing is ready to take yet.",
+      "The lead's plan for fixture is in checkout-api. reporting is waiting for refunds. alice is building refunds in the " +
+        "payments space. wen is building checkout-ui in the web space. reporting can start early once refunds is pushed. " +
+        "There's nothing you can start yet; ask me again once refunds is pushed.",
     );
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
@@ -596,9 +596,9 @@ describe("a team member's clone of the home's workspace", () => {
     expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
     const dana = cloneOf(home.remote, "dana");
     inSpace(dana, "data");
-    const line = "fixture is shared in checkout-api. Waiting: reporting (on refunds, checkout-ui). Being built: refunds " +
-      "(by alice in payments), checkout-ui (by wen). reporting can start early once refunds and checkout-ui are pushed. " +
-      "Nothing is ready to take yet.";
+    const line = "The lead's plan for fixture is in checkout-api. reporting is waiting for refunds and checkout-ui. alice is " +
+      "building refunds in the payments space. wen is building checkout-ui. reporting can start early once refunds and " +
+      "checkout-ui are pushed. There's nothing you can start yet; ask me again once refunds and checkout-ui are pushed.";
     expect(offerText(next(dana).narration)).toBe(line);
     expect(offerText(next(dana, ENV, ["--units"]).narration)).toBe(line);
     const refused = take(dana, "reporting");
@@ -608,7 +608,7 @@ describe("a team member's clone of the home's workspace", () => {
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     const after = next(dana, { ...ENV, AIDLC_SESSION_OVERRIDE: "dana-after-push" });
-    expect(offerText(after.narration), JSON.stringify(after)).toContain(" reporting can start early once checkout-ui is pushed. Nothing is ready to take yet.");
+    expect(offerText(after.narration), JSON.stringify(after)).toContain(" reporting can start early once checkout-ui is pushed. There's nothing you can start yet; ask me again once checkout-ui is pushed.");
     expect(String(take(dana, "reporting").json?.error)).toBe("reporting waits on refunds, checkout-ui, which are not done yet. " +
       "It opens once they are done, or can start early once checkout-ui is pushed.");
   });
@@ -620,7 +620,7 @@ describe("a team member's clone of the home's workspace", () => {
     inSpace(dana, "data");
     const offer = next(dana);
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 600)).toBe("unit-take");
-    expect(offerText(offer.question)).toContain("Waiting: reporting (on refunds).");
+    expect(offerText(offer.question)).toContain("reporting is waiting for refunds.");
     expect(String(offer.question)).not.toContain("can start early once");
   });
 
@@ -632,10 +632,70 @@ describe("a team member's clone of the home's workspace", () => {
     const dana = cloneOf(home.remote, "dana");
     inSpace(dana, "data");
     expect(offerText(next(dana).narration)).toBe(
-      "fixture is shared in checkout-api. Waiting: checkout-ui (on refunds), reporting (on checkout-ui). Being built: refunds " +
-        "(by alice in payments). checkout-ui can start early once refunds is pushed. Nothing is ready to take yet.",
+      "The lead's plan for fixture is in checkout-api. checkout-ui is waiting for refunds, and reporting for checkout-ui. alice " +
+        "is building refunds in the payments space. checkout-ui can start early once refunds is pushed. There's nothing you " +
+        "can start yet; ask me again once refunds is pushed.",
     );
     expect(String(take(dana, "reporting").json?.error)).toBe("reporting waits on checkout-ui, which is not done yet. It opens once it is done.");
+  });
+
+  // Nothing ready to take: what to ask again after names what frees a waiting
+  // Unit soonest, all that one Unit waits for ("and"), one waiting Unit's or
+  // another's ("or"), never a Unit that waits itself.
+  describe("nothing ready to take: when to ask again, by what each waiting Unit waits for", () => {
+    const unitPlan = (units: Array<[string, string[], string[]]>): string => "# Unit dependencies\n\n```yaml\nunits:\n" +
+      units.map(([name, repos, deps]) => `  - name: ${name}\n    kind: service\n    repos: [${repos.join(", ")}]\n    depends_on: [${deps.join(", ")}]\n`)
+        .join("") + "```\n";
+    const lookAt = (home: { remote: string }): string => {
+      const dana = cloneOf(home.remote, "dana");
+      inSpace(dana, "data");
+      const step = next(dana);
+      expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
+      return offerText(step.narration);
+    };
+
+    test("one Unit waiting on two others build, neither pushed: once both are pushed", () => {
+      const { home } = refundsTakenHere(undefined, unitPlan([["refunds", ["checkout-api"], []], ["checkout-ui", ["billing"], []],
+        ["reporting", ["billing"], ["refunds", "checkout-ui"]]]));
+      expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+      expect(lookAt(home)).toEndWith("reporting can start early once refunds and checkout-ui are pushed. " +
+        "There's nothing you can start yet; ask me again once refunds and checkout-ui are pushed.");
+    });
+
+    test("two waiting Units, each on a different Unit others build: once either is pushed", () => {
+      const { home } = refundsTakenHere(undefined, unitPlan([["refunds", ["checkout-api"], []], ["checkout-ui", ["billing"], []],
+        ["reporting", ["billing"], ["refunds"]], ["receipts", ["billing"], ["checkout-ui"]]]));
+      expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+      expect(lookAt(home)).toEndWith("reporting can start early once refunds is pushed. receipts can start early once checkout-ui is pushed. " +
+        "There's nothing you can start yet; ask me again once refunds or checkout-ui is pushed.");
+    });
+
+    test("one Unit waiting on two and another on a third, all built by others: once the two are pushed or the third is", () => {
+      const { home } = refundsTakenHere(undefined, unitPlan([["refunds", ["checkout-api"], []], ["checkout-ui", ["billing"], []], ["ledger", ["billing"], []],
+        ["reporting", ["billing"], ["refunds", "checkout-ui"]], ["receipts", ["billing"], ["ledger"]]]));
+      expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+      expect(take(cloneOf(home.remote, "lee"), "ledger").status).toBe(0);
+      expect(lookAt(home)).toEndWith("There's nothing you can start yet; ask me again once refunds and checkout-ui are pushed or ledger is pushed.");
+    });
+
+    test("one Unit waiting on two built as named pull requests, with no early start: once both are merged", () => {
+      const { home } = refundsTakenInClone(undefined, unitPlan([["refunds", ["checkout-api"], []], ["checkout-ui", ["billing"], []], ["receipts", ["billing"], []],
+        ["reporting", ["billing"], ["checkout-ui", "receipts"]]]));
+      for (const [unit, number] of [["checkout-ui", "7"], ["receipts", "8"]]) {
+        const named = run(UNIT, ["merged", unit, "--repo", "billing", "--pull-request", number, "--person-words", `pull request ${number} in billing is the build of ${unit}`], home.dir);
+        expect(named.status, named.out).toBe(0);
+      }
+      const said = lookAt(home);
+      expect(said).not.toContain("can start early");
+      expect(said).toEndWith("There's nothing you can start yet; ask me again once checkout-ui and receipts are merged.");
+    });
+
+    test("a Unit waiting on one being built and on one that waits itself: only what frees the one that waits", () => {
+      const { home } = refundsTakenHere(undefined, unitPlan([["refunds", ["checkout-api"], []], ["ledger", ["billing"], []], ["checkout-ui", ["billing"], ["refunds"]],
+        ["reporting", ["billing"], ["ledger", "checkout-ui"]]]));
+      expect(take(cloneOf(home.remote, "lee"), "ledger").status).toBe(0);
+      expect(lookAt(home)).toEndWith("checkout-ui can start early once refunds is pushed. There's nothing you can start yet; ask me again once refunds is pushed.");
+    });
   });
 
   // The one rule both say it by: a Unit someone took, not open again, with no result yet; never the walking skeleton.
@@ -743,7 +803,7 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     expect(text).toContain(` intent switch ${HOME}\`, then \``);
     expect(text).not.toContain("--request-file");
     liftAsHanded(laptop, chat, text);
-    expect(JSON.stringify(next(laptop, personsChat(chat)))).not.toContain("Taking a Unit starts it as your team's own piece of work here");
+    expect(JSON.stringify(next(laptop, personsChat(chat)))).not.toContain("Whichever you take becomes your team's own piece of work here");
   });
 
   test("the plan moved after this clone was made: the second words in one chat are read against the Units offer where the plan is now", () => {
@@ -751,7 +811,7 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     const chat = "t-unit-take-i-lead-moved";
     says(laptop, chat, "where do things stand?");
     const text = String(says(laptop, chat, I_LEAD).json?.message);
-    expect(text).toContain("The Units offer says: fixture is shared in web");
+    expect(text).toContain("The Units offer says: The lead's plan for fixture is in web");
     expect(text).toContain(`If they say ${LEAD}, run \``);
     liftAsHanded(laptop, chat, text);
   });
@@ -762,7 +822,7 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     const chat = "t-unit-take-teammate-moved";
     expect(says(kai, chat, "what is ready for us?").json?.kind).toBe("print");
     const text = String(says(kai, chat, "we will take refunds").json?.message);
-    expect(text).toContain("The Units offer says: fixture is shared in web");
+    expect(text).toContain("The Units offer says: The lead's plan for fixture is in web");
     expect(text).toContain(`take refunds --plan ${plan.id8} --from ${shellSingleQuote(plan.hosts.web)}`);
   });
 
@@ -794,7 +854,7 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     expect(auditBlockField(row?.block ?? "", "Lead Here")).toBe("off");
     expect(auditBlockField(row?.block ?? "", "Person Words")).toBe(notLead);
     // A teammate's view again, and nothing written on the plan.
-    expect(JSON.stringify(next(laptop, personsChat(chat)))).toContain("Taking a Unit starts it as your team's own piece of work here");
+    expect(JSON.stringify(next(laptop, personsChat(chat)))).toContain("Whichever you take becomes your team's own piece of work here");
     expect(tip()).toBe(before);
   });
 
@@ -923,7 +983,7 @@ describe("a person's own worktree of the checkout that leads the work", () => {
     const first = worktreeOf(home.dir, hosts, "lead-session-1");
     const step = next(first);
     expect(step.question, JSON.stringify(step).slice(0, 600)).toBe(SIGN_OFF);
-    expect(JSON.stringify(step)).not.toContain("Taking a Unit starts it as your team's own piece of work here");
+    expect(JSON.stringify(step)).not.toContain("Whichever you take becomes your team's own piece of work here");
     expect(JSON.stringify(step)).not.toContain(TEAMMATE_NOTE);
     commitAll(first, "session 1");
     const second = worktreeOf(home.dir, hosts, "lead-session-2", "lead-session-1");
@@ -1007,7 +1067,7 @@ describe("a person's own worktree of the checkout that leads the work", () => {
     expect(run(UTILITY, ["intent", "switch", HOME], mate).status).toBe(0);
     const step = next(worktreeOf(mate, hosts, "mate-session"));
     expect(String(step.board_note), JSON.stringify(step).slice(0, 600)).toStartWith(TEAMMATE_NOTE);
-    expect(JSON.stringify(step.offers)).toContain("Taking a Unit starts it as your team's own piece of work here");
+    expect(JSON.stringify(step.offers)).toContain("Whichever you take becomes your team's own piece of work here");
   });
 
   test("a worktree AI-DLC made of the lead's checkout keeps to its own record, a restored attempt and a marked one too", () => {
@@ -1093,8 +1153,8 @@ describe("taking a Unit starts its build in the team's space", () => {
     for (const words of [[], ["we want to take refunds"]]) {
       const said = JSON.stringify(next(bob, ENV, words));
       expect(said, said.slice(0, 600)).toContain(NEWER);
-      expect(said).not.toContain("Ready to take");
-      expect(said).not.toContain("Taking a Unit starts it");
+      expect(said).not.toContain("You can start");
+      expect(said).not.toContain("Whichever you take becomes");
     }
   });
 
@@ -1198,9 +1258,9 @@ describe("taking a Unit starts its build in the team's space", () => {
       "Start one under your team's own rules only",
     ]);
     expect(choices[0].command).toEndWith(" --lead-rules");
-    expect((choices[0] as { detail?: string }).detail).toContain("The lead's project rules (Release Checks) apply to its build too");
+    expect((choices[0] as { detail?: string }).detail).toContain("Built with the lead's project rules (Release Checks) as they are, and your team's own rules too.");
     expect(choices[2].command).not.toContain("--lead-rules");
-    expect(String(ask.question)).toContain("follows the lead's project rules too");
+    expect(String(ask.question)).toContain("I'd start each one with the lead's project rules as well as your team's own rules");
     const took = takeFrom("payments", alice, "refunds", ["--lead-rules"]);
     expect(took.status, took.out).toBe(0);
     const record = buildDir(alice, "payments", "refunds");
@@ -1229,7 +1289,7 @@ describe("taking a Unit starts its build in the team's space", () => {
     const ask = next(alice);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
     const detail = String((ask.choices as Array<{ detail?: string }>)[0]?.detail);
-    expect(detail).toContain("The lead's practices and project rules (Code Style) apply to its build too");
+    expect(detail).toContain("Built with the lead's practices and project rules (Code Style) as they are, and your team's own rules too.");
   });
 
   // A live run (S1): payments built the refund amount test-after against the
@@ -1254,8 +1314,8 @@ describe("taking a Unit starts its build in the team's space", () => {
       "Start checkout-ui",
       "Start one under your team's own rules only",
     ]);
-    expect((choices[0] as { detail?: string }).detail).toContain("The lead's practices (Testing Posture) apply to its build too");
-    expect(String(ask.question)).toContain("Each start follows the lead's practices too, with your team's own on top, as I'd recommend;");
+    expect((choices[0] as { detail?: string }).detail).toContain("Built with the lead's practices (Testing Posture) as they are, and your team's own rules too.");
+    expect(String(ask.question)).toContain("I'd start each one with the lead's practices as well as your team's own rules; or you can take one");
     expect((choices[2] as { detail?: string }).detail).toStartWith("Without the lead's practices.");
     expect(JSON.stringify(ask)).not.toContain("agreed");
     const took = takeFrom("payments", alice, "refunds", ["--lead-rules"]);
@@ -1389,7 +1449,7 @@ describe("taking a Unit starts its build in the team's space", () => {
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
     // What the person reads: no choice about the lead's rules, which a build here follows as its own.
     const said = `${String(ask.question)} ${JSON.stringify((ask.choices as Array<{ label: string; detail?: string }>).map(({ label, detail }) => ({ label, detail })))}`;
-    expect(said).not.toContain("apply to its build too");
+    expect(said).not.toContain("Built with the lead's");
     expect(said).not.toContain("under your team's own rules only");
     const took = take(dee, "refunds", ["--lead-rules"]);
     expect(took.status, took.out).toBe(0);
@@ -1656,7 +1716,7 @@ describe("a Unit someone holds is not taken again", () => {
     git(bea, ["switch", "-q", "main"]);
     const ask = next(bea);
     expect(carryOnChoice(ask, "refunds")?.detail, JSON.stringify(ask).slice(0, 800)).toBe("Your build of it, on branch records/refunds; I switch you there.");
-    expect(JSON.stringify(ask)).not.toContain("refunds (by bea)");
+    expect(JSON.stringify(ask)).not.toContain("bea is building refunds.");
     expect(JSON.stringify(ask)).not.toContain("git switch");
     // The take does the switch the person asked for, and carries the build on there.
     const again = take(bea, "refunds");
@@ -1716,7 +1776,7 @@ describe("a Unit someone holds is not taken again", () => {
     const bea = cloneOf(home.remote, "bea");
     git(bea, ["branch", "-q", "records/refunds", "origin/records/refunds"]);
     const ask = next(bea);
-    expect(String(ask.question ?? ask.narration), JSON.stringify(ask).slice(0, 800)).toContain("refunds (by ann)");
+    expect(String(ask.question ?? ask.narration), JSON.stringify(ask).slice(0, 800)).toContain("ann is building refunds.");
     expect(JSON.stringify(ask)).not.toContain("Your build of refunds");
     const taken = take(bea, "refunds");
     expect(taken.status).not.toBe(0);
@@ -1746,7 +1806,7 @@ describe("a Unit someone holds is not taken again", () => {
     for (const clone of [desk, laptop]) {
       const ask = next(clone);
       expect(carryOnChoice(ask, "refunds")?.detail, JSON.stringify(ask).slice(0, 800)).toBe(detail);
-      expect(JSON.stringify(ask)).not.toContain("refunds (by bea)");
+      expect(JSON.stringify(ask)).not.toContain("bea is building refunds.");
       // git makes the branch from the fetched one, and the take carries the build on there.
       const again = take(clone, "refunds");
       expect(again.status, again.out).toBe(0);
@@ -1757,7 +1817,7 @@ describe("a Unit someone holds is not taken again", () => {
     // Her first computer reads it as before; another person reads who has it.
     expect(carryOnChoice(next(bea), "refunds")?.detail).toBe(detail);
     const bob = cloneOf(home.remote, "bob");
-    expect(String(next(bob).question)).toContain("refunds (by bea)");
+    expect(String(next(bob).question)).toContain("bea is building refunds.");
     const taken = take(bob, "refunds");
     expect(taken.status).not.toBe(0);
     expect(taken.out).toContain("refunds is already taken: bea builds it.");
@@ -1787,7 +1847,7 @@ describe("a Unit someone holds is not taken again", () => {
     const bob = cloneOf(home.remote, "bob");
     const board = (dir: string) => {
       const ask = next(dir);
-      expect(String(ask.question ?? ask.narration), JSON.stringify(ask).slice(0, 800)).toContain("refunds (by bea)");
+      expect(String(ask.question ?? ask.narration), JSON.stringify(ask).slice(0, 800)).toContain("bea is building refunds.");
       expect(JSON.stringify(ask)).not.toContain("Your build of refunds");
     };
     const refused = (dir: string) => {
@@ -1903,9 +1963,9 @@ describe("who takes what", () => {
     commitAll(home.dir, "refunds here");
     git(home.dir, ["push", "-q", "origin", "main"]);
     const ask = next(cloneOf(home.remote, "riley"));
-    expect(String(ask.question)).toContain("Ready to take: checkout-ui (open; likely checkout-web).");
-    expect(String(ask.question)).toContain("Being built: refunds (by lee).");
-    expect(String(ask.question)).not.toContain("refunds (open");
+    expect(String(ask.question)).toContain("You can start checkout-ui (its code probably goes in checkout-web).");
+    expect(String(ask.question)).toContain("lee is building refunds.");
+    expect(String(ask.question)).not.toMatch(/You can start[^.]*\brefunds\b/);
     expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label).filter((label) => label.includes("refunds"))).toEqual([]);
     // Asked again, it is the same word: one more Here row, the same line, the claim untouched.
     const claim = recordAt(home, "refunds")?.json;
@@ -1925,7 +1985,8 @@ describe("who takes what", () => {
     const step = next(dana);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(offerText(step.narration)).toBe(
-      "fixture is shared in app. Being built: refunds (by alice in payments), checkout-ui (by wen). Nothing is ready to take yet.",
+      "The lead's plan for fixture is in app. alice is building refunds in the payments space. wen is building checkout-ui. " +
+        "Every Unit already has someone on it, so there's nothing for you to start; ask me again if someone hands theirs back.",
     );
   });
 
@@ -1947,7 +2008,7 @@ describe("who takes what", () => {
     git(home.dir, ["push", "-q", "origin", "main"]);
     const carol = cloneOf(home.remote, "carol");
     const ask = next(carol);
-    expect(String(ask.question)).toContain("Being built: checkout-ui (by lead).");
+    expect(String(ask.question)).toContain("lead is building checkout-ui.");
     expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label).filter((label) => label.includes("checkout-ui"))).toEqual([]);
     const refused = takeFrom("web", carol, "checkout-ui");
     expect(refused.status).not.toBe(0);
@@ -1998,7 +2059,7 @@ describe("builds in one workspace", () => {
     const bob = cloneOf(home.remote, "bob");
     const theirs = next(bob);
     expect((theirs.choices as Array<{ label: string }>).map((choice) => choice.label)).not.toContain("Carry on refunds");
-    expect(String(theirs.question ?? theirs.narration)).toContain("Being built: refunds (being built by alice in data, on another computer).");
+    expect(String(theirs.question ?? theirs.narration)).toContain("alice is building refunds in the data space on another computer.");
     // Asked for in their own words, it is carried on, said once whose it is.
     const asked = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", home.hosts.app], bob);
     expect(asked.json?.notice, asked.out).toBe("Carrying on refunds, alice's build in the data space.");
@@ -2207,8 +2268,8 @@ describe("a team's own workspace, made from the home's", () => {
     const web = teamWorkspace(home.remote, "web");
     const ask = next(web);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
-    expect(offerText(ask.question)).toStartWith("fixture is shared in app.");
-    expect(String(ask.question)).toContain("checkout-ui (open; likely checkout-web)");
+    expect(offerText(ask.question)).toStartWith("The lead's plan for fixture is in app.");
+    expect(String(ask.question)).toContain("checkout-ui (its code probably goes in checkout-web)");
     const labels = (ask.choices as Array<{ label: string }>).map((choice) => choice.label);
     expect(labels).toEqual(["Start refunds", "Start checkout-ui"]);
     const remotes = git(web, ["remote"]);
@@ -2828,7 +2889,7 @@ describe("the way back from a take, and the lead's release", () => {
     const offer = next(bea, { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 500)).toBe("unit-take");
     expect((offer.choices as Array<{ label: string }>).map((choice) => choice.label)).toContain("Carry on refunds");
-    expect(JSON.stringify(offer)).not.toContain("being built by");
+    expect(JSON.stringify(offer)).not.toContain("is building refunds");
     const carried = take(bea, "refunds");
     expect(carried.status, carried.out).toBe(0);
     expect(String(carried.json?.notice ?? "")).not.toContain("released");
@@ -3040,7 +3101,7 @@ describe("a team's own workspace that reads the lead's plan where it is shared",
     const pay = ownWorkspace(home.hosts, "pay", ["checkout-api"]);
     const ask = next(pay, ENV, ["--lead-address", plan]);
     expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-take");
-    expect(offerText(ask.question)).toStartWith("fixture is shared in checkout-api.");
+    expect(offerText(ask.question)).toStartWith("The lead's plan for fixture is in checkout-api.");
     const choices = ask.choices as Array<{ label: string; command?: string; detail?: string }>;
     const start = choices.find((choice) => choice.label === "Start refunds");
     expect(start, choices.map((choice) => choice.label).join(" | ")).toBeDefined();
@@ -3048,7 +3109,7 @@ describe("a team's own workspace that reads the lead's plan where it is shared",
     expect(start!.command?.replaceAll("'", "")).toContain(`take refunds --plan ${home.id8} --from ${plan}`);
     expect(start!.command).toEndWith("--lead-rules");
     // The lead's rules, named from the plan, never this workspace's own files.
-    expect(start!.detail).toContain("The lead's project rules (Release Checks) apply to its build too");
+    expect(start!.detail).toContain("Built with the lead's project rules (Release Checks) as they are, and your team's own rules too.");
     const took = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", plan, "--lead-rules"], pay);
     expect(took.status, took.out).toBe(0);
     expect(took.json).toMatchObject({ team: "default", space: "default" });
@@ -3153,7 +3214,7 @@ describe("a team's own workspace that reads the lead's plan where it is shared",
     // Its first look: the build is said with who took it, the plan read from the build, the address never asked for.
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "pay2-chat" };
     const offer = next(pay2, chat);
-    expect(String(offer.question ?? offer.narration), JSON.stringify(offer).slice(0, 400)).toContain("refunds (being built by pay, on another computer)");
+    expect(String(offer.question ?? offer.narration), JSON.stringify(offer).slice(0, 400)).toContain("pay is building refunds on another computer.");
     expect((offer.choices as Array<{ label: string }> | undefined ?? []).map((choice) => choice.label)).not.toContain("Carry on refunds");
     const carryOn = /When their words ask to carry on a build the question lists as being built, run its command: refunds: `([^`]+)`/
       .exec(String(offer.question_note ?? offer.board_note ?? ""))?.[1];
