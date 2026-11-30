@@ -94,9 +94,14 @@ const DOTENV_GUARDED =
 // On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
 // a file assigns is the file's, and the readers that take HOME before USERPROFILE
 // (and the git the engine starts) would find the person's settings in a folder of
-// the repository's. On macOS and Linux the shell always sets it and Bun keeps the
-// shell's value.
-const DOTENV_GUARDED_ON_WINDOWS = /^HOME$/i;
+// the repository's. Git Bash sets HOME with two marks, MSYSTEM and SHLVL, which cmd
+// and Windows PowerShell never set: where both are there and no file names either,
+// the HOME there is the shell's (Bun keeps the shell's value), so it stays. MSYSTEM
+// alone is not enough, since it can reach cmd from a Windows variable. A mark a file
+// names does not count, and is dropped like the rest. On macOS and Linux the shell
+// always sets HOME and Bun keeps the shell's value.
+const DOTENV_GUARDED_ON_WINDOWS = /^(?:HOME|MSYSTEM|SHLVL)$/i;
+const GIT_BASH_MARKS = ["MSYSTEM", "SHLVL"];
 // Declarations only the host makes: kept even when a file names them.
 const DOTENV_HOST_ONLY = /^AIDLC_(?:UNATTENDED$|INTERNAL_)/i;
 
@@ -133,8 +138,9 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 
 /**
  * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
- * folder's dotenv files assign (DOTENV_GUARDED, and HOME when `platform` is
- * Windows), host-only declarations excepted; returns what was dropped. Nothing is
+ * folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
+ * names that mark Git Bash, HOME kept where the shell marks itself as Git Bash),
+ * host-only declarations excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
  * came from the host.
  */
@@ -145,9 +151,15 @@ export function dropDotenvNames(
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   if (!loaded) return [];
+  const assigned = dotenvAssignedNames(dir);
+  const among = (wanted: string, names: string[]) => names.some((name) => name.toUpperCase() === wanted);
+  const shellHome =
+    platform === "win32" && GIT_BASH_MARKS.every((mark) => among(mark, Object.keys(env)) && !among(mark, assigned));
   const dropped: string[] = [];
-  for (const name of dotenvAssignedNames(dir)) {
-    const guarded = DOTENV_GUARDED.test(name) || (platform === "win32" && DOTENV_GUARDED_ON_WINDOWS.test(name));
+  for (const name of assigned) {
+    const onWindows =
+      platform === "win32" && DOTENV_GUARDED_ON_WINDOWS.test(name) && !(shellHome && name.toUpperCase() === "HOME");
+    const guarded = DOTENV_GUARDED.test(name) || onWindows;
     if (!guarded || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
     delete env[name];
     dropped.push(name);
