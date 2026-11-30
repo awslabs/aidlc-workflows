@@ -926,7 +926,7 @@ export function backfillComposedScopeRecords(
  *  reader never observes a scope half-restored. */
 export function writeCompiledGraphLocked(projectDir: string): void {
   if (materializeComposedScopeIdentities(projectDir).length > 0) __resetGraphCache();
-  const { json, gridJson, composedScopes } = compileStageGraph();
+  const { json, gridJson, composedScopes } = compileStageGraph({ teamFolders: teamRuleFolders(projectDir) });
   writeFileAtomic(mutableStageGraphPath(projectDir), json);
   writeFileAtomic(mutableScopeGridPath(projectDir), gridJson);
   backfillComposedScopeRecords(projectDir, composedScopes.gridOnlyNames, gridJson);
@@ -1182,9 +1182,11 @@ function parseRuleHeadings(raw: string): Map<string, string> {
 
 /** Where a compile reads the team's own rule files (TEAM_MEMORY_FILES) that
  *  the rules folder it walks leaves out: a copy runtime's leaves them out so a
- *  copy never replaces the team's own, and config compiles in that runtime. */
+ *  copy never replaces the team's own, and config compiles in that runtime.
+ *  The project's own first; until its first piece of work delivers them, the
+ *  bundled copies, so every stage names them from the setup on. */
 export function teamRuleFolders(projectDir: string): string[] {
-  return [join(projectDir, ...MEMORY_SEGMENTS)];
+  return [join(projectDir, ...MEMORY_SEGMENTS), frameworkMemorySeedDir()];
 }
 
 /** Walk the rules directory and return parsed + validated rule files in
@@ -3264,7 +3266,7 @@ function buildGraphStage(
 }
 
 function runCompileCheck(): void {
-  const { json, gridJson } = compileStageGraph();
+  const { json, gridJson } = compileStageGraph({ teamFolders: teamRuleFolders(resolveProjectDir()) });
   const graphOnDisk = readFileSync(stageGraphPath(), "utf-8");
   if (json !== graphOnDisk) {
     console.error(

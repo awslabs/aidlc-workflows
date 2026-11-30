@@ -8,6 +8,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
+  anyIntentRecordExists,
   DEFAULT_SPACE,
   resolveWorkflowSelection,
   toPosix,
@@ -80,6 +81,13 @@ export function rulesContentEntries(
       ? configuredMemoryDir
       : resolve(projectDir, configuredMemoryDir)
     : memoryDirFor(projectDir, space);
+  // The graph names team.md and project.md before the project's first piece of
+  // work puts them in the default space; until then a missing one is read from
+  // the bundled copy that work delivers, which holds no rule. After it, one
+  // missing is the team's to put back.
+  const teamSeed = !configuredMemoryDir && space === DEFAULT_SPACE && !anyIntentRecordExists(projectDir)
+    ? frameworkMemorySeedDir()
+    : null;
   const seedPhases = configuredMemoryDir || space === DEFAULT_SPACE
     ? null
     : join(frameworkMemorySeedDir(), "phases");
@@ -97,6 +105,9 @@ export function rulesContentEntries(
       rel: toPosix(join("aidlc", "spaces", space, "memory", subpath)),
       abs: join(memoryDir, subpath),
     };
+    if (teamSeed && (rule.scope === "team" || rule.scope === "project") && missingFile(entry.abs)) {
+      entry.abs = join(teamSeed, subpath);
+    }
     if (seedPhases && subpath.startsWith("phases/")) {
       entry.seed = join(seedPhases, subpath.slice("phases/".length));
     }
