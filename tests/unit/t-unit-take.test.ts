@@ -1397,6 +1397,31 @@ describe("taking a Unit starts its build in the team's space", () => {
     expect(field(readFileSync(join(buildDir(dee, "default", "refunds"), "aidlc-state.md"), "utf-8"), "Lead Project Rules")).toBeUndefined();
   });
 
+  test("a take from the lead's own space sent to a space of the team's follows the lead's rules, as every start the offer makes does", () => {
+    const home = makeHome();
+    const practices = join(home.dir, "aidlc", "spaces", "default", "memory", "team.md");
+    writeFileSync(practices, readFileSync(practices, "utf-8").replace("## Testing Posture\n", "## Testing Posture\nTDD: the refund amount's tests are written first and must fail.\n"));
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    planShared(home);
+    const dee = cloneOf(home.remote, "dee");
+    const ask = next(dee);
+    expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
+    const start = (ask.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Start refunds");
+    // The offer's own command for refunds, with the space the person names, as the agent's note has it.
+    const args = start!.command!.replace(/^bun (?:--config=\S+ --no-env-file )?\S+aidlc-unit\.ts /, "").split(" ").map((arg) => arg.replace(/^'|'$/g, ""));
+    const took = run(UNIT, [...args, "--space", "payments"], dee);
+    expect(took.status, took.out).toBe(0);
+    expect(took.json?.space).toBe("payments");
+    expect(String(took.json?.notice)).toStartWith(
+      "refunds is yours. You build it in the payments space under your team's rules and the lead's practices, from what the lead approved.");
+    expect(field(readFileSync(join(buildDir(dee, "payments", "refunds"), "aidlc-state.md"), "utf-8"), "Lead Project Rules")).toBe("rules/team.md");
+    // Code Generation reads the lead's testing rule, so the build is never asked for it again.
+    const posture = JSON.parse(run(join(AIDLC_SRC, "tools", "aidlc-testing-posture.ts"), ["resolve"], dee).out) as { methodology: string; source: string };
+    expect(posture).toMatchObject({ methodology: "tdd", source: "team" });
+  });
+
   // Live runs on Codex and Claude Code: a team's build runs its stages for its
   // one Unit, and a redo or a skip the person asked for, named for that Unit,
   // was refused as "only for every unit" and asked again.
