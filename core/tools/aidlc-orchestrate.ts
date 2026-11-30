@@ -10738,10 +10738,12 @@ function unitTakeLook(
     // Each a sentence of its own: who builds it, and where it stands.
     const building: string[] = [];
     const merged: string[] = [];
-    // A pushed build as the one merge reading has it (teamMergeSeen): merged, or waiting for its merge.
-    const pushedSaid = (unit: string, who: string, inSpace: string, isMerged: boolean): void => {
-      if (isMerged) merged.push(`${unit} is merged (${who} built it${inSpace}).`);
-      else building.push(`${who} built ${unit}${inSpace} and has pushed it; it is waiting to be merged.`);
+    // A pushed build as the one merge reading has it (teamMergeSeen): merged, waiting for its merge, or,
+    // where this clone cannot read the merge (null), pushed and no more.
+    const pushedSaid = (unit: string, who: string, inSpace: string, isMerged: boolean | null): void => {
+      const pushed = `${who} built ${unit}${inSpace} and has pushed it`;
+      if (isMerged === true) merged.push(`${unit} is merged (${who} built it${inSpace}).`);
+      else building.push(isMerged === false ? `${pushed}; it is waiting to be merged.` : `${pushed}.`);
     };
     // Each Unit that waits on Units others build, with those not pushed yet (startsEarlyOnce).
     const earlyOnce: Array<{ unit: string; on: string[] }> = [];
@@ -10789,10 +10791,9 @@ function unitTakeLook(
         if (onBranch !== null) {
           choices.push({ label: `Carry on ${unit}`, detail: `Your build of it, on branch ${onBranch}; I switch you there.`, command: take.replace("%s", shellArg(unit)) });
         } else {
-          // Someone else's push, read from this clone where it has the Unit's repositories; else as being built.
-          const seen = claim.payload.result === undefined ? null : teamMergeSeen(projectDir, claim.payload);
-          if (seen === null) building.push(`${builderOf(claim)} is building ${unit}${spaceWords(claim.owner)}.`);
-          else pushedSaid(unit, builderOf(claim), spaceWords(claim.owner), seen);
+          // Someone else's push, read from this clone as far as it can read the merge.
+          if (claim.payload.result === undefined) building.push(`${builderOf(claim)} is building ${unit}${spaceWords(claim.owner)}.`);
+          else pushedSaid(unit, builderOf(claim), spaceWords(claim.owner), teamMergeSeen(projectDir, claim.payload));
         }
         continue;
       }
