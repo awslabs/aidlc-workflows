@@ -6710,6 +6710,12 @@ export function sharesPlanRef(projectDir: string): boolean {
   return leadsOwnTeamWork(projectDir) && builtHereCode(projectDir).paths.length === 0;
 }
 
+// The lead's own work whose plan the teams already read at its own place: a
+// branch the share makes for main then carries AI-DLC's notes on the work.
+export function planWithTheTeams(projectDir: string): boolean {
+  return leadsOwnTeamWork(projectDir) && planUnitsKept(projectDir) !== null;
+}
+
 // The lead's own work that teams build each Unit of (not a Unit's build).
 export function leadsOwnTeamWork(projectDir: string): boolean {
   try {
@@ -7028,9 +7034,12 @@ function putPlanOnItsBranch(pd: string, remote: string, branch: string, madeNow:
     branch: plan.name,
     remote,
     notice: [
-      skeletonCodeName(pd) === null
-        ? `The plan is on its own branch, ${plan.name}, pushed to ${remote}, and your checkout is on it; ${branch} is as it was.`
-        : `${planShareName(pd)} are on their own branch, ${plan.name}, pushed to ${remote}, and your checkout is on it; ${branch} is as it was.`,
+      skeletonCodeName(pd) !== null
+        ? `${planShareName(pd)} are on their own branch, ${plan.name}, pushed to ${remote}, and your checkout is on it; ${branch} is as it was.`
+        : planWithTheTeams(pd)
+        ? `The teams already have the plan. AI-DLC's notes on the work are on their own branch, ${plan.name}, pushed to ${remote}, ` +
+          `and your checkout is on it; ${branch} is as it was.`
+        : `The plan is on its own branch, ${plan.name}, pushed to ${remote}, and your checkout is on it; ${branch} is as it was.`,
       words === "" ? getItMerged() : hostSaysLine(null, words),
       ...claims.lines,
       ...(needs === null ? [] : [needs]),

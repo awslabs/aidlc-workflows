@@ -679,6 +679,7 @@ import {
   skeletonCodeName,
   sliceCodeWaits,
   sliceWaitLine,
+  planWithTheTeams,
   planBranchOffered,
   planShareWork,
   leadsOwnTeamWork,
@@ -6330,9 +6331,11 @@ function planWaitStep(projectDir: string, planOnly: boolean): AskDirective | Pri
     return teamHandoverAsk(projectDir, {
       handovers: ["share"],
       marks: [wait.offer],
-      question: code === null
-        ? `The plan is in ${target.branch} now, so its Units can be taken. Want me to switch you back to ${target.branch}?`
-        : `${code.name} ${code.is} in ${target.branch} now. Want me to switch you back to ${target.branch}?`,
+      question: code !== null
+        ? `${code.name} ${code.is} in ${target.branch} now. Want me to switch you back to ${target.branch}?`
+        : planWithTheTeams(projectDir)
+        ? `AI-DLC's notes on the work are in ${target.branch} now. Want me to switch you back to ${target.branch}?`
+        : `The plan is in ${target.branch} now, so its Units can be taken. Want me to switch you back to ${target.branch}?`,
       choices: [{
         label: `Switch back to ${target.branch}`,
         detail: `I bring your ${target.branch} level with ${target.remote}'s and put your checkout on it; your own changes stay as they are.`,
