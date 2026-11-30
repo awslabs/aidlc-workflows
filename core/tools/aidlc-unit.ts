@@ -6931,7 +6931,7 @@ export function planWaitLine(wait: PlanWait, branch: string, projectDir?: string
 // The plan's walking skeleton is built here and its code is not in main yet:
 // every other Unit's take waits on it (the take look's walking-skeleton blocker).
 function skeletonWaits(pd: string): boolean {
-  const skeleton = keptPlan(pd, activeIdentity(pd).intentId8)?.plan.skeleton ?? null;
+  const skeleton = planSkeleton(pd);
   return skeleton !== null && builtHereCode(pd).units.includes(skeleton) && !skeletonCodeInMain(pd, skeleton);
 }
 
