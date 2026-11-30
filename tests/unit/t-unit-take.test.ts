@@ -616,6 +616,27 @@ describe("a team member's clone of the home's workspace", () => {
     expect(after).not.toContain("waiting to be merged");
   });
 
+  // The person's own pushed build, where this clone cannot read its merge (one of its repositories moved out
+  // of the clone, or one whose host does not answer): the push alone, true before the merge and after it.
+  for (const shape of ["moved out of the clone", "whose host does not answer"]) {
+    test(`your own pushed Unit with a repository ${shape}: the push alone, before its merge and after it`, () => {
+      const { home, alice, record } = refundsTakenHere();
+      codeGenerated(alice, record);
+      expect(run(UNIT, ["push"], alice).status).toBe(0);
+      const billing = join(alice, "billing");
+      if (shape === "moved out of the clone") renameSync(billing, join(alice, "billing-elsewhere"));
+      else git(billing, ["remote", "set-url", "origin", join(tempDir("gone"), "no-such-host.git")]);
+      const pushedOnly = " alice built refunds in the payments space and has pushed it. ";
+      const before = offerText(String(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-unread-1" }, ["--units"]).question));
+      expect(before).toContain(pushedOnly);
+      expect(before).not.toContain("waiting to be merged");
+      for (const repo of ["checkout-api", "billing"]) mergeOnHost(home.hosts[repo], "refunds", "merge");
+      const after = offerText(String(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-unread-2" }, ["--units"]).question));
+      expect(after).toContain(pushedOnly);
+      expect(after).not.toContain("waiting to be merged");
+    });
+  }
+
   // Both Units it waits on pushed, each by its own taker: the early start is built on both branches.
   test("a Unit waiting on two Units others built and pushed: its early start is built on both pushed branches", () => {
     const both = DEPENDENCIES.replace("depends_on: [refunds]", "depends_on: [refunds, checkout-ui]");

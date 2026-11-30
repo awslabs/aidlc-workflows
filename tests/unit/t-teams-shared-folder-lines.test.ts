@@ -129,9 +129,10 @@ describe("Carry on in a shared workspace", () => {
     finishBuild(record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     checkIn(alice, "payments: refunds pushed");
+    // A fresh clone of the shared workspace has the build but none of its code repositories, so not its merge.
     const look = next(cloneOf(home.remote, "alice"));
     expect(carryOns(look), JSON.stringify(look)).toEqual([]);
-    expect(String(look.question), JSON.stringify(look)).toContain("alice built refunds in the payments space and has pushed it; it is waiting to be merged.");
+    expect(String(look.question), JSON.stringify(look)).toContain("alice built refunds in the payments space and has pushed it. ");
 
     // The lead turns it down in billing: it is back with alice.
     git(home.dir, ["fetch", "-q", "origin"]);
