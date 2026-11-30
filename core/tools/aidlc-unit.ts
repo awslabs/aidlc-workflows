@@ -7643,7 +7643,7 @@ function commitRecord(args: string[], projectDir?: string): void {
   console.log(JSON.stringify({
     committed: true,
     commit,
-    notice: `${own ? "AI-DLC's own files are" : "AI-DLC's record in aidlc/ is"} committed on ${branch} as ${commit} (${files} file${files === 1 ? "" : "s"}); nothing is pushed.${left}`,
+    notice: `${own ? "AI-DLC's own files are" : "AI-DLC's notes on the work are"} committed on ${branch} as ${commit} (${files} file${files === 1 ? "" : "s"}); nothing is pushed.${left}`,
   }));
 }
 
