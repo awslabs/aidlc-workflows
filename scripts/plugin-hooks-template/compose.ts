@@ -35,6 +35,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Started with plain Bun in a project (the plugin guide's typed Kiro composer
+// command), Bun has loaded the project's .env files before this line. The
+// installed tree in that folder owns which of their names AI-DLC ignores and
+// drops them as its runtime-paths module loads (dropDotenvNames), so it loads
+// before any name below is read. A folder with no tree loads nothing.
+await import(join(process.cwd(), process.env.AIDLC_HARNESS_DIR || ".claude", "tools", "aidlc-runtime-paths.ts")).catch(() => {});
+
 const PLUGIN_ROOT =
   process.env.CLAUDE_PLUGIN_ROOT ||
   process.env.PLUGIN_ROOT ||
@@ -153,6 +160,12 @@ const toolLaunch: string = await import(join(HARNESS_DIR, "tools", "aidlc-runtim
     ? m.copyLaunchPrefix(HARNESS_LEAF) as string
     : "bun")
   .catch(() => "bun");
+// The installed tree's Bun options for a tool it runs (bunLaunchFlags: its
+// config by full path, and --no-env-file), so compose's own children keep the
+// project's bunfig.toml and .env out; a tree from before them gives none.
+const bunLaunchFlags: () => string[] = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
+  .then((m) => typeof m.bunLaunchFlags === "function" ? () => m.bunLaunchFlags() as string[] : () => [])
+  .catch(() => () => []);
 // The person runs AI-DLC as `aidlc`: the installed tree was set up for it
 // (`aidlc plugin test` runs compose as Bun, in a copy of a native project). A
 // tree from before projectInvocationTokens has only the compiled engine's word.
@@ -452,7 +465,7 @@ function installedToolCommand(tool: "utility" | "graph" | "runner", args: string
       graph: "aidlc-graph.ts",
       runner: "aidlc-runner-gen.ts",
     };
-    return [process.execPath, join(HARNESS_DIR, "tools", files[tool]), ...args];
+    return [process.execPath, ...bunLaunchFlags(), join(HARNESS_DIR, "tools", files[tool]), ...args];
   }
   if (tool === "utility") return [executable, "engine", "gen", ...args];
   if (tool === "graph") return [executable, "engine", "graph", ...args];
@@ -2683,7 +2696,7 @@ try {
     // In its own process, so an engine tool that fails cannot stop compose.
     const tool = join(HARNESS_DIR, "tools", "aidlc-plugin.ts");
     const run = existsSync(tool)
-      ? spawnSync(process.execPath, [tool, "rules", "--plugin-root", PLUGIN_ROOT], {
+      ? spawnSync(process.execPath, [...bunLaunchFlags(), tool, "rules", "--plugin-root", PLUGIN_ROOT], {
         cwd: PROJECT_DIR,
         encoding: "utf-8",
         // A person at a terminal reads the line as compose prints it.

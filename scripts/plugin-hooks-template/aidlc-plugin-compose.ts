@@ -5,7 +5,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const harnessDir = process.argv[2] || ".cursor";
@@ -55,7 +55,17 @@ function projectFromPayload(): string | null {
     process.exit(1);
   }
   if (projects.length === 1) return projects[0];
-  return installedProject(process.cwd());
+  return installedProject(process.cwd()) ?? dropProject();
+}
+
+// A Kiro drop puts the plugin at <project>/<harness dir>/aidlc-plugins/<name>
+// (the folder aidlc-plugin-emit.ts names DROPPED_PLUGINS_FOLDER), and its
+// registration starts this launcher from that folder: three folders up is the
+// project. A plugin anywhere else never guesses one.
+function dropProject(): string | null {
+  return basename(dirname(pluginRoot)) === "aidlc-plugins"
+    ? installedProject(resolve(pluginRoot, "..", "..", ".."))
+    : null;
 }
 
 const projectRoot = projectFromPayload();
@@ -92,8 +102,10 @@ if (aidlc) {
 // project tool), the plugin's compose.ts below still composes, as before.
 const sharedTool = join(projectRoot, harnessDir, "tools", "aidlc-plugin.ts");
 if (!aidlc && existsSync(sharedTool)) {
+  // Started from the plugin's own folder, so Bun reads none of the project's
+  // bunfig.toml and .env; the project comes in AIDLC_PROJECT_DIR.
   const shared = spawnSync(process.execPath, [sharedTool, "sync"], {
-    cwd: projectRoot,
+    cwd: pluginRoot,
     env,
     encoding: "utf-8",
   });
@@ -105,7 +117,7 @@ if (!aidlc && existsSync(sharedTool)) {
 if (!installedSyncSucceeded) {
   const compose = join(pluginRoot, "hooks", "compose.ts");
   const fallback = spawnSync(process.execPath, [compose], {
-    cwd: projectRoot,
+    cwd: pluginRoot,
     env,
     encoding: "utf-8",
   });

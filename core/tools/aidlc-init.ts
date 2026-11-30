@@ -99,7 +99,7 @@ import {
   projectDirFrom,
   runtimeRoot,
 } from "./aidlc-install-paths.ts";
-import { defaultHarnessPath, readMachineChannel } from "./aidlc-machine-config.ts";
+import { defaultHarnessPath, readMachineChannel, resolvedReleaseSettings } from "./aidlc-machine-config.ts";
 import {
   configureChannel,
   configureProjectPin,
@@ -115,6 +115,7 @@ import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
 import {
   acquireCopyRuntime,
   copyRuntimeUrl,
+  projectTlsSwitchNote,
   releaseCopyRuntimeAsset,
   releaseHostLabel,
   ReleaseUnavailableError,
@@ -331,6 +332,7 @@ import {
   type ModelHarness,
   type ModelPolicyRecord,
   type ModelProfile,
+  isModelHarness,
 } from "./aidlc-model-policy.ts";
 import { resolveTierCap } from "./aidlc-tiers.ts";
 import {
@@ -8076,6 +8078,8 @@ type ReleaseNeed = {
   switchingFrom?: string;
   // For "mcp": the project has no .mcp.json at all, rather than an emptied one.
   absent?: boolean;
+  // For "pin-missing": the version is not one .aidlc-version names.
+  unpinned?: boolean;
 };
 
 // Whether a copied project's own files can apply its project choices. Plugins
@@ -8121,11 +8125,15 @@ function releaseNeedSentence(need: ReleaseNeed): string {
   const dir = need.harnessDir ?? typedHarnessName(need.distribution);
   switch (need.cause) {
     case "pin":
-      return `This project is pinned to ${need.version}, but ${dir} has ${need.current} files.`;
+      return `This project is set to use AI-DLC ${need.version} (in .aidlc-version), but the AI-DLC in ${dir} is ${need.current}.`;
     case "pin-missing":
-      return `This project is pinned to ${need.version}, which is not installed.`;
-    case "add":
-      return `Adding ${typedHarnessName(need.distribution)} needs the ${need.version} release files.`;
+      return need.unpinned
+        ? `This project is pinned to ${need.version}, which is not installed.`
+        : `This project is set to use AI-DLC ${need.version} (in .aidlc-version), which isn't installed on this computer.`;
+    case "add": {
+      const tool = isModelHarness(need.distribution) ? HARNESS_PRODUCT_NAMES[need.distribution] : need.distribution;
+      return `Adding ${typedHarnessName(need.distribution)} needs AI-DLC ${need.version}'s ${tool} files, which this project doesn't have yet.`;
+    }
     case "switch":
       return `Switching ${dir} from ${need.switchingFrom && typedHarnessName(need.switchingFrom)} to ${typedHarnessName(need.distribution)} needs the ${need.version} release files.`;
     case "restore":
@@ -14021,6 +14029,7 @@ export async function main(
             harnessDir: harness?.harnessDir ?? switchOccupant?.harnessDir,
             current: harness?.frameworkVersion,
             ...(switchOccupant ? { switchingFrom: switchOccupant.distribution } : {}),
+            ...(!copyChannel && requiredVersion === undefined ? { unpinned: true } : {}),
             cause: !copyChannel
               ? "pin-missing"
               : !harness && switchOccupant
@@ -15308,24 +15317,50 @@ export async function main(
     const release = needed ?? downloadFailed;
     if (release) {
       const sentence = releaseNeedSentence(release);
-      const lead = `${sentence[0].toLowerCase()}${sentence.slice(1, -1)}`;
+      const baseUrl = valueAfter(argv, "--release-base-url");
+      const host = releaseHostLabel(baseUrl);
       // The root refresh and `config project` take the file as their source.
       // A record-only section has no source flag (`config models --from` names
       // a preset), so its files are refreshed from the file first.
       const takesSource = !(modelsContext || diagnosticsContext || choicesContext?.section === "flags");
-      const url = copyRuntimeUrl(release.version, valueAfter(argv, "--release-base-url"));
-      const offline = copyChannel
+      const url = copyRuntimeUrl(release.version, baseUrl);
+      const byHand = copyChannel
         ? takesSource
-          ? `offline: get ${url} and its .sha256 into one folder, then add --from <that file>`
-          : `offline: get ${url} and its .sha256 into one folder, run ${configInvocationFor(projectDir)} config --harness ${invokedHarnessName(release.distribution)} --from <that file>${projectTarget(projectDir)}, then rerun this command`
-        : `offline: ${
-          configCommand(`--pin ${release.version} --offline --from <release directory>${projectTarget(projectDir)}`)
-        }, then rerun this command`;
+          ? `To do it by hand, download ${url} and the .sha256 file next to it into one folder, then run this command again with --from <the .tar.gz file>.`
+          : `To do it by hand, download ${url} and the .sha256 file next to it into one folder, run ${configInvocationFor(projectDir)} config --harness ${invokedHarnessName(release.distribution)} --from <the .tar.gz file>${projectTarget(projectDir)}, then run this command again.`
+        : `To do it by hand, download the AI-DLC ${release.version} release from ${host} into one folder, run ${
+          configCommand(`--pin ${release.version} --offline --from <that folder>${projectTarget(projectDir)}`)
+        }, then run this command again.`;
+      // Why the download did not happen, from the run's own settings and the
+      // failure's code: the reason text names hosts and paths the person does
+      // not act on.
+      let offline = false;
+      try {
+        offline = resolvedReleaseSettings().offline;
+      } catch {
+        // An unreadable machine config: the failure's code decides.
+      }
+      const code = error instanceof ReleaseUnavailableError ? error.code : undefined;
+      const missing = !offline && code === "not-found";
+      const reason = offline
+        ? "AI-DLC is set to work offline here"
+        : code === "unreachable"
+        ? `it couldn't connect to ${host}`
+        : missing
+        ? `${host} doesn't have it`
+        : "the download didn't work";
+      // A site without the version the project's .aidlc-version names: the
+      // way by hand would go to that same site.
+      const next = missing && (release.cause === "pin" || (release.cause === "pin-missing" && !release.unpinned))
+        ? "Check that .aidlc-version names a version that exists."
+        : byHand;
       emitResult(failure(
-        downloadFailed ? `${lead}; the download failed: ${safeMessage}\n  ${offline}` : `${lead}\n  ${offline}`,
+        downloadFailed
+          ? `${sentence} AI-DLC couldn't download ${release.version}: ${reason}.\n  ${next}`
+          : `${sentence}\n  ${byHand}`,
         downloadFailed ? EXIT.unavailable : EXIT.integrity,
         downloadFailed
-          ? undefined
+          ? projectTlsSwitchNote(error) ?? undefined
           : configRerunAsking(
             input,
             projectDir,

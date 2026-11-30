@@ -1081,7 +1081,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     };
     expect(output.hookSpecificOutput?.permissionDecision).toBe("deny");
     expect(output.hookSpecificOutput?.permissionDecisionReason).toContain(
-      "Cannot load required stage rule",
+      "AI-DLC can't go on with",
     );
   });
 

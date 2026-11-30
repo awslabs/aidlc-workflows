@@ -2942,6 +2942,10 @@ only with explicit authorization, then retry with current approval evidence.
 If the application source or plan changed, re-present any required Plan Approval.
 The requirement concerns application source, not a blanket commit of unrelated
 framework records or other files.
+Git on Windows doesn't allow some file names (CON, AUX, NUL, COM1 and a few
+others, with any extension), so it can't check out a file named that way. If
+your code has one, AI-DLC can't build your Units at the same time on Windows: it
+tells you which file and offers to build them one after another.
 
 The same preflight names nested repositories whose source files would become
 empty folders in a Unit worktree because their gitlinks have no `.gitmodules`
@@ -3872,7 +3876,7 @@ composed in the project:
 
 ```text
 $ aidlc engine plugin sync
-aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
+Kiro CLI doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, with the folder that plugin is in: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
 ```
 
 Where another harness comes first in the project (a `.claude` folder beside

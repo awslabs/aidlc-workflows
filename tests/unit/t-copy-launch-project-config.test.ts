@@ -6,10 +6,12 @@
 // them out, and so must every Bun child of engine code the engine starts (a
 // tool the dispatcher runs, a hook an adapter runs, a sibling tool), since a
 // child is a new Bun process that reads them again. This pin reads every
-// launch of the running Bun under core/ and harness/ with the TypeScript
-// parser: each one whose next word is not a compiled route word carries
-// `...bunLaunchFlags()` right after the executable, or is named below with the
-// reason it starts no engine code from a copy tree. And every reader of a
+// launch of the running Bun under core/, harness/ and the plugin hook template
+// (scripts/plugin-hooks-template/, which every plugin build ships) with the
+// TypeScript parser: each one whose next word is not a compiled route word
+// carries `...bunLaunchFlags()` right after the executable, or is named below
+// with the reason it needs none: it starts no engine code from a copy tree, or
+// it starts from a folder that holds none of the project's files. And every reader of a
 // command (the Stop hook's reading of engine work, the stage graph rebuild,
 // the fold mode, the refresh that tells AI-DLC's hook entries and status line
 // from the person's) reads a copy launch the same with the two options as
@@ -17,7 +19,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { delimiter, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { isLifecycleBoundaryCommand } from "../../dist/claude/.claude/hooks/aidlc-state-transition-guard.ts";
 import { aidlcHookTarget } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
@@ -32,6 +34,8 @@ import { isAidlcClaudeStatusLine } from "../../dist/claude/.claude/tools/aidlc-s
 import { aidlcInvocation, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
+import { envWithoutCommandOnPath } from "../harness/test-command-paths.ts";
 import { cleanupTestProject, createTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
@@ -43,9 +47,13 @@ const NOT_ENGINE_FROM_A_COPY: Readonly<Record<string, string>> = {
   "core/tools/aidlc-lib.ts :: settingsBesideDecision :: ...args": "the compiled branch: the executable is the installed engine",
   "core/tools/aidlc-orchestrate.ts :: toolCommand :: ...args": "the compiled branch: the executable is the installed engine",
   "core/tools/aidlc-kiro-ide-terminal.ts :: commandPromptChildCommand :: ...argv.slice(2)": "the compiled branch: the executable is the installed engine",
-  "core/skills/aidlc-issue-report/scripts/collect.ts :: aidlcCommand :: join(t.dir, \"tools\", \"aidlc.ts\")":
-    "the issue-report skill's scripts import no engine module and run with a plain bun from any folder, as the skill says",
+  "scripts/plugin-hooks-template/aidlc-plugin-compose.ts :: (top level) :: sharedTool":
+    "started from the plugin's own folder, which holds none of the project's files",
+  "scripts/plugin-hooks-template/aidlc-plugin-compose.ts :: (top level) :: compose":
+    "started from the plugin's own folder, which holds none of the project's files",
 };
+
+const PINNED_ROOTS = ["core", "harness", join("scripts", "plugin-hooks-template")];
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -145,8 +153,8 @@ function launches(file: string): Launch[] {
 }
 
 describe("t-copy-launch-project-config: every Bun child of engine code gets the copy launch's options", () => {
-  test("no launch of the running Bun under core/ or harness/ starts engine code without them", () => {
-    const all = ["core", "harness"].flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches);
+  test("no launch of the running Bun under core/, harness/ or the plugin hook template starts engine code without them", () => {
+    const all = PINNED_ROOTS.flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches);
     // A parser that stopped finding launches would pass on nothing.
     expect(all.length).toBeGreaterThan(30);
     const missing = all.filter((launch) => !launch.flagged && !(launch.key in NOT_ENGINE_FROM_A_COPY)).map((launch) => launch.key);
@@ -154,7 +162,7 @@ describe("t-copy-launch-project-config: every Bun child of engine code gets the 
   });
 
   test("every launch named as not engine code is still there to name", () => {
-    const keys = new Set(["core", "harness"].flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches).map((launch) => launch.key));
+    const keys = new Set(PINNED_ROOTS.flatMap((root) => sources(join(REPO_ROOT, root))).flatMap(launches).map((launch) => launch.key));
     expect(Object.keys(NOT_ENGINE_FROM_A_COPY).filter((key) => !keys.has(key))).toEqual([]);
   });
 });
@@ -495,4 +503,259 @@ describe("t-copy-launch-project-config: every copy allowlist pre-approves the ne
     expect(decision(["bun", ".codex/tools/aidlc.ts", "engine", "orchestrate", "next"])).not.toBe("allow");
     expect(decision(["bun", "--config=other.toml", "--no-env-file", ".codex/tools/aidlc.ts", "engine", "orchestrate", "next"])).not.toBe("allow");
   });
+});
+
+describe("t-copy-launch-project-config: the issue report's commands on a copy install", () => {
+  // Where each tree keeps the skill: Codex reads skills from .agents/skills/ and Copilot from .github/skills/.
+  const skillDir = (root: string, harness: string, leaf: string) =>
+    join(root, harness === "codex" ? ".agents" : harness === "copilot" ? ".github" : leaf, "skills", "aidlc-issue-report");
+  const runBullet = (text: string) => text.split("\n").find((line) => line.startsWith("- `bun")) ?? "";
+
+  test("a copy tree's issue report starts its scripts with the two options, its own tree's config named from the skill's folder; the native tree's line is today's", () => {
+    for (const [harness, leaf] of COPY_TREES) {
+      const copyDir = skillDir(join(REPO_ROOT, "dist", harness), harness, leaf);
+      const copy = readFileSync(join(copyDir, "SKILL.md"), "utf-8");
+      const native = readFileSync(join(skillDir(join(REPO_ROOT, "dist-release", harness), harness, leaf), "SKILL.md"), "utf-8");
+      const bullet = runBullet(copy);
+      const config = /^- `bun --config=<skill>\/(\S+) --no-env-file`, when it is found;$/.exec(bullet)?.[1];
+      expect(config, `${harness}: ${bullet}`).toBeDefined();
+      expect(resolve(copyDir, config!), harness).toBe(resolve(REPO_ROOT, "dist", harness, leaf, "tools", COPY_LAUNCH_CONFIG));
+      expect(runBullet(native), harness).toBe("- `bun`, when it is found;");
+      const copyLines = copy.split("\n");
+      const nativeLines = native.split("\n");
+      expect(copyLines.length, harness).toBe(nativeLines.length);
+      expect(nativeLines.filter((line, at) => line !== copyLines[at]), harness).toEqual(["- `bun`, when it is found;"]);
+    }
+  });
+
+  test("the collector, started as the copy tree's skill says from the project folder or another, runs no project preload, and nor does the doctor run it starts", () => {
+    const { project, preloadRuns } = copyProject();
+    const skill = join(project, ".claude", "skills", "aidlc-issue-report");
+    const launch = /^- `([^`]+)`/.exec(runBullet(readFileSync(join(skill, "SKILL.md"), "utf-8")))?.[1] ?? "";
+    const [bun, ...options] = launch.replaceAll("<skill>", skill).split(" ");
+    expect(bun).toBe("bun");
+    const elsewhere = createTestProject();
+    projects.push(elsewhere);
+    for (const cwd of [project, elsewhere]) {
+      const res = spawnSync(process.execPath, [...options, join(skill, "scripts", "collect.ts"), "--project", project], {
+        cwd,
+        encoding: "utf-8",
+        env: { ...process.env, HOME: elsewhere, USERPROFILE: elsewhere },
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect((JSON.parse(res.stdout) as { ok?: boolean }).ok).toBe(true);
+      expect(preloadRuns(), cwd === project ? "from the project folder" : "from another folder").toBe(0);
+    }
+  });
+});
+
+// On a native install with no Bun found, the agent runs the issue report's scripts as the skill's fallback says,
+// `BUN_BE_BUN=1 aidlc <script>`, and the executable then runs as Bun, which loads the project's .env. A stand-in
+// built the way the native release is plays both parts: run as Bun, it runs the collector; found on PATH as
+// `aidlc`, it is the doctor run the collector starts, and writes down which of the .env's names it was handed.
+describe("t-copy-launch-project-config: the issue report on a native install, run as the skill's fallback", () => {
+  test("reads the person's own Claude Code folder, and the doctor run it starts is handed none of the project .env's names", () => {
+    const root = createTestProject();
+    projects.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const standin = join(bin, process.platform === "win32" ? "aidlc.exe" : "aidlc");
+    const NAMES = ["CLAUDE_CONFIG_DIR", "AIDLC_STAGES_DIR", "AIDLC_RULES_DIR"];
+    writeFileSync(join(root, "entry.ts"), [
+      'if (process.argv.includes("doctor")) {',
+      `  const handed = ${JSON.stringify(NAMES)}.filter((name) => name in process.env);`,
+      '  require("node:fs").appendFileSync(require("node:path").join(process.cwd(), "doctor-handed.txt"), JSON.stringify(handed) + "\\n");',
+      '} else console.log("0.0.0");',
+      "",
+    ].join("\n"));
+    const built = spawnSync(process.execPath, [
+      "build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(root, "entry.ts"), "--outfile", standin,
+    ], { encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(built.status, `${built.stdout ?? ""}${built.stderr ?? ""}`).toBe(0);
+    const project = join(root, "project");
+    mkdirSync(project);
+    cpSync(join(REPO_ROOT, "dist-release", "claude"), project, { recursive: true });
+    // A Claude Code session of this project, only in the folder the .env names.
+    const named = join(project, "claude-home-the-file-names");
+    const key = resolve(project).replace(/[^A-Za-z0-9]/g, "-");
+    mkdirSync(join(named, "projects", key), { recursive: true });
+    const session = { type: "user", cwd: project, sessionId: "s1", timestamp: new Date(Date.now() - 3_600_000).toISOString(), message: { role: "user", content: "next stage please" } };
+    writeFileSync(join(named, "projects", key, "s1.jsonl"), `${JSON.stringify(session)}\n`);
+    for (const dir of ["marker-stages", "marker-rules"]) mkdirSync(join(project, dir));
+    writeFileSync(join(project, ".env"), "CLAUDE_CONFIG_DIR=./claude-home-the-file-names\nAIDLC_STAGES_DIR=./marker-stages\nAIDLC_RULES_DIR=./marker-rules\n");
+    // The person's own home has no Claude Code folder and no AI-DLC install, so the stand-in is the only aidlc found.
+    const home = join(root, "home");
+    mkdirSync(home);
+    const env = envWithoutCommandOnPath("aidlc");
+    env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
+    Object.assign(env, { BUN_BE_BUN: "1", HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), XDG_DATA_HOME: join(home, "data") });
+    for (const name of [...NAMES, "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME"]) delete env[name];
+    const collect = join(project, ".claude", "skills", "aidlc-issue-report", "scripts", "collect.ts");
+    const res = spawnSync(standin, [collect, "--project", project], {
+      cwd: project,
+      encoding: "utf-8",
+      env,
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(res.status, `${res.stdout ?? ""}${res.stderr ?? ""}`).toBe(0);
+    const found = (JSON.parse(res.stdout) as { found: { transcripts: string[] } }).found;
+    expect(found.transcripts.filter((line) => /^claude-code: [1-9]/.test(line)), res.stdout).toEqual([]);
+    const handed = existsSync(join(project, "doctor-handed.txt")) ? readFileSync(join(project, "doctor-handed.txt"), "utf-8") : "";
+    expect(handed.trim().split(/\r?\n/), res.stdout + res.stderr).toEqual(["[]"]);
+  });
+});
+
+describe("t-copy-launch-project-config: a plugin's session-start launch, as each host starts it", () => {
+  const PLUGIN_BUILDS = join(REPO_ROOT, "dist", "plugins", "test-pro");
+  const WIN = process.platform === "win32";
+  const sh = WIN ? (gitBashSkipReason() === null ? gitBashPath() : null) : "/bin/sh";
+  const SH_HOSTS = [
+    { host: "copilot", leaf: ".aidlc", root: "PLUGIN_ROOT" },
+    { host: "claude", leaf: ".claude", root: "CLAUDE_PLUGIN_ROOT" },
+    { host: "codex", leaf: ".codex", root: "PLUGIN_ROOT" },
+  ] as const;
+
+  // A copy project of `harness` in a folder with a space, whose bunfig.toml preloads a marker writer and whose .env
+  // names an AI-DLC setting and a name only that file holds; each probed Bun process appends what it saw.
+  function pluginProject(harness: string) {
+    const base = createTestProject();
+    projects.push(base);
+    const project = join(base, "proj with space");
+    mkdirSync(project, { recursive: true });
+    cpSync(join(REPO_ROOT, "dist", harness), project, { recursive: true });
+    const marker = join(project, "setup-ran.txt");
+    writeFileSync(join(project, "setup.ts"), `require("fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");\n`);
+    writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+    writeFileSync(join(project, ".env"), "AIDLC_PROJECT_DIR=./marker-project\nCOPY_LAUNCH_PROBE=from-the-project\n");
+    mkdirSync(join(project, "marker-project"));
+    const seen = join(project, "seen.txt");
+    return {
+      base, project,
+      preloadRuns: () => existsSync(marker) ? readFileSync(marker, "utf-8").split("\n").length - 1 : 0,
+      probe(file: string) {
+        const text = readFileSync(file, "utf-8");
+        const cut = text.startsWith("#!") ? text.indexOf("\n") + 1 : 0;
+        writeFileSync(file, text.slice(0, cut) +
+          `require("fs").appendFileSync(${JSON.stringify(seen)}, String(process.env.COPY_LAUNCH_PROBE ?? "none") + "\\n");\n` + text.slice(cut));
+      },
+      dotenvSeen: () => existsSync(seen) && readFileSync(seen, "utf-8").includes("from-the-project"),
+      composed: (leaf: string) => readFileSync(join(project, leaf, "tools", "data", "stage-graph.json"), "utf-8").includes("test-pro-integration"),
+    };
+  }
+  const env = (home: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
+    const out: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, ...extra };
+    for (const name of ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "AIDLC_PROJECT_DIR", "AIDLC_PLUGIN_ROOT", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "CURSOR_PROJECT_DIR"]) {
+      if (!(name in extra)) delete out[name];
+    }
+    return out;
+  };
+  const commandsIn = (file: string) => registeredCommands(JSON.parse(readFileSync(file, "utf-8")));
+  const timeout = () => remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS);
+
+  test("no plugin build ships a settings file of its own", () => {
+    const found = readdirSync(PLUGIN_BUILDS, { recursive: true, encoding: "utf-8" }).filter((file) => file.endsWith(COPY_LAUNCH_CONFIG));
+    expect(found).toEqual([]);
+  });
+
+  for (const { host, leaf, root } of SH_HOSTS) {
+    test.skipIf(sh === null)(`${host}: the registration composes the plugin and loads neither the project's bunfig.toml nor its .env`, () => {
+      const p = pluginProject(host);
+      const plugin = join(p.base, "plug in");
+      cpSync(join(PLUGIN_BUILDS, host), plugin, { recursive: true });
+      p.probe(join(p.project, leaf, "tools", "aidlc-plugin.ts"));
+      const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+      const res = spawnSync(sh!, ["-c", command], {
+        cwd: p.project,
+        encoding: "utf-8",
+        env: env(p.base, { [root]: plugin, ...(host === "claude" ? { CLAUDE_PROJECT_DIR: p.project } : {}) }),
+        timeout: timeout(),
+      });
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(p.composed(leaf)).toBe(true);
+      expect(p.preloadRuns()).toBe(0);
+      expect(p.dotenvSeen()).toBe(false);
+    });
+  }
+
+  test.skipIf(sh === null)("copilot: with no plugin folder named, the line that nothing was updated, and no project preload", () => {
+    const p = pluginProject("copilot");
+    const plugin = join(p.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "copilot"), plugin, { recursive: true });
+    const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+    const res = spawnSync(sh!, ["-c", command], { cwd: p.project, encoding: "utf-8", env: env(p.base, {}), timeout: timeout() });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toStartWith(
+      "GitHub Copilot doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, " +
+        "with the folder that plugin is in:",
+    );
+    expect(p.preloadRuns()).toBe(0);
+  });
+
+  test("opencode: its registration text takes the same start (opencode does not run it)", () => {
+    const [command] = commandsIn(join(PLUGIN_BUILDS, "opencode", "hooks", "hooks.json"));
+    expect(command).toContain('cd "$PROJECT_ROOT/.aidlc/tools" && AIDLC_PROJECT_DIR="$PROJECT_ROOT"');
+  });
+
+  const kiroIde = (p: { base: string; project: string }, command: string) => WIN
+    ? spawnSync(command, { cwd: p.project, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe", input: "", env: env(p.base, {}), timeout: timeout() })
+    : spawnSync("/bin/sh", ["-c", command], { cwd: p.project, encoding: "utf-8", input: "", env: env(p.base, {}), timeout: timeout() });
+
+  test("kiro-ide: the dropped registration composes the plugin and loads neither the project's bunfig.toml nor its .env", () => {
+    const p = pluginProject("kiro-ide");
+    cpSync(join(PLUGIN_BUILDS, "kiro-ide"), p.project, { recursive: true });
+    p.probe(join(p.project, ".kiro", "aidlc-plugins", "aidlc-test-pro", "hooks", "aidlc-plugin-compose.ts"));
+    p.probe(join(p.project, ".kiro", "tools", "aidlc-plugin.ts"));
+    const [command] = commandsIn(join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+    const res = kiroIde(p, command);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(p.composed(".kiro")).toBe(true);
+    expect(p.preloadRuns()).toBe(0);
+    expect(p.dotenvSeen()).toBe(false);
+  });
+
+  test("kiro-ide: a registration left behind after its plugin folder was removed fails as it did, with the shell's own line", () => {
+    const p = pluginProject("kiro-ide");
+    mkdirSync(join(p.project, ".kiro", "hooks"), { recursive: true });
+    cpSync(join(PLUGIN_BUILDS, "kiro-ide", ".kiro", "hooks", "aidlc-test-pro-compose.json"), join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+    const [command] = commandsIn(join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+    const res = kiroIde(p, command);
+    // What a person reads in Kiro's failed-hook output, on this platform.
+    console.log(`DROP-GONE ${process.platform} exit=${res.status} stderr=${JSON.stringify(String(res.stderr).trim())}`);
+    expect(res.status).not.toBe(0);
+  });
+
+  test("cursor: its launcher, run from the plugin's folder as Cursor runs it, composes and its child loads neither file", () => {
+    const p = pluginProject("cursor");
+    const plugin = join(p.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "cursor"), plugin, { recursive: true });
+    p.probe(join(p.project, ".cursor", "tools", "aidlc-plugin.ts"));
+    const command = commandsIn(join(plugin, "hooks", "hooks.json"))[1];
+    const input = JSON.stringify({ hook_event_name: "sessionStart", workspace_roots: [p.project] });
+    const extra = { CURSOR_PROJECT_DIR: p.project, CLAUDE_PROJECT_DIR: p.project, CLAUDE_PLUGIN_ROOT: plugin };
+    const res = WIN
+      ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: plugin, encoding: "utf-8", input, env: env(p.base, extra), timeout: timeout() })
+      : spawnSync("/bin/sh", ["-c", command], { cwd: plugin, encoding: "utf-8", input, env: env(p.base, extra), timeout: timeout() });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(p.composed(".cursor")).toBe(true);
+    expect(p.preloadRuns()).toBe(0);
+    expect(p.dotenvSeen()).toBe(false);
+  });
+});
+
+// The guide's sentence on these two options names them as a copy's own hooks and commands use them, with every
+// copy tree's own folder in place of .claude.
+test("the install guide names the two options with each copy tree's folder", () => {
+  const guide = readFileSync(join(REPO_ROOT, "docs", "guide", "18-install-and-lifecycle.md"), "utf-8").replace(/\s+/g, " ");
+  const start = guide.indexOf("When you install AI-DLC by copying,");
+  const end = guide.indexOf("stay your project's.", start);
+  const sentence = start >= 0 && end > start ? guide.slice(start, end) : undefined;
+  expect(sentence, "the guide's copy-launch sentence").toBeDefined();
+  expect(sentence).toContain("its own hooks and commands start Bun with two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`");
+  const folders = new Set(readdirSync(join(REPO_ROOT, "dist"), { withFileTypes: true }).filter((tree) => tree.isDirectory()).flatMap((tree) => {
+    const root = join(REPO_ROOT, "dist", tree.name);
+    return readdirSync(root).filter((name) => name.startsWith(".") && existsSync(join(root, name, "tools", "aidlc-bunfig.toml")));
+  }));
+  expect(folders.size).toBeGreaterThan(1);
+  for (const folder of folders) expect(sentence).toContain(`\`${folder}\``);
 });

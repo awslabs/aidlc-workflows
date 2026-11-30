@@ -913,29 +913,41 @@ describe("t343 completed swarm batch checkpoints", () => {
     const src = rawGit(["mktree", "-z"], `040000 tree ${nested}\tnested\0`);
     const safeTree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0`);
     const safeCommit = rawGit(["commit-tree", safeTree, "-m", "ordinary nested source"]);
-    const cases: { commit: string; path: string; ok: boolean }[] = [
+    // `control`: the commit whose manifest result this one must match.
+    const cases: { commit: string; path: string; ok: boolean; control?: string }[] = [
       { commit: safeCommit, path: "src/nested/alpha.ts", ok: true },
     ];
     const unsafePaths = [
-      "..\\..\\escape.txt", "a\\b.txt", "mixed/..\\x", "nul", "con.txt",
-      "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext",
+      "..\\..\\escape.txt", "a\\b.txt", "mixed/..\\x",
       "trail.", "nested/trail ", "file:stream", "C:drive-relative", "C:\\absolute",
       "\\\\server\\share", "\\rooted",
     ];
+    // Git for Windows cannot check these out; elsewhere they are ordinary
+    // names, read as the same name with its device part changed.
+    const devicePaths = ["nul", "con.txt", "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext"];
+    const modes = ["100644", "120000", "160000"] as const;
+    const rawCommit = (path: string, mode: typeof modes[number]): string => {
+      const parts = path.split("/");
+      const leaf = parts.pop()!;
+      const type = mode === "160000" ? "commit" : "blob";
+      const oid = mode === "160000" ? safeCommit : mode === "120000" ? symlink : blob;
+      let entry = `${mode} ${type} ${oid}\t${leaf}\0`;
+      while (parts.length) {
+        const tree = rawGit(["mktree", "-z"], entry);
+        entry = `040000 tree ${tree}\t${parts.pop()}\0`;
+      }
+      const tree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0${entry}`);
+      return rawGit(["commit-tree", tree, "-m", "unsafe raw tree"]);
+    };
     for (const path of unsafePaths) {
-      for (const mode of ["100644", "120000", "160000"] as const) {
-        const parts = path.split("/");
-        const leaf = parts.pop()!;
-        const type = mode === "160000" ? "commit" : "blob";
-        const oid = mode === "160000" ? safeCommit : mode === "120000" ? symlink : blob;
-        let entry = `${mode} ${type} ${oid}\t${leaf}\0`;
-        while (parts.length) {
-          const tree = rawGit(["mktree", "-z"], entry);
-          entry = `040000 tree ${tree}\t${parts.pop()}\0`;
-        }
-        const tree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0${entry}`);
-        const commit = rawGit(["commit-tree", tree, "-m", "unsafe raw tree"]);
-        cases.push({ commit, path: `${mode} ${path}`, ok: false });
+      for (const mode of modes) cases.push({ commit: rawCommit(path, mode), path: `${mode} ${path}`, ok: false });
+    }
+    for (const path of devicePaths) {
+      for (const mode of modes) {
+        const commit = rawCommit(path, mode);
+        cases.push(process.platform === "win32"
+          ? { commit, path: `${mode} ${path}`, ok: false }
+          : { commit, path: `${mode} ${path}`, ok: true, control: rawCommit(path.replace(/[^/]+$/, (leaf) => `x${leaf}`), mode) });
       }
     }
     const scratch = join(pd, ".aidlc", "manifest-path-safety");
@@ -953,11 +965,13 @@ const bytes = Buffer.from(JSON.stringify({
   stage: "code-generation", unit: "alpha", version: 1, writes: [{ path: "src/nested/alpha.ts" }],
 }));
 const before = JSON.stringify(readdirSync(tmpdir()).sort());
-for (const { commit, path, ok } of cases) {
+for (const { commit, path, ok, control } of cases) {
   const entries = gitTreeLeafEntries(${JSON.stringify(pd)}, commit);
   if ((entries !== null) !== ok) throw new Error("tree path validation: " + path);
   const result = readCommittedUnitSourceManifest(${JSON.stringify(pd)}, commit, false, "code-generation", "alpha", bytes);
-  if (result.ok !== ok) throw new Error("manifest validation: " + path + " " + JSON.stringify(result));
+  const expected = control === undefined
+    ? ok : readCommittedUnitSourceManifest(${JSON.stringify(pd)}, control, false, "code-generation", "alpha", bytes).ok;
+  if (result.ok !== expected) throw new Error("manifest validation: " + path + " " + JSON.stringify(result));
   if (result.ok && result.listing.get("\\0src/nested/alpha.ts") !== ${JSON.stringify(`100644 ${createHash("sha256").update("export const alpha = 1;\n").digest("hex")}`)}) {
     throw new Error("nested source bytes did not materialize");
   }

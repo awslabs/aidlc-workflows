@@ -229,7 +229,7 @@ describe("a copied project's refresh from a newer release runs that release's ow
     const mark = join(temp("aidlc-t-copy-newer-mark-"), "ran");
     const result = own(project, ["config", "--from", runtime, "--harness", "codex", "--mcp", "none", "--yes"], { [MARK]: mark });
     expect(result.status, result.out).toBe(4);
-    expect(result.out).toContain(`error: the files passed to --from are ${NEWER}, but this project is pinned to ${AIDLC_VERSION}`);
+    expect(result.out).toContain(`error: The files passed to --from are ${NEWER}, but this project is pinned to ${AIDLC_VERSION}.`);
     expect(result.out).not.toContain("own config runs this refresh");
     expect(existsSync(mark), result.out).toBe(false);
   });

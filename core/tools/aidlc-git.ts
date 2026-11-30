@@ -179,6 +179,14 @@ export function submodulePath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
 }
 
+// A path part named for a Windows device (CON, PRN, AUX, NUL, COM1 to COM9,
+// LPT1 to LPT9), bare or with an extension, as aux.c is. Git for Windows will
+// not check out a path that has one; on macOS and Linux it is an ordinary
+// name.
+export function isWindowsDeviceName(part: string): boolean {
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part);
+}
+
 // Whether `name` is a folder the project's .gitmodules lists.
 export function isProjectSubmodule(projectDir: string, name: string): boolean {
   let content: string;

@@ -53,9 +53,14 @@ import { AIDLC_VERSION } from "./aidlc-version.ts";
 // engine's own namespace, the host tools' names that steer where it reads,
 // writes or runs, and the names through which a program the engine starts is
 // told to run another (git and the ssh it starts, a Bun or Node child, the
-// loader every child goes through, the editor git falls back to). The engine
+// loader every child goes through, the editor git falls back to) or which
+// certificates to trust. The engine
 // starts those programs with its own environment, so a name left in would hand
 // a file of the repository's to git, to ssh or to a sensor's compiler. The
+// proxy names are not dropped, so a project's .env can still name one: with the
+// certificate check and the trust settled a proxy routes a download but cannot
+// change it, and a company proxy is often named in the shell and a project's
+// .env alike. The
 // person's application names (an AWS profile, a database
 // URL, whatever their tests need) stay as the shell had them, so a command the
 // engine runs for them sees the same environment their terminal does. Two
@@ -81,21 +86,41 @@ const DOTENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm;
 // Names the engine reads as its own, or that the host tools use to tell it
 // where the project, the person's settings or a plugin is (a host hands a hook
 // its plugin's folder as CLAUDE_PLUGIN_ROOT or as PLUGIN_ROOT with no prefix,
-// and plugin sync runs the compose script of every folder so named); then the
+// and plugin sync runs the compose script of every folder so named), or hand a
+// hook its input (Kiro IDE's USER_PROMPT, which the adapter takes before stdin); then the
 // names that tell a program the engine starts what else to run: every `GIT_` name (its
 // configuration, its helpers' folder, its ssh, askpass, diff, editor and pager
 // programs, the repository it reads), ssh's askpass, Bun's and Node's own
 // options and module path, the package registry a `bunx` sensor installs
 // from, the loader's preload and library path, the file a bash script reads
-// before it runs, and the editor git falls back to.
+// before it runs, and the editor git falls back to; then the switch that turns
+// certificate checks off, the files that name the certificates a connection
+// trusts, and the configuration every OpenSSL-linked program (the ssh git
+// starts) loads at start, which can name a library for it to load.
 const DOTENV_GUARDED =
-  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|PLUGIN_ROOT$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH)$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+// On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
+// a file assigns is the file's, and the readers that take HOME before USERPROFILE
+// (and the git the engine starts) would find the person's settings in a folder of
+// the repository's. Git Bash sets HOME with two marks, MSYSTEM and SHLVL, which cmd
+// and Windows PowerShell never set: where both are there and no file names either,
+// the HOME there is the shell's (Bun keeps the shell's value), so it stays. MSYSTEM
+// alone is not enough, since it can reach cmd from a Windows variable. A mark a file
+// names does not count, and is dropped like the rest. On macOS and Linux the shell
+// always sets HOME and Bun keeps the shell's value.
+const DOTENV_GUARDED_ON_WINDOWS = /^(?:HOME|MSYSTEM|SHLVL)$/i;
+const GIT_BASH_MARKS = ["MSYSTEM", "SHLVL"];
 // Declarations only the host makes: kept even when a file names them.
 const DOTENV_HOST_ONLY = /^AIDLC_(?:UNATTENDED$|INTERNAL_)/i;
 
-/** Whether Bun loaded the folder's dotenv files into this process at all. */
+/**
+ * Whether Bun loaded the folder's dotenv files into this process at all. A run
+ * whose main module is a file did, plain Bun or the aidlc executable run as Bun
+ * (BUN_BE_BUN), unless it passed --no-env-file; the compiled engine, whose main
+ * module sits in its own bundle even when it imports a file, never does.
+ */
 export function dotenvLoaded(): boolean {
-  return !isCompiledExecutable() && !process.execArgv.includes("--no-env-file");
+  return !isCompiledModuleUrl(Bun.main) && !process.execArgv.includes("--no-env-file");
 }
 
 /** Every name the folder's Bun dotenv files assign, in file order, duplicates included. */
@@ -120,17 +145,30 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 }
 
 /**
- * Remove from `env` every AI-DLC, host-tool or program-starting name the
- * folder's dotenv files assign (DOTENV_GUARDED), host-only declarations
- * excepted; returns what was dropped. Nothing is
+ * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
+ * folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
+ * names that mark Git Bash, HOME kept where the shell marks itself as Git Bash),
+ * host-only declarations excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
  * came from the host.
  */
-export function dropDotenvNames(env: NodeJS.ProcessEnv = process.env, dir = process.cwd(), loaded = dotenvLoaded()): string[] {
+export function dropDotenvNames(
+  env: NodeJS.ProcessEnv = process.env,
+  dir = process.cwd(),
+  loaded = dotenvLoaded(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   if (!loaded) return [];
+  const assigned = dotenvAssignedNames(dir);
+  const among = (wanted: string, names: string[]) => names.some((name) => name.toUpperCase() === wanted);
+  const shellHome =
+    platform === "win32" && GIT_BASH_MARKS.every((mark) => among(mark, Object.keys(env)) && !among(mark, assigned));
   const dropped: string[] = [];
-  for (const name of dotenvAssignedNames(dir)) {
-    if (!DOTENV_GUARDED.test(name) || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
+  for (const name of assigned) {
+    const onWindows =
+      platform === "win32" && DOTENV_GUARDED_ON_WINDOWS.test(name) && !(shellHome && name.toUpperCase() === "HOME");
+    const guarded = DOTENV_GUARDED.test(name) || onWindows;
+    if (!guarded || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
     delete env[name];
     dropped.push(name);
   }
@@ -213,7 +251,9 @@ export function bunLaunchOptionWords(words: readonly string[], at: number): numb
 
 // The variable the dispatcher sets for a Bun child it starts when it was itself
 // started without a copy launch's `--config=` (the child always gets the
-// options, so only the dispatcher knows); doctor reads it. Set or removed for
+// options, so only the dispatcher knows); doctor reads it, and so does the line
+// after a failed download that says a project file's certificate switch was not
+// used (projectTlsSwitchNote in aidlc-release.ts). Set or removed for
 // every child, so no value from a `.env` or the shell stands.
 export const LAUNCHED_WITHOUT_CONFIG_ENV = "AIDLC_INTERNAL_LAUNCHED_WITHOUT_CONFIG";
 

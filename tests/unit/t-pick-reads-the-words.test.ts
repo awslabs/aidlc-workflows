@@ -271,7 +271,7 @@ describe("a pick with no words of this message before it keeps the bare next", (
     await laterSecond();
     await say(proj, "1", "claude");
     const part = (routing.directive?.choices as Array<{ label: string; command?: string }>)
-      .find((choice) => choice.label === "Part of existing work");
+      .find((choice) => choice.label === "Part of the work in progress");
     expect(part?.command, routing.out).toContain(`next --pick ${PIECE}`);
     const picked = await next(proj, ["--pick", PIECE]);
     expect(stepAfterSwitch(picked.directive), picked.out).toBe("");

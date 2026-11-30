@@ -11,27 +11,34 @@
 // itself keeps its own compare, `reviewedSourceMoved`, which finalize and the
 // landing also read for a review: there an ignored file can be source.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, rmdirSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import {
   type AuditShardEvent,
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
   aidlcOwnedSourceKey,
+  baselineSourceSnapshotMissing,
+  committedTextBytes,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
+  entrySkillInvocation,
+  findStageBySlug,
   isLinkTargetListingKey,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
   repoDir,
+  resolveGuardPolicy,
   sourceChangedOutsideAidlc,
   sourceKeysChangedOutsideAidlcSince,
   sourceListingChangedKeys,
   sourcePathIsRegistered,
   splitSourcePathKey,
+  unitPlainName,
   withRepoBaselineAdditions,
   writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
@@ -180,7 +187,8 @@ export function swarmSourceChanged(
 // The same since the listing the last landing kept (`Source Listing` on its
 // row); a repo that joined the work since that landing counts from what it held
 // when it joined (withRepoBaselineAdditions). Null when no listing was kept or
-// it does not read back exactly: the caller then compares fingerprints.
+// it does not read back exactly: the caller then compares fingerprints, unless
+// the list is not on this machine (landingListUncheckedLine).
 export function swarmSourceChangedSince(
   projectDir: string,
   stageSlug: string,
@@ -215,15 +223,115 @@ export const STAGE_START_UNAVAILABLE = "(stage start unavailable)";
 // landing both decide here (a record of an earlier release, `legacy`, reaches
 // neither: completion skips its check, and a converged Unit is modern
 // evidence). The line the person reads when it carries on; null when strict
-// holds it.
+// holds it. The last landing's list, when it is not here, takes the same line
+// (landingListUncheckedLine).
 export function stageStartUncheckedLine(
   state: "legacy" | "unbindable" | "invalid" | "missing",
   stageName: string,
   acceptsChanges: boolean,
 ): string | null {
   return acceptsChanges || state === "missing"
-    ? `I could not check ${stageName} for files changed outside the units on this machine; carrying on.`
+    ? `I couldn't check whether anything else in your project changed during ${stageName}, so I carried on without that check.`
     : null;
+}
+
+// Whether what sits at a baseline listing's address (the first 12 hex of the
+// listing's sha256, `hash`) is damage the listing that belongs there may
+// replace: nothing a record can name, as readSourceSnapshot reads one. That is
+// bytes that hash elsewhere (CRLF read as LF), a file that cannot be read, or
+// an empty folder, removed here. A whole entry of another listing and a folder
+// holding anything are not, and the store says so; a link never reaches here.
+// Only writeSourceSnapshot asks, for writeBaselineSourceSnapshot's listings (a
+// stage's start, or what a landing or a review left: one file name for one
+// listing), so a restart with nothing changed takes its snapshot again there.
+export function baselineSnapshotDamaged(path: string, hash: string): boolean {
+  try {
+    return !createHash("sha256").update(committedTextBytes(readFileSync(path))).digest("hex").startsWith(hash.slice(0, 12));
+  } catch {
+    if (!lstatSync(path).isDirectory()) return true;
+    try {
+      rmdirSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// The list of files the last landing left (`Source Listing` on its row) when
+// this machine has no copy of it: AI-DLC's own ignored file, lost on a fresh
+// clone or a teammate's machine as the stage-start record is, so the next
+// landing and the stage's completion carry on under every Guard Policy with
+// that record's line. Null when no list was kept, or it is here: one that does
+// not read back keeps the caller's compare.
+export function landingListUncheckedLine(
+  projectDir: string,
+  stageSlug: string,
+  landed: { listing?: string },
+  intent?: string,
+  space?: string,
+): string | null {
+  return landed.listing !== undefined && baselineSourceSnapshotMissing(projectDir, stageSlug, landed.listing, intent, space)
+    ? stageStartUncheckedLine("missing", findStageBySlug(stageSlug)?.name ?? stageSlug, false)
+    : null;
+}
+
+// A strict Guard Policy a memory layer holds (team.md and its siblings), as the
+// person finds it: that file from the project's folder, the same on every
+// teammate's machine. `ownStrict`: the work's own setting is strict too, so
+// once the team changes its file the work still goes ahead only on the
+// person's word. Null when no layer holds it or the policy cannot be read.
+export interface TeamGuardPolicyLock {
+  file: string;
+  ownStrict: boolean;
+}
+
+export function teamGuardPolicyLock(
+  projectDir: string,
+  stateContent?: string | null,
+  selection?: { intent?: string; space?: string },
+): TeamGuardPolicyLock | null {
+  try {
+    const resolved = resolveGuardPolicy(projectDir, stateContent, { selection });
+    if (resolved.memoryStrict === null) return null;
+    return {
+      file: relative(projectDir, resolved.memoryStrict.path).split(sep).join("/"),
+      ownStrict: resolved.stateValue === "strict",
+    };
+  } catch {
+    return null;
+  }
+}
+
+// What the person reads when strict holds the work because the record of where
+// the stage started cannot be read (stageStartUncheckedLine returned null), at
+// stage completion or, with `mergeUnit`, at the first landing: why the check
+// cannot run, then each way on from there: the restart, which takes the
+// snapshot again (over a damaged one too), and, only at the landing, going
+// ahead without the check (completion's message reaches the person as it is,
+// with no step for the agent); under the team's lock that offer gives way to
+// where they set it.
+export function stageStartHeldLine(
+  state: "legacy" | "unbindable" | "invalid" | "missing",
+  stage: { name: string; slug: string },
+  options: { mergeUnit?: string; lock: TeamGuardPolicyLock | null },
+): string {
+  const unit = options.mergeUnit;
+  const merge = unit !== undefined;
+  const taken = state !== "unbindable";
+  const why = `${merge ? `I can't merge the ${unitPlainName(unit)} Unit yet: your` : "Your"} project is set ` +
+    "to check first whether anything else in it changed, and I can't do that check, because " +
+    (taken
+      ? `I have no usable snapshot of your project from before ${stage.name} started.`
+      : `I couldn't take a snapshot of your project before ${stage.name} started.`);
+  const restart =
+    `You can restart ${stage.name} (${entrySkillInvocation()} --stage ${stage.slug}) so I ${taken ? "take a new one" : "can take one"}`;
+  const goAhead = merge && options.lock === null;
+  const ways = goAhead ? `${restart}, or tell me to go ahead without the check for this piece of work.` : `${restart}.`;
+  const lock = options.lock === null
+    ? ""
+    : `Your team set this in ${options.lock.file}; once they change it there, tell me and I'll go ahead without the check.`;
+  return [why, ways, lock].filter(Boolean).join(" ");
 }
 
 // Whether the person's source is as the build last verified it (the last

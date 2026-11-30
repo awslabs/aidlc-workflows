@@ -533,9 +533,11 @@ describe("t-plan-proposed-by-the-agent: work here but none selected", () => {
       expect(chain.calls).toBeLessThanOrEqual(3);
       expect(chain.last.ask_type, note).toBe("new-work-routing");
       expect(chain.last.proposed_scope).toBe("bugfix");
-      const option = `as "bugfix" work (${creationSize(tools, proj, chain.last.new_intent_command)}) without changing it`;
-      expect(String(chain.last.question)).toContain(option);
-      expect(chain.last.choices?.[1]?.detail).toContain(option);
+      // The question names the plan; its size rides the second choice.
+      expect(String(chain.last.question)).toContain('I start it as new "bugfix" work and leave them as they are');
+      expect(chain.last.choices?.[1]?.detail).toContain(
+        `as new "bugfix" work (${creationSize(tools, proj, chain.last.new_intent_command)}) and leave the work in progress as it is`,
+      );
     });
 
     // With no plan proposed, the separate-work answer reaches the new work's

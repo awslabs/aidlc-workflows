@@ -88,7 +88,7 @@ export {
 } from "./aidlc-runtime-paths.ts";
 import { gitUserName, humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { gitCommonDirOf, hasRealGitEntry, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import { NEXT_VALUELESS_FLAGS, nextFlagTakesFollowing, unitCommandArgv } from "./aidlc-command.ts";
 import { pluginCommandOnLine, projectPluginCommands } from "./aidlc-plugin-commands.ts";
@@ -22448,7 +22448,9 @@ export function gitTreeLeafEntries(
     const pathBytes = record.subarray(tab + 1);
     const path = pathBytes.toString("utf-8");
     // Git paths may originate on POSIX but be materialized on Windows. Reject
-    // Windows separators, streams, devices, and aliases on every platform.
+    // Windows separators, streams and aliases on every platform. A device
+    // name is refused only on Windows, where Git cannot check it out; on
+    // macOS and Linux it is an ordinary file the project may hold.
     if (
       path.length === 0 ||
       !Buffer.from(path, "utf-8").equals(pathBytes) ||
@@ -22457,7 +22459,7 @@ export function gitTreeLeafEntries(
       path
         .split("/")
         .some((part) => part.length === 0 || part === "." || part === ".." ||
-          /[. ]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)) ||
+          /[. ]$/.test(part) || (process.platform === "win32" && isWindowsDeviceName(part))) ||
       seen.has(path)
     ) {
       return noteSourceFailure(null, "excluded-path", `Raw tree path is nonportable or duplicated; path hex ${pathBytes.subarray(0, 256).toString("hex")}; commit ${commit}`, path);
@@ -27195,13 +27197,13 @@ function sourceSnapshotReadPath(
 
 // `path` lies under `recordRoot` (the engine folder's copy, or the committed
 // evidence beside a Unit's manifest); it is never written through a link.
-function writeSourceSnapshot(recordRoot: string, path: string, serialized: string): string {
+function writeSourceSnapshot(recordRoot: string, path: string, serialized: string, putBack = false): string {
   const hash = sourceListingSha256(serialized);
   mkdirSync(recordRoot, { recursive: true });
   assertRecordPathNoFollow(recordRoot, path);
   mkdirSync(dirname(path), { recursive: true });
   assertRecordPathNoFollow(recordRoot, path);
-  if (existsSync(path)) {
+  if (existsSync(path) && !(putBack && (require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts")).baselineSnapshotDamaged(path, hash))) {
     const existing = readFileSync(path);
     if (existing.equals(Buffer.from(serialized, "utf-8"))) return `sha256:${hash}`;
     // A different payload at the same 12-hex address is either corruption or
@@ -27225,7 +27227,7 @@ export function writeBaselineSourceSnapshot(
   if (dir === null || record === null) throw new Error("Cannot write source baseline without a valid active record and stage slug");
   const serialized = serializeSourceListing(listing);
   const hash = sourceListingSha256(serialized);
-  return writeSourceSnapshot(record, join(dir, `baseline-${hash.slice(0, 12)}.tsv`), serialized);
+  return writeSourceSnapshot(record, join(dir, `baseline-${hash.slice(0, 12)}.tsv`), serialized, true);
 }
 
 /** The same listing kept under each slug, so every stage the boundary reaches reads it. Returns the one fingerprint. */
@@ -27388,7 +27390,7 @@ export function readBaselineSourceSnapshot(
 // The baseline file is AI-DLC's own ignored copy, so a fresh clone or another
 // machine has none; that is lost bookkeeping, not a mismatch. A file that is
 // here (even a dangling link) and does not match is not this.
-function baselineSourceSnapshotMissing(
+export function baselineSourceSnapshotMissing(
   projectDir: string,
   stageSlug: string,
   fingerprint: string,
@@ -35652,6 +35654,8 @@ export type SwarmSourceOpeningFingerprint =
       fingerprint: string;
       source: "stage-baseline" | "prior-accepted";
       listing?: WorkspaceSourceListing;
+      // The `Prior Accepted Source Listing` the rejection names, read back or not.
+      keptListing?: string;
     };
 
 /** Only an exact, current Unit checkpoint rejection opens another source merge.
@@ -35755,6 +35759,7 @@ export function currentSwarmSourceOpeningFingerprint(
         fingerprint: prior,
         source: "prior-accepted",
         ...(listing === null ? {} : { listing }),
+        ...(recorded === null ? {} : { keptListing: recorded }),
       };
     }
   }
@@ -35841,7 +35846,9 @@ export function currentSwarmSourceMergeChain(
   let openingPrevious: string | null = null;
   let openingRow: AuditShardEvent | null = null;
   // A link may start from a main checkout the person changed during the build
-  // when that change was kept and recorded first (relaxed or off).
+  // when that change was kept and recorded first (relaxed or off, or a change
+  // they asked for), or from one this machine could not compare with the last
+  // landing's list (landingListUncheckedLine in aidlc-swarm-source.ts).
   const keptChange = (recorded: string, current: string, merge: AuditShardEvent): boolean =>
     allRows.some((row) =>
       row.event === "CHANGE_ACCEPTED" &&

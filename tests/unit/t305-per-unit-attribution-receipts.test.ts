@@ -24,7 +24,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -857,6 +857,80 @@ describe("t305 content-addressed source review evidence", () => {
     const unitPath = join(record, ".aidlc-engine/source-review", "code-generation", `unit-alpha-${unit.slice(7, 19)}.tsv`);
     writeFileSync(unitPath, "tampered\n");
     expect(readUnitSourceSnapshot(project, "code-generation", "alpha", unit)).toBeNull();
+  });
+
+  // Two one-file listings whose sha256 share their first 12 hex digits, the
+  // address a snapshot is kept under (found by a birthday search).
+  const SAME_ADDRESS = ["00000000000000000000000000000000005f4ee4", "0000000000000000000000000000000000ca228a"]
+    .map((oid) => new Map([["\0app.ts", `100644 ${oid}`]]));
+
+  test("a start snapshot taken again over damage at its address puts its own bytes back; anything whole there stops", () => {
+    const { project, record } = fixture();
+    const [first, second] = SAME_ADDRESS;
+    const address = (listing: Map<string, string>) => sourceListingSha256(serializeSourceListing(listing)).slice(0, 12);
+    expect(address(first)).toBe(address(second));
+    const baseline = writeBaselineSourceSnapshot(project, "code-generation", first);
+    const path = join(record, ".aidlc-engine/source-review", "code-generation", `baseline-${address(first)}.tsv`);
+    const whole = readFileSync(path);
+    // Another listing at the same address is a clash: the first stays whole.
+    expect(() => writeBaselineSourceSnapshot(project, "code-generation", second)).toThrow(/address collision or corruption/);
+    expect(readFileSync(path).equals(whole)).toBe(true);
+    // Bytes no listing at this address has, a file that cannot be read, or an
+    // empty folder: none is anything a record names, so the snapshot goes back.
+    // Windows and root read a file whatever its mode, so it is unreadable only elsewhere.
+    const damages = [
+      () => writeFileSync(path, "workspace\nnot the listing it was\n"),
+      ...(process.platform !== "win32" && process.getuid?.() !== 0 ? [() => chmodSync(path, 0o000)] : []),
+      () => { rmSync(path); mkdirSync(path); },
+    ];
+    for (const damage of damages) {
+      damage();
+      expect(writeBaselineSourceSnapshot(project, "code-generation", first)).toBe(baseline);
+      expect(readFileSync(path).equals(whole)).toBe(true);
+      expect(readBaselineSourceSnapshot(project, "code-generation", baseline)).not.toBeNull();
+    }
+    // A folder holding anything stops, and is left exactly as it was, with
+    // nothing written beside it.
+    const snapshots = join(record, ".aidlc-engine/source-review", "code-generation");
+    const beside = () => readdirSync(snapshots).sort();
+    rmSync(path);
+    mkdirSync(path);
+    writeFileSync(join(path, "kept.txt"), "something of someone's\n");
+    const before = beside();
+    expect(() => writeBaselineSourceSnapshot(project, "code-generation", first)).toThrow();
+    expect(readdirSync(path)).toEqual(["kept.txt"]);
+    expect(readFileSync(join(path, "kept.txt"), "utf-8")).toBe("something of someone's\n");
+    expect(beside()).toEqual(before);
+    // An empty folder goes only where the snapshot can then be written: in a
+    // folder that cannot be written it stays, and the step stops as before.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      rmSync(join(path, "kept.txt"));
+      chmodSync(snapshots, 0o555);
+      try {
+        expect(() => writeBaselineSourceSnapshot(project, "code-generation", first)).toThrow();
+        expect(lstatSync(path).isDirectory()).toBe(true);
+        expect(beside()).toEqual(before);
+      } finally {
+        chmodSync(snapshots, 0o755);
+      }
+      writeFileSync(join(path, "kept.txt"), "something of someone's\n");
+    }
+    // A link in its place: a record is never written through one.
+    if (process.platform !== "win32") {
+      rmSync(path, { recursive: true });
+      symlinkSync(join(record, "nowhere"), path);
+      expect(() => writeBaselineSourceSnapshot(project, "code-generation", first)).toThrow(/symlink/);
+      expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    }
+    // A Unit's reviewed snapshot is not a start snapshot: tampered, it still stops.
+    manifest(record, "alpha", { stage: "code-generation", unit: "alpha", version: 1, writes: [{ path: "app.ts" }] });
+    const claims = readUnitSourceManifest(project, "code-generation", "alpha");
+    if (!claims.ok) throw new Error("manifest not read");
+    const unit = writeUnitSourceSnapshot(project, "code-generation", "alpha", first, claims, claims.rawBytesSha256);
+    const unitPath = join(record, ".aidlc-engine/source-review", "code-generation", `unit-alpha-${unit.slice(7, 19)}.tsv`);
+    writeFileSync(unitPath, "tampered\n");
+    expect(() => writeUnitSourceSnapshot(project, "code-generation", "alpha", first, claims, claims.rawBytesSha256))
+      .toThrow(/address collision or corruption/);
   });
 
   test("manifest bytes are bound, covering direct-fs post-review tamper and deleted claims", () => {
@@ -1937,9 +2011,9 @@ describe("t305 real receipt and guard flows", () => {
     const syntheticSecond=Math.floor(Date.now()/1000); while(Math.floor(Date.now()/1000)===syntheticSecond){}
     review(late.project,late.record,"alpha",[{path:"app.ts"}]); review(late.project,late.record,"beta",[]); const lateState=readFileSync(state,"utf-8"); const lateReceipts=freshReviewReceipts(late.project,lateState,{slug:"code-generation",phase:"construction",for_each:"unit-of-work",reviewer:REVIEWER,review_artifact:"code-generation-plan",reviewer_max_iterations:2,workspace_requires:true,produces:["code-generation-plan","unit-test-instructions","code-summary","traceability"]}); expect(lateReceipts.sourceBaseline.state).toBe("ready"); if (lateReceipts.sourceBaseline.state === "ready") expect(lateReceipts.sourceBaseline.listing.has("\0late.ts")).toBe(false); expect(approve(late.project).out).toContain("late.ts");
     const destroyed=runtimeFixture(); review(destroyed.project,destroyed.record,"alpha",[{path:"app.ts"}]); review(destroyed.project,destroyed.record,"beta",[]);
-    const audit=readAllAuditShards(destroyed.project); const hash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(audit)![1]; rmSync(join(destroyed.record,".aidlc-engine/source-review","code-generation",`baseline-${hash.slice(0,12)}.tsv`)); const carried=approve(destroyed.project); expect(carried.rc,carried.out).toBe(0); expect(carried.out).toContain("I could not check Code Generation for files changed outside the units on this machine; carrying on.");
+    const audit=readAllAuditShards(destroyed.project); const hash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(audit)![1]; rmSync(join(destroyed.record,".aidlc-engine/source-review","code-generation",`baseline-${hash.slice(0,12)}.tsv`)); const carried=approve(destroyed.project); expect(carried.rc,carried.out).toBe(0); expect(carried.out).toContain("I couldn't check whether anything else in your project changed during Code Generation, so I carried on without that check.");
     const changed=runtimeFixture(); review(changed.project,changed.record,"alpha",[{path:"app.ts"}]); review(changed.project,changed.record,"beta",[]);
-    const changedHash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(readAllAuditShards(changed.project))![1]; writeFileSync(join(changed.record,".aidlc-engine/source-review","code-generation",`baseline-${changedHash.slice(0,12)}.tsv`),"workspace\nnot the listing it was\n"); const held=approve(changed.project); expect(held.rc).toBe(1); expect(held.out).toContain("the record of what this stage started from is missing");
+    const changedHash=/\*\*Source Baseline\*\*: sha256:([0-9a-f]{64})/.exec(readAllAuditShards(changed.project))![1]; writeFileSync(join(changed.record,".aidlc-engine/source-review","code-generation",`baseline-${changedHash.slice(0,12)}.tsv`),"workspace\nnot the listing it was\n"); const held=approve(changed.project); expect(held.rc).toBe(1); expect(held.out).toContain("because I have no usable snapshot of your project from before Code Generation started");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   test("7 manifest tamper and 8 claimed deletion make only the owning unit stale", () => {
@@ -1991,7 +2065,7 @@ describe("t305 real receipt and guard flows", () => {
     const refused = approve(modern.project);
     expect(refused.rc).toBe(1);
     expect(refused.out).toContain(
-      "the record of what this stage started from is missing or does not match",
+      "because I have no usable snapshot of your project from before Code Generation started",
     );
 
     const legacy = runtimeFixture();

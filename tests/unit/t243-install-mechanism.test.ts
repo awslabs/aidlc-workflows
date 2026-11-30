@@ -1706,7 +1706,7 @@ describe("t243 project initialization", () => {
       PATH: path,
     });
     expect(needed.status).toBe(4);
-    expect(needed.stdout).toContain(`switching .kiro from kiro-v2 to kiro needs the ${AIDLC_VERSION} release files`);
+    expect(needed.stdout).toContain(`Switching .kiro from kiro-v2 to kiro needs the ${AIDLC_VERSION} release files.`);
     expect(needed.stdout).not.toContain("adding kiro-ide");
     expect(transactionSourceHash(project)).toBe(before);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -4236,7 +4236,7 @@ describe("t243 project initialization", () => {
     expect(refused.status, refused.stdout + refused.stderr).toBe(4);
     const payload = JSON.parse(refused.stdout) as { message: string; remediation?: string };
     expect(payload.message).toContain(
-      `the files passed to --from are ${NEXT_VERSION}, but this project is pinned to ${AIDLC_VERSION}`,
+      `The files passed to --from are ${NEXT_VERSION}, but this project is pinned to ${AIDLC_VERSION}.`,
     );
     expect(payload.message).not.toContain("refusing to add");
     expect(payload.remediation ?? "").toMatch(/ --download$/);
