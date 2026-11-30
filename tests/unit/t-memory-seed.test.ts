@@ -26,8 +26,9 @@
 //       AI-DLC's part of .gitignore after the team's own lines.
 //   (f) THE GRAPH: a copy whose stage graph names neither team.md nor
 //       project.md (as an earlier release's copy setup wrote it) names them for
-//       every stage once its first piece of work puts them in; a project that
-//       already holds both is not compiled again there.
+//       every stage once its first piece of work puts them in; a flat project
+//       from before the workspace layout gets both when its work moves in; a
+//       project that already holds both is not compiled again there.
 //
 // MECHANISM. (a) imports frameworkMemorySeedDir in-process from the shipped dist
 // tree (the `none` floor for an exported lib fn). (b)/(c) SPAWN the real engine
@@ -207,6 +208,18 @@ describe("t-memory-seed engine-only-install self-heal", () => {
     for (const name of ["team.md", "project.md"]) {
       expect(existsSync(join(proj, DEFAULT_MEMORY_REL, name)), name).toBe(true);
       expect(namingStages(proj, name), name).toBe(namingStages(join(REPO_ROOT, "dist", "claude"), name));
+    }
+  });
+
+  test("f: a flat project from before the workspace layout, set up from the copy runtime, gets both files when its work moves in", () => {
+    const proj = copyOfRuntime("flat");
+    mkdirSync(join(proj, "aidlc-docs"), { recursive: true });
+    writeFileSync(join(proj, "aidlc-docs", "aidlc-state.md"), "- **Current Stage**: requirements-analysis\n- **Workflow**: Build Auth Service\n");
+    const created = ownEngine(proj, ["intent", "create", "--scope", "mvp"]);
+    expect(created.status, created.out).toBe(0);
+    expect(created.out).toContain("Migrated flat workspace into intent");
+    for (const name of ["team.md", "project.md"]) {
+      expect(readFileSync(join(proj, DEFAULT_MEMORY_REL, name), "utf-8"), name).toBe(readFileSync(join(BUNDLED_SEED, name), "utf-8"));
     }
   });
 
