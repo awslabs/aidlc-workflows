@@ -4246,22 +4246,30 @@ function routingAskedAboutScope(question: StoredQuestion): boolean {
   return question.settings?.existingWork.includes("--scope") === true;
 }
 // The same ask's options while no work is selected: continue and reshape act
-// on a record the person picks from the ones it lists.
-const EXISTING_WORK_ROUTING_OPTIONS: readonly RoutingOption[] = [
-  { route: "continue", label: "Part of existing work", detail: (_scope: string) => "Select one of the above and continue it" },
-  {
-    route: "separate",
-    label: "Separate new piece of work",
-    detail: (scope: string, size: string) => scope
-      ? `Set it up alongside the existing work as "${scope}" work${size ? ` (${size})` : ""} without changing it`
-      : "Set it up alongside the existing work without changing it; you pick its plan next",
-  },
-  {
-    route: "reshape",
-    label: "Reshape existing work",
-    detail: (_scope: string) => "Select one of the above, then reshape its remaining plan",
-  },
-];
+// on the piece it lists, or on the one the person names of several. The
+// labels are the same either way.
+function existingWorkRoutingOptions(several: boolean): readonly RoutingOption[] {
+  return [
+    {
+      route: "continue",
+      label: "Part of the work in progress",
+      detail: (_scope: string) => several ? "Carry on with the one it belongs to" : "Carry on with it",
+    },
+    {
+      route: "separate",
+      label: "Separate new piece of work",
+      detail: (scope: string, size: string) => scope
+        ? `Start it as new "${scope}" work${size ? ` (${size})` : ""} and leave the work in progress as it is`
+        : "Start it and leave the work in progress as it is; you pick its plan next",
+    },
+    {
+      route: "reshape",
+      label: "Change its plan",
+      detail: (_scope: string) => several ? "Change the rest of that one's plan" : "Change the rest of its plan",
+    },
+  ];
+}
+const EXISTING_WORK_ROUTING_OPTIONS = existingWorkRoutingOptions(false);
 
 // The stage `next` directs for the solo unit-major walk's stop at Current
 // Stage: a Unit's work or summary at its own stage, a Unit's checkpoint at the
@@ -5128,13 +5136,16 @@ function routingAnswerCommands(
   carried: RoutingCarried,
   availableIntents: string[] | undefined,
   approvedRequest: string | undefined,
+  // The name the question shows for each listed piece, by its record: the
+  // agent reads the person's pick by that name.
+  names?: ReadonlyMap<string, string>,
 ): {
   route: Record<NewWorkRoute, string | undefined>;
   newIntent: string;
   compose: string;
   continue: string;
-  select: Array<{ selector: string; command: string }>;
-  reshape: Array<{ selector: string; command: string }>;
+  select: Array<{ selector: string; command: string; name?: string }>;
+  reshape: Array<{ selector: string; command: string; name?: string }>;
 } {
   const tool = aidlcToolInvocation("orchestrate");
   // With no plan proposed, the separate-work answer reaches the plan proposal
@@ -5152,8 +5163,12 @@ function routingAnswerCommands(
   // person names, so with several listed those two carry none (the agent asks
   // which); with one listed that piece is meant, and its own command rides the
   // answer (the person is never asked which of one).
-  const select = availableIntents ? routingSelectCommands(questionId, availableIntents, carried.existingWork) : [];
-  const reshape = (availableIntents ?? []).map((selector) => ({
+  const named = <T extends { selector: string }>(row: T): T & { name?: string } => {
+    const name = names?.get(row.selector);
+    return name === undefined ? row : { ...row, name };
+  };
+  const select = availableIntents ? routingSelectCommands(questionId, availableIntents, carried.existingWork).map(named) : [];
+  const reshape = (availableIntents ?? []).map((selector) => named({
     selector,
     command: routingReshapeCommand(questionId, selector, carried.existingWork),
   }));
@@ -5313,7 +5328,7 @@ function newWorkRoutingAskDirective(
   question: string,
   // The prose rendering: its prompt, the options in their numbered order, and
   // the size of the plan the separate-work answer starts (separateWorkSize).
-  routing: { prompt: string; options: readonly RoutingOption[]; size: string },
+  routing: { prompt: string; options: readonly RoutingOption[]; size: string; names?: ReadonlyMap<string, string> },
   description: string,
   proposedScope: string,
   projectDir: string,
@@ -5337,7 +5352,7 @@ function newWorkRoutingAskDirective(
     projectDir, description, proposedScope, "routing", askedAbout, false, derivedFrom, stateSha256,
     routingSettings(carried), approvedRequest,
   );
-  const commands = routingAnswerCommands(stored.id, proposedScope, carried, availableIntents, approvedRequest);
+  const commands = routingAnswerCommands(stored.id, proposedScope, carried, availableIntents, approvedRequest, routing.names);
   const options = routing.options.map((option) => ({ label: option.label, detail: option.detail(proposedScope, routing.size) }));
   return {
     kind: "ask",
@@ -8857,6 +8872,11 @@ type UnselectedRecords = {
   presentCount: number;
   selectable: Array<{ intent: ReturnType<typeof listIntents>[number]; state: string; selector: string }>;
   list: string;
+  // The new-work question's list: each piece by its name, its record only
+  // where two pieces share a name; and that name, by record, for the agent.
+  routingList: string;
+  routingNames: string[];
+  names: Map<string, string>;
 };
 
 // The work a person can pick in the selected space while none is selected:
@@ -8887,6 +8907,14 @@ function unselectedRecords(
   // selected or continued here, so like archived work they never block creation:
   // a picker with nothing to pick would strand the request.
   if (present.length === 0) return null;
+  const labelCount = new Map<string, number>();
+  for (const { intent } of selectable) {
+    const label = intentDisplayLabel(intent);
+    labelCount.set(label, (labelCount.get(label) ?? 0) + 1);
+  }
+  const names = new Map<string, string>();
+  const routingItems: string[] = [];
+  const routingNames: string[] = [];
   const list = selectable.map(({ intent, state, selector }) => {
     let annotation = "";
     if (annotate) {
@@ -8924,9 +8952,14 @@ function unselectedRecords(
     // select_commands; the text shows it quoted, as data.
     const record = isSafeIntentRecordName(selector) ? `\`${selector}\`` : JSON.stringify(selector);
     const identity = label === selector ? record : `\`${label}\` (record: ${record})`;
+    const shared = (labelCount.get(label) ?? 0) > 1;
+    const named = label === selector || shared ? identity : `\`${label}\``;
+    names.set(selector, shared && label !== selector ? `${label} (record: ${selector})` : label);
+    routingNames.push(named);
+    routingItems.push(`${named}${annotation ? ` (${annotation})` : ""}`);
     return `${identity}${annotation ? ` (${annotation})` : ""}`;
   }).join(", ");
-  return { space, intents, presentCount: present.length, selectable, list };
+  return { space, intents, presentCount: present.length, selectable, list, routingList: routingItems.join(", "), routingNames, names };
 }
 
 // Which records the routing question listed: each selectable record's name and
@@ -8971,7 +9004,7 @@ function intentPickPromptIfRecordsExist(
 ): AskDirective | ErrorDirective | null {
   const records = unselectedRecords(projectDir);
   if (records === null) return null;
-  const { space, presentCount, selectable, list } = records;
+  const { space, presentCount, selectable, list, routingList, routingNames, names } = records;
   // Records that are here but that no session can select are still work in
   // progress, so they do not open the creation path either. Their names are
   // repository text and stay out of the message.
@@ -8992,17 +9025,28 @@ function intentPickPromptIfRecordsExist(
   const inProgress = `${presentCount} piece${presentCount === 1 ? "" : "s"} of work in progress${spaceLabel}`;
   if (pendingWork?.description.trim()) {
     const size = separateWorkSize(pendingWork.proposedScope, projectDir, pendingWork.carried);
+    const several = selectable.length > 1;
+    const piece = routingNames[0];
+    const scope = pendingWork.proposedScope;
+    const opening = `This project already has ${inProgress} that this chat hasn't ` +
+      `opened yet: ${routingList}${unlisted}. You said: "${requestPreview(pendingWork.description)}".${documentSplitSentence(pendingWork.description)}`;
+    const separate = !scope
+      ? "I start it and leave the work in progress as it is; you pick its plan next"
+      : `I start it as new "${scope}" work and leave ${several ? "them as they are" : `${piece} as it is`}`;
     return newWorkRoutingAskDirective(
-      `This project already has ${inProgress}, ` +
-        `and none is currently selected: ${list}${unlisted}. You said: "${requestPreview(pendingWork.description)}".${documentSplitSentence(pendingWork.description)} ` +
-        `Is this (1) part of existing work - select its record and continue it; ` +
-        `(2) a separate new piece of work - ${detailInSentence(EXISTING_WORK_ROUTING_OPTIONS[1].detail(pendingWork.proposedScope, size))}; ` +
-        "or (3) a change to an existing remaining plan - select its record, then reshape it?",
+      `${opening} Is this ` +
+        (several
+          ? "(1) part of one of them - I carry on with the one it belongs to; "
+          : `(1) part of ${piece} - I carry on with it; `) +
+        `(2) a separate new piece of work - ${separate}; ` +
+        (several
+          ? "or (3) a change to what is still planned for one of them - I change the rest of that one's plan?"
+          : `or (3) a change to what is still planned for ${piece} - I change the rest of its plan?`),
       {
-        prompt: `This project already has ${inProgress}, ` +
-          `and none is currently selected: ${list}${unlisted}. You said: "${requestPreview(pendingWork.description)}".${documentSplitSentence(pendingWork.description)} What should I do?`,
-        options: EXISTING_WORK_ROUTING_OPTIONS,
+        prompt: `${opening} What should I do?`,
+        options: existingWorkRoutingOptions(several),
         size,
+        names,
       },
       pendingWork.description,
       pendingWork.proposedScope,
@@ -11226,7 +11270,7 @@ function transportRunStage(
   if (!isReadOnlyEngineProbe()) {
     phaseRulesAdded = phaseRulesAddedLine(space, restoreSpacePhaseRules(entries, memoryDirFor(projectDir, space)));
   }
-  const loaded = readRuleBundle(entries);
+  const loaded = readRuleBundle(entries, route.node.name);
   if (loaded.error) return errorDirective(loaded.error);
 
   directive.rules_in_context = [

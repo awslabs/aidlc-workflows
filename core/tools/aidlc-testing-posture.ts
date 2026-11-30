@@ -5967,7 +5967,9 @@ export function validateCodeGenerationForkApproval(
     );
   }
   if (theirs(committed) !== expectedBytes) {
-    throw new Error("Approved parent source is not committed. Commit the already-approved parent source before prepare, then retry. No child was created and no parent commit was made.");
+    throw new UnitsNotBuiltAtOnceError(
+      "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit. Commit them, then tell me to go on.",
+    );
   }
   const base = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "--end-of-options", `${baseCommit}^{commit}`]);
   const baseSource = gitCommitSourceListing(repo.cwd, base, repo.repo === null);

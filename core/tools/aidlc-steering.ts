@@ -9,10 +9,10 @@ import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   DEFAULT_SPACE,
-  errorMessage,
   resolveWorkflowSelection,
   toPosix,
 } from "./aidlc-lib.ts";
+import { aidlcInvocation, entrySkillInvocation, runtimeHarnessName, typedHarnessName } from "./aidlc-runtime-paths.ts";
 import {
   copyFrameworkPhaseRules,
   frameworkMemorySeedDir,
@@ -133,8 +133,41 @@ export function restoreSpacePhaseRules(entries: RuleEntry[], memoryDir: string):
   }
 }
 
+// What a person is shown when `stage` cannot have one of its rules files: the
+// stage, the file, and the way back. A caller with no stage in hand passes
+// none, and the line then names no stage. A missing file of the default space's
+// memory also comes back from AI-DLC's own copy on a native install, through
+// config for the tool the person is in; a copy's config needs its release
+// files, so there the line names the git ways only.
+function ruleFileLine(stage: string | undefined, rel: string, error: unknown, missing: boolean): string {
+  const carryOn = `type ${entrySkillInvocation()} to carry on.`;
+  const head = stage === undefined ? "AI-DLC can't go on" : `AI-DLC can't go on with ${stage}`;
+  if (missing) {
+    const branch = `\`git checkout <the other branch> -- ${rel}\` if your team keeps it on another branch`;
+    const invoke = aidlcInvocation();
+    const config = invoke === "aidlc" && rel.startsWith(`aidlc/spaces/${DEFAULT_SPACE}/memory/`)
+      ? `\`${invoke} config --harness ${typedHarnessName(runtimeHarnessName())} --yes\` for AI-DLC's starting copy`
+      : null;
+    return `${head}: its rules file ${rel} is missing from this project. To put it back: ` +
+      `\`git checkout -- ${rel}\` if it was committed on this branch, ` +
+      (config === null ? `or ${branch}. ` : `${branch}, or ${config}. `) + `Then ${carryOn}`;
+  }
+  const code = (error as { code?: unknown } | null)?.code;
+  if (error instanceof TypeError && code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+    return `${head}: it can't read its rules file ${rel}, because it isn't saved as UTF-8 ` +
+      `text. Keep a copy of it, save it as UTF-8, then ${carryOn}`;
+  }
+  if (code === "EACCES" || code === "EPERM") {
+    return `${head}: it isn't allowed to open its rules file ${rel}. Give yourself ` +
+      `permission to read that file, then ${carryOn}`;
+  }
+  return `${head}: it can't read its rules file ${rel}. Check that it is a text file you ` +
+    `can open, then ${carryOn}`;
+}
+
 export function readRuleBundle(
   entries: RuleEntry[],
+  stage?: string,
 ): { content: RuleContent[]; error: string | null } {
   const content: RuleContent[] = [];
   const seen = new Set<string>();
@@ -157,15 +190,7 @@ export function readRuleBundle(
         }
       }
       if (seeded === null) {
-        return {
-          content: [],
-          error:
-            `Cannot load required stage rule "${entry.rel}" (${errorMessage(error)}). The stage has not started. ` +
-            (missing
-              ? `Put the file back (for example \`git checkout -- ${entry.rel}\` when the project tracks it), `
-              : "Keep a copy of the file, then fix its permissions or save it as UTF-8, ") +
-            "then run `next` again.",
-        };
+        return { content: [], error: ruleFileLine(stage, entry.rel, error, missing) };
       }
       text = seeded;
     }
@@ -182,5 +207,5 @@ export function resolvedRuleBundle(
   projectDir: string,
   space: string = resolveWorkflowSelection(projectDir).space,
 ): { content: RuleContent[]; error: string | null } {
-  return readRuleBundle(rulesContentEntries(node, projectDir, space));
+  return readRuleBundle(rulesContentEntries(node, projectDir, space), node.name);
 }

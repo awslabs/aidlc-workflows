@@ -117,7 +117,11 @@ export class ReleaseUnavailableError extends Error {
       | "preview-api-required"
       | "preview-unpublished"
       | "preview-list-too-large"
-      | "certificate-untrusted",
+      | "certificate-untrusted"
+      // The first request found no one to connect to; config names the site.
+      | "unreachable"
+      // The release's own version file is not there: the site has no such release.
+      | "not-found",
   ) {
     super(message);
     this.name = "ReleaseUnavailableError";
@@ -580,6 +584,7 @@ type TransportOptions = {
   allowQuery?: boolean;
   headers?: Record<string, string>;
   notFound?: string;
+  notFoundCode?: "not-found";
 };
 
 const NO_RELEASE_PUBLISHED =
@@ -598,6 +603,7 @@ async function fetchBytes(
     allowQuery = false,
     headers,
     notFound = NO_RELEASE_PUBLISHED,
+    notFoundCode,
   } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -607,14 +613,18 @@ async function fetchBytes(
     for (let redirects = 0; redirects <= 5; redirects++) {
       const parsed = assertReleaseUrl(current, allowQuery || redirects > 0);
       const proxy = proxyFor(parsed);
+      // A certificate file that cannot be read fails before any connection.
+      let connecting = false;
       try {
+        const ca = caBundle ? readFileSync(caBundle) : undefined;
+        connecting = true;
         response = await fetch(current, {
           redirect: "manual",
           signal: controller.signal,
           ...(headers ? { headers } : {}),
           ...(proxy ? { proxy } : {}),
           // From the environment as it stands: Bun 1.3.8 keeps the switch it read at start after the guard drops a project file's.
-          tls: { rejectUnauthorized: process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", ...(caBundle ? { ca: readFileSync(caBundle) } : {}) },
+          tls: { rejectUnauthorized: process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", ...(ca ? { ca } : {}) },
         });
       } catch (error) {
         if (
@@ -627,9 +637,15 @@ async function fetchBytes(
           );
         }
         const code = (error as { code?: unknown } | null)?.code;
+        // After a redirect the failure is at another host than the one config
+        // names, so only the first request's is the site's.
         throw new ReleaseUnavailableError(
           `${redact(current)} transport failure`,
-          typeof code === "string" && UNTRUSTED_CERTIFICATE_CODES.has(code) ? "certificate-untrusted" : undefined,
+          typeof code === "string" && UNTRUSTED_CERTIFICATE_CODES.has(code)
+            ? "certificate-untrusted"
+            : redirects === 0 && connecting
+            ? "unreachable"
+            : undefined,
         );
       }
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
@@ -651,7 +667,7 @@ async function fetchBytes(
       }
     }
     if (!response) throw new ReleaseUnavailableError(`${redact(url)} returned no response`);
-    if (response.status === 404) throw new ReleaseUnavailableError(notFound);
+    if (response.status === 404) throw new ReleaseUnavailableError(notFound, notFoundCode);
     if (!response.ok) {
       throw new ReleaseUnavailableError(`${redact(url)} returned HTTP ${response.status}`);
     }
@@ -712,6 +728,7 @@ async function download(
   maxBytes = MAX_ASSET_BYTES,
   contentTypes: readonly string[] = [],
   reportedTimeoutMs = timeoutMs,
+  notFoundCode?: "not-found",
 ): Promise<void> {
   // Every metadata file is fetched under the metadata size cap.
   const metadata = maxBytes <= MAX_METADATA_BYTES;
@@ -723,6 +740,7 @@ async function download(
       maxBytes,
       contentTypes,
       reportedTimeoutMs,
+      notFoundCode,
     });
     writeFileSync(path, bytes);
     progress(url, true, metadata);
@@ -860,6 +878,7 @@ export async function fetchReleaseMetadata(options: {
       MAX_METADATA_BYTES,
       ["application/json", "text/json", "application/octet-stream", "binary/octet-stream", "text/plain"],
       metadataTimeoutMs,
+      "not-found",
     );
     await download(
       releaseUrl(baseUrl, version, "checksums.txt"),

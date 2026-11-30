@@ -1994,9 +1994,10 @@ copy, AI-DLC creates the two memory files from its bundled copy the first time
 you start work. Use **Bun 1.4.4 or newer**, which includes the Brotli decoder fix
 for CVE-2026-111497; the native `aidlc` executable is not required. Updating
 a copied runtime does not update the Bun installation that runs it.
-AI-DLC's own hooks and commands in a copy add two Bun options,
-`--config=<harness folder>/tools/aidlc-bunfig.toml --no-env-file`, so your
-project's `bunfig.toml` and `.env` stay your project's.
+When you install AI-DLC by copying, its own hooks and commands start Bun with
+two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`
+(with your tool's folder in place of `.claude`: `.codex`, `.kiro`, `.cursor` or
+`.aidlc`), so your project's `bunfig.toml` and `.env` stay your project's.
 Native installations instead need an AI-DLC release built with the fixed Bun:
 updating a separate Bun installation does not replace the runtime embedded in
 the `aidlc` executable. Markdown analysis (summary confirmation,
@@ -2054,8 +2055,8 @@ files the project does not have (a teammate's newer pin, a harness you add,
 or restored files), it asks at a terminal, or accepts `--download` in a
 script, to download that exact `aidlc-copy-runtime-X.Y.Z.tar.gz`, verify its
 `.sha256` and, when `gh` is installed, its release attestation, and finish the
-command. Without network access, the error's `offline:` line names the file
-to fetch elsewhere and pass with `--from`.
+command. Without network access, the error's `To do it by hand` line names the
+file to fetch elsewhere and pass with `--from`.
 
 When a refresh (`config` with `--from` or `--download`) brings in files from a
 newer release than the project's own tool, that release's own config runs the

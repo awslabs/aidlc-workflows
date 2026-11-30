@@ -3262,7 +3262,7 @@ composed in the project:
 
 ```text
 $ aidlc engine plugin sync
-aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
+Kiro CLI doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, with the folder that plugin is in: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
 ```
 
 Where another harness comes first in the project (a `.claude` folder beside

@@ -155,7 +155,7 @@ describe("a copied project's own config with a native aidlc on the machine", () 
 
       const refresh = run(project, "claude", ["--force"], env);
       expect(refresh.status, refresh.out).toBe(4);
-      expect(refresh.out).toContain(`refreshing .claude needs the ${AIDLC_VERSION} release files`);
+      expect(refresh.out).toContain(`Refreshing .claude needs the ${AIDLC_VERSION} release files.`);
       expect(refresh.out).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --force --download"));
       expect(refresh.out).not.toContain(nativeVersion === AIDLC_VERSION ? "configured" : nativeVersion);
       expect(stampOf(project, "claude")).toBe(AIDLC_VERSION);
