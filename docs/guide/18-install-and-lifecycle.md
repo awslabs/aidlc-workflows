@@ -2055,8 +2055,8 @@ files the project does not have (a teammate's newer pin, a harness you add,
 or restored files), it asks at a terminal, or accepts `--download` in a
 script, to download that exact `aidlc-copy-runtime-X.Y.Z.tar.gz`, verify its
 `.sha256` and, when `gh` is installed, its release attestation, and finish the
-command. Without network access, the error's `offline:` line names the file
-to fetch elsewhere and pass with `--from`.
+command. Without network access, the error's `To do it by hand` line names the
+file to fetch elsewhere and pass with `--from`.
 
 When a refresh (`config` with `--from` or `--download`) brings in files from a
 newer release than the project's own tool, that release's own config runs the

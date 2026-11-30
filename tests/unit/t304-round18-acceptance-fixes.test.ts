@@ -539,10 +539,10 @@ describe("t304 copied projection configuration", () => {
     const back = runCopied(project, ["config", "project", "--mcp", "defaults", "--yes"]);
     expect(back.status).toBe(4);
     expect(back.stdout).toContain(
-      `error: .claude no longer has the MCP server list for ${AIDLC_VERSION}\n`,
+      `error: .claude no longer has the MCP server list for ${AIDLC_VERSION}.\n`,
     );
     expect(back.stdout).toContain(
-      `offline: get https://github.com/awslabs/aidlc-workflows/releases/download/v${AIDLC_VERSION}/aidlc-copy-runtime-${AIDLC_VERSION}.tar.gz and its .sha256 into one folder, then add --from <that file>`,
+      `To do it by hand, download https://github.com/awslabs/aidlc-workflows/releases/download/v${AIDLC_VERSION}/aidlc-copy-runtime-${AIDLC_VERSION}.tar.gz and the .sha256 file next to it into one folder, then run this command again with --from <the .tar.gz file>.`,
     );
     expect(fixLine(back.stdout)).toBe(
       `${COPY_LAUNCH} config project --mcp defaults --yes --download`,
@@ -690,19 +690,19 @@ describe("t304 copied projection configuration", () => {
       {
         base: "https://someone:hunter2@mirror.example/releases?token=abc#frag",
         secrets: ["hunter2", "someone", "token=abc", "frag"],
-        shown: `offline: get ${asset} from https://mirror.example and its .sha256`,
+        shown: `To do it by hand, download ${asset} from https://mirror.example and the .sha256 file next to it`,
       },
       {
         // A mirror's path can itself be the credential.
         base: "https://mirror.example/sk-live-TOKEN123/releases",
         secrets: ["TOKEN123"],
-        shown: `offline: get ${asset} from https://mirror.example and its .sha256`,
+        shown: `To do it by hand, download ${asset} from https://mirror.example and the .sha256 file next to it`,
       },
       {
         // Plain HTTP off loopback is never offered as a way to fetch a release.
         base: "http://mirror.example/releases",
         secrets: ["http://mirror.example"],
-        shown: `offline: get ${asset} from the configured release mirror and its .sha256`,
+        shown: `To do it by hand, download ${asset} from the configured release mirror and the .sha256 file next to it`,
       },
     ];
     for (const item of cases) {
@@ -1035,7 +1035,7 @@ describe("t304 copied projection configuration", () => {
     const args = ["config", "project", "--mcp", "defaults", "--yes", "--download"];
     const refused = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" } });
     expect(refused.status, refused.stdout + refused.stderr).toBe(3);
-    expect(refused.stdout).toContain("the download failed:");
+    expect(refused.stdout).toContain(`AI-DLC couldn't download ${OTHER_VERSION}: it couldn't connect to 127.0.0.1:9.`);
     expect(refused.stdout + refused.stderr).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
     expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
 
@@ -1058,7 +1058,7 @@ describe("t304 copied projection configuration", () => {
       try {
         const rejected = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: `https://127.0.0.1:${server.port}` } });
         expect(rejected.status, rejected.stdout + rejected.stderr).toBe(3);
-        expect(rejected.stdout).toContain("the download failed:");
+        expect(rejected.stdout).toContain(`AI-DLC couldn't download ${OTHER_VERSION}: the download didn't work.`);
         expect(fixLine(rejected.stdout)).toBe(
           "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>.",
         );
