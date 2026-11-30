@@ -10768,7 +10768,7 @@ function unitTakeLook(
         const mine = buildIsMine(projectDir, built, live, worked.by) === true;
         if (standing.kind !== "building" && standing.kind !== "turned-down") {
           // Merged in every repo by the lead's own rule, read here and never written (teamMergeSeen).
-          pushedSaid(unit, who, inSpace, standing.kind === "merged");
+          pushedSaid(unit, who, inSpace, standing.kind === "merged" ? true : standing.kind === "waiting" ? false : null);
           continue;
         }
         if (!mine) {
