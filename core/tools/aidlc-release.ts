@@ -613,14 +613,18 @@ async function fetchBytes(
     for (let redirects = 0; redirects <= 5; redirects++) {
       const parsed = assertReleaseUrl(current, allowQuery || redirects > 0);
       const proxy = proxyFor(parsed);
+      // A certificate file that cannot be read fails before any connection.
+      let connecting = false;
       try {
+        const ca = caBundle ? readFileSync(caBundle) : undefined;
+        connecting = true;
         response = await fetch(current, {
           redirect: "manual",
           signal: controller.signal,
           ...(headers ? { headers } : {}),
           ...(proxy ? { proxy } : {}),
           // From the environment as it stands: Bun 1.3.8 keeps the switch it read at start after the guard drops a project file's.
-          tls: { rejectUnauthorized: process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", ...(caBundle ? { ca: readFileSync(caBundle) } : {}) },
+          tls: { rejectUnauthorized: process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", ...(ca ? { ca } : {}) },
         });
       } catch (error) {
         if (
@@ -639,7 +643,7 @@ async function fetchBytes(
           `${redact(current)} transport failure`,
           typeof code === "string" && UNTRUSTED_CERTIFICATE_CODES.has(code)
             ? "certificate-untrusted"
-            : redirects === 0
+            : redirects === 0 && connecting
             ? "unreachable"
             : undefined,
         );
