@@ -54,7 +54,9 @@ holds `aidlc/`). A command names a report folder by its path under it, `aidlc/di
 `<name>` being the last part of the folder a step printed (`20261130-101010`). Its answer is JSON; one that names a
 step by its script (`hide.ts`) means that step. If `aidlc` is not found (an editor opened before AI-DLC was
 installed), use the executable named in `~/.local/share/aidlc/active-executable` (Windows:
-`%LOCALAPPDATA%\aidlc\active-executable`) in its place.
+`%LOCALAPPDATA%\aidlc\active-executable`) in its place. When a step answers
+`unknown command or noun 'engine issue-report'`, say only "This computer has an older AI-DLC than this project, so I
+can't make the report. Run aidlc update, then ask me again." once, and stop there, running no other command.
 
 ### 1. When
 
