@@ -8425,15 +8425,27 @@ function unitsNotIn(pd: string, listed: readonly string[]): string[] {
   return [...unitDependencies(pd).keys()].filter((unit) => !listed.includes(unit));
 }
 
-// Where the plan is its own ref, a share without --plan committed AI-DLC's record and shared no plan: the line that
-// says so with the offer, and the agent's step for the yes.
+// Where the plan is its own ref and not shared yet (this computer keeps no copy of it), a share without --plan
+// committed AI-DLC's record and shared no plan: the line that says so with the offer, and the agent's step for the yes.
 function planNotSharedByThis(pd: string): { line: string; onYes: string } | null {
+  if (planUnitsKept(pd) !== null) return null;
   const place = sharesPlanRef(pd) ? planPlaceForShare(pd) : null;
   if (place === null || !("repo" in place)) return null;
   const yes = `${aidlcInvocation()} unit share --plan`;
   return {
     line: `The plan was not shared by this: I can share it in ${place.repo} when you say so, or you can run \`${yes}\`.`,
     onYes: ` When they say yes, run \`${yes}\` and tell them in plain words what it reports.`,
+  };
+}
+
+// What the lead reads, and the agent's step, when her share of the plan on
+// main too (`--main`) meets a rule of main's host after the plan is shared:
+// the one place for its words.
+function onMainRefused(plan: { said: string }, remote: string, branch: string, words: string, needs: string | null): { notice: string; step: string } {
+  return {
+    notice: `${plan.said} ${remote} takes no direct push to ${branch} (${words}).${needs === null ? "" : ` ${needs}`}`,
+    step: "Tell the person in plain words what it reports, then end your turn. When they want AI-DLC's record on a branch for a " +
+      `pull request, run \`${aidlcInvocation()} unit share --branch\` and tell them in plain words what it reports.`,
   };
 }
 
@@ -8451,7 +8463,7 @@ function planNotSharedByThis(pd: string): { line: string; onYes: string } | null
 // a home whose teams take Units by pull request, with the code of Units built
 // here on the workspace's own repository; none of the person's other files
 // here is committed. A share without --plan at the lead's own team work commits
-// the same, then pushes the integration branch.
+// the same, then pushes the integration branch; `--plan --main` does both.
 function shareMain(args: string[], projectDir?: string): void {
   const pd = resolveProjectDir(projectDir);
   const parsed = parseArgs(args);
@@ -8478,14 +8490,20 @@ function shareMain(args: string[], projectDir?: string): void {
     askWhoLeads(pd, moved === null ? { name: "sharing the plan", start: "Sharing the plan", lead: "the lead's to do", doIt: "share the plan", notDone: "shared it" }
       : { name: moved, start: `The plan's move to ${repoNamed}`, lead: "the lead's to do", doIt: `move the plan to ${repoNamed}`, notDone: "moved it" }, sameCommand());
   }
-  const refused = shareRefusal(pd, flags.has("plan"));
+  const planOnly = flags.has("plan");
+  // The lead's own words for the plan on main too (`--main`), where the plan
+  // is its own ref and no Unit's code is built here: the plan to its place,
+  // then AI-DLC's record committed and pushed as a plain share does, so its
+  // refusal is a plain share's, which never pushes a branch of theirs as main.
+  const onMain = flags.has("main") && planOnly && !flags.has("branch") && sharesPlanRef(pd);
+  const refused = shareRefusal(pd, planOnly && !onMain);
   // On a branch of the person's own, the share goes on to commit AI-DLC's
   // record there and pushes nothing (below).
   if (refused !== null && refused.off === undefined) fail(refused.reason);
   const needs = teammatesNeedLine(pd);
-  const planOnly = flags.has("plan");
   const given = givenCommitMessage(pd, args, "share");
   const again = `${aidlcInvocation()} unit share${flags.has("branch") ? " --branch" : ""}${planOnly ? " --plan" : ""}` +
+    (planOnly && flags.has("main") ? " --main" : "") +
     (repoNamed === undefined ? "" : ` --repo ${shellArg(repoNamed)}`) +
     (given === null ? "" : ` --commit-message-file ${shellArg(given.file)}`);
   // The branch the share pushes, read from the team's own words before
@@ -8518,7 +8536,7 @@ function shareMain(args: string[], projectDir?: string): void {
     }));
     return;
   }
-  if (planOnly && sharesPlanRef(pd)) {
+  if (planOnly && sharesPlanRef(pd) && !onMain) {
     sharePlanRef(pd, given, needs, repoNamed, carry, flags.has("visible") ? true : undefined);
     return;
   }
@@ -8534,6 +8552,11 @@ function shareMain(args: string[], projectDir?: string): void {
     console.log(JSON.stringify({ shared: false, ...planFirst.notShared }));
     return;
   }
+  // For main too, the plan is shared from here on, whatever stops the commit
+  // or the push after it: marked as sharePlanRef marks it, and said first
+  // where the share stops.
+  if (onMain && planFirst !== null) noteTeamShared(pd);
+  const sharedNow = onMain && planFirst !== null ? `${planFirst.said} ` : "";
   const { remote, branch } = shareTarget(pd)!;
   const landed = landedNotOnRemote(pd).map((row) => row.unit);
   const message = given?.text ?? shareDefaultMessage(pd);
@@ -8560,7 +8583,7 @@ function shareMain(args: string[], projectDir?: string): void {
     } catch (error) {
       clearTeamHandoverMarks(pd, ["share", "push"]);
       // A commit git or their hook turned away: the one way on, which pushes too unless the share stops at the commit here.
-      fail(`${errorMessage(error)} ${error instanceof CommitRefused ? messageWayOn(!(refused !== null && own === null)) : "Then share again."}`);
+      fail(`${sharedNow}${errorMessage(error)} ${error instanceof CommitRefused ? messageWayOn(!(refused !== null && own === null)) : "Then share again."}`);
     }
   }
   const head = git(pd, ["rev-parse", "--verify", "--quiet", "HEAD"]).stdout.trim();
@@ -8573,19 +8596,23 @@ function shareMain(args: string[], projectDir?: string): void {
     if (own === null) {
       given?.spend();
       // The plan went to its own repository first: its line, then what is committed on their branch.
-      const sharedFirst = planFirst !== null && "said" in planFirst && codeHere !== null && refused.off !== undefined
+      const sharedFirst = planFirst !== null && "said" in planFirst && (codeHere !== null || onMain) && refused.off !== undefined
         ? [planFirst.said,
-          ...(codeCommits || committed > 0 ? [`${codeCommits ? `${codeHere.name} and AI-DLC's record are` : "AI-DLC's record is"} committed on ` +
-            `${refused.off.current} and not pushed: push ${refused.off.current} and get it merged your usual way.`] : []),
-          ...(codeWaits ? [`The other Units wait on ${codeHere.units} until ${codeHere.is === "is" ? "it is" : "they are"} in ${branch}.`] : [])].join(" ")
+          ...(codeCommits || committed > 0
+            ? [`${codeCommits && codeHere !== null ? `${codeHere.name} and AI-DLC's record are` : "AI-DLC's record is"} committed on ` +
+              `${refused.off.current} and not pushed: push ${refused.off.current} and get it merged your usual way.`]
+            : []),
+          ...(codeWaits && codeHere !== null ? [`The other Units wait on ${codeHere.units} until ${codeHere.is === "is" ? "it is" : "they are"} in ${branch}.`] : [])].join(" ")
         : null;
       const notShared = sharedFirst !== null || refused.off === undefined ? null : planNotSharedByThis(pd);
+      const committedHere = refused.off === undefined ? null
+        : `This checkout is on ${refused.off.current}, not ${branch}, so AI-DLC's record of this work is committed here and nothing is pushed.`;
+      // A plan already shared as its own ref: nothing to say of it, and it never waits for this branch.
+      const planShared = committedHere !== null && sharesPlanRef(pd) && planUnitsKept(pd) !== null;
       console.log(JSON.stringify({
         shared: sharedFirst !== null,
-        notice: sharedFirst ?? (notShared === null
-          ? `${refused.reason} ${planWayOn(branch)}`
-          : `This checkout is on ${refused.off!.current}, not ${branch}, so AI-DLC's record of this work is committed here and nothing ` +
-            `is pushed. ${notShared.line}`),
+        notice: sharedFirst ?? (notShared !== null ? `${committedHere} ${notShared.line}`
+          : planShared ? committedHere : `${refused.reason} ${planWayOn(branch)}`),
         step: `Tell the person in plain words what it reports, then end your turn.${notShared?.onYes ?? ""}`,
       }));
       return;
@@ -8598,7 +8625,7 @@ function shareMain(args: string[], projectDir?: string): void {
       branch: own,
       remote,
       committed_paths: committed,
-      notice: `The plan's newer changes are pushed on ${own}, so its pull request has them.`,
+      notice: `${sharedNow}The plan's newer changes are pushed on ${own}, so its pull request has them.`,
       step: "Tell the person in plain words what it reports, then end your turn.",
     }));
     return;
@@ -8626,6 +8653,18 @@ function shareMain(args: string[], projectDir?: string): void {
   // of its own (planWait); otherwise the person's own way on.
   if (!pushed.ok && refusedByHostRule(pushed.stderr)) {
     if (!planOnly) clearTeamHandoverMarks(pd, ["share", "push"]);
+    // Main's rule refused her words for main too, the plan shared: said once.
+    // With nothing of hers ahead, the share's commit is noted, and so is the
+    // offer of its branch, which the share's own step carries instead.
+    if (onMain && planFirst !== null) {
+      if (earlier !== null && (madeNow !== null || earlier.length > 0)) {
+        if (madeNow !== null) noteEngineAskMark(pd, shareCommitMark(madeNow));
+        noteEngineAskMark(pd, teamHandoverMarkName("plan-branch", head.slice(0, 12)));
+      }
+      given?.spend();
+      console.log(JSON.stringify({ shared: false, ...onMainRefused(planFirst, remote, branch, pushRefusal(pushed.stderr), needs) }));
+      return;
+    }
     if (earlier === null || (madeNow === null && earlier.length === 0)) {
       if (landed.length > 0) {
         clearTeamHandoverMarks(pd, [PUSH_REFUSED]);
@@ -8650,7 +8689,7 @@ function shareMain(args: string[], projectDir?: string): void {
   if (!pushed.ok) {
     clearTeamHandoverMarks(pd, ["share", "push"]);
     fail(
-      `${remote} did not take ${branch}: ${pushRefusal(pushed.stderr)}. ` +
+      `${sharedNow}${remote} did not take ${branch}: ${pushRefusal(pushed.stderr)}. ` +
         `${committed > 0 ? "The commit is kept here: " : ""}pull ${branch}, then share again.`,
     );
   }
