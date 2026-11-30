@@ -279,6 +279,13 @@ describe("t331 preview release channel", () => {
     expect(failing.requests.some((path) => path.includes("/latest/download/"))).toBe(false);
 
     const empty = serve(release, [{ tag_name: `v${NEXT_STABLE}`, prerelease: false }]);
+    // The list came and holds no preview: that is no failure to get it, so the line keeps its words.
+    const listedNone = await run(DISPATCHER, [
+      "update", "--check", "--release-base-url", empty.baseUrl, "--release-api-url", empty.apiUrl, "--json",
+    ], project, env);
+    expect(listedNone.status).toBe(3);
+    expect(JSON.parse(listedNone.stdout).message).toContain("could not check for a newer release");
+    expect(JSON.parse(listedNone.stdout).message).not.toContain("couldn't get the version list");
     rmSync(join(machine, "update-check.json"));
     const none = await run(DISPATCHER, [
       "update", "--check", "--release-base-url", empty.baseUrl, "--release-api-url", empty.apiUrl, "--json",
