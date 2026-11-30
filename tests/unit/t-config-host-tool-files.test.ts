@@ -174,8 +174,7 @@ describe("config leaves what a host tool installed for itself alone", () => {
         "error: AI-DLC isn't allowed to read .aidlc/knowledge/aidlc-architect-agent/adr-template.md",
       );
       expect(result.output).toContain(
-        "fix: make .aidlc/knowledge/aidlc-architect-agent/adr-template.md readable (or move it out of the project if " +
-          "you don't need it), then run " +
+        "fix: make .aidlc/knowledge/aidlc-architect-agent/adr-template.md readable, then run " +
           `\`${withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts config models --agent developer --effort high --project --yes")}\` again`,
       );
       expect(result.output).not.toContain(scratch);

@@ -4522,7 +4522,9 @@ function readBaseline(path: string): Baseline | null {
     if (value.schemaVersion !== 1) throw new Error(`unsupported schema ${value.schemaVersion}`);
     return value;
   } catch (error) {
-    throw new Error(`cannot refresh from ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`cannot refresh from ${path}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
 }
 
@@ -7084,6 +7086,9 @@ function prepareRefreshSource(
     try {
       JSON.parse(withoutBom(readFileSync(currentConfiguration, "utf-8")));
     } catch (error) {
+      // A read this user may not do is not a parse failure: it is named as such
+      // where config turns a failure into its fix.
+      if (unreadableProjectPath(error, projectDir) !== null) throw error;
       const reason = error instanceof Error ? error.message : String(error);
       throw new ProjectSettingsError(`${descriptor.harnessDir}/settings.json`, reason);
     }
@@ -8299,13 +8304,21 @@ class ProjectSettingsError extends Error {
 
 // The project path, as the person names it, of a file or folder this user may
 // not read that stopped config: every copy and read of the project's files
-// throws it, so it is named here once rather than at each of them. Only a path
-// inside the project that a read still refuses counts; a write that failed, a
-// file another program holds and any other failure keep their own words.
+// throws it, or a reader that words its own failure carries it as the cause,
+// so it is named here once rather than at each of them. Only a path inside the
+// project that a read still refuses counts; a write that failed, a file another
+// program holds and any other failure keep their own words.
 function unreadableProjectPath(error: unknown, projectDir: string): string | null {
   const denied = (code: unknown): boolean => code === "EACCES" || code === "EPERM";
-  const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
-  if (!denied(code) || typeof path !== "string") return null;
+  let path: string | undefined;
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 8; cause = cause.cause, depth++) {
+    const errno = cause as NodeJS.ErrnoException;
+    if (denied(errno.code) && typeof errno.path === "string") {
+      path = errno.path;
+      break;
+    }
+  }
+  if (path === undefined) return null;
   let rel: string;
   try {
     // Bun's realpath opens the file itself, so the folder holding it is
@@ -15442,7 +15455,7 @@ export async function main(
       emitResult(failure(
         `AI-DLC isn't allowed to read ${shownValue(unreadable)}`,
         EXIT.integrity,
-        `make ${shownValue(unreadable)} readable (or move it out of the project if you don't need it), then run ${
+        `make ${shownValue(unreadable)} readable, then run ${
           rerun ? `\`${rerun}\`${sameMirror(input)}` : "the same command"
         } again`,
       ), options);
