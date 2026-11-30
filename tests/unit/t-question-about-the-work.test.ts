@@ -80,7 +80,7 @@ describe("t-question-about-the-work: a question about where the work stands is a
     expect(message).toContain(NOTHING_ELSE);
   });
 
-  test("team mode: the team reading names the status command too", async () => {
+  test("team mode: the same reading, with the status command", async () => {
     const proj = await at("work-open", (p) => {
       const file = seededStateFile(p);
       writeFileSync(file, readFileSync(file, "utf-8").replace(
@@ -88,7 +88,7 @@ describe("t-question-about-the-work: a question about where the work stands is a
       ), "utf-8");
     });
     const message = String((await asked(proj))?.message);
-    expect(message).toContain("the person's words may only ask for it to go on");
+    expect(message).toContain("the person's words may ask to redo");
     expect(message).toMatch(STATUS);
     expect(message).toContain(NOTHING_ELSE);
   });

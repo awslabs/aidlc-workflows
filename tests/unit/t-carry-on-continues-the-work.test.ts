@@ -294,8 +294,8 @@ describe("t-carry-on-continues-the-work: team mode", () => {
       expect(d.kind, note).toBe("print");
       expect(String(d.message), note).toMatch(BARE_NEXT);
       expect(String(d.message), note).toMatch(REQUEST);
-      // A Unit checkout refuses jumps, so the print names no redo or jump.
-      expect(String(d.message), note).not.toContain(REENTRY);
+      // A redo, jump or start fresh is read as on a one-person main.
+      expect(String(d.message), note).toContain(REENTRY);
       expect(upToIds(d), note).toBe(upToIds(proceed));
     }
     const goOn = follow(CLAUDE_TOOLS, proj, ["carry", "on"], "go-on");
