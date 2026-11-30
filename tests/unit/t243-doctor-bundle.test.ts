@@ -214,7 +214,7 @@ function archiveText(archivePath: string): string {
     .join("\n");
 }
 
-/** Every file under a directory tree (absolute paths). */
+/** Every regular file under a directory tree (absolute paths). */
 function walkFiles(dir: string): string[] {
   const out: string[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
