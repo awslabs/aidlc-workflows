@@ -10068,7 +10068,7 @@ function unitTakeAsk(projectDir: string): AskDirective | PrintDirective | null {
   const ledHere = homeHere.filter((home) => planMadeHere(projectDir, home.dirName!, active));
   if (choices.length === 0) {
     // Offered once in a chat.
-    return withCarryOn(lineEndingTurn(`${sentences.join(" ")} Nothing is ready to take yet.`, offersOnce(projectDir, ledHere
+    return withCarryOn(lineEndingTurn(`${sentences.join(" ")} ${looked.nothingYet}`, offersOnce(projectDir, ledHere
       .map((home) => {
         const label = intentDisplayLabel(home);
         return {
@@ -10091,7 +10091,7 @@ function unitTakeAsk(projectDir: string): AskDirective | PrintDirective | null {
     kind: "ask",
     ask_type: "unit-take",
     response_route: "command",
-    question: `${sentences.join(" ")} Taking a Unit starts it as your team's own piece of work here, from what the lead approved.`.trim(),
+    question: `${sentences.join(" ")} Whichever you take becomes your team's own piece of work here, built from what the lead approved.`.trim(),
     choices,
     ...(carryOn.length > 0 ? { carry_on: carryOn } : {}),
   };
@@ -10241,12 +10241,12 @@ function nothingToTakeLine(passed: readonly PassedPlan[]): string | null {
 
 // The one take offer a look's Units make, or the line that nothing is ready.
 function takeOfferOf(looked: ReturnType<typeof unitTakeLook>): Directive {
-  if (looked.choices.length === 0) return withCarryOn(lineEndingTurn(`${looked.sentences.join(" ")} Nothing is ready to take yet.`), looked.carryOn);
+  if (looked.choices.length === 0) return withCarryOn(lineEndingTurn(`${looked.sentences.join(" ")} ${looked.nothingYet}`), looked.carryOn);
   return {
     kind: "ask",
     ask_type: "unit-take",
     response_route: "command",
-    question: `${looked.sentences.join(" ")} Taking a Unit starts it as your team's own piece of work here, from what the lead approved.`.trim(),
+    question: `${looked.sentences.join(" ")} Whichever you take becomes your team's own piece of work here, built from what the lead approved.`.trim(),
     choices: looked.choices,
     ...(looked.carryOn.length > 0 ? { carry_on: looked.carryOn } : {}),
   };
@@ -10619,13 +10619,20 @@ function plansLooked(projectDir: string, now: boolean, asked?: { address?: strin
   return { homes, readAtAddress, ...(unreadAtAddress !== undefined ? { unreadAtAddress } : {}), ...beyond };
 }
 
+// Names in prose with "and" or "or" ("A, B or C"), with a comma before the
+// last word where the items carry words of their own ("A, or B (...)").
+function inProse(items: readonly string[], word: "and" | "or", comma = false): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")}${comma ? "," : ""} ${word} ${items.at(-1)}`;
+}
+
 function unitTakeLook(
   projectDir: string,
   now: boolean,
   // The person asked about Units now (--units), or said the plan's repository's address (--lead-address).
   asked?: { address?: string },
 ): {
-  sentences: string[]; choices: AskChoice[]; carryOn: CarryOnCommand[]; homeHere: IntentInfo[]; stale: boolean; readAtAddress: number | null;
+  sentences: string[]; nothingYet: string; choices: AskChoice[]; carryOn: CarryOnCommand[]; homeHere: IntentInfo[]; stale: boolean;
+  readAtAddress: number | null;
   // The plans read that offer nothing here: each closed, or with every Unit of it done.
   passed: PassedPlan[];
   unreadAtAddress?: string | null;
@@ -10641,6 +10648,8 @@ function unitTakeLook(
   // A home whose claims this look did not fetch (fetched earlier in the chat).
   let stale = false;
   const passed: PassedPlan[] = [];
+  // The Units waiting, what each waits for, and what each that can start early waits to be pushed.
+  const waits = { units: new Set<string>(), sets: [] as string[][], early: [] as string[][] };
   const looked = plansLooked(projectDir, now, asked);
   // A build's plan that does not read, or whose repository did not answer: said once, and the rest offered.
   for (const repo of new Set(looked.unreadable)) sayWithStepOnce(projectDir, planUnreadableLine(repo));
@@ -10708,16 +10717,16 @@ function unitTakeLook(
       ownEarly ||= early;
       return offered.map((choice) => ({
         label: choice.label,
-        detail: `${choice.detail} The lead's ${brings} (${names.join(", ")}) apply to its build too, as they are, with your ` +
-          "team's own on top.",
+        detail: `${choice.detail} Built with the lead's ${brings} (${names.join(", ")}) as they are, and your team's own rules too.`,
         command: `${choice.command} --lead-rules`,
       }));
     };
     // The walking skeleton, while the home builds it, is the home's: every
     // other Unit waits on it.
     const skeleton = plan.skeleton !== null && !opening.completed.has(plan.skeleton) ? plan.skeleton : null;
-    const ready: string[] = [];
-    const waiting: string[] = [];
+    const ready: Array<{ unit: string; likely: string[] }> = [];
+    const waiting: Array<{ unit: string; on: string[] }> = [];
+    // Each a sentence of its own: who builds it, and where it stands.
     const building: string[] = [];
     const merged: string[] = [];
     // Each Unit that waits on Units others build, with those not pushed yet (startsEarlyOnce).
@@ -10737,18 +10746,21 @@ function unitTakeLook(
         const worked = buildLastWorked(projectDir, built, live?.payload.taken_by);
         const who = live !== undefined ? builderOf(live) : worked.by ?? "a teammate";
         const where = spaceWords(built.space, true);
+        const inSpace = spaceWords(built.space);
         const standing = buildStanding(projectDir, built, live, worked);
         const sentBack = standing.kind === "turned-down" ? turnedDownStatus(standing.down, `${who}${where}`, "the lead's") : null;
         const mine = buildIsMine(projectDir, built, live, worked.by) === true;
         if (standing.kind !== "building" && standing.kind !== "turned-down") {
           // Merged in every repo by the lead's own rule, read here and never written (teamMergeSeen).
-          if (standing.kind === "merged") merged.push(`${unit} (pushed by ${who}${where})`);
-          else building.push(`${unit} (pushed by ${who}${where}, waiting for its merge)`);
+          if (standing.kind === "merged") merged.push(`${unit} is merged (${who} built it${inSpace}).`);
+          else building.push(`${who} built ${unit}${inSpace} and has pushed it; it is waiting to be merged.`);
           continue;
         }
         if (!mine) {
           if (closed) continue;
-          building.push(`${unit} (${sentBack ?? `being built by ${who}${where}, ${worked.here ? "on this computer" : "on another computer"}`})`);
+          building.push(standing.kind === "turned-down"
+            ? `${unit} was ${turnedDownWords(standing.down, "the lead's")} and is back with ${who}${inSpace}.`
+            : `${who} is building ${unit}${inSpace} ${worked.here ? "on this computer" : "on another computer"}.`);
           carryOn.push({ unit, command: take.replace("%s", shellArg(unit)) });
           continue;
         }
@@ -10763,27 +10775,28 @@ function unitTakeLook(
         const onBranch = ownBuildBranch(projectDir, intent.uuid, claim);
         if (onBranch !== null) {
           choices.push({ label: `Carry on ${unit}`, detail: `Your build of it, on branch ${onBranch}; I switch you there.`, command: take.replace("%s", shellArg(unit)) });
-        } else building.push(`${unit} (by ${builderOf(claim)}${spaceWords(claim.owner, true)})`);
+        } else building.push(`${builderOf(claim)} is building ${unit}${spaceWords(claim.owner)}.`);
         continue;
       }
       if (closed) continue;
       const pulls = ((plan.units.find((entry) => entry.name === unit)?.word ?? {}) as { pull_requests?: Array<{ repo: string; number: number }> })
         .pull_requests ?? [];
       if (pulls.length > 0) {
-        building.push(`${unit} (${namedBuildWords(pulls)})`);
+        building.push(`${unit} is being built as ${namedBuildWords(pulls).replace(/^its build is /, "")}.`);
         continue;
       }
       const blockers = [...new Set((opening.blockers.get(unit) ?? [])
         .map((dep) => (dep === "walking-skeleton" ? skeleton ?? dep : dep))
         .filter((dep) => overview.claims.get(dep)?.payload.done !== true))];
       if (blockers.length > 0) {
-        waiting.push(`${unit} (on ${blockers.join(", ")})`);
+        waiting.push({ unit, on: blockers });
         // Every Unit it waits on is pushed: it can start early on their branches.
         if (blockers.every((dep) => overview.claims.get(dep)?.payload.result !== undefined)) {
           choices.push(...withRules(start(
             unit,
             `Start ${unit} early`,
-            `On the pushed branches of ${blockers.join(" and ")}; ${blockers.length === 1 ? "it" : "they"} may still change before merging.`,
+            `Built on ${namesInProse(blockers.map((dep) => `${dep}'s`))} pushed ` +
+              `${blockers.length === 1 ? "branch, which may still change before it is merged" : "branches, which may still change before they are merged"}.`,
             " --early",
           ), true));
         } else {
@@ -10792,9 +10805,8 @@ function unitTakeLook(
         }
         continue;
       }
-      const notes = ["open", ...((likely.get(unit) ?? []).length > 0 ? [`likely ${likely.get(unit)!.join(", ")}`] : [])];
-      ready.push(`${unit} (${notes.join("; ")})`);
-      choices.push(...withRules(start(unit, `Start ${unit}`, "Open.")));
+      ready.push({ unit, likely: likely.get(unit) ?? [] });
+      choices.push(...withRules(start(unit, `Start ${unit}`, "Nobody has taken it yet.")));
     }
     if (ownRules.length === 1) {
       choices.push({ ...ownRules[0], label: `${ownRules[0].label} under your team's own rules only` });
@@ -10814,28 +10826,48 @@ function unitTakeLook(
     for (const { unit, on } of earlyOnce) onBlockers.set(on.join("\n"), { units: [...(onBlockers.get(on.join("\n"))?.units ?? []), unit], on });
     const when = choices.length > choicesBefore ? ""
       : [...onBlockers.values()].map(({ units, on }) => ` ${namesInProse(units)} ${startsEarlyOnceWords(on)}.`).join("");
+    // What nothing ready to take waits for, read across the plans looked at.
+    for (const { unit, on } of waiting) {
+      waits.units.add(unit);
+      waits.sets.push(on);
+    }
+    if (when !== "") for (const { on } of onBlockers.values()) waits.early.push(on);
     if (closed || (ready.length === 0 && waiting.length === 0 && building.length === 0 && merged.length === 0)) {
       if (choices.length === choicesBefore) {
         passed.push({ label, repo: plan.plan_repo.name, address: snapshot.place.address, closed, finished: plan.units.every((unit) => done.has(unit.name)) });
       }
     } else {
-      sentences.push(
-        `${label} is shared in ${plan.plan_repo.name}${change === null ? "" : ` (the plan's last commit: ${change.name}, ${change.day})`}.` +
-          (skeleton !== null ? ` The walking skeleton, ${skeleton}, is built at the lead's project first.` : "") +
-          (ready.length > 0 ? ` Ready to take: ${ready.join(", ")}.` : "") +
-          (waiting.length > 0 ? ` Waiting: ${waiting.join(", ")}.` : "") +
-          (building.length > 0 ? ` Being built: ${building.join(", ")}.` : "") +
-          (merged.length > 0 ? ` Merged: ${merged.join(", ")}.` : "") +
-          when,
-      );
+      const readyWords = ready.map(({ unit, likely }) => (likely.length === 0 ? unit : `${unit} (its code probably goes in ${namesInProse(likely)})`));
+      sentences.push([
+        `The lead's plan for ${label} is in ${plan.plan_repo.name}${change === null ? "" : ` (${change.name} last changed it on ${change.day})`}.`,
+        ...(skeleton !== null ? [`The lead builds ${skeleton} first; every other Unit waits for it.`] : []),
+        ...(ready.length > 0 ? [`You can start ${inProse(readyWords, "or", ready.some(({ likely }) => likely.length > 0))}.`] : []),
+        ...(waiting.length > 0
+          ? [`${inProse(waiting.map(({ unit, on }, at) => `${unit} ${at === 0 ? "is waiting " : ""}for ${namesInProse(on)}`), "and", true)}.`]
+          : []),
+        ...building,
+        ...merged,
+      ].join(" ") + when);
     }
     if (ownRules.length > 0) {
-      sentences.push(`Each start follows the lead's ${brings} too, with your team's own on top, as I'd recommend; ` +
-        "you can take one under your team's own rules only instead.");
+      sentences.push(`I'd start each one with the lead's ${brings} as well as your team's own rules; or you can take one with your ` +
+        "team's rules only.");
     }
   }
+  // Nothing ready to take: what frees a waiting Unit soonest, all it waits for
+  // (pushed where it can start early, else merged), one waiting Unit's or
+  // another's; never a Unit that waits itself.
+  const sets = (all: string[][]): string[][] => [...new Map(all.map((on) => [on.join("\n"), on])).values()];
+  const nearest = sets(waits.sets).filter((on) => on.every((unit) => !waits.units.has(unit)));
+  const once = (alternatives: string[][], verb: string): string => alternatives.every((on) => on.length === 1)
+    ? `${inProse(alternatives.map((on) => on[0]), "or")} is ${verb}`
+    : inProse(alternatives.map((on) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`), "or");
+  const nothingYet = waits.units.size === 0
+    ? "Every Unit already has someone on it, so there's nothing for you to start; ask me again if someone hands theirs back."
+    : `There's nothing you can start yet; ask me again once ${waits.early.length > 0 ? once(sets(waits.early), "pushed")
+      : once(nearest.length > 0 ? nearest : sets(waits.sets), "merged")}.`;
   return {
-    sentences, choices, carryOn, homeHere, stale, passed, readAtAddress: looked.readAtAddress,
+    sentences, nothingYet, choices, carryOn, homeHere, stale, passed, readAtAddress: looked.readAtAddress,
     ...(looked.unreadAtAddress !== undefined ? { unreadAtAddress: looked.unreadAtAddress } : {}),
     read: looked.read, unread: looked.unread, goneAtAddress: looked.goneAtAddress, unreadableAtAddress: looked.unreadableAtAddress,
     unreadable: looked.unreadable, unreached: looked.unreached, recordsUnreached: looked.recordsUnreached, gone: looked.gone,
