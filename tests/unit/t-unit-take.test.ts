@@ -550,7 +550,7 @@ describe("a team member's clone of the home's workspace", () => {
     expect(offerText(step.narration)).toBe(
       "The lead's plan for fixture is in app. The lead builds orders first; every other Unit waits for it. " +
         "refunds is waiting for orders, checkout-ui for orders, and reporting for orders and refunds. " +
-        "There's nothing you can start yet; ask me again once orders is merged.",
+        "There's nothing you can start yet; ask me again once orders is in main.",
     );
     expect(git(alice, ["status", "--porcelain"])).toBe("");
     // Asked for one anyway: the skeleton by its Unit's name, never the engine's token for it.
@@ -2063,7 +2063,7 @@ describe("who takes what", () => {
     // The Units list no repositories of their own, so refunds' code goes in the plan's own, whose branch is main.
     const home = leadKeepsRefunds(DEPENDENCIES.replace(/\n {4}repos: \[[^\]]*\]/g, ""));
     expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
-    const words = "The lead's plan for fixture is in app. reporting is waiting for refunds. lee is building refunds. " +
+    const words = "The lead's plan for fixture is in app. reporting is waiting for refunds. lee builds refunds; it's done once it's in main. " +
       "wen is building checkout-ui. There's nothing you can start yet; ask me again once refunds is in main.";
     const riley = cloneOf(home.remote, "riley");
     expect(offerText(String(next(riley).narration))).toBe(words);
@@ -2082,6 +2082,26 @@ describe("who takes what", () => {
     const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
     expect(said).toEndWith(" wen is building checkout-ui. There's nothing you can start yet; ask me again once refunds is merged.");
     expect(said).not.toContain("can start early");
+  });
+
+  test("a Unit waiting on the lead's Unit and a teammate's is asked about once the lead's is in main and the teammate's is pushed", () => {
+    const noRepos = DEPENDENCIES.replace(/\n {4}repos: \[[^\]]*\]/g, "");
+    const home = leadKeepsRefunds(noRepos.replace("depends_on: [refunds]", "depends_on: [refunds, checkout-ui]"));
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toEndWith(" lee builds refunds; it's done once it's in main. wen is building checkout-ui. " +
+      "There's nothing you can start yet; ask me again once refunds is in main and checkout-ui is pushed.");
+    expect(said).not.toContain("can start early");
+  });
+
+  test("one Unit waiting on the lead's Unit and another on a pull request the lead named: either, each in its own word", () => {
+    const home = leadKeepsRefunds("# Unit dependencies\n\n```yaml\nunits:\n  - name: refunds\n    depends_on: []\n  - name: ledger\n    depends_on: []\n" +
+      "  - name: reporting\n    depends_on: [refunds]\n  - name: receipts\n    depends_on: [ledger]\n```\n");
+    const named = run(UNIT, ["merged", "ledger", "--repo", "app", "--pull-request", "8"], home.dir);
+    expect(named.status, named.out).toBe(0);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toEndWith(" lee builds refunds; it's done once it's in main. ledger is being built as pull request 8 in app. " +
+      "There's nothing you can start yet; ask me again once refunds is in main or ledger is merged.");
   });
 
   test("once the lead gives the Unit back and a teammate takes it, its record holds nothing of the lead's, and the early start is said again", () => {
@@ -2105,7 +2125,7 @@ describe("who takes what", () => {
     git(home.dir, ["push", "-q", "origin", "main"]);
     const ask = next(cloneOf(home.remote, "riley"));
     expect(String(ask.question)).toContain("You can start checkout-ui (its code probably goes in checkout-web).");
-    expect(String(ask.question)).toContain("lee is building refunds.");
+    expect(String(ask.question)).toContain("lee builds refunds.");
     expect(String(ask.question)).not.toMatch(/You can start[^.]*\brefunds\b/);
     expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label).filter((label) => label.includes("refunds"))).toEqual([]);
     // Asked again, it is the same word: one more Here row, the same line, the claim untouched.
@@ -2149,7 +2169,7 @@ describe("who takes what", () => {
     git(home.dir, ["push", "-q", "origin", "main"]);
     const carol = cloneOf(home.remote, "carol");
     const ask = next(carol);
-    expect(String(ask.question)).toContain("lead is building checkout-ui.");
+    expect(String(ask.question)).toContain("lead builds checkout-ui.");
     expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label).filter((label) => label.includes("checkout-ui"))).toEqual([]);
     const refused = takeFrom("web", carol, "checkout-ui");
     expect(refused.status).not.toBe(0);
