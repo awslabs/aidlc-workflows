@@ -678,6 +678,7 @@ import {
   planUnshared,
   skeletonCodeName,
   sliceCodeWaits,
+  sliceWaitLine,
   planBranchOffered,
   planShareWork,
   leadsOwnTeamWork,
@@ -6522,7 +6523,7 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
         question: `${refused.reason} Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}; ` +
           `everyone who can read ${place.repo} can read it. I'd also commit ${files === null ? "" : `${code.name}, ${files}, and `}AI-DLC's notes on the work ` +
           `here on ${here}, with the commit message below; I wouldn't push ${here}.` +
-          (waits ? ` The other Units wait on ${code.units} until ${code.is === "is" ? "it is" : "they are"} in ${refused.off.branch}.` : "") +
+          (waits ? sliceWaitWords(projectDir, code, refused.off.branch) : "") +
           `\n\n${message.text}`,
         choices: [{
           label: `Share the plan, commit ${files === null ? "AI-DLC's notes" : code.units} here`,
@@ -6584,6 +6585,12 @@ function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective |
   });
 }
 
+// The share's sentence on what the code built here holds back, after a space; nothing when nothing waits on it.
+function sliceWaitWords(projectDir: string, code: { units: string; is: string }, branch: string): string {
+  const line = sliceWaitLine(projectDir, code, branch);
+  return line === null ? "" : ` ${line}`;
+}
+
 // The plan's first share at the lead's work teams build, with the walking
 // skeleton's code built in the workspace's own repository: the plan goes to
 // its repository, and the code with AI-DLC's record is committed here and
@@ -6613,8 +6620,7 @@ function skeletonShareOffer(
       "notes on the work, with the commit message below, and " +
       // After a push to main it has the code, so only the pull request's form says what waits.
       (way === "direct push" ? `push ${target.branch} to ${target.remote}.`
-        : `push that on its own branch for a pull request. The other Units wait on ${code.units} until ` +
-          `${code.is === "is" ? "it is" : "they are"} in ${target.branch}.`) +
+        : `push that on its own branch for a pull request.${sliceWaitWords(projectDir, code, target.branch)}`) +
       `\n\n${message.text}`,
     choices: shareWays(way, {
       label: `Share the plan and push ${target.branch}`,

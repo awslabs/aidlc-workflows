@@ -6943,6 +6943,36 @@ export function sliceCodeWaits(projectDir: string): boolean {
   return builtHereCode(projectDir).units.some((unit) => !skeletonCodeInMain(projectDir, unit));
 }
 
+// The plan's walking skeleton: the shared plan's own, else the one its share writes.
+function planSkeleton(pd: string): string | null {
+  const kept = keptPlan(pd, activeIdentity(pd).intentId8);
+  if (kept !== null) return kept.plan.skeleton ?? null;
+  const parsed = parseBoltDag(readFileSync(unitDependencyPath(pd), "utf-8"));
+  return parsed.ok ? skeletonOf(readStateFile(pd), parsed.batches) : null;
+}
+
+// The skeleton a share writes on the plan: the first Unit, where the scope builds one and the lead did not turn it off.
+function skeletonOf(state: string, batches: string[][]): string | null {
+  return teamSkeletonOn(state) ? batches[0]?.[0] ?? null : null;
+}
+
+// What the code built here holds back until it is in `branch`, as the share
+// says it: every other Unit while it is the plan's walking skeleton, else the
+// Units that wait on it, in the board's words; null when none does.
+export function sliceWaitLine(pd: string, code: { units: string; is: string }, branch: string): string | null {
+  const built = builtHereCode(pd).units;
+  const skeleton = planSkeleton(pd);
+  if (skeleton !== null && built.includes(skeleton)) {
+    return `The other Units wait on ${code.units} until ${code.is === "is" ? "it is" : "they are"} in ${branch}.`;
+  }
+  const done = completedUnits(readStateFile(pd));
+  const dependencies = unitDependencies(pd);
+  const waiting = [...dependencies].filter(([unit, on]) => !built.includes(unit) && !done.has(unit) && on.some((dep) => built.includes(dep)))
+    .map(([unit]) => unit);
+  const on = built.filter((unit) => waiting.some((other) => dependencies.get(other)?.includes(unit)));
+  return waiting.length === 0 ? null : `${namesInProse(waiting)} can be taken once ${namesInProse(on)} ${on.length === 1 ? "is" : "are"} in ${branch}.`;
+}
+
 // `unit share --branch`: the commits the integration branch has and the
 // remote's lacks, all the share's own (made just now, or noted when the host
 // refused them), go on the plan's branch: made at HEAD and pushed with its
@@ -8658,7 +8688,7 @@ function shareMain(args: string[], projectDir?: string): void {
             ? [`${codeCommits && codeHere !== null ? `${codeHere.name} and AI-DLC's notes on the work are` : "AI-DLC's notes on the work are"} committed on ` +
               `${refused.off.current} and not pushed: push ${refused.off.current} and get it merged your usual way.`]
             : []),
-          ...(codeWaits && codeHere !== null ? [`The other Units wait on ${codeHere.units} until ${codeHere.is === "is" ? "it is" : "they are"} in ${branch}.`] : [])].join(" ")
+          ...(codeWaits && codeHere !== null ? [sliceWaitLine(pd, codeHere, branch) ?? ""] : [])].filter(Boolean).join(" ")
         : null;
       const notShared = sharedFirst !== null || refused.off === undefined ? null : planNotSharedByThis(pd);
       const committedHere = refused.off === undefined ? null
@@ -10686,7 +10716,7 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
   const parsed = parseBoltDag(dependencies);
   if (!parsed.ok) fail(`Cannot resolve Unit dependencies: ${parsed.reason}: ${parsed.detail}`);
   const likely = unitLikelyReposFrom(dependencies);
-  const skeleton = teamSkeletonOn(state) ? parsed.batches[0]?.[0] ?? null : null;
+  const skeleton = skeletonOf(state, parsed.batches);
   const done = completedUnits(state);
   const unitStages = unitMajorConstructionStageSlugs(getField(state, "Scope") ?? "", state, true);
   const files: Record<string, string | null> = {};
