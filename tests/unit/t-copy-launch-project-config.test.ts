@@ -752,9 +752,9 @@ test("the install guide names the two options with each copy tree's folder", () 
   const sentence = start >= 0 && end > start ? guide.slice(start, end) : undefined;
   expect(sentence, "the guide's copy-launch sentence").toBeDefined();
   expect(sentence).toContain("its own hooks and commands start Bun with two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`");
-  const folders = new Set(readdirSync(join(REPO_ROOT, "dist")).flatMap((tree) => {
-    const root = join(REPO_ROOT, "dist", tree);
-    return existsSync(root) ? readdirSync(root).filter((name) => name.startsWith(".") && existsSync(join(root, name, "tools", "aidlc-bunfig.toml"))) : [];
+  const folders = new Set(readdirSync(join(REPO_ROOT, "dist"), { withFileTypes: true }).filter((tree) => tree.isDirectory()).flatMap((tree) => {
+    const root = join(REPO_ROOT, "dist", tree.name);
+    return readdirSync(root).filter((name) => name.startsWith(".") && existsSync(join(root, name, "tools", "aidlc-bunfig.toml")));
   }));
   expect(folders.size).toBeGreaterThan(1);
   for (const folder of folders) expect(sentence).toContain(`\`${folder}\``);
