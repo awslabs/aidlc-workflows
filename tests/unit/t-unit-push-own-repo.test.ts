@@ -1286,6 +1286,53 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(alice, ["rev-parse", "--abbrev-ref", "refunds@{upstream}"])).toBe("origin/refunds");
   });
 
+  // A move past the Unit stages keeps them while one is open (main's rule): a
+  // team's Unit merged after it is recorded at the lead's next step, as the
+  // walk records it on a Unit stage, and the Unit stages read done once every
+  // Unit is.
+  test("after the lead moves on past the Unit stages, a team's merged Unit is recorded at the lead's next step, and every Unit done settles them", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const bea = cloneOf(home.remote, "bea");
+    builtHere(bea, "checkout-ui", "checkout.ts", "web");
+    const lead = { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-lead-moves" };
+    const said = (d: Record<string, unknown>): string => ((d.change_notices ?? []) as string[]).join(" ");
+    const moved = next(home.dir, lead, ["--stage", "build-and-test"]);
+    expect([moved.kind, moved.stage]).toEqual(["run-stage", "build-and-test"]);
+    expect(said(moved), JSON.stringify(moved).slice(0, 1500))
+      .toContain("Still open on main, and landing as they finish: checkout-ui (web); refunds (payments); reporting, not taken yet.");
+    expect(said(moved)).not.toContain("back but not recorded yet");
+    const status = (): string => run(UTILITY, ["status"], home.dir, lead).out;
+    expect(status()).not.toContain("skipped:");
+    mergeOnHost(home.remote, "refunds", "merge");
+    expect(status()).toContain("- refunds, payments space: built by alice, the repo merged, not recorded yet: the next step here records it");
+    // Recorded at the step, with Build and Test run on main as it is while the others are open: the question to bring
+    // main up to date waits until every Unit is done.
+    const recorded = next(home.dir, lead);
+    expect([recorded.kind, recorded.stage], JSON.stringify(recorded).slice(0, 1500)).toEqual(["run-stage", "build-and-test"]);
+    expect(said(recorded)).toContain("refunds is merged in the repo. Written on the plan.");
+    expect(said(recorded)).toContain("Build and Test runs on this checkout as it is, without refunds.");
+    expect(readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_MERGED" && auditBlockField(row.block, "Unit") === "refunds")).toHaveLength(1);
+    expect(said(next(home.dir, lead))).not.toContain("refunds is merged");
+    expect(JSON.stringify(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-alice-after" }))).toContain("Your refunds is merged.");
+    // The others, built, pushed and merged: the Unit stages read done.
+    expect(run(UNIT, ["push"], bea).status).toBe(0);
+    const carol = cloneOf(home.remote, "carol");
+    builtHere(carol, "reporting", "reporting.ts", "data");
+    expect(run(UNIT, ["push"], carol).status).toBe(0);
+    mergeOnHost(home.remote, "checkout-ui", "merge");
+    mergeOnHost(home.remote, "reporting", "merge");
+    const settled = next(home.dir, lead);
+    expect(said(settled), JSON.stringify(settled).slice(0, 1500)).toContain("checkout-ui is merged in the repo. Written on the plan.");
+    expect(String(settled.question)).toStartWith("Every Unit is merged, and your main does not have ");
+    const state = readFileSync(seededStateFile(home.dir), "utf-8");
+    for (const stage of ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"]) {
+      expect(state, stage).toMatch(new RegExp(`^- \\[x\\] ${stage} `, "m"));
+    }
+  });
+
   // In team work through the lead's plan a claim's owner is the space it was
   // taken in, and the default space is named by no word.
   test("the line of the Units still open names a Unit taken in the default space with no bracket, and one taken in a team's space with it", () => {

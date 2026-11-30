@@ -17,7 +17,7 @@ import { hooksHealthReadDir, readAuditShardEvents } from "../../dist/claude/.cla
 import { shellSingleQuote } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { pastUnitStages, teamMergeSeen } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { pullRequestHeadRefs } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
-import { AIDLC_SRC, fixtureIntentId8 } from "../harness/fixtures.ts";
+import { AIDLC_SRC, fixtureIntentId8, seededStateFile } from "../harness/fixtures.ts";
 import {
   bashLine,
   claimPayload,
@@ -1009,20 +1009,44 @@ describe("at the home", () => {
     expect(git(home.remote, ["ls-tree", "-r", "--name-only", "refunds"]).split("\n")).toContain("src/refunds.ts");
   });
 
-  test("a home moved on past the Unit stages records no Unit: the result stays on its claim, said once, and is recorded back on the Unit stages", () => {
+  test("a home moved on past the Unit stages, which the move keeps, records a team's merged Unit at its next step", () => {
     const { hosts, home, alice, record } = refundsTakenInClone();
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
-    // The lead moves the work on to Build and Test, skipping every Unit stage.
+    // The lead moves the work on to Build and Test; the Unit stages stay open for the teams.
     const jumped = run(JUMP, ["execute", "--target", "build-and-test", "--direction", "forward"], home.dir);
     expect(jumped.status, jumped.out).toBe(0);
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     mergeOnHost(hosts.billing, "refunds", "squash");
     // The board and status say where it is, read only, before any step records it.
-    const row = "not recorded yet: it is recorded once the work is back on Functional Design";
+    const row = "not recorded yet: the next step here records it and opens reporting";
     expect(run(ORCH, ["team-board"], home.dir).out).toMatch(new RegExp(`^- refunds, payments space: built by alice, .*${row}$`, "m"));
     expect(run(UTILITY, ["status"], home.dir).out).toMatch(new RegExp(`^- refunds, payments space: built by alice, .*${row}$`, "m"));
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-push-past-unit-stages" };
+    const step = next(home.dir, chat);
+    const said = (step.change_notices ?? []) as string[];
+    expect(said, JSON.stringify(step).slice(0, 1500)).toContain("refunds is merged in checkout-api and billing. Written on the plan.");
+    expect(said.join(" ")).not.toContain("back but not recorded yet");
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    expect(readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_MERGED").map((row) => row.block).join("\n")).toContain("refunds");
+  });
+
+  test("a home whose Unit stages were skipped when it moved on, as an earlier release's move left them, keeps the result on its claim, said once, and records it back on the Unit stages", () => {
+    const { hosts, home, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    // An earlier release skipped every Unit stage on that move.
+    const state = seededStateFile(home.dir);
+    writeFileSync(state, readFileSync(state, "utf-8")
+      .replace(/^- \[[-? ]\] (functional-design|nfr-requirements|nfr-design|infrastructure-design|code-generation) /gm, "- [S] $1 "));
+    const jumped = run(JUMP, ["execute", "--target", "build-and-test", "--direction", "forward"], home.dir);
+    expect(jumped.status, jumped.out).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    const row = "not recorded yet: it is recorded once the work is back on Functional Design";
+    expect(run(ORCH, ["team-board"], home.dir).out).toMatch(new RegExp(`^- refunds, payments space: built by alice, .*${row}$`, "m"));
+    expect(run(UTILITY, ["status"], home.dir).out).toMatch(new RegExp(`^- refunds, payments space: built by alice, .*${row}$`, "m"));
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-push-past-skipped-stages" };
     const step = next(home.dir, chat);
     const said = ((step.change_notices ?? []) as string[]).filter((line) => line.startsWith("refunds (from alice) is back but not recorded yet"));
     expect(said, JSON.stringify(step)).toEqual([
@@ -1040,9 +1064,9 @@ describe("at the home", () => {
     expect(readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_MERGED").map((row) => row.block).join("\n")).toContain("refunds");
   });
 
-  // The lead's laptop: a fresh clone of the home holds no copy of the teams' records (a plain clone brings none),
-  // and past the Unit stages the look that says a result back runs there all the same, at the stage's own step.
-  test("a fresh clone of the home past the Unit stages says the result a team sent back", () => {
+  // The lead's laptop: a fresh clone of the home that does not lead the work. Past Unit stages a move kept, the
+  // lead's checkout records a team's result at its next step, and this one neither records nor says it.
+  test("a fresh clone of the home that does not lead the work, past the Unit stages a move kept, records a team's result nowhere and says nothing of it", () => {
     const { home, alice, record } = refundsTakenInClone();
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
@@ -1055,8 +1079,8 @@ describe("at the home", () => {
     const picked = run(join(AIDLC_SRC, "tools", "aidlc.ts"), ["engine", "intent", "switch", HOME_RECORD], laptop);
     expect(picked.status, picked.out).toBe(0);
     const step = next(laptop, { ...ENV, AIDLC_SESSION_OVERRIDE: "lead-laptop-past-unit-stages" });
-    const said = ((step.change_notices ?? []) as string[]).filter((line) => line.startsWith("refunds (from alice) is back but not recorded yet"));
-    expect(said, JSON.stringify(step).slice(0, 800)).toHaveLength(1);
+    expect(JSON.stringify(step), JSON.stringify(step).slice(0, 800)).not.toContain("back but not recorded yet");
+    expect(readAuditShardEvents(laptop).filter((row) => row.event === "UNIT_MERGED")).toEqual([]);
   });
 
   test("the way back named is the Unit stage the work left from, and a home still on the Unit stages is not past them", () => {
