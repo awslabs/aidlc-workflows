@@ -968,6 +968,14 @@ describe("t304 copied projection configuration", () => {
       expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
     }
 
+    // A certificate file that is not there: no connection was tried, so the line does not say it could not connect.
+    const noCa = await runCopiedAsync(project, [...args, "--ca-bundle", join(temp("aidlc-t304-no-ca-"), "missing-ca.pem")], {
+      env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" },
+    });
+    expect(noCa.status).toBe(3);
+    expect(noCa.stdout).toContain(`${lead} AI-DLC couldn't download ${OTHER_VERSION}: the download didn't work.\n${byHand("http://127.0.0.1:9")}\n`);
+    expect(noCa.stdout).not.toContain("couldn't connect");
+
     // A site with no such release: the by-hand line would send them to the same site.
     const missing = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not found", { status: 404 }) });
     try {
