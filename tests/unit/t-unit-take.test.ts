@@ -588,11 +588,16 @@ describe("a team member's clone of the home's workspace", () => {
   });
 
   // A Unit another teammate pushed, seen from a clone with no build of it: where this clone has the Unit's
-  // repositories, the merge is read and said; where it has none, the row stays as it is.
-  test("a Unit someone else pushed, seen from another clone: waiting to be merged, then merged, where the clone can read it", () => {
+  // repositories, the merge is read and said; where it has none, the push alone, true either way.
+  test("a Unit someone else pushed, seen from another clone: waiting to be merged, then merged, where the clone can read it; pushed, where it cannot", () => {
     const { home, alice, record } = refundsTakenHere();
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const pushedOnly = " alice built refunds in the payments space and has pushed it. ";
+    const dana = cloneOf(home.remote, "dana");
+    inSpace(dana, "data");
+    const unreadBefore = next(dana);
+    expect(offerText(String(unreadBefore.question ?? unreadBefore.narration))).toContain(pushedOnly);
     const erin = cloneOf(home.remote, "erin");
     for (const repo of ["checkout-api", "billing"]) cloneCode(home.hosts[repo], erin, repo, "erin");
     const waiting = offerText(String(next(erin, { ...ENV, AIDLC_SESSION_OVERRIDE: "erin-pushed" }).question));
@@ -603,11 +608,12 @@ describe("a team member's clone of the home's workspace", () => {
     const merged = offerText(String(next(erin, { ...ENV, AIDLC_SESSION_OVERRIDE: "erin-merged" }).question));
     expect(merged).toContain(" refunds is merged (alice built it in the payments space).");
     expect(merged).not.toContain("alice is building refunds");
-    // A clone with none of the Unit's repositories cannot read the merge: its row is as before.
-    const dana = cloneOf(home.remote, "dana");
-    inSpace(dana, "data");
-    const unread = next(dana);
-    expect(offerText(String(unread.question ?? unread.narration))).toContain(" alice is building refunds in the payments space.");
+    // A clone with none of the Unit's repositories cannot read the merge: the same push alone after it too.
+    const unreadAfter = next(dana, { ...ENV, AIDLC_SESSION_OVERRIDE: "dana-after-merge" });
+    const after = offerText(String(unreadAfter.question ?? unreadAfter.narration));
+    expect(after).toContain(pushedOnly);
+    expect(after).not.toContain("alice is building refunds");
+    expect(after).not.toContain("waiting to be merged");
   });
 
   // Both Units it waits on pushed, each by its own taker: the early start is built on both branches.
