@@ -116,6 +116,7 @@ import {
   saveComposedScope,
   memoryDirFor,
   recompileForRuleFiles,
+  ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
   stageGraphDrift,
   type GraphStage,
@@ -6902,6 +6903,25 @@ export async function collectDoctorReport(
       label: "Orphan stage files: check failed",
       fix: errorMessage(e),
     });
+  }
+
+  // A rule file in the project that some stages are not handed, because the
+  // graph was compiled before the file was there. Its own try: loadRules throws
+  // on a rule file it cannot read, which the "Rule drift" row already reports.
+  try {
+    const names = ruleFilesNotHanded().map(({ path }) => path.slice(path.indexOf("/memory/") + "/memory/".length));
+    if (names.length > 0) {
+      const one = names.length === 1;
+      const files = one ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+      results.push({
+        pass: true,
+        severity: "warn",
+        label: `Some of AI-DLC's stages are working without ${files} (in aidlc/spaces/default/memory/), so the work in those stages won't follow the rules in ${one ? "it" : "them"}: AI-DLC has not picked ${one ? "it" : "them"} up since ${one ? "it was" : "they were"} added.`,
+        fix: `run \`${aidlcToolInvocation("graph")} compile\` in this project's folder; from the next stage on, the work follows ${one ? "it" : "them"}.`,
+      });
+    }
+  } catch {
+    // No row: the "Rule drift" row says what could not be read.
   }
 
   // Scope validation — run validateScope over all 11 scopes, tally errors
