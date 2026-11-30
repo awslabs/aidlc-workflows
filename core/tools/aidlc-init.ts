@@ -137,6 +137,7 @@ import {
   materializeComposedScopeIdentities,
   __resetGraphCache,
   memoryDirFor,
+  teamRuleFolders,
 } from "./aidlc-graph.ts";
 import {
   _resetHarnessDataForTests,
@@ -7639,7 +7640,9 @@ function prepareRefreshSource(
       emptiedSidecars.add(rel);
     }
     resetProjectionCaches();
-    const compiled = compileStageGraph();
+    // A copy runtime leaves the team's own rule files out of this staged tree,
+    // so the compile names the project's, as every stage reads them.
+    const compiled = compileStageGraph({ teamFolders: teamRuleFolders(projectDir) });
     writeFileSync(process.env.AIDLC_STAGE_GRAPH, compiled.json);
     writeFileSync(stagedGrid, compiled.gridJson);
     resetProjectionCaches();
