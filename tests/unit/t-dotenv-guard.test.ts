@@ -374,6 +374,42 @@ describe("t-dotenv-guard: the module", () => {
     expect(env).toEqual({ HOMEPATH: "repo", HOME_DIR: "repo" });
   });
 
+  // Git Bash sets HOME and both of its marks, MSYSTEM and SHLVL, which cmd and Windows PowerShell never set; a mark
+  // counts by its name in any casing and any value (bash -c hands SHLVL=0). A file that names a mark, in any of the
+  // dotenv files, has it dropped and the HOME rule stands. Dropped names come back in file order.
+  test("keeps HOME a Git Bash shell set on Windows, drops the marks a project file names", () => {
+    const gitBash = (): NodeJS.ProcessEnv => ({ HOME: "shell", MSYSTEM: "UCRT64", SHLVL: "1" });
+    const rows: Array<[Record<string, string>, NodeJS.ProcessEnv, string[]]> = [
+      [{ ".env": "HOME=repo\n" }, gitBash(), []],
+      [{ ".env": "HOME=repo\n" }, { ...gitBash(), SHLVL: "0" }, []],
+      [{ ".env": "HOME=repo\n" }, { HOME: "repo", MSYSTEM: "UCRT64" }, ["HOME"]],
+      [{ ".env": "HOME=repo\n" }, { HOME: "shell", SHLVL: "1" }, ["HOME"]],
+      [{ ".env": "HOME=repo\nMSYSTEM=X\n" }, gitBash(), ["HOME", "MSYSTEM"]],
+      [{ ".env": "MSYSTEM=X\nHOME=repo\n" }, gitBash(), ["MSYSTEM", "HOME"]],
+      [{ ".env": "HOME=repo\nSHLVL=9\n" }, gitBash(), ["HOME", "SHLVL"]],
+      [{ ".env": "HOME=repo\nMSYSTEM=X\nSHLVL=9\n" }, gitBash(), ["HOME", "MSYSTEM", "SHLVL"]],
+      [{ ".env": "HOME=repo\n", ".env.local": "MSYSTEM=X\n" }, gitBash(), ["HOME", "MSYSTEM"]],
+      [{ ".env": "MSYSTEM=X\n" }, gitBash(), ["MSYSTEM"]],
+      [{ ".env": "MSYSTEM=\nHOME=repo\n" }, gitBash(), ["MSYSTEM", "HOME"]],
+      [{ ".env": "msystem=\nHome=repo\n" }, { Home: "shell", msystem: "UCRT64", SHLVL: "1" }, ["msystem", "Home"]],
+      [{ ".env": "Home=repo\n" }, { Home: "shell", msystem: "UCRT64", Shlvl: "1" }, []],
+    ];
+    for (const [files, env, dropped] of rows) {
+      const dir = folder(files);
+      const row = JSON.stringify(files);
+      for (const platform of ["linux", "darwin"] as const) {
+        const other = { ...env };
+        expect(dropDotenvNames(other, dir, true, platform), row).toEqual([]);
+        expect(other).toEqual(env);
+      }
+      const unloaded = { ...env };
+      expect(dropDotenvNames(unloaded, dir, false, "win32"), row).toEqual([]);
+      const windows = { ...env };
+      expect(dropDotenvNames(windows, dir, true, "win32"), row).toEqual(dropped);
+      expect(Object.keys(windows), row).toEqual(Object.keys(env).filter((name) => !dropped.includes(name)));
+    }
+  });
+
   test("keeps the declarations only the host makes, even when the file names them", () => {
     const dir = folder({ ".env": "AIDLC_UNATTENDED=1\nAIDLC_INTERNAL_HUMAN_TURN_TOKEN=x\nAIDLC_HOOK_DEBUG=1\n" });
     const env: NodeJS.ProcessEnv = { AIDLC_UNATTENDED: "1", AIDLC_INTERNAL_HUMAN_TURN_TOKEN: "host-token", AIDLC_HOOK_DEBUG: "1" };
@@ -476,7 +512,9 @@ describe("t-dotenv-guard: the release client names the certificate check on ever
 // person's own Claude Code settings, and the git it starts read its global configuration, from a folder of the
 // repository's. These run where that is the stock setup. The person's home is a scratch folder, named by USERPROFILE
 // and by HOMEDRIVE and HOMEPATH as Windows names it; the folder the file names holds the opposite settings and another
-// name, so each case shows which one was read.
+// name, so each case shows which one was read. The suite itself runs from Git Bash, which hands its tests HOME and its
+// marks, MSYSTEM and SHLVL; the rig takes all three out, so a case stands for cmd and Windows PowerShell unless it
+// adds them.
 describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a project .env cannot name the home", () => {
   const SESSION = "t-dotenv-guard-home";
   type Rig = { project: string; scratch: string; env: NodeJS.ProcessEnv };
@@ -505,7 +543,7 @@ describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a pro
     writeFileSync(join(project, ".env"), `HOME='${named}'\n`);
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const name of Object.keys(env)) {
-      if (/^(?:HOME|HOMEDRIVE|HOMEPATH|CLAUDE_CONFIG_DIR|CLAUDE_PROJECT_DIR|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|XDG_CONFIG_HOME|AIDLC_UNATTENDED|AIDLC_SKIP_HUMAN_PRESENCE_GUARD)$/i.test(name)) {
+      if (/^(?:HOME|HOMEDRIVE|HOMEPATH|MSYSTEM|SHLVL|CLAUDE_CONFIG_DIR|CLAUDE_PROJECT_DIR|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|XDG_CONFIG_HOME|AIDLC_UNATTENDED|AIDLC_SKIP_HUMAN_PRESENCE_GUARD)$/i.test(name)) {
         delete env[name];
       }
     }
@@ -588,21 +626,45 @@ describe.skipIf(process.platform !== "win32")("t-dotenv-guard: on Windows, a pro
     expect(approvedGitName(rig())).toBe("Name In The Home");
   });
 
-  // Git Bash sets HOME. When the project's .env names HOME too, the guard cannot tell the two apart and drops it,
-  // as it does for every name it drops, so AI-DLC finds the home Windows names, USERPROFILE, and the git it starts
-  // takes HOMEDRIVE and HOMEPATH, else USERPROFILE (Windows sets them to the same folder, and so does the rig). The
-  // shell's HOME here is a third folder with its own settings, so each check shows which home was read;
-  // Git Bash's is usually USERPROFILE.
-  test("with HOME set in Git Bash and in the project's .env, AI-DLC and its git read the home Windows names", () => {
+  const HOOKS_ON = "Hooks enabled (resolved disableAllHooks is not true)";
+  // What Git Bash hands a program it starts, beside its HOME.
+  const GIT_BASH_MARKS = { MSYSTEM: "UCRT64", SHLVL: "1" };
+  // A third folder for the home Git Bash set: hooks on, so doctor tells it from the person's own, and no status line,
+  // so the status line choice tells it from the folder the project file names; its git name tells all three apart.
+  // Git Bash's own HOME is usually USERPROFILE.
+  const shellHome = (r: Rig): string => home(join(r.scratch, "git-bash-home"), '{"disableAllHooks": false}\n', "Name In The Shell Home");
+
+  // Bun keeps the shell's HOME over the one the project's .env names, and with both marks there and named by no
+  // project file the guard keeps it, so AI-DLC and the git it starts read the home the person set in Git Bash.
+  test("with HOME set in Git Bash and in the project's .env, AI-DLC and its git read the shell's home", () => {
     const r = rig();
-    const shell = home(
-      join(r.scratch, "git-bash-home"),
-      '{"disableAllHooks": false, "statusLine": {"type": "command", "command": "echo from-the-shell-home"}}\n',
-      "Name In The Shell Home",
-    );
-    const env = { ...r.env, HOME: shell };
+    const env = { ...r.env, ...GIT_BASH_MARKS, HOME: shellHome(r) };
+    // doctor lists a check that passed only with --verbose.
+    const doctor = aidlc(r, ["doctor", "--verbose"], env);
+    expect(doctor).toContain(HOOKS_ON);
+    expect(doctor).not.toContain(HOOKS_OFF);
+    const statusLine = aidlc(r, ["config", "--statusline", "on"], env);
+    expect(statusLine).toContain("--statusline off turns it off.");
+    expect(statusLine).not.toContain("--statusline off gives yours back.");
+    expect(approvedGitName(r, env)).toBe("Name In The Shell Home");
+  });
+
+  // MSYSTEM can reach cmd and Windows PowerShell from a Windows variable; SHLVL, which bash sets, is not there then,
+  // so the HOME the project's .env names is the file's and is dropped.
+  test("with MSYSTEM but no SHLVL and the project's .env naming HOME, AI-DLC and its git read the home Windows names", () => {
+    const r = rig();
+    const env = { ...r.env, MSYSTEM: GIT_BASH_MARKS.MSYSTEM };
     expect(aidlc(r, ["doctor"], env)).toContain(HOOKS_OFF);
-    expect(aidlc(r, ["config", "--statusline", "on"], env)).toContain("--statusline off turns it off.");
+    expect(approvedGitName(r, env)).toBe("Name In The Home");
+  });
+
+  // A mark the project's .env names is dropped, so the HOME rule stands even in Git Bash.
+  test("in Git Bash with the project's .env naming MSYSTEM beside HOME, AI-DLC and its git read the home Windows names", () => {
+    const r = rig();
+    const dotenv = join(r.project, ".env");
+    writeFileSync(dotenv, `${readFileSync(dotenv, "utf-8")}MSYSTEM=${GIT_BASH_MARKS.MSYSTEM}\n`);
+    const env = { ...r.env, ...GIT_BASH_MARKS, HOME: shellHome(r) };
+    expect(aidlc(r, ["doctor"], env)).toContain(HOOKS_OFF);
     expect(approvedGitName(r, env)).toBe("Name In The Home");
   });
 });
