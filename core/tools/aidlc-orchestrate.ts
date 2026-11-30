@@ -11270,7 +11270,7 @@ function transportRunStage(
   if (!isReadOnlyEngineProbe()) {
     phaseRulesAdded = phaseRulesAddedLine(space, restoreSpacePhaseRules(entries, memoryDirFor(projectDir, space)));
   }
-  const loaded = readRuleBundle(entries);
+  const loaded = readRuleBundle(entries, route.node.name);
   if (loaded.error) return errorDirective(loaded.error);
 
   directive.rules_in_context = [

@@ -44,6 +44,7 @@ import {
 } from "../../scripts/agent-knowledge.ts";
 import { appendAuditEntry } from "../../core/tools/aidlc-audit.ts";
 import { validateDirective } from "../../core/tools/aidlc-directive.ts";
+import { readRuleBundle } from "../../core/tools/aidlc-steering.ts";
 import { withoutCommentBlocks } from "../../core/tools/aidlc-markdown.ts";
 import {
   stageValidationAuditFields,
@@ -1677,6 +1678,18 @@ describe("t248 deterministic steering delivery", () => {
     },
   );
 
+  test("read with no stage in hand, a missing rules file's line names no stage", () => {
+    const proj = project();
+    const rel = "aidlc/spaces/default/memory/org.md";
+    rmSync(join(proj, rel));
+    const { error } = readRuleBundle([{ rel, abs: join(proj, rel) }]);
+    expect(error).toBe(
+      `AI-DLC can't go on: its rules file ${rel} is missing from this project. To put it back: \`git checkout -- ${rel}\` ` +
+        `if it was committed on this branch, or \`git checkout <the other branch> -- ${rel}\` if your team keeps it on ` +
+        "another branch. Then type /aidlc to carry on.",
+    );
+  });
+
   // A native install names config for the tool the person is in, filled in from the running tool's own name.
   test.each([["claude", ".claude", "/aidlc"], ["codex", ".codex", "$aidlc"]] as const)(
     "natively on %s, a missing rules file names that tool's config command",
@@ -1718,7 +1731,9 @@ describe("t248 deterministic steering delivery", () => {
     );
 
     expect(result.code).toBe(2);
-    expect(result.stderr).toContain("Cannot load required stage rule");
+    expect(result.stderr).toContain(
+      "AI-DLC can't go on with User Stories: its rules file aidlc/spaces/default/memory/org.md is missing from this project.",
+    );
     expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
   });
 
@@ -1735,9 +1750,8 @@ describe("t248 deterministic steering delivery", () => {
       "intent-capture",
     ]).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Cannot load required stage rule");
+    expect(result.message).toContain("AI-DLC can't go on with Intent Capture & Framing: it can't read its rules file");
     expect(result.message).toContain("UTF-8");
-    expect(result.message).toContain("The stage has not started");
   });
 
   test("active-space paths and delivered content name the same files", () => {
