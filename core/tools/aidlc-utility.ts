@@ -3019,6 +3019,9 @@ export type DoctorCheck = {
   severity?: "warn";
   label: string;
   fix?: string;
+  // The label the shared `doctor --export` report carries instead, for a row
+  // whose live label names something outside this project.
+  exportLabel?: string;
 };
 
 type DoctorParkedAttempt = {
@@ -4263,12 +4266,14 @@ export async function collectDoctorReport(
 
     const pinsPath = join(installRoot(), "pins.json");
     let stalePins: string[] = [];
+    let malformedPins = false;
     try {
       const pins = existsSync(pinsPath)
         ? JSON.parse(readFileSync(pinsPath, "utf-8")) as Record<string, unknown>
         : {};
       stalePins = Object.keys(pins).filter((path) => !existsSync(path)).sort();
     } catch {
+      malformedPins = true;
       stalePins = ["<malformed pins.json>"];
     }
     results.push({
@@ -4278,6 +4283,11 @@ export async function collectDoctorReport(
         ? "Project pin registry: no stale registrations"
         : `Project pin registry: stale registrations: ${stalePins.join(", ")}`,
       fix: "run a pinned command from the moved project to self-heal its registration",
+      // The registrations are other projects on this machine: the shared
+      // report counts them and leaves their folders out.
+      ...(stalePins.length > 0 && !malformedPins
+        ? { exportLabel: `Project pin registry: ${stalePins.length} stale registration(s)` }
+        : {}),
     });
 
     if (compiled) {
