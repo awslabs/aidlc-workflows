@@ -368,8 +368,8 @@ describe("a copied project's stages are handed the team's rule files", () => {
     const result = engine(project, "claude", ["orchestrate", "next"], chatEnv(env, project, CHAT_A));
     const step = JSON.parse(result.stdout.trim()) as { kind: string; message?: string };
     expect(step.kind, result.out).toBe("error");
-    expect(step.message).toContain('Cannot load required stage rule "aidlc/spaces/default/memory/team.md"');
-    expect(step.message).toContain("Put the file back (for example `git checkout -- aidlc/spaces/default/memory/team.md` when the project tracks it)");
+    expect(step.message).toContain("its rules file aidlc/spaces/default/memory/team.md is missing from this project.");
+    expect(step.message).toContain("To put it back: `git checkout -- aidlc/spaces/default/memory/team.md` if it was committed on this branch");
   });
 
   // A work record and neither file: the state an earlier release's move of a
