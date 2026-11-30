@@ -46,6 +46,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import {
   cpSync,
@@ -82,6 +83,7 @@ import type {
   GraphStageLite,
 } from "../../dist/claude/.claude/tools/aidlc-doctor-bundle.ts";
 import { classifyTerminalCommand } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { readTarGz } from "../../dist/claude/.claude/tools/aidlc-archive.ts";
 import { aidlcToolInvocation } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -175,12 +177,12 @@ interface ExportRun {
   archivePath: string | null;
 }
 
-function runExport(proj: string, tool: string = UTIL): ExportRun {
+function runExport(proj: string, tool: string = UTIL, env: Record<string, string> = {}): ExportRun {
   const outDir = join(proj, "out");
   const res = spawnSync(
     BUN,
     [tool, "doctor", "--export", "--project-dir", proj, "--output", outDir],
-    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env } },
+    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env, ...env } },
   );
   let bundleDir: string | null = null;
   let archivePath: string | null = null;
@@ -204,7 +206,15 @@ function runExport(proj: string, tool: string = UTIL): ExportRun {
   };
 }
 
-/** Every regular file under a directory tree (absolute paths). */
+/** Every file member of the export archive, as one text. */
+function archiveText(archivePath: string): string {
+  return readTarGz(archivePath)
+    .filter((e) => e.type === "file")
+    .map((e) => e.data.toString("utf-8"))
+    .join("\n");
+}
+
+/** Every file under a directory tree (absolute paths). */
 function walkFiles(dir: string): string[] {
   const out: string[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -232,15 +242,11 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
       }
     }
 
-    // (b) The packaged .tar.gz is clean too (extract every member to stdout).
-    if (archivePath) {
-      const extracted = spawnSync("tar", ["-xzOf", archivePath], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
-      expect(extracted.status).toBe(0);
-      for (const c of canaries) {
-        expect(extracted.stdout, `${c} leaked into the archive`).not.toContain(c);
-      }
-    } else {
-      expect(out).toContain("Archiving is unavailable on this system.");
+    // (b) The packaged .tar.gz is clean too (every member's bytes).
+    expect(archivePath, out).not.toBeNull();
+    const extracted = archiveText(archivePath!);
+    for (const c of canaries) {
+      expect(extracted, `${c} leaked into the archive`).not.toContain(c);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -996,15 +1002,10 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
       );
     }
     // (b) The archive is clean too.
-    if (archivePath) {
-      const extracted = spawnSync("tar", ["-xzOf", archivePath], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
-      expect(extracted.status).toBe(0);
-      expect(extracted.stdout, `${SYMLINK_SECRET} leaked into the archive`).not.toContain(
-        SYMLINK_SECRET,
-      );
-    } else {
-      expect(out).toContain("Archiving is unavailable on this system.");
-    }
+    expect(archivePath, out).not.toBeNull();
+    expect(archiveText(archivePath!), `${SYMLINK_SECRET} leaked into the archive`).not.toContain(
+      SYMLINK_SECRET,
+    );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("11: CUSTOM-IDENTIFIER CANARY — a non-core stage slug is hashed, never emitted raw (Arden #2)", () => {
@@ -1573,5 +1574,70 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(() => JSON.parse(reportRaw), "report.json no longer parses").not.toThrow();
     // And the secret is actually gone, not merely syntactically intact.
     expect(normalizedRaw).not.toContain("abcdef123456");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  test("38: the archive's entries carry no user or group name and keep owner-only modes", () => {
+    const proj = freshProject();
+    seedCanaryIntent(proj);
+    const { bundleDir, archivePath, out } = runExport(proj);
+    expect(archivePath, out).not.toBeNull();
+    const tar = gunzipSync(readFileSync(archivePath!));
+    const top = bundleDir!.split(/[\\/]/).pop()!;
+    const field = (h: Buffer, start: number, length: number): string =>
+      h.subarray(start, start + length).toString("utf-8").replace(/\0.*$/s, "").trim();
+    const seen: string[] = [];
+    for (let offset = 0; offset + 512 <= tar.length;) {
+      const h = tar.subarray(offset, offset + 512);
+      if (h.every((b) => b === 0)) break;
+      const name = field(h, 0, 100);
+      const prefix = field(h, 345, 155);
+      const path = prefix ? `${prefix}/${name}` : name;
+      const type = String.fromCharCode(h[156]);
+      seen.push(path);
+      expect(field(h, 265, 32), `user name in ${path}`).toBe("");
+      expect(field(h, 297, 32), `group name in ${path}`).toBe("");
+      expect(Number.parseInt(field(h, 108, 8) || "0", 8), `uid of ${path}`).toBe(0);
+      expect(Number.parseInt(field(h, 116, 8) || "0", 8), `gid of ${path}`).toBe(0);
+      expect(Number.parseInt(field(h, 100, 8), 8), `mode of ${path}`).toBe(type === "5" ? 0o700 : 0o600);
+      const size = Number.parseInt(field(h, 124, 12) || "0", 8);
+      offset += 512 + Math.ceil(size / 512) * 512;
+    }
+    expect(seen.sort()).toEqual(
+      [top, `${top}/evidence`, `${top}/evidence/normalized.json`, `${top}/manifest.json`, `${top}/report.json`, `${top}/report.md`].sort(),
+    );
+    for (const e of readTarGz(archivePath!).filter((x) => x.type === "file")) {
+      expect(e.data.toString("utf-8"), e.path).toBe(readFileSync(join(bundleDir!, e.path.slice(top.length + 1)), "utf-8"));
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("39: the shared report counts stale pin registrations and leaves other projects' folders out", () => {
+    const proj = freshProject();
+    const installRoot = join(proj, "zz-install-root");
+    mkdirSync(installRoot, { recursive: true });
+    writeFileSync(join(installRoot, "active-version"), "2.11.5\n", "utf-8");
+    const others = [
+      join(homedir(), "zz-moved-away", "orchid-ledger"),
+      join(proj, "zz-gone", "quartz-planner"),
+      join(proj, "zz-gone", "saffron-kiosk"),
+    ];
+    writeFileSync(join(installRoot, "pins.json"), JSON.stringify(Object.fromEntries(others.map((p) => [p, "2.11.5"]))), "utf-8");
+    const { bundleDir, archivePath, out } = runExport(proj, UTIL, { AIDLC_INSTALL_ROOT: installRoot });
+    expect(bundleDir, out).not.toBeNull();
+    // The person at the terminal still sees which registrations to heal.
+    expect(out).toContain(`Project pin registry: stale registrations: ${others.slice().sort().join(", ")}`);
+    const report = JSON.parse(readFileSync(join(bundleDir!, "report.json"), "utf-8")) as { findings: { id: string; summary: string }[] };
+    expect(report.findings.find((f) => f.id === "project-pin-registry")?.summary).toBe("Project pin registry: 3 stale registration(s)");
+    expect(readFileSync(join(bundleDir!, "report.md"), "utf-8")).toContain("Project pin registry: 3 stale registration(s)");
+    const shared = [...walkFiles(bundleDir!).map((f) => readFileSync(f, "utf-8")), archiveText(archivePath!)];
+    for (const name of ["zz-moved-away", "orchid-ledger", "quartz-planner", "saffron-kiosk"]) {
+      for (const body of shared) expect(body, `${name} leaked into the export`).not.toContain(name);
+    }
+
+    writeFileSync(join(installRoot, "pins.json"), "{not json", "utf-8");
+    const malformed = runExport(freshProject(), UTIL, { AIDLC_INSTALL_ROOT: installRoot });
+    expect(malformed.bundleDir, malformed.out).not.toBeNull();
+    const malformedReport = JSON.parse(readFileSync(join(malformed.bundleDir!, "report.json"), "utf-8")) as { findings: { id: string; summary: string }[] };
+    expect(malformedReport.findings.find((f) => f.id === "project-pin-registry")?.summary).toBe(
+      "Project pin registry: stale registrations: <malformed pins.json>",
+    );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

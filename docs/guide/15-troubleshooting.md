@@ -1068,7 +1068,7 @@ maintainer to look, run:
 
 This runs a fresh `--doctor` pass, then writes a small, **redacted** diagnostic
 report to `aidlc/diagnostics/` (override with `--output <dir>`). It packages
-a timestamped `.tar.gz` when a system `tar` is available; otherwise it keeps the
+a timestamped `.tar.gz`; if the archive cannot be written, it keeps the
 report directory and tells you to compress it yourself. Share that archive (or
 directory) — it carries the diagnosis and redacted evidence, **not your work
 product**. No workspace source, raw state/audit/runtime-graph files, or
