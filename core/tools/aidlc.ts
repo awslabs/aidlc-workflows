@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CONFIG_SECTIONS,
@@ -33,6 +33,9 @@ import {
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import {
   aidlcInvocation,
+  bunLaunchFlags,
+  LAUNCHED_WITHOUT_CONFIG_ENV,
+  launchedWithConfig,
   discoverProjectHarnesses,
   enclosingProjectDir,
   isCompiledExecutable,
@@ -42,6 +45,7 @@ import {
   keepRuntimeHarnessPin,
   pinRuntimeHarness,
   resolveHarnessPath,
+  resolveSkillsPath,
   runtimeHarnessDir,
   hookSessionProjectDir,
   moduleProjectDir,
@@ -73,7 +77,7 @@ type HelpSection = {
 };
 
 type CustomRoute = "workspace" | "config" | "plugin" | "gen";
-type RouteOnly = "hook" | "statusline" | "adapter" | "tool-passthrough";
+type RouteOnly = "hook" | "statusline" | "adapter" | "tool-passthrough" | "issue-report";
 type Visibility = "public" | "hidden" | "legacy";
 type RouteNamespace = RouteNamespaceName;
 type ProjectRequirement = "none" | "optional" | "required";
@@ -1187,6 +1191,25 @@ export const ROUTES: readonly Route[] = [
     ],
   },
   {
+    // The issue report's steps, each the skill's script of that name (issueReportScript), run in this process.
+    // Doctor's policy for the project and the install, so a report is made wherever doctor runs; the doctor run
+    // collect starts has doctor's own.
+    id: "issue-report",
+    namespace: "engine",
+    group: "issue-report",
+    kind: "routing-only",
+    classification: "routing-only",
+    verbs: ["collect", "set-version", "hide", "cover", "check", "finish"],
+    routeOnly: "issue-report",
+    visibility: "hidden",
+    projectRequirement: "optional",
+    pinPolicy: "active",
+    networkPolicy: "forbidden",
+    mutationScope: "project",
+    outputModes: ["human", "quiet", "json"],
+    all: ["collect|set-version|hide|cover|check|finish [the step's own flags]"],
+  },
+  {
     id: "hook",
     group: "hook",
     kind: "routing-only",
@@ -1232,6 +1255,7 @@ export type Action =
   | { type: "statusline"; path: string; projectDir?: string }
   | { type: "adapter"; harness: AdapterHarness; target: string; extraArgs: string[]; path: string; projectDir?: string }
   | { type: "sensor-script-file"; id: string; args: string[]; projectDir?: string }
+  | { type: "issue-report"; step: string; args: string[]; path: string }
   | { type: "version"; json: boolean; projectDir?: string }
   | { type: "stub"; message: string; code: number }
   | { type: "help"; scope: "human" | "engine" | "system" | "all" | "config" }
@@ -1317,13 +1341,18 @@ function kasAdapter(action: Extract<Action, { type: "adapter" }>): boolean {
 // directory from the environment, so the packaged path counts only when each is
 // one directory inside the executable's runtime/ tree. Anything else resolves
 // to no file, which the callers report as not available.
-function packagedHookPath(file: string, runtimeLeaf: string, harness?: AdapterHarness): string {
+function packagedHarnessRoot(runtimeLeaf: string, harness?: AdapterHarness): string {
   const runtimeDir = join(dirname(process.execPath), "runtime");
   const distributionRoot = packagedDistributionRoot(runtimeLeaf, harness);
   const harnessRoot = join(distributionRoot, runtimeLeaf);
   return dirname(distributionRoot) === runtimeDir && dirname(harnessRoot) === distributionRoot
-    ? join(harnessRoot, "hooks", file)
+    ? harnessRoot
     : "";
+}
+
+function packagedHookPath(file: string, runtimeLeaf: string, harness?: AdapterHarness): string {
+  const harnessRoot = packagedHarnessRoot(runtimeLeaf, harness);
+  return harnessRoot ? join(harnessRoot, "hooks", file) : "";
 }
 
 // The compiled engine runs only the hook and adapter files packaged beside its
@@ -1366,6 +1395,26 @@ export function resolveHookPath(
   }
   const candidates = [moduleRelative, ...installed, executableRelative];
   return candidates.find((candidate) => existsSync(candidate)) ?? moduleRelative;
+}
+
+// A step of the issue report, by the split resolveHookPath makes: the compiled engine runs the skill's script
+// packaged beside its executable, never the project's copy, so a changed copy in the project never runs in its
+// place; a Bun dispatcher (the copy channel, a source checkout) runs its own tree's.
+// resolveSkillsPath says where a tree keeps its skills. resolveHarnessRoot lets two runtime-root variables win,
+// which a host's project settings can set, so a path outside the packaged tree is no script. "" is no script.
+function issueReportScript(step: string, compiled = isCompiledExecutable()): string {
+  const segments = ["aidlc-issue-report", "scripts", `${step}.ts`];
+  if (!compiled) return resolveSkillsPath(segments);
+  const harnessRoot = packagedHarnessRoot(runtimeHarnessDir());
+  if (!harnessRoot) return "";
+  const distributionRoot = dirname(harnessRoot);
+  const path = resolveSkillsPath(segments, {
+    projectDir: distributionRoot,
+    harnessDir: basename(harnessRoot),
+    distribution: basename(distributionRoot),
+  });
+  const inside = relative(distributionRoot, path);
+  return inside && !inside.startsWith("..") && !isAbsolute(inside) ? path : "";
 }
 
 function routeForms(route: Route): string[] {
@@ -2117,6 +2166,13 @@ function handleCustom(route: Route, argv: string[]): Action {
 }
 
 function handleRouteOnly(route: Route, argv: string[]): Action {
+  if (route.routeOnly === "issue-report") {
+    const [noun, step, ...args] = argv;
+    // A step's own `--help` would start a whole collection: collect reads no such flag.
+    if ([step, args[0]].some((word) => word === "--help" || word === "-h")) return nounHelp(noun, [route], "engine");
+    if (!step || !route.verbs.includes(step)) return nounError(noun, step);
+    return { type: "issue-report", step, args, path: issueReportScript(step) };
+  }
   if (route.routeOnly === "tool-passthrough") {
     if (!route.tool) return nounError(argv[0], argv[1]);
     return { type: "delegate", tool: route.tool, args: argv.slice(1) };
@@ -2711,9 +2767,17 @@ function delegatedProjectDir(args: readonly string[]): string | undefined {
   return projectDirFlag(args.slice(0, ourFlagLimit([...args]))).value;
 }
 
+// The child always gets the launch's options, so whether this dispatcher ran
+// without them (and the folder's bunfig.toml with it) is handed down for doctor
+// and for the release client's line after a failed download.
+function withLaunchedWithoutConfig(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { [LAUNCHED_WITHOUT_CONFIG_ENV]: _inherited, ...rest } = env;
+  return launchedWithConfig() ? rest : { ...rest, [LAUNCHED_WITHOUT_CONFIG_ENV]: "1" };
+}
+
 function runDelegateDev(tool: string, args: string[]): number {
   try {
-    const child = Bun.spawnSync([bunExecutable(), toolPath(tool), ...args], { /* dev-mode bun spawn */
+    const child = Bun.spawnSync([bunExecutable(), ...bunLaunchFlags(), toolPath(tool), ...args], { /* dev-mode bun spawn */
       cwd: process.cwd(),
       // The tool reads the same stdin it would read in the compiled binary,
       // so input piped to the command (`--proposal /dev/stdin`) arrives.
@@ -2721,7 +2785,7 @@ function runDelegateDev(tool: string, args: string[]): number {
       stdout: "inherit",
       stderr: "inherit",
       env: {
-        ...process.env,
+        ...withLaunchedWithoutConfig(process.env),
         ...(delegatedProjectDir(args)
           ? { AIDLC_PROJECT_DIR: delegatedProjectDir(args) }
           : {}),
@@ -2882,7 +2946,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
     const processToken = crypto.randomUUID();
     const dispatcher = isCompiledExecutable()
       ? [process.execPath]
-      : [bunExecutable(), fileURLToPath(import.meta.url)];
+      : [bunExecutable(), ...bunLaunchFlags(), fileURLToPath(import.meta.url)];
     const child = Bun.spawn([
       ...dispatcher,
       "--internal-aidlc-record-human-turn",
@@ -3250,6 +3314,21 @@ async function runGroupMember(
   return { code, reason: collected.join(""), printed };
 }
 
+// What a step says when this install holds no script for it (a damaged install, a harness it does not ship).
+const ISSUE_REPORT_UNAVAILABLE = "AI-DLC can't make the issue report: the files it needs for it are missing.\n";
+
+// A step is a script, not a module with an entry: importing it runs it, with its arguments where a script reads
+// them, and it ends with its own exit code. The process ends with the step, so the arguments are not put back.
+async function runIssueReport(action: Extract<Action, { type: "issue-report" }>): Promise<number> {
+  if (!action.path || !existsSync(action.path)) {
+    text(2, ISSUE_REPORT_UNAVAILABLE);
+    return 1;
+  }
+  process.argv = [process.argv[0], action.path, ...action.args];
+  await import(pathToFileURL(action.path).href);
+  return typeof process.exitCode === "number" ? process.exitCode : 0;
+}
+
 async function runSensorScriptFile(
   action: Extract<Action, { type: "sensor-script-file" }>,
 ): Promise<number> {
@@ -3495,6 +3574,7 @@ async function execute(action: Action): Promise<number> {
   if (action.type === "sensor-script-file") {
     return await withProjectDir(action.projectDir, () => runSensorScriptFile(action));
   }
+  if (action.type === "issue-report") return await runIssueReport(action);
   if (action.type === "stub" || action.type === "error") {
     text(2, action.type === "error" ? action.humanMessage ?? action.message : action.message);
     return action.code;

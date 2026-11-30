@@ -1994,6 +1994,10 @@ copy, AI-DLC creates the two memory files from its bundled copy the first time
 you start work. Use **Bun 1.4.4 or newer**, which includes the Brotli decoder fix
 for CVE-2026-111497; the native `aidlc` executable is not required. Updating
 a copied runtime does not update the Bun installation that runs it.
+When you install AI-DLC by copying, its own hooks and commands start Bun with
+two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`
+(with your tool's folder in place of `.claude`: `.codex`, `.kiro`, `.cursor` or
+`.aidlc`), so your project's `bunfig.toml` and `.env` stay your project's.
 Native installations instead need an AI-DLC release built with the fixed Bun:
 updating a separate Bun installation does not replace the runtime embedded in
 the `aidlc` executable. Markdown analysis (summary confirmation,
@@ -2051,8 +2055,8 @@ files the project does not have (a teammate's newer pin, a harness you add,
 or restored files), it asks at a terminal, or accepts `--download` in a
 script, to download that exact `aidlc-copy-runtime-X.Y.Z.tar.gz`, verify its
 `.sha256` and, when `gh` is installed, its release attestation, and finish the
-command. Without network access, the error's `offline:` line names the file
-to fetch elsewhere and pass with `--from`.
+command. Without network access, the error's `To do it by hand` line names the
+file to fetch elsewhere and pass with `--from`.
 
 When a refresh (`config` with `--from` or `--download`) brings in files from a
 newer release than the project's own tool, that release's own config runs the
@@ -2223,7 +2227,7 @@ still holds what AI-DLC wrote; a value your team changed is yours, so keep it:
 |------|--------|
 | `.gitignore` | The lines from `# BEGIN AI-DLC:gitignore` to `# END AI-DLC:gitignore`, and the blank line above them. Several harnesses share this one block. |
 | `AGENTS.md` | The lines from `<!-- BEGIN AI-DLC:agents -->` to `<!-- END AI-DLC:agents -->`, and the blank line above them. |
-| `.claude/settings.json` | `companyAnnouncements`, unless your team set its own. `statusLine` when its command runs `aidlc`. Every hook group whose command runs `aidlc` (`aidlc engine hook ...`, or `bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook ...` in a copied project). The `permissions.allow` entries that name `aidlc`, and `Edit(/**)`, `Task` and `WebSearch` unless you added them. `env` keys that start with `AIDLC_` or `AWS_AIDLC_`, and any provider keys you chose in `aidlc config providers`. |
+| `.claude/settings.json` | `companyAnnouncements`, unless your team set its own. `statusLine` when its command runs `aidlc`. Every hook group whose command runs `aidlc` (`aidlc engine hook ...`, or `bun "--config=$CLAUDE_PROJECT_DIR/.claude/tools/aidlc-bunfig.toml" --no-env-file "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook ...` in a copied project, and the same without the two Bun options from an older copy). The `permissions.allow` entries that name `aidlc`, and `Edit(/**)`, `Task` and `WebSearch` unless you added them. `env` keys that start with `AIDLC_` or `AWS_AIDLC_`, and any provider keys you chose in `aidlc config providers`. |
 | `.claude/settings.local.json` | A `statusLine` whose command runs `aidlc`; AI-DLC's status line lands here when it is turned on. Step 1's `--statusline off` takes it out. |
 | `.mcp.json` (Claude Code), `.kiro/settings/mcp.json` (Kiro CLI) | The MCP servers AI-DLC ships (`context7`, `aws-mcp`, `aws-pricing`, `aws-iac`, `aws-serverless`), unless you set one up yourself. Kiro CLI gets them by default, turned off; Claude Code gets them when you turned them on, by answering yes when `aidlc config` asked at a terminal or with `config project --mcp defaults`. |
 | `.codex/config.toml` | `developer_instructions`, `sandbox_mode`, `suppress_unstable_features_warning` and `tool_output_token_limit`; AI-DLC's keys in `[shell_environment_policy]` (`set`, holding `AIDLC_RULES_DIR`), `[sandbox_workspace_write]` (`network_access`), `[agents]` (`max_depth`), `[features]` (`default_mode_request_user_input`), `[tools]` (`experimental_request_user_input`) and `[tui]` (`status_line`); the `#` comments directly above them; and any of those tables left empty. Keep keys you set yourself, also inside those tables. |

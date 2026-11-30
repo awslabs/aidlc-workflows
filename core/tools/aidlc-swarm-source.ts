@@ -8,28 +8,45 @@
 // no commit holds them and no Unit's checkout gets them.
 // The rule applies when listings are compared, never to the walk, so no
 // fingerprint, receipt or recorded listing changes. A build in the project
-// itself keeps its own compare: there an ignored file can be source.
+// itself keeps its own compare, `reviewedSourceMoved`, which finalize and the
+// landing also read for a review: there an ignored file can be source.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, rmdirSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import {
   type AuditShardEvent,
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
+  aidlcOwnedSourceKey,
+  attemptEventDefinitelyBefore,
+  auditBlockField,
+  baselineSourceSnapshotMissing,
+  committedTextBytes,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
+  entrySkillInvocation,
+  findStageBySlug,
+  gitCommitSourceListing,
+  intentRepos,
   isLinkTargetListingKey,
+  namesSourceCheckout,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
   repoDir,
+  resolveGuardPolicy,
+  sortAttemptEvents,
   sourceChangedOutsideAidlc,
+  sourceKeysChangedOutsideAidlcSince,
   sourceListingChangedKeys,
   sourcePathIsRegistered,
   splitSourcePathKey,
+  unitPlainName,
   withRepoBaselineAdditions,
+  writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
 
 // Deeper than this, a submodule's paths are asked of nobody and stay source.
@@ -176,7 +193,8 @@ export function swarmSourceChanged(
 // The same since the listing the last landing kept (`Source Listing` on its
 // row); a repo that joined the work since that landing counts from what it held
 // when it joined (withRepoBaselineAdditions). Null when no listing was kept or
-// it does not read back exactly: the caller then compares fingerprints.
+// it does not read back exactly: the caller then compares fingerprints, unless
+// the list is not on this machine (landingListUncheckedLine).
 export function swarmSourceChangedSince(
   projectDir: string,
   stageSlug: string,
@@ -199,26 +217,255 @@ export function swarmSourceChangedSince(
   return swarmSourceChanged(projectDir, before, current.listing);
 }
 
+// The Recorded value of the CHANGE_ACCEPTED row written when the work carries on
+// without the record of what the stage started from.
+export const STAGE_START_UNAVAILABLE = "(stage start unavailable)";
+
+// The record of what a stage started from, when it cannot be read on this
+// machine: a copy that is not here (a fresh clone, a teammate's machine) is
+// AI-DLC's own lost bookkeeping, so the work carries on under every Guard
+// Policy; one that is here and does not match, or that could not be taken,
+// carries on unless strict holds it. Stage completion and the swarm's first
+// landing both decide here (a record of an earlier release, `legacy`, reaches
+// neither: completion skips its check, and a converged Unit is modern
+// evidence). The line the person reads when it carries on; null when strict
+// holds it. The last landing's list, when it is not here, takes the same line
+// (landingListUncheckedLine).
+export function stageStartUncheckedLine(
+  state: "legacy" | "unbindable" | "invalid" | "missing",
+  stageName: string,
+  acceptsChanges: boolean,
+): string | null {
+  return acceptsChanges || state === "missing"
+    ? `I couldn't check whether anything else in your project changed during ${stageName}, so I carried on without that check.`
+    : null;
+}
+
+// Whether what sits at a baseline listing's address (the first 12 hex of the
+// listing's sha256, `hash`) is damage the listing that belongs there may
+// replace: nothing a record can name, as readSourceSnapshot reads one. That is
+// bytes that hash elsewhere (CRLF read as LF), a file that cannot be read, or
+// an empty folder, removed here. A whole entry of another listing and a folder
+// holding anything are not, and the store says so; a link never reaches here.
+// Only writeSourceSnapshot asks, for writeBaselineSourceSnapshot's listings (a
+// stage's start, or what a landing or a review left: one file name for one
+// listing), so a restart with nothing changed takes its snapshot again there.
+export function baselineSnapshotDamaged(path: string, hash: string): boolean {
+  try {
+    return !createHash("sha256").update(committedTextBytes(readFileSync(path))).digest("hex").startsWith(hash.slice(0, 12));
+  } catch {
+    if (!lstatSync(path).isDirectory()) return true;
+    try {
+      rmdirSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// The list of files the last landing left (`Source Listing` on its row) when
+// this machine has no copy of it: AI-DLC's own ignored file, lost on a fresh
+// clone or a teammate's machine as the stage-start record is, so the next
+// landing and the stage's completion carry on under every Guard Policy with
+// that record's line. Null when no list was kept, or it is here: one that does
+// not read back keeps the caller's compare.
+export function landingListUncheckedLine(
+  projectDir: string,
+  stageSlug: string,
+  landed: { listing?: string },
+  intent?: string,
+  space?: string,
+): string | null {
+  return landed.listing !== undefined && baselineSourceSnapshotMissing(projectDir, stageSlug, landed.listing, intent, space)
+    ? stageStartUncheckedLine("missing", findStageBySlug(stageSlug)?.name ?? stageSlug, false)
+    : null;
+}
+
+// A strict Guard Policy a memory layer holds (team.md and its siblings), as the
+// person finds it: that file from the project's folder, the same on every
+// teammate's machine. `ownStrict`: the work's own setting is strict too, so
+// once the team changes its file the work still goes ahead only on the
+// person's word. Null when no layer holds it or the policy cannot be read.
+export interface TeamGuardPolicyLock {
+  file: string;
+  ownStrict: boolean;
+}
+
+export function teamGuardPolicyLock(
+  projectDir: string,
+  stateContent?: string | null,
+  selection?: { intent?: string; space?: string },
+): TeamGuardPolicyLock | null {
+  try {
+    const resolved = resolveGuardPolicy(projectDir, stateContent, { selection });
+    if (resolved.memoryStrict === null) return null;
+    return {
+      file: relative(projectDir, resolved.memoryStrict.path).split(sep).join("/"),
+      ownStrict: resolved.stateValue === "strict",
+    };
+  } catch {
+    return null;
+  }
+}
+
+// What the person reads when strict holds the work because the record of where
+// the stage started cannot be read (stageStartUncheckedLine returned null), at
+// stage completion or, with `mergeUnit`, at the first landing: why the check
+// cannot run, then each way on from there: the restart, which takes the
+// snapshot again (over a damaged one too), and, only at the landing, going
+// ahead without the check (completion's message reaches the person as it is,
+// with no step for the agent); under the team's lock that offer gives way to
+// where they set it.
+export function stageStartHeldLine(
+  state: "legacy" | "unbindable" | "invalid" | "missing",
+  stage: { name: string; slug: string },
+  options: { mergeUnit?: string; lock: TeamGuardPolicyLock | null },
+): string {
+  const unit = options.mergeUnit;
+  const merge = unit !== undefined;
+  const taken = state !== "unbindable";
+  const why = `${merge ? `I can't merge the ${unitPlainName(unit)} Unit yet: your` : "Your"} project is set ` +
+    "to check first whether anything else in it changed, and I can't do that check, because " +
+    (taken
+      ? `I have no usable snapshot of your project from before ${stage.name} started.`
+      : `I couldn't take a snapshot of your project before ${stage.name} started.`);
+  const restart =
+    `You can restart ${stage.name} (${entrySkillInvocation()} --stage ${stage.slug}) so I ${taken ? "take a new one" : "can take one"}`;
+  const goAhead = merge && options.lock === null;
+  const ways = goAhead ? `${restart}, or tell me to go ahead without the check for this piece of work.` : `${restart}.`;
+  const lock = options.lock === null
+    ? ""
+    : `Your team set this in ${options.lock.file}; once they change it there, tell me and I'll go ahead without the check.`;
+  return [why, ways, lock].filter(Boolean).join(" ");
+}
+
 // Whether the person's source is as the build last verified it (the last
 // landing's listing, else the stage's opening listing): the comparison a landing
-// makes. False when no listing reads back or the evidence cannot be read; the
-// caller then keeps its fingerprint compare.
+// makes; where AI-DLC's own copy of the last landing's listing is not on this
+// machine (a clone, a teammate's), from the commits the landings made. A copy
+// here that does not read back, or evidence that cannot be read, shows nothing
+// unchanged. A stage-start record not here, or after a send-back the listing the
+// last landing kept, is lost bookkeeping no commit is read for: `cannot-tell`.
 export function swarmSourceUnchangedInStage(
   projectDir: string,
   slug: string,
   current: WorkspaceSourceState,
-): boolean {
+): SwarmSourceInStage {
   try {
     const chain = currentSwarmSourceMergeChain(projectDir, slug);
-    if (chain.state === "ready") return swarmSourceChangedSince(projectDir, slug, chain, current)?.length === 0;
-    if (chain.state !== "none") return false;
+    if (chain.state === "ready") {
+      const files = swarmSourceChangedSince(projectDir, slug, chain, current);
+      if (files !== null) return files.length === 0 ? { state: "unchanged", since: chain.row } : { state: "changed", files };
+      return chain.listing !== undefined && baselineSourceSnapshotMissing(projectDir, slug, chain.listing)
+        ? sourceSinceLandedCommits(projectDir, slug, chain.row, current)
+        : { state: "changed" };
+    }
+    if (chain.state !== "none") return { state: "changed" };
     const opening = currentSwarmSourceOpeningFingerprint(projectDir, slug);
-    return opening.state === "ready" && opening.listing !== undefined && swarmSourceChanged(
+    if (opening.state === "invalid" ? opening.baseline === "missing" : opening.listing === undefined &&
+      opening.keptListing !== undefined && baselineSourceSnapshotMissing(projectDir, slug, opening.keptListing)) {
+      return { state: "cannot-tell" };
+    }
+    if (opening.state !== "ready" || opening.listing === undefined) return { state: "changed" };
+    const files = swarmSourceChanged(
       projectDir,
       recordedSourceListingUnderCurrentBoundary(opening.listing, current.listing),
       current.listing,
-    ).length === 0;
+    );
+    return files.length === 0 ? { state: "unchanged", since: null } : { state: "changed", files };
   } catch {
-    return false;
+    return { state: "changed" };
   }
+}
+
+// `unchanged` since the landing `since` (null: the stage start); `changed`, the
+// compare's `files`, none when nothing could show them unchanged; `cannot-tell`.
+export type SwarmSourceInStage =
+  | { state: "unchanged"; since: AuditShardEvent | null }
+  | { state: "changed"; files?: string[] }
+  | { state: "cannot-tell" };
+
+// What the landings left, from their commits: each repository's last landing in
+// the attempt of `landing`, up to it, compared as the listing is on the files a
+// commit holds; a change there is `changed`. Else anything no commit answers for
+// is `cannot-tell`: a repository not landed yet, a commit this clone lacks or
+// cannot read (on Windows, a file named like a device), the workspace root of
+// several repositories, what a tracked link leads to, a recorded checkout.
+function sourceSinceLandedCommits(
+  projectDir: string, slug: string, landing: AuditShardEvent, current: WorkspaceSourceState,
+): SwarmSourceInStage {
+  const floor = auditBlockField(landing.block, "Run floor");
+  const landings = readAuditShardEvents(projectDir).filter((row) =>
+    row.event === "SWARM_SOURCE_MERGED" && auditBlockField(row.block, "Stage") === slug &&
+    auditBlockField(row.block, "Run floor") === floor &&
+    ((row.shard === landing.shard && row.pos === landing.pos) || attemptEventDefinitelyBefore(row, landing)));
+  const repos = intentRepos(projectDir);
+  const before: WorkspaceSourceListing = new Map();
+  const answered = new Set<string>();
+  for (const repo of repos.length === 0 ? [""] : repos) {
+    const row = sortAttemptEvents(landings.filter((merge) => auditBlockField(merge.block, "Repo") === (repo || "-"))).at(-1);
+    const commit = row === undefined ? null : auditBlockField(row.block, "Merge commit");
+    const left = commit === null ? null : landedCommitListing(repo === "" ? projectDir : repoDir(projectDir, repo), commit, repo === "");
+    if (left === null) continue;
+    for (const [key, entry] of left) before.set(`${repo}${key}`, entry);
+    answered.add(repo);
+  }
+  const answers = (key: string): boolean => {
+    const parsed = splitSourcePathKey(key);
+    return parsed !== null && answered.has(parsed.repo) && !isLinkTargetListingKey(current.listing, key) &&
+      !(parsed.repo === "" && namesSourceCheckout(parsed.path));
+  };
+  const theirs = (listing: ReadonlyMap<string, string>) => new Map([...listing].filter(([key]) => answers(key)));
+  const files = swarmSourceChanged(
+    projectDir, recordedSourceListingForCompare(projectDir, theirs(before), current), theirs(current.listing),
+  );
+  if (files.length > 0) return { state: "changed", files };
+  return repos.length === 0 && answered.has("") && [...current.listing.keys()].every(answers)
+    ? { state: "unchanged", since: landing }
+    : { state: "cannot-tell" };
+}
+
+// One read per commit in a process: a batch's Units and each one's two checks
+// ask for the same landing, and a commit's files do not change.
+const landedCommitListings = new Map<string, WorkspaceSourceListing | null>();
+
+function landedCommitListing(checkout: string, commit: string, root: boolean): WorkspaceSourceListing | null {
+  const key = `${checkout}\0${commit}`;
+  if (!landedCommitListings.has(key)) {
+    try {
+      landedCommitListings.set(key, gitCommitSourceListing(checkout, commit, root));
+    } catch {
+      landedCommitListings.set(key, null);
+    }
+  }
+  return landedCommitListings.get(key) ?? null;
+}
+
+/**
+ * Whether source moved since `reviewed` (the listing a review's request kept)
+ * in more than files Git ignores and HEAD does not track, such as a test run's
+ * output: the gate's own rule (sourceKeysChangedOutsideAidlcSince), with
+ * AI-DLC's own files still counted. A listing that is missing or cannot be kept
+ * counts as moved. `listing` names the kept copy, which a verdict records.
+ */
+export function reviewedSourceMoved(
+  dir: string,
+  stage: string,
+  reviewed: WorkspaceSourceListing | null,
+  current: WorkspaceSourceState,
+  intent?: string,
+  space?: string,
+): { moved: boolean; listing?: string } {
+  if (reviewed === null) return { moved: true };
+  let listing: string;
+  try {
+    listing = writeBaselineSourceSnapshot(dir, stage, reviewed, intent, space);
+  } catch {
+    return { moved: true };
+  }
+  const counted = sourceKeysChangedOutsideAidlcSince(dir, stage, listing, current, [], null);
+  const owned = aidlcOwnedSourceKey(dir);
+  const moved = counted === null || counted.size > 0 || [...sourceListingChangedKeys(reviewed, current.listing)].some(owned);
+  return { moved, listing };
 }

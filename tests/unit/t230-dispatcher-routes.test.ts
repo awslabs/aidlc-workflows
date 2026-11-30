@@ -75,6 +75,7 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { setupTuiProject } from "../harness/tui-fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -290,8 +291,12 @@ function expectSameRun(actual: RunResult, expected: RunResult, label: string): v
   expect(actual.stderr.equals(expected.stderr), `${label} stderr\nactual:\n${actual.stderr}\nexpected:\n${expected.stderr}`).toBe(true);
 }
 
+// The dev run names a projected tool's launch the way the copy tree prints it, and the
+// source dispatcher's own the way the source prints it.
 function asCompiledInvocation(result: RunResult): RunResult {
-  const named = (bytes: Buffer) => Buffer.from(bytes.toString("utf-8").replaceAll("bun .claude/tools/aidlc.ts", "aidlc"));
+  const named = (bytes: Buffer) => Buffer.from(bytes.toString("utf-8")
+    .replaceAll(withCopyLaunchOptions("bun .claude/tools/aidlc.ts"), "aidlc")
+    .replaceAll("bun .claude/tools/aidlc.ts", "aidlc"));
   return { ...result, stdout: named(result.stdout), stderr: named(result.stderr) };
 }
 
@@ -4227,5 +4232,52 @@ describe("t230 dispatcher hook routing", () => {
       existsSync(join(seededRecordDir(targetProject), ".aidlc-engine/hooks-health", "validate-state.last")) ||
         existsSync(join(dirname(seededRecordDir(targetProject)), ".aidlc-engine/hooks-health", "validate-state.last")),
     ).toBe(true);
+  });
+});
+
+// The issue report's steps are one engine command each, `engine issue-report <step>`, named as the skill's scripts
+// are. Doctor's policy where it applies, so a report is made wherever doctor runs: a project of another release or
+// none, and the active install, never a project's pin. A step runs the skill's own script of that name from the
+// dispatcher's own tree (the compiled engine's are pinned through the built program in t-copy-launch-project-config).
+describe("t230 the issue report's steps", () => {
+  const STEPS = ["collect", "set-version", "hide", "cover", "check", "finish"];
+
+  test("each step is one route with doctor's project and install policy", () => {
+    for (const step of STEPS) {
+      const route = routePolicyFor(["engine", "issue-report", step]);
+      expect(route, step).toEqual(expect.objectContaining({
+        id: "issue-report",
+        namespace: "engine",
+        visibility: "hidden",
+        projectRequirement: "optional",
+        pinPolicy: "active",
+      }));
+      expect(launcherRouteUsesPin(["engine", "issue-report", step]), step).toBe(false);
+    }
+  });
+
+  test("each step resolves to the skill's script of that name in the dispatcher's own tree, its flags as given", () => {
+    for (const step of STEPS) {
+      const action = resolveAction(["engine", "issue-report", step, "--out", "x y", "--tool", "claude"]);
+      expect(action, step).toEqual({
+        type: "issue-report",
+        step,
+        args: ["--out", "x y", "--tool", "claude"],
+        path: join(REPO_ROOT, "core", "skills", "aidlc-issue-report", "scripts", `${step}.ts`),
+      });
+    }
+  });
+
+  test("an unknown step is refused as an unknown verb, and help, of the noun or of a step, lists the six and runs nothing", () => {
+    const project = makeProject();
+    const unknown = viaDispatcher(["engine", "issue-report", "frobnicate"], project);
+    expect(unknown.exitCode).toBe(2);
+    expect(unknown.stderr.toString("utf-8")).toContain("unknown verb 'frobnicate' for engine noun 'issue-report'");
+    for (const args of [["--help"], ["-h"], ["collect", "--help"], ["finish", "-h"]]) {
+      const help = viaDispatcher(["engine", "issue-report", ...args], project);
+      expect(help.exitCode, args.join(" ")).toBe(0);
+      expect(help.stdout.toString("utf-8"), args.join(" ")).toContain(`verbs: ${STEPS.join(", ")}`);
+    }
+    expect(existsSync(join(project, "aidlc", "diagnostics"))).toBe(false);
   });
 });

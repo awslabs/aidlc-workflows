@@ -115,6 +115,8 @@ import {
   loadScopeGrid,
   saveComposedScope,
   memoryDirFor,
+  recompileForRuleFiles,
+  ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
   stageGraphDrift,
   type GraphStage,
@@ -547,7 +549,7 @@ import {
   parseRulesLevels,
   pluginRulesRecords,
   refreshRulesCopy,
-  sayRulesPlacement,
+  sayAtNextStep,
   noPluginListLine,
   personaTwinRels,
   projectDiffPlan,
@@ -566,12 +568,16 @@ import { projectPluginCommands } from "./aidlc-plugin-commands.ts";
 import { pluginScriptLaunch } from "./aidlc-plugin-script.ts";
 import { executePlan, withTransactionFix } from "./aidlc-transaction.ts";
 import {
+  bunLaunchAt,
+  bunLaunchFlags,
   aidlcDispatcherInvocation,
   aidlcInvocation,
   aidlcToolInvocation,
   compiledExecutable,
   discoverProjectHarnesses,
   isCompiledExecutable,
+  LAUNCHED_WITHOUT_CONFIG_ENV,
+  launchedWithConfig,
   type ProjectHarness,
   pinNamedHarness,
   quoteCommandArgument,
@@ -584,6 +590,7 @@ import {
   SYNC_FOLDER_STEP,
   syncFolderLabel,
   syncServiceHolding,
+  withoutBunLaunchOptions,
 } from "./aidlc-runtime-paths.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
@@ -1098,7 +1105,7 @@ function runBunTool(projectDir: string, rel: string, args: string[], label: stri
     ? [executable, ...dispatcherArgs]
     : [
         process.execPath,
-        resolveHarnessPath(["tools", rel], { projectDir }),
+        ...bunLaunchFlags(), resolveHarnessPath(["tools", rel], { projectDir }),
         ...args,
         "--project-dir",
         projectDir,
@@ -1252,7 +1259,14 @@ function removePluginFragments(content: string, plugin: string): string {
 // compose recreates them when the plugin is re-enabled.
 // The plugins whose rules sections the last strip took out, for the line
 // select says.
-const rulesTakenOut = new Set<string>();
+// What select took out of each plugin's memory surface, for its off line.
+const rulesTakenOut = new Map<string, { rules: boolean; templates: boolean }>();
+
+function memoryTakenOut(took: { rules: boolean; templates: boolean } | undefined): string {
+  if (took === undefined) return "";
+  if (took.rules && took.templates) return ", and its rules and templates,";
+  return took.templates ? ", and its templates," : ", and its rules,";
+}
 
 function stripDisabledPluginContributions(
   plugins: readonly string[],
@@ -1313,9 +1327,10 @@ function stripDisabledPluginContributions(
       rmSync(sidecar, { force: true });
       pluginTouched = true;
     }
-    if (stripPluginRules(runtimeProjectDir(), plugin, true)) {
+    const took = { rules: false, templates: false };
+    if (stripPluginRules(runtimeProjectDir(), plugin, true, took)) {
       pluginTouched = true;
-      rulesTakenOut.add(plugin);
+      rulesTakenOut.set(plugin, took);
     }
     if (pluginTouched) stripped.push(plugin);
   }
@@ -1541,7 +1556,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
       // again, not when it is: its pause line says so.
       for (const plugin of strippedPlugins.filter((name) => !pausedAfter.has(name))) {
         process.stdout.write(
-          `What ${plugin} added to other stages and agents${rulesTakenOut.has(plugin) ? ", and its rules," : ""} is taken out; turn ${plugin} back on and ${rulesTakenOut.has(plugin) ? "they return" : "it returns"} ${
+          `What ${plugin} added to other stages and agents${memoryTakenOut(rulesTakenOut.get(plugin))} is taken out; turn ${plugin} back on and ${rulesTakenOut.has(plugin) ? "they return" : "it returns"} ${
             nextCompose(harnessName, plugin, null)
           }.\n`,
         );
@@ -1828,7 +1843,7 @@ async function handlePluginSync(projectDir: string, pluginRoot: string | undefin
       continue;
     }
 
-    const result = spawnSync(process.execPath, [item.compose], {
+    const result = spawnSync(process.execPath, [...bunLaunchFlags(), item.compose], {
       cwd: projectDir,
       encoding: "utf-8",
       env: composeEnv,
@@ -1840,15 +1855,14 @@ async function handlePluginSync(projectDir: string, pluginRoot: string | undefin
     rulesLines.push(...pluginSyncRules(projectDir, item.root));
   }
   refreshRulesCopy(projectDir);
-  sayRulesPlacement(projectDir, rulesLines);
+  sayAtNextStep(projectDir, rulesLines);
 
   process.stdout.write(`plugin sync complete: ${composePaths.length} plugin(s)\n${rulesLines.map((line) => `${line}\n`).join("")}`);
 }
 
 function pluginSyncRules(projectDir: string, root: string): string[] {
   try {
-    const line = mergePluginRulesFromRoot(projectDir, harnessDir(), root, isPluginEnabled);
-    return line === null ? [] : [line];
+    return mergePluginRulesFromRoot(projectDir, harnessDir(), root, isPluginEnabled);
   } catch (error) {
     die(`plugin sync failed for ${root}: ${errorMessage(error)}`);
   }
@@ -2483,7 +2497,7 @@ ${validityOutput ? `${validityOutput}\n` : ""}${lastLine}${nextLine}${alsoOpen}$
       ]
       : [
         process.execPath,
-        resolveHarnessPath(["tools", "aidlc-orchestrate.ts"], { projectDir }),
+        ...bunLaunchFlags(), resolveHarnessPath(["tools", "aidlc-orchestrate.ts"], { projectDir }),
         "team-board",
         "--snapshot",
         ...selectorArgs,
@@ -3005,6 +3019,9 @@ export type DoctorCheck = {
   severity?: "warn";
   label: string;
   fix?: string;
+  // The label the shared `doctor --export` report carries instead, for a row
+  // whose live label names something outside this project.
+  exportLabel?: string;
 };
 
 type DoctorParkedAttempt = {
@@ -3947,7 +3964,7 @@ export function harnessTreeVersionsCheck(projectDir: string): DoctorCheck | null
   // flag they use; an older tree's tool may not.
   const tool = native || fromProject
     ? aidlcInvocation()
-    : `bun ${quoteCommandArgument(join(projectDir, runtimeHarnessDir(), "tools", "aidlc.ts"))}`;
+    : `${bunLaunchAt(join(projectDir, runtimeHarnessDir(), "tools"))} ${quoteCommandArgument(join(projectDir, runtimeHarnessDir(), "tools", "aidlc.ts"))}`;
   // Under a pin, config fetches the pinned release itself. Otherwise a copied
   // tree takes the newest release's file; one that no config run has recorded
   // the files of reads every file as unowned against another release, so it
@@ -4047,6 +4064,103 @@ export function registeredRepoDoctorChecks(projectDir: string): DoctorCheck[] {
     });
   }
   return rows;
+}
+
+// The host files where a project registers AI-DLC's hooks, status line and
+// allow entries on its harness: its settings or hooks file, Cursor's cli.json,
+// Copilot's .github/hooks/aidlc.json, the agents' JSON, and the hook files a
+// dropped plugin's build did not write (that registration, exactly as written,
+// is the plugin's own). Doctor's native trust row and its copy launch row read them.
+function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessName: string): string[] {
+  const harnessRoot = join(projectDir, harnessDir);
+  const files = [join(harnessRoot, "settings.json"), join(harnessRoot, "hooks.json")];
+  if (harnessDir === ".cursor") files.push(join(harnessRoot, "cli.json"));
+  if (harnessName === "copilot") files.push(join(projectDir, ".github", "hooks", "aidlc.json"));
+  const agentsDir = join(harnessRoot, "agents");
+  if (existsSync(agentsDir)) {
+    files.push(...readdirSync(agentsDir).filter((name) => name.endsWith(".json")).map((name) => join(agentsDir, name)));
+  }
+  const hooksDir = join(harnessRoot, "hooks");
+  if (existsSync(hooksDir)) {
+    const pluginOwned = new Set(droppedPluginRegistrations(projectDir, harnessDir));
+    files.push(...readdirSync(hooksDir)
+      .filter((name) => name.endsWith(".kiro.hook") || name.endsWith(".json"))
+      .filter((name) => !pluginOwned.has(`${harnessDir}/hooks/${name}`))
+      .map((name) => join(hooksDir, name)));
+  }
+  return files;
+}
+
+// What a folder's bunfig.toml preloads for a script (its top-level `preload`;
+// `[test] preload` reaches only `bun test`), as the file has it, or null.
+function scriptPreloads(folder: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = Bun.TOML.parse(readFileSync(join(folder, "bunfig.toml"), "utf-8"));
+  } catch {
+    return null;
+  }
+  const preload = (parsed as { preload?: unknown } | null)?.preload;
+  const entries = (Array.isArray(preload) ? preload : [preload]).filter(
+    (entry): entry is string => typeof entry === "string" && entry !== "",
+  );
+  return entries.length > 0 ? entries : null;
+}
+
+// A repository's words, in one line: the first three, then how many more.
+function preloadList(entries: readonly string[]): string {
+  const shown = entries.slice(0, 3).map((entry) => entry.replace(/\p{Cc}/gu, "?")).join(", ");
+  return entries.length > 3 ? `${shown} and ${entries.length - 3} more` : shown;
+}
+
+// A copy install starts Bun with its own empty config file and --no-env-file
+// (copyLaunchPrefix), so the project's bunfig.toml stays out. A launch without
+// them runs the file's preload inside AI-DLC: an AI-DLC hook or status line
+// registered before this release, or the command this doctor run was started
+// with. One line, only here, and only when the file preloads something for a script.
+function copyLaunchPreloadRow(projectDir: string): DoctorCheck | null {
+  const harness = harnessDir();
+  const name = runtimeHarnessName(projectDir, harness);
+  const projectPreloads = scriptPreloads(projectDir);
+  if (projectPreloads !== null) {
+    const launch = new RegExp(String.raw`\bbun\b[^\n]*(?:^|[\s"'\\/])${harness.replace(".", "\\.")}[\\/](?:tools[\\/]aidlc|hooks[\\/]aidlc-)`);
+    const files = [...hostRegistrationFiles(projectDir, harness, name), join(projectDir, harness, "settings.local.json")];
+    const older = files.some((file) => {
+      try {
+        return registrationCommands(JSON.parse(readFileSync(file, "utf-8"))).some((command) =>
+          launch.test(command) && !/aidlc-plugin-compose\.ts|[\\/]hooks[\\/]compose\.ts/.test(command) &&
+          withoutBunLaunchOptions(command) === command
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (older) {
+      return {
+        pass: true,
+        severity: "warn",
+        label: `Your project's bunfig.toml preloads ${preloadList(projectPreloads)}, and AI-DLC's hooks here were set up before AI-DLC kept that file out of its own runs, so the preload still runs inside each hook`,
+        fix: projectSettingsRepair(name),
+      };
+    }
+  }
+  const typed = process.env[LAUNCHED_WITHOUT_CONFIG_ENV] === "1" || !launchedWithConfig();
+  const ranHere = typed ? scriptPreloads(process.cwd()) : null;
+  if (ranHere === null) return null;
+  return {
+    pass: true,
+    severity: "warn",
+    label: `Your project's bunfig.toml preloads ${preloadList(ranHere)}, and this command was typed without AI-DLC's two Bun options, so the preload ran inside this doctor run`,
+    fix: `AI-DLC's own hooks and commands pass them; to run doctor the same way: \`${aidlcInvocation()} doctor\``,
+  };
+}
+
+// Every command string a registration file holds: `command`, and Copilot's `bash` and `powershell`.
+function registrationCommands(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(registrationCommands);
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([key, item]) =>
+    typeof item === "string" && (key === "command" || key === "bash" || key === "powershell") ? [item] : registrationCommands(item));
 }
 
 export async function collectDoctorReport(
@@ -4152,12 +4266,14 @@ export async function collectDoctorReport(
 
     const pinsPath = join(installRoot(), "pins.json");
     let stalePins: string[] = [];
+    let malformedPins = false;
     try {
       const pins = existsSync(pinsPath)
         ? JSON.parse(readFileSync(pinsPath, "utf-8")) as Record<string, unknown>
         : {};
       stalePins = Object.keys(pins).filter((path) => !existsSync(path)).sort();
     } catch {
+      malformedPins = true;
       stalePins = ["<malformed pins.json>"];
     }
     results.push({
@@ -4167,6 +4283,11 @@ export async function collectDoctorReport(
         ? "Project pin registry: no stale registrations"
         : `Project pin registry: stale registrations: ${stalePins.join(", ")}`,
       fix: "run a pinned command from the moved project to self-heal its registration",
+      // The registrations are other projects on this machine: the shared
+      // report counts them and leaves their folders out.
+      ...(stalePins.length > 0 && !malformedPins
+        ? { exportLabel: `Project pin registry: ${stalePins.length} stale registration(s)` }
+        : {}),
     });
 
     if (compiled) {
@@ -4187,22 +4308,10 @@ export async function collectDoctorReport(
         }
       };
       const harnessRoot = join(projectDir, currentHarnessDir);
-      const trustFiles = [
-        join(harnessRoot, "settings.json"),
-        join(harnessRoot, "hooks.json"),
-      ];
-      if (currentHarnessDir === ".cursor") {
-        trustFiles.push(join(harnessRoot, "cli.json"));
-      }
-      if (currentHarnessName === "copilot") {
-        trustFiles.push(join(projectDir, ".github", "hooks", "aidlc.json"));
-      }
+      const trustFiles = hostRegistrationFiles(projectDir, currentHarnessDir, currentHarnessName);
       const agentsDir = join(harnessRoot, "agents");
       const personaCommands: string[] = [];
       if (existsSync(agentsDir)) {
-        trustFiles.push(...readdirSync(agentsDir)
-          .filter((name) => name.endsWith(".json"))
-          .map((name) => join(agentsDir, name)));
         // Kiro's Markdown agents grant their shell commands in frontmatter
         // permissions rules rather than in JSON. Only the conductor's grant
         // counts toward native trust — a persona carrying the same allow must
@@ -4216,17 +4325,6 @@ export async function collectDoctorReport(
             // Existing structure checks report unreadable agent files.
           }
         }
-      }
-      const hooksDir = join(harnessRoot, "hooks");
-      if (existsSync(hooksDir)) {
-        // A dropped plugin's session-start registration, exactly as its build
-        // wrote it, is the plugin's own: its Bun fallback is not an AI-DLC
-        // entry left from before the native install.
-        const pluginOwned = new Set(droppedPluginRegistrations(projectDir, currentHarnessDir));
-        trustFiles.push(...readdirSync(hooksDir)
-          .filter((name) => name.endsWith(".kiro.hook") || name.endsWith(".json"))
-          .filter((name) => !pluginOwned.has(`${currentHarnessDir}/hooks/${name}`))
-          .map((name) => join(hooksDir, name)));
       }
       for (const path of trustFiles) {
         if (!existsSync(path)) continue;
@@ -4332,6 +4430,11 @@ export async function collectDoctorReport(
       pass: true,
       label: "Execution mode: source checkout (no machine runtime expected)",
     });
+  }
+
+  if (!compiled) {
+    const row = copyLaunchPreloadRow(projectDir);
+    if (row !== null) results.push(row);
   }
 
   // Project-domain transactions (init, plugin sync) root at the project dir,
@@ -6812,6 +6915,25 @@ export async function collectDoctorReport(
     });
   }
 
+  // A rule file in the project that some stages are not handed, because the
+  // graph was compiled before the file was there. Its own try: loadRules throws
+  // on a rule file it cannot read, which the "Rule drift" row already reports.
+  try {
+    const names = ruleFilesNotHanded().map(({ path }) => path.slice(path.indexOf("/memory/") + "/memory/".length));
+    if (names.length > 0) {
+      const one = names.length === 1;
+      const files = one ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+      results.push({
+        pass: true,
+        severity: "warn",
+        label: `Some of AI-DLC's stages are working without ${files} (in aidlc/spaces/default/memory/), so the work in those stages won't follow the rules in ${one ? "it" : "them"}: AI-DLC has not picked ${one ? "it" : "them"} up since ${one ? "it was" : "they were"} added.`,
+        fix: `run \`${aidlcToolInvocation("graph")} compile\` in this project's folder; from the next stage on, the work follows ${one ? "it" : "them"}.`,
+      });
+    }
+  } catch {
+    // No row: the "Rule drift" row says what could not be read.
+  }
+
   // Scope validation — run validateScope over all 11 scopes, tally errors
   // and advisories. Repo-level setup check, not workflow-state.
   try {
@@ -7995,6 +8117,37 @@ function phasesWithExecuteStages(plan: Record<string, "EXECUTE" | "SKIP">): Set<
   );
 }
 
+// The default space's memory at the project's first piece of work: the whole
+// seed for an engine-only install, the team's files for a copy (see
+// ensureWorkspaceDirs).
+function seedDefaultMemory(projectDir: string): void {
+  const defaultMemory = memoryDirFor(projectDir, DEFAULT_SPACE);
+  const seed = frameworkMemorySeedDir();
+  let delivered = false;
+  if (!existsSync(defaultMemory)) {
+    if (existsSync(seed)) {
+      cpSync(seed, defaultMemory, { recursive: true });
+      delivered = true;
+    }
+  } else {
+    // A copy-channel runtime leaves the team's memory files out so a copy never
+    // replaces them; a fresh copy gets each here, only if it is missing.
+    for (const name of TEAM_MEMORY_FILES) {
+      const source = join(seed, name);
+      if (!existsSync(source)) continue;
+      try {
+        copyFileSync(source, join(defaultMemory, name), fsConstants.COPYFILE_EXCL);
+        delivered = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+  }
+  // A graph compiled while the project held neither team file names neither:
+  // compile it again.
+  if (delivered) recompileForRuleFiles(projectDir);
+}
+
 // Ensure the dirs a workflow writes into exist. Idempotent ensure-exists (SEED
 // ships the shell). Creates the active intent's record dir plus a per-phase
 // artifact dir for each phase the SCOPE RUNS, plus the SPACE-level CodeKB
@@ -8048,23 +8201,7 @@ function ensureWorkspaceDirs(
   // committed default tree never churns (preserving the "default tree never
   // churns" invariant). This is a deliberate, GUARDED exception to the
   // "never SEED" rule the rest of this function follows.
-  const defaultMemory = memoryDirFor(projectDir, DEFAULT_SPACE);
-  const seed = frameworkMemorySeedDir();
-  if (!existsSync(defaultMemory)) {
-    if (existsSync(seed)) cpSync(seed, defaultMemory, { recursive: true });
-  } else {
-    // A copy-channel runtime leaves the team's memory files out so a copy never
-    // replaces them; a fresh copy gets each here, only if it is missing.
-    for (const name of TEAM_MEMORY_FILES) {
-      const source = join(seed, name);
-      if (!existsSync(source)) continue;
-      try {
-        copyFileSync(source, join(defaultMemory, name), fsConstants.COPYFILE_EXCL);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
-  }
+  seedDefaultMemory(projectDir);
   // A copy that config never ran in gets AI-DLC's part of .gitignore and
   // AGENTS.md, after the team's own content.
   addRootBlocks(projectDir);
@@ -8467,6 +8604,8 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     }
     const migration = migrateFlatLayout(projectDir);
     if (migration) {
+      // The moved work is this project's first piece of work.
+      seedDefaultMemory(projectDir);
       if (initialSelection.sessionId) {
         writeSessionBinding(
           projectDir,
@@ -12496,12 +12635,32 @@ function handleSpaceCreate(projectDir: string, positional: string[], _flags: Rec
   if (raw === "-h" || raw === "help") {
     die(`Did you mean ${entrySkillInvocation()} --help? To create a space, pass a name: ${entrySkillInvocation()} space-create <name>.`);
   }
+  // A name slugify keeps nothing of ("   ", "..", a name written in a script
+  // with no a-z or 0-9) would be stored under slugify's fallback word, and the
+  // person would get a space called "intent" they never asked for; the next
+  // such name would then be refused as "already exists". Asked of slugify
+  // itself, so the two can never disagree about what is kept.
+  if (slugify(`x${raw}`) === "x") {
+    die(
+      `"${raw}" has no letter or digit a space name can keep: a space name is made of a-z, 0-9 and "-". Pick a name such as "payments".`
+    );
+  }
   const name = slugify(raw);
   // "help" is grammar (`space help` prints help), so a space with that slug
   // would be unswitchable by name - refuse it here, the creation chokepoint.
   if (RESERVED_RECORD_NAMES.has(name)) {
     die(
       `"${name}" is a reserved name and cannot be a space name. Pick a name that describes the team.`
+    );
+  }
+  // A space is a folder that travels by git, and Windows keeps these names for
+  // devices: git there cannot add a file under such a folder, and cannot check
+  // out one committed on macOS or Linux. Refused on Windows, where git cannot
+  // add the folder; elsewhere it is made and its created line says the risk.
+  const deviceName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name);
+  if (deviceName && process.platform === "win32") {
+    die(
+      `"${name}" is a device name on Windows, where git cannot add or check out a folder with that name. Pick another name, such as "${name}-team".`
     );
   }
   const dest = join(spacesRoot(projectDir), name);
@@ -12554,8 +12713,11 @@ function handleSpaceCreate(projectDir: string, positional: string[], _flags: Rec
   const knowledgeFloor = join(knowledgeDir(projectDir, name), ".gitkeep");
   if (!existsSync(knowledgeFloor)) writeFileSync(knowledgeFloor, "", "utf-8");
 
+  const created = deviceName
+    ? `Space created: ${name}. A teammate on Windows cannot check out a folder with this name; to pick another, delete aidlc/spaces/${name} and create it again.`
+    : `Space created: ${name}`;
   process.stdout.write(
-    `Space created: ${name}\n  memory/org.md (copied from default), team.md, project.md, phases/, templates/, codekb/, knowledge/\nSwitch to it with ${entrySkillInvocation()} space ${name}.\n`
+    `${created}\n  memory/org.md (copied from default), team.md, project.md, phases/, templates/, codekb/, knowledge/\nSwitch to it with ${entrySkillInvocation()} space ${name}.\n`
   );
 }
 

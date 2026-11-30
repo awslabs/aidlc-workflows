@@ -95,7 +95,7 @@ import {
   projectDirFrom,
   runtimeRoot,
 } from "./aidlc-install-paths.ts";
-import { defaultHarnessPath, readMachineChannel } from "./aidlc-machine-config.ts";
+import { defaultHarnessPath, readMachineChannel, resolvedReleaseSettings } from "./aidlc-machine-config.ts";
 import {
   configureChannel,
   configureProjectPin,
@@ -111,6 +111,7 @@ import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
 import {
   acquireCopyRuntime,
   copyRuntimeUrl,
+  projectTlsSwitchNote,
   releaseCopyRuntimeAsset,
   releaseHostLabel,
   ReleaseUnavailableError,
@@ -136,6 +137,7 @@ import {
   materializeComposedScopeIdentities,
   __resetGraphCache,
   memoryDirFor,
+  teamRuleFolders,
 } from "./aidlc-graph.ts";
 import {
   _resetHarnessDataForTests,
@@ -173,6 +175,7 @@ import {
   nextCompose,
   personaTwinRels,
   pluginRulesStripWrites,
+  pluginTemplateStripRemovals,
   type StageContribRecord,
   stripRecordedAdds,
 } from "./aidlc-plugin.ts";
@@ -191,7 +194,11 @@ import {
 } from "./aidlc-utility.ts";
 import {
   aidlcInvocation,
+  BUN_LAUNCH_CONFIG,
+  bunLaunchAt,
+  bunLaunchFlags,
   compiledExecutable,
+  copyLaunchPrefix,
   discoverProjectHarnesses,
   isCompiledExecutable,
   projectedDispatcher,
@@ -319,6 +326,7 @@ import {
   type ModelHarness,
   type ModelPolicyRecord,
   type ModelProfile,
+  isModelHarness,
 } from "./aidlc-model-policy.ts";
 import { resolveTierCap } from "./aidlc-tiers.ts";
 import {
@@ -469,6 +477,8 @@ type PreparedRefreshSource = {
   emptiedSidecars?: Set<string>;
   /** The team's rule files without the rules of a plugin the refresh turns off. */
   ruleStrips?: Array<{ rel: string; content: string }>;
+  /** Template files of a plugin the refresh turns off, to remove (a person's own file stays). */
+  templateStrips?: string[];
   /** What to record for each composed file it carried over: the file without the plugin's additions. */
   composedRecords?: ReadonlyMap<string, string>;
   /** Composed files this row no longer ships whose record proves them AI-DLC's. */
@@ -2924,12 +2934,15 @@ function configInvocationFor(projectDir = process.cwd()): string {
   const harnessDir = ran === null
     ? configTargetHarnessDir ?? runtimeHarnessDir()
     : basename(dirname(dirname(ran)));
-  const own = `bun ${harnessDir}/tools/aidlc.ts`;
+  // A tool spelled from the project folder, or by its full path, with its tree's launch options.
+  const relativeIn = (root: string) =>
+    `${existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir) : "bun"} ${harnessDir}/tools/aidlc.ts`;
+  const full = (tool: string) => `${bunLaunchAt(dirname(tool))} ${quoteCommandArgument(tool)}`;
   const toolIn = (root: string) => join(root, harnessDir, "tools", "aidlc.ts");
   if (ran === null || sameFile(ran, toolIn(projectDir))) {
-    return ranFromProject(projectDir) ? own : `bun ${quoteCommandArgument(toolIn(projectDir))}`;
+    return ranFromProject(projectDir) ? relativeIn(projectDir) : full(toolIn(projectDir));
   }
-  return sameFile(ran, toolIn(process.cwd())) ? own : `bun ${quoteCommandArgument(ran)}`;
+  return sameFile(ran, toolIn(process.cwd())) ? relativeIn(process.cwd()) : full(ran);
 }
 
 // The copied tool that handed this config run over, if one did.
@@ -6973,7 +6986,7 @@ export function runnerGenerator(
   }
   const tool = join(stagedHarness, "tools", "aidlc-runner-gen.ts");
   if (!existsSync(tool)) return null;
-  return { release, commands: [[process.execPath, tool, "write"], [process.execPath, tool, "scopes"]] };
+  return { release, commands: [[process.execPath, ...bunLaunchFlags(), tool, "write"], [process.execPath, ...bunLaunchFlags(), tool, "scopes"]] };
 }
 
 // What the pinned release's generator said when it could not write the runner
@@ -7522,6 +7535,7 @@ function prepareRefreshSource(
   }
   const emptiedSidecars = new Set<string>();
   const ruleStrips: Array<{ rel: string; content: string }> = [];
+  const templateStrips: string[] = [];
   if (retiredEdges.size > 0 && pathPresent(dataDir) && lstatSync(dataDir).isDirectory()) {
     for (const file of readdirSync(dataDir).filter((name) => /^plugin-contrib-.+\.json$/.test(name))) {
       const rel = `${descriptor.harnessDir}/tools/data/${file}`;
@@ -7613,8 +7627,12 @@ function prepareRefreshSource(
     const recorded = sidecars();
     stripPluginsTurnedOff();
     // The team's rule files are not in this staged tree: a plugin turned off
-    // loses its rules sections there through the refresh's own writes.
-    for (const plugin of pluginsTurnedOff()) ruleStrips.push(...pluginRulesStripWrites(projectDir, plugin));
+    // loses its rules sections and its template files there through the
+    // refresh's own writes.
+    for (const plugin of pluginsTurnedOff()) {
+      ruleStrips.push(...pluginRulesStripWrites(projectDir, plugin));
+      templateStrips.push(...pluginTemplateStripRemovals(projectDir, plugin));
+    }
     const kept = new Set(sidecars());
     for (const file of recorded.filter((name) => !kept.has(name))) {
       const rel = `${descriptor.harnessDir}/tools/data/${file}`;
@@ -7622,7 +7640,9 @@ function prepareRefreshSource(
       emptiedSidecars.add(rel);
     }
     resetProjectionCaches();
-    const compiled = compileStageGraph();
+    // A copy runtime leaves the team's own rule files out of this staged tree,
+    // so the compile names the project's, as every stage reads them.
+    const compiled = compileStageGraph({ teamFolders: teamRuleFolders(projectDir) });
     writeFileSync(process.env.AIDLC_STAGE_GRAPH, compiled.json);
     writeFileSync(stagedGrid, compiled.gridJson);
     resetProjectionCaches();
@@ -7709,6 +7729,7 @@ function prepareRefreshSource(
     unproven,
     emptiedSidecars,
     ruleStrips,
+    templateStrips,
     composedRecords,
     provenRetired,
     modelWritten,
@@ -8074,6 +8095,8 @@ type ReleaseNeed = {
   switchingFrom?: string;
   // For "mcp": the project has no .mcp.json at all, rather than an emptied one.
   absent?: boolean;
+  // For "pin-missing": the version is not one .aidlc-version names.
+  unpinned?: boolean;
 };
 
 // Whether a copied project's own files can apply its project choices. Plugins
@@ -8119,11 +8142,15 @@ function releaseNeedSentence(need: ReleaseNeed): string {
   const dir = need.harnessDir ?? typedHarnessName(need.distribution);
   switch (need.cause) {
     case "pin":
-      return `This project is pinned to ${need.version}, but ${dir} has ${need.current} files.`;
+      return `This project is set to use AI-DLC ${need.version} (in .aidlc-version), but the AI-DLC in ${dir} is ${need.current}.`;
     case "pin-missing":
-      return `This project is pinned to ${need.version}, which is not installed.`;
-    case "add":
-      return `Adding ${typedHarnessName(need.distribution)} needs the ${need.version} release files.`;
+      return need.unpinned
+        ? `This project is pinned to ${need.version}, which is not installed.`
+        : `This project is set to use AI-DLC ${need.version} (in .aidlc-version), which isn't installed on this computer.`;
+    case "add": {
+      const tool = isModelHarness(need.distribution) ? HARNESS_PRODUCT_NAMES[need.distribution] : need.distribution;
+      return `Adding ${typedHarnessName(need.distribution)} needs AI-DLC ${need.version}'s ${tool} files, which this project doesn't have yet.`;
+    }
     case "switch":
       return `Switching ${dir} from ${need.switchingFrom && typedHarnessName(need.switchingFrom)} to ${typedHarnessName(need.distribution)} needs the ${need.version} release files.`;
     case "restore":
@@ -8837,7 +8864,7 @@ function runConfigChild(
   const commandArgs = isCompiledExecutable()
     ? ["config", ...typedArgs]
     : [fileURLToPath(import.meta.url), "config", ...typedArgs];
-  const result = spawnSync(process.execPath, commandArgs, {
+  const result = spawnSync(process.execPath, [...bunLaunchFlags(), ...commandArgs], {
     cwd,
     env,
     encoding: "utf-8",
@@ -12816,10 +12843,11 @@ function treesLeftBehindLines(
   // and an older tool may not read its files. Its --harness names are that
   // release's.
   const writtenTool = join(projectDir, written.harnessDir, "tools", "aidlc.ts");
+  const writtenTools = dirname(writtenTool);
   const tool = source.copyChannel
-    ? `bun ${
-      quoteCommandArgument(ranFromProject(projectDir) ? `${written.harnessDir}/tools/aidlc.ts` : writtenTool)
-    }`
+    ? ranFromProject(projectDir)
+      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
+      : `${bunLaunchAt(writtenTools)} ${quoteCommandArgument(writtenTool)}`
     : configInvocationFor(projectDir);
   const command = (args: string): string => `\`${tool} config ${args}${projectTarget(projectDir)}\``;
   return behind.map((tree) => {
@@ -14002,6 +14030,7 @@ export async function main(
             harnessDir: harness?.harnessDir ?? switchOccupant?.harnessDir,
             current: harness?.frameworkVersion,
             ...(switchOccupant ? { switchingFrom: switchOccupant.distribution } : {}),
+            ...(!copyChannel && requiredVersion === undefined ? { unpinned: true } : {}),
             cause: !copyChannel
               ? "pin-missing"
               : !harness && switchOccupant
@@ -14107,7 +14136,7 @@ export async function main(
       }
       const args = stripVerb([...input]);
       if (downloadCleanup && !args.includes("--download")) args.push("--download");
-      const handed = spawnSync(process.execPath, [newerTool, "config", ...args], {
+      const handed = spawnSync(process.execPath, [...bunLaunchFlags(), newerTool, "config", ...args], {
         cwd: process.cwd(),
         env: { ...process.env, AIDLC_CONFIG_HANDOFF: ranTool, AIDLC_PROJECT_DIR: projectDir },
         stdio: "inherit",
@@ -14366,6 +14395,12 @@ export async function main(
       if (!regularFile(target) || operations.some((operation) => operation.path === strip.rel)) continue;
       operations.push(writeOperation(strip.rel, strip.content, expected(target)));
       actions.push({ path: strip.rel, action: "update", detail: "rules of a plugin turned off taken out" });
+    }
+    for (const rel of prepared.templateStrips ?? []) {
+      const target = join(projectDir, rel);
+      if (!regularFile(target) || operations.some((operation) => operation.path === rel)) continue;
+      operations.push({ kind: "remove", path: rel, expected: expected(target) });
+      actions.push({ path: rel, action: "remove", detail: "template of a plugin turned off taken out" });
     }
     // An explicit Bedrock choice for OpenCode owns the region and profile leaves
     // of the team's opencode.json from now on, and says so once when it changes
@@ -15278,24 +15313,50 @@ export async function main(
     const release = needed ?? downloadFailed;
     if (release) {
       const sentence = releaseNeedSentence(release);
-      const lead = `${sentence[0].toLowerCase()}${sentence.slice(1, -1)}`;
+      const baseUrl = valueAfter(argv, "--release-base-url");
+      const host = releaseHostLabel(baseUrl);
       // The root refresh and `config project` take the file as their source.
       // A record-only section has no source flag (`config models --from` names
       // a preset), so its files are refreshed from the file first.
       const takesSource = !(modelsContext || diagnosticsContext || choicesContext?.section === "flags");
-      const url = copyRuntimeUrl(release.version, valueAfter(argv, "--release-base-url"));
-      const offline = copyChannel
+      const url = copyRuntimeUrl(release.version, baseUrl);
+      const byHand = copyChannel
         ? takesSource
-          ? `offline: get ${url} and its .sha256 into one folder, then add --from <that file>`
-          : `offline: get ${url} and its .sha256 into one folder, run ${configInvocationFor(projectDir)} config --harness ${invokedHarnessName(release.distribution)} --from <that file>${projectTarget(projectDir)}, then rerun this command`
-        : `offline: ${
-          configCommand(`--pin ${release.version} --offline --from <release directory>${projectTarget(projectDir)}`)
-        }, then rerun this command`;
+          ? `To do it by hand, download ${url} and the .sha256 file next to it into one folder, then run this command again with --from <the .tar.gz file>.`
+          : `To do it by hand, download ${url} and the .sha256 file next to it into one folder, run ${configInvocationFor(projectDir)} config --harness ${invokedHarnessName(release.distribution)} --from <the .tar.gz file>${projectTarget(projectDir)}, then run this command again.`
+        : `To do it by hand, download the AI-DLC ${release.version} release from ${host} into one folder, run ${
+          configCommand(`--pin ${release.version} --offline --from <that folder>${projectTarget(projectDir)}`)
+        }, then run this command again.`;
+      // Why the download did not happen, from the run's own settings and the
+      // failure's code: the reason text names hosts and paths the person does
+      // not act on.
+      let offline = false;
+      try {
+        offline = resolvedReleaseSettings().offline;
+      } catch {
+        // An unreadable machine config: the failure's code decides.
+      }
+      const code = error instanceof ReleaseUnavailableError ? error.code : undefined;
+      const missing = !offline && code === "not-found";
+      const reason = offline
+        ? "AI-DLC is set to work offline here"
+        : code === "unreachable"
+        ? `it couldn't connect to ${host}`
+        : missing
+        ? `${host} doesn't have it`
+        : "the download didn't work";
+      // A site without the version the project's .aidlc-version names: the
+      // way by hand would go to that same site.
+      const next = missing && (release.cause === "pin" || (release.cause === "pin-missing" && !release.unpinned))
+        ? "Check that .aidlc-version names a version that exists."
+        : byHand;
       emitResult(failure(
-        downloadFailed ? `${lead}; the download failed: ${safeMessage}\n  ${offline}` : `${lead}\n  ${offline}`,
+        downloadFailed
+          ? `${sentence} AI-DLC couldn't download ${release.version}: ${reason}.\n  ${next}`
+          : `${sentence}\n  ${byHand}`,
         downloadFailed ? EXIT.unavailable : EXIT.integrity,
         downloadFailed
-          ? undefined
+          ? projectTlsSwitchNote(error) ?? undefined
           : configRerunAsking(
             input,
             projectDir,

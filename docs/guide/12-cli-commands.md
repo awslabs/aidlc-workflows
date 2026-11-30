@@ -1016,6 +1016,7 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 | Duplicate producers | Every consumed artifact has a single producer; multiple producers are reported with their stage slugs and resolved first by graph load order (advisory - never fails) |
 | Keyword overlap | A hint more than one plan has is a warning, naming the plans (the plan proposal lists it under each) |
 | Rule drift | Surfaces live team/project headings that overlap populated org policy for contradiction review, and reports lifecycle-stale overlaps in a separate stale-suppressed row (advisory — never fails) |
+| Rules some stages can't see | Warns when a rules file in `aidlc/spaces/default/memory/` (such as `team.md` or `project.md`) is not reaching some of AI-DLC's stages, so the work in those stages does not follow it, and gives the command that puts it right (a warning, never counted as a problem) |
 | Paired sensor coverage | Confirms every rule that names a paired Sensor resolves to a Sensor some stage actually fires (advisory — never fails) |
 | Workspace records | Reports uncommitted changes under `aidlc/` so shared records are not left only in one checkout, leaving out `aidlc/.aidlc-request-text/`, the forwarding latch earlier Kiro CLI (V2) releases wrote as `aidlc/.aidlc-forwarding-latch`, and an audit log whose only change is the entries doctor writes about its own runs (when those are all there is, the row passes and says so); while git tracks or shows a request file or the latch, or holds a removed one its ignore rules do not cover, it gives no commit command, since `git add aidlc/` would take your request in; while a Setup git does not track row stands, it gives no command either, since `git add aidlc/` alone would leave that setup out (advisory - never fails) |
 | Setup git does not track | One row for each installed harness while git neither holds nor ignores its install record and lists files AI-DLC wrote for it: the line `aidlc config` says once when it first sets that harness up, naming the folders and files to commit so teammates who use that tool get the same setup. Silent while a request file or the forwarding latch keeps the records row from giving a command (advisory - never fails) |
@@ -1072,10 +1073,10 @@ doctor's exit code.
 `--output <dir>` overrides the output location; the default is
 `aidlc/diagnostics/` under the project.
 
-**What it produces:** a timestamped `.tar.gz` when a system `tar` is available,
-otherwise the report directory is retained with instructions to compress it
-yourself before sharing (no new package dependency, no bespoke archive writer).
-The report contains:
+**What it produces:** a timestamped `.tar.gz`, written by AI-DLC itself, so
+it needs no system `tar` and its entries carry no user or group name; if the
+archive cannot be written, the report directory is retained with instructions
+to compress it yourself before sharing. The report contains:
 
 | File | Contents |
 |------|----------|
@@ -1091,8 +1092,9 @@ then runs **deterministic** condition→remedy rules (no LLM) for the
 common "it will not advance" causes: state/audit drift, and a missing runtime
 graph / cold or frozen hook heartbeats. A stage waiting at its approval gate is
 shown in the timeline's Gate column and is no warning.
-Findings come from the same shared `DoctorFinding` model the
-live `--doctor` uses, so the command and the report can never diverge. A remedy
+Findings come from the same run and the same shared `DoctorFinding` model the
+live `--doctor` uses. The report's text is redacted as described under Safety,
+and it names no folder of a stale project pin registration. A remedy
 that names a recovery bypass (for example an `AIDLC_DISABLE_*` env var or an
 "archive your workspace" instruction) is always flagged as not safe to automate.
 
@@ -1106,7 +1108,9 @@ workflow starts while workflow-authority readers remain intent-scoped. `list` an
 runtime-graph files, artifact/contribution/question/memory bodies, environment
 variables, or command output. Every emitted string is redacted: your home dir
 becomes `~`, the project root becomes `<project>`, intent ids and Unit names are
-hashed, and secret-like values are scrubbed. Inputs whose real path escapes the project root
+hashed, and secret-like values are scrubbed. The project pin registry row gives
+only how many stale registrations there are, not those other projects' folders.
+Inputs whose real path escapes the project root
 are refused (a symlinked leaf or parent is not followed out of the tree),
 per-file and total size are capped (truncations are recorded in the manifest),
 and files are created owner-only where the platform supports it.
@@ -2353,6 +2357,10 @@ only with explicit authorization, then retry with current approval evidence.
 If the application source or plan changed, re-present any required Plan Approval.
 The requirement concerns application source, not a blanket commit of unrelated
 framework records or other files.
+Git on Windows doesn't allow some file names (CON, AUX, NUL, COM1 and a few
+others, with any extension), so it can't check out a file named that way. If
+your code has one, AI-DLC can't build your Units at the same time on Windows: it
+tells you which file and offers to build them one after another.
 
 The same preflight names nested repositories whose source files would become
 empty folders in a Unit worktree because their gitlinks have no `.gitmodules`
@@ -3235,8 +3243,12 @@ plugin(s)` when it is done. It is safe to run repeatedly. It composes base
 plugins first, then the plugins built on them (a plugin builds on core and at
 most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built
-on another plugin, or two bases named) is held: sync says why once, in one line
-after the complete line, composes every other plugin and exits 0, and `--json`
+on another plugin, or two bases named), or that needs AI-DLC in a version
+range this project is outside (a `core@<range>` dependency, such as
+`core@>=2.11.4`, checked against the AI-DLC version the project runs), is
+held: sync says why once, in one line
+after the complete line (a sync a session start runs keeps that line for the
+next step the agent speaks from in that chat), composes every other plugin and exits 0, and `--json`
 lists it in `data.held`. `aidlc engine plugin list` and doctor keep the line
 until a sync composes it; a held plugin composed before stays as it was. A plugin installed twice (its old `aidlc-<name>` copy beside the rebuilt one) composes from the rebuilt one, and sync prints one line naming the old copy's remove command each time it runs, listed in `--json` as `data.superseded`. On a
 host whose session-start hook names only its own plugin, the hook composes that
@@ -3254,7 +3266,7 @@ composed in the project:
 
 ```text
 $ aidlc engine plugin sync
-aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
+Kiro CLI doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, with the folder that plugin is in: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
 ```
 
 Where another harness comes first in the project (a `.claude` folder beside

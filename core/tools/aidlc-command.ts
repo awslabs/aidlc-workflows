@@ -7,7 +7,7 @@ import {
   fixLabel,
   heading,
 } from "./aidlc-color.ts";
-import { aidlcInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcInvocation, bunLaunchFor } from "./aidlc-runtime-paths.ts";
 
 export const ROUTE_NAMESPACE_DECLARATIONS = {
   public: { trustedPrefix: false },
@@ -150,6 +150,9 @@ export const PINNED_TOP_LEVEL_ROUTES = [
 ] as const;
 
 export const PINNED_SYSTEM_GROUPS = ["workspace-sync"] as const;
+
+// The engine nouns that run on the active install, as doctor does, never on a project's pin.
+const ACTIVE_ENGINE_GROUPS: readonly string[] = ["issue-report"];
 
 /**
  * The words AI-DLC's own commands answer to as the first word of `aidlc <word>`
@@ -309,7 +312,7 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
   }
   const [head, noun] = route;
   if (head === "engine") {
-    return Boolean(noun && noun !== "--help" && noun !== "-h");
+    return Boolean(noun && noun !== "--help" && noun !== "-h" && !ACTIVE_ENGINE_GROUPS.includes(noun));
   }
   if (head === "system") {
     return PINNED_SYSTEM_GROUPS.includes(
@@ -807,7 +810,7 @@ export function readTerminalLine(
 // was projected for (native `aidlc`, or the copy channel's bun dispatcher).
 export function projectInvocationTokens(text: string, harnessDir: string): string {
   const invoke = aidlcInvocation();
-  const toolPrefix = invoke === "aidlc" ? `${TRUSTED_COMMAND_PREFIX} ` : `bun ${harnessDir}/tools/`;
+  const toolPrefix = invoke === "aidlc" ? `${TRUSTED_COMMAND_PREFIX} ` : `${bunLaunchFor(harnessDir)} ${harnessDir}/tools/`;
   // Token names are assembled, not written whole: the packager would otherwise
   // project the literals in this file's own source.
   const token = (name: string): string => `{{${name}}}`;
