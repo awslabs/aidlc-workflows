@@ -264,7 +264,7 @@ describe("a change the person asks for in the main checkout while the Units are 
     writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 9;\n");
     const prepared = prepare(pd, ["alpha", "beta"]);
     expect(prepared.code).not.toBe(0);
-    expect(`${prepared.out}\n${prepared.err}`).toMatch(/Parent source has changed since Plan Approval|Approved parent source is not committed/);
+    expect(`${prepared.out}\n${prepared.err}`).toMatch(/Parent source has changed since Plan Approval|some changes in your project aren't committed/);
     expect(existsSync(wt(pd, "alpha"))).toBe(false);
   });
 
