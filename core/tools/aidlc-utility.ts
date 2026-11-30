@@ -19,6 +19,7 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
@@ -592,6 +593,8 @@ import {
   syncServiceHolding,
   withoutBunLaunchOptions,
 } from "./aidlc-runtime-paths.ts";
+import { KIRO_REPLY_TEE_ENV } from "./aidlc-kiro-ide-terminal.ts";
+import { sayWhileWaitingForLocks } from "./aidlc-locks.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
@@ -704,6 +707,26 @@ function validateIntentSettingsArgs(
 // compose (compile + runner regeneration), so their acquisition uses the
 // compound backstop while retaining the lock's 100ms retry cadence.
 const WORKSPACE_MUTATION_LOCK_RETRIES = Math.ceil(LONG_SUBPROCESS_TIMEOUT_MS / 100);
+
+// Said once while intent create waits for a lock, which can take up to that
+// backstop: with no output at all the wait reads as a command that never ran,
+// and an agent runs it again. Not under the dispatcher's --json, and not in
+// the Kiro reply child, whose pointer already says the command is still
+// running and whose reply file puts stderr after the finished output. Written
+// at once, because the waiting loop blocks the process; a reader that has gone
+// (EPIPE) loses only the line, never the wait.
+let saidWaitingForWorkspace = false;
+function sayWaitingForWorkspace(): void {
+  if (saidWaitingForWorkspace) return;
+  saidWaitingForWorkspace = true;
+  if (process.env.AIDLC_ROUTE_OUTPUT_MODE === "json" || process.env[KIRO_REPLY_TEE_ENV] === "1") return;
+  try {
+    writeSync(2, "AI-DLC is waiting to make changes in this project. Leave this command running.\n");
+  } catch {
+    // Nobody reads stderr any more.
+  }
+}
+
 const INTENT_CREATE_VALUE_FLAGS = [
   "scope",
   "arguments",
@@ -14462,16 +14485,24 @@ function handleResolveEnvScope(): void {
 // ---------------------------------------------------------------------------
 
 export async function main(argv: string[]): Promise<void> {
-  // A turn Claude Code started itself is settled before this command reads a turn.
-  settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(argv)));
   const rawArgs = argv;
   errorArgs = [...rawArgs];
   const { positional, flags, bareFlags, blankFlags } = parseArgs(rawArgs);
   const subcommand = positional[0];
-  if (
+  const isIntentCreate =
+    subcommand === "intent-create" ||
+    subcommand === "init" ||
+    (subcommand === "intent" && positional[1] === "create");
+  const helpRequest =
     (subcommand === "intent-create" || subcommand === "init") &&
-    (flags.help === "true" || rawArgs.includes("-h"))
-  ) {
+    (flags.help === "true" || rawArgs.includes("-h"));
+  // Before the Claude turn settlement below, which waits for the workspace
+  // lock too. Not for the retired init or a help request: neither changes
+  // anything.
+  if (isIntentCreate && subcommand !== "init" && !helpRequest) sayWhileWaitingForLocks(sayWaitingForWorkspace);
+  // A turn Claude Code started itself is settled before this command reads a turn.
+  settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(argv)));
+  if (helpRequest) {
     process.stdout.write(
       "Usage: aidlc-utility intent-create --scope <scope> " +
         "[--arguments '<description>' | --request <id>] [--label '<short label>'] " +
@@ -14482,10 +14513,6 @@ export async function main(argv: string[]): Promise<void> {
     );
     return;
   }
-  const isIntentCreate =
-    subcommand === "intent-create" ||
-    subcommand === "init" ||
-    (subcommand === "intent" && positional[1] === "create");
   const missingValueFlags = new Set([...bareFlags, ...blankFlags]);
   errorProjectDirArg = missingValueFlags.has("project-dir")
     ? undefined
@@ -14698,9 +14725,8 @@ if (import.meta.main) {
   // Kiro IDE's terminal in Command Prompt, or where Kiro's shell integration
   // did not load: the tool runs itself as a child behind a pointer line
   // (commandPromptReplyTee); in Command Prompt it also notes at exit a reply
-  // Kiro dropped and rejoins the quote pair cmd.exe left on the words. Loaded only
-  // in Kiro's terminal, so the dispatcher's front gate and the lean projections
-  // keep their import graph.
+  // Kiro dropped and rejoins the quote pair cmd.exe left on the words. Run only
+  // in Kiro's terminal.
   if (process.env.TERM_PROGRAM === "kiro" && (process.platform === "win32" || process.env.AIDLC_TEST_KIRO_IDE_SETTINGS)) {
     import("./aidlc-kiro-ide-terminal.ts")
       .then(async (m) => {
