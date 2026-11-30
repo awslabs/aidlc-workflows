@@ -707,6 +707,20 @@ describe("the one offer to write repos.json", () => {
       "repos.json now lists habits, tracker-cli and tracker-core. Want me to " +
         "commit AI-DLC's notes on the work, the list included, with the commit message below?\n\nUpdate AI-DLC's record",
     );
+    // The yes, as the agent runs its command: the answer names the commit as the question did.
+    const yes = ((after.choices ?? []) as Array<{ label: string; command?: string }>)[0];
+    expect(yes.label).toBe("Commit it");
+    const words = String(yes.command).split(/\s+/);
+    spawnSync("git", ["config", "user.name", "lead"], { cwd: proj });
+    spawnSync("git", ["config", "user.email", "lead@example.test"], { cwd: proj });
+    const took = spawnSync(BUN, [join(UTIL, "..", "aidlc-unit.ts"), ...words.slice(words.indexOf("unit") + 1), "--project-dir", proj], {
+      cwd: proj, encoding: "utf-8", env: { ...ENV, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
+    });
+    expect(took.status, `${took.stdout}${took.stderr}`).toBe(0);
+    const short = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: proj, encoding: "utf-8" }).stdout.trim();
+    const answer = String((JSON.parse(took.stdout) as { notice?: string }).notice);
+    expect(answer).toMatch(new RegExp(`^AI-DLC's notes on the work are committed on main as ${short} \\(\\d+ files\\); nothing is pushed\\.$`));
+    expect(answer).not.toContain("AI-DLC's record");
   });
 
   // Only the add's own file: a repos.json the person wrote, or changed after

@@ -784,7 +784,7 @@ describe("AI-DLC's record committed on the person's word in a Unit's build", () 
     const committed = run(UNIT, ["commit-record"], alice);
     expect(committed.status, committed.out).toBe(0);
     const head = git(alice, ["rev-parse", "--short", "HEAD"]);
-    expect(String(committed.json?.notice)).toMatch(new RegExp(`^AI-DLC's record in aidlc/ is committed on main as ${head} \\(\\d+ files\\); nothing is pushed\\.$`));
+    expect(String(committed.json?.notice)).toMatch(new RegExp(`^AI-DLC's notes on the work are committed on main as ${head} \\(\\d+ files\\); nothing is pushed\\.$`));
     expect(git(alice, ["log", "-1", "--format=%s"])).toBe("Update AI-DLC's record");
     const shown = git(alice, ["diff", "--name-only", before, "HEAD"]).split("\n").filter(Boolean);
     const own = record.slice(alice.length + 1).split("\\").join("/");

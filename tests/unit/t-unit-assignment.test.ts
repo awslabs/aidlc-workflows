@@ -1089,7 +1089,7 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
     const done = run(UNIT, ["commit-record"], dir);
     expect(done.status, done.out).toBe(0);
     const short = git(dir, ["rev-parse", "--short", "HEAD"]);
-    expect(String(done.json?.notice)).toMatch(new RegExp(`^AI-DLC's record in aidlc/ is committed on main as ${short} \\(\\d+ files?\\); nothing is pushed\\.$`));
+    expect(String(done.json?.notice)).toMatch(new RegExp(`^AI-DLC's notes on the work are committed on main as ${short} \\(\\d+ files?\\); nothing is pushed\\.$`));
     const went = git(dir, ["show", "--name-only", "--format=", "HEAD"]).split("\n").filter(Boolean);
     expect(went).toContain(units);
     expect(went.filter((path) => !path.startsWith("aidlc/")), went.join(", ")).toEqual([]);
