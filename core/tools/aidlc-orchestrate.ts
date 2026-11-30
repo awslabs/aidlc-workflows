@@ -6349,6 +6349,11 @@ function planWaitStep(projectDir: string, planOnly: boolean): AskDirective | Pri
     });
   }
   const line = planWaitLine(wait, target.branch, projectDir);
+  // Code built here that only its own dependants wait on: the board says which,
+  // and the wait still ends the turn, so nothing else is built on that branch.
+  if (line === null && wait.state === "branch") {
+    return lineEndingTurn(teamHomeBoardText(projectDir, readStateFile(projectDir)), [], `Show the board as it is. ${teamCommandsNote(projectDir)}`);
+  }
   if (line === null) return null;
   if (wait.state !== "committed") return lineEndingTurn(line);
   const asked = `When the person asks for it, run \`${onItsBranch}\` and tell them in plain words what it reports.`;

@@ -691,7 +691,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(took.status, took.out).toBe(0);
     expect(String(took.json?.notice ?? took.out)).not.toContain("refunds");
     const after = teamBoard(home.dir);
-    expect(after).toMatch(/- checkout-ui, [^\n]*bea/);
+    expect(after).toMatch(/- checkout-ui[^\n]*taken by bea/);
     expect(after).not.toContain("The other Units wait on");
     // The way on stays: once its pull request is merged, the lead is asked back to main.
     mergeOnHost(home.remote, branch, "merge");

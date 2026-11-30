@@ -6912,11 +6912,21 @@ export function planWaitLine(wait: PlanWait, branch: string, projectDir?: string
       : `${code.name} ${code.is} committed here and not pushed yet: say when you want me to put it on its own branch and push that.`;
   }
   if (wait.state === "branch") {
+    // Code built here that is not the plan's walking skeleton holds back only
+    // the Units that wait on it, which the board says: no line of its own.
+    if (code !== null && projectDir !== undefined && !skeletonWaits(projectDir)) return null;
     return code === null
       ? `The plan is on its own branch, ${wait.name}, waiting for its pull request; its Units can be taken once it is in ${branch}.`
       : `${code.name} ${code.is} on its own branch, ${wait.name}, and not in ${branch} yet. The other Units wait on ${code.units} until it is.`;
   }
   return null;
+}
+
+// The plan's walking skeleton is built here and its code is not in main yet:
+// every other Unit's take waits on it (the take look's walking-skeleton blocker).
+function skeletonWaits(pd: string): boolean {
+  const skeleton = keptPlan(pd, activeIdentity(pd).intentId8)?.plan.skeleton ?? null;
+  return skeleton !== null && builtHereCode(pd).units.includes(skeleton) && !skeletonCodeInMain(pd, skeleton);
 }
 
 // At the lead's own work teams build, what the plan's branch carries for main
