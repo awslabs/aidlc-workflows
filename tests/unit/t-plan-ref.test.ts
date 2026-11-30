@@ -2218,7 +2218,7 @@ describe("the lead asks for the plan on main in her own words, on the workspace'
   });
 
   const ON_MAIN = (branch: string, one = true) => `AI-DLC's notes on the work are on ${branch} too${one ? ", in one commit" : ""}.`;
-  const planOf = (shared: { json?: Record<string, unknown> }) => shared.json?.plan as { repo: string; address: string };
+  const planOf = (shared: { json: Record<string, unknown> | null }) => shared.json?.plan as { repo: string; address: string };
   const refuseMain = (host: string) => {
     const refuse = join(host, "hooks", "pre-receive");
     writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = refs/heads/main ] && { echo 'main takes pull requests only' >&2; exit 1; }; done\nexit 0\n");
