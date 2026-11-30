@@ -678,14 +678,17 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     });
   }
 
-  test.skipIf(sh === null)("copilot: with no plugin folder named, today's Nothing synced line, and no project preload", () => {
+  test.skipIf(sh === null)("copilot: with no plugin folder named, the line that nothing was updated, and no project preload", () => {
     const p = pluginProject("copilot");
     const plugin = join(p.base, "plug in");
     cpSync(join(PLUGIN_BUILDS, "copilot"), plugin, { recursive: true });
     const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
     const res = spawnSync(sh!, ["-c", command], { cwd: p.project, encoding: "utf-8", env: env(p.base, {}), timeout: timeout() });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain("aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder:");
+    expect(res.stderr).toStartWith(
+      "GitHub Copilot doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, " +
+        "with the folder that plugin is in:",
+    );
     expect(p.preloadRuns()).toBe(0);
   });
 

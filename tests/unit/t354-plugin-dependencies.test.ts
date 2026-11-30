@@ -1282,15 +1282,19 @@ describe("t354 every line that sends the person to sync names a command that wor
   }
 
   test.each([["kiro", ".kiro"], ["opencode", ".aidlc"]] as const)(
-    "on %s, a sync with no folder says nothing synced and names each composed plugin's folder command",
+    "on %s, a sync with no folder says nothing was updated and names each composed plugin's folder command",
     (harness, leaf) => {
       const { run } = composedAlpha(harness, leaf);
       const bare = run("aidlc.ts", ["engine", "plugin", "sync"]);
       expect(bare.status).toBe(1);
-      expect(bare.stderr).toContain(
-        "Nothing synced: this tool keeps no list of your plugins, so name each one's folder: " +
-          `\`${launch(leaf)} engine plugin sync --plugin-root <alpha's folder>\`.`,
+      const host = harness === "kiro" ? "Kiro CLI" : "opencode";
+      expect(bare.stderr).toBe(
+        `${host} doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, ` +
+          `with the folder that plugin is in: \`${launch(leaf)} engine plugin sync --plugin-root <alpha's folder>\`.\n`,
       );
+      // The command's other errors keep its name before them.
+      const unknown = run("aidlc.ts", ["engine", "plugin", "nonsense"]);
+      expect(unknown.stderr).toStartWith("aidlc engine plugin: ");
     },
   );
 
@@ -1299,8 +1303,8 @@ describe("t354 every line that sends the person to sync names a command that wor
     const bare = run("aidlc-utility.ts", ["plugin-sync"]);
     expect(bare.status, bare.stdout + bare.stderr).toBe(0);
     expect(bare.stdout).toContain(
-      "Nothing synced: this tool keeps no list of your plugins, so name each one's folder: " +
-        `\`${launch(".kiro")} engine plugin sync --plugin-root <alpha's folder>\`.`,
+      "Kiro CLI doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, " +
+        `with the folder that plugin is in: \`${launch(".kiro")} engine plugin sync --plugin-root <alpha's folder>\`.`,
     );
     const stage = join(dir, ".kiro", "aidlc-common", "stages", "construction", "build-and-test.md");
     writeFileSync(stage, readFileSync(join(REPO_ROOT, "dist", "kiro", ".kiro", "aidlc-common", "stages", "construction", "build-and-test.md")));
