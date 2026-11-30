@@ -1709,7 +1709,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
         },
       });
       expect(missing.code).toBe(2);
-      expect(missing.stderr).toContain("Cannot load required stage rule");
+      expect(missing.stderr).toContain("AI-DLC can't go on with");
     } finally {
       rmSync(missingDir, { recursive: true, force: true });
     }

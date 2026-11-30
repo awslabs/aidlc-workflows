@@ -427,7 +427,7 @@ describe("Kiro harness names a person types", () => {
     const switched = projectTool(dir, ["config", ...command]);
     expect(switched.status, switched.out).not.toBe(0);
     // The stop the onboarding's run-at-once rule names, in the tool's words.
-    expect(switched.out).toMatch(/switching \.kiro from kiro-v2 to kiro needs the \S+ release files/);
+    expect(switched.out).toMatch(/Switching \.kiro from kiro-v2 to kiro needs the \S+ release files\./);
     expect(switched.out).toMatch(
       new RegExp(`^fix: ${escapeRegex(withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness kiro --yes --download"))}\\r?$`, "m"),
     );

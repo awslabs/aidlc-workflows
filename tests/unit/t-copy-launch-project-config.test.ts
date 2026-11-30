@@ -678,14 +678,17 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     });
   }
 
-  test.skipIf(sh === null)("copilot: with no plugin folder named, today's Nothing synced line, and no project preload", () => {
+  test.skipIf(sh === null)("copilot: with no plugin folder named, the line that nothing was updated, and no project preload", () => {
     const p = pluginProject("copilot");
     const plugin = join(p.base, "plug in");
     cpSync(join(PLUGIN_BUILDS, "copilot"), plugin, { recursive: true });
     const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
     const res = spawnSync(sh!, ["-c", command], { cwd: p.project, encoding: "utf-8", env: env(p.base, {}), timeout: timeout() });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain("aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder:");
+    expect(res.stderr).toStartWith(
+      "GitHub Copilot doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, " +
+        "with the folder that plugin is in:",
+    );
     expect(p.preloadRuns()).toBe(0);
   });
 
@@ -738,4 +741,21 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     expect(p.preloadRuns()).toBe(0);
     expect(p.dotenvSeen()).toBe(false);
   });
+});
+
+// The guide's sentence on these two options names them as a copy's own hooks and commands use them, with every
+// copy tree's own folder in place of .claude.
+test("the install guide names the two options with each copy tree's folder", () => {
+  const guide = readFileSync(join(REPO_ROOT, "docs", "guide", "18-install-and-lifecycle.md"), "utf-8").replace(/\s+/g, " ");
+  const start = guide.indexOf("When you install AI-DLC by copying,");
+  const end = guide.indexOf("stay your project's.", start);
+  const sentence = start >= 0 && end > start ? guide.slice(start, end) : undefined;
+  expect(sentence, "the guide's copy-launch sentence").toBeDefined();
+  expect(sentence).toContain("its own hooks and commands start Bun with two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`");
+  const folders = new Set(readdirSync(join(REPO_ROOT, "dist"), { withFileTypes: true }).filter((tree) => tree.isDirectory()).flatMap((tree) => {
+    const root = join(REPO_ROOT, "dist", tree.name);
+    return readdirSync(root).filter((name) => name.startsWith(".") && existsSync(join(root, name, "tools", "aidlc-bunfig.toml")));
+  }));
+  expect(folders.size).toBeGreaterThan(1);
+  for (const folder of folders) expect(sentence).toContain(`\`${folder}\``);
 });

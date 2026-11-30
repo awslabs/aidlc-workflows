@@ -21,6 +21,7 @@ import {
 import {
   fetchReleaseMetadata,
   projectTlsSwitchNote,
+  releaseHostLabel,
   ReleaseUnavailableError,
   resolvePreviewVersion,
 } from "./aidlc-release.ts";
@@ -112,14 +113,18 @@ export function channelWays(follows: ReleaseChannel, running: ReleaseChannel, la
 // Doctor reads the cache without refreshing it off a terminal, and its report
 // gets copied on, so a version from an old check carries the check's age
 // rather than reading as today's latest.
-function checkedAgo(checkedAt: string, now = Date.now()): string {
+function agoText(checkedAt: string, now = Date.now()): string {
   const hours = Math.floor(Math.max(0, now - Date.parse(checkedAt)) / HOUR_MS);
   const days = Math.floor(hours / 24);
   return days > 0
-    ? `checked ${days} day${days === 1 ? "" : "s"} ago`
+    ? `${days} day${days === 1 ? "" : "s"} ago`
     : hours > 0
-    ? `checked ${hours} hour${hours === 1 ? "" : "s"} ago`
-    : "checked less than an hour ago";
+    ? `${hours} hour${hours === 1 ? "" : "s"} ago`
+    : "less than an hour ago";
+}
+
+function checkedAgo(checkedAt: string, now = Date.now()): string {
+  return `checked ${agoText(checkedAt, now)}`;
 }
 
 function latestKnown(channel: ReleaseChannel, latestVersion: string, checkedAt: string, now = Date.now()): string {
@@ -301,6 +306,14 @@ export async function refreshUpdateState(
   } catch (error) {
     const note = projectTlsSwitchNote(error);
     const remediation = note ? { remediation: note } : {};
+    // The release site did not send its version list. Anything else (an
+    // answer that cannot be read, a release older than this one, a preview
+    // list that came and says why it gives no version) keeps the words below.
+    const previewCode = error instanceof ReleaseUnavailableError &&
+      (error.code === "preview-api-required" || error.code === "preview-unpublished" || error.code === "preview-list-too-large");
+    const noVersionList = error instanceof ReleaseUnavailableError && !previewCode
+      ? `AI-DLC couldn't check for a newer version: it couldn't get the version list from ${releaseHostLabel(settings.baseUrl)}.`
+      : null;
     const previous = cachedUpdateState(channel);
     if (
       (previous.state === "behind" || previous.state === "current" || previous.state === "stale") &&
@@ -309,15 +322,18 @@ export async function refreshUpdateState(
       return {
         ...previous,
         state: "unavailable",
-        message: `could not check for a newer release; binary ${AIDLC_VERSION}, ${
-          latestKnown(previous.channel, previous.latestVersion, previous.checkedAt)
-        }`,
+        message: noVersionList
+          ? `${noVersionList} You have ${AIDLC_VERSION}. The last check, ${agoText(previous.checkedAt)}, found ` +
+            `${previous.channel === STABLE_CHANNEL ? "" : `${previous.channel} `}${previous.latestVersion} as the newest.`
+          : `could not check for a newer release; binary ${AIDLC_VERSION}, ${
+            latestKnown(previous.channel, previous.latestVersion, previous.checkedAt)
+          }`,
         ...remediation,
       };
     }
     // Parser and transport errors can contain mirror-controlled text. Preserve
     // actionable discovery guidance using internal codes, never error.message.
-    let message = "update refresh unavailable; release metadata could not be checked";
+    let message = noVersionList ?? "update refresh unavailable; release metadata could not be checked";
     if (error instanceof ReleaseUnavailableError) {
       if (error.code === "preview-api-required") {
         message = "update refresh unavailable; pass --release-api-url or set AIDLC_RELEASE_API_URL for this mirror";
