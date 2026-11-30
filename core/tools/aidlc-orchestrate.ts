@@ -652,6 +652,8 @@ import {
   namesInProse,
   startsEarlyOnce,
   startsEarlyOnceWords,
+  takenByLeadsProject,
+  unitBranchOnPlan,
   localUnitClaimOverviewForIntent,
   publishedAtHead,
   pushRemotesToPick,
@@ -10679,6 +10681,46 @@ function inProse(items: readonly string[], word: "and" | "or", comma = false): s
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")}${comma ? "," : ""} ${word} ${items.at(-1)}`;
 }
 
+// One set of Units a waiting Unit waits for, as the take look reads it, with the words for each part of it.
+type WaitSet = { on: string[]; words: Array<{ on: string[]; verb: string }> };
+
+// What frees a waiting Unit soonest, part by part: the Units the lead's project builds, the walking skeleton
+// among them, are in the branch the plan names for them; the others are pushed where that then opens an early
+// start, else merged, and named not at all where they are pushed already. Where the plan names no branch for the
+// lead's, or several, the set is merged, as before.
+function waitWords(plan: PlanJson, on: string[], claimOf: (unit: string) => UnitClaimView | undefined, skeleton: string | null): WaitSet {
+  const leads = on.filter((dep) => dep === skeleton || takenByLeadsProject(claimOf(dep)));
+  const branch = leads.length === 0 ? null : unitBranchOnPlan(plan, leads);
+  if (branch === null) return { on, words: [{ on, verb: "merged" }] };
+  const rest = on.filter((dep) => !leads.includes(dep));
+  const early = startsEarlyOnce(rest, claimOf, skeleton);
+  const pushed = rest.every((dep) => claimOf(dep)?.payload.result !== undefined);
+  return {
+    on,
+    words: [{ on: leads, verb: `in ${branch}` },
+      ...(rest.length === 0 || pushed ? [] : [early !== null ? { on: early, verb: "pushed" } : { on: rest, verb: "merged" }])],
+  };
+}
+
+// The end of "ask me again once ..." where nothing can start early, one waiting Unit's set or another's: "refunds
+// is in main and checkout-ui is pushed", "refunds is in main or ledger is merged"; sets of one Unit that all take
+// the same word keep the short form ("refunds or ledger is merged").
+function untilDone(alternatives: WaitSet[], once: (alternatives: string[][], verb: string) => string): string {
+  const verbs = new Set(alternatives.flatMap(({ words }) => words.map(({ verb }) => verb)));
+  if (verbs.size === 1 && alternatives.every(({ words }) => words.length === 1)) {
+    return once(alternatives.map(({ words }) => words[0].on), [...verbs][0]);
+  }
+  return inProse(alternatives.map(({ words }) =>
+    words.map(({ on, verb }) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`).join(" and ")), "or");
+}
+
+// A Unit someone is building, as a teammate's look says it. A Unit the lead's project builds (leadsBranch set) is
+// the lead's, done once it is in the branch the plan names for it, which is left out where it names none.
+function buildingSaid(who: string, unit: string, inSpace: string, where: string, leadsBranch?: string | null): string {
+  if (leadsBranch === undefined) return `${who} is building ${unit}${inSpace}${where}.`;
+  return `${who} builds ${unit}${inSpace}${leadsBranch === null ? "" : `; it's done once it's in ${leadsBranch}`}.`;
+}
+
 function unitTakeLook(
   projectDir: string,
   now: boolean,
@@ -10702,8 +10744,9 @@ function unitTakeLook(
   // A home whose claims this look did not fetch (fetched earlier in the chat).
   let stale = false;
   const passed: PassedPlan[] = [];
-  // The Units waiting, what each waits for, and what each that can start early waits to be pushed.
-  const waits = { units: new Set<string>(), sets: [] as string[][], early: [] as string[][] };
+  // The Units waiting, what each waits for, and what each that can start early waits to be pushed. Each set
+  // carries its own words, read where its plan and claims are (waitWords).
+  const waits = { units: new Set<string>(), sets: [] as WaitSet[], early: [] as string[][] };
   const looked = plansLooked(projectDir, now, asked);
   // A build's plan that does not read, or whose repository did not answer: said once, and the rest offered.
   for (const repo of new Set(looked.unreadable)) sayWithStepOnce(projectDir, planUnreadableLine(repo));
@@ -10820,7 +10863,8 @@ function unitTakeLook(
           if (closed) continue;
           building.push(standing.kind === "turned-down"
             ? `${unit} was ${turnedDownWords(standing.down, "the lead's")} and is back with ${who}${inSpace}.`
-            : `${who} is building ${unit}${inSpace} ${worked.here ? "on this computer" : "on another computer"}.`);
+            : buildingSaid(who, unit, inSpace, worked.here ? " on this computer" : " on another computer",
+              takenByLeadsProject(live) ? unitBranchOnPlan(plan, [unit]) : undefined));
           carryOn.push({ unit, command: take.replace("%s", shellArg(unit)) });
           continue;
         }
@@ -10840,7 +10884,10 @@ function unitTakeLook(
           choices.push({ label: `Carry on ${unit}`, detail: `Your build of it, on branch ${onBranch}; I switch you there.`, command: take.replace("%s", shellArg(unit)) });
         } else {
           // A push, the person's own or someone else's, read from this clone as far as it can read the merge.
-          if (claim.payload.result === undefined) building.push(`${builderOf(claim)} is building ${unit}${spaceWords(claim.owner)}.`);
+          if (claim.payload.result === undefined) {
+            building.push(buildingSaid(builderOf(claim), unit, spaceWords(claim.owner), "",
+              takenByLeadsProject(claim) ? unitBranchOnPlan(plan, [unit]) : undefined));
+          }
           else pushedSaid(unit, builderOf(claim), spaceWords(claim.owner), teamMergeSeen(projectDir, claim.payload));
         }
         continue;
@@ -10896,7 +10943,7 @@ function unitTakeLook(
     // What nothing ready to take waits for, read across the plans looked at.
     for (const { unit, on } of waiting) {
       waits.units.add(unit);
-      waits.sets.push(on);
+      waits.sets.push(waitWords(plan, on, (dep) => overview.claims.get(dep), skeleton));
     }
     if (when !== "") for (const { on } of onBlockers.values()) waits.early.push(on);
     if (closed || (ready.length === 0 && waiting.length === 0 && building.length === 0 && merged.length === 0)) {
@@ -10925,14 +10972,15 @@ function unitTakeLook(
   // (pushed where it can start early, else merged), one waiting Unit's or
   // another's; never a Unit that waits itself.
   const sets = (all: string[][]): string[][] => [...new Map(all.map((on) => [on.join("\n"), on])).values()];
-  const nearest = sets(waits.sets).filter((on) => on.every((unit) => !waits.units.has(unit)));
+  const waitSets = (all: WaitSet[]): WaitSet[] => [...new Map(all.map((set) => [JSON.stringify(set.words), set])).values()];
+  const nearest = waitSets(waits.sets).filter(({ on }) => on.every((unit) => !waits.units.has(unit)));
   const once = (alternatives: string[][], verb: string): string => alternatives.every((on) => on.length === 1)
     ? `${inProse(alternatives.map((on) => on[0]), "or")} is ${verb}`
     : inProse(alternatives.map((on) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`), "or");
   const nothingYet = waits.units.size === 0
     ? "Every Unit already has someone on it, so there's nothing for you to start; ask me again if someone hands theirs back."
     : `There's nothing you can start yet; ask me again once ${waits.early.length > 0 ? once(sets(waits.early), "pushed")
-      : once(nearest.length > 0 ? nearest : sets(waits.sets), "merged")}.`;
+      : untilDone(nearest.length > 0 ? nearest : waitSets(waits.sets), once)}.`;
   return {
     sentences, nothingYet, choices, carryOn, homeHere, stale, passed, readAtAddress: looked.readAtAddress,
     ...(looked.unreadAtAddress !== undefined ? { unreadAtAddress: looked.unreadAtAddress } : {}),

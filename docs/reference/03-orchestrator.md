@@ -1019,7 +1019,15 @@ says "<units> can start early once <units> is pushed.", and the take's refusal o
 the waiting Unit ends "It opens once it is done, or can start early once <units>
 is pushed.": both from `startsEarlyOnce` (every Unit it waits on pushed or taken
 and not pushed yet, not open again, at least one of them; never the walking
-skeleton). Once such a Unit is done, the build's step is `ask_type:
+skeleton, and never a Unit the lead's project builds, whose take records
+`lead_builds` and which no team pushes). With nothing to start early, the look
+asks to be asked again once a Unit the lead's project builds, the walking
+skeleton among them, is in the branch the plan names for its repositories ("ask
+me again once refunds is in main."), or merged where the plan names none; the
+other Units in the same set are said pushed where that opens an early start
+("once refunds is in main and checkout-ui is pushed"), and its own row says the
+lead builds it ("lee builds refunds; it's done once it's in main."). Once a Unit
+a build started early on is done, the build's step is `ask_type:
 unit-move-onto` once (and once more if the build was pushed since), naming the
 integration branch it merged into; its choice runs `unit rebase`, which in each
 repo the build started early in fetches that branch and moves the build onto it

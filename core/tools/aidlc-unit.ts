@@ -483,6 +483,8 @@ export interface UnitClaimPayload {
   pull_requests?: NamedPullRequest[];
   // The lead opened this take again, on the plan (in a view only, never a record's).
   open_again?: { at: string };
+  // The lead's project's own take: no team pushes a build of it.
+  lead_builds?: true;
 }
 
 export interface UnitClaimView {
@@ -1252,7 +1254,7 @@ const RECORD_PROPOSALS = "proposals/";
 // carries the lead's word too (from the plan), which never goes into a record.
 const RECORD_KEYS = [
   "version", "status", "unit", "intent_uuid", "owner", "taken_by", "generation", "nonce",
-  "base_oid", "integration_ref", "predecessor_oid", "early_on", "result", "proposals",
+  "base_oid", "integration_ref", "predecessor_oid", "early_on", "result", "proposals", "lead_builds",
 ] as const;
 
 const OID = /^[0-9a-f]{40}$/;
@@ -1339,6 +1341,7 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
     gate_rhythm: "per-stage",
     ...(typeof read.taken_by === "string" ? { taken_by: read.taken_by } : {}),
     ...(earlyOn !== undefined ? { early_on: earlyOn } : {}),
+    ...(read.lead_builds === true ? { lead_builds: true as const } : {}),
     // A pushed repository's address is read only where it is a git address git
     // would not take as an option, with no sign-in in it.
     ...(result !== undefined && result !== null && typeof result === "object" && Array.isArray(result.repos) ? {
@@ -6228,7 +6231,7 @@ function releaseUnit(args: string[], projectDir?: string): void {
 // A taken claim given back: released, as the lead's release does, so the
 // generation moves on and the build's attempt is over.
 function releasedClaim(current: UnitClaimView): UnitClaimPayload {
-  const { taken_by: _taker, early_on: _early, ...untaken } = current.payload;
+  const { taken_by: _taker, early_on: _early, lead_builds: _lead, ...untaken } = current.payload;
   return {
     ...untaken, status: "released", owner: "released", nonce: randomUUID(),
     generation: current.generation + 1,
@@ -9004,11 +9007,14 @@ function writeHereClaim(
   if (current?.status === "claimed" && !takenBack) {
     return current.owner === identity.space && claimIsMine(pd, current) ? { kind: "here", repo: place.repo } : { kind: "theirs", line: takenLine(unit, current) };
   }
-  const payload = takenClaimPayload(current, {
-    team: identity.space, home: { space: identity.space, uuid: identity.intentUuid, id8: identity.intentId8 }, unit, ref,
-    generation: takenBack ? (current?.generation ?? 0) + 1 : takeGeneration(current), me: gitUserName(pd) ?? NO_GIT_NAME,
-    baseOid: kept.commit, integrationRef: kept.ref, gateRhythm: readUnitGateRhythm(state),
-  });
+  const payload: UnitClaimPayload = {
+    ...takenClaimPayload(current, {
+      team: identity.space, home: { space: identity.space, uuid: identity.intentUuid, id8: identity.intentId8 }, unit, ref,
+      generation: takenBack ? (current?.generation ?? 0) + 1 : takeGeneration(current), me: gitUserName(pd) ?? NO_GIT_NAME,
+      baseOid: kept.commit, integrationRef: kept.ref, gateRhythm: readUnitGateRhythm(state),
+    }),
+    lead_builds: true,
+  };
   const pushed = writeUnitRecord(pd, place, ref, createRecordCommit(pd, current?.oid ?? null, payload, "taken", {}, { take: true }), current?.oid ?? null);
   if (!pushed.ok) {
     let winner: UnitClaimView | null = null;
@@ -12403,21 +12409,43 @@ export function buildOutOpening(plan: PlanJson, seen: ReadonlySet<string> = new 
   return { units, blockers, completed, landed: new Set(), skeleton: plan.skeleton ?? units[0] ?? "" };
 }
 
+// A take that stands: claimed, and not opened again on the plan.
+export function claimTaken(claim: UnitClaimView | null | undefined): boolean {
+  return claim?.status === "claimed" && claim.payload.open_again === undefined;
+}
+
+// A take that stands and is the lead's project's own (lead_builds, written by writeHereClaim).
+export function takenByLeadsProject(claim: UnitClaimView | null | undefined): boolean {
+  return claimTaken(claim) && claim?.payload.lead_builds === true;
+}
+
+// The branch the plan names for where these Units' code goes (repos[].branch of each Unit's own repos, else of the
+// plan's own repository): null where it names none, or more than one.
+export function unitBranchOnPlan(plan: PlanJson, units: readonly string[]): string | null {
+  const names = units.flatMap((unit) => {
+    const repos = plan.units.find((entry) => entry.name === unit)?.repos ?? [];
+    return repos.length > 0 ? repos : [plan.plan_repo.name];
+  });
+  const branches = new Set(names.map((name) => plan.repos.find((repo) => repo.name === name)?.branch ?? null));
+  const [only] = [...branches];
+  return branches.size === 1 && only ? only : null;
+}
+
 // The Units a waiting Unit can start early on once they are pushed: every Unit
 // it waits on is pushed already or taken by someone and not pushed yet (not
 // open again), at least one is the latter, and those are named. Null when that
 // is not so, and always for the walking skeleton (its token, or its Unit by
-// name while the lead's project builds it), which no team pushes. The look at
-// the Units and the take's refusal read this one rule.
+// name while the lead's project builds it) and for any Unit the lead's project
+// builds, which no team pushes. The look at the Units and the take's refusal
+// read this one rule.
 export function startsEarlyOnce(
   blockers: readonly string[],
   claimOf: (unit: string) => UnitClaimView | null | undefined,
   skeleton: string | null,
 ): string[] | null {
-  if (blockers.some((dep) => dep === "walking-skeleton" || dep === skeleton)) return null;
-  const taken = (claim: UnitClaimView | null | undefined): boolean => claim?.status === "claimed" && claim.payload.open_again === undefined;
+  if (blockers.some((dep) => dep === "walking-skeleton" || dep === skeleton || takenByLeadsProject(claimOf(dep)))) return null;
   const notPushed = blockers.filter((dep) => claimOf(dep)?.payload.result === undefined);
-  return notPushed.length > 0 && notPushed.every((dep) => taken(claimOf(dep))) ? notPushed : null;
+  return notPushed.length > 0 && notPushed.every((dep) => claimTaken(claimOf(dep))) ? notPushed : null;
 }
 
 export function startsEarlyOnceWords(units: readonly string[]): string {

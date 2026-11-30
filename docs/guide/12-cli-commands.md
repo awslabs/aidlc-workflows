@@ -816,7 +816,8 @@ way to the plan.
 
 The take is the Unit's claim where the plan is shared, with a compare-and-swap
 like any claim: its
-owner is the space the build goes in and `taken_by` your git `user.name`. The
+owner is the space the build goes in and `taken_by` your git `user.name`; the
+lead's project's own take of a Unit also records `"lead_builds": true`. The
 first take wins; a Unit someone took, or the lead's project builds, is refused
 with who builds it and where. The take says its way back once: `/aidlc unit
 release <unit>` in the Unit's build gives it back, open again, and sets the
