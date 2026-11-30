@@ -46,7 +46,7 @@
 //
 // See docs/reference/16-artifact-vocabulary.md for artifact naming.
 
-import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -56,6 +56,7 @@ import {
   resolveHarnessPath,
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
+import { TEAM_MEMORY_FILES } from "./aidlc-distribution.ts";
 import {
   agentFileText,
   _resetAgentsForTests,
@@ -1179,12 +1180,20 @@ function parseRuleHeadings(raw: string): Map<string, string> {
   return out;
 }
 
+/** Where a compile reads the team's own rule files (TEAM_MEMORY_FILES) that
+ *  the rules folder it walks leaves out: a copy runtime's leaves them out so a
+ *  copy never replaces the team's own, and config compiles in that runtime. */
+export function teamRuleFolders(projectDir: string): string[] {
+  return [join(projectDir, ...MEMORY_SEGMENTS)];
+}
+
 /** Walk the rules directory and return parsed + validated rule files in
  *  precedence order. Public — the future doctor rule-drift check imports
  *  this same walker (single walking surface, no parser duplication).
  *  Tolerates a missing rules dir (returns []) so the zero-rules edge
- *  case stays clean. */
-export function loadRules(): RuleFile[] {
+ *  case stays clean. `teamFolders` (teamRuleFolders) supplies a team file
+ *  the rules dir does not hold, from the first folder holding it. */
+export function loadRules(teamFolders: readonly string[] = []): RuleFile[] {
   const dir = rulesDir();
   if (!existsSync(dir)) return [];
 
@@ -1210,6 +1219,13 @@ export function loadRules(): RuleFile[] {
       continue; // unreachable given the regex, but keep the guard explicit
     }
     candidates.push({ rel: f, filePath: join(dir, f), scope: scopeKey });
+  }
+  for (const name of TEAM_MEMORY_FILES) {
+    if (candidates.some((c) => c.rel === name)) continue;
+    const filePath = teamFolders.map((folder) => join(folder, name))
+      .find((path) => lstatSync(path, { throwIfNoEntry: false })?.isFile());
+    const scope = name.match(RULE_FILE_REGEX)?.[1];
+    if (filePath && (scope === "team" || scope === "project")) candidates.push({ rel: name, filePath, scope });
   }
 
   // 2. Phase-scoped files nested under phases/<phase>.md.
@@ -2595,6 +2611,39 @@ export function stageGraphDrift(): {
   };
 }
 
+/** The project's rule files (the default space's, as a compile in the project
+ *  reads them) that an enabled stage of the compiled graph should be handed
+ *  and is not, each with how many stages miss it. Read only. One-way: a file
+ *  the graph names and the project does not hold is not reported. */
+export function ruleFilesNotHanded(): Array<{ path: string; stages: number }> {
+  const rules = loadRules();
+  const missing = new Map<string, number>();
+  for (const stage of loadGraph()) {
+    const handed = new Set((stage.rules_in_context ?? []).map((rule) => rule.path));
+    for (const rule of resolveRulesForStage(stage, rules)) {
+      if (!handed.has(rule.path)) missing.set(rule.path, (missing.get(rule.path) ?? 0) + 1);
+    }
+  }
+  return [...missing].map(([path, stages]) => ({ path, stages }));
+}
+
+/** The first piece of work has just put the team's rule files in the project:
+ *  when a stage of the graph the work reads is not handed one of the project's
+ *  rule files, compile it again, as `graph compile` does. The caller holds the
+ *  workspace lock. A graph that is not the project's own, a rule file the
+ *  compile refuses, or a failed compile leaves the graph as it is. */
+export function recompileForRuleFiles(projectDir: string): void {
+  try {
+    if (resolve(stageGraphPath()) !== resolve(mutableStageGraphPath(projectDir))) return;
+    if (ruleFilesNotHanded().length === 0) return;
+    writeCompiledGraphLocked(projectDir);
+  } catch {
+    // The graph stays as it was; doctor names a rule file a stage is not handed.
+  } finally {
+    __resetGraphCache();
+  }
+}
+
 /** Default display name for an auto-seeded stage: title-cased slug
  *  ("my-custom-stage" -> "My Custom Stage"). A one-time default only,
  *  compile pins it into stage-graph.json, so an author can refine the name
@@ -2678,7 +2727,7 @@ export function selectionDroppedOrderingEdges(
  *  stage's `scopes:` into the compiled scope-grid.json (gridJson) — both
  *  artifacts derive from the same in-memory stages, so a single compile
  *  keeps stage-graph.json and scope-grid.json in lockstep. */
-export function compileStageGraph(): {
+export function compileStageGraph(options: { teamFolders?: readonly string[] } = {}): {
   json: string;
   gridJson: string;
   stages: GraphStage[];
@@ -2972,7 +3021,7 @@ export function compileStageGraph(): {
   // validate happens once per compile; downstream consumers (dispatcher,
   // doctor) read pre-resolved arrays off graph nodes — no runtime walks
   // of .claude/rules/.
-  const rules = loadRules();
+  const rules = loadRules(options.teamFolders);
   for (const stage of stages) {
     stage.rules_in_context = resolveRulesForStage(stage, rules);
   }

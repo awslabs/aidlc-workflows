@@ -1,4 +1,4 @@
-// covers: function:frameworkMemorySeedDir
+// covers: function:frameworkMemorySeedDir, function:recompileForRuleFiles, function:ruleFilesNotHanded
 //
 // t-memory-seed — the ENGINE-ONLY-INSTALL self-heal (deterministic, no-LLM,
 // no-network). Pins the additive fallback that recovers a user who copies ONLY

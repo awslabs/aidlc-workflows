@@ -1,4 +1,4 @@
-// covers: tool:aidlc-init
+// covers: tool:aidlc-init, function:teamRuleFolders
 //
 // A copied project's own tool never refreshes the project from a native aidlc
 // install on the same machine: that release's files would move the project to

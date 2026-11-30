@@ -115,6 +115,7 @@ import {
   loadScopeGrid,
   saveComposedScope,
   memoryDirFor,
+  recompileForRuleFiles,
   selectionDroppedOrderingEdges,
   stageGraphDrift,
   type GraphStage,
@@ -8141,8 +8142,12 @@ function ensureWorkspaceDirs(
   // "never SEED" rule the rest of this function follows.
   const defaultMemory = memoryDirFor(projectDir, DEFAULT_SPACE);
   const seed = frameworkMemorySeedDir();
+  let delivered = false;
   if (!existsSync(defaultMemory)) {
-    if (existsSync(seed)) cpSync(seed, defaultMemory, { recursive: true });
+    if (existsSync(seed)) {
+      cpSync(seed, defaultMemory, { recursive: true });
+      delivered = true;
+    }
   } else {
     // A copy-channel runtime leaves the team's memory files out so a copy never
     // replaces them; a fresh copy gets each here, only if it is missing.
@@ -8151,11 +8156,14 @@ function ensureWorkspaceDirs(
       if (!existsSync(source)) continue;
       try {
         copyFileSync(source, join(defaultMemory, name), fsConstants.COPYFILE_EXCL);
+        delivered = true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     }
   }
+  // A graph compiled before they were here hands no stage the files just put in.
+  if (delivered) recompileForRuleFiles(projectDir);
   // A copy that config never ran in gets AI-DLC's part of .gitignore and
   // AGENTS.md, after the team's own content.
   addRootBlocks(projectDir);
