@@ -5,14 +5,15 @@
 // attach the exact bundle to a subagent brief, so the conductor-to-worker hop
 // cannot drift from the engine-to-conductor hop.
 
-import { lstatSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { git, hasRealGitEntry, isGitRepo } from "./aidlc-git.ts";
 import {
   DEFAULT_SPACE,
   resolveWorkflowSelection,
   toPosix,
 } from "./aidlc-lib.ts";
-import { aidlcInvocation, entrySkillInvocation, runtimeHarnessName, typedHarnessName } from "./aidlc-runtime-paths.ts";
+import { aidlcInvocation, aidlcToolInvocation, entrySkillInvocation, runtimeHarnessName, typedHarnessName } from "./aidlc-runtime-paths.ts";
 import {
   copyFrameworkPhaseRules,
   frameworkMemorySeedDir,
@@ -174,10 +175,68 @@ function ruleFileLine(stage: string | undefined, rel: string, error: unknown, mi
     `can open, then ${carryOn}`;
 }
 
+// In place of ruleFileLine's line, a missing file of the default space's memory
+// is offered back with one yes where git's own facts say that way works: the
+// last commit, while git's index holds that same version or none; or AI-DLC's
+// starting copy, where git holds no version of it anywhere (no commit, branch,
+// stash, reflog or index entry) or the project is not in git. Any other version
+// git holds, a `.git` in the project folder that git will not read, no starting
+// copy inside the project, and a run nobody attends keep the line. The person's answer is the
+// agent's to read; what a yes runs, and the command after it, are named here.
+// The history, the costly read, is read only where the starting copy is there.
+function ruleFileOffer(stage: string, rel: string, projectDir: string, carryOn: string): string | null {
+  const memory = `aidlc/spaces/${DEFAULT_SPACE}/memory/`;
+  if (process.env.AIDLC_UNATTENDED === "1" || !rel.startsWith(memory)) return null;
+  const missing = `AI-DLC can't go on with ${stage}: ${rel} is missing`;
+  const offer = (line: string, yes: string): string =>
+    `Run nothing. Tell the person in one line: "${line}" If they say yes and the file is still missing, ${yes}; ` +
+    `once the file is back, run \`${carryOn}\` and follow what it returns.`;
+  const inGit = isGitRepo(projectDir);
+  if (!inGit && hasRealGitEntry(projectDir)) return null;
+  if (inGit) {
+    const head = git(projectDir, ["rev-parse", "--verify", "--quiet", `HEAD:./${rel}`])?.trim() || null;
+    const listed = git(projectDir, ["ls-files", "-s", "--", rel]);
+    if (listed === null) return null;
+    const staged = listed.trim().split(/\s+/)[1] ?? null;
+    if (head !== null) {
+      return staged === null || staged === head
+        ? offer(`${missing}. Want me to bring it back from your last commit?`, `run \`git checkout HEAD -- ${rel}\``)
+        : null;
+    }
+    if (staged !== null) return null;
+  }
+  const seed = startingCopy(projectDir, rel.slice(memory.length));
+  if (seed === null) return null;
+  const history = inGit ? git(projectDir, ["log", "--all", "--full-history", "--reflog", "-1", "--format=%H", "--", rel]) : "";
+  if (history?.trim() !== "") return null;
+  return offer(
+    `${missing}, and git has no copy of it. Want me to put AI-DLC's starting copy there? ` +
+      "It has none of your team's own rules in it.",
+    `copy \`${seed}\` to \`${rel}\``,
+  );
+}
+
+// AI-DLC's starting copy of a file of the default space's memory, the one its
+// own tools carry (frameworkMemorySeedDir), named from the project folder; null
+// unless it is a file inside the project.
+function startingCopy(projectDir: string, name: string): string | null {
+  try {
+    const seed = realpathSync(join(frameworkMemorySeedDir(), name));
+    const path = relative(realpathSync(projectDir), seed);
+    return lstatSync(seed).isFile() && !path.startsWith("..") && !isAbsolute(path) ? toPosix(path) : null;
+  } catch {
+    return null;
+  }
+}
+
+// `project`: the folder the entries were resolved against and the command that
+// carries on after a yes. With it, the project's own missing file may be offered
+// back (ruleFileOffer); `offer` says `error` holds that step's words for the agent.
 export function readRuleBundle(
   entries: RuleEntry[],
   stage?: string,
-): { content: RuleContent[]; error: string | null } {
+  project?: { dir: string; carryOn: string },
+): { content: RuleContent[]; error: string | null; offer?: true } {
   const content: RuleContent[] = [];
   const seen = new Set<string>();
   for (const entry of entries) {
@@ -199,7 +258,13 @@ export function readRuleBundle(
         }
       }
       if (seeded === null) {
-        return { content: [], error: ruleFileLine(stage, entry.rel, error, missing) };
+        const offer = missing && stage !== undefined && project !== undefined &&
+            resolve(entry.abs) === resolve(project.dir, entry.rel)
+          ? ruleFileOffer(stage, entry.rel, project.dir, project.carryOn)
+          : null;
+        return offer === null
+          ? { content: [], error: ruleFileLine(stage, entry.rel, error, missing) }
+          : { content: [], error: offer, offer: true };
       }
       text = seeded;
     }
@@ -215,6 +280,9 @@ export function resolvedRuleBundle(
   node: GraphStage,
   projectDir: string,
   space: string = resolveWorkflowSelection(projectDir).space,
-): { content: RuleContent[]; error: string | null } {
-  return readRuleBundle(rulesContentEntries(node, projectDir, space), node.name);
+): { content: RuleContent[]; error: string | null; offer?: true } {
+  return readRuleBundle(rulesContentEntries(node, projectDir, space), node.name, {
+    dir: projectDir,
+    carryOn: `${aidlcToolInvocation("orchestrate")} next`,
+  });
 }

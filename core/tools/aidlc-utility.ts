@@ -4234,8 +4234,9 @@ export async function collectDoctorReport(
         : installedVersion
         ? `Installed runtime ${installedVersion} is incomplete: ${installedState.reason ?? "unknown reason"}`
         : "Installed runtime: active version marker unavailable",
-      fix: installedState.complete
-        ? `run \`${aidlcInvocation()} config --harness <name>\``
+      // `use` puts an incomplete release's files back from the verified release.
+      fix: installedVersion && !installedState.complete
+        ? `run \`${aidlcInvocation()} use ${installedVersion}\``
         : `run \`${aidlcInvocation()} config --harness <name>\``,
     });
     const catalogue = pluginCatalogueDoctorCheck(installedVersion);

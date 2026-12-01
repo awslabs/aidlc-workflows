@@ -39,6 +39,7 @@ import {
   maximalAttemptEvents,
   ownShardRows,
   readAuditShardEvents,
+  readBaselineSourceSnapshot,
   readCommittedUnitSourceManifest,
   readRegularFileNoFollowOrThrow,
   readStateFile,
@@ -222,15 +223,21 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     // do not run another checker or manufacture another review receipt.
     const review = latest(rows.filter((row) => row.event === "REVIEW_COMPLETED" &&
       auditBlockField(row.block, "Stage") === STAGE && auditBlockField(row.block, "Unit") === unit));
-    // What finalize kept after this review under relaxed or off: the review
-    // stands for the kept content, and finalize already said so once. The
-    // review row reaches this audit at merge, after finalize's row, so the
+    // The review-receipt rows after this review: what finalize kept under
+    // relaxed or off (the review stands for the kept content, and finalize
+    // already said so once), and what a later read of the reviews recorded.
+    // The review row reaches this audit at merge, after finalize's row, so the
     // two are ordered by time (to the second, so the same second counts), not
     // by position.
     const keptRows = review ? rows.filter((row) => row.event === "CHANGE_ACCEPTED" &&
       auditBlockField(row.block, "Checkpoint") === "review-receipt" &&
       auditBlockField(row.block, "Stage") === STAGE && auditBlockField(row.block, "Unit") === unit &&
       review.timestamp <= row.timestamp) : [];
+    // Of those, the ones finalize wrote: in the shard of the Unit's converged
+    // row, before it. A row a later review scan wrote (another clone's, or this
+    // machine's once its own ignored copies are gone) is no change kept at
+    // finalize.
+    const keptAtFinalize = native ? keptRows.filter((row) => row.shard === native.shard && row.pos < native.pos) : [];
     const reviewedOrKept = (field: string): string | null => {
       const recorded = review ? currentFingerprintForm(auditBlockField(review.block, field)) : null;
       const kept = latest(keptRows.filter((row) => currentFingerprintForm(auditBlockField(row.block, "Recorded")) === recorded));
@@ -272,7 +279,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // landing is what was kept (git merges a file both sides changed without
       // naming it in Landed changes).
       const landing = merged && auditBlockField(merged.block, "Merge commit");
-      const landed = review && keptRows.length === 0 && !reviewed.ok && landing && commitMissing(sourceRepo, commit)
+      const landed = review && keptAtFinalize.length === 0 && !reviewed.ok && landing && commitMissing(sourceRepo, commit)
         ? readAt(landing) : null;
       const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
@@ -285,7 +292,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // A landing that is not what was reviewed cannot say what changed
       // without the reviewed commit: the batch reads as it does without it.
       if (!reviewed.ok && bound !== reviewedBinding) throw new Error(reviewed.reason);
-      if (keptRows.length === 0 && bound !== reviewedBinding) {
+      if (keptAtFinalize.length === 0 && bound !== reviewedBinding) {
         const error = "source manifest or claimed source does not match the native reviewed binding";
         if (!acceptsChanges) throw new Error(error);
         changedAfterCheck(unit, `${unit}: ${error}`, {
@@ -297,22 +304,54 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         claims: new Set([...manifest.claims].map((key) => repos.length ? `${repo}${key}` : key)),
         prefixes: manifest.prefixes.map((key) => repos.length ? `${repo}${key}` : key),
       };
-      const projected = repos.length
-        ? new Map([...committed].map(([key, value]) => [`${repo}${key}`, value]))
-        : committed;
+      const project = (from: ReadonlyMap<string, string>) => repos.length
+        ? new Map([...from].map(([key, value]) => [`${repo}${key}`, value]))
+        : from;
+      const projected = project(committed);
       if (!listing) throw new Error("claimed source cannot be fingerprinted");
       source = unitSourceFingerprint(listing, parentClaims, manifest.rawBytesSha256);
       const checked = unitSourceFingerprint(projected, parentClaims, manifest.rawBytesSha256);
+      // Under strict, the Unit's files as its own landing left them count as
+      // checked: the person's git changed them as they landed (a hook, staged
+      // or not, a filter), and the landing said so once. A fix staged after
+      // their hook refused the landing is part of it too: the row cannot tell
+      // it apart. The listing that landing kept reads the files as the
+      // checkout does (a filter's commit does not); where it does not read
+      // back here, its commit. A change after the landing still stops.
+      const asLanded = (): string | null => {
+        const kept = merged && auditBlockField(merged.block, "Source Listing");
+        const left = kept ? readBaselineSourceSnapshot(pd, STAGE, kept) : null;
+        const at = left === null && landing ? readAt(landing) : null;
+        const files = left ?? (at?.ok ? project(at.listing) : null);
+        return files && unitSourceFingerprint(files, parentClaims, manifest.rawBytesSha256);
+      };
+      // And only where that landing settled nothing by hand and names each
+      // file that differs: a clash settled by hand, a file git merged from
+      // both sides, and an entry from before Settled by hand was written read
+      // as before. Landed changes is the landing's display list:
+      // renderLandedPaths in aidlc-worktree.ts owns its ", " separator and
+      // its cut at 20 names, past which no file can be told apart.
+      const namedByTheirGit = (paths: readonly string[]): boolean => {
+        const block = merged?.block;
+        if (!block || auditBlockField(block, "Settled by hand") !== "-") return false;
+        const named = auditBlockField(block, "Landed changes");
+        if (!named || / \+\d+ more$/.test(named)) return false;
+        const names = new Set(named.split(", "));
+        return paths.every((path) => names.has(path));
+      };
       if (source !== checked) {
         const claimed = (from: ReadonlyMap<string, string>) =>
           new Map([...from].filter(([key]) => sourceClaimCovers(key, parentClaims)));
         const paths = sourceListingChangedPaths(claimed(projected), claimed(listing));
-        changedAfterCheck(unit, `${unit}: claimed source differs from the verified native Source Commit`, {
-          changed: paths, recorded: checked, current: source,
-          notice: `Files from the ${unitPlainName(unit)} Unit changed after its batch was checked: ${renderChangedPaths(paths)}. Kept them.`,
-        });
-        // Kept: the batch stays bound to the source it was checked with.
-        if (acceptsChanges) source = checked;
+        if (!acceptsChanges && asLanded() === source && namedByTheirGit(paths)) source = checked;
+        else {
+          changedAfterCheck(unit, `${unit}: claimed source differs from the verified native Source Commit`, {
+            changed: paths, recorded: checked, current: source,
+            notice: `Files from the ${unitPlainName(unit)} Unit changed after its batch was checked: ${renderChangedPaths(paths)}. Kept them.`,
+          });
+          // Kept: the batch stays bound to the source it was checked with.
+          if (acceptsChanges) source = checked;
+        }
       }
     } catch (error) {
       errors.push(`${unit}: ${error instanceof Error ? error.message : String(error)}`);

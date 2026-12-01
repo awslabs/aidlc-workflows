@@ -170,6 +170,14 @@ describe("config leaves what a host tool installed for itself alone", () => {
         TMPDIR: scratch,
       });
       expect(result.status).not.toBe(0);
+      expect(result.output).toContain(
+        "error: AI-DLC isn't allowed to read .aidlc/knowledge/aidlc-architect-agent/adr-template.md",
+      );
+      expect(result.output).toContain(
+        "fix: make .aidlc/knowledge/aidlc-architect-agent/adr-template.md readable, then run " +
+          `\`${withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts config models --agent developer --effort high --project --yes")}\` again`,
+      );
+      expect(result.output).not.toContain(scratch);
       expect(readdirSync(scratch).filter((name) => name.startsWith("aidlc-config-copy-source-"))).toEqual([]);
     } finally {
       chmodSync(unreadable, 0o644);

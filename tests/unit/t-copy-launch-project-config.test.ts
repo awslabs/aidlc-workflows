@@ -555,6 +555,24 @@ describe("t-copy-launch-project-config: the issue report's commands on every tre
     }
   });
 
+  // On a computer whose AI-DLC is older than the project's, every step answers the engine's own line for a noun it
+  // does not know (2.11.5 and earlier releases); the skill has the person told so once, with the step that puts it
+  // right, and runs nothing more.
+  test("every tree's skill, native and copy, has the person told once that an older AI-DLC can't make the report", () => {
+    const sentence = "When a step answers `unknown command or noun 'engine issue-report'`, say only \"This computer has " +
+      "an older AI-DLC than this project, so I can't make the report. Run aidlc update, then ask me again.\" once, and " +
+      "stop there, running no other command.";
+    const missing: string[] = [];
+    for (const [harness, leaf] of COPY_TREES) {
+      for (const dist of ["dist", "dist-release"] as const) {
+        const text = skillText(dist, harness, leaf);
+        const steps = text.slice(text.indexOf("## Steps"), text.indexOf("### 1. When")).replace(/\s+/g, " ");
+        if (!steps.includes(sentence)) missing.push(`${dist} ${harness}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   test("the steps the skill names are the route's, and each flag a line passes is one its script reads", () => {
     const route = ROUTES.find((candidate) => candidate.namespace === "engine" && candidate.group === "issue-report");
     expect(route?.verbs).toEqual(["collect", "set-version", "hide", "cover", "check", "finish"]);
