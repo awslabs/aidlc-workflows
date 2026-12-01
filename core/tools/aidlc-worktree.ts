@@ -2153,7 +2153,7 @@ function assertAggregateSourceBeforeMerge(
     if (changed?.length !== 0) {
       const unlisted = changed === null ? landingListUncheckedLine(pd, record.stage, chain, intent, space) : null;
       if (unlisted !== null) return keepChange(chain.fingerprint, null, null, unlisted);
-      if (acceptsChanges) return keepChange(chain.fingerprint, null);
+      if (acceptsChanges) return keepChange(chain.fingerprint, changed);
       const asked = mainCheckoutChangeAllowed(pd, changed, { intent, space });
       if (asked !== null) return keepChange(chain.fingerprint, changed, asked);
       errorWithSlug(
