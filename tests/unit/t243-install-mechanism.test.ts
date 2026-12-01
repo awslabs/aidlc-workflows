@@ -7680,7 +7680,7 @@ describe("t243 release lifecycle", () => {
       kind: "execute",
       executable: join(machine, "versions", NEXT_VERSION, INSTALLED_EXECUTABLE),
       version: NEXT_VERSION,
-    };
+    } as const;
     try {
       for (const key of [upper, lower]) {
         writeFileSync(pinsPath, `${JSON.stringify({ [key]: NEXT_VERSION }, null, 2)}\n`);

@@ -21,6 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractTarGz } from "./aidlc-archive.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
+import { normalizeDriveLetter } from "./aidlc-lib.ts";
 import {
   renderCompletion,
   type Shell,
@@ -737,15 +738,14 @@ function readPinRegistry(reconcileProject?: string): PinRegistry {
   return registry;
 }
 
-// The drive letter is folded to upper case (as aidlc-lib normalizeDriveLetter
-// does), because Bun's realpathSync keeps the spelling it is given on Windows:
-// Kiro IDE hands its hooks `c:\...` while `aidlc config --pin` registered
-// `C:\...`. Registering, reading and looking up a pin all key through here, so
-// either spelling of an existing entry finds the one registration. A POSIX
-// path never starts with `<letter>:`, so it stays case-sensitive.
+// The drive letter is folded to upper case, because Bun's realpathSync keeps
+// the spelling it is given on Windows: Kiro IDE hands its hooks `c:\...` while
+// `aidlc config --pin` registered `C:\...`. Registering, reading and looking up
+// a pin all key through here, so either spelling of an existing entry finds the
+// one registration. A POSIX path never starts with `<letter>:`, so it stays
+// case-sensitive.
 function canonicalProjectPath(projectDir: string): string {
-  const canonical = canonicalPolicyPath(projectDir);
-  return /^[a-z]:(?:[\\/]|$)/.test(canonical) ? canonical[0].toUpperCase() + canonical.slice(1) : canonical;
+  return normalizeDriveLetter(canonicalPolicyPath(projectDir));
 }
 
 // A registration protects its retained version while the project still
