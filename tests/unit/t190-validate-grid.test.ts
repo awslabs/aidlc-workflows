@@ -46,10 +46,12 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as graphTool from "../../dist/claude/.claude/tools/aidlc-graph.ts";
 import {
   validateGrid,
   validateScope,
 } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
+import { loadScopeMapping } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { AIDLC_SRC } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -591,5 +593,35 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     expect(fresh.plan_changes?.skip).toEqual(["reverse-engineering", "deployment-execution"]);
     expect((fresh.plan_changes?.skip ?? []).filter((slug) => !named(fresh).includes(display.get(slug) ?? slug)))
       .toEqual(["reverse-engineering"]);
+  });
+});
+
+// recompose refuses a change on its new strict errors, and a person's skip names the stages those errors are about,
+// from one check: the two can never disagree.
+type PlanChangeStarvation = (
+  plan: (slug: string) => string | undefined,
+  stateContent: string,
+  change: { skip: readonly string[]; add: readonly string[] },
+  label: string,
+) => { errors: string[]; stages: string[] };
+
+describe("t190 a plan change's new strict errors and the stages they name", () => {
+  test("for every stock scope and each stage it runs, its skip names exactly the stages its new errors name, in stage order", () => {
+    const starvation = (graphTool as unknown as { planChangeStarvation?: PlanChangeStarvation }).planChangeStarvation;
+    if (starvation === undefined) throw new Error("aidlc-graph.ts exports no planChangeStarvation");
+    let withReaders = 0;
+    for (const [scope, def] of Object.entries(loadScopeMapping())) {
+      for (const stage of graphTool.loadGraph()) {
+        if (def.stages[stage.slug] !== "EXECUTE") continue;
+        const { errors, stages } = starvation((slug) => def.stages[slug], "", { skip: [stage.slug], add: [] }, `recomposed ${scope}`);
+        const named = errors.flatMap((error) => /^Stage "([^"]+)"/.exec(error)?.[1] ?? []);
+        expect(stages, `${scope} without ${stage.slug}`).toEqual([...new Set(named)]);
+        if (stages.length > 0) withReaders++;
+      }
+    }
+    expect(withReaders).toBeGreaterThan(0);
+    const feature = loadScopeMapping().feature.stages;
+    expect(starvation((slug) => feature[slug], "", { skip: ["infrastructure-design"], add: [] }, "recomposed feature").stages)
+      .toEqual(["deployment-pipeline", "environment-provisioning", "observability-setup", "incident-response"]);
   });
 });
