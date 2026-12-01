@@ -113,8 +113,7 @@ const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oi
 // bytes, which nothing here can read as it reads files: it does not stand in
 // either.
 function reviewedListing(
-  root: string, unit: string, review: AuditShardEvent, converged: string,
-  landing: { listing: WorkspaceSourceListing; rawBytesSha256: string },
+  root: string, unit: string, review: AuditShardEvent, converged: string, landing: { rawBytesSha256: string },
 ): WorkspaceSourceListing | null {
   const hex = /^sha256:([0-9a-f]{64})$/.exec(auditBlockField(review.block, "Unit Source Fingerprint") ?? "")?.[1];
   if (!hex || auditBlockField(review.block, "Source Fingerprint") !== converged ||
@@ -136,8 +135,8 @@ function reviewedListing(
 // `files` with each file's executable bit as git here compares it: not at all
 // where git keeps none. Where it keeps one, a file listed as not executable
 // that the landing (`landed`) and this checkout (`here`) both hold as
-// executable with the same content reads as executable: a review made where
-// git keeps none, as on Windows, lists every file as not executable.
+// executable with the same content reads as executable: a review made on
+// Windows lists every file as not executable.
 function bitAsGitHere(
   files: ReadonlyMap<string, string>, keepsBit: boolean,
   landed?: ReadonlyMap<string, string>, here?: ReadonlyMap<string, string>,

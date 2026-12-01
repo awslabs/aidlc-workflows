@@ -21,13 +21,13 @@
 // the reviewed commit, so nothing is asked there. A batch sent back and built
 // again leaves no kept change of its sent-back reviews in the record.
 //
-// There a file's executable bit is compared as git on the clone compares it: on
-// a clone whose git keeps none (core.fileMode off, as on Windows) a file's two
-// modes read as one, so a change of the bit alone after the landing is not
-// noticed there, as git does not notice it, and on one whose git keeps the bit
-// it still sends the batch back; a file the review lists as not executable that
-// git holds as executable from its landing on, as a review made on Windows
-// lists it, reads as reviewed.
+// Where the review's listing stands in, a file's executable bit is compared as
+// git on the clone compares it: on a clone whose git keeps none (core.fileMode
+// off, as on Windows) a file's two modes read as one, so a change of the bit
+// alone after the landing is not noticed there, as git does not notice it, and
+// on one whose git keeps the bit it still sends the batch back; a file the
+// review lists as not executable that git holds as executable from its landing
+// on, as a review made on Windows lists it, reads as reviewed.
 //
 // With the reviewed commit here, under strict, a Unit's files as its own landing
 // left them count as checked: what the person's own Git did to them as they landed
@@ -202,7 +202,7 @@ function formatOnCommit(code: string, hook: NonNullable<Shape["hook"]>, file = "
 }
 
 // alpha and beta built side by side, alpha's file held as executable from the
-// project's first commit, as a repository made on Linux or macOS holds a
+// project's first commit, as a repository made where git keeps the bit holds a
 // script, and the person's hook changing it as it lands.
 function executableAlpha(policy: string): string {
   return built({ policy, hook: true }, () => {
@@ -630,8 +630,11 @@ describe("where the reviewed commit is gone, the listing its review committed st
 
   // On Windows the review lists the file as not executable, its file system
   // keeping no such bit, and a clone there keeps none either.
-  test("relaxed: a file git holds as executable reads approved on a clone, and on one whose git keeps no executable bit, executable on disk or not", () => {
+  test("relaxed: a file git holds as executable is asked with both choices on a clone whose git keeps no executable bit, and once you approve it reads approved on a clone and on one whose git keeps none, executable on disk or not", () => {
     const pd = executableAlpha("relaxed");
+    const before = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    git(before, ["config", "core.fileMode", "false"]);
+    askedWithBoth(before, [KEPT("alpha", "src/alpha.ts")]);
     approveBatch(pd);
     const approval = status(pd).fingerprint;
     const remote = pushed(pd);
@@ -667,6 +670,7 @@ describe("where the reviewed commit is gone, the listing its review committed st
     approveBatch(pd);
     const approval = status(pd).fingerprint;
     const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    expect(git(clone, ["ls-files", "-s", "src/alpha.ts"])).toStartWith("100755 ");
     prune(pd);
     for (const machine of [clone, pd]) approvedAs(machine, approval);
   });
