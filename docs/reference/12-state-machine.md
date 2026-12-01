@@ -680,7 +680,10 @@ a Code Generation built side by side once every batch is approved
 holds that review. Under every policy, the passes of one build of a Unit whose
 written reviews are not on this machine are said and recorded together, once:
 the row's `Recorded` is the digest of the latest such pass (a pass that reaches
-this machine only later is said once more).
+this machine only later is said once more). A Unit sent back (`GATE_REJECTED`)
+or built again (`BOLT_STARTED`) keeps no written review missing on this machine,
+and no change to its documents, for its earlier review: from then on neither
+line is said and neither row is written for that review.
 
 Migration is deliberate: a pre-upgrade workflow with no baseline skips the
 unclaimed check, and a fieldless per-unit receipt retains the #629 global

@@ -20427,8 +20427,7 @@ export function freshReviewReceipts(
   // opened when a terminal receipt's recorded artifact fingerprint no longer
   // matches the current bytes, and fed the produces[] paths written after it.
   const acceptedArtifactChanges = new Map<string, AcceptedChange>();
-  const acceptedChanges: AcceptedChange[] = [];
-  // What changed, whose review it came after, and that the work carries on.
+  let acceptedChanges: AcceptedChange[] = [];
   const reviewedStageName = findStageBySlug(stage.slug)?.name ?? stage.slug;
   const relaxedReviewNotice = (what: string, unit: string | null): string =>
     `${what} changed after ${
@@ -20463,6 +20462,12 @@ export function freshReviewReceipts(
       notice: `The project source could not be checked against the ${findStageBySlug(stage.slug)?.name ?? stage.slug} review on this machine; carrying on.`,
     });
   };
+  // A Unit sent back or built again: its earlier review is no longer in force.
+  const withdrawKept = (unit: string): void => {
+    acceptedArtifactChanges.delete(unit);
+    keptVerdicts.delete(unit);
+    acceptedChanges = acceptedChanges.filter((change) => change.unit !== unit);
+  };
   const resetUnitReviewState = (unit: string): void => {
     for (const [key, request] of pendingRequests) {
       if (request.unit === unit) pendingRequests.delete(key);
@@ -20473,7 +20478,7 @@ export function freshReviewReceipts(
     unitIterations.delete(unit);
     unitReceiptRecovery.delete(unit);
     unitPending.delete(unit);
-    keptVerdicts.delete(unit);
+    withdrawKept(unit);
     if (newestSourceUnit === unit) {
       newestSourceFingerprint = null;
       newestSourceUnit = null;
@@ -20523,6 +20528,7 @@ export function freshReviewReceipts(
         continue;
       }
       for (const rejectedUnit of rejectedUnits) {
+        withdrawKept(rejectedUnit);
         if (unitVerdicts.delete(rejectedUnit)) {
           unitStale.add(rejectedUnit);
           // The new attempt's review is its first pass, where its budget starts
@@ -20562,8 +20568,7 @@ export function freshReviewReceipts(
       const targetUnit = reviewedArtifactUnit(stage, file, recordedRepos);
       if (targetUnit === undefined) continue;
       // The governed input change: a produces[] write after a terminal receipt
-      // for its scope. A write with no receipt in play reads nothing and takes
-      // today's path below.
+      // for its scope.
       const receiptInPlay = !perUnit
         ? stageVerdict !== null
         : targetUnit === null
@@ -20762,7 +20767,6 @@ export function freshReviewReceipts(
         };
       }
     }
-    // The NOT-READY fallback no reviewer gave: its review did not finish.
     const didNotFinish = verdict === "NOT-READY" && reviewCompletionDidNotFinish(projectDir, e.block);
     if (terminalVerdict === null) {
       if (verdict !== "NOT-READY" || !fingerprintUsable) continue;
@@ -20865,7 +20869,6 @@ export function freshReviewReceipts(
   }
   applyDeferredBoundaries();
 
-  // The workspace source is read once per call, here or for source freshness.
   let sourceRead = false;
   let sharedSource: WorkspaceSourceState | null = null;
   const currentSource = (): WorkspaceSourceState | null => {
