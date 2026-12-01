@@ -23,12 +23,14 @@
 // first route it still breaks. The cases after the journey are routes of their
 // own: the lead's project building a Unit while a team's Unit merges, a team's
 // next Unit asked for in the chat of its pushed build, and a take of a Unit
-// someone else took, a take given back and the lead's board.
+// someone else took, a take given back and the lead's board, and a teammate's
+// own ask to bring main into their ended, pushed build.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { type HostName, hostFor, OpencodeScopeHost } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript } from "../harness/scope-run.ts";
@@ -506,5 +508,84 @@ describe("a teammate on Copilot CLI and the open Units", () => {
     const again = lead.agent.next();
     expect(again.kind, JSON.stringify(again).slice(0, 400)).toBe("print");
     expect(JSON.stringify(again.offers ?? [])).not.toContain("Whoever builds a Unit will approve it");
+  });
+});
+
+// A teammate's own ask to bring main in over their ended, pushed build, once main has moved past it. The build ends as
+// a real one does, by its own stages and its push, so its record has the work's finish row and the hook keeps the
+// teammate's messages beside it, writing no turn: their word is their latest message with words kept since the
+// finish, and with none kept, the chat's own turns as before.
+describe("a teammate's own ask to bring main into their ended, pushed build", () => {
+  const MERGE_MAIN = "bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-unit.ts push --merge-main";
+  const BROUGHT = { pushed: true, unit: "ledger", notice: "I brought the latest main into ledger in checkout-api and pushed it." };
+  const NOT_ASKED = { pushed: false, unit: "ledger", notice: "No merge of the branch ledger merges into was offered or asked for, so nothing was merged or pushed." };
+  // On Claude Code, pat takes ledger, builds it to its end and picks Push; main moves on the host after the push.
+  const endedAndPushed = (): { pat: Team; mainMoves: (message: string) => void } => {
+    const hosts: Record<string, string> = { "checkout-api": codeHost("checkout-api"), "checkout-web": codeHost("checkout-web") };
+    const { home } = leadsProject(hosts, [plan("ledger"), plan("checkout-ui")]);
+    const pat = teamClone(home, hosts, plan("ledger"));
+    pat.person.say("/aidlc");
+    const { end } = takeAndBuild(pat, pat.agent.next(), "ledger");
+    pick(pat, end, "Push");
+    const after = pat.agent.drive(pat.agent.next());
+    expect(after.ask_type, JSON.stringify(after).slice(0, 800)).toBe("unit-take");
+    expect(readAuditShardEvents(pat.dir).filter((row) => row.event === "WORKFLOW_COMPLETED")).toHaveLength(1);
+    const lead = cloneOf(hosts["checkout-api"], "lead-api");
+    const mainMoves = (message: string): void => {
+      git(lead, ["commit", "-q", "--allow-empty", "-m", message]);
+      git(lead, ["push", "-q", "origin", "HEAD:main"]);
+    };
+    mainMoves("main moves on");
+    return { pat, mainMoves };
+  };
+  const merges = (pat: Team): Record<string, unknown> => {
+    const ran = pat.agent.host.bash(MERGE_MAIN);
+    expect(ran.status, ran.stdout + ran.stderr).toBe(0);
+    return JSON.parse(ran.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+  };
+  // The message the latest merge's row names, and the words it keeps as theirs.
+  const mergeRow = (pat: Team): Array<string | null> => {
+    const row = readAuditShardEvents(pat.dir).findLast((entry) => entry.event === "QUESTION_ANSWERED" && auditBlockField(entry.block, "Question Type") === "unit-main-moved");
+    return row === undefined ? [] : [auditBlockField(row.block, "Message Id"), auditBlockField(row.block, "Person Reply")];
+  };
+  // The id of the one message kept with `words`.
+  const keptAs = (pat: Team, words: string): string => {
+    const kept = listMessages(pat.dir).filter((message) => String(message.text) === words);
+    expect(kept.map((message) => message.id), words).toHaveLength(1);
+    return kept[0].id;
+  };
+
+  test("in a new chat, their ask: it goes, and its row names it", () => {
+    const { pat } = endedAndPushed();
+    pat.agent.host.newSession();
+    pat.person.say("please bring main into my ledger branch");
+    expect(merges(pat)).toEqual(BROUGHT);
+    expect(mergeRow(pat)).toEqual([keptAs(pat, "please bring main into my ledger branch"), "please bring main into my ledger branch"]);
+  });
+
+  test("in a new chat, their ask and then a bare /aidlc before the agent runs it: it goes, and its row names the ask", () => {
+    const { pat } = endedAndPushed();
+    pat.agent.host.newSession();
+    pat.person.say("please bring main into my ledger branch");
+    pat.person.say("/aidlc");
+    expect(merges(pat)).toEqual(BROUGHT);
+    expect(mergeRow(pat)).toEqual([keptAs(pat, "please bring main into my ledger branch"), "please bring main into my ledger branch"]);
+  });
+
+  test("in the chat that pushed it, their ask: it goes, and its row names it, never their Push pick", () => {
+    const { pat } = endedAndPushed();
+    pat.person.say("please bring main into my ledger branch");
+    expect(merges(pat)).toEqual(BROUGHT);
+    expect(mergeRow(pat)).toEqual([keptAs(pat, "please bring main into my ledger branch"), "please bring main into my ledger branch"]);
+  });
+
+  test("with nothing typed: in the chat that pushed it the Push pick is their word and it goes; in a new chat the agent is refused as before", () => {
+    const { pat, mainMoves } = endedAndPushed();
+    const pushPick = readAuditShardEvents(pat.dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Open Question") === "unit-push");
+    expect(merges(pat)).toEqual(BROUGHT);
+    expect(mergeRow(pat)).toEqual([auditBlockField(pushPick!.block, "Message Id"), "Push"]);
+    mainMoves("main moves on again");
+    pat.agent.host.newSession();
+    expect(merges(pat)).toEqual(NOT_ASKED);
   });
 });

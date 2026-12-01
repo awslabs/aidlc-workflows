@@ -18,6 +18,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readF
 import { basename, dirname, join, relative } from "node:path";
 import { auditBlockField, nextInScopeStage, noteEngineAskMark, personRepliedAfter, readAuditShardEvents, readUnitSourceSnapshot, sourcePathKey, engineAskMark } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { bringBranchLevel, unitBranchInTheWay, workToCommit } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { unitsStillOpenLine } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { namesRepoOfItsOwn } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
@@ -1563,13 +1564,13 @@ describe("a Unit on the workspace's own repository", () => {
     expect(noticesOf(signed)).toContain("refunds is merged in the repo. Written on the plan.");
   });
 
-  // Once the work has ended past the kept stages, a team's merge is recorded at the end's step, which says it waits for
-  // the lead's sign-off; the lead signs it off in their own words, and no question is put.
-  test("after the work's end past the kept stages, a team's merge: every /aidlc gets the end saying it waits for your sign-off, no question, and the lead's sign-off in their words goes through", () => {
+  // The work run to its end past the kept stages in the chat `session`, the lead typing a line there after each
+  // approval, the last one too: that approval ends the work and writes its finish row, so the line is kept beside the
+  // record and is no turn on it. Then refunds merges on the host.
+  const endedPastKeptStages = (session: string): ReturnType<typeof makeHome> => {
     const home = oneRepoTeams();
     signOffOn(home);
     refundsPushed(home);
-    const session = "t-unit-own-repo-signoff-after-end";
     const lead = personsChat(session);
     const path = seededStateFile(home.dir);
     const record = readFileSync(path, "utf-8");
@@ -1589,6 +1590,15 @@ describe("a Unit on the workspace's own repository", () => {
     }
     expect([step.kind, step.narration], shown(step)).toEqual(["done", "Still open on main, and landing as they finish: refunds (payments)."]);
     mergeOnHost(home.remote, "refunds", "merge");
+    return home;
+  };
+
+  // Once the work has ended past the kept stages, a team's merge is recorded at the end's step, which says it waits for
+  // the lead's sign-off; the lead signs it off in their own words, and no question is put.
+  test("after the work's end past the kept stages, a team's merge: every /aidlc gets the end saying it waits for your sign-off, no question, and the lead's sign-off in their words goes through", () => {
+    const session = "t-unit-own-repo-signoff-after-end";
+    const home = endedPastKeptStages(session);
+    const lead = personsChat(session);
     // Twice in the same chat, then in a new chat.
     for (const [i, chat] of [session, session, `${session}-new`].entries()) {
       says(home.dir, chat, "/aidlc");
@@ -1601,6 +1611,59 @@ describe("a Unit on the workspace's own repository", () => {
     expect(wordOf(home, "refunds").signoff).toMatchObject({ words: "sign off refunds" });
     const signed = next(home.dir, lead);
     expect([signed.kind, signed.narration], shown(signed)).toEqual(["done", "That is everything on the plan. Your work is finished and written up."]);
+  });
+
+  // On work that has ended the hook keeps the lead's messages beside the record and writes no turn: the lead's word is
+  // their latest message with words kept since the finish. The id of the one message of this chat kept with `words`
+  // that no turn names.
+  const keptAs = (dir: string, session: string, words: string): string => {
+    const onTheRecord = new Set(readAuditShardEvents(dir).filter((row) => row.event === "HUMAN_TURN").map((row) => auditBlockField(row.block, "Message Id")));
+    const kept = listMessages(dir).filter((message) => message.session === session && String(message.text) === words && !onTheRecord.has(message.id));
+    expect(kept.map((message) => message.id), words).toHaveLength(1);
+    return kept[0].id;
+  };
+  const NO_WORD_YET = "The sign-off is the person's own word: ask them first, then run this with their words. The person has " +
+    "not answered yet: end your turn; their next reply answers it.";
+
+  test("after the work's end, in the chat that finished it, the lead's sign-off typed after a line there: its row names the sign-off, never the line", () => {
+    const session = "t-unit-own-repo-word-after-end-same";
+    const home = endedPastKeptStages(session);
+    says(home.dir, session, "/aidlc");
+    next(home.dir, personsChat(session));
+    const said = signsOffLater(home.dir, session, "sign off refunds");
+    expect(String(said.json?.notice), said.out).toBe(SIGNED_OFF);
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([keptAs(home.dir, session, "sign off refunds"), "sign off refunds"]);
+  });
+
+  test("after the work's end, in the chat that finished it, nothing typed after the line there: the sign-off goes and its row names that line", () => {
+    const session = "t-unit-own-repo-word-after-end-line";
+    const home = endedPastKeptStages(session);
+    const alone = run(UNIT, ["sign-off", "refunds"], home.dir, personsChat(session));
+    expect(alone.status, alone.out).toBe(0);
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([keptAs(home.dir, session, "carry on"), "carry on"]);
+  });
+
+  test("after the work's end, in a new chat, the lead's sign-off in their own words: its row names that message", () => {
+    const session = "t-unit-own-repo-word-after-end-new";
+    const home = endedPastKeptStages(session);
+    const chat = `${session}-new`;
+    says(home.dir, chat, "/aidlc");
+    next(home.dir, personsChat(chat));
+    const said = signsOffLater(home.dir, chat, "sign off refunds");
+    expect(String(said.json?.notice), said.out).toBe(SIGNED_OFF);
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([keptAs(home.dir, chat, "sign off refunds"), "sign off refunds"]);
+  });
+
+  test("after the work's end, in a new chat with nothing typed the sign-off is refused as before; run with --message it names that message, never a later one", () => {
+    const session = "t-unit-own-repo-word-after-end-named";
+    const home = endedPastKeptStages(session);
+    const alone = run(UNIT, ["sign-off", "refunds"], home.dir, personsChat(`${session}-new`));
+    expect([alone.status, alone.json?.error], alone.out).toEqual([1, NO_WORD_YET]);
+    const first = says(home.dir, session, "I will sign refunds off");
+    says(home.dir, session, "and something else entirely");
+    const r = run(UNIT, ["sign-off", "refunds", "--message", first], home.dir, personsChat(session));
+    expect(r.status, r.out).toBe(0);
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([first, "I will sign refunds off"]);
   });
 
   // On a Unit stage the answer to the question ends it: the board after it, and its offer once in a later chat.
