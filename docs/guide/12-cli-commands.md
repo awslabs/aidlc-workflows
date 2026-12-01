@@ -2755,7 +2755,13 @@ claimed files or outputs changed after it was checked, a strict Guard Policy
 makes it unready with `changed_after_check: true`, and `ask` then offers the
 person Request Changes only; under relaxed or off the change is kept, recorded
 once as `CHANGE_ACCEPTED` (`swarm-batch`), and `ask` / `approve` return its line
-in `notices`. Resolve `errors`
+in `notices`. Under strict, what the person's own git (a pre-commit hook, a
+filter) did to a Unit's files as they landed is not such a change: the landing
+told the person once, and the batch stays ready. The same holds for a fix staged
+for a landing their hook refused, and for a file their hook changed and left
+uncommitted. A change made to those files after the landing still makes the
+batch unready, and so does a file settled by hand when the landing clashed, or
+one git merged from both sides. Resolve `errors`
 rather than rebuilding the whole batch or inventing a pass. Re-run `next` after
 approval or rejection; a batch approval is not whole-stage
 approval. Later completion-only stage directives settle bookkeeping without

@@ -3669,6 +3669,9 @@ function handleMerge(args: string[]): void {
           ...(landedChanges.length > 0
             ? { "Landed changes": renderLandedPaths(landedChanges) }
             : {}),
+          // Named apart from what the person's git changed, which the batch
+          // check under strict counts as checked; a settled file it does not.
+          "Settled by hand": settled.length > 0 ? renderLandedPaths(settled) : "-",
           ...(driverMerged.length > 0
             ? { "Driver merges": renderLandedPaths(driverMerged) }
             : {}),
