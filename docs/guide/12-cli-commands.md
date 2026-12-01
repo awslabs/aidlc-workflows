@@ -2755,7 +2755,9 @@ claimed files or outputs changed after it was checked, a strict Guard Policy
 makes it unready with `changed_after_check: true`, and `ask` then offers the
 person Request Changes only; under relaxed or off the change is kept, recorded
 once as `CHANGE_ACCEPTED` (`swarm-batch`), and `ask` / `approve` return its line
-in `notices`. Under strict, what the person's own git (a pre-commit hook, a
+in `notices`, except a Unit's line whose every file a landing of the batch made
+on this clone settled by hand: that landing's own line named them, so only the
+row is written. Under strict, what the person's own git (a pre-commit hook, a
 filter) did to a Unit's files as they landed is not such a change: the landing
 told the person once, and the batch stays ready. The same holds for a fix staged
 for a landing their hook refused, and for a file their hook changed and left
