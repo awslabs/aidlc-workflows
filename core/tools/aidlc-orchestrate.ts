@@ -22982,15 +22982,18 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     // hands to (planChangeDirective, then recompose, which decide what a skip
     // may do), so the report changes nothing and names both ways on. The
     // words say a report sent again gets this same step, which tells an agent
-    // whose stage check fails again to do the step.
+    // whose stage check fails again to do the step, and that only the person's
+    // own words in this chat are their ask: the plan change records the skip in
+    // their name, so a team rule or the agent's reading must not stand for it.
     if (slug !== currentSlug) {
       const perUnit = Boolean(unit) && node.phase === "construction" && isPerUnit(node);
       const orchestrate = aidlcToolInvocation("orchestrate");
       emit(printDirective(
         `Nothing was skipped: this report cannot skip "${slug}" at this point` +
           `${perUnit ? ", for one unit or for every unit" : ""}, and sending it again returns this same step. ` +
-          `${perUnit ? "A skip here is the person's and covers every unit: if they asked for that" : "If the person asked to skip it"}, ` +
-          `run \`${orchestrate} next --skip ${slug}\`: its step skips it the way they asked. ` +
+          `${perUnit ? "A skip here covers every unit. " : ""}` +
+          "Only a skip the person asked for in their own words in this chat goes through " +
+          `\`${orchestrate} next --skip ${slug}\`; a project rule or your own reading of the stage is not their ask. ` +
           `Otherwise run \`${orchestrate} next\` and do the step it returns.`,
       ));
       return;
