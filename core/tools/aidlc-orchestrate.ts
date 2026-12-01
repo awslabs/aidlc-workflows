@@ -1799,10 +1799,12 @@ export function personLinesForRelay(
 // each such step until the person writes (pendingPersonLines). One that would
 // push the step over its size limit waits for the next one. They count as said
 // only once that step is written (the returned callback), so a step replaced by
-// an error leaves them for the error, or for the next step.
+// an error leaves them for the error, or for the next step. `endsTurn`: the
+// step that replaced the requested one ends the turn.
 function sayPendingPersonLines(
   requested: Directive,
   transported: Directive,
+  endsTurn = false,
 ): { directive: Directive; said?: () => void } {
   const projectDir = engineProjectDir;
   const sessionId = engineSessionId;
@@ -1843,7 +1845,10 @@ function sayPendingPersonLines(
   // the last message before they reply.
   if (
     !pickUp && asItComes.length === 0 &&
-    !carriesPendingLines(turnEndingPrints.has(requested) || speaksToPerson(transported), leadsToSpeech.has(requested))
+    !carriesPendingLines(
+      turnEndingPrints.has(requested) || endsTurn || speaksToPerson(transported),
+      leadsToSpeech.has(requested),
+    )
   ) {
     return { directive: transported };
   }
@@ -2124,9 +2129,13 @@ function prepareEmission(directive: Directive): PreparedEmission {
     directive.kind === "run-stage" && route && !isRouteCheckProbe()
       ? transportRunStage(directive, route)
       : directive;
+  // The offer to put a missing rules file back stands in for the stage's step
+  // and waits on the person's answer: it ends the turn the step would not have.
+  // Read before the notices below copy it.
+  const offerEndsTurn = transported !== directive && turnEndingPrints.has(transported);
   if (transported !== directive) {
-    // Transport replaces the run-stage with a part or an error. Preserve its
-    // notices and advisory without copying the run-stage's narration.
+    // Transport replaces the run-stage with a part, an error or that offer.
+    // Preserve its notices and advisory without copying the run-stage's narration.
     transported = withChangeNotices(transported, directive.change_notices ?? []);
     if (activeStageValidityAdvisory) {
       transported.stage_validity = activeStageValidityAdvisory;
@@ -2152,7 +2161,7 @@ function prepareEmission(directive: Directive): PreparedEmission {
     transported, aidlcToolInvocation("orchestrate"), aidlcToolInvocation("log"), undefined,
     switchBackOnFollowUps(transported),
   );
-  const personLines = keepGateLinesForTheBox(requested, sayPendingPersonLines(requested, transported));
+  const personLines = keepGateLinesForTheBox(requested, sayPendingPersonLines(requested, transported, offerEndsTurn));
   transported = personLines.directive;
   const personLinesSaid = personLines.said;
   // The bytes the host's tool panel shows first are the person's words.
@@ -2379,7 +2388,7 @@ function prepareEmission(directive: Directive): PreparedEmission {
         : {}),
     ...(marker ? { marker } : {}),
     ...(personLinesSaid ? { personLinesSaid } : {}),
-    ...(endsTurn ? { endsTurn } : {}),
+    ...(endsTurn || offerEndsTurn ? { endsTurn: true } : {}),
   };
 }
 
@@ -11270,8 +11279,15 @@ function transportRunStage(
   if (!isReadOnlyEngineProbe()) {
     phaseRulesAdded = phaseRulesAddedLine(space, restoreSpacePhaseRules(entries, memoryDirFor(projectDir, space)));
   }
-  const loaded = readRuleBundle(entries, route.node.name);
-  if (loaded.error) return errorDirective(loaded.error);
+  const loaded = readRuleBundle(entries, route.node.name, {
+    dir: projectDir,
+    carryOn: [
+      aidlcToolInvocation("orchestrate"), "next",
+      ...routeAgainArgs(route.stateAware, route.scope, directive.stage, directive.single === true),
+    ].join(" "),
+  });
+  // An offer to put a missing rules file back waits on the person's answer.
+  if (loaded.error) return loaded.offer ? turnEndingPrint(loaded.error) : errorDirective(loaded.error);
 
   directive.rules_in_context = [
     ...new Set(loaded.content.map((entry) => entry.path)),
@@ -24136,15 +24152,16 @@ function answerAsNext(
   if (engineInvocation) {
     engineInvocation = { ...engineInvocation, commandKind: "next", claimedKind: "continue" };
   }
-  // A stateful workflow routes from its state file. A stateless route (an
-  // explicit scope and stage, as the isolated stage-runner uses) has no state
-  // to read, so the route the delivery was minted for is replayed from an
-  // authenticated payload instead.
-  const args =
-    hint && !hint.a
-      ? ["--scope", hint.c, "--stage", hint.s, ...(hint.x ? ["--single"] : [])]
-      : [];
-  handleNext(args, projectDir);
+  // The route the delivery was minted for is replayed from an authenticated payload.
+  handleNext(hint ? routeAgainArgs(hint.a, hint.c, hint.s, hint.x) : [], projectDir);
+}
+
+// The `next` arguments that issue a run-stage's route again. A stateful
+// workflow routes from its state file. A stateless route (an explicit scope and
+// stage, as the isolated stage-runner uses) has no state to read, so it is
+// named again.
+function routeAgainArgs(stateAware: boolean, scope: string, stage: string, single: boolean): string[] {
+  return stateAware ? [] : ["--scope", scope, "--stage", stage, ...(single ? ["--single"] : [])];
 }
 
 // Resume deterministic rule delivery. The conductor presents the 8-character

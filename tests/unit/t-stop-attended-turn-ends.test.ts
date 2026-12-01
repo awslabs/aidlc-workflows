@@ -11,7 +11,8 @@
 // In an attended, gated run the turn now ends there: the question stays on
 // screen and the person's next message carries the work on. The block stays
 // where the work carries on by itself: autonomous Construction, and a run
-// nobody attends (AIDLC_UNATTENDED=1).
+// nobody attends (AIDLC_UNATTENDED=1). A step that waits on the person ends
+// the turn even there: the offer to put back a missing rules file.
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -20,7 +21,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setGuardPolicyLine } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { cleanupTestProject, intentsDirOf, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
@@ -146,6 +147,17 @@ describe("t-stop-attended-turn-ends", () => {
         await askedInProse(proj);
         expect(stop(proj, shape), policy).toBe("");
       }
+    });
+
+    // The offer stands in for the stage's step, which would not have ended the turn.
+    test(`${shape}: under autonomous Construction, the offer to put back a missing rules file ends the turn`, async () => {
+      const proj = project(true);
+      rmSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"));
+      await personSays(proj, "Guide me through the questions");
+      const offered = step(proj, ["next"]);
+      expect(offered.kind).toBe("print");
+      expect(String(offered.message)).toContain("Want me to put AI-DLC's starting copy there?");
+      expect(stop(proj, shape)).toBe("");
     });
 
     test(`${shape}: a run nobody attends still carries the turn on`, async () => {
