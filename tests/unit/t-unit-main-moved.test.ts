@@ -602,6 +602,29 @@ describe("the offer after the push, and its yes", () => {
       "No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
   });
 
+  test("the person asks in their own words while another question is on screen, with no offer behind it: main is brought in, recorded with that message and their words", () => {
+    const { alice, hosts, record } = takenThenMainMoves({ "docs/ops.md": "On call.\n" });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    onHostMain(hosts.billing, "README.md", README.replace("# billing", "# Billing service"), "dave");
+    const session = "t-unit-main-moved-held";
+    const chat = personsChat(session);
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
+    // The Units to take are on screen in this chat, and no merge of main was offered.
+    expect(next(alice, chat).ask_type).toBe("unit-take");
+    const words = "please bring main into my refunds branch";
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words }).status).toBe(0);
+    const turn = readAuditShardEvents(alice).findLast((row) => row.event === "HUMAN_TURN");
+    expect(auditBlockField(turn!.block, "Open Question")).toBe("unit-take");
+    const yes = run(UNIT, ["push", "--merge-main"], alice, chat);
+    expect(yes.status, yes.out).toBe(0);
+    expect(String(yes.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
+    expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("# Billing service");
+    const rows = readAuditShardEvents(alice).filter((row) => row.event === "QUESTION_ANSWERED" && row.block.includes("unit-main-moved"));
+    expect(rows.map((row) => [auditBlockField(row.block, "Message Id"), auditBlockField(row.block, "Answer")]))
+      .toEqual([[auditBlockField(turn!.block, "Message Id"), words]]);
+  });
+
   test("asked in their own words, the merge stops at a clash; resolved, the word push finishes it and pushes, with no offer put over it", () => {
     const { alice, hosts, record } = takenThenMainMoves({ "docs/ops.md": "On call.\n" });
     codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
