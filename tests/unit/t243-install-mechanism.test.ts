@@ -9033,8 +9033,9 @@ describe("t243 release lifecycle", () => {
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("retained versions reject executable checksum and runtime stamp corruption", () => {
-    const release = fixtureReleaseBytes();
+  test("a retained version with a changed program or runtime stamp reads as incomplete, and use puts it back", () => {
+    // use switches to the release it puts back, which runs its program.
+    const release = fixtureRelease();
     const machine = temp("aidlc-t240-completeness-machine-");
     const bin = join(machine, "bin");
     const project = temp("aidlc-t240-completeness-project-");
@@ -9052,16 +9053,11 @@ describe("t243 release lifecycle", () => {
     writeFileSync(executable, "tampered", { mode: 0o755 });
     const badExecutable = run(LIFECYCLE, ["versions", "list", "--json"], project, env);
     expect(badExecutable.stdout).toContain('"complete":false');
-    expect(
-      run(LIFECYCLE, [
-        "use",
-        AIDLC_VERSION,
-        "--from",
-        release,
-      ], project, env).status,
-    ).toBe(4);
+    const repairedExecutable = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release], project, env);
+    expect(repairedExecutable.status, repairedExecutable.stdout + repairedExecutable.stderr).toBe(0);
+    expect(readFileSync(executable).equals(readFileSync(join(release, releaseBinaryName())))).toBe(true);
+    expect(run(LIFECYCLE, ["versions", "list", "--json"], project, env).stdout).toContain('"complete":true');
 
-    cpSync(join(release, releaseBinaryName()), executable);
     const stampPath = join(
       machine,
       "versions",
@@ -9078,9 +9074,10 @@ describe("t243 release lifecycle", () => {
     writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`);
     const badStamp = run(LIFECYCLE, ["versions", "list", "--json"], project, env);
     expect(badStamp.stdout).toContain('"complete":false');
-    expect(
-      run(LIFECYCLE, ["use", AIDLC_VERSION, "--project-dir", project], project, env).status,
-    ).toBe(4);
+    const repairedStamp = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release, "--project-dir", project], project, env);
+    expect(repairedStamp.status, repairedStamp.stdout + repairedStamp.stderr).toBe(0);
+    expect((JSON.parse(readFileSync(stampPath, "utf-8")) as { distribution: string }).distribution).toBe("claude");
+    expect(run(LIFECYCLE, ["versions", "list", "--json"], project, env).stdout).toContain('"complete":true');
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("lifecycle exit taxonomy distinguishes usage, transport, operation, and integrity", async () => {
