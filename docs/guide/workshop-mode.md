@@ -1149,7 +1149,8 @@ owner to approve; AI-DLC runs `aidlc unit propose --input <file>` and the team
 carries on while the lead decides. At the lead's project the owner of the shared plan is
 asked once, with the path of the team's version to read: **Approve it**,
 **Not now** or **Turn it down**, answered in their own words; after **Not now**
-the board keeps the same choice, and until it is answered the Unit's row on the
+the question is not put again, and the board offers the same choice once in each
+later chat; until it is answered the Unit's row on the
 lead's board, in status too, ends "the change bea proposed to the requirements
 waits for your answer".
 An approved change is written into the lead's record, and the stages there

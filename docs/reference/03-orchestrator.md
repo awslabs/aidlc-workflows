@@ -1067,10 +1067,10 @@ plan's main fetched with the person's git, the Unit's branch made from it with
 `--no-track`, one empty commit only where the branch has none of its own, and
 `git push -u` to the fork; no audit row is written, and an engine mark named
 with the head it pushed lets a later `--replace` lease on it (`lastPushedHeads`)
-while no `UNIT_PUSHED` row exists. At the home, a claim with a proposal nobody answered makes the
-step `ask_type: unit-amend` (noted with an engine ask mark; after the person
-spoke without answering, the step carries one line instead and the board's
-`offers` carry the answer), with `amend_command` for the person's words and the
+while no `UNIT_PUSHED` row exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
+makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
+answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
+it; an unattended run puts none), with `amend_command` for the person's words and the
 path of the proposed text (`writeProposedText`, under the record's
 `.aidlc-engine/`). In a Unit's build, a copy of an approved input that differs
 from `approved-inputs.md` and was neither sent nor answered (`changedInputs`)
@@ -1093,7 +1093,9 @@ after the last push (`redoneSincePush`), the end offers the push instead, never
 the redo. The board carries `offers` (each a question and its choices, with the
 command each runs), each put once in a chat: a sign-off still waiting after its
 question (the question counts as its offer in the chat it was put in), a proposal
-asked once and not answered, and the approval rhythm until the lead answers it, while it can still change. A team's result carries the
+still waiting after its question (the same, in the question's own sentence,
+`amendQuestion`, naming the proposed text only where it is already written here),
+and the approval rhythm until the lead answers it, while it can still change. A team's result carries the
 outputs the home's later stages consume and the files the cross-Unit coverage
 check at Build and Test reads of the Unit (`crossUnitCoverageReads`).
 

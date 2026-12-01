@@ -16888,12 +16888,22 @@ function changeOntoCurrent(projectDir: string, path: string, taken: string | nul
 // null when the claim does not carry it.
 export function writeProposedText(projectDir: string, claim: UnitClaimView, input: string): string | null {
   const shown = recordText(projectDir, claim.oid, `proposals/${input}`);
-  const record = recordDir(projectDir);
-  if (shown === null || record === null) return null;
-  const path = join(record, ENGINE_DIR, "proposed", claim.unit, ...input.split("/"));
+  const path = proposedTextFile(projectDir, claim, input);
+  if (shown === null || path === null) return null;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, shown, "utf-8");
   return relative(projectDir, path).split(sep).join("/");
+}
+
+// Where that text is when it is already written here, for a line that names it and writes nothing; else null.
+export function proposedTextHere(projectDir: string, claim: UnitClaimView, input: string): string | null {
+  const path = proposedTextFile(projectDir, claim, input);
+  return path !== null && existsSync(path) ? relative(projectDir, path).split(sep).join("/") : null;
+}
+
+function proposedTextFile(projectDir: string, claim: UnitClaimView, input: string): string | null {
+  const record = recordDir(projectDir);
+  return record === null ? null : join(record, ENGINE_DIR, "proposed", claim.unit, ...input.split("/"));
 }
 
 // The Units of this work whose applicable stages read an input, by each Unit's kind.

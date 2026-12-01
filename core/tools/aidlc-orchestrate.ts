@@ -705,6 +705,7 @@ import {
   type ToldMerge,
   type MaybeMerged,
   writeProposedText,
+  proposedTextHere,
   newsNotTakenIn,
   refreshHomeClaims,
   refreshListedHome,
@@ -20433,6 +20434,33 @@ function signOffReading(
   };
 }
 
+// A team's proposed changes that wait for the plan's owner's answer, in the order the claim keeps them.
+function proposalsWaiting(claim: UnitClaimView | undefined): NonNullable<UnitClaimView["payload"]["proposals"]> {
+  return claim?.status === "claimed" ? (claim.payload.proposals ?? []).filter((entry) => entry.answer === undefined) : [];
+}
+
+// A team's proposed change asked of the plan's owner, the question's and the board's offer's one sentence: their words,
+// and where their version is (`at`), where there is one.
+function amendQuestion(claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
+  return `${builderOf(claim)} proposes a change to the ${inputName(entry.input)} for ${claim.unit}` +
+    `${entry.words ? ` ("${entry.words}")` : ""}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
+    "Approve it for every Unit that uses it, or turn it down?";
+}
+
+// The board's offer of a team's proposed change: its question, naming their version where it is already written here
+// (the offer writes nothing), with its commands.
+function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number]): StepOffer {
+  const amend = `${aidlcToolInvocation("unit")} amend ${shellArg(claim.unit)} --input ${shellArg(entry.input)} --answer`;
+  return {
+    question: amendQuestion(claim, entry, proposedTextHere(projectDir, claim, entry.input)),
+    choices: [
+      { label: "Approve it", command: `${amend} approve ${unitWordsArg("amend", claim.unit)}` },
+      { label: "Turn it down", command: `${amend} reject ${unitWordsArg("amend", claim.unit)}` },
+      { label: "Not now" },
+    ],
+  };
+}
+
 // The board's offer of a Unit's sign-off: the question once more in the board's words, with its command.
 function signOffOffer(claim: UnitClaimView): StepOffer {
   return {
@@ -20532,7 +20560,7 @@ function teamHomeClaims(
       !overview.waiting.some((row) => row.blockedBy.includes("walking-skeleton"));
     const now = query || (overview !== null && (board || [...overview.claims.values()].some((claim) =>
       claim.status === "claimed" && !claim.payload.done &&
-      (claim.payload.result !== undefined || (claim.payload.proposals ?? []).some((entry) => entry.answer === undefined))
+      (claim.payload.result !== undefined || proposalsWaiting(claim).length > 0)
     )));
     // While a team builds a Unit not done, or a Unit waits for someone to
     // take it, the person's message since the last look is a look again, so a
@@ -20811,10 +20839,10 @@ function unitBoardRows(
         (byNaming === null ? "" : `; ${byNaming}`),
     };
   });
-  // A team's change waiting for the lead's answer, on its Unit's row, the first as the ask names one.
+  // A team's change waiting for the lead's answer, on its Unit's row: the first with no answer.
   const waitingChange = (unit: string): string => {
     const claim = overview?.claims.get(unit);
-    const entry = leadsHere && claim?.status === "claimed" ? claim.payload.proposals?.find((proposal) => proposal.answer === undefined) : undefined;
+    const entry = leadsHere ? proposalsWaiting(claim)[0] : undefined;
     return entry === undefined ? "" : `; the change ${builderOf(claim!)} proposed to the ${inputName(entry.input)} waits for your answer`;
   };
   return { rows: rows.map((row) => ({ ...row, status: `${row.status}${waitingChange(row.unit)}` })), notRead, pushedAt };
@@ -21111,35 +21139,34 @@ function emitTeamUnitMajorRunStage(
   }
   // Every Unit left to the home is built: while a team still builds one, the
   // board is the step.
-  // A team proposed a change to a shared input: the owner of the plan is asked
-  // once; after that its Unit's row on the board says it waits, and the board offers it.
-  const proposal = [...(overview?.claims.values() ?? [])].flatMap((claim) =>
-    claim.status === "claimed" ? (claim.payload.proposals ?? []).filter((entry) => entry.answer === undefined).map((entry) => ({ claim, entry })) : []
-  )[0];
-  if (proposal && !isReadOnlyEngineProbe()) {
+  // A team proposed a change to a shared input: the owner of the plan is asked once for each, in claim order; after
+  // that its Unit's row on the board says it waits, and the board offers it in a later chat (asked, it is the board's
+  // offer put in this chat).
+  const proposals = [...(overview?.claims.values() ?? [])].flatMap((claim) =>
+    proposalsWaiting(claim).map((entry) => ({ claim, entry }))
+  );
+  // An unattended run has nobody to answer: the row says it waits.
+  for (const proposal of isReadOnlyEngineProbe() || process.env.AIDLC_UNATTENDED === "1" ? [] : proposals) {
     const askName = amendAskName(proposal.claim.unit, proposal.entry.input, proposal.entry.at);
     const mark = engineAskMark(projectDir, askName);
-    const name = inputName(proposal.entry.input);
-    if (mark === null || !personRepliedAfter(projectDir, mark)) {
-      noteEngineAskMark(projectDir, askName);
-      const at = writeProposedText(projectDir, proposal.claim, proposal.entry.input);
-      emit({
-        kind: "ask",
-        ask_type: "unit-amend",
-        response_route: "command",
-        question: `${builderOf(proposal.claim)} proposes a change to the ${name} for ${proposal.claim.unit}` +
-          `${proposal.entry.words ? ` ("${proposal.entry.words}")` : ""}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
-          "Approve it for every Unit that uses it, or turn it down?",
-        choices: [
-          { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
-          { label: "Not now", detail: "It waits for your answer." },
-          { label: "Turn it down", detail: "Your words go on the plan; their change is not taken in." },
-        ],
-        amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
-          `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
-      });
-      return;
-    }
+    if (mark !== null && engineAskAnswered(projectDir, mark, "unit-amend")) continue;
+    noteEngineAskMark(projectDir, askName);
+    const at = writeProposedText(projectDir, proposal.claim, proposal.entry.input);
+    offersOnce(projectDir, [amendOffer(projectDir, proposal.claim, proposal.entry)]);
+    emit({
+      kind: "ask",
+      ask_type: "unit-amend",
+      response_route: "command",
+      question: amendQuestion(proposal.claim, proposal.entry, at),
+      choices: [
+        { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
+        { label: "Not now", detail: "It waits for your answer." },
+        { label: "Turn it down", detail: "Your words go on the plan; their change is not taken in." },
+      ],
+      amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
+        `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
+    });
+    return;
   }
   // The lead's sign-off, when it is on: asked once as a team's result arrives.
   const signOffOn = leadSignOffOn(stateContent, projectDir);
@@ -21153,17 +21180,7 @@ function emitTeamUnitMajorRunStage(
     const unitTool = aidlcToolInvocation("unit");
     // A sign-off or a proposal the lead was asked about once stays theirs to answer, from the board.
     const answers = [...(overview?.claims.values() ?? [])].filter((claim) => claim.status === "claimed").flatMap((claim) => [
-      ...(claim.payload.proposals ?? []).filter((entry) => entry.answer === undefined).map((entry) => {
-        const amend = `${unitTool} amend ${shellArg(claim.unit)} --input ${shellArg(entry.input)} --answer`;
-        return {
-          question: `${builderOf(claim)} proposes a change to the ${inputName(entry.input)} for ${claim.unit}. Approve it for every Unit that uses it, or turn it down?`,
-          choices: [
-            { label: "Approve it", command: `${amend} approve ${unitWordsArg("amend", claim.unit)}` },
-            { label: "Turn it down", command: `${amend} reject ${unitWordsArg("amend", claim.unit)}` },
-            { label: "Not now" },
-          ],
-        };
-      }),
+      ...proposalsWaiting(claim).map((entry) => amendOffer(projectDir, claim, entry)),
       ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
     ]);
     // The rhythm is the lead's to choose, asked until they answer: each choice

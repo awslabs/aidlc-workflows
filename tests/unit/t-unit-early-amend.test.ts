@@ -1216,8 +1216,10 @@ describe("a change to a shared input", () => {
     const step = next(home.dir);
     expect(step.ask_type).not.toBe("unit-amend");
     expect(String(step.narration)).toContain("taken by alice; the change alice proposed to the requirements waits for your answer");
+    const proposedAt = `aidlc/spaces/default/intents/${HOME_RECORD}/.aidlc-engine/proposed/refunds/${REQUIREMENTS}`;
     expect((step.offers as Array<{ question: string }>).map((offer) => offer.question)).toContain(
-      "alice proposes a change to the requirements for refunds. Approve it for every Unit that uses it, or turn it down?",
+      `alice proposes a change to the requirements for refunds ("refunds need partial amounts"). Their version is at ${proposedAt}. ` +
+        "Approve it for every Unit that uses it, or turn it down?",
     );
     expect(JSON.stringify(step)).not.toContain("approve it or turn it down when you are ready");
   });

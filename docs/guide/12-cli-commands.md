@@ -997,8 +997,9 @@ lead your change to one of the files the Unit was approved with (your edited
 copy, or the text in `--file`), with your words in the request file its command
 names (`--request-file`); the build carries on, and
 offers it once when your copy changed. At the lead's project, the owner of the shared
-plan is asked once, with the path of the team's version (the board keeps the
-choice after a "Not now"), and the agent runs
+plan is asked once, with the path of the team's version (after a "Not now" it
+is not put again, and the board offers the choice once in each later chat), and
+the agent runs
 `amend <unit> --input <file> --answer <approve|reject> --request-file <file>`
 (`--input` the change's file as its record path, or a file name only one change
 waiting on that Unit ends with; otherwise nothing is recorded, and the refusal
