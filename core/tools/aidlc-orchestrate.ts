@@ -9011,8 +9011,6 @@ function freshWorkRoute(
   return planProposalDirective(flags, description, pd, derivedFrom, finished);
 }
 
-// The selected workflow has nothing left to run: its current stage is done or
-// skipped and no in-scope stage follows, the state Branch 10 reports as `done`.
 // Work that is over, for words over it (Branch 4d): no stage left and, for a Unit's build, its push made and no
 // turn-down or send-back of it waiting for the team (turnedDownBuildWaits reopens a build the lead turned down).
 function overForWords(pd: string, stateContent: string, scope: string): boolean {
@@ -9033,6 +9031,9 @@ function unitBuildOverHere(pd: string): boolean {
 function wordsOverUnitBuild(unmarkedProse: boolean, flags: ReturnType<typeof parseNextFlags>, pd: string, stateContent: string): boolean {
   return unmarkedProse && Boolean(flags.intent?.trim()) && unitBuildOver(pd, stateContent);
 }
+
+// The selected workflow has nothing left to run: its current stage is done or
+// skipped and no in-scope stage follows, the state Branch 10 reports as `done`.
 function workflowFinished(stateContent: string, scope: string): boolean {
   const current = getField(stateContent, "Current Stage");
   if (!current) return false;
@@ -10695,7 +10696,7 @@ type WaitSet = { on: string[]; words: Array<{ on: string[]; verb: string }> };
 // What frees a waiting Unit soonest, part by part: the Units the lead's project builds, the walking skeleton
 // among them, are in the branch the plan names for them; the others are pushed where that then opens an early
 // start, else merged, and named not at all where they are pushed already. Where the plan names no branch for the
-// lead's, or several, the set is merged, as before.
+// lead's, or several, the whole set is said as merged.
 function waitWords(plan: PlanJson, on: string[], claimOf: (unit: string) => UnitClaimView | undefined, skeleton: string | null): WaitSet {
   const leads = on.filter((dep) => dep === skeleton || takenByLeadsProject(claimOf(dep)));
   const branch = leads.length === 0 ? null : unitBranchOnPlan(plan, leads);
@@ -14127,11 +14128,12 @@ function claimsOpenAtPlanChange(projectDir: string, stateContent: string, target
     "again first.";
 }
 
-// Main moving on past the Unit stages while teams build them: one line naming
-// each Unit still open there and whose it is, as the board names them, and in
-// the checkout that leads the sentence for each merged one that waits for the
-// lead's sign-off. The jump tool says it with its own line (handleExecute).
-// null when none is.
+// The words for main moving on past the Unit stages while teams build them: a line naming each Unit still open there
+// and whose it is, as the board names them (with `takenOnly`, only the Units someone took that are not done yet), then,
+// in the checkout that leads, a sentence for each merged one that waits for the lead's sign-off. The jump tool says
+// them with its own line (handleExecute); past Unit stages the move kept, the lead's step at the work's end says the
+// taken form in place of the finished line (Branch 10 of routeNext), and Build and Test's catch-up reads whether a Unit
+// is still open (catchUpStep). null when there is neither.
 export function unitsStillOpenLine(projectDir: string, options: { takenOnly?: true } = {}): string | null {
   let overview: UnitClaimOverview;
   // Through the lead's plan (a Home Location) a claim's owner is the space it was taken in, and the default space
@@ -15808,16 +15810,17 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     }
   }
   // A Unit's build whose own work is done (finished or pushed): a teammate's
-  // /aidlc or words there get the Units their team can take first, never
-  // "everything is done" or a new piece of work that would run Inception
-  // again. Each offer is put once in a chat for what it says, so a Unit a merge
-  // opens later in the same chat is offered then.
+  // /aidlc there gets the Units their team can take first, never "everything
+  // is done" or a new piece of work that would run Inception again; their own
+  // words over a build that is over (wordsOverUnitBuild) are read first, in
+  // Branch 4d. Each offer is put once in a chat for what it says, so a Unit a
+  // merge opens later in the same chat is offered then.
   // A build the lead turned down is not done: its step says so.
   if (stateContent && plainNext && engineSessionId && !isReadOnlyEngineProbe() && unitBuildOf(stateContent) !== null &&
     !wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent)) {
     // Finished with its push still to offer: a bare /aidlc or a resume gets
     // its push first (workflowContinues reads it the same way); their own
-    // words get the Units, as over a done build.
+    // words get the Units, since a build is not over before its push.
     const pushFirst = (flags.intent === undefined || resuming) && unitPushToOffer(pd, stateContent);
     // A build with a stage still to run, reopened since or pushed before it ended, is not done, whatever its push says.
     const buildDone = (getField(stateContent, "Status")?.trim() === "Completed" || getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed") &&
@@ -16568,8 +16571,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       emit(createPrintDirective(typedScope, flags, pd, finishedWorkDescription));
       return;
     }
-    // A teammate's later words over their finished Unit build are read against the plan's Units, fetched now, as
-    // first words are; the step it names for new work (--request) comes back here and goes on to the plan step.
+    // A teammate's words over their Unit build that is over, the first of a chat or later ones, are read against the
+    // plan's Units, fetched now; the step it names for new work (--request) comes back here and goes on to the plan
+    // step.
     const units = wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent) ? unitTakeAsk(pd, true) : null;
     if (units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
       const words = saveReadingQuestion(pd, finishedWorkDescription, "", "routing", { space: engineSelection(pd).space, targets: [] });
@@ -17636,8 +17640,11 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   if (resultsNotRecorded !== null) sayWithStepOnce(pd, resultsNotRecorded);
   // Past Unit stages the move kept open, a team's result is checked and recorded on whichever step runs, as the walk
   // records it on a Unit stage, and once every Unit is done the Unit stages read done. Never in a checkout that did not
-  // make the plan (the walk's own stop), and nothing here stops the step; this step reads only the current stage,
-  // which the settle leaves as it is.
+  // make the plan (the walk's own stop). A refused .git write stops the step here, as on the walk, and while a stage is
+  // left a merge that waits for the lead's sign-off makes its question the step (below); any other failure leaves the
+  // check to the next step. The rest of the step reads the state as it was loaded before: the settle writes only the
+  // Unit Progress section, the Unit stages' boxes and the Completed count, and moves the current stage only from a
+  // Unit stage, which this one is not.
   if (stateContent && homeLocation(stateContent) !== null && unitBuildOf(stateContent) === null && !isReadOnlyEngineProbe() &&
     unitStagesKeptPast(pd, stateContent) && !planMadeElsewhere(pd)) {
     let signOff: AskDirective | null = null;
@@ -21192,7 +21199,8 @@ function emitTeamUnitMajorRunStage(
   if ([...heldElsewhere].some((unit) => !mergedHere.has(unit))) {
     const { rows, notRead, pushedAt } = unitBoardRows(projectDir, stateContent, resolution.batches.flat(), overview, results, mergedHere, refreshedState);
     const unitTool = aidlcToolInvocation("unit");
-    // A sign-off or a proposal the lead was asked about once stays theirs to answer, from the board.
+    // A sign-off or a proposal still waiting is the lead's to answer from the board, whether its question was put once
+    // or, in an unattended run, never.
     const answers = [...(overview?.claims.values() ?? [])].filter((claim) => claim.status === "claimed").flatMap((claim) => [
       ...proposalsWaiting(claim).map((entry) => amendOffer(projectDir, claim, entry)),
       ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
