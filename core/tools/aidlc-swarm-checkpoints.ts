@@ -39,6 +39,7 @@ import {
   maximalAttemptEvents,
   ownShardRows,
   readAuditShardEvents,
+  readBaselineSourceSnapshot,
   readCommittedUnitSourceManifest,
   readRegularFileNoFollowOrThrow,
   readStateFile,
@@ -297,12 +298,28 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         claims: new Set([...manifest.claims].map((key) => repos.length ? `${repo}${key}` : key)),
         prefixes: manifest.prefixes.map((key) => repos.length ? `${repo}${key}` : key),
       };
-      const projected = repos.length
-        ? new Map([...committed].map(([key, value]) => [`${repo}${key}`, value]))
-        : committed;
+      const project = (from: ReadonlyMap<string, string>) => repos.length
+        ? new Map([...from].map(([key, value]) => [`${repo}${key}`, value]))
+        : from;
+      const projected = project(committed);
       if (!listing) throw new Error("claimed source cannot be fingerprinted");
       source = unitSourceFingerprint(listing, parentClaims, manifest.rawBytesSha256);
       const checked = unitSourceFingerprint(projected, parentClaims, manifest.rawBytesSha256);
+      // Under strict, the Unit's files as its own landing left them count as
+      // checked: the person's git changed them as they landed (a hook, staged
+      // or not, a filter), and the landing said so once. A fix staged after
+      // their hook refused the landing is part of it too: the row cannot tell
+      // it apart. The listing that landing kept reads the files as the
+      // checkout does (a filter's commit does not); where it does not read
+      // back here, its commit. A change after the landing still stops.
+      const asLanded = (): string | null => {
+        const kept = merged && auditBlockField(merged.block, "Source Listing");
+        const left = kept ? readBaselineSourceSnapshot(pd, STAGE, kept) : null;
+        const at = left === null && landing ? readAt(landing) : null;
+        const files = left ?? (at?.ok ? project(at.listing) : null);
+        return files && unitSourceFingerprint(files, parentClaims, manifest.rawBytesSha256);
+      };
+      if (source !== checked && !acceptsChanges && asLanded() === source) source = checked;
       if (source !== checked) {
         const claimed = (from: ReadonlyMap<string, string>) =>
           new Map([...from].filter(([key]) => sourceClaimCovers(key, parentClaims)));
