@@ -2850,10 +2850,18 @@ function countFiles(paths: readonly string[]): string {
 
 const LANDED_PATHS_NAMED = 20;
 
+// Names joined with ", ", never cut: the landing's Landed changes holds them
+// all, since the batch check under strict counts a file as checked only where
+// that field names it (snapshot in aidlc-swarm-checkpoints.ts splits it on
+// ", "). renderLandedPaths joins the names it shows the same way.
+function landedPathsField(paths: readonly string[]): string {
+  return paths.join(", ");
+}
+
 function renderLandedPaths(paths: readonly string[]): string {
   const shown = paths.slice(0, LANDED_PATHS_NAMED);
   const more = paths.length - shown.length;
-  return more > 0 ? `${shown.join(", ")} +${more} more` : shown.join(", ");
+  return more > 0 ? `${landedPathsField(shown)} +${more} more` : landedPathsField(shown);
 }
 
 function landedChangeLine(
@@ -3667,7 +3675,7 @@ function handleMerge(args: string[]): void {
           "Merge commit": commitSha,
           Repo: repoTarget.repo ?? "-",
           ...(landedChanges.length > 0
-            ? { "Landed changes": renderLandedPaths(landedChanges) }
+            ? { "Landed changes": landedPathsField(landedChanges) }
             : {}),
           // Named apart from what the person's git changed, which the batch
           // check under strict counts as checked; a settled file it does not.
