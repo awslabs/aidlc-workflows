@@ -5491,7 +5491,12 @@ function verifyReviewerPrecondition(
   // review it was made on; the revise that shows it records which.
   const unchanged = unchangedChangeRequest(pd, content, stage, reviewClass);
   if (unchanged !== null && keptReview !== undefined) keptReview.rejection = unchanged.rejection;
-  const receipts = unchanged?.receipts ?? freshReviewReceipts(pd, content, stage, { reviewClass });
+  // Code Generation built side by side, every batch approved: its owner, the
+  // batch checkpoint, already holds each Unit's review, so a review whose
+  // written record is not on this machine keeps its recorded verdict.
+  const batchesApproved = (): boolean =>
+    autonomousSwarm && stage.slug === "code-generation" && constructionCheckpointGaps(pd, content, stage)?.length === 0;
+  const receipts = unchanged?.receipts ?? freshReviewReceipts(pd, content, stage, { reviewClass, batchesApproved });
   observeChangeControl(pd, content, receipts);
   const perUnit =
     stage.for_each === "unit-of-work" &&
