@@ -2027,6 +2027,214 @@ describe("a Unit on the workspace's own repository", () => {
     }
   });
 
+  // A team's proposed change to a shared input, asked of the lead on the board once; its answer counts, and the
+  // board's offer of it says the question's own sentence once in a later chat.
+  const proposedAt = (home: ReturnType<typeof makeHome>, unit: string): string =>
+    relative(home.dir, join(seededRecordDir(home.dir), ".aidlc-engine", "proposed", unit, "inception", "requirements-analysis", "requirements.md"))
+      .replaceAll("\\", "/");
+  const proposal = (who: string, unit: string, words: string | null, at: string | null): string =>
+    `${who} proposes a change to the requirements for ${unit}${words === null ? "" : ` ("${words}")`}.` +
+    `${at === null ? "" : ` Their version is at ${at}.`} Approve it for every Unit that uses it, or turn it down?`;
+  const waitsFor = (who: string): string => `the change ${who} proposed to the requirements waits for your answer`;
+  const unattended = (session: string): NodeJS.ProcessEnv => ({ ...personsChat(session), AIDLC_UNATTENDED: "1" });
+  const amendsLater = (dir: string, session: string, unit: string, answer: "approve" | "reject", words: string): string => {
+    const id = typed(dir, session, words);
+    runs(dir, session, ["amend", unit, "--input", "requirements.md", "--answer", answer], words);
+    return id;
+  };
+  // refunds' sign-off waiting (alice's result merged) and bea's proposal for checkout-ui, with the lead's sign-off on.
+  const bothWaiting = (): ReturnType<typeof makeHome> => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    mergeOnHost(home.remote, "refunds", "merge");
+    proposes(home, "bea", "checkout-ui", "checkout.ts", "web", "a guest checkout");
+    return home;
+  };
+
+  for (const how of ["typed", "picked"] as const) {
+    test(`on the board, Not now ${how} to a team's proposed change: the same chat's board says it waits with no offer of it, a later chat offers it once, and the answer in their words ends it`, () => {
+      const home = oneRepoTeams();
+      proposes(home, "alice", "refunds", "refunds.ts", "payments", "faster refunds");
+      const session = `t-unit-own-repo-amend-not-now-${how}`;
+      says(home.dir, session, "/aidlc");
+      const ask = next(home.dir, personsChat(session));
+      expect([ask.ask_type, ask.question], shown(ask)).toEqual(["unit-amend", proposal("alice", "refunds", "faster refunds", proposedAt(home, "refunds"))]);
+      notNow(home.dir, session, ask, how);
+      for (let step = 1; step <= 2; step++) {
+        const board = next(home.dir, personsChat(session));
+        expect([board.kind, String(board.narration).includes(waitsFor("alice"))], shown(board)).toEqual(["print", true]);
+        expect(offersOf(board).filter((offer) => offer.includes("proposes a change"))).toEqual([]);
+      }
+      const later = `${session}-later`;
+      says(home.dir, later, "/aidlc");
+      const offered = next(home.dir, personsChat(later));
+      expect([offered.kind, offersOf(offered).filter((offer) => offer.includes("proposes a change"))], shown(offered))
+        .toEqual(["print", [proposal("alice", "refunds", "faster refunds", proposedAt(home, "refunds"))]]);
+      expect(offersOf(next(home.dir, personsChat(later))).filter((offer) => offer.includes("proposes a change"))).toEqual([]);
+      const words = "approve alice's change to the requirements";
+      const id = typed(home.dir, later, words);
+      const answered = leadRuns(home.dir, later, ["amend", "refunds", "--input", "requirements.md", "--answer", "approve"], words);
+      expect(String(answered.json?.notice), answered.out).toBe("The requirements are changed here and on the plan, for refunds.");
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([id, words]);
+      expect(String(next(home.dir, personsChat(later)).narration)).not.toContain("waits for your answer");
+    });
+  }
+
+  test("two teams' proposed changes on the board: each asked once, in turn, then the board says both wait", () => {
+    const home = oneRepoTeams();
+    proposes(home, "alice", "refunds", "refunds.ts", "payments", "faster refunds");
+    proposes(home, "bea", "checkout-ui", "checkout.ts", "web", "a guest checkout");
+    const session = "t-unit-own-repo-amend-two";
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, personsChat(session));
+    expect([first.ask_type, first.question], shown(first)).toEqual(["unit-amend", proposal("bea", "checkout-ui", "a guest checkout", proposedAt(home, "checkout-ui"))]);
+    notNow(home.dir, session, first, "typed");
+    const second = next(home.dir, personsChat(session));
+    expect([second.ask_type, second.question], shown(second)).toEqual(["unit-amend", proposal("alice", "refunds", "faster refunds", proposedAt(home, "refunds"))]);
+    notNow(home.dir, session, second, "picked");
+    const board = next(home.dir, personsChat(session));
+    expect([board.kind, String(board.narration).includes(waitsFor("alice")), String(board.narration).includes(waitsFor("bea"))], shown(board))
+      .toEqual(["print", true, true]);
+  });
+
+  test("with the lead's sign-off on, a merged result and a proposed change waiting in one chat: each asked once, Not now to each, then the board with both rows", () => {
+    const home = bothWaiting();
+    const session = "t-unit-own-repo-amend-and-sign-off";
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, personsChat(session));
+    expect([first.ask_type, first.question], shown(first)).toEqual(["unit-amend", proposal("bea", "checkout-ui", "a guest checkout", proposedAt(home, "checkout-ui"))]);
+    expect(noticesOf(first)).toContain("the repo merged refunds. Written on the plan.");
+    notNow(home.dir, session, first, "typed");
+    const second = next(home.dir, personsChat(session));
+    expect([second.ask_type, second.question], shown(second)).toEqual(["unit-signoff", SIGN_OFF]);
+    notNow(home.dir, session, second, "picked");
+    const board = next(home.dir, personsChat(session));
+    expect([board.kind, String(board.narration).includes(WAITS_ROW), String(board.narration).includes(waitsFor("bea"))], shown(board))
+      .toEqual(["print", true, true]);
+    expect(offersOf(board).filter((offer) => offer.includes("proposes a change") || offer === SIGN_OFF_OFFER)).toEqual([]);
+    const after = next(home.dir, personsChat(session));
+    expect([after.kind, offersOf(after)], shown(after)).toEqual(["print", []]);
+  });
+
+  test("two Not nows in one chat, then the change approved and the sign-off in the lead's words: each row names its own message", () => {
+    const home = bothWaiting();
+    const session = "t-unit-own-repo-amend-later-both";
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, personsChat(session));
+    expect(first.ask_type).toBe("unit-amend");
+    notNow(home.dir, session, first, "typed");
+    const second = next(home.dir, personsChat(session));
+    expect(second.ask_type, shown(second)).toBe("unit-signoff");
+    notNow(home.dir, session, second, "picked");
+    expect(next(home.dir, personsChat(session)).kind).toBe("print");
+    const amend = amendsLater(home.dir, session, "checkout-ui", "approve", "approve the change of bea to the requirements");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([amend, "approve the change of bea to the requirements"]);
+    const sign = typed(home.dir, session, "sign off refunds now");
+    runs(home.dir, session, ["sign-off", "refunds"], "sign off refunds now");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([sign, "sign off refunds now"]);
+  });
+
+  test("Not now to a proposed change, Sign it off picked, then the change turned down in the lead's words: each row names its own message", () => {
+    const home = bothWaiting();
+    const session = "t-unit-own-repo-amend-later-turn-down";
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, personsChat(session));
+    expect(first.ask_type).toBe("unit-amend");
+    notNow(home.dir, session, first, "typed");
+    const second = next(home.dir, personsChat(session));
+    expect(second.ask_type, shown(second)).toBe("unit-signoff");
+    picks(home.dir, session, second, "Sign it off");
+    const pick = auditBlockField(readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id");
+    runs(home.dir, session, ["sign-off", "refunds"], "Sign it off");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([pick, "Sign it off"]);
+    next(home.dir, personsChat(session));
+    const down = amendsLater(home.dir, session, "checkout-ui", "reject", "turn down the change of bea");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([down, "turn down the change of bea"]);
+  });
+
+  // An unattended run has nobody to answer: the board's row says the change waits, and nothing holds Build and Test.
+  test("an unattended run with a team's proposed change waiting asks nothing: the board with its row on a Unit stage, Build and Test once every team Unit has merged", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    const record = builtHere(alice, "refunds", "refunds.ts");
+    writeFileSync(join(record, "inception", "requirements-analysis", "requirements.md"), "# Requirements\n\nFR1 faster refunds.\n");
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "faster refunds"], alice).status).toBe(0);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    for (let step = 1; step <= 2; step++) {
+      const board = next(home.dir, unattended("t-unit-own-repo-amend-unattended"));
+      expect([board.kind, String(board.narration).includes(`built by alice, the repo not merged yet; ${waitsFor("alice")}`)], shown(board))
+        .toEqual(["print", true]);
+    }
+    const bea = cloneOf(home.remote, "bea");
+    builtHere(bea, "checkout-ui", "checkout.ts", "web");
+    expect(run(UNIT, ["push"], bea).status).toBe(0);
+    for (const unit of ["refunds", "checkout-ui"]) mergeOnHost(home.remote, unit, "merge");
+    const carol = cloneOf(home.remote, "carol");
+    builtHere(carol, "reporting", "reporting.ts", "data");
+    expect(run(UNIT, ["push"], carol).status).toBe(0);
+    mergeOnHost(home.remote, "reporting", "merge");
+    const steps = [1, 2, 3].map(() => next(home.dir, unattended("t-unit-own-repo-amend-unattended-end")));
+    expect(steps.map((step) => step.ask_type ?? null), steps.map(shown).join("\n")).not.toContain("unit-amend");
+    expect(steps.some((step) => step.kind === "run-stage" && String(step.narration).startsWith("Now working on Build and Test"))).toBe(true);
+    expect(existsSync(join(home.dir, ...proposedAt(home, "refunds").split("/")))).toBe(false);
+  });
+
+  test("an unattended run with a team's proposed change waiting: the Approve it command, run with no message of the lead's, is refused and records nothing", () => {
+    const home = oneRepoTeams();
+    proposes(home, "alice", "refunds", "refunds.ts", "payments", "faster refunds");
+    const session = "t-unit-own-repo-amend-unattended-approve";
+    next(home.dir, unattended(session));
+    mkdirSync(join(home.dir, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+    writeFileSync(join(home.dir, "aidlc", ".aidlc-engine", "request-text", "unit-amend-refunds.txt"), "Approve it\n");
+    const r = run(UNIT, ["amend", "refunds", "--input", "requirements.md", "--answer", "approve", "--request-file", "aidlc/.aidlc-engine/request-text/unit-amend-refunds.txt"], home.dir, unattended(session));
+    expect(r.status).toBe(1);
+    expect(r.json?.error).toBe("The answer to a proposed change is the person's own word: ask them first, then run this with their words. " +
+      "AIDLC_UNATTENDED=1 is set, so automated prompt submissions cannot count as a human reply. Unset AIDLC_UNATTENDED before " +
+      "returning to interactive mode, then submit a new human response.");
+    expect(readAuditShardEvents(home.dir).some((row) => row.event === "QUESTION_ANSWERED")).toBe(false);
+    // Nothing was answered: the lead's next step in a chat of theirs asks it.
+    says(home.dir, `${session}-lead`, "/aidlc");
+    expect(next(home.dir, personsChat(`${session}-lead`)).ask_type).toBe("unit-amend");
+  });
+
+  for (const words of ["faster refunds", null] as const) {
+    test(`the board's offer of a team's proposed change says the question's own sentence, ${words === null ? "with no words of theirs" : "with their words"}, naming their version only where it is written here, and writes nothing`, () => {
+      const home = oneRepoTeams();
+      const alice = cloneOf(home.remote, "alice");
+      const record = builtHere(alice, "refunds", "refunds.ts");
+      writeFileSync(join(record, "inception", "requirements-analysis", "requirements.md"), "# Requirements\n\nFR1 faster refunds.\n");
+      expect(run(UNIT, ["propose", "--input", "requirements.md", ...(words === null ? [] : ["--person-words", words])], alice).status).toBe(0);
+      const at = proposedAt(home, "refunds");
+      const session = `t-unit-own-repo-amend-offer-${words === null ? "no-words" : "words"}`;
+      // A look that puts no question: its offer has no path, and their version is not written.
+      const look = next(home.dir, unattended(`${session}-look`));
+      expect(offersOf(look), shown(look)).toContain(proposal("alice", "refunds", words, null));
+      expect(existsSync(join(home.dir, ...at.split("/")))).toBe(false);
+      says(home.dir, session, "/aidlc");
+      const ask = next(home.dir, personsChat(session));
+      expect(ask.question).toBe(proposal("alice", "refunds", words, at));
+      expect(existsSync(join(home.dir, ...at.split("/")))).toBe(true);
+      says(home.dir, session, "Not now");
+      expect(offersOf(next(home.dir, personsChat(session))).filter((offer) => offer.includes("proposes a change"))).toEqual([]);
+      const later = `${session}-later`;
+      says(home.dir, later, "/aidlc");
+      expect(offersOf(next(home.dir, personsChat(later))).filter((offer) => offer.includes("proposes a change"))).toEqual([proposal("alice", "refunds", words, at)]);
+    });
+  }
+
+  test("Not now to a proposed change, then the answer in the lead's words in the same chat: its row names that message and their words", () => {
+    const home = oneRepoTeams();
+    proposes(home, "alice", "refunds", "refunds.ts", "payments", "faster refunds");
+    const session = "t-unit-own-repo-amend-same-chat";
+    says(home.dir, session, "/aidlc");
+    expect(next(home.dir, personsChat(session)).ask_type).toBe("unit-amend");
+    says(home.dir, session, "Not now");
+    next(home.dir, personsChat(session));
+    const id = amendsLater(home.dir, session, "refunds", "approve", "approve alice's change to the requirements");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([id, "approve alice's change to the requirements"]);
+  });
+
   // A pushed Unit is said where it stands from any branch of the clone, the
   // person's own as anyone's: the branch it was pushed from is no carry-on of it.
   test("a person's own pushed Unit, seen from main in the same clone, is said as pushed and then merged, and is never offered to carry on", () => {
