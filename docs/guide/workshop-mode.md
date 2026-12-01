@@ -648,8 +648,12 @@ When the lead moves the work on past the Unit stages while the teams are still
 building, each Unit merged after that is recorded at the lead's next step ("refunds
 is merged in the repo. Written on the plan."), as it is during the Unit stages,
 and Build and Test runs on what is here, saying once what it lacks; the question
-above comes once every Unit is done. In a clone that does not lead the work,
-nothing is recorded.
+above comes once every Unit is done. With the lead's sign-off on, the step that
+records a merge asks for it once ("refunds came back from bea: the repo merged.
+Sign it off?"), or, while a stage waits for its approval, the step after that
+approval; after **Not now** the work goes on, and the move and the work's end say
+"refunds waits for your sign-off." until the lead signs it off. In a clone that
+does not lead the work, nothing is recorded.
 
 ### The three layouts
 
@@ -1209,8 +1213,9 @@ The lead's sign-off is off by default. With `aidlc unit lead-sign-off on` at
 the lead's project, a taken Unit's result waits for the lead's own word: the lead's project asks once
 as the result arrives ("refunds came back from bea: ... Sign it off?"),
 and the Unit counts as done only once it is signed off and every repo it
-changed has merged; the board says "waiting for your sign-off" meanwhile, and
-keeps **Sign it off** there after a **Not now**. When solo work switches to
+changed has merged; the board says "waiting for your sign-off" meanwhile. The
+answer counts: after a **Not now** the question is not put again, and the board
+offers **Sign it off** once in each later chat. When solo work switches to
 teams because a teammate took a Unit, the one line the lead hears says they can
 ask for this; asked in their own words ("I want to sign off Bob's part myself"),
 AI-DLC switches it on, and the record keeps their words whole

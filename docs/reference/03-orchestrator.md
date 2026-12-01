@@ -1090,8 +1090,9 @@ guard), and its end step is `ask_type: unit-turned-down` once (the choice runs
 carrying the same choice in `offers`; once Code Generation is approved again
 after the last push (`redoneSincePush`), the end offers the push instead, never
 the redo. The board carries `offers` (each a question and its choices, with the
-command each runs), each put once in a chat: a sign-off or a proposal asked once
-and not answered, and the approval rhythm until the lead answers it, while it can still change. A team's result carries the
+command each runs), each put once in a chat: a sign-off still waiting after its
+question (the question counts as its offer in the chat it was put in), a proposal
+asked once and not answered, and the approval rhythm until the lead answers it, while it can still change. A team's result carries the
 outputs the home's later stages consume and the files the cross-Unit coverage
 check at Build and Test reads of the Unit (`crossUnitCoverageReads`).
 
@@ -1119,8 +1120,10 @@ flow on one repo reads its Units as main does); one whose checkpoint was still o
 stays on the home's walk with its one gate at its end (`teamUnitGateStages`),
 whatever the rhythm, and main's `unit claim` refuses at a project that records
 Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with a result and no `signoff`
-makes the home's step `ask_type: unit-signoff` once (with `signoff_command`),
-and `checkTeamResults` records done only after the sign-off.
+(and no turn-down that holds; `signOffReading`) makes the home's step `ask_type: unit-signoff` once (with
+`signoff_command`; `leadSignOffAsk`), and past Unit stages a move kept, the step that records its merge asks the
+same, at a stage boundary rather than over an open gate. The person's message while it is on screen answers it
+(`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
 
 When skeleton-on applies, the first DAG Unit must be planned as the smallest
 working integrated slice. It completes its applicable per-unit stages before

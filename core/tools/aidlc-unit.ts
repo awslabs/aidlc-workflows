@@ -17573,6 +17573,8 @@ function sendBack(args: string[], projectDir?: string): void {
     ...word, turned_down: { repo: "", heads, words: failure.trim(), at: isoTimestamp(), from: "build-and-test" },
   }));
   failUnlessWritten(pd, sent, `${unit}'s send-back`, lead.fields["Message Id"]);
+  // The result sent back is not the one the lead answered: the next result's sign-off is asked once again.
+  clearEngineAskMark(pd, signOffAskName(unit));
   appendAuditEntry("UNIT_SENT_BACK", {
     Unit: unit, Owner: live.owner, "Attempt Generation": String(live.generation), ...(failure ? { Failure: failure } : {}),
     ...lead.fields,
@@ -17604,6 +17606,8 @@ function turnedDown(args: string[], projectDir?: string): void {
     turned_down: { repo: flags.repo!, heads, words: words.trim(), at: isoTimestamp(), ...(said !== null ? { person_reply: said } : {}) },
   }));
   failUnlessWritten(pd, sent, `${unit}'s turn-down in ${flags.repo}`, lead.fields["Message Id"]);
+  // The result turned down is not the one the lead answered: the next result's sign-off is asked once again.
+  clearEngineAskMark(pd, signOffAskName(unit));
   console.log(JSON.stringify({ unit, notice: withPlanNotes(`Written on the plan: ${unit} turned down in ${flags.repo}, with your words.${noNoticeOnce(pd)}`) }));
 }
 
@@ -17772,7 +17776,7 @@ function saidPullRequest(pd: string, unit: string, repo: string, number: number,
       `${read.commit.slice(0, 7)} "${read.subject}".` +
       (done ? ` ${unit} is recorded as merged here.`
         : waiting.length > 0 ? ` P${prs(waiting).slice(1)} ${waiting.length === 1 ? "is" : "are"} not merged yet, so nothing is recorded here.`
-        : signOffOn ? ` ${unit} waits for your sign-off.` : "")
+        : signOffOn ? ` ${waitsForSignOffLine(unit)}` : "")
     : read.kind === "not-cloned"
       ? `${written} ${repo} is not cloned in this workspace, so I cannot read that pull request yet` +
         (address ? `. Say if you want me to clone ${repo} here; the next step then reads it.` : "; once it is cloned here, the next step reads it.")
@@ -18283,6 +18287,11 @@ function leadSignOffSetting(args: string[], projectDir?: string): void {
 
 export function signOffAskName(unit: string): string {
   return `signoff-${unit}.json`;
+}
+
+// What a Unit merged and waiting only for the lead's sign-off is said as, to the lead.
+export function waitsForSignOffLine(unit: string): string {
+  return `${unit} waits for your sign-off.`;
 }
 
 // The lead signs a team's result off, in their own words, under the rules for

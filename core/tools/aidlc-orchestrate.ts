@@ -361,6 +361,9 @@ import {
   auditShardName,
   clearEngineAskMark,
   personRepliedAfter,
+  OPEN_QUESTION_FIELD,
+  isReplyTurn,
+  type AuditMark,
   DEFAULT_SPACE,
   finishedWork,
   workStanding,
@@ -606,7 +609,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { canonicalPathKey, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere } from "./aidlc-record-core.ts";
+import { canonicalPathKey, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -638,6 +641,7 @@ import {
   submoduleOverOwnCode,
   leadSignOffOn,
   signOffAskName,
+  waitsForSignOffLine,
   switchSoloToTeams,
   belowRepoTop,
   cachedUnitClaimOverview,
@@ -14114,8 +14118,10 @@ function claimsOpenAtPlanChange(projectDir: string, stateContent: string, target
 }
 
 // Main moving on past the Unit stages while teams build them: one line naming
-// each Unit still open there and whose it is, as the board names them. The
-// jump tool says it with its own line (handleExecute). null when none is.
+// each Unit still open there and whose it is, as the board names them, and in
+// the checkout that leads the sentence for each merged one that waits for the
+// lead's sign-off. The jump tool says it with its own line (handleExecute).
+// null when none is.
 export function unitsStillOpenLine(projectDir: string, options: { takenOnly?: true } = {}): string | null {
   let overview: UnitClaimOverview;
   // Through the lead's plan (a Home Location) a claim's owner is the space it was taken in, and the default space
@@ -14127,14 +14133,24 @@ export function unitsStillOpenLine(projectDir: string, options: { takenOnly?: tr
   } catch {
     return null;
   }
-  // A Unit recorded done on its claim is in, whatever the Unit Progress rows still say past the Unit stages.
-  const taken = takenNotIn(overview).sort((a, b) => compareBoardKeys(a.unit, b.unit));
+  // A Unit recorded done on its claim is in, whatever the Unit Progress rows still say past the Unit stages. In the
+  // checkout that leads, one merged and waiting for the lead's sign-off is not landing: it is said as waiting for
+  // that sign-off.
+  const signOffOn = !planMadeElsewhere(projectDir) && leadSignOffOn(readStateFile(projectDir), projectDir);
+  const waitsForSignOff = (claim: UnitClaimOverview["claimed"][number]): boolean => {
+    const reading = signOffReading(overview.claims.get(claim.unit), signOffOn);
+    return reading?.waits === true && reading.merged;
+  };
+  const notIn = takenNotIn(overview).sort((a, b) => compareBoardKeys(a.unit, b.unit));
+  const taken = notIn.filter((claim) => !waitsForSignOff(claim));
   const untaken = options.takenOnly ? [] : [...overview.claimable, ...overview.waiting.map((row) => row.unit)].sort(compareBoardKeys);
   const open = [
     ...taken.map((claim) => (bySpace && claim.owner === DEFAULT_SPACE ? claim.unit : `${claim.unit} (${claim.owner})`)),
     ...untaken.map((unit) => `${unit}, not taken yet`),
   ];
-  return open.length === 0 ? null : `Still open on main, and landing as they finish: ${open.join("; ")}.`;
+  const waiting = notIn.filter(waitsForSignOff).map((claim) => waitsForSignOffLine(claim.unit));
+  const lines = [...(open.length === 0 ? [] : [`Still open on main, and landing as they finish: ${open.join("; ")}.`]), ...waiting];
+  return lines.length === 0 ? null : lines.join(" ");
 }
 
 // The Units someone has taken that are not in yet. While one is, the end of work past Unit stages the move kept names
@@ -17613,15 +17629,23 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // which the settle leaves as it is.
   if (stateContent && homeLocation(stateContent) !== null && unitBuildOf(stateContent) === null && !isReadOnlyEngineProbe() &&
     unitStagesKeptPast(pd, stateContent) && !planMadeElsewhere(pd)) {
+    let signOff: AskDirective | null = null;
     try {
-      teamHomeClaims(pd, true, false, true);
+      const { overview, results } = teamHomeClaims(pd, true, false, true);
       const live = readStateFile(pd);
       const model = deriveTeamUnitProgressModel(pd, live, sortAttemptEvents(readAuditShardEvents(pd)));
       const stillOpen = unitMajorConstructionStageSlugs(getField(live, "Scope") ?? "", live).length > 0;
       if (stillOpen && Object.values(model.stageStates).every((state) => state === "completed")) refreshTeamUnitProgress(pd, model);
+      // A merge recorded here that waits for the lead's sign-off: its question, asked once, is this step, at a stage
+      // boundary rather than over an open gate (as the project type's question is); the gate's step says the merge.
+      if (currentState !== "awaiting-approval" && currentState !== "revising") signOff = leadSignOffAsk(pd, live, overview, results, true);
     } catch (e) {
       if (e instanceof GitWriteRefused) throw e;
       // The next step checks again.
+    }
+    if (signOff !== null) {
+      emit(signOff);
+      return;
     }
   }
   // The lead's own approved change reaches the teams from whichever step the
@@ -20390,6 +20414,93 @@ function refreshTeamUnitProgress(
   return readStateFile(projectDir);
 }
 
+// A team's pushed result as the lead's sign-off reads it: the one test for the question (leadSignOffAsk), the board's
+// row and offer, and the work's end (unitsStillOpenLine). Its repos' verdicts are this step's look, else the plan's,
+// else none merged; it waits for the sign-off while that is on, not given, and not answered by a turn-down that holds.
+// null with no result.
+function signOffReading(
+  claim: UnitClaimView | undefined,
+  signOffOn: boolean,
+  results?: ReturnType<typeof checkTeamResults>,
+): { verdicts: ReadonlyArray<{ repo: string; merged: boolean }>; merged: boolean; waits: boolean } | null {
+  if (claim?.status !== "claimed" || !claim.payload.result) return null;
+  const verdicts = results?.get(claim.unit)?.verdicts ?? claim.payload.verdicts ??
+    claim.payload.result.repos.map((repo) => ({ repo: repo.repo, merged: false }));
+  return {
+    verdicts,
+    merged: verdicts.length > 0 && verdicts.every((verdict) => verdict.merged),
+    waits: signOffOn && !claim.payload.signoff && !claim.payload.turned_down,
+  };
+}
+
+// The board's offer of a Unit's sign-off: the question once more in the board's words, with its command.
+function signOffOffer(claim: UnitClaimView): StepOffer {
+  return {
+    question: `${claim.unit} came back from ${builderOf(claim)}. Sign it off?`,
+    choices: [
+      { label: "Sign it off", command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(claim.unit)} ${unitWordsArg("sign-off", claim.unit)}` },
+      { label: "Not now" },
+    ],
+  };
+}
+
+// The lead's sign-off of a team's result, when it is on, for the first Unit whose result waits for it and whose
+// question has not been answered: asked once, on the board as the result arrives and, past Unit stages the move kept,
+// at the step that records its merge (`mergedOnly`). Once is the engine's mark for the question and the person's
+// answer after it (engineAskAnswered). Asked, it is also the board's offer of it put in that chat, so the board
+// offers it in a later chat only. Not now leaves the Unit waiting, and its row says so. An unattended run has nobody
+// to answer: the row and the work's end say it waits.
+function leadSignOffAsk(
+  projectDir: string,
+  stateContent: string,
+  overview: UnitClaimOverview | null,
+  results: ReturnType<typeof checkTeamResults>,
+  mergedOnly = false,
+): AskDirective | null {
+  const signOffOn = leadSignOffOn(stateContent, projectDir);
+  if (!signOffOn || isReadOnlyEngineProbe() || process.env.AIDLC_UNATTENDED === "1") return null;
+  for (const toSignOff of overview?.claims.values() ?? []) {
+    const reading = signOffReading(toSignOff, signOffOn, results);
+    if (reading === null || !reading.waits || (mergedOnly && !reading.merged)) continue;
+    const askName = signOffAskName(toSignOff.unit);
+    const mark = engineAskMark(projectDir, askName);
+    if (mark !== null && engineAskAnswered(projectDir, mark, "unit-signoff")) continue;
+    noteEngineAskMark(projectDir, askName);
+    offersOnce(projectDir, [signOffOffer(toSignOff)]);
+    // Joined as the board's row is where a repo is not read here.
+    const unread = resultReposNotHere(projectDir, toSignOff.payload, reading.verdicts);
+    return {
+      kind: "ask",
+      ask_type: "unit-signoff",
+      response_route: "command",
+      question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ${mergedOrNotHere(reading.verdicts, unread)}. Sign it off?`,
+      choices: [
+        {
+          label: "Sign it off",
+          detail: reading.merged ? "Every repo it changed has merged, so it is done." : "It counts as done once every repo it changed has merged.",
+        },
+        { label: "Not now", detail: "It waits for your sign-off." },
+      ],
+      signoff_command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(toSignOff.unit)} ${unitWordsArg("sign-off", toSignOff.unit)}`,
+    };
+  }
+  return null;
+}
+
+// The person answered an engine question of `askType` after its mark: a reply turn as main counts one (isReplyTurn),
+// or their message while this very question was on screen (its turn names it as the open question). A trail that
+// cannot be read proves no answer.
+function engineAskAnswered(projectDir: string, mark: AuditMark, askType: string): boolean {
+  try {
+    return replyTurnsAfter(projectDir, mark, (block) => {
+      const row = { event: auditBlockField(block, "Event") ?? "", block };
+      return isReplyTurn(row) || (row.event === "HUMAN_TURN" && auditBlockField(block, OPEN_QUESTION_FIELD) === askType);
+    }).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 // The teams' Units as a team home has them now: the claims (fetched once per
 // chat, at each step that shows or acts on them), and each pushed result
 // checked against its repos. A merge the home saw, a verdict it could not send
@@ -20611,8 +20722,8 @@ function unitBoardRows(
   // (planMadeElsewhere) records nothing on it: the sign-off there is the
   // lead's, and its next step records no merge.
   const leadsHere = !planMadeElsewhere(projectDir);
-  const signOffWaits = !leadSignOffOn(stateContent, projectDir) ? ""
-    : leadsHere ? ", waiting for your sign-off" : ", waiting for the lead's sign-off";
+  const signOffOn = leadSignOffOn(stateContent, projectDir);
+  const signOffWaits = leadsHere ? ", waiting for your sign-off" : ", waiting for the lead's sign-off";
   const home = homeLocation(stateContent) === null ? null : leftForTakesAtHome(projectDir, overview);
   const left = home?.units ?? new Set<string>();
   // The lead's own build-here claims are built here, done ones too (leadsOwnClaims).
@@ -20667,10 +20778,10 @@ function unitBoardRows(
     }
     const payload = claim!.payload;
     if (payload.turned_down) return { unit, team, status: turnedDownStatus(payload.turned_down, builderOf(claim!)) };
-    if (payload.result) {
-      const verdicts = results.get(unit)?.verdicts ?? payload.verdicts ??
-        payload.result.repos.map((repo) => ({ repo: repo.repo, merged: false }));
-      const waiting = payload.signoff ? "" : signOffWaits;
+    const reading = signOffReading(claim, signOffOn, results);
+    if (payload.result && reading !== null) {
+      const { verdicts } = reading;
+      const waiting = reading.waits ? signOffWaits : "";
       // Every repo seen merged by a look that records nothing (`team-board`):
       // the step records it, and the Units waiting only on it open then; past
       // the Unit stages, only once the work is back on them.
@@ -21032,36 +21143,10 @@ function emitTeamUnitMajorRunStage(
   }
   // The lead's sign-off, when it is on: asked once as a team's result arrives.
   const signOffOn = leadSignOffOn(stateContent, projectDir);
-  const toSignOff = signOffOn
-    ? [...(overview?.claims.values() ?? [])].find((claim) => claim.status === "claimed" && claim.payload.result && !claim.payload.signoff)
-    : undefined;
-  if (toSignOff && !isReadOnlyEngineProbe()) {
-    const askName = signOffAskName(toSignOff.unit);
-    const mark = engineAskMark(projectDir, askName);
-    if (mark === null || !personRepliedAfter(projectDir, mark)) {
-      noteEngineAskMark(projectDir, askName);
-      const verdicts = results.get(toSignOff.unit)?.verdicts ?? toSignOff.payload.verdicts ??
-        toSignOff.payload.result!.repos.map((repo) => ({ repo: repo.repo, merged: false }));
-      // Joined as the board's row is where a repo is not read here.
-      const unread = resultReposNotHere(projectDir, toSignOff.payload, verdicts);
-      emit({
-        kind: "ask",
-        ask_type: "unit-signoff",
-        response_route: "command",
-        question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ${mergedOrNotHere(verdicts, unread)}. Sign it off?`,
-        choices: [
-          {
-            label: "Sign it off",
-            detail: verdicts.length > 0 && verdicts.every((verdict) => verdict.merged)
-              ? "Every repo it changed has merged, so it is done."
-              : "It counts as done once every repo it changed has merged.",
-          },
-          { label: "Not now", detail: "It waits for your sign-off." },
-        ],
-        signoff_command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(toSignOff.unit)} ${unitWordsArg("sign-off", toSignOff.unit)}`,
-      });
-      return;
-    }
+  const signOff = leadSignOffAsk(projectDir, stateContent, overview, results);
+  if (signOff !== null) {
+    emit(signOff);
+    return;
   }
   if ([...heldElsewhere].some((unit) => !mergedHere.has(unit))) {
     const { rows, notRead, pushedAt } = unitBoardRows(projectDir, stateContent, resolution.batches.flat(), overview, results, mergedHere, refreshedState);
@@ -21079,15 +21164,7 @@ function emitTeamUnitMajorRunStage(
           ],
         };
       }),
-      ...(signOffOn && claim.payload.result && !claim.payload.signoff
-        ? [{
-          question: `${claim.unit} came back from ${builderOf(claim)}. Sign it off?`,
-          choices: [
-            { label: "Sign it off", command: `${unitTool} sign-off ${shellArg(claim.unit)} ${unitWordsArg("sign-off", claim.unit)}` },
-            { label: "Not now" },
-          ],
-        }]
-        : []),
+      ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
     ]);
     // The rhythm is the lead's to choose, asked until they answer: each choice
     // runs the setter, so their answer is on the record and not asked again.
