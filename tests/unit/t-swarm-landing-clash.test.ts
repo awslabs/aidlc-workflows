@@ -13,9 +13,10 @@
 // main checkout (an AI-DLC update to .gitignore) names the file and the step.
 // A change of the person's own that the landing keeps (Guard Policy off) is said
 // once the Unit has landed: not by a landing git did not start or that clashed,
-// and once by the same merge when it then lands. Settled by keeping the Unit's
-// version alone, the landing says that change is gone instead, with the way to
-// see it and undo the landing. A Unit with nothing to change
+// and once by the same merge when it then lands, a later landing naming the
+// files as the first one does. Settled by keeping the Unit's version alone, the
+// landing says that change is gone instead, with the way to see it and undo the
+// landing. A Unit with nothing to change
 // lands with no commit and the batch goes on; settled by hand to what main
 // already has, it names no commit to undo.
 
@@ -25,7 +26,7 @@ import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   auditBlockField, boltSlugForUnit, currentSwarmSourceMergeChain, pendingPersonLines, readAuditShardEvents,
-  workspaceSourceListing, writeBaselineSourceSnapshot,
+  workspaceSourceFingerprint, workspaceSourceListing, writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import {
@@ -708,30 +709,85 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     ]);
   });
 
-  // A landing after the first keeps the person's change without naming its files.
-  test("a later landing, whose kept line names no file: the lines read as before", () => {
-    const pd = fixture(["alpha", "beta"], CHECK, false, null, "off");
+  // alpha lands; then the person changes `files` on main; beta, which also
+  // writes README.md when `clash`, lands after them: kept as the first landing
+  // keeps them, or, clashing, settled to beta's side.
+  function laterLanding(
+    policy: string, files: Record<string, string>, opts: { clash?: boolean; granted?: boolean; earlierRow?: boolean } = {},
+  ): { pd: string; landed: ReturnType<typeof land> } {
+    const pd = fixture(["alpha", "beta"], CHECK, false, null, policy);
     expect(swarm(pd, ["prepare", "--batch", "1", "--units", "alpha,beta", "--base", "main"]).code).toBe(0);
     writeUnitSource(pd, "alpha", 2);
     writeUnitSource(pd, "beta", 3);
-    writeFileSync(join(wt(pd, "beta"), "README.md"), "seed, beta docs\n");
-    for (const [unit, writes] of [["alpha", ["src/alpha.ts"]], ["beta", ["src/beta.ts", "README.md"]]] as const) {
+    if (opts.clash) writeFileSync(join(wt(pd, "beta"), "README.md"), "seed, beta docs\n");
+    for (const [unit, writes] of [["alpha", ["src/alpha.ts"]], ["beta", ["src/beta.ts", ...(opts.clash ? ["README.md"] : [])]]] as const) {
       expect(swarm(pd, ["check", unit]).code).toBe(0);
       reviewRevisedSource(pd, unit, [...writes]);
     }
     expect(swarm(pd, ["finalize", "--batch", "1", "--units", "alpha,beta", "--claimed", "alpha,beta"]).code).toBe(0);
-    expect(land(pd, "alpha").code).toBe(0);
-    writeFileSync(join(pd, "README.md"), "seed, typo fixed\n");
-    expect(land(pd, "beta").err).toContain("so git did not start it");
-    commitIn(pd, ["README.md"], "the person's own change");
-    expect(land(pd, "beta").code).toBe(1);
+    if (opts.granted) continueAutomatically(pd);
+    const landUnit = (unit: string) => (opts.granted ? landInChat(pd, unit) : land(pd, unit));
+    expect(landUnit("alpha").code).toBe(0);
+    for (const [path, content] of Object.entries(files)) writeFileSync(join(pd, path), content);
+    if (opts.earlierRow) {
+      // What an earlier release's landing wrote for this change before it stopped.
+      const merged = readAuditShardEvents(pd).filter((row) => row.event === "SWARM_SOURCE_MERGED").at(-1)!;
+      appendAuditEntry("CHANGE_ACCEPTED", {
+        Stage: STAGE, Unit: "beta", Checkpoint: "swarm-batch", Changed: "(paths unavailable)",
+        Recorded: auditBlockField(merged.block, "Source Fingerprint")!, Current: workspaceSourceFingerprint(pd)!,
+        Details: "The main checkout changed during the build; kept it and merged unit beta.",
+      }, pd);
+    }
+    if (!opts.clash) return { pd, landed: landUnit("beta") };
+    expect(landUnit("beta").err).toContain("so git did not start it");
+    commitIn(pd, Object.keys(files), "the person's own change");
+    expect(landUnit("beta").code).toBe(1);
     theirs(pd, ["README.md"]);
-    const landed = land(pd, "beta");
+    return { pd, landed: landUnit("beta") };
+  }
+  const keptRows = (pd: string) => readAuditShardEvents(pd).filter((row) => row.event === "CHANGE_ACCEPTED")
+    .map((row) => [auditBlockField(row.block, "Unit"), auditBlockField(row.block, "Changed")]);
+  const goneFor = (unit: string, sha: string) =>
+    `Landed Unit ${unit} with README.md settled by hand against what was already on main. ` +
+    `Only ${unit}'s version of README.md was kept, so the change you asked for there is gone. ` +
+    `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`;
+
+  test("off: a later landing names the files the person changed, as the first landing does", () => {
+    const { pd, landed } = laterLanding("off", { "CHANGELOG.md": "## Unreleased\n" });
     expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(mergeNotices(landed)).toEqual(["You changed CHANGELOG.md during the build; kept them and merged unit beta."]);
+    expect(keptRows(pd)).toEqual([["beta", "CHANGELOG.md"]]);
+  });
+
+  test("off, gated: a later landing that kept only beta's version says the person's change is gone", () => {
+    const { pd, landed } = laterLanding("off", { "README.md": "seed, typo fixed\n" }, { clash: true });
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(mergeNotices(landed)).toEqual([goneFor("beta", shaOf(landed))]);
+    expect(keptRows(pd)).toEqual([["beta", "README.md"]]);
+  });
+
+  test("relaxed, under Continue automatically: the same at a later landing, in the person's next reply", () => {
+    const { pd, landed } = laterLanding("relaxed", { "README.md": "seed, typo fixed\n" }, { clash: true, granted: true });
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(mergeNotices(landed)).toEqual([]);
+    expect(pendingPersonLines(pd, CHAT).lines).toEqual([goneFor("beta", shaOf(landed))]);
+  });
+
+  test("a kept row an earlier release wrote with no files: the lines read as before", () => {
+    const { pd, landed } = laterLanding("off", { "README.md": "seed, typo fixed\n" }, { clash: true, earlierRow: true });
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(keptRows(pd)).toEqual([["beta", "(paths unavailable)"]]);
     expect(mergeNotices(landed)).toEqual([
       "The main checkout changed during the build; kept it and merged unit beta.",
       "Landed Unit beta with README.md settled by hand against what was already on main.",
     ]);
+  });
+
+  test("a later landing with nothing changed on main writes no kept row", () => {
+    const { pd, landed } = laterLanding("off", {});
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(mergeNotices(landed)).toEqual([]);
+    expect(keptRows(pd)).toEqual([]);
   });
 
   test("a file nobody changed on main, settled to a Unit's side: the line reads as before", () => {
