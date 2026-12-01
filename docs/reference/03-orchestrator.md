@@ -1125,7 +1125,8 @@ whatever the rhythm, and main's `unit claim` refuses at a project that records
 Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with a result and no `signoff`
 (and no turn-down that holds; `signOffReading`) makes the home's step `ask_type: unit-signoff` once (with
 `signoff_command`; `leadSignOffAsk`), and past Unit stages a move kept, the step that records its merge asks the
-same, at a stage boundary rather than over an open gate. The person's message while it is on screen answers it
+same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
+the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
 
 When skeleton-on applies, the first DAG Unit must be planned as the smallest

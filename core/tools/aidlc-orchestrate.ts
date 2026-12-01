@@ -17647,9 +17647,13 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       const model = deriveTeamUnitProgressModel(pd, live, sortAttemptEvents(readAuditShardEvents(pd)));
       const stillOpen = unitMajorConstructionStageSlugs(getField(live, "Scope") ?? "", live).length > 0;
       if (stillOpen && Object.values(model.stageStates).every((state) => state === "completed")) refreshTeamUnitProgress(pd, model);
-      // A merge recorded here that waits for the lead's sign-off: its question, asked once, is this step, at a stage
-      // boundary rather than over an open gate (as the project type's question is); the gate's step says the merge.
-      if (currentState !== "awaiting-approval" && currentState !== "revising") signOff = leadSignOffAsk(pd, live, overview, results, true);
+      // A merge recorded here that waits for the lead's sign-off: its question, asked once while a stage is left, is
+      // this step, at a stage boundary rather than over an open gate (as the project type's question is); the gate's
+      // step says the merge. Once no stage is left the work's end says it waits, and the lead signs it off in their
+      // own words: on work that has ended no turn of theirs is kept, so an answer to the question could not count.
+      if (currentState !== "awaiting-approval" && currentState !== "revising" && !workflowFinished(live, getField(live, "Scope") ?? "")) {
+        signOff = leadSignOffAsk(pd, live, overview, results, true);
+      }
     } catch (e) {
       if (e instanceof GitWriteRefused) throw e;
       // The next step checks again.

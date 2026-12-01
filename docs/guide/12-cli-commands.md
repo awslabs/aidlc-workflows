@@ -1088,7 +1088,8 @@ lead signed its result off and every repo it changed merged. A Unit with no resu
 the lead's project that you count merged in your own words is done on that word: there
 is nothing to sign off. The lead's project asks
 once as a result arrives, and past the Unit stages a move kept, at the step that
-records its merge; the answer counts, so after a "Not now" the question is not
+records its merge while a stage is left (after the last one, the work's end says
+it waits); the answer counts, so after a "Not now" the question is not
 put again and the board offers the choice once in each later chat; the
 agent runs `sign-off <unit> --request-file <file>` with their reply written to
 that file, under the same rules as any answer of theirs (their own words, after

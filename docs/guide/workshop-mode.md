@@ -648,11 +648,13 @@ When the lead moves the work on past the Unit stages while the teams are still
 building, each Unit merged after that is recorded at the lead's next step ("refunds
 is merged in the repo. Written on the plan."), as it is during the Unit stages,
 and Build and Test runs on what is here, saying once what it lacks; the question
-above comes once every Unit is done. With the lead's sign-off on, the step that
-records a merge asks for it once ("refunds came back from bea: the repo merged.
-Sign it off?"), or, while a stage waits for its approval, the step after that
-approval; after **Not now** the work goes on, and the move and the work's end say
-"refunds waits for your sign-off." until the lead signs it off. In a clone that
+above comes once every Unit is done. With the lead's sign-off on, while a stage
+is left the step that records a merge asks for it once ("refunds came back from
+bea: the repo merged. Sign it off?"), or, while a stage waits for its approval,
+the step after that approval; after **Not now** the work goes on, and the move
+and the work's end say "refunds waits for your sign-off." until the lead signs it
+off. A merge after the work's last stage is not asked about: the work's end says
+it waits, and the lead signs it off in their own words. In a clone that
 does not lead the work, nothing is recorded.
 
 ### The three layouts
