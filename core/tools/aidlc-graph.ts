@@ -1940,8 +1940,9 @@ function unmadeInputs(
 }
 
 /** What a plan change newly leaves its stages without, judged strict: each
- *  error the changed plan has that the plan before it does not, and the stages
- *  those errors name, once each, in stage order. The one check behind
+ *  error the changed plan has that the plan before it does not, the stages
+ *  those errors name, once each, in stage order, and the stages the change
+ *  skips that make what they lose (`from`). The one check behind
  *  recompose's refusal and the line a person's skip says, so the two never
  *  disagree. A diff, since a stock scope may leave inputs unmade by design
  *  (bugfix's code-generation reads unit-of-work from the skipped
@@ -1953,7 +1954,7 @@ export function planChangeStarvation(
   stateContent: string,
   change: { skip: readonly string[]; add: readonly string[]; putBack?: ReadonlySet<string> },
   label: string,
-): { errors: string[]; stages: string[] } {
+): { errors: string[]; stages: string[]; from: string[] } {
   const base: Record<string, string> = {};
   for (const stage of loadGraph()) base[stage.slug] = plan(stage.slug) === "EXECUTE" ? "EXECUTE" : "SKIP";
   const proposed: Record<string, string> = { ...base };
@@ -1970,9 +1971,11 @@ export function planChangeStarvation(
   const before = new Set(validateGrid(base, { strict: true, projectType, label }).errors);
   const key = (gap: { stage: GraphStage; artifact: string }): string => `${gap.stage.slug} ${gap.artifact}`;
   const had = new Set(unmadeInputs(base, projectType).map(key));
+  const gaps = unmadeInputs(proposed, projectType).filter((gap) => !had.has(key(gap)));
   return {
     errors: validateGrid(proposed, { strict: true, projectType, label }).errors.filter((error) => !before.has(error)),
-    stages: [...new Set(unmadeInputs(proposed, projectType).filter((gap) => !had.has(key(gap))).map((gap) => gap.stage.slug))],
+    stages: [...new Set(gaps.map((gap) => gap.stage.slug))],
+    from: change.skip.filter((slug) => gaps.some((gap) => gap.producers.some((producer) => producer.slug === slug))),
   };
 }
 
