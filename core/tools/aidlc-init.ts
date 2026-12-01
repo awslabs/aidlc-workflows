@@ -107,6 +107,7 @@ import {
   holdPinnedRelease,
   main as lifecycleMain,
   registerProjectPin,
+  repairedReleaseLine,
   resolvePinnedDispatch,
 } from "./aidlc-lifecycle.ts";
 import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
@@ -14118,14 +14119,14 @@ export async function main(
         }
         acquiring = true;
         releaseHold = holdPinnedRelease(need.version);
-        await installPinnedRelease({
+        const { repaired } = await installPinnedRelease({
           projectDir,
           version: need.version,
           distribution: need.distribution,
           ...releaseSettings,
         });
         acquiring = false;
-        sourceNotes.push(`Installed ${need.version}.`);
+        sourceNotes.push(repaired ? repairedReleaseLine(need.version) : `Installed ${need.version}.`);
         registerPin = { version: need.version, distribution: need.distribution };
         selected = selectSource(requestedHarness, undefined, existing.distribution, requiredVersion);
       } else {

@@ -2048,6 +2048,69 @@ function olderReleaseHelperRepair(): string | null {
   }
 }
 
+// Whether a version folder already here is still the verified release: the
+// checks a reinstall has always made. It is not the entries' own comparison,
+// because a whole install differs from a fresh candidate by route (extraction
+// keeps the caller's umask; a download's manifest lists fewer assets). Anything
+// there that cannot be read counts as not the release.
+function releaseOnDisk(
+  version: string,
+  destination: string,
+  candidate: string,
+  assets: ReadonlyArray<{ name: string; sha256: string }>,
+  required: readonly string[],
+  program: string,
+): boolean {
+  try {
+    const prior = JSON.parse(readFileSync(join(destination, "version.json"), "utf-8")) as {
+      assets?: Array<{ name: string; sha256: string }>;
+    };
+    const expected = new Map(assets.map((asset) => [asset.name, asset.sha256]));
+    return required.every((name) => prior.assets?.find((asset) => asset.name === name)?.sha256 === expected.get(name)) &&
+      digest(installedExecutablePath(version)) === expected.get(program) &&
+      treesMatch(join(destination, "runtime"), join(candidate, "runtime")) &&
+      completeVersion(version);
+  } catch {
+    return false;
+  }
+}
+
+export function repairedReleaseLine(version: string): string {
+  return `Some of AI-DLC ${version}'s files on this computer were missing or changed, so they were put back.`;
+}
+
+// Puts the verified release back over its version folder in one transaction,
+// entry by entry, the program first: an entry that is already the release's is
+// left, so a running program whose bytes are right is never replaced (Windows
+// will not replace a running program). On Linux and macOS a file is also put
+// back when its mode is not the release's: a program without its execute bit
+// cannot run. An entry the release does not have stays. Says whether anything
+// was put back.
+function putReleaseBack(destination: string, candidate: string): boolean {
+  const root = machineTransactionRoot();
+  const program = process.platform === "win32" ? "aidlc.exe" : "aidlc";
+  const operations: TransactionOperation[] = [];
+  for (const entry of [program, ...readdirSync(candidate).filter((name) => name !== program).sort()]) {
+    const source = join(candidate, entry);
+    const target = join(destination, entry);
+    const expected = transactionState(target);
+    const sourceStat = statSync(source);
+    const same = expected === transactionState(source) && (
+      process.platform === "win32" || sourceStat.isDirectory() ||
+      (lstatSync(target).mode & 0o777) === (sourceStat.mode & 0o777)
+    );
+    if (same) continue;
+    const path = relative(root, target);
+    const sourceHash = transactionSourceHash(source);
+    operations.push(sourceStat.isDirectory()
+      ? { kind: "tree", path, source, sourceHash, expected }
+      : { kind: "copy", path, source, sourceHash, mode: sourceStat.mode & 0o777, expected });
+  }
+  if (operations.length === 0) return false;
+  executePlan({ schemaVersion: 1, root, operations });
+  return true;
+}
+
 async function installVersion(options: {
   version?: string;
   from?: string;
@@ -2060,7 +2123,7 @@ async function installVersion(options: {
   apiUrl?: string;
   replaceLauncher?: LauncherReplacement;
   notOlderThan?: string;
-}): Promise<{ version: string; distributions: string[]; pluginCatalogue?: PluginCatalogueRefresh }> {
+}): Promise<{ version: string; distributions: string[]; pluginCatalogue?: PluginCatalogueRefresh; repaired?: true }> {
   // An explicit version or local directory bypasses discovery. Otherwise the
   // stable channel is the `latest/download` redirect and the preview channel is
   // the newest published preview, installed through the explicit-version path.
@@ -2152,44 +2215,10 @@ async function installVersion(options: {
         },
       }, null, 2)}\n`,
     );
+    let repaired = false;
     if (!options.dryRun) {
       const destination = versionRoot(version);
-      if (existsSync(destination)) {
-        const priorManifestPath = join(destination, "version.json");
-        if (!existsSync(priorManifestPath)) {
-          commandError(`existing ${version} install has no release manifest`, EXIT.integrity);
-        }
-        const priorManifest = JSON.parse(readFileSync(priorManifestPath, "utf-8")) as {
-          assets?: Array<{ name: string; sha256: string }>;
-        };
-        const expectedAssets = new Map(
-          release.manifest.assets.map((asset) => [asset.name, asset.sha256]),
-        );
-        for (const assetName of required) {
-          const prior = priorManifest.assets?.find((asset) => asset.name === assetName);
-          if (!prior || prior.sha256 !== expectedAssets.get(assetName)) {
-            commandError(
-              `existing ${version} install came from a different ${assetName}`,
-              EXIT.integrity,
-            );
-          }
-        }
-        if (digest(installedExecutablePath(version)) !== expectedAssets.get(binaryAsset(target))) {
-          commandError(
-            `existing ${version} binary does not match the verified release`,
-            EXIT.integrity,
-          );
-        }
-        if (!treesMatch(join(destination, "runtime"), join(candidate, "runtime"))) {
-          commandError(
-            `existing ${version} runtime does not match the verified release`,
-            EXIT.integrity,
-          );
-        }
-        if (!completeVersion(version)) {
-          commandError(`existing ${version} install is incomplete`, EXIT.integrity);
-        }
-      } else {
+      if (!existsSync(destination)) {
         executePlan({
           schemaVersion: 1,
           root: machineTransactionRoot(),
@@ -2201,13 +2230,15 @@ async function installVersion(options: {
             expected: "absent",
           }],
         });
+      } else if (!releaseOnDisk(version, destination, candidate, release.manifest.assets, required, binaryAsset(target))) {
+        repaired = putReleaseBack(destination, candidate);
       }
       const pluginCatalogue = options.activate
         ? activate(version, { replaceLauncher: options.replaceLauncher })
         : null;
-      if (pluginCatalogue) return { version, distributions, pluginCatalogue };
+      if (pluginCatalogue) return { version, distributions, pluginCatalogue, ...(repaired ? { repaired: true as const } : {}) };
     }
-    return { version, distributions };
+    return { version, distributions, ...(repaired ? { repaired: true as const } : {}) };
   } finally {
     releaseReservation?.();
     rmSync(temporary, { recursive: true, force: true });
@@ -2294,9 +2325,12 @@ async function versionsCommand(argv: string[]): Promise<ReturnType<typeof succes
     baseUrl: valueAfter(argv, "--release-base-url"),
     caBundle: valueAfter(argv, "--ca-bundle"),
   });
+  const { repaired, ...installed } = result;
   return success(
-    `installed ${result.version} side-by-side; active version remains ${activeVersion() ?? "unchanged"}`,
-    result,
+    `installed ${result.version} side-by-side; active version remains ${activeVersion() ?? "unchanged"}${
+      repaired ? `\n${repairedReleaseLine(result.version)}` : ""
+    }`,
+    installed,
   );
 }
 
@@ -2504,8 +2538,16 @@ function uninstallCommand(argv: string[]): CommandResult {
       return failure(windowsUninstallStillFinishingLine(recovery.finishesAt, Date.now(), "uninstall"), EXIT.failure);
     }
   }
+  // A version folder with files missing or changed is still AI-DLC's to remove:
+  // the plan removes what it can verify and lists the rest.
   const version = activeVersion();
-  if (!version || !completeVersion(version)) {
+  let present = false;
+  try {
+    present = version !== null && existsSync(versionRoot(version));
+  } catch {
+    // An active pointer that names no valid version has no folder to remove.
+  }
+  if (!version || !present) {
     return failure(
       "no complete native AI-DLC installation is active",
       EXIT.unavailable,
@@ -2526,7 +2568,7 @@ function uninstallCommand(argv: string[]): CommandResult {
     );
   }
   const { versions } = retainedVersions();
-  const plan = buildUninstallPlan(purge);
+  const plan = buildUninstallPlan(purge, { keepUnverifiedVersions: true });
   const settings = purge
     ? "Machine settings, update cache, pins, harness default, and release channel will be removed."
     : "Machine settings, update cache, pins, harness default, and release channel will be kept.";
@@ -2864,26 +2906,24 @@ export async function installPinnedRelease(options: {
   distribution: string;
   baseUrl?: string;
   caBundle?: string;
-}): Promise<void> {
+}): Promise<{ repaired: boolean }> {
   const version = requestedVersion(options.version);
   const releaseReservation = reserveVersion(version);
   try {
-    if (existsSync(versionRoot(version)) && !completeVersion(version)) {
-      const reason = inspectInstalledVersion(version).reason ?? "integrity validation failed";
-      commandError(`retained version ${version} is incomplete: ${reason}`, EXIT.integrity);
-    }
-    const distributions = completeVersion(version)
-      ? installedDistributions(version)
-      : (await installVersion({
+    const installed = completeVersion(version)
+      ? null
+      : await installVersion({
           version,
           activate: false,
           dryRun: false,
           baseUrl: options.baseUrl,
           caBundle: options.caBundle,
-        })).distributions;
+        });
+    const distributions = installed?.distributions ?? installedDistributions(version);
     if (!distributions.includes(options.distribution)) {
       commandError(`${version} does not contain the ${typedHarnessName(options.distribution)} runtime`, EXIT.usage);
     }
+    return { repaired: installed?.repaired === true };
   } finally {
     releaseReservation?.();
   }
@@ -3008,13 +3048,10 @@ export async function configureProjectPin(
     const finish = filesOnOtherVersion(projectDir, version) ? finishUpdate(projectDir, options) : "";
     const releaseReservation = dryRun ? null : reserveVersion(version);
     try {
-      if (existsSync(versionRoot(version)) && !completeVersion(version)) {
-        const reason = inspectInstalledVersion(version).reason ?? "integrity validation failed";
-        commandError(`retained version ${version} is incomplete: ${reason}`, EXIT.integrity);
-      }
       let distributions = completeVersion(version)
         ? installedDistributions(version)
         : null;
+      let repaired = false;
       if (!distributions) {
         const planned = await installVersion({
           version,
@@ -3026,6 +3063,7 @@ export async function configureProjectPin(
           caBundle: valueAfter(argv, "--ca-bundle"),
         });
         distributions = planned.distributions;
+        repaired = planned.repaired === true;
       }
       const distribution = projectDistribution(projectDir);
       if (distribution && !distributions.includes(distribution)) {
@@ -3039,7 +3077,9 @@ export async function configureProjectPin(
       }
       commitProjectPin(projectDir, version);
       return success(
-        `Pinned this project to aidlc ${version}. Commit .aidlc-version to share the pin.${finish}`,
+        `Pinned this project to aidlc ${version}. Commit .aidlc-version to share the pin.${finish}${
+          repaired ? `\n${repairedReleaseLine(version)}` : ""
+        }`,
         { projectDir: responseProjectDir, version, pinned: true },
       );
     } finally {
@@ -3070,13 +3110,10 @@ async function useCommand(argv: string[]): Promise<CommandResult> {
   }
   if (argv.includes("--harness")) return usage("unknown argument: --harness");
   const version = requestedVersion(value);
-  if (existsSync(versionRoot(version)) && !completeVersion(version)) {
-    const reason = inspectInstalledVersion(version).reason ?? "integrity validation failed";
-    commandError(`retained version ${version} is incomplete: ${reason}`, EXIT.integrity);
-  }
   const replaceLauncher = windowsPosixLauncherReplacement(argv);
-  if (!completeVersion(version)) {
-    await installVersion({
+  const installed = completeVersion(version)
+    ? null
+    : await installVersion({
       version,
       from: valueAfter(argv, "--from"),
       offline: offline(argv),
@@ -3085,11 +3122,11 @@ async function useCommand(argv: string[]): Promise<CommandResult> {
       baseUrl: valueAfter(argv, "--release-base-url"),
       caBundle: valueAfter(argv, "--ca-bundle"),
     });
-  }
   const pluginCatalogue = activate(version, { replaceLauncher });
   return success(`active AI-DLC version set to ${version}`, {
     version,
     ...(pluginCatalogue ? { pluginCatalogue } : {}),
+    ...(installed?.repaired ? { repaired: true } : {}),
   });
 }
 
@@ -3198,7 +3235,7 @@ async function installApplyCommand(argv: string[]): Promise<CommandResult> {
     replaceLauncher: windowsPosixLauncherReplacement(argv),
   });
   return success(
-    `installed ${installed.version}${
+    `installed ${installed.version}${installed.repaired ? `\n${repairedReleaseLine(installed.version)}` : ""}${
       installed.pluginCatalogue ? `\n${pluginCatalogueLine(installed.pluginCatalogue)}` : ""
     }`,
     installed,
@@ -3222,9 +3259,11 @@ export function humanLifecycleNarration(
       pruned?: string[];
       pruneWarning?: string;
       pluginCatalogue?: PluginCatalogueRefresh;
+      repaired?: boolean;
     } | undefined;
     const target = data?.version;
     if (!target) return null;
+    const repairLine = data?.repaired ? `\n${repairedReleaseLine(target)}` : "";
     if (data?.newerThan) {
       return successText(
         `You're on ${target}, newer than the latest ${data.newerThan.channel} ${data.newerThan.version}, so ` +
@@ -3257,14 +3296,14 @@ export function humanLifecycleNarration(
       return `${successText(
         `You're on the latest ${channelWord}version of aidlc (${target}).`,
         process.stdout,
-      )}${pruneLine}${catalogueWarning ? `\n${catalogueWarning}` : ""}`;
+      )}${repairLine}${pruneLine}${catalogueWarning ? `\n${catalogueWarning}` : ""}`;
     }
     return [
       `Checking for ${channelWord}releases ... ${before ?? "not installed"} -> ${target}`,
       `Downloading aidlc ${target} ... done (verified)`,
       `Staging and switching ... done (${
         before ? `${before} retained` : "no prior version retained"
-      })`,
+      })${repairLine}`,
       ...(switchLine ? [switchLine] : []),
       ...(pruned.length > 0 ? [`Pruned unprotected releases: ${pruned.join(", ")}.`] : []),
       ...(data?.pruneWarning
@@ -3280,7 +3319,11 @@ export function humanLifecycleNarration(
     ].join("\n");
   }
   if (command === "use") {
-    const data = result.data as { version?: string; pluginCatalogue?: PluginCatalogueRefresh } | undefined;
+    const data = result.data as {
+      version?: string;
+      pluginCatalogue?: PluginCatalogueRefresh;
+      repaired?: boolean;
+    } | undefined;
     const target = data?.version ?? argv[1];
     if (!target) return null;
     return `${successText(
@@ -3290,7 +3333,9 @@ export function humanLifecycleNarration(
             before ?? "not installed"
           }; retained locally, no project changes).`,
       process.stdout,
-    )}${data?.pluginCatalogue?.warning ? `\n${data.pluginCatalogue.warning}` : ""}`;
+    )}${data?.repaired ? `\n${repairedReleaseLine(target)}` : ""}${
+      data?.pluginCatalogue?.warning ? `\n${data.pluginCatalogue.warning}` : ""
+    }`;
   }
   if (command === "uninstall") {
     const data = result.data as {
