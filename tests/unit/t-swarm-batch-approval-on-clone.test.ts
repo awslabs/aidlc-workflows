@@ -21,14 +21,18 @@
 // too), are asked about with Approve and Request Changes, and the approval holds
 // when the Guard Policy changes after it (and after Git prunes the reviewed
 // commit, where the hook left its change unstaged). The listing the landing kept
-// is read, or its commit where that listing is not on the machine. A change after
-// the landing still sends the batch back, and so does a landing whose clash was
-// settled by hand (its entry names those files under Settled by hand), against an
-// earlier Unit or a change the person asked for on main, as a squash or a merge,
-// in one repository or several, under Continue automatically too; so does a file
-// Git merged from both sides, an entry written before Settled by hand was, and a
-// Unit whose landing changed more than the 20 files an entry names. Relaxed and
-// off keep such a change with its line, as before.
+// is read, or its commit where that listing is not on the machine. Its entry's
+// list of the files the person's git changed is never cut, so a hook that changed
+// more than 20 is asked about the same way, while the landing's line still names
+// 20 and how many more. A
+// change after the landing still sends the batch back, and so does a landing whose
+// clash was settled by hand (its entry names those files under Settled by hand),
+// against an earlier Unit or a change the person asked for on main, as a squash or
+// a merge, in one repository or several, under Continue automatically too; so does
+// a file Git merged from both sides, an entry written before Settled by hand was,
+// an entry an earlier release wrote that named 20 files and then how many more, and
+// a file whose name holds the entry's ", " or, as its last name, ends like its
+// " +N more". Relaxed and off keep such a change with its line, as before.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -529,6 +533,15 @@ describe("under strict, a Unit's files as its own landing left them were checked
     expect(status(pd)).toMatchObject({ ready: true, approved: true, fingerprint: first.fingerprint });
   });
 
+  test("a landing your hook changed more than 20 files in names each of them: its line names 20, then Approve and Request Changes, and your Approve approves the batch", () => {
+    const files = parts(21);
+    const { pd, notices } = hookedFiles(files);
+    expect(notices).toEqual([`Your pre-commit hook changed 21 files while landing Unit alpha: ${files.slice(0, 20).join(", ")} +1 more.`]);
+    expect(auditBlockField(landingRow(pd).block, "Landed changes")).toBe(files.join(", "));
+    expect(status(pd)).toMatchObject({ ready: true, approved: false, send_back_only: false, changed_after_check: false, errors: [] });
+    approvedByThem(pd);
+  });
+
   test("a Guard Policy changed after the approval keeps it, either way", () => {
     const strict = built({ hook: true });
     approvedByThem(strict);
@@ -752,31 +765,67 @@ describe("under strict, a landing whose clash was settled by hand reads as befor
     sentBack(pd, DRIFT);
   });
 
-  test("a landing that changed more than the 20 files an entry names reads as before: the batch goes back", () => {
-    const files = Array.from({ length: 21 }, (_, index) => `src/part${String(index + 1).padStart(2, "0")}.ts`);
-    const pd = fixture(UNITS, CHECK, false, null, "strict");
-    ok(prepare(pd, UNITS));
-    for (const file of files) writeFileSync(join(wt(pd, "alpha"), file), "export const part = 1;\n");
-    writeUnitSource(pd, "beta", 3);
-    for (const unit of UNITS) {
-      ok(swarm(pd, ["check", unit]));
-      reviewRevisedSource(pd, unit, unit === "alpha" ? files : ["src/beta.ts"]);
+  test("an entry an earlier release wrote, naming 20 of the files and then how many more, reads as before: the batch goes back", () => {
+    const files = parts(21);
+    const { pd } = hookedFiles(files);
+    const cut = `${files.slice(0, 20).join(", ")} +1 more`;
+    const audit = join(recordDir(pd)!, "audit");
+    for (const name of readdirSync(audit).filter((file) => file.endsWith(".md"))) {
+      const path = join(audit, name);
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/^\*\*Landed changes\*\*: .*$/m, `**Landed changes**: ${cut}`));
     }
-    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
-    mkdirSync(join(pd, ".git", "hooks"), { recursive: true });
-    writeFileSync(join(pd, ".git", "hooks", "pre-commit"), [
-      "#!/bin/sh",
-      "for f in $(git diff --cached --name-only -- 'src/part*.ts'); do",
-      "  printf '// formatted\\n' >> \"$f\"",
-      "  git add -- \"$f\"",
-      "done", "",
-    ].join("\n"));
-    chmodSync(join(pd, ".git", "hooks", "pre-commit"), 0o755);
-    expect(ok(landAs(pd, "alpha")).out).toContain("Your pre-commit hook changed 21 files while landing Unit alpha:");
-    ok(landAs(pd, "beta"));
+    expect(auditBlockField(landingRow(pd).block, "Landed changes")).toBe(cut);
     sentBack(pd, DRIFT);
   });
+
+  test("a file whose name holds a comma and a space, or ends like +3 more as the entry's last name, that your hook changed sends the batch back", () => {
+    for (const file of ["src/a, b.ts", "src/notes +3 more"]) {
+      const files = ["src/c.ts", file];
+      const { pd } = hookedFiles(files);
+      expect(auditBlockField(landingRow(pd).block, "Landed changes")).toBe([...files].sort().join(", "));
+      sentBack(pd, DRIFT);
+    }
+  });
 });
+
+// src/part01.ts and on, for a landing of `count` files.
+function parts(count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `src/part${String(index + 1).padStart(2, "0")}.ts`);
+}
+
+// alpha writes `files` and beta its own file, checked, reviewed and finalized;
+// the person's pre-commit hook adds a line to each of alpha's files as it lands
+// and stages it. What alpha's landing said.
+function hookedFiles(files: string[], policy = "strict"): { pd: string; notices: string[] } {
+  const pd = fixture(UNITS, CHECK, false, null, policy);
+  ok(prepare(pd, UNITS));
+  for (const file of files) writeFileSync(join(wt(pd, "alpha"), file), "export const part = 1;\n");
+  writeUnitSource(pd, "beta", 3);
+  for (const unit of UNITS) {
+    ok(swarm(pd, ["check", unit]));
+    reviewRevisedSource(pd, unit, unit === "alpha" ? files : ["src/beta.ts"]);
+  }
+  ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+  const hooks = join(pd, ".git", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, "hooked-files"), `${files.join("\n")}\n`);
+  writeFileSync(join(hooks, "pre-commit"), [
+    "#!/bin/sh",
+    "git diff --cached --name-only | grep -Fx -f .git/hooks/hooked-files | while IFS= read -r f; do",
+    "  printf '// formatted\\n' >> \"$f\"",
+    "  git add -- \"$f\"",
+    "done", "",
+  ].join("\n"));
+  chmodSync(join(hooks, "pre-commit"), 0o755);
+  const landed = ok(landAs(pd, "alpha"));
+  ok(landAs(pd, "beta"));
+  return { pd, notices: JSON.parse(landed.out).notices };
+}
+
+function landingRow(pd: string, unit = "alpha") {
+  return readAuditShardEvents(pd).filter((event) => event.event === "SWARM_SOURCE_MERGED" &&
+    auditBlockField(event.block, "Unit name") === unit).at(-1)!;
+}
 
 describe("under strict, as a landing the person's own git changed", () => {
   test("an approved batch whose hook left its change unstaged stays approved after Git prunes the reviewed commit", () => {
@@ -818,5 +867,15 @@ for (const policy of ["relaxed", "off"]) {
     expect(batchRows(pd, "CHANGE_ACCEPTED")).toHaveLength(1);
     humanChoice(pd, "Approve", "batch");
     expect(JSON.parse(ok(batchCommand(pd, "approve", 1, UNITS, ["--user-input", "Approve"])).out).approved).toBe(true);
+  });
+
+  test(`${policy}: a landing your hook changed more than 20 files in is kept with its one line, as before`, () => {
+    const files = parts(21);
+    const { pd } = hookedFiles(files, policy);
+    const question = JSON.parse(ok(batchCommand(pd, "ask")).out);
+    expect(question.notices).toEqual([
+      `Files from the alpha Unit changed after its batch was checked: ${files.slice(0, 10).join(", ")} (and 11 more). Kept them.`,
+    ]);
+    expect(batchRows(pd, "CHANGE_ACCEPTED")).toHaveLength(1);
   });
 }

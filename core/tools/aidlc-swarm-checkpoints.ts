@@ -328,9 +328,10 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // And only where that landing settled nothing by hand and names each
       // file that differs: a clash settled by hand, a file git merged from
       // both sides, and an entry from before Settled by hand was written read
-      // as before. Landed changes is the landing's display list:
-      // renderLandedPaths in aidlc-worktree.ts owns its ", " separator and
-      // its cut at 20 names, past which no file can be told apart.
+      // as before. Landed changes is never cut (landedPathsField in
+      // aidlc-worktree.ts joins it with ", "); an entry an earlier release
+      // wrote names 20 and then " +N more", past which no file can be told
+      // apart, so it reads as before too.
       const namedByTheirGit = (paths: readonly string[]): boolean => {
         const block = merged?.block;
         if (!block || auditBlockField(block, "Settled by hand") !== "-") return false;
