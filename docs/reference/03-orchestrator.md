@@ -540,7 +540,11 @@ no time limit drops it, and it goes once the person writes after a step carried
 it (the prompt hook), except when they answered a question box the agent showed
 without logging it: no step stood just before that box, so the line rides on to
 the reply that ends the turn. In a run where the person approves each checkpoint those
-lines stay on their own step.
+lines stay on their own step. When a file a landing settled by hand landed as
+the Unit's version alone over a change the person made on main there, the
+landing's line says that change is gone, naming only those files, with the
+landing commit's `git show` and `git revert`, in either run, and the line that
+said their change was kept names only the files that were.
 A line a tool gives inside a stage (`document-input`'s
 `selection_note` and `onboard_note`) is said by the stage as soon as it gets
 it, on a **SAY:** line in the stage file, next to the untrusted-path notice. Without a chat to keep them for, a line

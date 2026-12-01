@@ -16,6 +16,7 @@ import {
   auditBlockField,
   authorizedVerificationCommand,
   claimAttemptFields,
+  committedTextBytes,
   currentSwarmSourceMergeChain,
   eventMatchesClaimAttempt,
   findStageBySlug,
@@ -38,6 +39,7 @@ import {
   latestMainWorkflowStageRunFloorForProject,
   maximalAttemptEvents,
   ownShardRows,
+  parseUnitSourceListing,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
   readCommittedUnitSourceManifest,
@@ -51,6 +53,7 @@ import {
   resolveWorkflowSelection,
   renderChangedPaths,
   reviewArtifactFingerprint,
+  reviewedSourceEvidencePath,
   sortAttemptEvents,
   sourceClaimCovers,
   sourceListingChangedPaths,
@@ -60,6 +63,7 @@ import {
   workspaceSourceListing,
   type AcceptedChange,
   type AuditShardEvent,
+  type WorkspaceSourceListing,
   currentFingerprintForm,
   rawFingerprintForm,
 } from "./aidlc-lib.ts";
@@ -99,6 +103,44 @@ function latest(rows: readonly AuditShardEvent[]): AuditShardEvent | null {
 // Asked only after the commit could not be read, so a commit that is here
 // keeps the answer it has.
 const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oid) && git(repo, ["cat-file", "-e", `${oid}^{commit}`]) === null;
+
+// The files a Unit's review saw, from the listing it committed beside the
+// manifest: only where finalize converged on the code as reviewed, the bytes
+// hash to the review's Unit Source Fingerprint, and the header names the manifest
+// the record holds. The caller read that manifest's folder through no link.
+// Where git here reads no executable bit (Windows, or core.fileMode off), a
+// file reviewed as executable cannot read the same, so such a listing does not
+// stand in; nor one that names a file as not executable that the landing holds
+// as executable, as a review made where git reads no bit lists it. Review rows
+// carry Source Listing only since line endings were read as LF, so a row
+// without it can be older, and its listing can name a CRLF file's raw bytes,
+// which nothing here can read as it reads files: it does not stand in either.
+function reviewedListing(
+  root: string, repo: string, unit: string, review: AuditShardEvent, converged: string,
+  landing: { listing: WorkspaceSourceListing; rawBytesSha256: string },
+): WorkspaceSourceListing | null {
+  const hex = /^sha256:([0-9a-f]{64})$/.exec(auditBlockField(review.block, "Unit Source Fingerprint") ?? "")?.[1];
+  if (!hex || auditBlockField(review.block, "Source Fingerprint") !== converged ||
+    auditBlockField(review.block, "Source Listing") === null) return null;
+  try {
+    const bytes = readRegularFileNoFollowOrThrow(
+      reviewedSourceEvidencePath(root, unit, STAGE, hex.slice(0, 12)), "Unit reviewed source listing");
+    // A checkout with CRLF line endings holds the same listing.
+    const text = committedTextBytes(bytes);
+    if (![bytes, text].some((form) => createHash("sha256").update(form).digest("hex") === hex)) return null;
+    const parsed = parseUnitSourceListing(text.toString("utf-8"));
+    if (!parsed || currentFingerprintForm(parsed.manifestSha256) !== landing.rawBytesSha256) return null;
+    const entries = [...parsed.listing];
+    const executable = entries.some(([, entry]) => entry.startsWith("100755 "));
+    const madeExecutable = entries.some(([key, entry]) =>
+      entry.startsWith("100644 ") && landing.listing.get(key)?.startsWith("100755 "));
+    const noExecutableBit = (): boolean => process.platform === "win32" ||
+      git(repo, ["config", "--type=bool", "--get", "core.filemode"])?.trim() === "false";
+    return madeExecutable || (executable && noExecutableBit()) ? null : parsed.listing;
+  } catch {
+    return null;
+  }
+}
 
 function locked<T>(
   pd: string,
@@ -274,23 +316,33 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       const reviewed = readAt(commit);
       // The reviewed commit stays only where the batch was built, until git
       // prunes it: its landing deletes its ref. Where it is gone, the landing
-      // this row names (on every clone) stands in for it, only for a Unit with
-      // no change kept at finalize: nothing recorded shows that a kept Unit's
-      // landing is what was kept (git merges a file both sides changed without
-      // naming it in Landed changes).
+      // this row names (on every clone) stands in for it where it gives what
+      // was reviewed, only for a Unit with no change kept at finalize: nothing
+      // recorded shows that a kept Unit's landing is what was kept (git merges
+      // a file both sides changed without naming it in Landed changes).
       const landing = merged && auditBlockField(merged.block, "Merge commit");
-      const landed = review && keptAtFinalize.length === 0 && !reviewed.ok && landing && commitMissing(sourceRepo, commit)
-        ? readAt(landing) : null;
+      const atLanding = review && !reviewed.ok && landing && commitMissing(sourceRepo, commit) ? readAt(landing) : null;
+      // currentFingerprintForm maps a review recorded over raw line endings
+      // only once the same files were fingerprinted, so it is read after.
+      const standsIn = review !== null && keptAtFinalize.length === 0 && atLanding?.ok === true &&
+        unitSourceFingerprint(atLanding.listing, atLanding, atLanding.rawBytesSha256) ===
+          currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
+      // Where it does not, and its manifest checks: what the review saw, from
+      // the listing it committed.
+      const fromRecord = review && !standsIn && atLanding?.ok && nativeSource
+        ? reviewedListing(root, sourceRepo, unit, review, nativeSource, atLanding) : null;
+      const landed = fromRecord !== null || keptAtFinalize.length === 0 ? atLanding : null;
       const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
-      const committed = manifest.listing;
+      const committed = fromRecord ?? manifest.listing;
       if (!review) throw new Error("source manifest or claimed source does not match the native reviewed binding");
       // A Unit finalize kept a change for lands as it was kept, not as reviewed.
       // A list of files changed after that is kept under relaxed or off.
       const bound = unitSourceFingerprint(committed, manifest, manifest.rawBytesSha256);
       const reviewedBinding = currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
-      // A landing that is not what was reviewed cannot say what changed
-      // without the reviewed commit: the batch reads as it does without it.
+      // Without the reviewed commit, where neither the landing nor the review's
+      // listing gives what was reviewed, nothing says what changed: the batch
+      // reads as it does without it.
       if (!reviewed.ok && bound !== reviewedBinding) throw new Error(reviewed.reason);
       if (keptAtFinalize.length === 0 && bound !== reviewedBinding) {
         const error = "source manifest or claimed source does not match the native reviewed binding";
@@ -328,9 +380,10 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // And only where that landing settled nothing by hand and names each
       // file that differs: a clash settled by hand, a file git merged from
       // both sides, and an entry from before Settled by hand was written read
-      // as before. Landed changes is the landing's display list:
-      // renderLandedPaths in aidlc-worktree.ts owns its ", " separator and
-      // its cut at 20 names, past which no file can be told apart.
+      // as before. Landed changes is never cut (landedPathsField in
+      // aidlc-worktree.ts joins it with ", "); an entry an earlier release
+      // wrote names 20 and then " +N more", past which no file can be told
+      // apart, so it reads as before too.
       const namedByTheirGit = (paths: readonly string[]): boolean => {
         const block = merged?.block;
         if (!block || auditBlockField(block, "Settled by hand") !== "-") return false;

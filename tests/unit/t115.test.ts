@@ -417,7 +417,17 @@ describe("t115 routed skip (report -> aidlc-state skip --route)", () => {
       const p = projWithState("state-mid-ideation.md");
       const before = readFileSync(statePath(p), "utf-8");
       const r = orchestrate(args, p);
-      expect(r.out, args.join(" ")).toContain('"kind":"error"');
+      // A stale stage body naming a stage that is not the current one skips
+      // nothing: the step names the person's own skip of that stage and the
+      // step itself, never the current stage.
+      const stale = args.includes("market-research");
+      expect(r.out, args.join(" ")).toContain(stale ? '"kind":"print"' : '"kind":"error"');
+      if (stale) {
+        const message = String((JSON.parse(r.stdout) as { message?: string }).message);
+        expect(message).toMatch(/aidlc-orchestrate\.ts next --skip market-research`/);
+        expect(message).toMatch(/aidlc-orchestrate\.ts next`/);
+        expect(message).not.toContain("feasibility");
+      }
       expect(readFileSync(statePath(p), "utf-8"), args.join(" ")).toBe(before);
       expect(countEvent(p, "STAGE_SKIPPED"), args.join(" ")).toBe(0);
     }

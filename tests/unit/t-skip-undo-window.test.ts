@@ -8,13 +8,17 @@
 // "any time" (a later "skip it" still works where it stands). A skip of Reverse Engineering the work still owes
 // holds while it is owed, until the first Construction stage starts. Every move is a shipped tool's: intent-create,
 // the human-turn hook, then `next` and the commands its step names.
+//
+// A skip the person names goes through even when later stages normally read what the skipped stage makes; those
+// stages then work from what is there. When there are two or more of them, the same line names them, once each, in
+// plan order, at the skip and nowhere else. An agent's own skip of that stage is still refused.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, removeWorkspaceRecord } from "../harness/fixtures.ts";
-import { env, exec, next, say, type Exec } from "../harness/aidlc-input-corpus.ts";
+import { env, exec, next, SECOND_SESSION, say, type Exec } from "../harness/aidlc-input-corpus.ts";
 import { getField, recordDir, stateFilePath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS * 2);
@@ -219,5 +223,130 @@ describe("t-skip-undo-window: a skip says how long its undo holds", () => {
     const proj = await expressAtReverseEngineering();
     const message = await step(proj, "add user stories", ["--add", "user-stories"]);
     expect(line(message)).toBe("Added User Stories. You can undo that any time.");
+  });
+});
+
+/** A new project's work on `scope`, at its first stage. */
+async function atStart(scope: string, label: string): Promise<string> {
+  const proj = createOrchestrationTestProject();
+  projects.push(proj);
+  removeWorkspaceRecord(proj);
+  const made = await exec([process.execPath, UTILITY, "intent-create", "--scope", scope, "--project-type", "greenfield",
+    "--label", label, "--arguments", "a small word counter library", "--project-dir", proj], { cwd: proj, env: env(proj) });
+  expect(made.status, `${made.stdout}${made.stderr}`).toBe(0);
+  await say(proj, "/aidlc", "claude");
+  expect((await next(proj, [])).directive?.kind).toBe("run-stage");
+  return proj;
+}
+
+const UNTIL_PAST = "You can undo that until the work moves past it.";
+const USED = "normally use its documents, so they'll work from what's there instead.";
+
+describe("t-skip-undo-window: a skip names the later stages that normally use its documents", () => {
+  test("four stages, named once each in plan order; the agent's own skip is still refused, word for word", async () => {
+    const proj = await atStart("feature", "word-count");
+    const starved = (stage: string, artifact: string): string =>
+      `  - Stage "${stage}" requires artifact "${artifact}" whose producer(s) [infrastructure-design] are not on the ` +
+      '"recomposed feature" path. Strict (recompose) mode rejects a starved required input.';
+    const own = await runNamed(proj, "bun .claude/tools/aidlc.ts engine recompose --skip infrastructure-design");
+    expect(own.status).not.toBe(0);
+    expect((JSON.parse(own.stderr.trim()) as { error: string }).error).toBe([
+      "Recompose rejected by the strict validator:",
+      starved("deployment-pipeline", "infrastructure-specification"),
+      starved("deployment-pipeline", "cicd-pipeline"),
+      starved("environment-provisioning", "infrastructure-specification"),
+      starved("observability-setup", "monitoring-design"),
+      starved("observability-setup", "infrastructure-specification"),
+      starved("incident-response", "infrastructure-specification"),
+      "To make the change, also add a stage that produces what is missing, or also skip the stage that needs it.",
+    ].join("\n"));
+    expect(state(proj)).toMatch(/- \[ \] infrastructure-design \S+ EXECUTE\n/);
+
+    const { said } = await skipped(proj, "skip infrastructure design, it is only a library", ["--skip", "infrastructure-design"]);
+    expect(said).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ` +
+      `Deployment Pipeline, Environment Provisioning, Observability Setup and Incident Response ${USED}`);
+    expect(state(proj)).toMatch(/- \[ \] infrastructure-design \S+ SKIP\n/);
+
+    // Said at the skip only: the step after it, another chat's first step and the same skip again say nothing of it.
+    expect(JSON.stringify((await next(proj, [])).directive)).not.toContain("normally use");
+    await say(proj, "/aidlc", "claude", { session: SECOND_SESSION });
+    expect(JSON.stringify((await next(proj, [], { session: SECOND_SESSION })).directive)).not.toContain("normally use");
+    const again = await step(proj, "skip infrastructure design", ["--skip", "infrastructure-design"]);
+    expect(again).toContain('"Infrastructure Design is already skipped. The plan is unchanged."');
+    expect(again).not.toContain("normally use");
+  });
+
+  test("eight; three, an ampersand in a name as the name has it; two, a name with and in it", async () => {
+    const proj = await atStart("feature", "dashboards");
+    expect((await skipped(proj, "skip requirements analysis", ["--skip", "requirements-analysis"])).said).toBe(
+      `Skipped Requirements Analysis. ${UNTIL_PAST} User Stories, Refined Mockups, Domain Design, Units Generation, ` +
+        `Delivery Planning, Functional Design, NFR Requirements and Code Generation ${USED}`,
+    );
+    expect((await skipped(proj, "skip observability setup", ["--skip", "observability-setup"])).said).toBe(
+      `Skipped Observability Setup. ${UNTIL_PAST} Incident Response, Performance Validation and Feedback & Optimization ${USED}`,
+    );
+    expect((await skipped(proj, "skip code generation", ["--skip", "code-generation"])).said).toBe(
+      `Skipped Code Generation. ${UNTIL_PAST} Build and Test and CI Pipeline ${USED}`,
+    );
+    const infra = await atStart("infra", "lambda-stack");
+    expect((await skipped(infra, "skip infrastructure design", ["--skip", "infrastructure-design"])).said).toBe(
+      `Skipped Infrastructure Design. ${UNTIL_PAST} Deployment Pipeline, Environment Provisioning and Observability Setup ${USED}`,
+    );
+  });
+
+  test("no names for one stage short, none short, or two stages skipped at once", async () => {
+    const proj = await atStart("feature", "quiet");
+    expect((await skipped(proj, "skip deployment execution", ["--skip", "deployment-execution"])).said).toBe(
+      `Skipped Deployment Execution. ${UNTIL_PAST}`,
+    );
+    expect((await skipped(proj, "skip incident response", ["--skip", "incident-response"])).said).toBe(
+      `Skipped Incident Response. ${UNTIL_PAST}`,
+    );
+    expect((await skipped(proj, "skip nfr requirements and nfr design", ["--skip", "nfr-requirements,nfr-design"])).said).toBe(
+      "Skipped NFR Requirements and NFR Design. You can undo that until the work moves past NFR Requirements.",
+    );
+  });
+
+  // The names follow the way back, whatever it says, and come before what the line says after it.
+  test("after the run on its own at the open gate before it, and before the notes and the paused work's question", async () => {
+    const gate = await atStart("feature", "pipelines");
+    await jumpTo(gate, "ci-pipeline");
+    await ran(gate, "bun .claude/tools/aidlc-orchestrate.ts report --stage ci-pipeline --result awaiting-approval");
+    expect((await skipped(gate, "approve, and skip the deployment pipeline", ["--skip", "deployment-pipeline"])).said).toBe(
+      "Skipped Deployment Pipeline. It can still be run on its own with `/aidlc --stage deployment-pipeline --single`. " +
+        `Environment Provisioning and Deployment Execution ${USED}`,
+    );
+
+    const proj = await atStart("feature", "notes");
+    await skipped(proj, "skip incident response", ["--skip", "incident-response"]);
+    const three = `Deployment Pipeline, Environment Provisioning and Observability Setup ${USED}`;
+    const noted = await step(proj, "skip infrastructure design and incident response",
+      ["--skip", "infrastructure-design,incident-response"]);
+    expect(line(noted)).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ${three} Incident Response is already skipped.`);
+    const onPlan = await step(proj, "skip infrastructure design and add code generation",
+      ["--skip", "infrastructure-design", "--add", "code-generation"]);
+    expect(line(onPlan)).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ${three} Code Generation is already on the plan.`);
+    await ran(proj, "bun .claude/tools/aidlc.ts engine orchestrate park");
+    const paused = await step(proj, "skip infrastructure design", ["--skip", "infrastructure-design"]);
+    expect(line(paused)).toBe(
+      `Skipped Infrastructure Design. ${UNTIL_PAST} ${three} Your work is still paused. Do you want to pick it back up now?`,
+    );
+  });
+
+  test("with a scope switch typed beside it: the names come from the plan the switch makes", async () => {
+    const proj = await atStart("express", "word-switcher");
+    const message = await step(proj, "switch to the feature plan and skip infrastructure design",
+      ["--scope", "feature", "--skip", "infrastructure-design"]);
+    expect(line(message)).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ` +
+      `Deployment Pipeline, Environment Provisioning, Observability Setup and Incident Response ${USED}`);
+    for (const command of named(message, /engine scope change/)) await ran(proj, command);
+    // After the switch, the agent's own skip of the stage is refused naming the same four stages.
+    const own = await runNamed(proj, "bun .claude/tools/aidlc.ts engine recompose --skip infrastructure-design");
+    expect(own.status).not.toBe(0);
+    const refused = (JSON.parse(own.stderr.trim()) as { error: string }).error;
+    expect([...new Set([...refused.matchAll(/Stage "([^"]+)" requires/g)].map((match) => match[1]))]).toEqual(
+      ["deployment-pipeline", "environment-provisioning", "observability-setup", "incident-response"],
+    );
+    for (const command of named(message, /engine recompose --skip/)) await ran(proj, command);
   });
 });
