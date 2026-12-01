@@ -1065,7 +1065,15 @@ clash left under way for them (`--merge-main` again finishes it, and so does a
 plain `unit push` once nothing is left to resolve, with git's own merge message
 or the one given to that push, while that push's mark is kept; `--undo-merge` takes it back out on their word),
 then a plain push; nothing of the Unit's is
-committed, sent to its record or written in its audit. When a take's record
+committed, sent to its record or written in its audit. After that offer, each
+step that is not a question carries `board_note` (`mainMovedNote`, one builder)
+with that command and `--undo-merge`. Over a teammate's own build that is over
+and pushed, each step, a question's too, carries `unit push --merge-main` and
+`unit push --to-fork` whether or not the offer was put; `--undo-merge` comes
+with them only once the offer was put. A build whose push was put off, whose
+result its record's repository did not take, or that was turned down or sent
+back is not over: it gets the merge command only after the offer, as above, and
+never the fork's; the note's look at a turn-down writes nothing. When a take's record
 write was refused for want of access (never a host rule on the record's refs
 alone) and the person's clone of that record's repository has one remote not at
 the plan's address (`forkPlaceOf`), the take keeps an engine mark that the fork

@@ -16194,9 +16194,12 @@ function turnDownOpen(projectDir: string, down: { at?: string }, note: boolean):
   return after === null || !readAuditShardEvents(projectDir).some((row) => row.event === "UNIT_PUSHED" && after(row));
 }
 
+// `reopen` false: the same read with nothing written, for a note about the step;
+// the step that hears the turn-down notes it and opens the build again.
 export function reopenTurnedDownBuild(
   projectDir: string,
   stateContent: string,
+  reopen = true,
 ): { repo: string; words?: string; at?: string; from?: "build-and-test" } | null {
   const build = unitBuildOf(stateContent);
   if (build === null) return null;
@@ -16206,10 +16209,10 @@ export function reopenTurnedDownBuild(
       .get(build.unit);
     const down = mine?.payload.turned_down && !mine.payload.done ? mine.payload.turned_down : null;
     if (!down) return null;
-    if (!turnDownOpen(projectDir, down, true)) return null;
+    if (!turnDownOpen(projectDir, down, reopen)) return null;
     // Opened again once for this turn-down.
     const reopened = turnDownMarkName(down, "reopened");
-    if (engineAskMark(projectDir, reopened) === null && getField(stateContent, "Status") === "Completed" && !isReadOnlyEngineProbe()) {
+    if (reopen && engineAskMark(projectDir, reopened) === null && getField(stateContent, "Status") === "Completed" && !isReadOnlyEngineProbe()) {
       withAuditLock(projectDir, () => writeStateFile(projectDir, setField(readStateFile(projectDir), "Status", "Running")));
       noteEngineAskMark(projectDir, reopened);
     }

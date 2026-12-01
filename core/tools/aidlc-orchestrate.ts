@@ -2308,8 +2308,9 @@ function prepareEmission(directive: Directive): PreparedEmission {
     const noted = note === null ? null : { ...directive, board_note: [before, note].filter(Boolean).join(" ") } as Directive;
     if (noted !== null && Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
   }
-  const levelNote = engineProjectDir && directive.kind !== "load-steering" && directive.kind !== "error" && directive.kind !== "ask" &&
-    !isReadOnlyEngineProbe() ? [levelOfferNote(engineProjectDir), mainMovedNote(engineProjectDir)].filter(Boolean).join(" ") || null : null;
+  const ask = directive.kind === "ask";
+  const levelNote = engineProjectDir && directive.kind !== "load-steering" && directive.kind !== "error" &&
+    !isReadOnlyEngineProbe() ? [ask ? null : levelOfferNote(engineProjectDir), mainMovedNote(engineProjectDir, ask)].filter(Boolean).join(" ") || null : null;
   if (levelNote !== null) {
     const before = "board_note" in directive && typeof directive.board_note === "string" ? directive.board_note : "";
     const noted = { ...directive, board_note: [before, levelNote].filter(Boolean).join(" ") } as Directive;
@@ -9023,13 +9024,14 @@ function freshWorkRoute(
 }
 
 // Work that is over, for words over it (Branch 4d): no stage left and, for a Unit's build, its push made and no
-// turn-down or send-back of it waiting for the team (turnedDownBuildWaits reopens a build the lead turned down).
-function overForWords(pd: string, stateContent: string, scope: string): boolean {
-  return workflowFinished(stateContent, scope) && !unitPushToOffer(pd, stateContent) && turnedDownBuildWaits(pd, stateContent) === null;
+// turn-down or send-back of it waiting for the team (turnedDownBuildWaits reopens a build the lead turned down,
+// unless `reopen` is false).
+function overForWords(pd: string, stateContent: string, scope: string, reopen = true): boolean {
+  return workflowFinished(stateContent, scope) && !unitPushToOffer(pd, stateContent) && turnedDownBuildWaits(pd, stateContent, reopen) === null;
 }
 // A teammate's Unit build in this record that is over, whose words are read against the plan's Units.
-function unitBuildOver(pd: string, state: string): boolean {
-  return unitBuildOf(state) !== null && overForWords(pd, state, getField(state, "Scope") ?? "");
+function unitBuildOver(pd: string, state: string, reopen = true): boolean {
+  return unitBuildOf(state) !== null && overForWords(pd, state, getField(state, "Scope") ?? "", reopen);
 }
 // A teammate's finished Unit build selected here: its record read as it is, never brought up to date.
 function unitBuildOverHere(pd: string): boolean {
@@ -11013,10 +11015,11 @@ function unitTakeLook(
 // A Unit's build its lead turned down or sent back, not redone since its
 // push: not finished, whatever its record says, so its step says so
 // (turnedDownStep) whether the person's words or a bare /aidlc reach it.
-function turnedDownBuildWaits(pd: string, stateContent: string): { repo: string; words?: string; at?: string; from?: "build-and-test" } | null {
+// `reopen` false: read only (reopenTurnedDownBuild).
+function turnedDownBuildWaits(pd: string, stateContent: string, reopen = true): { repo: string; words?: string; at?: string; from?: "build-and-test" } | null {
   const build = unitBuildOf(stateContent);
   if (build === null || redoneSincePush(pd, build.unit)) return null;
-  return reopenTurnedDownBuild(pd, stateContent);
+  return reopenTurnedDownBuild(pd, stateContent, reopen);
 }
 
 // A Unit the home turned down, at the end of its build: the way back to Code
@@ -11313,19 +11316,30 @@ function unitToForkAsk(projectDir: string, stateContent: string): AskDirective |
   };
 }
 
-// After that offer, while its push stands or a merge of that branch waits on
-// the Unit's branch: the commands for the agent when the person asks in words.
-function mainMovedNote(projectDir: string): string | null {
+// The commands for the agent when the person asks in words about their Unit's
+// pushed branch: after that offer, while its push stands or a merge of that
+// branch waits on it, bringing that branch in and the undo; over their own
+// build that is over, offered or not, bringing in the branch it merges into
+// and the push to their fork. `ask`: for a question's step, which carries the
+// note only over a build that is over.
+function mainMovedNote(projectDir: string, ask = false): string | null {
   // A record an earlier State Version wrote has no Unit build: no note, read as it is or brought up to date.
   const state = stateFileAsItIs(projectDir);
   const build = state === null ? null : unitBuildOf(state);
   if (state === null || build === null) return null;
+  // A note never writes the record: the turn-down read is the one with nothing written.
+  const over = getField(state, UNIT_PUSH_FIELD)?.trim() === "pushed" && unitBuildOver(projectDir, state, false);
+  if (ask && !over) return null;
   const moved = mainMovedRepos(projectDir, build.unit, unitBranchOf(state, build.unit)).filter((repo) => !repo.hostAhead);
   const due = moved.filter((repo) => repo.files.length > 0);
-  if (due.length === 0 || engineAskMark(projectDir, mainMovedAsked(build.unit, moved)) === null) return null;
-  return `When the person asks to bring ${due[0].into} into ${build.unit}, or says a merge of it is resolved, run ` +
-    `\`${CHECKOUT_STEPS.merge.via()}\`; when they ask to undo a merge of it that waits, run \`${CHECKOUT_STEPS.merge.undoVia()}\`; ` +
-    "tell them in plain words what it reports.";
+  const offered = due.length > 0 && engineAskMark(projectDir, mainMovedAsked(build.unit, moved)) !== null;
+  if (!offered && !over) return null;
+  const fork = over ? `; when they ask to push ${build.unit} to their fork, run \`${aidlcToolInvocation("unit")} push --to-fork\`` : "";
+  return (offered
+    ? `When the person asks to bring ${due[0].into} into ${build.unit}, or says a merge of it is resolved, run ` +
+      `\`${CHECKOUT_STEPS.merge.via()}\`; when they ask to undo a merge of it that waits, run \`${CHECKOUT_STEPS.merge.undoVia()}\``
+    : `When the person asks to bring in the branch ${build.unit} merges into, run \`${CHECKOUT_STEPS.merge.via()}\`, which merges it in and pushes`) +
+    `${fork}; tell them in plain words what it reports.`;
 }
 
 // The end of a Unit's build: the offer to push it home, until the person asked
