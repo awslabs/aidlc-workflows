@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { holdsRecordedWrite, markedPart, onlyMarkedPartChanged } from "./aidlc-distribution.ts";
+import { gitKeepsExecutableBit } from "./aidlc-git.ts";
 import { isReadOnlyEngineProbe, readRegularFileNoFollowOrThrow } from "./aidlc-locks.ts";
 import { discoverProjectHarnesses } from "./aidlc-runtime-paths.ts";
 import {
@@ -221,7 +222,7 @@ export function remoteBranchCopies(
       const theirs = new Map(listed.map((path, index) => [path, blobs[index]]));
       // Where git keeps no executable bit (core.fileMode off, as Git for Windows sets it), the file now counts with
       // either mode; what the work found compares exactly, so a teammate's change of the bit alone is still a move.
-      const anyFileMode = git(dir, ["config", "--type=bool", "--get", "core.filemode"])?.toString("utf-8").trim() === "false";
+      const anyFileMode = !gitKeepsExecutableBit(dir);
       const file = (mode: string | undefined): boolean => mode === "100644" || mode === "100755";
       // Whether a listing entry is exactly the branch's copy: the same mode (`either`: the two file modes as one),
       // and the same content as the walk reads it, or for a submodule the same commit. An entry of the older listing
