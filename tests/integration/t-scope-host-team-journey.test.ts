@@ -617,9 +617,12 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     expect(ran.status, ran.stdout + ran.stderr).toBe(0);
     return JSON.parse(ran.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
   };
+  // Both in the unit tool script's spelling, the one every shipped allow list lets run as it is.
+  const MERGE = "tools/aidlc-unit.ts push --merge-main";
+  const FORK = "tools/aidlc-unit.ts push --to-fork";
   const namesBoth = (step: Directive): void => {
-    namedIn(step, "unit push --merge-main");
-    namedIn(step, "push --to-fork");
+    namedIn(step, MERGE);
+    namedIn(step, FORK);
   };
 
   test("in a new chat, their ask in their own words: the step for it and the reading after it name the commands, and the one named for it brings main in", () => {
@@ -634,10 +637,10 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
       namesBoth(step);
       // What each command does, so an ask to rebase is not read as this one.
       expect(String(step.board_note)).toMatch(new RegExp("^When the person asks to bring in the branch ledger merges into, run " +
-        "`[^`]+ unit push --merge-main`, which merges it in and pushes; when they ask to push ledger to their fork, run " +
-        "`[^`]+ push --to-fork`; tell them in plain words what it reports\\.$"));
+        "`[^`]+/aidlc-unit\\.ts push --merge-main`, which merges it in and pushes; when they ask to push ledger to their fork, run " +
+        "`[^`]+/aidlc-unit\\.ts push --to-fork`; tell them in plain words what it reports\\.$"));
     }
-    expect(runs(pat, namedIn(finished, "unit push --merge-main"))).toEqual(BROUGHT);
+    expect(runs(pat, namedIn(finished, MERGE))).toEqual(BROUGHT);
     expect(mergeRow(pat)).toEqual([keptAs(pat, WORDS), WORDS]);
   });
 
@@ -650,7 +653,7 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     namesBoth(question);
     const reply = "bring main into my ledger branch first";
     pat.person.say(reply);
-    expect(runs(pat, namedIn(question, "unit push --merge-main"))).toEqual(BROUGHT);
+    expect(runs(pat, namedIn(question, MERGE))).toEqual(BROUGHT);
     expect(mergeRow(pat)).toEqual([keptAs(pat, reply), reply]);
   });
 
@@ -661,7 +664,7 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     expect(end.kind, JSON.stringify(end).slice(0, 600)).toBe("done");
     for (const step of [after, end]) namesBoth(step);
     pat.person.say(WORDS);
-    expect(runs(pat, namedIn(end, "unit push --merge-main"))).toEqual(BROUGHT);
+    expect(runs(pat, namedIn(end, MERGE))).toEqual(BROUGHT);
   });
 
   test("their ask to push it to their fork: the step names the command, which run as named pushes the branch there", () => {
@@ -673,7 +676,7 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     pat.agent.host.newSession();
     pat.person.say("push my ledger branch to my fork");
     const step = pat.agent.next("--entry");
-    expect(runs(pat, namedIn(step, "push --to-fork"))).toEqual({
+    expect(runs(pat, namedIn(step, FORK))).toEqual({
       pushed: true, unit: "ledger", notice: "Pushed branch ledger to fork in checkout-api. It starts from origin/main. Open a PR from it your usual way.",
     });
     expect(git(fork, ["rev-parse", "ledger"])).toBe(git(api, ["rev-parse", "ledger"]));

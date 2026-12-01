@@ -11321,7 +11321,9 @@ function unitToForkAsk(projectDir: string, stateContent: string): AskDirective |
 // branch waits on it, bringing that branch in and the undo; over their own
 // build that is over, offered or not, bringing in the branch it merges into
 // and the push to their fork. `ask`: for a question's step, which carries the
-// note only over a build that is over.
+// note only over a build that is over. Over that build both commands are the
+// unit tool script's, the spelling every shipped allow list lets run as it is
+// (Codex runs it outside its sandbox, where git can fetch and push).
 function mainMovedNote(projectDir: string, ask = false): string | null {
   // A record an earlier State Version wrote has no Unit build: no note, read as it is or brought up to date.
   const state = stateFileAsItIs(projectDir);
@@ -11338,7 +11340,8 @@ function mainMovedNote(projectDir: string, ask = false): string | null {
   return (offered
     ? `When the person asks to bring ${due[0].into} into ${build.unit}, or says a merge of it is resolved, run ` +
       `\`${CHECKOUT_STEPS.merge.via()}\`; when they ask to undo a merge of it that waits, run \`${CHECKOUT_STEPS.merge.undoVia()}\``
-    : `When the person asks to bring in the branch ${build.unit} merges into, run \`${CHECKOUT_STEPS.merge.via()}\`, which merges it in and pushes`) +
+    : `When the person asks to bring in the branch ${build.unit} merges into, run \`${aidlcToolInvocation("unit")} push --merge-main\`, ` +
+      "which merges it in and pushes") +
     `${fork}; tell them in plain words what it reports.`;
 }
 
