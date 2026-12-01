@@ -26,7 +26,7 @@
 //            a stock scope with a `Plan: <name>` line (the name the gate showed), and
 //            `.codex/scopes/` keeps its stock files.
 //
-// The task is the one the sibling compose-front journeys use (t192, t-tui,
+// The task is the one the sibling compose-front journeys use (t-tui,
 // t-acp-kiro): no stock grid fits it and it asks for a custom plan, so a stock
 // match is a live failure signal. A task a stock scope fits lets the composer
 // match it, which is correct and leaves no Plan line to assert.

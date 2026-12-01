@@ -32,15 +32,15 @@
 // verbatim output of a live composer run, captured into
 // tests/fixtures/composed-scope-live/ (`/aidlc compose "harden the deployment
 // pipeline and add observability for our existing service - no new features,
-// compose a custom plan for exactly this"`, approved at the gate, on the same
-// task t192 drives). A hand-written imitation would have missed what the real
+// compose a custom plan for exactly this"`, approved at the gate). A
+// hand-written imitation would have missed what the real
 // composer actually emits - `skeleton:` and `change_control:` frontmatter this
 // test's author did not know to include, and a 40-line body carrying its own
 // `##` headings next to which the record's generated grid region has to be
 // unambiguous - which is why that region is fenced by a sentinel pair a user will
 // not type rather than by a heading they might. Using the real bytes is what
 // proves the projection round-trips
-// the artifact users actually have. Refresh it by re-driving t192 and copying
+// the artifact users actually have. Refresh it by driving that request again and copying
 // out the composed `.md` + its grid column.
 //
 // Mechanism = cli: compile and doctor both terminate through their process
