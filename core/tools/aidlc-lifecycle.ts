@@ -2201,9 +2201,9 @@ async function installVersion(options: {
       }
       return [binaryAsset(target), releaseRuntimeAsset(manifest.version)];
     },
-    // An update of a release already installed checks the installed binary
-    // against the release and never uses a downloaded one, so the installed
-    // binary stands in for the download when its bytes are the release's.
+    // For a release already installed, the installed binary stands in for the
+    // release's own when its bytes are the release's; otherwise the release's
+    // binary (downloaded, or from the folder named) puts it back.
     onMachine: (manifest, name) =>
       name === binaryAsset(target) ? installedExecutablePath(manifest.version) : null,
     offline: options.offline,
