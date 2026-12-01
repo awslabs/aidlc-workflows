@@ -1563,6 +1563,46 @@ describe("a Unit on the workspace's own repository", () => {
     expect(noticesOf(signed)).toContain("refunds is merged in the repo. Written on the plan.");
   });
 
+  // Once the work has ended past the kept stages, a team's merge is recorded at the end's step, which says it waits for
+  // the lead's sign-off; the lead signs it off in their own words, and no question is put.
+  test("after the work's end past the kept stages, a team's merge: every /aidlc gets the end saying it waits for your sign-off, no question, and the lead's sign-off in their words goes through", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    const session = "t-unit-own-repo-signoff-after-end";
+    const lead = personsChat(session);
+    const path = seededStateFile(home.dir);
+    const record = readFileSync(path, "utf-8");
+    const rest: string[] = [];
+    for (let at = nextInScopeStage("ci-pipeline", "feature", record); at !== null; at = nextInScopeStage(at.slug, "feature", record)) rest.push(at.slug);
+    writeFileSync(path, record.replace("\n## Current Status", `\n### OPERATION PHASE\n${rest.map((slug) => `- [ ] ${slug} — EXECUTE\n`).join("")}\n## Current Status`));
+    let step = movesOnPast(home, session);
+    for (let left = 25; left > 0 && step.kind !== "done"; left--) {
+      if (step.kind === "run-stage") {
+        for (const result of ["awaiting-approval", "approved"]) {
+          const reported = run(ORCH, ["report", "--stage", String(step.stage), "--result", result, ...(result === "approved" ? ["--user-input", "Approve"] : [])], home.dir, lead);
+          expect(reported.status, reported.out).toBe(0);
+        }
+      }
+      says(home.dir, session, "carry on");
+      step = next(home.dir, lead);
+    }
+    expect([step.kind, step.narration], shown(step)).toEqual(["done", "Still open on main, and landing as they finish: refunds (payments)."]);
+    mergeOnHost(home.remote, "refunds", "merge");
+    // Twice in the same chat, then in a new chat.
+    for (const [i, chat] of [session, session, `${session}-new`].entries()) {
+      says(home.dir, chat, "/aidlc");
+      const end = next(home.dir, personsChat(chat));
+      expect([end.kind, end.ask_type ?? null, end.narration], shown(end)).toEqual(["done", null, "refunds waits for your sign-off."]);
+      if (i === 0) expect(noticesOf(end)).toContain("the repo merged refunds. Written on the plan.");
+    }
+    const said = signsOffLater(home.dir, session, "sign off refunds");
+    expect(String(said.json?.notice), said.out).toBe(SIGNED_OFF);
+    expect(wordOf(home, "refunds").signoff).toMatchObject({ words: "sign off refunds" });
+    const signed = next(home.dir, lead);
+    expect([signed.kind, signed.narration], shown(signed)).toEqual(["done", "That is everything on the plan. Your work is finished and written up."]);
+  });
+
   // On a Unit stage the answer to the question ends it: the board after it, and its offer once in a later chat.
   for (const how of ["typed", "picked"] as const) {
     test(`on a Unit stage, Not now ${how} to the sign-off question: the same chat's board shows the row and no sign-off offer, and a new chat offers it once`, () => {
