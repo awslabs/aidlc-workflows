@@ -9,7 +9,8 @@
 // every Guard Policy, says one line per Unit, once, and the stage closes; the
 // lead's machine after it pulls the teammate's batch does the same for the
 // teammate's Unit. A Unit reviewed in two passes is said once, and its row names
-// the last pass. Batch 1 stays approved on the clone after the teammate's batch
+// the last pass; so is a Unit of a batch the lead sent back and built again,
+// its row naming the review in force. Batch 1 stays approved on the clone after the teammate's batch
 // lands and after the close. A written review that is here but altered, and a
 // batch not yet approved, still stop the close; a machine with its records says
 // nothing there.
@@ -103,6 +104,31 @@ function leadsBatch(policy: string, twoPasses?: string): string {
   }
   ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
   for (const unit of UNITS) ok(land(pd, unit));
+  approveBatch(pd, 1, UNITS);
+  return pd;
+}
+
+// The same, but the lead sends batch 1 back at its question once it lands,
+// and approves it built again.
+function leadsBatchSentBack(policy: string): string {
+  const pd = fixtureWithShippedGitignore(UNITS, null, policy);
+  ok(prepare(pd, UNITS));
+  for (const value of [2, 3]) {
+    if (value === 3) {
+      ok(batchCommand(pd, "ask", 1, UNITS));
+      humanChoice(pd, "Request Changes", "batch");
+      ok(batchCommand(pd, "reject", 1, UNITS, ["--user-input", "Request Changes", "--reason", "Please revise both"]));
+      for (const unit of UNITS) approvePlan(pd, unit, "landed-revision");
+      ok(prepare(pd, UNITS, true));
+    }
+    for (const unit of UNITS) {
+      writeUnitSource(pd, unit, value);
+      ok(swarm(pd, ["check", unit]));
+      reviewRevisedSource(pd, unit);
+    }
+    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+    for (const unit of UNITS) ok(land(pd, unit));
+  }
   approveBatch(pd, 1, UNITS);
   return pd;
 }
@@ -229,6 +255,19 @@ describe("a teammate's clone closes Code Generation on the reviews as recorded",
       expect(auditBlockField(rows[0].block, "Recorded")).toBe(lastReviewDigest(clone, "alpha"));
     });
   }
+
+  test("strict: a batch the lead sent back and built again: each of its Units is said once, its row naming the review in force", () => {
+    const pd = leadsBatchSentBack("strict");
+    const clone = cloneOf(pd, pushed(pd));
+    buildsLater(clone);
+    approveBatch(clone, 2, ["later"]);
+    expect(closes(clone)).toEqual(UNITS.map(KEPT));
+    for (const unit of UNITS) {
+      const rows = keptVerdicts(clone, unit);
+      expect(rows).toHaveLength(1);
+      expect(auditBlockField(rows[0].block, "Recorded")).toBe(lastReviewDigest(clone, unit));
+    }
+  });
 
   test("strict: the lead's machine after it pulls the teammate's two-pass batch says that Unit once and closes", () => {
     const pd = leadsBatch("strict");
