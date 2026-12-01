@@ -39,7 +39,7 @@ afterAll(() => {
 });
 
 const state = (proj: string): string => readFileSync(stateFilePath(proj), "utf-8");
-// On express, Code Generation is the one later stage that reads what Requirements Analysis makes.
+// On express, and on poc, Code Generation is the one later stage that reads what Requirements Analysis makes.
 const CODE_GENERATION_USES_IT = "Code Generation normally uses the documents from Requirements Analysis, so it'll work from what's there instead.";
 /** The one line the step tells the agent to say. */
 const line = (message: string): string => /tell the person in one line: "([^"]*)"/.exec(message)?.[1] ?? "";
@@ -316,7 +316,8 @@ describe("t-skip-undo-window: a skip names the later stages that normally use th
   // The stages after "the documents from" are those whose documents the named stages lose, in the line's own order.
   test("two stages skipped at once: both named when the later stages lose what both make, only the one otherwise", async () => {
     const proj = await atStart("feature", "two-at-once");
-    expect(line(await step(proj, "skip nfr requirements and nfr design", ["--skip", "nfr-requirements,nfr-design"]))).toBe(
+    // Carried out as the step names it: recompose takes the person's skip of both.
+    expect((await skipped(proj, "skip nfr requirements and nfr design", ["--skip", "nfr-requirements,nfr-design"])).said).toBe(
       "Skipped NFR Requirements and NFR Design. You can undo that until the work moves past NFR Requirements. " +
         `Infrastructure Design, Observability Setup, Incident Response and Performance Validation ${used("NFR Requirements and NFR Design")}`,
     );

@@ -19902,9 +19902,9 @@ function planChangeDirective(
   // The later stages that normally use what the stages this change takes off
   // the plan make, as recompose's own check finds them, said after the way
   // back with the skipped stages whose documents they lose, in the order the
-  // line names those. The one gate for which lines do: every stage named goes
-  // to recompose, with no add, and one or two of them, the forms the decided
-  // words give. A walk step no Unit still owes leaves nothing missing.
+  // line names those. The one gate for which skips do: every stage named goes
+  // to recompose, with no add, and there are one or two of them. A walk step no
+  // Unit still owes leaves nothing missing.
   const starved = ((): { stages: string[]; from: string[] } => {
     if (plan === null || planSkip.length === 0 || planSkip.length > 2 || planSkip.length !== skip.length || add.length > 0) {
       return { stages: [], from: [] };
