@@ -16,7 +16,8 @@
 // there as on the machine that built the batch. A Unit whose code finalize kept
 // (nothing recorded says its landing is what was kept), a listing that does not
 // hash to its review or is not there, one that names a file as executable on a
-// copy whose git keeps no executable bit, and a clone that does not hold the
+// copy whose git keeps no executable bit or as not executable where its landing
+// holds it as executable, and a clone that does not hold the
 // landing either (a shallow clone, a branch rewritten) read as they do without
 // the reviewed commit, so nothing is asked there.
 //
@@ -76,8 +77,9 @@ type Shape = {
   // The person's own pre-commit hook adds a line to src/alpha.ts as it lands,
   // or, with "revert", writes it back as it was reviewed; with "unstaged" it
   // adds the line and stages nothing; with "refuse" it refuses alpha's landing
-  // over a console.log, and the fix is staged before the same merge again.
-  hook?: boolean | "revert" | "unstaged" | "refuse";
+  // over a console.log, and the fix is staged before the same merge again;
+  // with "executable" it makes src/alpha.ts executable and stages it.
+  hook?: boolean | "revert" | "unstaged" | "refuse" | "executable";
   // alpha's code changes after its review, and finalize keeps the change.
   keep?: boolean;
   // alpha's documents change after its review, and finalize keeps the change.
@@ -147,7 +149,8 @@ function formatOnCommit(code: string, hook: NonNullable<Shape["hook"]>, file = "
     "  exit 1",
   ] : [
     `if git diff --cached --name-only | grep -q '^${file}$'; then`,
-    hook === "revert" ? `  printf 'export const alpha = 2;\\n' > ${file}` : `  printf '// formatted\\n' >> ${file}`,
+    hook === "revert" ? `  printf 'export const alpha = 2;\\n' > ${file}`
+      : hook === "executable" ? `  chmod +x ${file}` : `  printf '// formatted\\n' >> ${file}`,
     ...(hook === "unstaged" ? [] : [`  git add ${file}`]),
   ]), "fi", ""].join("\n"));
   chmodSync(join(hooks, "pre-commit"), 0o755);
@@ -585,6 +588,20 @@ describe("where the reviewed commit is gone, the listing its review committed st
     const read = status(noBit);
     expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
     expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+  });
+
+  // The same rule the other way: a review made where git keeps no bit lists every
+  // file as not executable, and the landing still holds the bit the file had.
+  test.skipIf(process.platform === "win32")("relaxed: a file reviewed as not executable that its landing holds as executable reads as without the reviewed commit on a clone and after Git prunes", () => {
+    const pd = built({ policy: "relaxed", hook: "executable", committed: true });
+    approveBatch(pd);
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    prune(pd);
+    for (const machine of [clone, pd]) {
+      const read = status(machine);
+      expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
+      expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+    }
   });
 
   test("a listing that is not what the review wrote, or is not there, reads as without the reviewed commit", () => {
