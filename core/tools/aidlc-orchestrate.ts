@@ -9018,11 +9018,20 @@ function freshWorkRoute(
 function overForWords(pd: string, stateContent: string, scope: string): boolean {
   return workflowFinished(stateContent, scope) && !unitPushToOffer(pd, stateContent) && turnedDownBuildWaits(pd, stateContent) === null;
 }
-// A teammate's finished Unit build selected here, whose later words are read against the plan's Units: its record
-// read as it is, never brought up to date.
+// A teammate's Unit build in this record that is over, whose words are read against the plan's Units.
+function unitBuildOver(pd: string, state: string): boolean {
+  return unitBuildOf(state) !== null && overForWords(pd, state, getField(state, "Scope") ?? "");
+}
+// A teammate's finished Unit build selected here: its record read as it is, never brought up to date.
 function unitBuildOverHere(pd: string): boolean {
   const state = stateFileAsItIs(pd);
-  return state !== null && unitBuildOf(state) !== null && overForWords(pd, state, getField(state, "Scope") ?? "");
+  return state !== null && unitBuildOver(pd, state);
+}
+// A teammate's own words over their Unit build that is over, alone and not marked as a request (`unmarkedProse`),
+// read against the plan's Units (Branch 4d). The once-per-chat Units offer waits for them, so first words are read
+// before it.
+function wordsOverUnitBuild(unmarkedProse: boolean, flags: ReturnType<typeof parseNextFlags>, pd: string, stateContent: string): boolean {
+  return unmarkedProse && Boolean(flags.intent?.trim()) && unitBuildOver(pd, stateContent);
 }
 function workflowFinished(stateContent: string, scope: string): boolean {
   const current = getField(stateContent, "Current Stage");
@@ -15804,13 +15813,15 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // again. Each offer is put once in a chat for what it says, so a Unit a merge
   // opens later in the same chat is offered then.
   // A build the lead turned down is not done: its step says so.
-  if (stateContent && plainNext && engineSessionId && !isReadOnlyEngineProbe() && unitBuildOf(stateContent) !== null) {
+  if (stateContent && plainNext && engineSessionId && !isReadOnlyEngineProbe() && unitBuildOf(stateContent) !== null &&
+    !wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent)) {
     // Finished with its push still to offer: a bare /aidlc or a resume gets
     // its push first (workflowContinues reads it the same way); their own
     // words get the Units, as over a done build.
     const pushFirst = (flags.intent === undefined || resuming) && unitPushToOffer(pd, stateContent);
+    // A build with a stage still to run, reopened since or pushed before it ended, is not done, whatever its push says.
     const buildDone = (getField(stateContent, "Status")?.trim() === "Completed" || getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed") &&
-      !pushFirst && !buildTurnedDownNow(pd, stateContent, engineSessionId);
+      workflowFinished(stateContent, getField(stateContent, "Scope") ?? "") && !pushFirst && !buildTurnedDownNow(pd, stateContent, engineSessionId);
     const take = buildDone ? unitTakeAsk(pd) : null;
     // Only when there is a Unit to start: a build that is the team's only one says its own end.
     if (take !== null && take.kind === "ask" && (take.choices ?? []).some((choice) => choice.label.startsWith("Start ")) &&
@@ -16559,8 +16570,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     }
     // A teammate's later words over their finished Unit build are read against the plan's Units, fetched now, as
     // first words are; the step it names for new work (--request) comes back here and goes on to the plan step.
-    const units = onlyProse && flags.markedWords !== true && flags.request === undefined && unitBuildOf(stateContent) !== null
-      ? unitTakeAsk(pd, true) : null;
+    const units = wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent) ? unitTakeAsk(pd, true) : null;
     if (units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
       const words = saveReadingQuestion(pd, finishedWorkDescription, "", "routing", { space: engineSelection(pd).space, targets: [] });
       emit(unitsWordsReplyDirective(words.id, units, [], "", "next --units", finishedSelectedWork(pd)));

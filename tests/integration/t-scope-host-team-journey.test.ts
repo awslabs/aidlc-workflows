@@ -428,9 +428,12 @@ describe("a team's pushed build, asked for the team's next Unit", () => {
     lead.agent.next();
     expect(planWordAt(home, "receipts")).toMatchObject({ done: true });
     // x2783-s9 14: in the chat of his pushed build he asks for more, and met the finished work's doors and new work.
+    // His words are read against the plan's Units first; what is here is the Units question, with the Unit that opened.
     const more = frank.agent.personTypes("/aidlc Anything else for the finance team?");
-    expect(more.ask_type, JSON.stringify(more).slice(0, 800)).toBe("unit-take");
-    expect(pick(frank, more, startChoice(more, "statements").label)).toMatchObject({ taken: true, unit: "statements", team: "finance" });
+    expect(String(more.message), JSON.stringify(more).slice(0, 800)).toContain("The Units offer says: ");
+    const units = frank.agent.next("--units");
+    expect(units.ask_type, JSON.stringify(units).slice(0, 800)).toBe("unit-take");
+    expect(pick(frank, units, startChoice(units, "statements").label)).toMatchObject({ taken: true, unit: "statements", team: "finance" });
   });
 });
 

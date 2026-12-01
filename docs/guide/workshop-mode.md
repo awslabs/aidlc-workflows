@@ -693,8 +693,11 @@ the same name, so the team's are on top. One more choice takes a Unit under the
 team's own rules only: **Start <unit> under your team's own rules only** when
 one Unit is offered, else **Start one under your team's own rules only**, which
 asks which Unit. In a clone where the team's own build is finished or pushed, its
-`/aidlc` or words about the team's other Units put the Units it can start first,
-once in a chat, never "everything is done" or a new piece of work. At the lead's
+`/aidlc` puts the Units it can start, once in a chat, never "everything is done"
+or a new piece of work. Over a pushed build, or one whose push was put off, a new
+chat's first words are read first: words that name a Unit (redo it, take
+another, ask about one) act on it at once, and words that ask what is left get
+the Units it can start. At the lead's
 project, the learnings question's first choice
 reads **Yes, for this project, and offered to whoever takes a Unit**.
 

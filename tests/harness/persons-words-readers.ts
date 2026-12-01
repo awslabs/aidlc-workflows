@@ -1159,6 +1159,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-question-store.ts#saveQuestion": { use: "keeps", why: "the question store's writer: keeps the request as the question's text", from: [`${ORCH}#composeOfferAskDirective`, `${ORCH}#createPrintDirective`, `${ORCH}#planProposalDirective`, `${ORCH}#routeNext`, `${ORCH}#saveReadingQuestion`, `${ORCH}#scopeConfirmAskDirective`] },
   "core/tools/aidlc-utility.ts#handleIntentCreate": { use: "keeps", why: "creates the work with the request's words (the question's text)" },
   [`${ORCH}#isKeptRequest`]: { use: "keeps", why: "the presence shape: whether next carries a request" },
+  [`${ORCH}#wordsOverUnitBuild`]: { use: "keeps", why: "the presence shape: whether next carries words of theirs over a teammate's Unit build that is over, so the Units offer waits for the reading of them" },
   [`${ORCH}#noteRestartRequest`]: { use: "keeps", why: "keeps a new chat's request for the step that asks about it" },
   [`${ORCH}#speaksToPerson`]: { use: "keeps", why: "as above" },
   [`${ORCH}#sayPendingPersonLines`]: { use: "keeps", why: "a step's narration, which may carry their request" },

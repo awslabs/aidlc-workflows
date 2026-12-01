@@ -607,15 +607,19 @@ describe("the offer after the push, and its yes", () => {
     codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     onHostMain(hosts.billing, "README.md", README.replace("# billing", "# Billing service"), "dave");
+    // Her copy of the requirements changed, so her build has a question of its own to ask.
+    const copy = join(record, "inception", "requirements-analysis", "requirements.md");
+    writeFileSync(copy, `${readFileSync(copy, "utf-8")}\nFR9 refunds in parts.\n`);
     const session = "t-unit-main-moved-held";
     const chat = personsChat(session);
     expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
-    // The Units to take are on screen in this chat, and no merge of main was offered.
-    expect(next(alice, chat).ask_type).toBe("unit-take");
+    // Another of AI-DLC's questions is on screen in this chat, and no merge of main was offered.
+    const asked = next(alice, chat);
+    expect([asked.kind, asked.ask_type === "unit-main-moved"], JSON.stringify(asked).slice(0, 600)).toEqual(["ask", false]);
     const words = "please bring main into my refunds branch";
     expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words }).status).toBe(0);
     const turn = readAuditShardEvents(alice).findLast((row) => row.event === "HUMAN_TURN");
-    expect(auditBlockField(turn!.block, "Open Question")).toBe("unit-take");
+    expect(auditBlockField(turn!.block, "Open Question")).toBe(String(asked.ask_type));
     const yes = run(UNIT, ["push", "--merge-main"], alice, chat);
     expect(yes.status, yes.out).toBe(0);
     expect(String(yes.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
