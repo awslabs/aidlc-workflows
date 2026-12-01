@@ -1496,7 +1496,7 @@ step names Kiro CLI first: start `kiro-cli --v3` in this project, then run
 |---------|-----------------------------|
 | `aidlc update` | Install the newest release of the machine's channel with the complete all-harness runtime, then atomically activate. Accepts `--version <version>`, `--channel <stable\|preview>`, `--from <release-dir>`, `--release-base-url <url>`, `--release-api-url <url>`, `--ca-bundle <path>`, `--offline`, and `--dry-run`. |
 | `aidlc update --check` | Refresh update metadata for the channel without installing. Returns 5 when the channel has a release newer than the running one, 0 when current (a running release newer than the channel's newest is current), 3 when unavailable/offline, and 1 when checks are disabled. |
-| `aidlc use <version>` | Install the exact stable or preview version when it is not retained, then make it machine-active without changing project files. |
+| `aidlc use <version>` | Install the exact stable or preview version when it is not retained, or put back a retained version's files that are missing or changed, then make it machine-active without changing project files. |
 | `aidlc version` | Print the machine-active release as `aidlc X.Y.Z (runtime X.Y.Z)`. It runs on that release even in a pinned project, and there, run at a terminal, it also names the pin on stderr (`aidlc: this project is pinned to aidlc 2.10.0, which runs its workflow (machine active: 2.9.0)`); redirected or captured, it prints only that line. `--json` adds `pinnedVersion`. The stdout line is the same in every folder, because an update checks the release it activates against it. |
 | `aidlc config --channel [stable\|preview]` | Set the machine release channel, or print it when no value is given. Set from a release of the other channel, it says what the next `aidlc update` does: `aidlc update moves to <version> now` when that channel has a newer release, otherwise that it waits for one and how to go now. |
 | `aidlc config --pin <version>` | Install and validate the exact version when needed, then atomically write `.aidlc-version`, record its machine-local resolved target, and register the project pin without changing the machine-active pointer. |
@@ -1525,6 +1525,19 @@ distinguishes `Now using` from `Already using`, and uninstall states exactly
 which machine state was removed or kept. JSON and quiet messages retain their
 stable machine contracts; update JSON carries `channel` and, on a switch,
 `channelSwitch`.
+
+When the release you install, update to, switch to or pin is already on this
+computer but some of its files there are missing or changed (removed or edited;
+on Linux and macOS, also their permissions changed), the installers, `aidlc update`, `aidlc use`,
+`aidlc config --pin` and `aidlc system versions install` put that release's
+files back from the verified release, in one step that is undone whole if it
+cannot finish, and add one line after the result:
+`Some of AI-DLC <version>'s files on this computer were missing or changed, so
+they were put back.` A changed file there is replaced and a file added inside
+its `runtime` folder goes; a file beside the program that the release does not
+have stays. The JSON result of `aidlc update`, `aidlc use` and the installers'
+apply step then carries `repaired: true`. A release whose files are whole is
+left as it is, and nothing new is said.
 
 Update downloads and fully validates a candidate before changing the active
 pointer. Failed updates automatically restore the prior consistent
@@ -2340,7 +2353,9 @@ New installations record a full per-version `installed-files.json` inventory,
 whose hash is stored in `version.json`. Older installations use their verified
 runtime inventory where available, plus the plugin folders their release
 unpacked beside it, which carry the marker the release build wrote; other files
-without ownership evidence are kept. The plugin catalogue's own record lists
+without ownership evidence are kept. An install whose files are missing or
+changed is uninstalled the same way: what is missing is skipped, and a version
+whose `installed-files.json` cannot be verified is kept whole and listed. The plugin catalogue's own record lists
 the files its last refresh wrote: those go, and anything else you put in that
 folder is kept. A shell completion counts as AI-DLC's when
 it is exactly what an AI-DLC release renders, so the completions an earlier

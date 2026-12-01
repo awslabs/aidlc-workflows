@@ -20239,6 +20239,9 @@ export function freshReviewReceipts(
     attemptWindow?: ReviewAttemptWindow;
     selection?: WorkflowSelectionOptions;
     sourceState?: WorkspaceSourceState | null;
+    // The stage's close asks the batch checkpoint whether every batch of a
+    // side-by-side build is approved (verifyReviewerPrecondition).
+    batchesApproved?: () => boolean;
   } = {},
 ): FreshReviewReceipts {
   const empty: FreshReviewReceipts = {
@@ -20459,6 +20462,19 @@ export function freshReviewReceipts(
   // Under relaxed or off, source that cannot be checked against its review on
   // this machine is said once and the verdict stands.
   let uncheckedSourceNoticed = false;
+  // Whether a verdict whose written review is not on this machine stands: under
+  // relaxed or off, and under strict on the close's answer on the batches
+  // (options.batchesApproved), asked once.
+  let approvedBatches: boolean | undefined;
+  const keepsVerdictNotHere = (): boolean => {
+    if (isRelaxed()) return true;
+    approvedBatches ??= options.batchesApproved?.() === true;
+    return approvedBatches;
+  };
+  // One kept verdict per Unit and build attempt whose written review is not on
+  // this machine: a later such pass takes over its Recorded digest, so the row
+  // names the latest such pass and the line is said once for them all.
+  const keptVerdicts = new Map<string, AcceptedChange>();
   const acceptUncheckedSource = (unit: string | null, recorded: string, current: string | null): void => {
     if (uncheckedSourceNoticed) return;
     uncheckedSourceNoticed = true;
@@ -20482,6 +20498,7 @@ export function freshReviewReceipts(
     unitIterations.delete(unit);
     unitReceiptRecovery.delete(unit);
     unitPending.delete(unit);
+    keptVerdicts.delete(unit);
     if (newestSourceUnit === unit) {
       newestSourceFingerprint = null;
       newestSourceUnit = null;
@@ -20702,23 +20719,31 @@ export function freshReviewReceipts(
       const matchesRequest = reviewCompletionMatchesRequest(request.binding, e.block);
       const recordRef = matchesRequest ? reviewRecordRefFromBlock(e.block) : null;
       // Under relaxed or off, a review whose written record is not on this
-      // machine (another checkout, a clean) keeps its recorded verdict. A
-      // record that is here but does not match what was recorded is not
-      // that review, so it is checked again under every policy.
+      // machine (another checkout, a clean) keeps its recorded verdict, and
+      // under strict too once every batch of a side-by-side build is approved:
+      // the batch checkpoint already holds that review. A record that is here
+      // but does not match what was recorded is not that review, so it is
+      // checked again under every policy.
       const recordAbsent = recordRef !== null && reviewRecordAbsent(projectDir, recordRef.path);
-      if (!recordAbsent || !isRelaxed()) {
+      if (!recordAbsent || !keepsVerdictNotHere()) {
         if (matchesRequest) request.verificationFailed = true;
         continue;
       }
-      acceptedChanges.push({
-        checkpoint: "review-receipt",
-        stage: stage.slug,
-        unit: unit ?? null,
-        changed: null,
-        recorded: recordRef.digest,
-        current: "(review text not on this machine)",
-        notice: `The written review for ${findStageBySlug(stage.slug)?.name ?? stage.slug}${unit ? ` (unit ${unit})` : ""} is not on this machine; using its recorded verdict.`,
-      });
+      const kept = keptVerdicts.get(unit ?? "");
+      if (kept !== undefined) kept.recorded = recordRef.digest;
+      else {
+        const change: AcceptedChange = {
+          checkpoint: "review-receipt",
+          stage: stage.slug,
+          unit: unit ?? null,
+          changed: null,
+          recorded: recordRef.digest,
+          current: "(review text not on this machine)",
+          notice: `The written review for ${findStageBySlug(stage.slug)?.name ?? stage.slug}${unit ? ` (unit ${unit})` : ""} is not on this machine; using its recorded verdict.`,
+        };
+        keptVerdicts.set(unit ?? "", change);
+        acceptedChanges.push(change);
+      }
     }
     pendingRequests.delete(requestKey);
     const recordedFingerprint = auditBlockField(e.block, "Artifact Fingerprint");

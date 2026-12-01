@@ -5,11 +5,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, sp
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
+  closeSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -1366,7 +1369,7 @@ describe("t244 management lifecycle", () => {
     expect(multi.stdout + multi.stderr).toContain("multi-harness config is not supported yet");
   });
 
-  test("a missing declared runtime makes the retained version incomplete", () => {
+  test("a missing declared runtime makes the retained version incomplete, and use puts it back", () => {
     const release = fixture(AIDLC_VERSION, { binary: "executable" });
     const machine = temp("aidlc-t244-missing-runtime-");
     const project = temp("aidlc-t244-missing-runtime-project-");
@@ -1380,7 +1383,13 @@ describe("t244 management lifecycle", () => {
     });
     const listed = run(LIFECYCLE, ["versions", "list", "--json"], project, env);
     expect(listed.stdout).toContain('"complete":false');
-    expect(run(LIFECYCLE, ["use", AIDLC_VERSION], project, env).status).toBe(4);
+    const used = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release], project, env);
+    expect(used.status, used.stdout + used.stderr).toBe(0);
+    expect(used.stdout).toContain(
+      `Some of AI-DLC ${AIDLC_VERSION}'s files on this computer were missing or changed, so they were put back.`,
+    );
+    const relisted = run(LIFECYCLE, ["versions", "list", "--json"], project, env);
+    expect(relisted.stdout).toContain('"complete":true');
   });
 
   test("update retains the prior active and pinned versions while pruning older versions", () => {
@@ -1585,7 +1594,7 @@ describe("t244 management lifecycle", () => {
     }
   });
 
-  test("an installed binary that is no longer the release's is downloaded, and the update stops as it always did", async () => {
+  test("an installed binary that is no longer the release's is downloaded and put back, and the update says so", async () => {
     const release = fixture(NEXT_VERSION, { binary: "executable", distributions: ["claude"] });
     const server = await serveReleaseFixtureForChildren(release);
     const machine = temp("aidlc-t244-update-damaged-");
@@ -1601,11 +1610,13 @@ describe("t244 management lifecycle", () => {
       server.clearRequests();
 
       const damaged = await runAsync(LIFECYCLE, ["update"], project, env);
-      expect(damaged.status, damaged.stdout + damaged.stderr).toBe(4);
-      expect(damaged.stdout + damaged.stderr).toContain(
-        `existing ${NEXT_VERSION} binary does not match the verified release`,
+      expect(damaged.status, damaged.stdout + damaged.stderr).toBe(0);
+      expect(damaged.stdout).toContain(`You're on the latest version of aidlc (${NEXT_VERSION}).`);
+      expect(damaged.stdout).toContain(
+        `Some of AI-DLC ${NEXT_VERSION}'s files on this computer were missing or changed, so they were put back.`,
       );
       expect(server.requests).toContain(binaryAsset);
+      expect(readFileSync(executable).equals(readFileSync(join(release, binaryAsset.split("/").pop()!)))).toBe(true);
     } finally {
       await server.stop();
     }
@@ -1968,6 +1979,487 @@ describe("t244 management lifecycle", () => {
       expect(result.status, `${root}: ${result.stdout}${result.stderr}`).toBe(4);
       expect(transactionState(workspace), root).toBe(before);
     }
+  });
+});
+
+// A release's version folder that something outside AI-DLC changed (a file
+// removed or edited, a permissions sweep) is put back from the verified
+// release whenever the person asks for that release, and said once.
+describe("t244 a release whose files on this computer are missing or changed is put back", () => {
+  const PUT_BACK = (version: string) =>
+    `Some of AI-DLC ${version}'s files on this computer were missing or changed, so they were put back.`;
+  const PROGRAM = process.platform === "win32" ? "aidlc.exe" : "aidlc";
+  const SETTINGS = join("runtime", "claude", ".claude", "settings.json");
+  let release: string;
+  let nextRelease: string;
+  beforeAll(() => {
+    release = fixture(AIDLC_VERSION, { binary: "executable", distributions: ["claude"] });
+    nextRelease = fixture(NEXT_VERSION, { binary: "executable", distributions: ["claude"] });
+    for (const root of [release, nextRelease]) suiteTemporary.add(root);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  function installed(prefix: string): { machine: string; project: string; env: NodeJS.ProcessEnv; folder: string } {
+    const machine = temp(`aidlc-t244-${prefix}-`);
+    const project = temp(`aidlc-t244-${prefix}-project-`);
+    mkdirSync(join(project, ".git"));
+    const env = envFor(machine);
+    const first = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    return { machine, project, env, folder: join(machine, "versions", AIDLC_VERSION) };
+  }
+
+  function releaseProgram(root = release): Buffer {
+    return readFileSync(join(root, `aidlc-${targetTriple()}${process.platform === "win32" ? ".exe" : ""}`));
+  }
+
+  function times(text: string, line: string): number {
+    return text.split("\n").filter((row) => row.trim() === line).length;
+  }
+
+  function complete(machine: string, project: string, version = AIDLC_VERSION): boolean {
+    const listed = run(LIFECYCLE, ["versions", "list", "--json"], project, envFor(machine));
+    const versions = (JSON.parse(listed.stdout) as { data: { versions: Array<{ version: string; complete: boolean }> } })
+      .data.versions;
+    return versions.find((item) => item.version === version)?.complete === true;
+  }
+
+  // Each entry's path, size, mode and change time, and every staging folder
+  // the transaction root holds: what a failed repair must leave as it was.
+  function fingerprint(machine: string): string[] {
+    const folder = join(machine, "versions", AIDLC_VERSION);
+    const rows = walkFiles(folder).map((file) => {
+      const stat = statSync(join(folder, file));
+      return `${file} ${stat.size} ${stat.mode} ${sha256File(join(folder, file))}`;
+    });
+    return [...rows, ...readdirSync(machine).filter((name) => name.startsWith(".aidlc-"))];
+  }
+
+  const DAMAGE: Array<{ name: string; posixOnly?: boolean; apply: (folder: string) => void; check?: (folder: string) => void }> = [
+    {
+      name: "the program changed",
+      apply: (folder) => writeFileSync(join(folder, PROGRAM), Buffer.concat([readFileSync(join(folder, PROGRAM)), Buffer.from("\n# changed\n")])),
+    },
+    { name: "the program gone", apply: (folder) => rmSync(join(folder, PROGRAM)) },
+    {
+      name: "the program's permissions changed",
+      posixOnly: true,
+      apply: (folder) => chmodSync(join(folder, PROGRAM), 0o644),
+      check: (folder) => expect(statSync(join(folder, PROGRAM)).mode & 0o777).toBe(0o755),
+    },
+    { name: "the runtime folder gone", apply: (folder) => rmSync(join(folder, "runtime"), { recursive: true }) },
+    { name: "a runtime file gone", apply: (folder) => rmSync(join(folder, SETTINGS)) },
+    { name: "a runtime file changed", apply: (folder) => writeFileSync(join(folder, SETTINGS), "{}\n") },
+    {
+      name: "a file added in the runtime folder",
+      apply: (folder) => writeFileSync(join(folder, "runtime", "claude", "added.txt"), "added\n"),
+      check: (folder) => expect(existsSync(join(folder, "runtime", "claude", "added.txt"))).toBe(false),
+    },
+    {
+      name: "only a runtime file's permissions changed",
+      posixOnly: true,
+      apply: (folder) => {
+        const path = join(folder, SETTINGS);
+        chmodSync(path, (statSync(path).mode & 0o777) === 0o600 ? 0o644 : 0o600);
+      },
+    },
+    { name: "version.json gone", apply: (folder) => rmSync(join(folder, "version.json")) },
+    { name: "version.json no longer JSON", apply: (folder) => writeFileSync(join(folder, "version.json"), "{ not json\n") },
+    {
+      name: "version.json naming another program",
+      apply: (folder) => {
+        const path = join(folder, "version.json");
+        const manifest = JSON.parse(readFileSync(path, "utf-8")) as { assets: Array<{ kind: string; sha256: string }> };
+        for (const asset of manifest.assets) if (asset.kind === "binary") asset.sha256 = "0".repeat(64);
+        writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+      },
+    },
+    { name: "runtime-integrity.json gone", apply: (folder) => rmSync(join(folder, "runtime-integrity.json")) },
+    {
+      name: "runtime-integrity.json changed",
+      apply: (folder) => writeFileSync(join(folder, "runtime-integrity.json"), `${readFileSync(join(folder, "runtime-integrity.json"), "utf-8")}\n`),
+    },
+  ];
+
+  for (const damage of DAMAGE) {
+    test.skipIf(damage.posixOnly === true && process.platform === "win32")(
+      `${damage.name}: the update puts the release back and says so once`,
+      () => {
+        const { machine, project, env, folder } = installed("repair");
+        damage.apply(folder);
+        expect(complete(machine, project)).toBe(false);
+        const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+        expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+        expect(repaired.stdout).toContain(`You're on the latest version of aidlc (${AIDLC_VERSION}).`);
+        expect(times(repaired.stdout, PUT_BACK(AIDLC_VERSION)), repaired.stdout).toBe(1);
+        expect(complete(machine, project)).toBe(true);
+        expect(readFileSync(join(folder, PROGRAM)).equals(releaseProgram())).toBe(true);
+        damage.check?.(folder);
+      },
+    );
+  }
+
+  // Windows removes the files after the uninstall command ends, then lifts its fence.
+  async function uninstalledFiles(machine: string, gone: string[]): Promise<void> {
+    const command = join(machine, "bin", process.platform === "win32" ? "aidlc.cmd" : "aidlc");
+    await waitForAbsent([command, ...gone, ...(process.platform === "win32" ? [uninstallFenceFor(machine)] : [])]);
+  }
+
+  test("the update's JSON says repaired only after a repair, and a repaired folder reads as whole again", async () => {
+    const { machine, project, env, folder } = installed("repair-json");
+    const whole = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
+    expect(whole.status, whole.stdout + whole.stderr).toBe(0);
+    expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repaired");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(JSON.parse(repaired.stdout).data.repaired).toBe(true);
+    const again = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(again.status, again.stdout + again.stderr).toBe(0);
+    expect(again.stdout).not.toContain(PUT_BACK(AIDLC_VERSION));
+    const againJson = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
+    expect(JSON.parse(againJson.stdout).data).not.toHaveProperty("repaired");
+    // Everything a repair put back is the release's own, so uninstall leaves nothing behind.
+    const uninstalled = run(LIFECYCLE, ["uninstall", "--yes"], project, env);
+    expect(uninstalled.status, uninstalled.stdout + uninstalled.stderr).toBe(0);
+    expect(uninstalled.stdout).not.toContain(LEFT_HEADING);
+    await uninstalledFiles(machine, [folder]);
+  });
+
+  test("a file beside the program that the release does not have stays where it is", () => {
+    const { project, env, folder } = installed("repair-stray");
+    writeFileSync(join(folder, "notes.txt"), "mine\n");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+    expect(readFileSync(join(folder, "notes.txt"), "utf-8")).toBe("mine\n");
+  });
+
+  test("the installers' step puts the release back and says so after its first line", () => {
+    const { machine, project, env, folder } = installed("repair-apply");
+    rmSync(join(folder, "runtime-integrity.json"));
+    const applied = run(LIFECYCLE, ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--quiet"], project, env);
+    expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    expect(applied.stdout.trim().split("\n")).toEqual([
+      `installed ${AIDLC_VERSION}`,
+      PUT_BACK(AIDLC_VERSION),
+      `Plugin marketplace for Claude Code and Codex: ${join(machine, "plugins")} (add it once; updates keep it current)`,
+    ]);
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const json = run(LIFECYCLE, ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--json"], project, env);
+    expect(json.status, json.stdout + json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout).data.repaired).toBe(true);
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("use puts back the release it switches to, active or not, and says so", () => {
+    const { machine, project, env, folder } = installed("repair-use");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const same = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release], project, env);
+    expect(same.status, same.stdout + same.stderr).toBe(0);
+    expect(same.stdout.trim().split("\n")).toEqual([`Already using aidlc ${AIDLC_VERSION}.`, PUT_BACK(AIDLC_VERSION)]);
+    const next = run(LIFECYCLE, ["update", "--version", NEXT_VERSION, "--from", nextRelease], project, env);
+    expect(next.status, next.stdout + next.stderr).toBe(0);
+    rmSync(join(folder, "version.json"));
+    const back = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release, "--json"], project, env);
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(JSON.parse(back.stdout).data).toMatchObject({ version: AIDLC_VERSION, repaired: true });
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("system versions install puts the release back and says so, with no repaired field", () => {
+    const { machine, project, env, folder } = installed("repair-versions");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const human = run(LIFECYCLE, ["versions", "install", AIDLC_VERSION, "--from", release], project, env);
+    expect(human.status, human.stdout + human.stderr).toBe(0);
+    expect(human.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+    rmSync(join(folder, "runtime-integrity.json"));
+    const json = run(LIFECYCLE, ["versions", "install", AIDLC_VERSION, "--from", release, "--json"], project, env);
+    expect(json.status, json.stdout + json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout).data).not.toHaveProperty("repaired");
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("a pin to a damaged release puts it back, and the pinned project reads it as installed", () => {
+    const { machine, project, env, folder } = installed("repair-pin");
+    rmSync(join(folder, SETTINGS));
+    const pinned = run(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    expect(pinned.stdout).toContain(`Pinned this project to aidlc ${AIDLC_VERSION}.`);
+    expect(times(pinned.stdout, PUT_BACK(AIDLC_VERSION)), pinned.stdout).toBe(1);
+    const doctor = run(DISPATCHER, ["doctor", "--json", "--project-dir", project], project, env);
+    const checks = (JSON.parse(doctor.stdout) as { data: { checks: Array<{ pass: boolean; label: string }> } }).data.checks;
+    expect(checks).toContainEqual(expect.objectContaining({ pass: true, label: `Project pin: ${AIDLC_VERSION} is installed` }));
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const json = run(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project, "--json"], project, env);
+    expect(json.status, json.stdout + json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout).data).not.toHaveProperty("repaired");
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("doctor's fix for a damaged release is aidlc use, which puts it back", () => {
+    const { machine, project, env, folder } = installed("repair-doctor");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const doctor = run(DISPATCHER, ["doctor", "--json", "--project-dir", project], project, env);
+    const checks = (JSON.parse(doctor.stdout) as { data: { checks: Array<{ pass: boolean; label: string; fix?: string }> } }).data.checks;
+    const row = checks.find((check) => check.label.startsWith(`Installed runtime ${AIDLC_VERSION} is incomplete:`));
+    // From source the command is spelled through bun; installed, it is `aidlc`.
+    expect(row?.fix).toStartWith("run `");
+    expect(row?.fix).toEndWith(` use ${AIDLC_VERSION}\``);
+    const used = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release], project, env);
+    expect(used.status, used.stdout + used.stderr).toBe(0);
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("uninstall goes through on a damaged install and lists what it cannot verify", async () => {
+    const changed = installed("repair-uninstall");
+    writeFileSync(join(changed.folder, SETTINGS), "{}\n");
+    const removed = run(LIFECYCLE, ["uninstall", "--yes"], changed.project, changed.env);
+    expect(removed.status, removed.stdout + removed.stderr).toBe(0);
+    expect(removed.stdout).toContain(LEFT_HEADING);
+    expect(removed.stdout).toContain(JSON.stringify(join(changed.folder, SETTINGS)));
+    await uninstalledFiles(changed.machine, [join(changed.folder, PROGRAM)]);
+    expect(existsSync(join(changed.folder, SETTINGS))).toBe(true);
+
+    for (const record of ["installed-files.json", "version.json"]) {
+      const unverifiable = installed("repair-uninstall-record");
+      rmSync(join(unverifiable.folder, record));
+      const result = run(LIFECYCLE, ["uninstall", "--yes"], unverifiable.project, unverifiable.env);
+      expect(result.status, `${record}: ${result.stdout}${result.stderr}`).toBe(0);
+      expect(result.stdout, record).toContain(LEFT_HEADING);
+      expect(result.stdout, record).toContain(JSON.stringify(unverifiable.folder));
+      await uninstalledFiles(unverifiable.machine, []);
+      expect(existsSync(join(unverifiable.folder, PROGRAM)), record).toBe(true);
+    }
+  });
+
+  test("a dry run on a damaged release changes nothing", () => {
+    const { machine, project, env, folder } = installed("repair-dry-run");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const before = fingerprint(machine);
+    const update = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--dry-run"], project, env);
+    expect(update.status, update.stdout + update.stderr).toBe(0);
+    expect(update.stdout).not.toContain(PUT_BACK(AIDLC_VERSION));
+    const pin = run(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project, "--dry-run"], project, env);
+    expect(pin.status, pin.stdout + pin.stderr).toBe(0);
+    expect(fingerprint(machine)).toEqual(before);
+  });
+
+  test("a release that does not verify puts nothing back, from a folder or a download", async () => {
+    const { machine, project, env, folder } = installed("repair-unverified");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const before = fingerprint(machine);
+    const tampered = temp("aidlc-t244-repair-tampered-");
+    cpSync(release, tampered, { recursive: true });
+    const archive = join(tampered, RUNTIME_ASSET);
+    const bytes = readFileSync(archive);
+    bytes[bytes.length - 1] ^= 0xff;
+    writeFileSync(archive, bytes);
+    const fromFolder = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", tampered], project, env);
+    expect(fromFolder.status, fromFolder.stdout + fromFolder.stderr).not.toBe(0);
+    expect(fromFolder.stdout + fromFolder.stderr).not.toContain(PUT_BACK(AIDLC_VERSION));
+    expect(fingerprint(machine)).toEqual(before);
+    for (const asset of [RUNTIME_ASSET, `aidlc-${targetTriple()}${process.platform === "win32" ? ".exe" : ""}`]) {
+      // The program is downloaded only when the one here is not the release's.
+      if (asset !== RUNTIME_ASSET) {
+        writeFileSync(join(folder, PROGRAM), Buffer.concat([readFileSync(join(folder, PROGRAM)), Buffer.from("\n# changed\n")]));
+      }
+      const damaged = fingerprint(machine);
+      const server = await serveReleaseFixtureForChildren(release, { kind: "truncate", asset });
+      try {
+        const downloaded = await runAsync(LIFECYCLE, ["use", AIDLC_VERSION], project, {
+          ...env, AIDLC_RELEASE_BASE_URL: server.baseUrl, AIDLC_OFFLINE: "0", NO_PROXY: "127.0.0.1",
+        });
+        expect(downloaded.status, asset + downloaded.stdout + downloaded.stderr).not.toBe(0);
+        expect(downloaded.stdout + downloaded.stderr).not.toContain(PUT_BACK(AIDLC_VERSION));
+        expect(server.requests.some((path) => path.endsWith(`/${asset}`)), asset).toBe(true);
+        expect(fingerprint(machine), asset).toEqual(damaged);
+      } finally {
+        await server.stop();
+      }
+    }
+  });
+
+  test("offline, a damaged release is put back only from the folder the person names, with no download", async () => {
+    const { machine, project, env, folder } = installed("repair-offline");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const before = fingerprint(machine);
+    for (const [args, extra] of [
+      [["update", "--offline"], {}],
+      [["use", AIDLC_VERSION, "--offline"], {}],
+      [["use", AIDLC_VERSION], { AIDLC_OFFLINE: "1" }],
+    ] as Array<[string[], NodeJS.ProcessEnv]>) {
+      const result = run(LIFECYCLE, args, project, { ...env, ...extra });
+      expect(result.status, args.join(" ") + result.stdout + result.stderr).toBe(3);
+      expect(result.stdout + result.stderr).toContain("--offline requires --from <release-directory>");
+      expect(fingerprint(machine)).toEqual(before);
+    }
+    const server = await serveReleaseFixtureForChildren(release);
+    try {
+      const hostEnv = { ...env, AIDLC_RELEASE_BASE_URL: server.baseUrl, AIDLC_OFFLINE: "0", NO_PROXY: "127.0.0.1" };
+      const used = await runAsync(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release], project, hostEnv);
+      expect(used.status, used.stdout + used.stderr).toBe(0);
+      writeFileSync(join(folder, SETTINGS), "{}\n");
+      const pinned = await runAsync(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project], project, hostEnv);
+      expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+      writeFileSync(join(folder, SETTINGS), "{}\n");
+      const updated = await runAsync(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, hostEnv);
+      expect(updated.status, updated.stdout + updated.stderr).toBe(0);
+      expect(server.requests).toEqual([]);
+    } finally {
+      await server.stop();
+    }
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("a repair that fails part-way leaves the folder as it was, and the same command then puts it back", () => {
+    const { machine, project, env, folder } = installed("repair-rollback");
+    writeFileSync(join(folder, PROGRAM), Buffer.concat([readFileSync(join(folder, PROGRAM)), Buffer.from("\n# changed\n")]));
+    writeFileSync(join(folder, "installed-files.json"), `${readFileSync(join(folder, "installed-files.json"), "utf-8")}\n`);
+    // A folder where the release has a file: the last entry cannot be put back.
+    rmSync(join(folder, "version.json"));
+    mkdirSync(join(folder, "version.json"));
+    writeFileSync(join(folder, "version.json", "keep.txt"), "a folder in the way\n");
+    const before = fingerprint(machine);
+    const failed = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
+    expect(failed.stdout + failed.stderr).not.toContain(PUT_BACK(AIDLC_VERSION));
+    // A folder standing where a file belongs is not a program in the way.
+    expect(failed.stdout + failed.stderr).not.toContain("Windows would not let them be put back");
+    expect(fingerprint(machine)).toEqual(before);
+    rmSync(join(folder, "version.json"), { recursive: true });
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+    expect(complete(machine, project)).toBe(true);
+    expect(readdirSync(machine).filter((name) => name.startsWith(".aidlc-txn-") || name.startsWith(".aidlc-recovery-"))).toEqual([]);
+  });
+
+  const WINDOWS_REFUSED = (version: string, folder: string) =>
+    `Some of AI-DLC ${version}'s files on this computer are missing or changed, and Windows would not let them be put back; ` +
+    "everything was left as it was. Most often a program is using one of AI-DLC's files: close your coding tools " +
+    "(such as Claude Code, Codex, Cursor or Kiro), then run the AI-DLC installer (install.ps1). If you see this again, " +
+    "restart your computer and run the installer before opening anything else; if it still happens, your Windows account " +
+    `may not be allowed to change the files in ${folder}.`;
+
+  function changeProgram(folder: string): void {
+    writeFileSync(join(folder, PROGRAM), Buffer.concat([readFileSync(join(folder, PROGRAM)), Buffer.from("\n# changed\n")]));
+  }
+
+  // On Windows the mode's write bit is the file's read-only mark.
+  const writable = (path: string) => (statSync(path).mode & 0o200) !== 0;
+
+  test.skipIf(process.platform !== "win32")("on Windows a release file with the read-only mark is put back, and the mark comes off it", () => {
+    const { machine, project, env, folder } = installed("repair-readonly");
+    changeProgram(folder);
+    chmodSync(join(folder, PROGRAM), 0o444);
+    expect(writable(join(folder, PROGRAM))).toBe(false);
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(times(repaired.stdout, PUT_BACK(AIDLC_VERSION)), repaired.stdout).toBe(1);
+    expect(readFileSync(join(folder, PROGRAM)).equals(releaseProgram())).toBe(true);
+    expect(writable(join(folder, PROGRAM))).toBe(true);
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows a repair that fails part-way puts the read-only mark back where it took it off", () => {
+    const { machine, project, env, folder } = installed("repair-readonly-rollback");
+    changeProgram(folder);
+    chmodSync(join(folder, PROGRAM), 0o444);
+    rmSync(join(folder, "version.json"));
+    mkdirSync(join(folder, "version.json"));
+    writeFileSync(join(folder, "version.json", "keep.txt"), "a folder in the way\n");
+    const before = fingerprint(machine);
+    const failed = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
+    expect(failed.stdout + failed.stderr).not.toContain(PUT_BACK(AIDLC_VERSION));
+    expect(fingerprint(machine)).toEqual(before);
+    expect(writable(join(folder, PROGRAM))).toBe(false);
+    rmSync(join(folder, "version.json"), { recursive: true });
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows a file held open is not put back, and the line says what to try without naming the cause as certain", () => {
+    const { machine, project, env, folder } = installed("repair-held");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const before = fingerprint(machine);
+    // An open file in the runtime folder keeps Windows from moving the folder.
+    const held = openSync(join(folder, SETTINGS), "r");
+    let refused: { status: number; stdout: string; stderr: string };
+    try {
+      refused = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    } finally {
+      closeSync(held);
+    }
+    expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+    expect(refused.stdout.trim()).toBe(`error: ${WINDOWS_REFUSED(AIDLC_VERSION, folder)}`);
+    expect(fingerprint(machine)).toEqual(before);
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+  });
+
+  test.skipIf(process.platform === "win32")("on Linux and macOS a read-only release file and a file held open are put back as before", () => {
+    const { machine, project, env, folder } = installed("repair-posix");
+    changeProgram(folder);
+    chmodSync(join(folder, PROGRAM), 0o444);
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const held = openSync(join(folder, SETTINGS), "r");
+    let repaired: { status: number; stdout: string; stderr: string };
+    try {
+      repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    } finally {
+      closeSync(held);
+    }
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(times(repaired.stdout, PUT_BACK(AIDLC_VERSION)), repaired.stdout).toBe(1);
+    expect(repaired.stdout).not.toContain("Windows would not let them be put back");
+    expect(statSync(join(folder, PROGRAM)).mode & 0o777).toBe(0o755);
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test("a whole folder installed one way and updated another reads and does what it does today", async () => {
+    const machine = temp("aidlc-t244-repair-whole-");
+    const project = temp("aidlc-t244-repair-whole-project-");
+    mkdirSync(join(project, ".git"));
+    const env = envFor(machine);
+    const originalUmask = process.umask(0o077);
+    try {
+      const applied = run(LIFECYCLE, ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--quiet"], project, env);
+      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    } finally {
+      process.umask(originalUmask);
+    }
+    const folder = join(machine, "versions", AIDLC_VERSION);
+    const entries = () => readdirSync(folder).sort().map((name) => {
+      const stat = lstatSync(join(folder, name));
+      return `${name} ${stat.ino} ${stat.mtimeMs}`;
+    });
+    const before = entries();
+    const server = await serveReleaseFixtureForChildren(release);
+    const previous = process.umask(0o022);
+    try {
+      const hostEnv = { ...env, AIDLC_RELEASE_BASE_URL: server.baseUrl, AIDLC_OFFLINE: "0", NO_PROXY: "127.0.0.1" };
+      const plain = await runAsync(LIFECYCLE, ["update"], project, hostEnv);
+      expect(plain.status, plain.stdout + plain.stderr).toBe(0);
+      expect(plain.stdout).toContain(`You're on the latest version of aidlc (${AIDLC_VERSION}).`);
+      expect(plain.stdout).not.toContain(PUT_BACK(AIDLC_VERSION));
+      const json = await runAsync(LIFECYCLE, ["update", "--json"], project, hostEnv);
+      expect(JSON.parse(json.stdout).data).not.toHaveProperty("repaired");
+      for (const args of [["use", AIDLC_VERSION, "--json"], ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--json"]]) {
+        const result = run(LIFECYCLE, args, project, env);
+        expect(result.status, args.join(" ") + result.stdout + result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout).data, args.join(" ")).not.toHaveProperty("repaired");
+        expect(JSON.parse(result.stdout).message, args.join(" ")).not.toContain(PUT_BACK(AIDLC_VERSION));
+      }
+    } finally {
+      process.umask(previous);
+      await server.stop();
+    }
+    expect(entries()).toEqual(before);
   });
 });
 

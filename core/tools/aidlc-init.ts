@@ -4,11 +4,13 @@ import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { proveMessage } from "./aidlc-message-store.ts";
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -109,6 +111,7 @@ import {
   holdPinnedRelease,
   main as lifecycleMain,
   registerProjectPin,
+  repairedReleaseLine,
   resolvePinnedDispatch,
 } from "./aidlc-lifecycle.ts";
 import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
@@ -4527,7 +4530,9 @@ function readBaseline(path: string): Baseline | null {
     if (value.schemaVersion !== 1) throw new Error(`unsupported schema ${value.schemaVersion}`);
     return value;
   } catch (error) {
-    throw new Error(`cannot refresh from ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`cannot refresh from ${path}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
 }
 
@@ -7068,6 +7073,9 @@ function prepareRefreshSource(
     try {
       JSON.parse(withoutBom(readFileSync(currentConfiguration, "utf-8")));
     } catch (error) {
+      // A read this user may not do is not a parse failure: it is named as such
+      // where config turns a failure into its fix.
+      if (unreadableProjectPath(error, projectDir) !== null) throw error;
       const reason = error instanceof Error ? error.message : String(error);
       throw new ProjectSettingsError(`${descriptor.harnessDir}/settings.json`, reason);
     }
@@ -8278,6 +8286,41 @@ class ProjectLinkError extends Error {
 class ProjectSettingsError extends Error {
   constructor(readonly path: string, reason: string) {
     super(`${shownValue(path)} is not valid JSON (${reason})`);
+  }
+}
+
+// The project path, as the person names it, of a file or folder this user may
+// not read that stopped config: every copy and read of the project's files
+// throws it, or a reader that words its own failure carries it as the cause,
+// so it is named here once rather than at each of them. Only a path inside the
+// project that a read still refuses counts; a write that failed, a file another
+// program holds and any other failure keep their own words.
+function unreadableProjectPath(error: unknown, projectDir: string): string | null {
+  const denied = (code: unknown): boolean => code === "EACCES" || code === "EPERM";
+  let path: string | undefined;
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 8; cause = cause.cause, depth++) {
+    const errno = cause as NodeJS.ErrnoException;
+    if (denied(errno.code) && typeof errno.path === "string") {
+      path = errno.path;
+      break;
+    }
+  }
+  if (path === undefined) return null;
+  let rel: string;
+  try {
+    // Bun's realpath opens the file itself, so the folder holding it is
+    // resolved instead.
+    rel = relative(realpathSync(projectDir), join(realpathSync(dirname(path)), basename(path)));
+  } catch {
+    return null;
+  }
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  try {
+    if (lstatSync(path).isDirectory()) readdirSync(path);
+    else closeSync(openSync(path, "r"));
+    return null;
+  } catch (read) {
+    return denied((read as NodeJS.ErrnoException).code) ? rel.replaceAll("\\", "/") : null;
   }
 }
 
@@ -14078,14 +14121,14 @@ export async function main(
         }
         acquiring = true;
         releaseHold = holdPinnedRelease(need.version);
-        await installPinnedRelease({
+        const { repaired } = await installPinnedRelease({
           projectDir,
           version: need.version,
           distribution: need.distribution,
           ...releaseSettings,
         });
         acquiring = false;
-        sourceNotes.push(`Installed ${need.version}.`);
+        sourceNotes.push(repaired ? repairedReleaseLine(need.version) : `Installed ${need.version}.`);
         registerPin = { version: need.version, distribution: need.distribution };
         selected = selectSource(requestedHarness, undefined, existing.distribution, requiredVersion);
       } else {
@@ -15412,6 +15455,18 @@ export async function main(
     }
     if (acquiring) {
       emitResult(failure(`${safeMessage}; the project was not changed`, EXIT.integrity), options);
+      return;
+    }
+    const unreadable = unreadableProjectPath(error, projectDir);
+    if (unreadable !== null) {
+      const rerun = configRerunWith(input, projectDir, []);
+      emitResult(failure(
+        `AI-DLC isn't allowed to read ${shownValue(unreadable)}`,
+        EXIT.integrity,
+        `make ${shownValue(unreadable)} readable, then run ${
+          rerun ? `\`${rerun}\`${sameMirror(input)}` : "the same command"
+        } again`,
+      ), options);
       return;
     }
     const copiedHarness = discoverProjectHarnesses(projectDir).find((candidate) =>
