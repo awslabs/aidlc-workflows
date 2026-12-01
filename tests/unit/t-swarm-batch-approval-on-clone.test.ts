@@ -8,11 +8,19 @@
 // instead, the one its landing record names, so the approval stands there and
 // Code Generation's approval finds no batch left to approve; a batch not yet approved can be asked, approved and sent
 // back there; in a workspace of several repositories each Unit's own repository is
-// read, and a later batch the same. A landing stands in only where it gives what
-// the review recorded. A landing the person's own Git changed, a Unit whose change
-// was kept at finalize (nothing recorded says its landing is what was kept), and a
-// clone that does not hold the landing either (a shallow clone, a branch rewritten)
-// read as they do without the reviewed commit, so nothing is asked there.
+// read, and a later batch the same. A landing stands in where it gives what the
+// review recorded; where it does not, the listing each Unit's review committed
+// beside its manifest stands for the reviewed files, so a landing the person's
+// own Git changed, a clash settled by hand, a file Git merged from both sides, a
+// batch sent back and built again, and a Unit whose documents finalize kept read
+// there as on the machine that built the batch. A Unit whose code finalize kept
+// (nothing recorded says its landing is what was kept), a listing that does not
+// hash to its review or is not there, one that names a file as executable on a
+// copy whose git keeps no executable bit or as not executable where its landing
+// holds it as executable, one a release from before line endings were read as
+// LF wrote over CRLF, and a clone that does not hold the
+// landing either (a shallow clone, a branch rewritten) read as they do without
+// the reviewed commit, so nothing is asked there.
 //
 // With the reviewed commit here, under strict, a Unit's files as its own landing
 // left them count as checked: what the person's own Git did to them as they landed
@@ -36,7 +44,7 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -70,10 +78,19 @@ type Shape = {
   // The person's own pre-commit hook adds a line to src/alpha.ts as it lands,
   // or, with "revert", writes it back as it was reviewed; with "unstaged" it
   // adds the line and stages nothing; with "refuse" it refuses alpha's landing
-  // over a console.log, and the fix is staged before the same merge again.
-  hook?: boolean | "revert" | "unstaged" | "refuse";
+  // over a console.log, and the fix is staged before the same merge again;
+  // with "executable" it makes src/alpha.ts executable and stages it.
+  hook?: boolean | "revert" | "unstaged" | "refuse" | "executable";
   // alpha's code changes after its review, and finalize keeps the change.
   keep?: boolean;
+  // alpha's documents change after its review, and finalize keeps the change.
+  keepDocuments?: boolean;
+  // A file Git ignores is written in alpha's folder after its review.
+  ignoredAfterReview?: boolean;
+  // alpha's file has CRLF line endings in its worktree, as Git checks text out
+  // on Windows, and its review hashed the raw bytes, as a release from before
+  // line endings were read as LF did.
+  crlfReview?: boolean;
   // A project that commits its records, as AI-DLC's own .gitignore part has it.
   committed?: boolean;
   // The Units' code in this repository of a workspace.
@@ -95,9 +112,14 @@ function built(shape: Shape = {}, made?: () => string): string {
     if (unit === "alpha" && shape.hook === "refuse") writeFileSync(join(wt(pd, unit), "src", "alpha.ts"), LOGGED);
     if (made || shape.repo) copyDocuments(pd, unit);
     ok(swarm(pd, ["check", unit]));
-    reviewRevisedSource(pd, unit);
+    if (unit === "alpha" && shape.crlfReview) reviewedOverCrlf(pd, unit);
+    else reviewRevisedSource(pd, unit);
   }
   if (shape.keep) writeUnitSource(pd, "alpha", 7);
+  if (shape.keepDocuments) {
+    appendFileSync(join(codeGenerationRecordDir(wt(pd), "alpha"), "code-generation-plan.md"), "\nA note after the review.\n");
+  }
+  if (shape.ignoredAfterReview) writeFileSync(join(wt(pd), "test-run.log"), "tests passed\n");
   ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
   const code = shape.repo ? join(pd, shape.repo) : pd;
   if (shape.hook) formatOnCommit(code, shape.hook);
@@ -111,6 +133,34 @@ function built(shape: Shape = {}, made?: () => string): string {
   for (const unit of UNITS) runs.push(ok(land(pd, unit)));
   landings.set(pd, runs);
   return pd;
+}
+
+// AIDLC_TEST_RAW_LINE_ENDINGS has the engine hash the raw bytes, as a release
+// from before line endings were read as LF did.
+function reviewedOverCrlf(pd: string, unit: string): void {
+  const child = wt(pd, unit);
+  git(child, ["config", "core.autocrlf", "true"]);
+  const file = join(child, "src", `${unit}.ts`);
+  writeFileSync(file, readFileSync(file, "utf-8").replace(/\r?\n/g, "\r\n"));
+  process.env.AIDLC_TEST_RAW_LINE_ENDINGS = "1";
+  ISOLATED_GIT_ENV.AIDLC_TEST_RAW_LINE_ENDINGS = "1";
+  try {
+    reviewRevisedSource(pd, unit);
+  } finally {
+    delete process.env.AIDLC_TEST_RAW_LINE_ENDINGS;
+    delete ISOLATED_GIT_ENV.AIDLC_TEST_RAW_LINE_ENDINGS;
+  }
+}
+
+// The review rows as a release from before line endings were read as LF wrote
+// them: with no Source Listing.
+function reviewRowsWithoutSourceListing(pd: string): void {
+  const audit = join(recordDir(pd)!, "audit");
+  for (const name of readdirSync(audit).filter((entry) => entry.endsWith(".md"))) {
+    const path = join(audit, name);
+    writeFileSync(path, readFileSync(path, "utf-8").split(/(?<=\n---\r?\n)/).map((block) =>
+      /^\*\*Event\*\*: REVIEW_COMPLETED\r?$/m.test(block) ? block.replace(/^\*\*Source Listing\*\*: .*\r?\n/gm, "") : block).join(""));
+  }
 }
 
 // What each Unit's landing printed, by project.
@@ -133,7 +183,8 @@ function formatOnCommit(code: string, hook: NonNullable<Shape["hook"]>, file = "
     "  exit 1",
   ] : [
     `if git diff --cached --name-only | grep -q '^${file}$'; then`,
-    hook === "revert" ? `  printf 'export const alpha = 2;\\n' > ${file}` : `  printf '// formatted\\n' >> ${file}`,
+    hook === "revert" ? `  printf 'export const alpha = 2;\\n' > ${file}`
+      : hook === "executable" ? `  chmod +x ${file}` : `  printf '// formatted\\n' >> ${file}`,
     ...(hook === "unstaged" ? [] : [`  git add ${file}`]),
   ]), "fi", ""].join("\n"));
   chmodSync(join(hooks, "pre-commit"), 0o755);
@@ -345,7 +396,7 @@ test("a batch that landed and was not approved yet can be asked, approved and se
     auditBlockField(row.block, "Checkpoint") === "swarm-batch")).toHaveLength(UNITS.length);
 });
 
-describe("where the landing does not stand in, the batch reads as it does without the reviewed commit", () => {
+describe("where neither the landing nor the review's listing stands in, the batch reads as it does without the reviewed commit", () => {
   test("a shallow clone, and a clone of a branch rewritten since, do not hold the landing either", () => {
     const pd = built({ committed: true });
     approveBatch(pd);
@@ -361,25 +412,6 @@ describe("where the landing does not stand in, the batch reads as it does withou
     expect(rewritten).toMatchObject({ ready: false, approved: false });
     expect(rewritten.errors.filter((error) => error.includes(UNAVAILABLE)).map((error) => error.split(":")[0])).toEqual(UNITS);
   });
-
-  for (const policy of ["strict", "relaxed"]) {
-    for (const asked of [true, false]) {
-      test(`${policy}: a landing the person's pre-commit hook changed, pruned ${asked ? "after its question" : "before anyone asked"}`, () => {
-        const pd = built({ policy, hook: true });
-        if (asked) approveBatch(pd);
-        prune(pd);
-        const read = status(pd);
-        expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
-        expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
-        const refused = batchCommand(pd, "ask");
-        expect(refused.code).not.toBe(0);
-        expect(`${refused.out}${refused.err}`).toContain("not ready");
-        expect(readAuditShardEvents(pd).filter((row) => row.event === "CHANGE_ACCEPTED" &&
-          auditBlockField(row.block, "Checkpoint") === "swarm-batch" &&
-          (auditBlockField(row.block, "Details") ?? "").includes("list of files"))).toHaveLength(0);
-      });
-    }
-  }
 
   for (const policy of ["relaxed", "off"]) {
     test(`${policy}: a Unit whose change finalize kept, changed again as it landed: a clone and the pruned machine ask nothing`, () => {
@@ -414,6 +446,229 @@ describe("where the landing does not stand in, the batch reads as it does withou
     expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
     expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
     expect(batchCommand(pd, "ask").code).not.toBe(0);
+  });
+});
+
+const KEPT = (unit: string, file: string) => `Files from the ${unit} Unit changed after its batch was checked: ${file}. Kept them.`;
+
+// The question on `machine` offers both choices, and says `lines` first.
+function askedWithBoth(machine: string, lines: string[] | undefined): void {
+  const question = JSON.parse(ok(batchCommand(machine, "ask")).out);
+  expect(question).toMatchObject({ ready: true, send_back_only: false });
+  expect(asked(machine)).toBe("Approve,Request Changes");
+  expect(question.notices).toEqual(lines);
+}
+
+function approvedAs(machine: string, fingerprint: string): void {
+  expect(status(machine)).toMatchObject({ ready: true, approved: true, errors: [], fingerprint });
+}
+
+// The listing `unit`'s review committed beside its manifest, in `pd`'s record.
+function reviewedListingOf(pd: string, unit = "alpha"): string {
+  const folder = codeGenerationRecordDir(pd, unit);
+  return join(folder, readdirSync(folder).find((name) => name.startsWith("reviewed-source-"))!);
+}
+
+// alpha and beta built side by side, landed, sent back at their question,
+// built again and landed again.
+function sentBackAndBuiltAgain(policy: string): string {
+  const pd = built({ policy, committed: true });
+  ok(batchCommand(pd, "ask"));
+  humanChoice(pd, "Request Changes", "batch");
+  ok(batchCommand(pd, "reject", 1, UNITS, ["--user-input", "Request Changes", "--reason", "Please revise both"]));
+  for (const unit of UNITS) approvePlan(pd, unit, "landed-revision");
+  ok(prepare(pd, UNITS, true));
+  for (const unit of UNITS) {
+    writeUnitSource(pd, unit, 3);
+    ok(swarm(pd, ["check", unit]));
+    reviewRevisedSource(pd, unit);
+  }
+  ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+  for (const unit of UNITS) ok(land(pd, unit));
+  return pd;
+}
+
+// beta changes the last line of docs/notes.md, you change its first on main,
+// and git merges the two as beta lands. The records are committed.
+function mergedFromBothSides(policy: string): string {
+  const lines = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+  const pd = fixtureWithShippedGitignore(UNITS, (code) => {
+    mkdirSync(join(code, "docs"), { recursive: true });
+    writeFileSync(join(code, "docs", "notes.md"), `${lines.join("\n")}\n`);
+  }, policy);
+  ok(prepare(pd, UNITS));
+  for (const [index, unit] of UNITS.entries()) writeUnitSource(pd, unit, index + 2);
+  writeFileSync(join(wt(pd, "beta"), "docs", "notes.md"), `${[...lines.slice(0, 7), "eight, from beta"].join("\n")}\n`);
+  for (const unit of UNITS) {
+    ok(swarm(pd, ["check", unit]));
+    reviewRevisedSource(pd, unit, unit === "beta" ? ["src/beta.ts", "docs/notes.md"] : ["src/alpha.ts"]);
+  }
+  ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+  theirChangeOnMain(pd, "docs/notes.md", `${["one, from you", ...lines.slice(1)].join("\n")}\n`);
+  for (const unit of UNITS) ok(landAs(pd, unit));
+  return pd;
+}
+
+describe("where the reviewed commit is gone, the listing its review committed stands for it, or the Unit reads as without it", () => {
+  for (const policy of ["strict", "relaxed", "off"]) {
+    test(`${policy}: a landing your pre-commit hook changed is asked with both choices on a clone, and once you approve it reads approved on a later clone and on this machine after Git prunes`, () => {
+      const pd = built({ policy, hook: true, committed: true });
+      const before = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+      for (const commit of reviewedCommits(before)) expect(has(before, commit)).toBe(false);
+      askedWithBoth(before, policy === "strict" ? undefined : [KEPT("alpha", "src/alpha.ts")]);
+      approveBatch(pd);
+      const approval = status(pd).fingerprint;
+      approvedAs(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), approval);
+      prune(pd);
+      for (const commit of reviewedCommits(pd)) expect(has(pd, commit)).toBe(false);
+      approvedAs(pd, approval);
+    });
+  }
+
+  test("strict: a clash you settled by hand is sent back on a clone and on this machine after Git prunes, as where it was built", () => {
+    const { pd, code } = sharedBatch({ committed: true });
+    ok(landAs(pd, "alpha"));
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n");
+    sentBack(cloneOf(pd, pushed(pd), [UNITS, ["later"]]));
+    prune(pd);
+    sentBack(pd);
+  });
+
+  test("strict: a file git merged from both sides is sent back on a clone and on this machine after Git prunes, as where it was built", () => {
+    const pd = mergedFromBothSides("strict");
+    sentBack(cloneOf(pd, pushed(pd), [UNITS, ["later"]]));
+    prune(pd);
+    sentBack(pd);
+  });
+
+  for (const policy of ["relaxed", "off"]) {
+    test(`${policy}: a clash you settled by hand is asked with both choices and its kept lines on a clone, and once you approve it reads approved on a later clone and on this machine after Git prunes`, () => {
+      const { pd, code } = sharedBatch({ policy, committed: true });
+      ok(landAs(pd, "alpha"));
+      settled(pd, code, "src/shared.ts", "export const shared = 2;\nexport const sharedBeta = 3;\n");
+      askedWithBoth(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), UNITS.map((unit) => KEPT(unit, "src/shared.ts")));
+      approveBatch(pd);
+      const approval = status(pd).fingerprint;
+      approvedAs(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), approval);
+      prune(pd);
+      approvedAs(pd, approval);
+    });
+
+    test(`${policy}: a batch you sent back, built again and approved reads approved on a clone and on this machine after Git prunes`, () => {
+      const pd = sentBackAndBuiltAgain(policy);
+      approveBatch(pd);
+      const approval = status(pd).fingerprint;
+      approvedAs(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), approval);
+      prune(pd);
+      approvedAs(pd, approval);
+    });
+
+    test(`${policy}: a Unit whose documents finalize kept reads approved on a clone and on this machine after Git prunes`, () => {
+      const pd = built({ policy, keepDocuments: true, committed: true });
+      approveBatch(pd);
+      const approval = status(pd).fingerprint;
+      approvedAs(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), approval);
+      prune(pd);
+      approvedAs(pd, approval);
+    });
+  }
+
+  test("relaxed: a file git merged from both sides is asked with both choices and its kept line on a clone, and once you approve it reads approved on a later clone", () => {
+    const pd = mergedFromBothSides("relaxed");
+    askedWithBoth(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), [KEPT("beta", "docs/notes.md")]);
+    approveBatch(pd);
+    const approval = status(pd).fingerprint;
+    approvedAs(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), approval);
+  });
+
+  test("in a workspace of several repositories, a landing the hook of the Units' repository changed reads approved after Git prunes", () => {
+    const pd = built({ repo: "repo-a", hook: true });
+    approvedByThem(pd);
+    const approval = status(pd).fingerprint;
+    prune(join(pd, "repo-a"));
+    for (const commit of reviewedCommits(pd)) expect(has(join(pd, "repo-a"), commit)).toBe(false);
+    approvedAs(pd, approval);
+  });
+
+  test("a file git ignores, written in a Unit's folder after its review, and a landing your hook changed: approved after Git prunes", () => {
+    const pd = built({ hook: true, ignoredAfterReview: true }, () => {
+      const made = fixtureWithSource((code) => appendFileSync(join(code, ".gitignore"), "*.log\n"), UNITS, "strict");
+      ok(prepare(made, UNITS));
+      return made;
+    });
+    approvedByThem(pd);
+    const approval = status(pd).fingerprint;
+    prune(pd);
+    approvedAs(pd, approval);
+  });
+
+  // A review on Windows never lists a file as executable: its file system keeps no such bit.
+  test.skipIf(process.platform === "win32")("relaxed: a file reviewed as executable reads approved on a clone whose git keeps the bit, and as without the reviewed commit on one whose git keeps none", () => {
+    const pd = built({ policy: "relaxed", hook: true }, () => {
+      const made = fixtureWithShippedGitignore(UNITS, (code) => {
+        chmodSync(join(code, "src", "alpha.ts"), 0o755);
+        git(code, ["add", "src/alpha.ts"]);
+        git(code, ["update-index", "--chmod=+x", "src/alpha.ts"]);
+      }, "relaxed");
+      ok(prepare(made, UNITS));
+      return made;
+    });
+    approveBatch(pd);
+    const approval = status(pd).fingerprint;
+    const remote = pushed(pd);
+    approvedAs(cloneOf(pd, remote, [UNITS, ["later"]]), approval);
+    const noBit = cloneOf(pd, remote, [UNITS, ["later"]]);
+    git(noBit, ["config", "core.fileMode", "false"]);
+    const read = status(noBit);
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
+    expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+  });
+
+  // The same rule the other way: the person's hook makes the file executable as
+  // it lands, so the landing holds a bit the review did not list, as a review
+  // made where git keeps no bit lists none.
+  test.skipIf(process.platform === "win32")("relaxed: a file reviewed as not executable that its landing holds as executable reads as without the reviewed commit on a clone and after Git prunes", () => {
+    const pd = built({ policy: "relaxed", hook: "executable", committed: true });
+    approveBatch(pd);
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    prune(pd);
+    for (const machine of [clone, pd]) {
+      const read = status(machine);
+      expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
+      expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+    }
+  });
+
+  // Its listing names the raw bytes, which a clone with LF files cannot read
+  // as it reads files.
+  test("relaxed: a Unit a release from before line endings were read as LF reviewed over CRLF reads as without the reviewed commit on a clone", () => {
+    const pd = built({ policy: "relaxed", committed: true, crlfReview: true });
+    reviewRowsWithoutSourceListing(pd);
+    approveBatch(pd);
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    const read = status(clone);
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
+    expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+    expect(batchCommand(clone, "ask").code).not.toBe(0);
+  });
+
+  test("a listing that is not what the review wrote, or is not there, reads as without the reviewed commit", () => {
+    const pd = built({ policy: "relaxed", hook: true, committed: true });
+    approveBatch(pd);
+    const remote = pushed(pd);
+    const cases: Array<(clone: string) => void> = [
+      (clone) => appendFileSync(reviewedListingOf(clone), "\tsrc/extra.ts\t100644\t0123456789abcdef0123456789abcdef01234567\n"),
+      (clone) => writeFileSync(reviewedListingOf(clone), readFileSync(reviewedListingOf(clone, "beta"))),
+      (clone) => rmSync(reviewedListingOf(clone)),
+    ];
+    for (const change of cases) {
+      const clone = cloneOf(pd, remote, [UNITS, ["later"]]);
+      change(clone);
+      const read = status(clone);
+      expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
+      expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+      expect(batchCommand(clone, "ask").code).not.toBe(0);
+    }
   });
 });
 
@@ -616,10 +871,13 @@ function continueAutomatically(pd: string): void {
   appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, pd);
 }
 
-// alpha and beta built side by side under strict, both writing src/shared.ts,
-// and alpha its own file too unless `onlyShared`.
-function sharedBatch(opts: { repo?: string; onlyShared?: boolean } = {}): { pd: string; code: string } {
-  const pd = fixture(UNITS, CHECK, false, opts.repo ?? null, "strict");
+// alpha and beta built side by side, under strict unless `policy` says
+// otherwise, both writing src/shared.ts, and alpha its own file too unless
+// `onlyShared`.
+function sharedBatch(opts: { repo?: string; onlyShared?: boolean; policy?: string; committed?: boolean } = {}): { pd: string; code: string } {
+  const pd = opts.committed
+    ? fixtureWithShippedGitignore(UNITS, null, opts.policy ?? "strict")
+    : fixture(UNITS, CHECK, false, opts.repo ?? null, opts.policy ?? "strict");
   const code = opts.repo ? join(pd, opts.repo) : pd;
   ok(prepare(pd, UNITS));
   UNITS.forEach((unit, index) => {
