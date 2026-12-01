@@ -21,9 +21,9 @@
 //                      never artifact/contribution/question/memory bodies)
 //
 // Packaging is best-effort and dependency-free: the canonical directory is the
-// contract; a `.tar.gz` is produced when a system `tar` is available, else the
-// directory is retained with manual-share instructions. No bespoke tar writer,
-// no archive parser, no new package dependency.
+// contract; a `.tar.gz` of it is written with AI-DLC's own tar writer
+// (aidlc-archive.ts), else the directory is retained with manual-share
+// instructions. No new package dependency.
 //
 // SAFETY: redaction runs before any file is written. Home → ~, project root →
 // <project>, intent/unit ids → stable short hashes, and every emitted string is
@@ -76,6 +76,7 @@ import {
 import { SECRET_SHAPES } from "./aidlc-audit.ts";
 import { aidlcToolInvocation, entrySkillInvocation, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
+import { type ArchiveEntry, createTarGz } from "./aidlc-archive.ts";
 
 // The bundle format version — bumped when the report/manifest/evidence SHAPE
 // changes so a maintainer reading an old bundle knows what to expect.
@@ -121,6 +122,7 @@ export interface LegacyDoctorResult {
   fix?: string;
   id?: string;
   severity?: Severity | "warn";
+  exportLabel?: string;
 }
 
 // Derive a stable, slug-shaped finding id from a legacy label. The label's
@@ -136,8 +138,9 @@ export function findingIdFromLabel(label: string): string {
 }
 
 // Lift a live row into the shared model. Explicit id/severity win; legacy rows
-// derive them from pass/label. A recovery-bypass remedy (names an AIDLC_DISABLE_*
-// env or "archive your workspace") is never safe to automate.
+// derive them from pass/label; a row's exportLabel replaces its label as the
+// summary. A recovery-bypass remedy (names an AIDLC_DISABLE_* env or "archive
+// your workspace") is never safe to automate.
 export function adaptLegacyResult(r: LegacyDoctorResult): DoctorFinding {
   const advisory = /\(advisory\)/i.test(r.label);
   const explicit: Severity | undefined =
@@ -148,7 +151,7 @@ export function adaptLegacyResult(r: LegacyDoctorResult): DoctorFinding {
   return {
     id: r.id ?? findingIdFromLabel(r.label),
     severity,
-    summary: r.label,
+    summary: r.exportLabel ?? r.label,
     evidence: {},
     remedy,
     safeToAutomate: !isRecoveryBypass(remedy),
@@ -1358,7 +1361,7 @@ export function buildBundle(
   writeBundleDir(bundleDir, staged);
 
   // Best-effort archive.
-  const { archivePath, manualShareNote } = tryArchive(bundleDir, outParentDir, tsToken, intentHash);
+  const { archivePath, manualShareNote } = tryArchive(bundleDir, outParentDir, tsToken, intentHash, staged);
 
   return { bundleDir, archivePath, findings, manualShareNote };
 }
@@ -1481,38 +1484,42 @@ function writeBundleDir(bundleDir: string, staged: StagedFile[]): void {
   }
 }
 
-// --- archive (best-effort, dependency-free) --------------------------------
+// --- archive ---------------------------------------------------------------
 
-// Package the canonical dir as a .tar.gz using the system tar (present on
-// macOS/Linux, and Windows 10+ ships bsdtar). No bespoke tar writer, no
-// package dependency. On any failure the directory is retained and a manual-
-// share note is returned instead.
+// Package the canonical dir as a .tar.gz with AI-DLC's own tar writer, so no
+// system tar is needed and no entry carries the OS account's user or group
+// name (a system tar writes both into every header). Entries are owner-only
+// (folders 0700, files 0600). On any failure the directory is retained and a
+// manual-share note is returned instead.
 function tryArchive(
   bundleDir: string,
   outParentDir: string,
   tsToken: string,
   intentHash: string,
+  staged: readonly StagedFile[],
 ): { archivePath: string | null; manualShareNote: string | null } {
   const archiveName = `aidlc-diagnostic-report-${tsToken}-${intentHash}.tar.gz`;
   const archivePath = join(outParentDir, archiveName);
   try {
     const dirName = basename(bundleDir);
-    const res = Bun.spawnSync(["tar", "-czf", archivePath, "-C", outParentDir, dirName], {
-      env: process.env,
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    if (res.exitCode === 0 && existsSync(archivePath)) {
-      tryChmod(archivePath, 0o600);
-      return { archivePath, manualShareNote: null };
+    const dirs = new Set<string>([dirName]);
+    const entries: ArchiveEntry[] = [];
+    for (const f of staged) {
+      const parts = [dirName, ...f.relPath.split(/[\\/]/)];
+      for (let i = 2; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+      entries.push({ path: parts.join("/"), type: "file", mode: 0o600, data: Buffer.from(f.content, "utf-8") });
     }
+    for (const dir of dirs) entries.push({ path: dir, type: "directory", mode: 0o700, data: Buffer.alloc(0) });
+    writeFileSync(archivePath, createTarGz(entries), { mode: 0o600 });
+    tryChmod(archivePath, 0o600);
+    return { archivePath, manualShareNote: null };
   } catch {
     // fall through to the directory-retained path
   }
   return {
     archivePath: null,
     manualShareNote:
-      `Archiving is unavailable on this system. The diagnostic report directory was kept at:\n  ${bundleDir}\n` +
+      `The archive could not be written. The diagnostic report directory was kept at:\n  ${bundleDir}\n` +
       `Compress it yourself (zip or tar) before sharing.`,
   };
 }

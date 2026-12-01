@@ -1,4 +1,4 @@
-// covers: function:frameworkMemorySeedDir
+// covers: function:frameworkMemorySeedDir, function:recompileForRuleFiles, function:ruleFilesNotHanded
 //
 // t-memory-seed — the ENGINE-ONLY-INSTALL self-heal (deterministic, no-LLM,
 // no-network). Pins the additive fallback that recovers a user who copies ONLY
@@ -24,6 +24,11 @@
 //       that exists.
 //   (e) THE ROOT FILES: starting work in a copy config never ran in adds
 //       AI-DLC's part of .gitignore after the team's own lines.
+//   (f) THE GRAPH: a copy whose stage graph names neither team.md nor
+//       project.md (as an earlier release's copy setup wrote it) names them for
+//       every stage once its first piece of work puts them in; a flat project
+//       from before the workspace layout gets both when its work moves in; a
+//       project that already holds both is not compiled again there.
 //
 // MECHANISM. (a) imports frameworkMemorySeedDir in-process from the shipped dist
 // tree (the `none` floor for an exported lib fn). (b)/(c) SPAWN the real engine
@@ -42,6 +47,7 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  statSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -49,8 +55,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { copyChannelOmits, projectionFiles, walkFiles } from "../../core/tools/aidlc-distribution.ts";
 import { frameworkMemorySeedDir } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -185,4 +192,78 @@ describe("t-memory-seed engine-only-install self-heal", () => {
       `node_modules\n.env.local\n\n# BEGIN AI-DLC:gitignore\n${block.trim()}\n# END AI-DLC:gitignore\n`,
     );
   });
+
+  // === (f) THE GRAPH ONCE THE TEAM'S FILES ARRIVE =============================
+  test("f: a copy whose graph names neither team file names them for every stage after its first piece of work", () => {
+    const proj = copyOfRuntime("graph-before");
+    const graph = join(proj, ".claude", "tools", "data", "stage-graph.json");
+    const stages = JSON.parse(readFileSync(graph, "utf-8")) as Array<{ rules_in_context?: Array<{ path: string }> }>;
+    for (const stage of stages) {
+      stage.rules_in_context = (stage.rules_in_context ?? []).filter((rule) => !/\/memory\/(team|project)\.md$/.test(rule.path));
+    }
+    writeFileSync(graph, `${JSON.stringify(stages, null, 2)}\n`);
+    expect(namingStages(proj, "team.md")).toBe(0);
+    const created = ownEngine(proj, ["intent", "create", "--scope", "mvp"]);
+    expect(created.status, created.out).toBe(0);
+    for (const name of ["team.md", "project.md"]) {
+      expect(existsSync(join(proj, DEFAULT_MEMORY_REL, name)), name).toBe(true);
+      expect(namingStages(proj, name), name).toBe(namingStages(join(REPO_ROOT, "dist", "claude"), name));
+    }
+  });
+
+  test("f: a flat project from before the workspace layout, set up from the copy runtime, gets both files when its work moves in", () => {
+    const proj = copyOfRuntime("flat");
+    mkdirSync(join(proj, "aidlc-docs"), { recursive: true });
+    writeFileSync(join(proj, "aidlc-docs", "aidlc-state.md"), "- **Current Stage**: requirements-analysis\n- **Workflow**: Build Auth Service\n");
+    const created = ownEngine(proj, ["intent", "create", "--scope", "mvp"]);
+    expect(created.status, created.out).toBe(0);
+    expect(created.out).toContain("Migrated flat workspace into intent");
+    for (const name of ["team.md", "project.md"]) {
+      expect(readFileSync(join(proj, DEFAULT_MEMORY_REL, name), "utf-8"), name).toBe(readFileSync(join(BUNDLED_SEED, name), "utf-8"));
+    }
+  });
+
+  test("f: a project that already holds team.md and project.md keeps its graph file as it is at its first piece of work", () => {
+    const proj = mkTemp("graph-kept");
+    cpSync(join(REPO_ROOT, "dist", "claude"), proj, { recursive: true });
+    const graph = join(proj, ".claude", "tools", "data", "stage-graph.json");
+    const before = { bytes: readFileSync(graph, "utf-8"), mtime: statSync(graph).mtimeMs };
+    const created = ownEngine(proj, ["intent", "create", "--scope", "mvp"]);
+    expect(created.status, created.out).toBe(0);
+    expect(readFileSync(graph, "utf-8")).toBe(before.bytes);
+    expect(statSync(graph).mtimeMs).toBe(before.mtime);
+  });
 });
+
+// The Claude Code copy runtime's files, as a person copies them into a project.
+function copyOfRuntime(tag: string): string {
+  const proj = mkTemp(tag);
+  const source = join(REPO_ROOT, "dist", "claude");
+  const omitted = copyChannelOmits(projectionFiles(source).descriptor);
+  for (const rel of walkFiles(source)) {
+    if (omitted.has(rel.replaceAll("\\", "/"))) continue;
+    mkdirSync(dirname(join(proj, rel)), { recursive: true });
+    cpSync(join(source, rel), join(proj, rel));
+  }
+  return proj;
+}
+
+// The project's own engine, as its hooks and the agent run it.
+function ownEngine(proj: string, args: string[]): { status: number; out: string } {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (/^(AIDLC_|CLAUDE|KIRO_|CODEX_)/.test(name)) delete env[name];
+  const res = spawnSync(BUN, [join(proj, ".claude", "tools", "aidlc.ts"), "engine", ...args], {
+    cwd: proj,
+    env,
+    encoding: "utf-8",
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  return { status: res.status ?? -1, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
+}
+
+// How many stages of the tree's stage graph name the memory file.
+function namingStages(root: string, name: string): number {
+  const graph = JSON.parse(readFileSync(join(root, ".claude", "tools", "data", "stage-graph.json"), "utf-8")) as
+    Array<{ rules_in_context?: Array<{ path: string }> }>;
+  return graph.filter((stage) => (stage.rules_in_context ?? []).some((rule) => rule.path.endsWith(`/memory/${name}`))).length;
+}

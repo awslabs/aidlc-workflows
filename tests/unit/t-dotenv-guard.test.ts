@@ -531,9 +531,10 @@ describe("t-dotenv-guard: a Bun run in a folder whose .env writes names with a c
   });
 });
 
-// The aidlc executable runs a script as Bun when BUN_BE_BUN is set (the issue-report skill's own fallback on a
-// native install), and Bun then loads the folder's .env files like any Bun run; the compiled engine's own run never
-// does. A stand-in built the way the native release is, run in a folder whose .env names an AI-DLC setting.
+// The aidlc executable runs a script as Bun when BUN_BE_BUN is set (a native plugin script, and the issue-report
+// skill's fallback in a project set up by an earlier release), and Bun then loads the folder's .env files like any
+// Bun run; the compiled engine's own run never does. A stand-in built the way the native release is, run in a folder
+// whose .env names an AI-DLC setting.
 describe("t-dotenv-guard: a script the aidlc executable runs as Bun", () => {
   test("is read as having loaded the folder's .env files, so the names are dropped; with --no-env-file nothing loads", () => {
     const root = createTestProject();

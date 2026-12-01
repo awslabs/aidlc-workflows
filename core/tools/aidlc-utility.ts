@@ -115,6 +115,8 @@ import {
   loadScopeGrid,
   saveComposedScope,
   memoryDirFor,
+  recompileForRuleFiles,
+  ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
   stageGraphDrift,
   type GraphStage,
@@ -3129,6 +3131,9 @@ export type DoctorCheck = {
   severity?: "warn";
   label: string;
   fix?: string;
+  // The label the shared `doctor --export` report carries instead, for a row
+  // whose live label names something outside this project.
+  exportLabel?: string;
 };
 
 type DoctorParkedAttempt = {
@@ -4391,12 +4396,14 @@ export async function collectDoctorReport(
 
     const pinsPath = join(installRoot(), "pins.json");
     let stalePins: string[] = [];
+    let malformedPins = false;
     try {
       const pins = existsSync(pinsPath)
         ? JSON.parse(readFileSync(pinsPath, "utf-8")) as Record<string, unknown>
         : {};
       stalePins = Object.keys(pins).filter((path) => !existsSync(path)).sort();
     } catch {
+      malformedPins = true;
       stalePins = ["<malformed pins.json>"];
     }
     results.push({
@@ -4406,6 +4413,11 @@ export async function collectDoctorReport(
         ? "Project pin registry: no stale registrations"
         : `Project pin registry: stale registrations: ${stalePins.join(", ")}`,
       fix: "run a pinned command from the moved project to self-heal its registration",
+      // The registrations are other projects on this machine: the shared
+      // report counts them and leaves their folders out.
+      ...(stalePins.length > 0 && !malformedPins
+        ? { exportLabel: `Project pin registry: ${stalePins.length} stale registration(s)` }
+        : {}),
     });
 
     if (compiled) {
@@ -7040,6 +7052,25 @@ export async function collectDoctorReport(
     });
   }
 
+  // A rule file in the project that some stages are not handed, because the
+  // graph was compiled before the file was there. Its own try: loadRules throws
+  // on a rule file it cannot read, which the "Rule drift" row already reports.
+  try {
+    const names = ruleFilesNotHanded().map(({ path }) => path.slice(path.indexOf("/memory/") + "/memory/".length));
+    if (names.length > 0) {
+      const one = names.length === 1;
+      const files = one ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+      results.push({
+        pass: true,
+        severity: "warn",
+        label: `Some of AI-DLC's stages are working without ${files} (in aidlc/spaces/default/memory/), so the work in those stages won't follow the rules in ${one ? "it" : "them"}: AI-DLC has not picked ${one ? "it" : "them"} up since ${one ? "it was" : "they were"} added.`,
+        fix: `run \`${aidlcToolInvocation("graph")} compile\` in this project's folder; from the next stage on, the work follows ${one ? "it" : "them"}.`,
+      });
+    }
+  } catch {
+    // No row: the "Rule drift" row says what could not be read.
+  }
+
   // Scope validation — run validateScope over all 11 scopes, tally errors
   // and advisories. Repo-level setup check, not workflow-state.
   try {
@@ -8253,6 +8284,37 @@ function phasesWithExecuteStages(plan: Record<string, "EXECUTE" | "SKIP">): Set<
   );
 }
 
+// The default space's memory at the project's first piece of work: the whole
+// seed for an engine-only install, the team's files for a copy (see
+// ensureWorkspaceDirs).
+function seedDefaultMemory(projectDir: string): void {
+  const defaultMemory = memoryDirFor(projectDir, DEFAULT_SPACE);
+  const seed = frameworkMemorySeedDir();
+  let delivered = false;
+  if (!existsSync(defaultMemory)) {
+    if (existsSync(seed)) {
+      cpSync(seed, defaultMemory, { recursive: true });
+      delivered = true;
+    }
+  } else {
+    // A copy-channel runtime leaves the team's memory files out so a copy never
+    // replaces them; a fresh copy gets each here, only if it is missing.
+    for (const name of TEAM_MEMORY_FILES) {
+      const source = join(seed, name);
+      if (!existsSync(source)) continue;
+      try {
+        copyFileSync(source, join(defaultMemory, name), fsConstants.COPYFILE_EXCL);
+        delivered = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+  }
+  // A graph compiled while the project held neither team file names neither:
+  // compile it again.
+  if (delivered) recompileForRuleFiles(projectDir);
+}
+
 // Ensure the dirs a workflow writes into exist. Idempotent ensure-exists (SEED
 // ships the shell). Creates the active intent's record dir plus a per-phase
 // artifact dir for each phase the SCOPE RUNS, plus the SPACE-level CodeKB
@@ -8306,23 +8368,7 @@ function ensureWorkspaceDirs(
   // committed default tree never churns (preserving the "default tree never
   // churns" invariant). This is a deliberate, GUARDED exception to the
   // "never SEED" rule the rest of this function follows.
-  const defaultMemory = memoryDirFor(projectDir, DEFAULT_SPACE);
-  const seed = frameworkMemorySeedDir();
-  if (!existsSync(defaultMemory)) {
-    if (existsSync(seed)) cpSync(seed, defaultMemory, { recursive: true });
-  } else {
-    // A copy-channel runtime leaves the team's memory files out so a copy never
-    // replaces them; a fresh copy gets each here, only if it is missing.
-    for (const name of TEAM_MEMORY_FILES) {
-      const source = join(seed, name);
-      if (!existsSync(source)) continue;
-      try {
-        copyFileSync(source, join(defaultMemory, name), fsConstants.COPYFILE_EXCL);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
-  }
+  seedDefaultMemory(projectDir);
   // A copy that config never ran in gets AI-DLC's part of .gitignore and
   // AGENTS.md, after the team's own content.
   addRootBlocks(projectDir);
@@ -8725,6 +8771,8 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     }
     const migration = migrateFlatLayout(projectDir);
     if (migration) {
+      // The moved work is this project's first piece of work.
+      seedDefaultMemory(projectDir);
       if (initialSelection.sessionId) {
         writeSessionBinding(
           projectDir,

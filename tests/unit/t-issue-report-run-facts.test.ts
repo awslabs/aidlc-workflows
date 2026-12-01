@@ -84,6 +84,61 @@ console.log(JSON.stringify({ reportSessions: s?.reportSessions, reports: local.p
   expect(JSON.parse(r.stdout)).toEqual({ reportSessions: 1, reports: [true, true] });
 });
 
+// Each step of the report is AI-DLC's own command, `aidlc engine issue-report <step>`: a session that ran one made this
+// report, and that command is not the run's own engine work, so a session that only made the report held no run.
+test("a Copilot CLI session that made this report with AI-DLC's own command is the report, and ran no AI-DLC before it", () => {
+  const home = mkdtempSync(join(tmpdir(), "copilot-engine-report-"));
+  const project = join(home, "proj");
+  mkdirSync(project);
+  const sess = join(home, ".copilot", "session-state", "s1");
+  mkdirSync(sess, { recursive: true });
+  writeFileSync(join(sess, "workspace.yaml"), `cwd: ${project}\n`);
+  const run = (min: number, command: string) => ({ type: "tool.execution_start", timestamp: at(min), data: { arguments: { command } } });
+  const events = [
+    { type: "user.message", timestamp: at(1), data: { content: "make an issue report" } },
+    run(2, `aidlc engine issue-report collect --project "${project}"`),
+    { type: "user.message", timestamp: at(3), data: { content: "also hide the bank" } },
+    run(4, "& \"C:\\Users\\me\\AppData\\Local\\aidlc\\versions\\2.11.5\\aidlc.exe\" engine issue-report hide --out \"x\""),
+  ];
+  writeFileSync(join(sess, "events.jsonl"), events.map((e) => JSON.stringify(e)).join("\n"));
+  // Bun reads HOME once at start, so the reader runs in a child with the fixture as its home.
+  const code = `const { copilotCli } = await import(${JSON.stringify(resolve(import.meta.dir, "../../core/skills/aidlc-issue-report/scripts/lib-transcripts.ts"))});
+const local = { prompts: [], refusals: [], errors: [] };
+const s = copilotCli(${JSON.stringify(project)}, ${Date.parse(at(0)) - 3_600_000}, ${Date.parse(at(59))}, local);
+console.log(JSON.stringify({ reportSessions: s?.reportSessions, mixed: s?.mixedSessions, reports: local.prompts.map((p) => !!p.report) }));`;
+  const r = spawnSync(process.execPath, ["-e", code], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+  expect(JSON.parse(r.stdout)).toEqual({ reportSessions: 1, mixed: 0, reports: [true, true] });
+});
+
+test("a Kiro CLI v2 session that made this report with AI-DLC's own command is the report; it held the run only when it drove AI-DLC first", () => {
+  const home = mkdtempSync(join(tmpdir(), "kiro-v2-engine-report-"));
+  const project = join(home, "proj");
+  mkdirSync(project);
+  const dir = join(home, ".kiro", "sessions", "cli");
+  mkdirSync(dir, { recursive: true });
+  const tool = (command: string) => ({ kind: "AssistantMessage", data: { content: [{ kind: "toolUse", command }] } });
+  const session = (name: string, lines: unknown[]) => {
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify({ cwd: project, updated_at: at(30) }));
+    writeFileSync(join(dir, `${name}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n"));
+  };
+  session("s1", [
+    { kind: "Prompt", data: { content: "start the feature" } },
+    tool("aidlc engine orchestrate next"),
+    { kind: "Prompt", data: { content: "make an issue report" } },
+    tool("aidlc engine issue-report collect --project ."),
+  ]);
+  session("s2", [
+    { kind: "Prompt", data: { content: "make an issue report" } },
+    tool("aidlc engine issue-report collect --project ."),
+    tool("bun --config=.kiro/tools/aidlc-bunfig.toml --no-env-file .kiro/tools/aidlc.ts engine issue-report check --out x"),
+  ]);
+  const code = `const { kiroV2 } = await import(${JSON.stringify(resolve(import.meta.dir, "../../core/skills/aidlc-issue-report/scripts/lib-transcripts.ts"))});
+const s = kiroV2(${JSON.stringify(project)}, 0, ${Date.parse(at(59))}, { prompts: [], refusals: [], errors: [] });
+console.log(JSON.stringify({ sessions: s?.sessions, reportSessions: s?.reportSessions, mixed: s?.mixedSessions }));`;
+  const r = spawnSync(process.execPath, ["-e", code], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+  expect(JSON.parse(r.stdout)).toEqual({ sessions: 2, reportSessions: 2, mixed: 1 });
+});
+
 test("an audit record written with Windows line ends is read", async () => {
   const { readAudit } = await import("../../core/skills/aidlc-issue-report/scripts/lib-audit.ts");
   const project = mkdtempSync(join(tmpdir(), "crlf-"));

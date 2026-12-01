@@ -992,6 +992,34 @@ describe("t148 dist/kiro file structure", () => {
     }
   });
 
+  // An answer on the line meets the same ask as a request, so the SKILL's
+  // answer-file instruction names every form the rule asks about.
+  test("the Kiro IDE conductor records an answer that would ask through the answer file", () => {
+    const FILE = ".aidlc-engine/answer-text/answer.txt";
+    const named = (form: string): string =>
+      form === "`" ? "a backtick" : form === "\\n" ? "a line break" : `\`${form}\``;
+    for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
+      const dir = join(REPO_ROOT, tree, "kiro-ide", ".kiro");
+      const fm = frontmatter(join(dir, "agents", "aidlc-aidlc.md"));
+      for (const form of RISKY_SHELL_FORMS.map((f) => (f === "\\n" ? "\n" : f))) {
+        const command = `${invoke} engine log answer --stage requirements-analysis --details 'keep a${form}b'`;
+        expect(kiroShellEffect(fm, command), `${tree} conductor: ${JSON.stringify(command)}`).toBe("ask");
+      }
+      const fromFile = `${invoke} engine log answer --stage requirements-analysis --details-file ${FILE}`;
+      expect(kiroShellEffect(fm, fromFile), `${tree} conductor: ${fromFile}`).toBe("allow");
+      const skill = readConductorSurface(join(dir, "skills", "aidlc", "SKILL.md"));
+      const start = skill.indexOf("An answer whose text holds any of ");
+      expect(start, `${tree} SKILL`).toBeGreaterThan(-1);
+      const end = skill.indexOf("When they ask for a review of a stage", start);
+      expect(end, `${tree} SKILL`).toBeGreaterThan(start);
+      const passage = skill.slice(start, end);
+      expect(passage, `${tree} SKILL`).toContain(`pass \`--details-file ${FILE}\``);
+      for (const form of RISKY_SHELL_FORMS) {
+        expect(passage, `${tree} SKILL answer-file instruction: ${form}`).toContain(named(form));
+      }
+    }
+  });
+
   // Kiro asks about a git command the person has not allowed; AI-DLC's own
   // lookup, which the SKILL names for a Unit's source-manifest.json, asks nothing.
   test("the Kiro IDE conductor checks a Unit's changed files with AI-DLC, a command it runs without asking", () => {

@@ -720,6 +720,41 @@ describe("t241 OpenCode adapter command boundary and transition filter", () => {
     }
   });
 
+  // The issue report's skill runs each step as one AI-DLC command, and its lines are run as written: with no shell
+  // set, opencode runs them in cmd.exe on Windows and /bin/sh elsewhere.
+  test("each step of the issue report, as the opencode skill writes it, passes in every shell opencode runs it in", async () => {
+    const root = freshProject();
+    const adapterWith = async (shell: string | null, platform: NodeJS.Platform) => {
+      const { client } = fakeClient();
+      const adapter = await createAdapter({
+        client: { ...client, config: { get: async () => ({ data: shell === null ? {} : { shell } }) } },
+        directory: root,
+        aidlcEntrypoints: new Set([...TEST_ENTRYPOINTS, "tools/aidlc.ts"]),
+        aidlcCommand: TEST_AIDLC_COMMAND,
+        platform,
+      });
+      return (callID: string, command: string) =>
+        adapter["tool.execute.before"]({ tool: "bash", sessionID: "main", callID }, { args: { command } });
+    };
+    for (const dist of ["dist-release", "dist"]) {
+      const skill = readFileSync(join(REPO_ROOT, dist, "opencode", ".aidlc", "skills", "aidlc-issue-report", "SKILL.md"), "utf-8");
+      // Each command line of its code blocks, filled in as the skill says (a report folder's name is the last part of
+      // the folder a step printed).
+      const lines = skill.split(/\r?\n/).filter((line) => / engine issue-report /.test(line) && !line.includes("`"))
+        .map((line) => line
+          .replace(" [--since <ISO>] [--until <ISO>]", " --since 2026-10-17T08:00:00Z")
+          .replace(/<[^>]+>/g, (placeholder) => (placeholder === "<key>" ? "opencode" : "20261130-101010")));
+      expect(lines.length, dist).toBe(9);
+      for (const [shell, platform] of [[null, "win32"], ["cmd.exe", "win32"], ["powershell", "win32"], ["pwsh", "win32"], [null, "linux"]] as const) {
+        const invoke = await adapterWith(shell, platform);
+        for (const [i, command] of lines.entries()) {
+          const answer = await invoke(`${dist}-${shell}-${platform}-${i}`, command).then(() => "passes", (error: Error) => error.message);
+          expect([`${dist} ${shell ?? "no shell"} ${platform}: ${command}`, answer]).toEqual([`${dist} ${shell ?? "no shell"} ${platform}: ${command}`, "passes"]);
+        }
+      }
+    }
+  });
+
   // On Windows the native install's `aidlc` is aidlc.cmd, which Windows starts
   // only through cmd.exe: a hook started as a bare `aidlc` failed with ENOENT,
   // the plugin went on as if it had run, and no hook ever ran (measured on
