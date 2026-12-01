@@ -2759,8 +2759,9 @@ in `notices`. Under strict, what the person's own git (a pre-commit hook, a
 filter) did to a Unit's files as they landed is not such a change: the landing
 told the person once, and the batch stays ready. The same holds for a fix staged
 for a landing their hook refused, and for a file their hook changed and left
-uncommitted. Only a change made to those files after the landing makes the
-batch unready. Resolve `errors`
+uncommitted. A change made to those files after the landing still makes the
+batch unready, and so does a file settled by hand when the landing clashed, or
+one git merged from both sides. Resolve `errors`
 rather than rebuilding the whole batch or inventing a pass. Re-run `next` after
 approval or rejection; a batch approval is not whole-stage
 approval. Later completion-only stage directives settle bookkeeping without

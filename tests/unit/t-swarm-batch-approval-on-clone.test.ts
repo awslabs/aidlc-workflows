@@ -17,14 +17,18 @@
 // With the reviewed commit here, under strict, a Unit's files as its own landing
 // left them count as checked: what the person's own Git did to them as they landed
 // (a pre-commit hook that stages its change, or leaves it unstaged), and a fix
-// staged after their hook refused the landing, are asked about with Approve and
-// Request Changes, and the approval holds when the Guard Policy changes after it.
-// The listing the landing kept is read, or its commit where that listing is not on
-// the machine. A change after the landing still sends the batch back, and so
-// does a clash combined by hand that changes a file an earlier Unit landed: the
-// earlier Unit's files no longer match its own landing, while the Unit that
-// clashed lands as it was combined. Relaxed and off keep such a change with its
-// line, as before.
+// staged after their hook refused the landing (an edit made then and left unstaged
+// too), are asked about with Approve and Request Changes, and the approval holds
+// when the Guard Policy changes after it (and after Git prunes the reviewed
+// commit, where the hook left its change unstaged). The listing the landing kept
+// is read, or its commit where that listing is not on the machine. A change after
+// the landing still sends the batch back, and so does a landing whose clash was
+// settled by hand (its entry names those files under Settled by hand), against an
+// earlier Unit or a change the person asked for on main, as a squash or a merge,
+// in one repository or several, under Continue automatically too; so does a file
+// Git merged from both sides, an entry written before Settled by hand was, and a
+// Unit whose landing changed more than the 20 files an entry names. Relaxed and
+// off keep such a change with its line, as before.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -538,7 +542,7 @@ describe("under strict, a Unit's files as its own landing left them were checked
     expect(status(relaxed)).toMatchObject({ ready: true, approved: true, fingerprint: relaxedApproval.fingerprint });
   });
 
-  test("a clash you combined by hand in a file an earlier Unit landed sends the batch back for that earlier Unit alone", () => {
+  test("a clash you combined by hand sends the batch back, for the earlier Unit whose file it changed and for the Unit that clashed", () => {
     const pd = fixture(UNITS, CHECK, false, null, "strict");
     ok(prepare(pd, UNITS));
     UNITS.forEach((unit, index) => {
@@ -553,8 +557,11 @@ describe("under strict, a Unit's files as its own landing left them were checked
     writeFileSync(join(pd, "src", "shared.ts"), "export const shared = 2;\nexport const sharedBeta = 3;\n");
     git(pd, ["add", "src/shared.ts"]);
     ok(land(pd, "beta"));
+    const row = readAuditShardEvents(pd).filter((event) => event.event === "SWARM_SOURCE_MERGED" &&
+      auditBlockField(event.block, "Unit name") === "beta").at(-1)!;
+    expect(auditBlockField(row.block, "Settled by hand")).toBe("src/shared.ts");
     const read = status(pd);
-    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true, errors: [DRIFT] });
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true, errors: [DRIFT, BETA_DRIFT] });
   });
 });
 

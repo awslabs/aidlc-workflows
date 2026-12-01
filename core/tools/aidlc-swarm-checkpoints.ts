@@ -319,17 +319,33 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         const files = left ?? (at?.ok ? project(at.listing) : null);
         return files && unitSourceFingerprint(files, parentClaims, manifest.rawBytesSha256);
       };
-      if (source !== checked && !acceptsChanges && asLanded() === source) source = checked;
+      // And only where that landing settled nothing by hand and names each
+      // file that differs: a clash settled by hand, a file git merged from
+      // both sides, and an entry from before Settled by hand was written read
+      // as before. Landed changes is the landing's display list:
+      // renderLandedPaths in aidlc-worktree.ts owns its ", " separator and
+      // its cut at 20 names, past which no file can be told apart.
+      const namedByTheirGit = (paths: readonly string[]): boolean => {
+        const block = merged?.block;
+        if (!block || auditBlockField(block, "Settled by hand") !== "-") return false;
+        const named = auditBlockField(block, "Landed changes");
+        if (!named || / \+\d+ more$/.test(named)) return false;
+        const names = new Set(named.split(", "));
+        return paths.every((path) => names.has(path));
+      };
       if (source !== checked) {
         const claimed = (from: ReadonlyMap<string, string>) =>
           new Map([...from].filter(([key]) => sourceClaimCovers(key, parentClaims)));
         const paths = sourceListingChangedPaths(claimed(projected), claimed(listing));
-        changedAfterCheck(unit, `${unit}: claimed source differs from the verified native Source Commit`, {
-          changed: paths, recorded: checked, current: source,
-          notice: `Files from the ${unitPlainName(unit)} Unit changed after its batch was checked: ${renderChangedPaths(paths)}. Kept them.`,
-        });
-        // Kept: the batch stays bound to the source it was checked with.
-        if (acceptsChanges) source = checked;
+        if (!acceptsChanges && asLanded() === source && namedByTheirGit(paths)) source = checked;
+        else {
+          changedAfterCheck(unit, `${unit}: claimed source differs from the verified native Source Commit`, {
+            changed: paths, recorded: checked, current: source,
+            notice: `Files from the ${unitPlainName(unit)} Unit changed after its batch was checked: ${renderChangedPaths(paths)}. Kept them.`,
+          });
+          // Kept: the batch stays bound to the source it was checked with.
+          if (acceptsChanges) source = checked;
+        }
       }
     } catch (error) {
       errors.push(`${unit}: ${error instanceof Error ? error.message : String(error)}`);
