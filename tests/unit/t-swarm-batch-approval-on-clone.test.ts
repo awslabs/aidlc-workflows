@@ -28,13 +28,13 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
-  auditBlockField, constructionCheckpointGaps, findStageBySlug, readAuditShardEvents, recordDir,
+  auditBlockField, boltSlugForUnit, constructionCheckpointGaps, findStageBySlug, readAuditShardEvents, recordDir,
   workspaceSourceListing, writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { resolveSwarmCheckpoint } from "../../dist/claude/.claude/tools/aidlc-swarm-checkpoints.ts";
@@ -43,7 +43,7 @@ import {
   seedAidlcMemory, seedBoltDagBatches, seededStateFile, setupWorktreeFixture,
 } from "../harness/fixtures.ts";
 import {
-  approvePlan, CHECK, cleanupCheckpointFixtures, fixture, fixtureWithShippedGitignore, git, humanChoice,
+  approvePlan, CHECK, cleanupCheckpointFixtures, fixture, fixtureWithShippedGitignore, fixtureWithSource, git, humanChoice,
   ISOLATED_GIT_ENV, nextDirective, plan, prepare, projects, publish, recordCommand, reviewRevisedSource,
   runCheckpointTool, STAGE, swarm, writeUnitSource, wt,
 } from "../harness/swarm-checkpoint.ts";
@@ -555,6 +555,251 @@ describe("under strict, a Unit's files as its own landing left them were checked
     ok(land(pd, "beta"));
     const read = status(pd);
     expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true, errors: [DRIFT] });
+  });
+});
+
+const BETA_DRIFT = "beta: claimed source differs from the verified native Source Commit";
+const SETTLED = "settled by hand against what was already on main.";
+// The chat the person types in, as the host names it to a hook and to the commands the agent runs.
+const CHAT = { ...ISOLATED_GIT_ENV, AIDLC_UNATTENDED: "0", AIDLC_SESSION_OVERRIDE: "batch", AIDLC_SESSION_OVERRIDE_SOURCE: "payload" };
+
+function landAs(pd: string, unit: string, strategy = "squash"): Run {
+  return runCheckpointTool(pd, "tools/aidlc-worktree.ts", [
+    "merge", "--slug", boltSlugForUnit(unit), "--target", "main", "--strategy", strategy, "--project-dir", pd,
+  ], undefined, CHAT);
+}
+
+// The person types `prompt` in this chat; the id of the message the hook kept.
+function says(pd: string, prompt: string): string {
+  ok(runCheckpointTool(pd, "tools/aidlc.ts", ["engine", "hook", "record-human-turn"], {
+    hook_event_name: "UserPromptSubmit", session_id: "batch", prompt,
+  }, CHAT));
+  return auditBlockField(readAuditShardEvents(pd).filter((row) => row.event === "HUMAN_TURN").at(-1)!.block, "Message Id")!;
+}
+
+// The person asks for a change to `file` on main while the Units are built,
+// makes it and commits it.
+function theirChangeOnMain(pd: string, file: string, content: string): void {
+  const asked = says(pd, `also change ${file}`);
+  ok(runCheckpointTool(pd, "tools/aidlc-swarm.ts", ["allow-change", file, "--message", asked, "--project-dir", pd], undefined, CHAT));
+  writeFileSync(join(pd, file), content);
+  git(pd, ["add", file]);
+  git(pd, [...ID, "commit", "-qm", `change ${file}`]);
+}
+
+// The person chose Continue automatically: the state says so and their grant is the latest on record.
+function continueAutomatically(pd: string): void {
+  const path = seededStateFile(pd);
+  writeFileSync(path, readFileSync(path, "utf-8").replace(
+    "- **Construction Autonomy Mode**: gated", "- **Construction Autonomy Mode**: autonomous",
+  ));
+  appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, pd);
+}
+
+// alpha and beta built side by side under strict, both writing src/shared.ts,
+// and alpha its own file too unless `onlyShared`.
+function sharedBatch(opts: { repo?: string; onlyShared?: boolean } = {}): { pd: string; code: string } {
+  const pd = fixture(UNITS, CHECK, false, opts.repo ?? null, "strict");
+  const code = opts.repo ? join(pd, opts.repo) : pd;
+  ok(prepare(pd, UNITS));
+  UNITS.forEach((unit, index) => {
+    if (!opts.onlyShared) writeUnitSource(pd, unit, index + 2);
+    writeFileSync(join(wt(pd, unit), "src", "shared.ts"), `export const shared = ${index + 2};\n`);
+    if (opts.repo) copyDocuments(pd, unit);
+    ok(swarm(pd, ["check", unit]));
+    reviewRevisedSource(pd, unit, opts.onlyShared ? ["src/shared.ts"] : [`src/${unit}.ts`, "src/shared.ts"]);
+  });
+  ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+  return { pd, code };
+}
+
+// beta's landing clashes on `file`; it is settled by hand to `content` and the
+// same merge finishes it, saying the settled line (under Continue automatically
+// the line waits for the person's next reply instead).
+function settled(pd: string, code: string, file: string, content: string, strategy = "squash", said = true): Run {
+  expect(JSON.parse(landAs(pd, "beta", strategy).out)).toMatchObject({ status: "conflict", conflict_files: [file] });
+  writeFileSync(join(code, file), content);
+  git(code, ["add", file]);
+  const landed = ok(landAs(pd, "beta", strategy));
+  if (said) expect(landed.out).toContain(SETTLED);
+  return landed;
+}
+
+// The batch goes back: not ready, the named error, and the question offers Request Changes alone.
+function sentBack(pd: string, error = BETA_DRIFT): void {
+  const read = status(pd);
+  expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true });
+  expect(read.errors).toContain(error);
+  ok(batchCommand(pd, "ask"));
+  expect(asked(pd)).toBe("Request Changes");
+}
+
+describe("under strict, a landing whose clash was settled by hand reads as before: the batch goes back", () => {
+  test("a clash with a change you asked for on main, settled by hand, sends the batch back", () => {
+    const pd = fixture(UNITS, CHECK, false, null, "strict");
+    ok(prepare(pd, UNITS));
+    writeUnitSource(pd, "alpha", 2);
+    writeUnitSource(pd, "beta", 3);
+    writeFileSync(join(wt(pd, "beta"), "README.md"), "seed, from beta\n");
+    for (const unit of UNITS) {
+      ok(swarm(pd, ["check", unit]));
+      reviewRevisedSource(pd, unit, unit === "beta" ? ["src/beta.ts", "README.md"] : ["src/alpha.ts"]);
+    }
+    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+    theirChangeOnMain(pd, "README.md", "seed, typo fixed\n");
+    ok(landAs(pd, "alpha"));
+    settled(pd, pd, "README.md", "seed, typo fixed, from beta\n");
+    sentBack(pd);
+  });
+
+  test("a clash with an earlier Unit, settled to its side as it stood, sends the batch back", () => {
+    const { pd, code } = sharedBatch();
+    ok(landAs(pd, "alpha"));
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n");
+    sentBack(pd);
+  });
+
+  test("under Continue automatically, a clash settled by hand is not approved by the agent", () => {
+    const { pd, code } = sharedBatch();
+    continueAutomatically(pd);
+    ok(landAs(pd, "alpha"));
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n", "squash", false);
+    expect(status(pd)).toMatchObject({ ready: false, human_required: false, send_back_only: true });
+    const refused = batchCommand(pd, "approve");
+    expect(refused.code).not.toBe(0);
+    expect(`${refused.out}${refused.err}`).toContain("Swarm checkpoint is not ready");
+  });
+
+  test("a clash settled away so the landing made no commit, where the commit under it changed only that file, sends the batch back", () => {
+    const { pd, code } = sharedBatch({ onlyShared: true });
+    ok(landAs(pd, "alpha"));
+    const before = git(code, ["rev-parse", "HEAD"]);
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n");
+    expect(git(code, ["rev-parse", "HEAD"])).toBe(before);
+    sentBack(pd);
+  });
+
+  test("a clash settled by hand, then refused by your hook and a fix staged, still sends the batch back", () => {
+    const { pd, code } = sharedBatch();
+    ok(landAs(pd, "alpha"));
+    formatOnCommit(code, "refuse", "src/shared.ts");
+    expect(JSON.parse(landAs(pd, "beta").out)).toMatchObject({ status: "conflict" });
+    writeFileSync(join(code, "src", "shared.ts"), "export const shared = 2;\nconsole.log('debug');\n");
+    git(code, ["add", "src/shared.ts"]);
+    expect(JSON.parse(landAs(pd, "beta").out)).toMatchObject({ status: "commit-refused" });
+    writeFileSync(join(code, "src", "shared.ts"), "export const shared = 2;\n");
+    git(code, ["add", "src/shared.ts"]);
+    ok(landAs(pd, "beta"));
+    sentBack(pd);
+  });
+
+  test("a clash settled by hand that your hook also changes still sends the batch back", () => {
+    const { pd, code } = sharedBatch();
+    ok(landAs(pd, "alpha"));
+    formatOnCommit(code, true, "src/shared.ts");
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n");
+    sentBack(pd);
+  });
+
+  test("a clash settled by hand in a merge landing sends the batch back", () => {
+    const { pd, code } = sharedBatch();
+    ok(landAs(pd, "alpha", "merge"));
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n", "merge");
+    sentBack(pd);
+  });
+
+  test("a clash settled by hand in a workspace of several repositories sends the batch back", () => {
+    const { pd, code } = sharedBatch({ repo: "repo-a" });
+    ok(landAs(pd, "alpha"));
+    settled(pd, code, "src/shared.ts", "export const shared = 2;\n");
+    sentBack(pd);
+  });
+
+  test("a file git merged by itself from both sides sends the batch back", () => {
+    const lines = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+    const pd = fixtureWithSource((code) => {
+      mkdirSync(join(code, "docs"), { recursive: true });
+      writeFileSync(join(code, "docs", "notes.md"), `${lines.join("\n")}\n`);
+    }, UNITS, "strict");
+    ok(prepare(pd, UNITS));
+    for (const [index, unit] of UNITS.entries()) writeUnitSource(pd, unit, index + 2);
+    writeFileSync(join(wt(pd, "beta"), "docs", "notes.md"), `${[...lines.slice(0, 7), "eight, from beta"].join("\n")}\n`);
+    for (const unit of UNITS) {
+      ok(swarm(pd, ["check", unit]));
+      reviewRevisedSource(pd, unit, unit === "beta" ? ["src/beta.ts", "docs/notes.md"] : ["src/alpha.ts"]);
+    }
+    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+    theirChangeOnMain(pd, "docs/notes.md", `${["one, from you", ...lines.slice(1)].join("\n")}\n`);
+    for (const unit of UNITS) ok(landAs(pd, unit));
+    expect(readFileSync(join(pd, "docs", "notes.md"), "utf-8")).toBe(`${["one, from you", ...lines.slice(1, 7), "eight, from beta"].join("\n")}\n`);
+    sentBack(pd);
+  });
+
+  test("an entry written before Settled by hand was reads as before: the batch goes back", () => {
+    const pd = built({ hook: true });
+    const audit = join(recordDir(pd)!, "audit");
+    for (const name of readdirSync(audit).filter((file) => file.endsWith(".md"))) {
+      const path = join(audit, name);
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/^\*\*Settled by hand\*\*: .*\r?\n/gm, ""));
+    }
+    sentBack(pd, DRIFT);
+  });
+
+  test("a landing that changed more than the 20 files an entry names reads as before: the batch goes back", () => {
+    const files = Array.from({ length: 21 }, (_, index) => `src/part${String(index + 1).padStart(2, "0")}.ts`);
+    const pd = fixture(UNITS, CHECK, false, null, "strict");
+    ok(prepare(pd, UNITS));
+    for (const file of files) writeFileSync(join(wt(pd, "alpha"), file), "export const part = 1;\n");
+    writeUnitSource(pd, "beta", 3);
+    for (const unit of UNITS) {
+      ok(swarm(pd, ["check", unit]));
+      reviewRevisedSource(pd, unit, unit === "alpha" ? files : ["src/beta.ts"]);
+    }
+    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+    mkdirSync(join(pd, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(pd, ".git", "hooks", "pre-commit"), [
+      "#!/bin/sh",
+      "for f in $(git diff --cached --name-only -- 'src/part*.ts'); do",
+      "  printf '// formatted\\n' >> \"$f\"",
+      "  git add -- \"$f\"",
+      "done", "",
+    ].join("\n"));
+    chmodSync(join(pd, ".git", "hooks", "pre-commit"), 0o755);
+    expect(ok(landAs(pd, "alpha")).out).toContain("Your pre-commit hook changed 21 files while landing Unit alpha:");
+    ok(landAs(pd, "beta"));
+    sentBack(pd, DRIFT);
+  });
+});
+
+describe("under strict, as a landing the person's own git changed", () => {
+  test("an approved batch whose hook left its change unstaged stays approved after Git prunes the reviewed commit", () => {
+    const pd = built({ hook: "unstaged" });
+    approvedByThem(pd);
+    const approval = status(pd);
+    prune(pd);
+    expect(status(pd)).toMatchObject({ ready: true, approved: true, fingerprint: approval.fingerprint });
+  });
+
+  test("an edit made after your hook refused the landing, and not staged, counts as checked as the landing left it", () => {
+    const pd = fixture(UNITS, CHECK, false, null, "strict");
+    ok(prepare(pd, UNITS));
+    writeFileSync(join(wt(pd, "alpha"), "src", "alpha.ts"), LOGGED);
+    writeUnitSource(pd, "beta", 3);
+    for (const unit of UNITS) {
+      ok(swarm(pd, ["check", unit]));
+      reviewRevisedSource(pd, unit);
+    }
+    ok(swarm(pd, ["finalize", "--batch", "1", "--units", UNITS.join(","), "--claimed", UNITS.join(",")]));
+    formatOnCommit(pd, "refuse");
+    expect(JSON.parse(land(pd, "alpha").out)).toMatchObject({ status: "commit-refused" });
+    writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 2;\n");
+    git(pd, ["add", "src/alpha.ts"]);
+    writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 2;\nexport const edited = true;\n");
+    expect(ok(land(pd, "alpha")).out).toContain("Landed Unit alpha with 1 file changed since your hook refused it: src/alpha.ts.");
+    ok(land(pd, "beta"));
+    expect(git(pd, ["status", "--porcelain", "--", "src"])).toBe("M src/alpha.ts");
+    expect(status(pd)).toMatchObject({ ready: true, send_back_only: false, errors: [] });
+    approvedByThem(pd);
   });
 });
 
