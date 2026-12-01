@@ -20,12 +20,15 @@
 // staged after their hook refused the landing, are asked about with Approve and
 // Request Changes, and the approval holds when the Guard Policy changes after it.
 // The listing the landing kept is read, or its commit where that listing is not on
-// the machine. A change after the landing, or a clash combined by hand, still
-// sends the batch back. Relaxed and off keep such a change with its line, as before.
+// the machine. A change after the landing still sends the batch back, and so
+// does a clash combined by hand that changes a file an earlier Unit landed: the
+// earlier Unit's files no longer match its own landing, while the Unit that
+// clashed lands as it was combined. Relaxed and off keep such a change with its
+// line, as before.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -435,7 +438,7 @@ function setPolicy(pd: string, value: string): void {
 }
 
 // AI-DLC's own copy of what alpha's landing left (its row's Source Listing),
-// moved out of the record as on a machine that lost it, or written over.
+// removed from the record as on a machine that lost it, or written over.
 function ownListing(pd: string): string {
   const row = readAuditShardEvents(pd).filter((event) => event.event === "SWARM_SOURCE_MERGED" &&
     auditBlockField(event.block, "Unit name") === "alpha").at(-1)!;
@@ -443,11 +446,6 @@ function ownListing(pd: string): string {
   return join(snapshots(pd), `baseline-${listing.slice(0, 12)}.tsv`);
 }
 
-function moveAside(path: string): void {
-  const aside = mkdtempSync(join(tmpdir(), "t-batch-aside-"));
-  projects.push(aside);
-  renameSync(path, join(aside, basename(path)));
-}
 
 describe("under strict, a Unit's files as its own landing left them were checked", () => {
   test("a file your pre-commit hook changed as the Unit landed: the hook's line once, then Approve and Request Changes, and your Approve approves the batch", () => {
@@ -488,7 +486,7 @@ describe("under strict, a Unit's files as its own landing left them were checked
 
   test("where the landing's own listing is not on this machine, or was written over, its commit answers", () => {
     const lost = built({ hook: true });
-    moveAside(ownListing(lost));
+    rmSync(ownListing(lost));
     expect(status(lost)).toMatchObject({ ready: true, errors: [] });
     approvedByThem(lost);
     const damaged = built({ hook: true });
@@ -502,7 +500,7 @@ describe("under strict, a Unit's files as its own landing left them were checked
     expect(landings.get(pd)![0].out).toContain("Your pre-commit hook changed 1 file while landing Unit alpha: repo-a/src/alpha.ts.");
     approvedByThem(pd);
     const lost = built({ repo: "repo-a", hook: true });
-    moveAside(ownListing(lost));
+    rmSync(ownListing(lost));
     expect(status(lost)).toMatchObject({ ready: true, errors: [] });
     approvedByThem(lost);
   });
@@ -540,7 +538,7 @@ describe("under strict, a Unit's files as its own landing left them were checked
     expect(status(relaxed)).toMatchObject({ ready: true, approved: true, fingerprint: relaxedApproval.fingerprint });
   });
 
-  test("a clash you combined by hand still sends the batch back", () => {
+  test("a clash you combined by hand in a file an earlier Unit landed sends the batch back for that earlier Unit alone", () => {
     const pd = fixture(UNITS, CHECK, false, null, "strict");
     ok(prepare(pd, UNITS));
     UNITS.forEach((unit, index) => {
@@ -556,8 +554,7 @@ describe("under strict, a Unit's files as its own landing left them were checked
     git(pd, ["add", "src/shared.ts"]);
     ok(land(pd, "beta"));
     const read = status(pd);
-    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true });
-    expect(read.errors).toContain(DRIFT);
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true, errors: [DRIFT] });
   });
 });
 
