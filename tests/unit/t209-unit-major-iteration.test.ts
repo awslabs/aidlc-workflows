@@ -876,7 +876,10 @@ describe("t209 opt-in unit-major construction design iteration", () => {
     const proj = seedProject();
     seedBoltDag(proj, ["alpha", "beta"]);
     const before = readFileSync(seededStateFile(proj), "utf-8");
+    const auditBefore = readAllAuditShards(proj);
 
+    // A later stage is not skipped by the report: it changes nothing and names
+    // the person's own skip and the step, never the Current Stage.
     const refused = runReport(proj, [
       "--stage",
       "infrastructure-design",
@@ -885,13 +888,16 @@ describe("t209 opt-in unit-major construction design iteration", () => {
       "--reason",
       SKIP_REASON,
     ]);
-    expect(refused.kind).toBe("error");
-    expect(refused.message).toContain('"functional-design"');
+    expect(refused.kind).toBe("print");
+    expect(refused.message).toMatch(/aidlc-orchestrate\.ts next --skip infrastructure-design`/);
+    expect(refused.message).toMatch(/aidlc-orchestrate\.ts next`/);
+    expect(refused.message).not.toContain("functional-design");
+    expect(refused.message).not.toContain("--result skipped");
     expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
+    expect(readAllAuditShards(proj)).toBe(auditBefore);
 
     // Stage-major directives also carry directive.unit, but here a skip always
     // covers every unit, so a --unit pin is refused before any change.
-    const auditBefore = readAllAuditShards(proj);
     const pinned = runReport(proj, [
       "--stage",
       "functional-design",

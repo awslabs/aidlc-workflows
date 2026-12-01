@@ -22977,6 +22977,27 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       });
       return;
     }
+    // With no walk beat, only Current Stage can be reported skipped. Any other
+    // stage is the person's to skip, through the plan change `next --skip`
+    // hands to (planChangeDirective, then recompose, which decide what a skip
+    // may do), so the report changes nothing and names both ways on. The
+    // words say a report sent again gets this same step, which tells an agent
+    // whose stage check fails again to do the step, and that only the person's
+    // own words in this chat are their ask: the plan change records the skip in
+    // their name, so a team rule or the agent's reading must not stand for it.
+    if (slug !== currentSlug) {
+      const perUnit = Boolean(unit) && node.phase === "construction" && isPerUnit(node);
+      const orchestrate = aidlcToolInvocation("orchestrate");
+      emit(printDirective(
+        `Nothing was skipped: this report cannot skip "${slug}" at this point` +
+          `${perUnit ? ", for one unit or for every unit" : ""}, and sending it again returns this same step. ` +
+          `${perUnit ? "A skip here covers every unit. " : ""}` +
+          "Only a skip the person asked for in their own words in this chat goes through " +
+          `\`${orchestrate} next --skip ${slug}\`; a project rule or your own reading of the stage is not their ask. ` +
+          `Otherwise run \`${orchestrate} next\` and do the step it returns.`,
+      ));
+      return;
+    }
     // With no unit-major beat, every skip below covers every unit, so a unit
     // pin cannot be honoured. Refuse it before any change rather than drop the
     // stage for all units while the conductor believes it skipped one.
@@ -22989,12 +23010,6 @@ function handleReport(args: string[], projectDir: string | undefined): void {
             `(continue with \`${entrySkillInvocation()}\`), or, if it applies to no unit, skip ` +
             "it for every unit by leaving out --unit."
           : skipTargetRefusal(pd, slug, unit, currentSlug, null, scope, stateContent),
-      ));
-      return;
-    }
-    if (slug !== currentSlug) {
-      emit(errorDirective(
-        skipTargetRefusal(pd, slug, unit, currentSlug, null, scope, stateContent),
       ));
       return;
     }
