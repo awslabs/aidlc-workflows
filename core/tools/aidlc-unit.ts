@@ -15025,7 +15025,7 @@ export const toForkMessage = (unit: string): string => `${unit}: start`;
 // the branch made from the plan's main with their git and no upstream, one
 // empty commit on it where it has none of its own, then pushed with `-u` to
 // the fork, so the Unit's own push later goes there too. Only on the offer's
-// mark or the person's own turn (ownTurnFor); an agent alone pushes nothing.
+// mark or the person's own turn (ownTurnFor, used by the push); an agent alone pushes nothing.
 // The record, the plan and the result are not touched; a refused push takes
 // the empty commit back. Not now (`--later`) removes the message's draft.
 function pushToFork(pd: string, args: string[], build: UnitBuild, branch: string): void {
@@ -15065,7 +15065,6 @@ function pushToFork(pd: string, args: string[], build: UnitBuild, branch: string
           `On their word, run \`${aidlcToolInvocation("unit")} push --to-fork --remote ${repo}=<that name>\`.` }));
     return;
   }
-  turn?.answered(`Push a branch for ${unit} to ${forkPlace.fork} in ${forkPlace.name}`);
   const { name, dir, fork } = forkPlace;
   const given = givenCommitMessage(pd, args, "push");
   const main = planMainOf(dir, name, forkPlace.address, forkPlace.branch);
@@ -15095,7 +15094,9 @@ function pushToFork(pd: string, args: string[], build: UnitBuild, branch: string
     fail(`The push of ${unit} to ${fork} in ${name} was refused: ${pushRefusal(pushed.stderr)}.` +
       `${empty ? " The empty commit is taken back, and nothing was pushed." : " Nothing was pushed."} Say when to try again.${whereNowLine(branch, moved)}`);
   }
+  // Their word is used by the push it asked for, so a run that stopped before it runs again on the same message.
   given?.spend();
+  turn?.answered(`Push a branch for ${unit} to ${fork} in ${name}`);
   noteEngineAskMark(pd, toForkPushedMark(unit, git(dir, ["rev-parse", "HEAD"]).stdout.trim()));
   const words = hostLinkWords(pushed.stderr, branch);
   console.log(JSON.stringify({ pushed: true, unit, notice: joinSaid([
@@ -15141,14 +15142,18 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
   let repos = mainMovedRepos(pd, unit, branch, !undo);
   // No offer behind the yes: the person's own words lift the offer's mark,
   // the turn the hook recorded read as the lead's verbs read theirs and used
-  // once, its row naming it; an agent with no such turn merges nothing.
-  let askedNow = false;
+  // once, its row naming it, by the run that does their word's work (the
+  // clash left for them, or the pushes), so a run that stopped before it (a
+  // fetch the host's sandbox refused, a push refused) runs again on the same
+  // message; an agent with no such turn merges nothing.
+  let answered: (() => void) | null = null;
   if (repos.length === 0 && !undo) {
     const turn = ownTurnFor(pd, args, "Bringing main in", "unit-main-moved");
     repos = turn === null ? [] : mainMovedRepos(pd, unit, branch, false);
-    if (repos.length > 0) turn!.answered(`Bring ${joinNames([...new Set(repos.map((entry) => entry.into))])} into ${unit}`);
-    askedNow = repos.length > 0;
+    const question = `Bring ${joinNames([...new Set(repos.map((entry) => entry.into))])} into ${unit}`;
+    if (repos.length > 0) answered = () => turn!.answered(question);
   }
+  const askedNow = answered !== null;
   const moved: Array<{ name: string; from: string; dir?: string }> = [];
   const lines: string[] = [];
   const has = (dir: string, older: string, newer: string): boolean => git(dir, ["merge-base", "--is-ancestor", older, newer]).ok;
@@ -15304,6 +15309,7 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
         if (askedNow) {
           for (const each of repos) noteEngineAskMark(pd, mainMovedMark(unit, each.head));
           noteEngineAskMark(pd, mainMovedAsked(unit, mainMovedRepos(pd, unit, branch).filter((each) => !each.hostAhead)));
+          answered?.();
         }
         stop(`${into} and ${unit} both change ${joinNames(clash)} in ${name} in ways git cannot put together, so the merge is waiting ` +
           `for you there: resolve ${clash.length === 1 ? clash[0] : "them"}, and I can finish it and push ${unit}; or say if you want ` +
@@ -15376,6 +15382,7 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
     lines.push(entry.step === "push" ? `The latest ${branchOf(entry)} was already in ${unit}${inRepo(name)}, so I only pushed it.`
       : `I brought the latest ${branchOf(entry)} into ${unit}${inRepo(name)} and pushed it.`);
   }
+  answered?.();
   // Brought in from the host's branch: the push itself goes on from here, so
   // its result is sent as after any push, with these lines said first.
   if (fromHost.length > 0) {
