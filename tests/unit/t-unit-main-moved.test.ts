@@ -603,6 +603,37 @@ describe("the offer after the push, and its yes", () => {
       "No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
   });
 
+  // A host that runs the command where git cannot fetch (a sandbox that keeps .git read-only) and then runs it again
+  // where it can, on the same message: their word is used by the run that does the work, not by the one that stopped.
+  test("asked in their own words, the first run stops at the fetch: the same message run again brings main in, and its one row is written by that run", () => {
+    const { alice, hosts, record } = takenThenMainMoves({ "docs/ops.md": "On call.\n" });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    onHostMain(hosts.billing, "README.md", README.replace("# billing", "# Billing service"), "dave");
+    const chat = personsChat("t-unit-main-moved-words-rerun");
+    const words = "please bring main into my refunds branch";
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-main-moved-words-rerun", prompt: words }).status).toBe(0);
+    const rows = (): string[] => readAuditShardEvents(alice)
+      .filter((row) => row.event === "QUESTION_ANSWERED" && auditBlockField(row.block, "Question Type") === "unit-main-moved")
+      .map((row) => String(auditBlockField(row.block, "Answer")));
+    const billing = join(alice, "billing");
+    const address = git(billing, ["remote", "get-url", "origin"]);
+    git(billing, ["remote", "set-url", "origin", join(tempDir("gone"), "nowhere.git")]);
+    const stopped = run(UNIT, ["push", "--merge-main"], alice, chat);
+    expect(String(stopped.json?.error)).toStartWith('origin/main could not be fetched in billing: git says "');
+    expect(rows()).toEqual([]);
+    git(billing, ["remote", "set-url", "origin", address]);
+    const again = run(UNIT, ["push", "--merge-main"], alice, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(String(again.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
+    expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("# Billing service");
+    expect(rows()).toEqual([words]);
+    // Used once: a run after the work, with no new message, is the not-asked line.
+    expect(String(run(UNIT, ["push", "--merge-main"], alice, chat).json?.notice)).toBe(
+      "No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
+    expect(rows()).toEqual([words]);
+  });
+
   test("the person asks in their own words while another question is on screen, with no offer behind it: main is brought in, recorded with that message and their words", () => {
     const { alice, hosts, record } = takenThenMainMoves({ "docs/ops.md": "On call.\n" });
     codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
