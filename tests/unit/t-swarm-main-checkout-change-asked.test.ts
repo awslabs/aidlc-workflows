@@ -466,25 +466,31 @@ describe("a landing clash over a file the person asked to change, settled by han
     expect(noticesOf(landed)).toEqual(["Landed Unit beta with README.md settled by hand against what was already on main."]);
   });
 
-  test("kept as main had it, combined, or one of two files combined: the line reads as before", () => {
-    const one = clashedOverAsked({ "README.md": FIXED }, { "README.md": "seed, alpha docs\n" });
-    git(one, ["checkout", "--ours", "--", "README.md"]);
-    git(one, ["add", "README.md"]);
-    const ours = land(one, "alpha");
+  test("kept as main had it: the line reads as before", () => {
+    const pd = clashedOverAsked({ "README.md": FIXED }, { "README.md": "seed, alpha docs\n" });
+    git(pd, ["checkout", "--ours", "--", "README.md"]);
+    git(pd, ["add", "README.md"]);
+    const ours = land(pd, "alpha");
     expect(ours.code, `${ours.out}\n${ours.err}`).toBe(0);
     expect(noticesOf(ours)).toEqual(["Landed Unit alpha with README.md settled by hand against what was already on main."]);
+  });
 
-    const two = clashedOverAsked(
+  test("one of two files kept as the Unit's version alone, the other combined: the line says only that one is gone", () => {
+    const pd = clashedOverAsked(
       { "README.md": FIXED, "NOTES.md": "the person's notes\n" },
       { "README.md": "seed, alpha docs\n", "NOTES.md": "alpha's notes\n" },
     );
-    theirs(two, ["README.md"]);
-    writeFileSync(join(two, "NOTES.md"), "the person's notes\nalpha's notes\n");
-    git(two, ["add", "NOTES.md"]);
-    const mixed = land(two, "alpha");
+    theirs(pd, ["README.md"]);
+    writeFileSync(join(pd, "NOTES.md"), "the person's notes\nalpha's notes\n");
+    git(pd, ["add", "NOTES.md"]);
+    const mixed = land(pd, "alpha");
     expect(mixed.code, `${mixed.out}\n${mixed.err}`).toBe(0);
-    expect(noticesOf(mixed))
-      .toEqual(["Landed Unit alpha with 2 files settled by hand against what was already on main: NOTES.md, README.md."]);
+    const sha = shaOf(mixed);
+    expect(noticesOf(mixed)).toEqual([
+      "Landed Unit alpha with 2 files settled by hand against what was already on main: NOTES.md, README.md. " +
+        "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+        `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
+    ]);
   });
 
   test("a file the Unit removed, removed in the landing too: the line reads as before", () => {

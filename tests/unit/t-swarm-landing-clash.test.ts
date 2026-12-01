@@ -25,8 +25,8 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFi
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
-  auditBlockField, boltSlugForUnit, currentSwarmSourceMergeChain, pendingPersonLines, readAuditShardEvents,
-  workspaceSourceFingerprint, workspaceSourceListing, writeBaselineSourceSnapshot,
+  auditBlockField, boltSlugForUnit, currentSwarmSourceMergeChain, mainCheckoutChangeRunFloor, pendingPersonLines,
+  readAuditShardEvents, workspaceSourceFingerprint, workspaceSourceListing, writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import {
@@ -671,6 +671,25 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     expect(pendingPersonLines(pd, CHAT).lines).toEqual([gone(shaOf(landed))]);
   });
 
+  test("off, under Continue automatically: of two files settled by hand, the one combined is kept and only the other is gone", () => {
+    const { pd, landAgain } = clashedOverTheirs(
+      "off", { "README.md": "seed, typo fixed\n", "NOTES.md": "the person's notes\n" },
+      { "README.md": "seed, alpha docs\n", "NOTES.md": "alpha's notes\n" }, { granted: true },
+    );
+    theirs(pd, ["README.md"]);
+    writeFileSync(join(pd, "NOTES.md"), "the person's notes\nalpha's notes\n");
+    git(pd, ["add", "NOTES.md"]);
+    const landed = landAgain();
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    const sha = shaOf(landed);
+    expect(mergeNotices(landed)).toEqual(["You changed NOTES.md during the build; kept them and merged unit alpha."]);
+    expect(pendingPersonLines(pd, CHAT).lines).toEqual([
+      "Landed Unit alpha with 2 files settled by hand against what was already on main: NOTES.md, README.md. " +
+        "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+        `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
+    ]);
+  });
+
   test("in a workspace of several repositories: the file with its repository, and git run there", () => {
     const { code, landAgain } = clashedOverTheirs("off", { "src/alpha.ts": "export const alpha = 5;\n" }, {}, { repo: "repo-a" });
     theirs(code, ["src/alpha.ts"]);
@@ -709,13 +728,22 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     ]);
   });
 
-  // alpha lands; then the person changes `files` on main; beta, which also
-  // writes README.md when `clash`, lands after them: kept as the first landing
-  // keeps them, or, clashing, settled to beta's side.
+  // alpha lands; then (`before`: first) the person changes `files` on main;
+  // beta, which also writes README.md when `clash`, lands after them: kept as
+  // the first landing keeps them, or, clashing, settled to beta's side.
   function laterLanding(
-    policy: string, files: Record<string, string>, opts: { clash?: boolean; granted?: boolean; earlierRow?: boolean } = {},
+    policy: string, files: Record<string, string>,
+    opts: { clash?: boolean; granted?: boolean; earlierRow?: boolean; before?: boolean; asked?: boolean; unconverged?: boolean } = {},
   ): { pd: string; landed: ReturnType<typeof land> } {
     const pd = fixture(["alpha", "beta"], CHECK, false, null, policy);
+    if (opts.unconverged) {
+      // A kept change naming the files, written before any Unit of this Code Generation converged.
+      appendAuditEntry("CHANGE_ACCEPTED", {
+        Stage: STAGE, Unit: "beta", Checkpoint: "swarm-batch", Changed: Object.keys(files).join(", "),
+        Recorded: "sha256:earlier", Current: "sha256:earlier-current",
+        Details: `You changed ${Object.keys(files).join(", ")} during the build; kept them and merged unit beta.`,
+      }, pd);
+    }
     expect(swarm(pd, ["prepare", "--batch", "1", "--units", "alpha,beta", "--base", "main"]).code).toBe(0);
     writeUnitSource(pd, "alpha", 2);
     writeUnitSource(pd, "beta", 3);
@@ -727,8 +755,16 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     expect(swarm(pd, ["finalize", "--batch", "1", "--units", "alpha,beta", "--claimed", "alpha,beta"]).code).toBe(0);
     if (opts.granted) continueAutomatically(pd);
     const landUnit = (unit: string) => (opts.granted ? landInChat(pd, unit) : land(pd, unit));
+    const change = () => { for (const [path, content] of Object.entries(files)) writeFileSync(join(pd, path), content); };
+    if (opts.before) change();
     expect(landUnit("alpha").code).toBe(0);
-    for (const [path, content] of Object.entries(files)) writeFileSync(join(pd, path), content);
+    if (!opts.before) change();
+    if (opts.asked) {
+      // A request recorded for the file while the work was under strict.
+      appendAuditEntry("MAIN_CHECKOUT_CHANGE_ALLOWED", {
+        Stage: STAGE, "Run floor": mainCheckoutChangeRunFloor(pd), Paths: JSON.stringify(Object.keys(files)), "Message Id": "0badc0de",
+      }, pd);
+    }
     if (opts.earlierRow) {
       // What an earlier release's landing wrote for this change before it stopped.
       const merged = readAuditShardEvents(pd).filter((row) => row.event === "SWARM_SOURCE_MERGED").at(-1)!;
@@ -777,6 +813,35 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     const { pd, landed } = laterLanding("off", { "README.md": "seed, typo fixed\n" }, { clash: true, earlierRow: true });
     expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
     expect(keptRows(pd)).toEqual([["beta", "(paths unavailable)"]]);
+    expect(mergeNotices(landed)).toEqual([
+      "The main checkout changed during the build; kept it and merged unit beta.",
+      "Landed Unit beta with README.md settled by hand against what was already on main.",
+    ]);
+  });
+
+  // The usual order: the person's change is there when the first Unit lands.
+  test("off, gated: a change an earlier landing kept, dropped by a later one: that landing says it", () => {
+    const { pd, landed } = laterLanding("off", { "README.md": "seed, typo fixed\n" }, { clash: true, before: true });
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(keptRows(pd)).toEqual([["alpha", "README.md"]]);
+    expect(mergeNotices(landed)).toEqual([goneFor("beta", shaOf(landed))]);
+  });
+
+  // Under relaxed and off only the kept rows name the person's change, never a request recorded under strict.
+  test("relaxed: a recorded request with no kept row naming the file: the lines read as before", () => {
+    const { pd, landed } = laterLanding("relaxed", { "README.md": "seed, typo fixed\n" }, { clash: true, earlierRow: true, asked: true });
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(keptRows(pd)).toEqual([["beta", "(paths unavailable)"]]);
+    expect(mergeNotices(landed)).toEqual([
+      "The main checkout changed during the build; kept it and merged unit beta.",
+      "Landed Unit beta with README.md settled by hand against what was already on main.",
+    ]);
+  });
+
+  test("off: a kept change from before this Code Generation's Units converged does not count: the lines read as before", () => {
+    const { pd, landed } = laterLanding("off", { "README.md": "seed, typo fixed\n" }, { clash: true, earlierRow: true, unconverged: true });
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    expect(keptRows(pd)).toEqual([["beta", "README.md"], ["beta", "(paths unavailable)"]]);
     expect(mergeNotices(landed)).toEqual([
       "The main checkout changed during the build; kept it and merged unit beta.",
       "Landed Unit beta with README.md settled by hand against what was already on main.",
