@@ -106,7 +106,7 @@ const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oi
 
 // The files a Unit's review saw, from the listing it committed beside the
 // manifest: only where finalize converged on the code as reviewed, the bytes
-// are the review's Unit Source Fingerprint, and the header names the manifest
+// hash to the review's Unit Source Fingerprint, and the header names the manifest
 // the record holds. The caller read that manifest's folder through no link.
 // Where git here reads no executable bit (Windows, or core.fileMode off), a
 // file reviewed as executable cannot read the same, so such a listing does not

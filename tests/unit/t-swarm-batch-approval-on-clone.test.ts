@@ -475,7 +475,7 @@ function mergedFromBothSides(policy: string): string {
   return pd;
 }
 
-describe("where the reviewed commit is gone, the listing its review committed stands for it", () => {
+describe("where the reviewed commit is gone, the listing its review committed stands for it, or the Unit reads as without it", () => {
   for (const policy of ["strict", "relaxed", "off"]) {
     test(`${policy}: a landing your pre-commit hook changed is asked with both choices on a clone, and once you approve it reads approved on a later clone and on this machine after Git prunes`, () => {
       const pd = built({ policy, hook: true, committed: true });
@@ -590,8 +590,9 @@ describe("where the reviewed commit is gone, the listing its review committed st
     expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
   });
 
-  // The same rule the other way: a review made where git keeps no bit lists every
-  // file as not executable, and the landing still holds the bit the file had.
+  // The same rule the other way: the person's hook makes the file executable as
+  // it lands, so the landing holds a bit the review did not list, as a review
+  // made where git keeps no bit lists none.
   test.skipIf(process.platform === "win32")("relaxed: a file reviewed as not executable that its landing holds as executable reads as without the reviewed commit on a clone and after Git prunes", () => {
     const pd = built({ policy: "relaxed", hook: "executable", committed: true });
     approveBatch(pd);
@@ -823,8 +824,9 @@ function continueAutomatically(pd: string): void {
   appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, pd);
 }
 
-// alpha and beta built side by side under strict, both writing src/shared.ts,
-// and alpha its own file too unless `onlyShared`.
+// alpha and beta built side by side, under strict unless `policy` says
+// otherwise, both writing src/shared.ts, and alpha its own file too unless
+// `onlyShared`.
 function sharedBatch(opts: { repo?: string; onlyShared?: boolean; policy?: string; committed?: boolean } = {}): { pd: string; code: string } {
   const pd = opts.committed
     ? fixtureWithShippedGitignore(UNITS, null, opts.policy ?? "strict")
