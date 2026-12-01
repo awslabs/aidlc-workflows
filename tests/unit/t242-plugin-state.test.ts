@@ -7,6 +7,8 @@ import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -26,11 +28,13 @@ import {
   announcePrune,
   collectPluginStatus,
   comparePluginState,
+  copyProjectSurfaces,
   discoverPluginInventory,
   fragmentProseHash,
   main as pluginMain,
   normalizeInstalledPlugin,
   pluginSourceHash,
+  projectDiffPlan,
   recordedContributionGaps,
   renderPluginStatuses,
   stripRecordedAdds,
@@ -44,6 +48,7 @@ import {
 } from "../../core/tools/aidlc-plugin.ts";
 import { committedTextBytes } from "../../core/tools/aidlc-lib.ts";
 import { aidlcInvocation } from "../../core/tools/aidlc-runtime-paths.ts";
+import { executePlan } from "../../core/tools/aidlc-transaction.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -769,6 +774,61 @@ describe("t242 transactional sync and ownership-safe prune", () => {
     const second = await syncPlugins(project, [], ".claude");
     expect(second.operations).toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("sync keeps files another session adds, edits or removes while the plugin composes", async () => {
+    const project = installedProject();
+    const plugin = temp("aidlc-plugin-concurrent-edit-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    const added = join(project, ".claude", "notes.txt");
+    const edited = join(project, ".claude", "settings.local.json");
+    const removed = join(project, ".claude", "old-notes.txt");
+    writeFileSync(edited, "{}");
+    writeFileSync(removed, "old notes");
+    appendFileSync(join(plugin, "hooks", "compose.ts"), `
+await Bun.write(${JSON.stringify(added)}, "new notes");
+await Bun.write(${JSON.stringify(edited)}, '{"model":"sonnet"}');
+await Bun.file(${JSON.stringify(removed)}).delete();
+`);
+
+    expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+    expect(readFileSync(added, "utf-8")).toBe("new notes");
+    expect(readFileSync(edited, "utf-8")).toBe('{"model":"sonnet"}');
+    expect(existsSync(removed)).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test.each(["write", "remove", "create"])("a staged %s keeps a conflicting edit in the project", (kind) => {
+    const project = temp("aidlc-plugin-conflict-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "shared.txt");
+    const stagedFile = join(staged, ".claude", "shared.txt");
+    if (kind !== "create") writeFileSync(file, "before");
+    const before = copyProjectSurfaces(project, staged, ".claude");
+    if (kind === "remove") rmSync(stagedFile);
+    else writeFileSync(stagedFile, "plugin edit");
+    writeFileSync(file, "other session");
+    const plan = projectDiffPlan(project, staged, ".claude", before);
+
+    expect(() => executePlan(plan)).toThrow("shared.txt: source changed after planning");
+    expect(readFileSync(file, "utf-8")).toBe("other session");
+  });
+
+  test.skipIf(process.platform === "win32")("a staged write keeps a concurrent permission change", () => {
+    const project = temp("aidlc-plugin-mode-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "hook.sh");
+    writeFileSync(file, "before", { mode: 0o600 });
+    const before = copyProjectSurfaces(project, staged, ".claude");
+    writeFileSync(join(staged, ".claude", "hook.sh"), "plugin edit");
+    const plan = projectDiffPlan(project, staged, ".claude", before);
+
+    expect(() => executePlan(plan, { validateCandidates: () => chmodSync(file, 0o700) }))
+      .toThrow("hook.sh: source changed after planning");
+    expect(readFileSync(file, "utf-8")).toBe("before");
+    expect(lstatSync(file).mode & 0o777).toBe(0o700);
+  });
 
   test("concurrent syncs converge and the loser replans as an idempotent no-op", async () => {
     const project = installedProject();

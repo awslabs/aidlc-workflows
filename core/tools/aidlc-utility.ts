@@ -1496,7 +1496,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
     const stagedProject = join(stagingRoot, "project");
     try {
       const selectedHarness = harnessDir();
-      copyProjectSurfaces(projectDir, stagedProject, selectedHarness);
+      const before = copyProjectSurfaces(projectDir, stagedProject, selectedHarness);
       const envKeys = [
         "AIDLC_RUNTIME_PROJECT_DIR",
         "AIDLC_PROJECT_DIR",
@@ -1531,7 +1531,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
         }
         resetSelectionSensitiveCaches();
       }
-      const plan = projectDiffPlan(projectDir, stagedProject, selectedHarness);
+      const plan = projectDiffPlan(projectDir, stagedProject, selectedHarness, before);
       const failAfter = Number(process.env.AIDLC_PLUGIN_SELECT_FAIL_AFTER ?? "0");
       executePlan(plan, {
         failAfter: Number.isInteger(failAfter) && failAfter > 0

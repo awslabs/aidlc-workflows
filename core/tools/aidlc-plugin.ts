@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabulary.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { sha256Bytes } from "./aidlc-distribution.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
 import {
@@ -73,7 +74,6 @@ import {
   executePlan,
   TransactionBusyError,
   withTransactionFix,
-  transactionState,
   writeOperation,
   type TransactionOperation,
   type TransactionPlan,
@@ -1296,11 +1296,13 @@ function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
   refuse(resolveSkillsPath([], location), aidlcNamed);
 }
 
+type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
+
 export function copyProjectSurfaces(
   projectDir: string,
   stagedProject: string,
   harnessDir: string,
-): void {
+): SurfaceSnapshot {
   refuseLinkedOwnFolders(projectDir, harnessDir);
   mkdirSync(stagedProject, { recursive: true });
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
@@ -1315,6 +1317,13 @@ export function copyProjectSurfaces(
       });
     }
   }
+  // Compare composition with the exact copy it started from. Another session
+  // can change the live project even while those files are being copied.
+  const before: SurfaceSnapshot = new Map();
+  for (const [path, file] of allSurfaceFiles(stagedProject, harnessDir)) {
+    before.set(path, { hash: sha256Bytes(readFileSync(file)), mode: lstatSync(file).mode & 0o777 });
+  }
+  return before;
 }
 
 function composeEnvironment(
@@ -2839,28 +2848,26 @@ export function projectDiffPlan(
   projectDir: string,
   stagedProject: string,
   harnessDir: string,
+  before: SurfaceSnapshot,
 ): TransactionPlan {
-  const before = allSurfaceFiles(projectDir, harnessDir);
   const after = allSurfaceFiles(stagedProject, harnessDir);
   const operations: TransactionOperation[] = [];
   const paths = [...new Set([...before.keys(), ...after.keys()])].sort();
   for (const path of paths) {
-    const current = before.get(path);
+    const original = before.get(path);
     const staged = after.get(path);
     if (!staged) {
-      if (current) operations.push({ kind: "remove", path, expected: transactionState(current) });
+      if (original) operations.push({ kind: "remove", path, expected: original.hash, expectedMode: original.mode });
       continue;
     }
     const stagedBytes = readFileSync(staged);
-    if (current && readFileSync(current).equals(stagedBytes) &&
-      (lstatSync(current).mode & 0o777) === (lstatSync(staged).mode & 0o777)) continue;
+    const mode = lstatSync(staged).mode & 0o777;
+    if (original?.mode === mode && original.hash === sha256Bytes(stagedBytes)) continue;
     refuseLinkOnTheWay(projectDir, join(projectDir, ...path.split("/")));
-    operations.push(writeOperation(
-      path,
-      stagedBytes,
-      current ? transactionState(current) : "absent",
-      lstatSync(staged).mode & 0o777,
-    ));
+    operations.push({
+      ...writeOperation(path, stagedBytes, original?.hash ?? "absent", mode),
+      expectedMode: original?.mode,
+    });
   }
   return { schemaVersion: 1, root: projectDir, operations };
 }
@@ -3480,7 +3487,7 @@ async function syncPluginsLocked(
   const stagingRoot = mkdtempSync(join(tmpdir(), "aidlc-plugin-sync-"));
   const stagedProject = join(stagingRoot, "project");
   try {
-    copyProjectSurfaces(projectDir, stagedProject, harnessDir);
+    const before = copyProjectSurfaces(projectDir, stagedProject, harnessDir);
     const priorOwnedPaths = new Map<string, Set<string>>();
     for (const plugin of plugins) {
       priorOwnedPaths.set(
@@ -3541,7 +3548,7 @@ async function syncPluginsLocked(
     }
     const skippedCommands = recordSkippedCommands(plugins, stagedData, evidence);
     if (pruned.length > 0) regenerateAfterPrune(stagedProject, harnessDir);
-    const plan = projectDiffPlan(projectDir, stagedProject, harnessDir);
+    const plan = projectDiffPlan(projectDir, stagedProject, harnessDir, before);
     const failAfter = Number(process.env.AIDLC_PLUGIN_SYNC_FAIL_AFTER ?? "0");
     try {
       executePlan(plan, {
