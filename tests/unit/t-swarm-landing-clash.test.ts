@@ -615,7 +615,7 @@ describe("a landing clash settled to the Unit's side over the person's own chang
   };
   const gone = (sha: string) =>
     "Landed Unit alpha with README.md settled by hand against what was already on main. " +
-    "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+    "Only alpha's version of README.md was kept, so the change you made there is gone. " +
     `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`;
 
   // alpha's reviewed source also writes `unitFiles`; while it is built the
@@ -685,7 +685,7 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     expect(mergeNotices(landed)).toEqual(["You changed NOTES.md during the build; kept them and merged unit alpha."]);
     expect(pendingPersonLines(pd, CHAT).lines).toEqual([
       "Landed Unit alpha with 2 files settled by hand against what was already on main: NOTES.md, README.md. " +
-        "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+        "Only alpha's version of README.md was kept, so the change you made there is gone. " +
         `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
   });
@@ -698,7 +698,7 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     const sha = shaOf(landed);
     expect(mergeNotices(landed)).toEqual([
       "Landed Unit alpha with repo-a/src/alpha.ts settled by hand against what was already on main. " +
-        "Only alpha's version of repo-a/src/alpha.ts was kept, so the change you asked for there is gone. " +
+        "Only alpha's version of repo-a/src/alpha.ts was kept, so the change you made there is gone. " +
         `\`git -C repo-a show ${sha} -- src/alpha.ts\` shows what changed, and \`git -C repo-a revert ${sha}\` undoes the landing.`,
     ]);
     expect(git(code, ["show", sha, "--", "src/alpha.ts"])).toContain("-export const alpha = 5;");
@@ -785,7 +785,7 @@ describe("a landing clash settled to the Unit's side over the person's own chang
     .map((row) => [auditBlockField(row.block, "Unit"), auditBlockField(row.block, "Changed")]);
   const goneFor = (unit: string, sha: string) =>
     `Landed Unit ${unit} with README.md settled by hand against what was already on main. ` +
-    `Only ${unit}'s version of README.md was kept, so the change you asked for there is gone. ` +
+    `Only ${unit}'s version of README.md was kept, so the change you made there is gone. ` +
     `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`;
 
   test("off: a later landing names the files the person changed, as the first landing does", () => {
