@@ -546,7 +546,7 @@ aidlc config models --agent architect --effort xhigh --model provider/raw-id --p
 aidlc config models --check
 aidlc config models --reset --project --yes
 aidlc config models --keep --yes
-aidlc config models --session-model claude-opus-4.8   # Kiro CLI: your personal session model
+aidlc config models --session-model claude-opus-5.5   # Kiro CLI: your personal session model
 ```
 
 A change ends with what changed, its undo command and who picks it up (plus
@@ -661,7 +661,7 @@ scopes continue to own stage criticality.
 ### Choosing a Model and Effort
 
 AI-DLC works best with a capable reasoning model; the recommended model is
-Claude Opus 4.8. Where you set the model and effort depends on the harness:
+Claude Opus 5.5. Where you set the model and effort depends on the harness:
 
 - **GitHub Copilot, Cursor, and Kiro IDE:** in the host, for the whole session.
   Every agent uses the model and effort of the chat you run `/aidlc` in, and
