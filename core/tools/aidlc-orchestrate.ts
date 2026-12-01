@@ -22977,6 +22977,24 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       });
       return;
     }
+    // With no walk beat, only Current Stage can be reported skipped. Any other
+    // stage is the person's to skip, through the plan change `next --skip`
+    // hands to (planChangeDirective, then recompose, which decide what a skip
+    // may do), so the report changes nothing and names both ways on. The
+    // words say a report sent again gets this same step, which tells an agent
+    // whose stage check fails again to do the step.
+    if (slug !== currentSlug) {
+      const perUnit = Boolean(unit) && node.phase === "construction" && isPerUnit(node);
+      const orchestrate = aidlcToolInvocation("orchestrate");
+      emit(printDirective(
+        `Nothing was skipped: this report cannot skip "${slug}" at this point` +
+          `${perUnit ? ", for one unit or for every unit" : ""}, and sending it again returns this same step. ` +
+          `${perUnit ? "A skip here is the person's and covers every unit: if they asked for that" : "If the person asked to skip it"}, ` +
+          `run \`${orchestrate} next --skip ${slug}\`: its step skips it the way they asked. ` +
+          `Otherwise run \`${orchestrate} next\` and do the step it returns.`,
+      ));
+      return;
+    }
     // With no unit-major beat, every skip below covers every unit, so a unit
     // pin cannot be honoured. Refuse it before any change rather than drop the
     // stage for all units while the conductor believes it skipped one.
@@ -22989,12 +23007,6 @@ function handleReport(args: string[], projectDir: string | undefined): void {
             `(continue with \`${entrySkillInvocation()}\`), or, if it applies to no unit, skip ` +
             "it for every unit by leaving out --unit."
           : skipTargetRefusal(pd, slug, unit, currentSlug, null, scope, stateContent),
-      ));
-      return;
-    }
-    if (slug !== currentSlug) {
-      emit(errorDirective(
-        skipTargetRefusal(pd, slug, unit, currentSlug, null, scope, stateContent),
       ));
       return;
     }

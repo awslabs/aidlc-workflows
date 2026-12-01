@@ -239,7 +239,12 @@ reason is the one the engine's skip step names for a stage the person asked
 to skip, `the person asked to skip it`), equals `Current Stage`, and is
 Active or Revising, or AwaitingApproval when its plan row now says SKIP or
 the reason is that token (a gate the person's own decision made moot; under
-Unit-by-Unit Construction the Units' files for it stay as they are). A skip of
+Unit-by-Unit Construction the Units' files for it stay as they are). Such a
+report naming a stage that is not `Current Stage`, while no Unit walk step is
+in hand (Construction stage by stage, for one), skips nothing and returns a
+`print` step: `next --skip <slug>` when the person asked
+to skip it, whose plan change decides whether the skip can be made, or plain
+`next` to do the step. A skip of
 a pipeline stage that rests on reuse alone (every repository kept on its
 current-attempt `ARTIFACT_REUSED` row, no scan receipt), other than the
 person's own skip and an unattended run, also needs the person's answer to the
@@ -293,7 +298,7 @@ Stages`, so Request Changes at a checkpoint does not reopen a stage that is
 be skipped, and under unit-major a Current Stage skip outside a beat is refused
 once any unit has that stage's files, unless the plan no longer runs the stage
 (the person changed scope): that skip goes through and the units' files stay as
-they are. Any other skip names the step (and unit)
+they are. Any other refused skip names the step (and unit)
 that can be skipped in its refusal, and offers a skip command only where
 following it drops no unit's written work; otherwise it says to continue with
 the workflow's entry command.

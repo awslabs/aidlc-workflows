@@ -888,6 +888,16 @@ describe("t342 Construction checkpoint routing", () => {
     expect(handed.unit).toBe("alpha");
     const before = readFileSync(seededStateFile(p), "utf-8");
     const auditBefore = readAllAuditShards(p);
+    const orchestrate = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+    const ways = `run \`${orchestrate} next --skip infrastructure-design\`: its step skips it the way they asked. ` +
+      `Otherwise run \`${orchestrate} next\` and do the step it returns.`;
+    const said: Record<string, string> = {
+      "--unit alpha": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, for one ' +
+        "unit or for every unit, and sending it again returns this same step. A skip here is the person's and " +
+        `covers every unit: if they asked for that, ${ways}`,
+      "": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, and sending it ' +
+        `again returns this same step. If the person asked to skip it, ${ways}`,
+    };
     for (const pin of [["--unit", "alpha"], []]) {
       const reported = spawnSync(process.execPath, [
         join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), "report", "--stage", "infrastructure-design", ...pin,
@@ -898,6 +908,7 @@ describe("t342 Construction checkpoint routing", () => {
       expect(out.kind, label).toBe("print");
       expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next --skip infrastructure-design`/);
       expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next`/);
+      expect(out.message, label).toBe(said[pin.join(" ")]);
       for (const word of ["functional-design", "Functional Design", "--result skipped", "leaving out --unit"]) {
         expect(out.message, label).not.toContain(word);
       }
