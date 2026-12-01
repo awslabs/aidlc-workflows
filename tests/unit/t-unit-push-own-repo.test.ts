@@ -1426,6 +1426,356 @@ describe("a Unit on the workspace's own repository", () => {
     expect(unitsStillOpenLine(home.dir)).toBe("Still open on main, and landing as they finish: checkout-ui; refunds (payments); reporting, not taken yet.");
   });
 
+  // The lead's sign-off, on: their message through Claude Code's prompt hook, their pick in its question box through
+  // the hook after AskUserQuestion, and the sign-off they ask for later in their own words.
+  const signOffOn = (home: ReturnType<typeof makeHome>): void => {
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+  };
+  const says = (dir: string, session: string, words: string): string => {
+    const said = hook(dir, personsChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words });
+    expect(said.status, said.out).toBe(0);
+    return /--message (\w+)/.exec(said.out)?.[1] ?? "";
+  };
+  const picks = (dir: string, session: string, ask: Record<string, unknown>, label: string): void => {
+    const questions = [{
+      question: String(ask.question), header: "Sign-off", multiSelect: false,
+      options: ((ask.choices ?? []) as Array<{ label: string; detail?: string }>).map((choice) => ({ label: choice.label, description: choice.detail ?? "" })),
+    }];
+    const r = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: dir, encoding: "utf-8", env: { ...personsChat(session), CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir },
+      input: JSON.stringify({
+        cwd: dir, session_id: session, hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+        tool_input: { questions }, tool_response: { questions, answers: { [String(ask.question)]: label } },
+      }),
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+  };
+  const notNow = (dir: string, session: string, ask: Record<string, unknown>, how: "typed" | "picked"): void => {
+    if (how === "picked") picks(dir, session, ask, "Not now");
+    else says(dir, session, "Not now");
+  };
+  const signsOffLater = (dir: string, session: string, words: string): ReturnType<typeof run> => {
+    says(dir, session, words);
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "request-text", "unit-sign-off-refunds.txt"), `${words}\n`);
+    return run(UNIT, ["sign-off", "refunds", "--request-file", "aidlc/.aidlc-engine/request-text/unit-sign-off-refunds.txt"], dir, personsChat(session));
+  };
+  const SIGN_OFF = "refunds came back from alice: the repo merged. Sign it off?";
+  const SIGN_OFF_UNMERGED = "refunds came back from alice: the repo not merged yet. Sign it off?";
+  const SIGN_OFF_OFFER = "refunds came back from alice. Sign it off?";
+  const WAITS_ROW = "- refunds, payments space: built by alice, the repo merged, waiting for your sign-off";
+  const SIGNED_OFF = "Signed off refunds; every repo it changed has merged, so it is done.";
+  const offersOf = (d: Record<string, unknown>): string[] => ((d.offers ?? []) as Array<{ question: string }>).map((offer) => offer.question);
+  const noticesOf = (d: Record<string, unknown>): string => ((d.change_notices ?? []) as string[]).join(" ");
+  const shown = (d: Record<string, unknown>): string => JSON.stringify(d).slice(0, 1500);
+  // refunds built by alice and pushed; checkout-ui taken by bea where the lead moves on past the Unit stages.
+  const refundsPushed = (home: ReturnType<typeof makeHome>, takenToo = false): string => {
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    if (takenToo) builtHere(cloneOf(home.remote, "bea"), "checkout-ui", "checkout.ts", "web");
+    return alice;
+  };
+  const movesOnPast = (home: ReturnType<typeof makeHome>, session: string): Record<string, unknown> => {
+    says(home.dir, session, "Move main on to Build and Test now; the teams keep building their Units.");
+    return next(home.dir, personsChat(session), ["--stage", "build-and-test"]);
+  };
+
+  // Past the Unit stages a move kept, the step that records a team's merge puts the sign-off question once; its
+  // answer counts, and Build and Test runs.
+  for (const answer of ["Not now", "Sign it off"] as const) {
+    test(`with the lead's sign-off on, past the kept Unit stages the step that records a merge asks it once: ${answer}`, () => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      refundsPushed(home, true);
+      const session = `t-unit-own-repo-signoff-past-${answer === "Not now" ? "no" : "yes"}`;
+      const lead = personsChat(session);
+      movesOnPast(home, session);
+      mergeOnHost(home.remote, "refunds", "merge");
+      says(home.dir, session, "carry on");
+      const ask = next(home.dir, lead);
+      expect([ask.ask_type, ask.question], shown(ask)).toEqual(["unit-signoff", SIGN_OFF]);
+      expect(noticesOf(ask)).toContain("the repo merged refunds. Written on the plan.");
+      expect((ask.choices as Array<{ label: string; detail?: string }>).map((choice) => [choice.label, choice.detail])).toEqual([
+        ["Sign it off", "Every repo it changed has merged, so it is done."], ["Not now", "It waits for your sign-off."],
+      ]);
+      picks(home.dir, session, ask, answer);
+      if (answer === "Sign it off") expect(String(signsOffLater(home.dir, session, "Sign it off").json?.notice)).toBe(SIGNED_OFF);
+      for (let i = 0; i < 2; i++) {
+        says(home.dir, session, "carry on");
+        const step = next(home.dir, lead);
+        expect([step.kind, step.stage], shown(step)).toEqual(["run-stage", "build-and-test"]);
+        if (answer === "Sign it off" && i === 0) {
+          expect(noticesOf(step)).toContain("refunds is merged in the repo. Written on the plan.");
+          expect(noticesOf(step)).toContain("Build and Test runs on this checkout as it is, without refunds.");
+        }
+      }
+      expect(run(UTILITY, ["status"], home.dir, lead).out).toContain(answer === "Not now" ? WAITS_ROW : "- refunds, payments space: built by alice, done");
+      // A new chat: nothing asked again.
+      const later = `${session}-later`;
+      says(home.dir, later, "/aidlc");
+      const resumed = next(home.dir, personsChat(later));
+      expect([resumed.kind, resumed.stage], shown(resumed)).toEqual(["run-stage", "build-and-test"]);
+      if (answer === "Sign it off") return;
+      // The sign-off later, in their own words: recorded, and the next step says the merge.
+      expect(String(signsOffLater(home.dir, later, "sign off refunds now").json?.notice)).toBe(SIGNED_OFF);
+      const signed = next(home.dir, personsChat(later));
+      expect([signed.kind, signed.stage], shown(signed)).toEqual(["run-stage", "build-and-test"]);
+      expect(noticesOf(signed)).toContain("refunds is merged in the repo. Written on the plan.");
+      expect(run(UTILITY, ["status"], home.dir, lead).out).toContain("- refunds, payments space: built by alice, done");
+    });
+  }
+
+  // At the work's end a merged Unit that waits for the lead's sign-off is not landing: the end says it waits.
+  test("at the work's end past the kept stages, a merged Unit that waits for the lead's sign-off is said as waiting, then the finished line once signed off", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    const session = "t-unit-own-repo-signoff-end";
+    const lead = personsChat(session);
+    const path = seededStateFile(home.dir);
+    const record = readFileSync(path, "utf-8");
+    const rest: string[] = [];
+    for (let at = nextInScopeStage("ci-pipeline", "feature", record); at !== null; at = nextInScopeStage(at.slug, "feature", record)) rest.push(at.slug);
+    writeFileSync(path, record.replace("\n## Current Status", `\n### OPERATION PHASE\n${rest.map((slug) => `- [ ] ${slug} — EXECUTE\n`).join("")}\n## Current Status`));
+    let step = movesOnPast(home, session);
+    mergeOnHost(home.remote, "refunds", "merge");
+    let asked = 0;
+    for (let left = 25; left > 0 && step.kind !== "done"; left--) {
+      if (step.ask_type === "unit-signoff") {
+        asked++;
+        picks(home.dir, session, step, "Not now");
+      } else if (step.kind === "run-stage") {
+        for (const result of ["awaiting-approval", "approved"]) {
+          const reported = run(ORCH, ["report", "--stage", String(step.stage), "--result", result, ...(result === "approved" ? ["--user-input", "Approve"] : [])], home.dir, lead);
+          expect(reported.status, reported.out).toBe(0);
+        }
+      }
+      says(home.dir, session, "carry on");
+      step = next(home.dir, lead);
+    }
+    expect(asked).toBe(1);
+    expect([step.kind, step.narration], shown(step)).toEqual(["done", "refunds waits for your sign-off."]);
+    expect([next(home.dir, lead).kind, next(home.dir, lead).narration]).toEqual(["done", "refunds waits for your sign-off."]);
+    expect(String(signsOffLater(home.dir, session, "sign off refunds").json?.notice)).toBe(SIGNED_OFF);
+    const signed = next(home.dir, lead);
+    expect([signed.kind, signed.narration], shown(signed)).toEqual(["done", "That is everything on the plan. Your work is finished and written up."]);
+    expect(noticesOf(signed)).toContain("refunds is merged in the repo. Written on the plan.");
+  });
+
+  // On a Unit stage the answer to the question ends it: the board after it, and its offer once in a later chat.
+  for (const how of ["typed", "picked"] as const) {
+    test(`on a Unit stage, Not now ${how} to the sign-off question: the same chat's board shows the row and no sign-off offer, and a new chat offers it once`, () => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      refundsPushed(home);
+      mergeOnHost(home.remote, "refunds", "merge");
+      const session = `t-unit-own-repo-signoff-board-${how}`;
+      says(home.dir, session, "/aidlc");
+      const ask = next(home.dir, personsChat(session));
+      expect([ask.ask_type, ask.question], shown(ask)).toEqual(["unit-signoff", SIGN_OFF]);
+      expect(noticesOf(ask)).toContain("the repo merged refunds. Written on the plan.");
+      notNow(home.dir, session, ask, how);
+      for (let i = 0; i < 2; i++) {
+        const board = next(home.dir, personsChat(session));
+        expect(board.kind, shown(board)).toBe("print");
+        expect(String(board.narration)).toContain(WAITS_ROW);
+        expect(offersOf(board)).not.toContain(SIGN_OFF_OFFER);
+      }
+      const later = `${session}-later`;
+      says(home.dir, later, "/aidlc");
+      const first = next(home.dir, personsChat(later));
+      expect([first.kind, offersOf(first).filter((offer) => offer === SIGN_OFF_OFFER)], shown(first)).toEqual(["print", [SIGN_OFF_OFFER]]);
+      const second = next(home.dir, personsChat(later));
+      expect([second.kind, offersOf(second)], shown(second)).toEqual(["print", []]);
+    });
+  }
+
+  // A result the lead turned down is not asked about; its new result is, once.
+  test("on a Unit stage, a result turned down after Not now is not asked about, and the new result is asked once", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    const alice = refundsPushed(home);
+    const session = "t-unit-own-repo-signoff-turned-down";
+    const lead = personsChat(session);
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, lead);
+    expect([ask.ask_type, ask.question], shown(ask)).toEqual(["unit-signoff", SIGN_OFF_UNMERGED]);
+    notNow(home.dir, session, ask, "typed");
+    says(home.dir, session, "turn refunds down, the totals are wrong");
+    expect(run(UNIT, ["turned-down", "refunds", "--repo", ".", "--person-words", "turn refunds down, the totals are wrong"], home.dir, lead).status).toBe(0);
+    for (let i = 0; i < 2; i++) {
+      const board = next(home.dir, lead);
+      expect(board.kind, shown(board)).toBe("print");
+      expect(String(board.narration)).toContain("- refunds, payments space: turned down in ., back with alice");
+      expect(JSON.stringify(board)).not.toContain("Sign it off?");
+    }
+    next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: `${session}-alice` });
+    writeFileSync(join(alice, "src", "refunds.ts"), 'export const built = "refunds, again";\n');
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const again = next(home.dir, lead);
+    expect([again.ask_type, again.question], shown(again)).toEqual(["unit-signoff", SIGN_OFF_UNMERGED]);
+  });
+
+  // The mark is per result: a send-back's new result, merged, is asked about once again.
+  test("past the kept stages, after Not now and a send-back from Build and Test, the new result's merge is asked about once again", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    const alice = refundsPushed(home, true);
+    const session = "t-unit-own-repo-signoff-send-back";
+    const lead = personsChat(session);
+    movesOnPast(home, session);
+    mergeOnHost(home.remote, "refunds", "merge");
+    says(home.dir, session, "carry on");
+    const ask = next(home.dir, lead);
+    expect(ask.question, shown(ask)).toBe(SIGN_OFF);
+    picks(home.dir, session, ask, "Not now");
+    says(home.dir, session, "send refunds back, the refund total is off by one");
+    expect(run(UNIT, ["send-back", "refunds", "--person-words", "send refunds back, the refund total is off by one"], home.dir, lead).status).toBe(0);
+    next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: `${session}-alice` });
+    writeFileSync(join(alice, "src", "refunds.ts"), 'export const built = "refunds, again";\n');
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(home.remote, "refunds", "merge");
+    says(home.dir, session, "carry on");
+    const again = next(home.dir, lead);
+    expect([again.ask_type, again.question], shown(again)).toEqual(["unit-signoff", SIGN_OFF]);
+  });
+
+  // Two results waiting: each asked once, in turn.
+  test("on a Unit stage, two merged Units waiting for the lead's sign-off are asked about in turn, each once", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    const bea = cloneOf(home.remote, "bea");
+    builtHere(bea, "checkout-ui", "checkout.ts", "web");
+    expect(run(UNIT, ["push"], bea).status).toBe(0);
+    mergeOnHost(home.remote, "refunds", "merge");
+    mergeOnHost(home.remote, "checkout-ui", "merge");
+    const session = "t-unit-own-repo-signoff-two";
+    const lead = personsChat(session);
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, lead);
+    expect(first.question, shown(first)).toBe("checkout-ui came back from bea: the repo merged. Sign it off?");
+    notNow(home.dir, session, first, "typed");
+    const second = next(home.dir, lead);
+    expect(second.question, shown(second)).toBe(SIGN_OFF);
+    notNow(home.dir, session, second, "typed");
+    const board = next(home.dir, lead);
+    expect(board.kind, shown(board)).toBe("print");
+    expect(String(board.narration)).toContain(WAITS_ROW);
+    expect(String(board.narration)).toContain("- checkout-ui, web space: built by bea, the repo merged, waiting for your sign-off");
+    expect(offersOf(board).filter((offer) => offer.endsWith("Sign it off?"))).toEqual([]);
+  });
+
+  // Asked while not merged and answered: on the board it is not put again, nor at the merge past the kept stages.
+  test("asked on a Unit stage while not merged and answered Not now: neither the board nor the merge's step past the kept stages asks again", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home, true);
+    const session = "t-unit-own-repo-signoff-unmerged";
+    const lead = personsChat(session);
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, lead);
+    expect(ask.question, shown(ask)).toBe(SIGN_OFF_UNMERGED);
+    picks(home.dir, session, ask, "Not now");
+    const board = next(home.dir, lead);
+    expect(board.kind, shown(board)).toBe("print");
+    movesOnPast(home, session);
+    mergeOnHost(home.remote, "refunds", "merge");
+    says(home.dir, session, "carry on");
+    const step = next(home.dir, lead);
+    expect([step.kind, step.stage], shown(step)).toEqual(["run-stage", "build-and-test"]);
+    expect(noticesOf(step)).toContain("the repo merged refunds. Written on the plan.");
+    expect(run(UTILITY, ["status"], home.dir, lead).out).toContain(WAITS_ROW);
+  });
+
+  // Back on the Unit stages in the chat that answered past them: the board, with neither the question nor its offer.
+  test("past the kept stages, Not now, then back on Functional Design in the same chat: the board's row, no question and no sign-off offer", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home, true);
+    const session = "t-unit-own-repo-signoff-back";
+    const lead = personsChat(session);
+    movesOnPast(home, session);
+    mergeOnHost(home.remote, "refunds", "merge");
+    says(home.dir, session, "carry on");
+    const ask = next(home.dir, lead);
+    expect(ask.question, shown(ask)).toBe(SIGN_OFF);
+    picks(home.dir, session, ask, "Not now");
+    says(home.dir, session, "go back to Functional Design");
+    const back = next(home.dir, lead, ["--stage", "functional-design"]);
+    const jump = /`[^`]*aidlc-jump\.ts (execute [^`]*)`/.exec(String(back.message ?? ""))?.[1];
+    if (jump) expect(run(join(AIDLC_SRC, "tools", "aidlc-jump.ts"), jump.split(" "), home.dir, lead).status).toBe(0);
+    for (const step of [back, next(home.dir, lead), next(home.dir, lead)]) {
+      expect(step.kind, shown(step)).toBe("print");
+      expect(String(step.narration)).toContain(WAITS_ROW);
+      expect(offersOf(step)).not.toContain(SIGN_OFF_OFFER);
+    }
+  });
+
+  // Over an open gate the question waits for the stage boundary, as the project type's question does.
+  test("past the kept stages with Build and Test's gate open: the gate's step says the merge, and the question comes after the approval", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home, true);
+    const session = "t-unit-own-repo-signoff-gate";
+    const lead = personsChat(session);
+    movesOnPast(home, session);
+    expect(run(ORCH, ["report", "--stage", "build-and-test", "--result", "awaiting-approval"], home.dir, lead).status).toBe(0);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const gate = next(home.dir, lead);
+    expect([gate.kind, gate.stage], shown(gate)).toEqual(["run-stage", "build-and-test"]);
+    expect(String(gate.narration)).toStartWith("Build and Test is ready for your review.");
+    expect(noticesOf(gate)).toContain("the repo merged refunds. Written on the plan.");
+    const elsewhere = next(home.dir, personsChat(`${session}-new`));
+    expect([elsewhere.kind, elsewhere.stage], shown(elsewhere)).toEqual(["run-stage", "build-and-test"]);
+    const id = says(home.dir, session, "Approve");
+    expect(run(ORCH, ["report", "--stage", "build-and-test", "--result", "approved", "--user-input", "Approve", "--message", id], home.dir, lead).status).toBe(0);
+    const ask = next(home.dir, lead);
+    expect([ask.ask_type, ask.question], shown(ask)).toEqual(["unit-signoff", SIGN_OFF]);
+    picks(home.dir, session, ask, "Not now");
+    const on = next(home.dir, lead);
+    expect([on.kind, on.stage], shown(on)).toEqual(["run-stage", "ci-pipeline"]);
+  });
+
+  // An unattended run has nobody to answer: on a Unit stage the board, past the kept stages the stage, no question.
+  test("an unattended run with the lead's sign-off on asks nothing: the board and its offer on a Unit stage, Build and Test past the kept stages", () => {
+    const board = oneRepoTeams();
+    signOffOn(board);
+    refundsPushed(board);
+    mergeOnHost(board.remote, "refunds", "merge");
+    const unattended = (session: string): NodeJS.ProcessEnv => ({ ...ENV, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "1" });
+    const first = next(board.dir, unattended("t-unit-own-repo-signoff-unattended-board"));
+    expect([first.kind, offersOf(first).filter((offer) => offer === SIGN_OFF_OFFER)], shown(first)).toEqual(["print", [SIGN_OFF_OFFER]]);
+    expect(String(first.narration)).toContain(WAITS_ROW);
+    const past = oneRepoTeams();
+    signOffOn(past);
+    refundsPushed(past, true);
+    const lead = unattended("t-unit-own-repo-signoff-unattended-past");
+    next(past.dir, lead, ["--stage", "build-and-test"]);
+    mergeOnHost(past.remote, "refunds", "merge");
+    for (let i = 0; i < 2; i++) {
+      const step = next(past.dir, lead);
+      expect([step.kind, step.stage], shown(step)).toEqual(["run-stage", "build-and-test"]);
+    }
+  });
+
+  // The move's notice says a merged Unit that waits for the lead's sign-off as waiting, not landing.
+  test("moving main on past the Unit stages after Not now on the board: the move's notice says the merged Unit waits for your sign-off", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home, true);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-repo-signoff-move";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe(SIGN_OFF);
+    picks(home.dir, session, ask, "Not now");
+    const moved = movesOnPast(home, session);
+    expect(noticesOf(moved), shown(moved)).toContain("Moved to Build and Test. You can go back to Functional Design any time. " +
+      "Still open on main, and landing as they finish: checkout-ui (web); reporting, not taken yet. refunds waits for your sign-off.");
+  });
+
   // A pushed Unit is said where it stands from any branch of the clone, the
   // person's own as anyone's: the branch it was pushed from is no carry-on of it.
   test("a person's own pushed Unit, seen from main in the same clone, is said as pushed and then merged, and is never offered to carry on", () => {
