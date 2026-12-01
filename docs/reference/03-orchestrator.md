@@ -1003,7 +1003,9 @@ theirs behind it (`requireLeadsWord` over `personAskedSinceGate`, unless the
 human-presence guard is off; a refusal adds `unattendedHumanPresenceHint`), or
 on the message the agent names (`--message <id>`, proved by `proveMessage`'s
 request form). Their words come from the message store (`leadsWord`): the named
-message, else their latest message in this chat since the last decision
+message; else, on work that has ended, where the hook writes no turn, their
+latest message with words kept since the finish (`keptSinceFinished`), whenever
+there is one; else their latest message in this chat since the last decision
 (`personsGateReply`), a reply or one the hook held while an engine question was
 on screen, whichever question it was; each row carries its `Message Id`, and the
 request file's

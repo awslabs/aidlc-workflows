@@ -8894,9 +8894,12 @@ function requireLeadsWord(pd: string, what: string, unasked?: string): void {
 // The lead's word that settles a team's Unit, as the engine's other decisions
 // keep the person's words: the message the agent names (`--message <id>`, proved by proveMessage's
 // request form, which stands in for the turn requireLeadsWord looks for), else
-// the one message the request came in: their latest message in this chat since
-// the last decision (personsGateReply's window, over a window no stage starts),
-// never the chat before it, since the words go onto the claim every team reads.
+// the one message the request came in. On work that has ended, where the hook
+// keeps their messages beside the record and writes no turn, that is their
+// latest message with words kept since the finish (keptSinceFinished), whenever
+// there is one; otherwise their latest message in this chat since the last
+// decision (personsGateReply's window, over a window no stage starts), never
+// the chat before it, since the words go onto the claim every team reads.
 // The latest is by its turn's place on the record, a reply or one the window
 // holds aside because an engine question was on screen when it came, whichever
 // question that was: an answer typed or picked later supersedes an earlier
@@ -8914,7 +8917,7 @@ function leadsWord(
   what: string,
   unasked?: string,
 ): { said: string | null; fields: Record<string, string> } {
-  const { proveMessage, readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
+  const { keptSinceFinished, proveMessage, readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
   // The one message their word came in, by the first way that names it.
   let message: import("./aidlc-message-store.ts").StoredMessage | null;
   if (flags.message !== undefined) {
@@ -8935,7 +8938,14 @@ function leadsWord(
     const latest = held.size === 0 ? undefined : readAuditShardEvents(pd).findLast((row) =>
       row.event === "HUMAN_TURN" && window.has(auditBlockField(row.block, "Message Id") ?? ""));
     const latestId = latest === undefined ? null : auditBlockField(latest.block, "Message Id");
-    if (latestId !== null && held.has(latestId)) {
+    // Work that has ended keeps no turn: their latest message with words kept beside it since the finish, as the
+    // window takes no command to AIDLC, taken as a named one. It goes before the window: keptSinceFinished is empty
+    // unless the record is finished, and every message it holds is later than every turn.
+    const kept = keptSinceFinished(pd).filter((entry) => entry.words !== null).at(-1);
+    if (kept !== undefined) {
+      const proof = proveMessage(pd, kept.id, "decision", { request: true });
+      message = "message" in proof ? proof.message : null;
+    } else if (latestId !== null && held.has(latestId)) {
       const proof = proveMessage(pd, latestId, "decision", { request: true });
       message = "message" in proof ? proof.message : null;
     } else {
