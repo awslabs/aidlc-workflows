@@ -10,8 +10,10 @@
 // the human-turn hook, then `next` and the commands its step names.
 //
 // A skip the person names goes through even when later stages normally read what the skipped stage makes; those
-// stages then work from what is there. When there are two or more of them, the same line names them, once each, in
-// plan order, at the skip and nowhere else. An agent's own skip of that stage is still refused.
+// stages then work from what is there. The same line names them, once each, in plan order, with the skipped stage or
+// stages whose documents they lose, at the skip and nowhere else: for one stage or two skipped at once, after the line
+// for every Unit and after a way back that names another stage too. A skip typed with an add, three or more stages
+// skipped at once and a stage skipped where it stood say nothing of them. An agent's own skip is still refused.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -37,6 +39,8 @@ afterAll(() => {
 });
 
 const state = (proj: string): string => readFileSync(stateFilePath(proj), "utf-8");
+// On express, Code Generation is the one later stage that reads what Requirements Analysis makes.
+const CODE_GENERATION_USES_IT = "Code Generation normally uses the documents from Requirements Analysis, so it'll work from what's there instead.";
 /** The one line the step tells the agent to say. */
 const line = (message: string): string => /tell the person in one line: "([^"]*)"/.exec(message)?.[1] ?? "";
 
@@ -123,7 +127,7 @@ describe("t-skip-undo-window: a skip says how long its undo holds", () => {
     const proj = await expressAtReverseEngineering();
     const { said, undo } = await skipped(proj, "1, and skip requirements analysis, i already told you what i want",
       ["--skip", "requirements-analysis"]);
-    expect(said).toBe("Skipped Requirements Analysis. You can undo that until the work moves past it.");
+    expect(said).toBe(`Skipped Requirements Analysis. You can undo that until the work moves past it. ${CODE_GENERATION_USES_IT}`);
     // While Requirements Analysis is still ahead, the undo goes through, and the skip can be made again.
     await ran(proj, undo);
     expect(getField(state(proj), "Current Stage")).toBe("reverse-engineering");
@@ -135,12 +139,15 @@ describe("t-skip-undo-window: a skip says how long its undo holds", () => {
     expect(`${late.stdout}${late.stderr}`).toContain("--stage requirements-analysis --single");
   });
 
+  // Code Generation reads what Requirements Analysis makes and nothing Observability Setup makes, so only Requirements
+  // Analysis is named with it.
   test("several skipped stages name the earliest one", async () => {
     const proj = await expressAtReverseEngineering();
     const message = await step(proj, "skip requirements analysis and observability setup",
       ["--skip", "requirements-analysis,observability-setup"]);
     expect(line(message)).toBe(
-      "Skipped Requirements Analysis and Observability Setup. You can undo that until the work moves past Requirements Analysis.",
+      "Skipped Requirements Analysis and Observability Setup. You can undo that until the work moves past Requirements Analysis. " +
+        CODE_GENERATION_USES_IT,
     );
   });
 
@@ -170,7 +177,8 @@ describe("t-skip-undo-window: a skip says how long its undo holds", () => {
     await jumpTo(proj, "build-and-test");
     await ran(proj, "bun .claude/tools/aidlc-orchestrate.ts report --stage build-and-test --result awaiting-approval");
     const { said, undo } = await skipped(proj, "approve, and skip the deployment pipeline", ["--skip", "deployment-pipeline"]);
-    expect(said).toBe("Skipped Deployment Pipeline. It can still be run on its own with `/aidlc --stage deployment-pipeline --single`.");
+    expect(said).toBe("Skipped Deployment Pipeline. It can still be run on its own with `/aidlc --stage deployment-pipeline --single`. " +
+      "Deployment Execution normally uses the documents from Deployment Pipeline, so it'll work from what's there instead.");
     // The person approves in that reply: the work is past it, and the plan undo no longer holds.
     await ran(proj, "bun .claude/tools/aidlc-orchestrate.ts report --stage build-and-test --result approved --user-input Approve");
     expect(getField(state(proj), "Current Stage")).toBe("deployment-execution");
@@ -190,7 +198,7 @@ describe("t-skip-undo-window: a skip says how long its undo holds", () => {
     const proj = await expressAtReverseEngineering();
     const message = await step(proj, "switch to the poc plan and skip requirements analysis",
       ["--scope", "poc", "--skip", "requirements-analysis"]);
-    expect(line(message)).toBe("Skipped Requirements Analysis. You can undo that until the work moves past it.");
+    expect(line(message)).toBe(`Skipped Requirements Analysis. You can undo that until the work moves past it. ${CODE_GENERATION_USES_IT}`);
   });
 
   // Reverse Engineering the work still owes comes off the plan, and its undo puts it back for `next` to run, while
@@ -240,9 +248,11 @@ async function atStart(scope: string, label: string): Promise<string> {
 }
 
 const UNTIL_PAST = "You can undo that until the work moves past it.";
-const USED = "normally use its documents, so they'll work from what's there instead.";
+/** What the line says after the later stages it names; `from` is the skipped stage or stages whose documents they lose. */
+const used = (from: string): string => `normally use the documents from ${from}, so they'll work from what's there instead.`;
+const usedByOne = (from: string): string => `normally uses the documents from ${from}, so it'll work from what's there instead.`;
 
-describe("t-skip-undo-window: a skip names the later stages that normally use its documents", () => {
+describe("t-skip-undo-window: a skip names the later stages that normally use the skipped stage's documents", () => {
   test("four stages, named once each in plan order; the agent's own skip is still refused, word for word", async () => {
     const proj = await atStart("feature", "word-count");
     const starved = (stage: string, artifact: string): string =>
@@ -264,7 +274,7 @@ describe("t-skip-undo-window: a skip names the later stages that normally use it
 
     const { said } = await skipped(proj, "skip infrastructure design, it is only a library", ["--skip", "infrastructure-design"]);
     expect(said).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ` +
-      `Deployment Pipeline, Environment Provisioning, Observability Setup and Incident Response ${USED}`);
+      `Deployment Pipeline, Environment Provisioning, Observability Setup and Incident Response ${used("Infrastructure Design")}`);
     expect(state(proj)).toMatch(/- \[ \] infrastructure-design \S+ SKIP\n/);
 
     // Said at the skip only: the step after it, another chat's first step and the same skip again say nothing of it.
@@ -280,30 +290,66 @@ describe("t-skip-undo-window: a skip names the later stages that normally use it
     const proj = await atStart("feature", "dashboards");
     expect((await skipped(proj, "skip requirements analysis", ["--skip", "requirements-analysis"])).said).toBe(
       `Skipped Requirements Analysis. ${UNTIL_PAST} User Stories, Refined Mockups, Domain Design, Units Generation, ` +
-        `Delivery Planning, Functional Design, NFR Requirements and Code Generation ${USED}`,
+        `Delivery Planning, Functional Design, NFR Requirements and Code Generation ${used("Requirements Analysis")}`,
     );
     expect((await skipped(proj, "skip observability setup", ["--skip", "observability-setup"])).said).toBe(
-      `Skipped Observability Setup. ${UNTIL_PAST} Incident Response, Performance Validation and Feedback & Optimization ${USED}`,
+      `Skipped Observability Setup. ${UNTIL_PAST} Incident Response, Performance Validation and Feedback & Optimization ` +
+        used("Observability Setup"),
     );
     expect((await skipped(proj, "skip code generation", ["--skip", "code-generation"])).said).toBe(
-      `Skipped Code Generation. ${UNTIL_PAST} Build and Test and CI Pipeline ${USED}`,
+      `Skipped Code Generation. ${UNTIL_PAST} Build and Test and CI Pipeline ${used("Code Generation")}`,
     );
     const infra = await atStart("infra", "lambda-stack");
     expect((await skipped(infra, "skip infrastructure design", ["--skip", "infrastructure-design"])).said).toBe(
-      `Skipped Infrastructure Design. ${UNTIL_PAST} Deployment Pipeline, Environment Provisioning and Observability Setup ${USED}`,
+      `Skipped Infrastructure Design. ${UNTIL_PAST} Deployment Pipeline, Environment Provisioning and Observability Setup ` +
+        used("Infrastructure Design"),
     );
   });
 
-  test("no names for one stage short, none short, or two stages skipped at once", async () => {
-    const proj = await atStart("feature", "quiet");
+  test("one later stage short: it is named, and the line says it in the singular", async () => {
+    const proj = await atStart("feature", "one-short");
     expect((await skipped(proj, "skip deployment execution", ["--skip", "deployment-execution"])).said).toBe(
-      `Skipped Deployment Execution. ${UNTIL_PAST}`,
+      `Skipped Deployment Execution. ${UNTIL_PAST} Feedback & Optimization ${usedByOne("Deployment Execution")}`,
     );
-    expect((await skipped(proj, "skip incident response", ["--skip", "incident-response"])).said).toBe(
+  });
+
+  // The stages after "the documents from" are those whose documents the named stages lose, in the line's own order.
+  test("two stages skipped at once: both named when the later stages lose what both make, only the one otherwise", async () => {
+    const proj = await atStart("feature", "two-at-once");
+    expect(line(await step(proj, "skip nfr requirements and nfr design", ["--skip", "nfr-requirements,nfr-design"]))).toBe(
+      "Skipped NFR Requirements and NFR Design. You can undo that until the work moves past NFR Requirements. " +
+        `Infrastructure Design, Observability Setup, Incident Response and Performance Validation ${used("NFR Requirements and NFR Design")}`,
+    );
+    const three = `Deployment Pipeline, Environment Provisioning and Observability Setup ${used("Infrastructure Design")}`;
+    expect(line(await step(proj, "skip infrastructure design and incident response",
+      ["--skip", "infrastructure-design,incident-response"]))).toBe(
+      `Skipped Infrastructure Design and Incident Response. You can undo that until the work moves past Infrastructure Design. ${three}`,
+    );
+    expect(line(await step(proj, "skip incident response and infrastructure design",
+      ["--skip", "incident-response,infrastructure-design"]))).toBe(
+      `Skipped Incident Response and Infrastructure Design. You can undo that until the work moves past Infrastructure Design. ${three}`,
+    );
+  });
+
+  test("nothing of them with none short, three skipped at once, an add, or a stage skipped where it stood", async () => {
+    const proj = await atStart("feature", "quiet");
+    expect(line(await step(proj, "skip incident response", ["--skip", "incident-response"]))).toBe(
       `Skipped Incident Response. ${UNTIL_PAST}`,
     );
-    expect((await skipped(proj, "skip nfr requirements and nfr design", ["--skip", "nfr-requirements,nfr-design"])).said).toBe(
-      "Skipped NFR Requirements and NFR Design. You can undo that until the work moves past NFR Requirements.",
+    expect(line(await step(proj, "skip nfr requirements, nfr design and infrastructure design",
+      ["--skip", "nfr-requirements,nfr-design,infrastructure-design"]))).toBe(
+      "Skipped NFR Requirements, NFR Design and Infrastructure Design. You can undo that until the work moves past NFR Requirements.",
+    );
+    // Deployment Execution reads what Deployment Pipeline makes, on express too.
+    const express = await expressAtReverseEngineering();
+    expect(line(await step(express, "skip deployment pipeline and add user stories",
+      ["--skip", "deployment-pipeline", "--add", "user-stories"]))).toBe(
+      "Skipped Deployment Pipeline and added User Stories. You can undo that until User Stories starts.",
+    );
+    expect(line(await step(express, "skip reverse engineering and deployment pipeline",
+      ["--skip", "reverse-engineering,deployment-pipeline"]))).toBe(
+      "Skipped Reverse Engineering and Deployment Pipeline. Either one can still be run on its own with " +
+        "`/aidlc --stage reverse-engineering --single` or `/aidlc --stage deployment-pipeline --single`.",
     );
   });
 
@@ -314,12 +360,12 @@ describe("t-skip-undo-window: a skip names the later stages that normally use it
     await ran(gate, "bun .claude/tools/aidlc-orchestrate.ts report --stage ci-pipeline --result awaiting-approval");
     expect((await skipped(gate, "approve, and skip the deployment pipeline", ["--skip", "deployment-pipeline"])).said).toBe(
       "Skipped Deployment Pipeline. It can still be run on its own with `/aidlc --stage deployment-pipeline --single`. " +
-        `Environment Provisioning and Deployment Execution ${USED}`,
+        `Environment Provisioning and Deployment Execution ${used("Deployment Pipeline")}`,
     );
 
     const proj = await atStart("feature", "notes");
     await skipped(proj, "skip incident response", ["--skip", "incident-response"]);
-    const three = `Deployment Pipeline, Environment Provisioning and Observability Setup ${USED}`;
+    const three = `Deployment Pipeline, Environment Provisioning and Observability Setup ${used("Infrastructure Design")}`;
     const noted = await step(proj, "skip infrastructure design and incident response",
       ["--skip", "infrastructure-design,incident-response"]);
     expect(line(noted)).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ${three} Incident Response is already skipped.`);
@@ -338,7 +384,7 @@ describe("t-skip-undo-window: a skip names the later stages that normally use it
     const message = await step(proj, "switch to the feature plan and skip infrastructure design",
       ["--scope", "feature", "--skip", "infrastructure-design"]);
     expect(line(message)).toBe(`Skipped Infrastructure Design. ${UNTIL_PAST} ` +
-      `Deployment Pipeline, Environment Provisioning, Observability Setup and Incident Response ${USED}`);
+      `Deployment Pipeline, Environment Provisioning, Observability Setup and Incident Response ${used("Infrastructure Design")}`);
     for (const command of named(message, /engine scope change/)) await ran(proj, command);
     // After the switch, the agent's own skip of the stage is refused naming the same four stages.
     const own = await runNamed(proj, "bun .claude/tools/aidlc.ts engine recompose --skip infrastructure-design");

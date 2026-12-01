@@ -234,6 +234,7 @@ const approveAlpha = (proj: string, stage: string): void => {
 
 const ONLY = "If their words mean the alpha Unit only";
 const EVERY_FROM = "If they name no Unit, they mean every Unit from here";
+const CODE_READERS = "Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead.";
 
 describe("a skip the person asks for on a team main that works every Unit itself", () => {
   test("Code Generation for the alpha Unit only: alpha skips it, beta still owes it, and the line names the way back", () => {
@@ -309,7 +310,8 @@ describe("a skip the person asks for on a team main that works every Unit itself
     const proj = walk(["alpha", "beta"]);
     const step = next(proj, ["--skip", "code-generation"]);
     const message = String(step.message);
-    expect(message).toContain('"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts."');
+    // The every-Unit line names the later stages that normally use the step's documents (t-skip-undo-window).
+    expect(message).toContain(`"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts. ${CODE_READERS}"`);
     expect(message).toContain(
       `If they later ask to undo skipping it for every Unit, run \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine recompose --add code-generation")}\`.`,
     );
@@ -378,7 +380,7 @@ describe("a skip the person asks for on a team main that works every Unit itself
     expect(message).toContain(
       '"Code Generation can be skipped for one Unit while that Unit is working on it; the alpha Unit is on Functional Design now."',
     );
-    expect(message).toContain('"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts."');
+    expect(message).toContain(`"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts. ${CODE_READERS}"`);
   });
 
   test("a Unit waiting at its team approval: a later step for that Unit only is answered with where it stands", () => {
