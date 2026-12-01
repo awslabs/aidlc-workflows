@@ -23,7 +23,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { auditBlockField, readAuditShardEvents, readIntentRegistry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, hooksHealthDir, readAuditShardEvents, readIntentRegistry, writeSessionPidEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { shellSingleQuote } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { leadsPlanNotHere } from "../../dist/claude/.claude/tools/aidlc-unit-holders.ts";
 import { planMadeElsewhere } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
@@ -4159,5 +4159,154 @@ describe("a teammate's later words over their finished Unit build", () => {
     const first = next(alice, chat);
     expect(first.kind, JSON.stringify(first).slice(0, 800)).toBe("run-stage");
     expect(isReading(first)).toBe(false);
+  });
+});
+
+// A teammate's first words in a new chat over their own pushed Unit build are
+// read before the Units to take are offered, on every door that sends words:
+// words naming a Unit act on it at once, and the offer comes where they name
+// none. After a redo of the build its stage comes next, with no Units question.
+describe("a teammate's first words in a new chat over their pushed Unit build", () => {
+  // The store keeps whole seconds, so each message goes in a second of its own, as a person's typing does.
+  const says = (dir: string, session: string, prompt: string): void => {
+    Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+    expect(hook(dir, personsChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt }).status).toBe(0);
+  };
+  const isReading = (step: Record<string, unknown>): boolean => String(step.message ?? "").startsWith("This clone has the lead's work");
+  const shown = (step: Record<string, unknown>): string => JSON.stringify(step).slice(0, 800);
+  // refunds built and pushed by alice (or its push put off), in her clone.
+  const pushedBuild = (push: "push" | "later" = "push"): string => {
+    const { alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    says(alice, "t-unit-take-first-build", "build refunds");
+    finishBuild(record);
+    const pushed = run(UNIT, push === "push" ? ["push"] : ["push", "--later"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    return alice;
+  };
+  // Another host's install in the clone: its prompt hook records the words, then its own `next --entry`.
+  const HOSTS = {
+    codex: { dir: ".codex", from: "codex", hook: ["hooks/aidlc-codex-adapter.ts", "record-human-turn"], event: "UserPromptSubmit" },
+    kiro: { dir: ".kiro", from: "kiro", hook: ["hooks/aidlc-kiro-adapter.ts", "verb-intercept"], event: "userPromptSubmit" },
+    "kiro-ide": { dir: ".kiro", from: "kiro-ide", hook: ["hooks/aidlc-kiro-adapter.ts", "record-human-turn"], event: "UserPromptSubmit" },
+  } as const;
+  type Door = "claude" | keyof typeof HOSTS | "command";
+  const firstStep = (alice: string, door: Door, session: string, words: string): Record<string, unknown> => {
+    if (door === "claude") {
+      says(alice, session, words);
+      return next(alice, personsChat(session), ["--entry"]);
+    }
+    // The words on the command, as opencode, Cursor and Copilot pass them.
+    if (door === "command") {
+      says(alice, session, words);
+      return next(alice, personsChat(session), [words]);
+    }
+    const host = HOSTS[door];
+    if (!existsSync(join(alice, host.dir))) cpSync(join(REPO_ROOT, "dist", host.from, host.dir), join(alice, host.dir), { recursive: true });
+    mkdirSync(hooksHealthDir(alice), { recursive: true });
+    writeFileSync(join(hooksHealthDir(alice), "record-human-turn.last"), new Date().toISOString());
+    if (door === "codex") writeSessionPidEntry(alice, process.pid, session);
+    Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+    const env = { ...personsChat(session), AIDLC_PROJECT_DIR: alice, CLAUDE_PROJECT_DIR: undefined };
+    const said = spawnSync(process.execPath, [join(alice, host.dir, host.hook[0]), host.hook[1]], {
+      cwd: alice, encoding: "utf-8", env: { ...env, USER_PROMPT: undefined, CODEX_THREAD_ID: undefined, CODEX_SESSION_ID: undefined },
+      input: JSON.stringify({ hook_event_name: host.event, session_id: session, cwd: alice, prompt: words, ...(door === "codex" ? { turn_id: "t1" } : {}) }),
+    });
+    expect(said.status, `${said.stdout}${said.stderr}`).toBe(0);
+    const step = spawnSync(process.execPath, [join(alice, host.dir, "tools", "aidlc-orchestrate.ts"), "next", "--project-dir", alice, "--entry"], {
+      cwd: alice, encoding: "utf-8", env,
+    });
+    return JSON.parse(step.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+  };
+  // The command a step names, run as the agent runs it.
+  const runNamed = (alice: string, session: string, command: string): ReturnType<typeof run> => {
+    const words = [...command.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2] ?? match[3]);
+    const at = words.findIndex((word) => /aidlc[^/ ]*\.ts$/.test(word) && !word.includes("bunfig"));
+    return run(join(AIDLC_SRC, "tools", words[at].split("/").at(-1)!), words.slice(at + 1), alice, personsChat(session));
+  };
+
+  for (const door of ["claude", "codex", "kiro", "kiro-ide", "command"] as const) {
+    test(`${door}: first words naming a Unit are read at once`, () => {
+      const alice = pushedBuild();
+      for (const words of ["redo refunds", "take checkout-ui"]) {
+        const step = firstStep(alice, door, `t-unit-take-first-${door}-${words.split(" ")[0]}`, words);
+        expect([step.kind, isReading(step)], shown(step)).toEqual(["print", true]);
+      }
+    });
+  }
+
+  test("/aidlc alone as a new chat's first words gets the Units to take, on each door that sends words, and over a build whose push was put off", () => {
+    for (const door of ["claude", "codex", "kiro", "kiro-ide"] as const) {
+      const bare = firstStep(pushedBuild(), door, `t-unit-take-first-${door}-bare`, "/aidlc");
+      expect(bare.ask_type, `${door}: ${shown(bare)}`).toBe("unit-take");
+    }
+    const bare = firstStep(pushedBuild("later"), "claude", "t-unit-take-first-later-bare", "/aidlc");
+    expect(bare.ask_type, shown(bare)).toBe("unit-take");
+  });
+
+  test("redo refunds as first words, then the go-back to Code Generation: its step comes next, with no Units question", () => {
+    const alice = pushedBuild();
+    const session = "t-unit-take-first-reopen";
+    firstStep(alice, "claude", session, "redo refunds");
+    const back = next(alice, personsChat(session), ["--stage", "code-generation", "--unit", "refunds"]);
+    const jump = /`[^`]*aidlc-jump\.ts (execute [^`]*)`/.exec(String(back.message ?? ""))?.[1];
+    expect(jump, shown(back)).toBeDefined();
+    const moved = run(join(AIDLC_SRC, "tools", "aidlc-jump.ts"), jump!.split(" "), alice, personsChat(session));
+    expect(moved.status, moved.out).toBe(0);
+    const after = next(alice, personsChat(session));
+    expect([after.kind, after.stage, after.ask_type ?? null], shown(after)).toEqual(["run-stage", "code-generation", null]);
+  });
+
+  test("over a build whose push was put off, and in a resume that carries words: first words naming a Unit are read at once", () => {
+    const later = pushedBuild("later");
+    const step = firstStep(later, "claude", "t-unit-take-first-later", "redo refunds");
+    expect([step.kind, isReading(step)], shown(step)).toEqual(["print", true]);
+    const resumed = pushedBuild();
+    says(resumed, "t-unit-take-first-resume", "redo refunds");
+    const resume = next(resumed, personsChat("t-unit-take-first-resume"), ["--resume", "redo refunds"]);
+    expect([resume.kind, isReading(resume)], shown(resume)).toEqual(["print", true]);
+  });
+
+  test("each command the reading of first words names goes on, never back to the reading", () => {
+    const paths: Array<{ words: string; command: (message: string) => string | undefined; after: (alice: string, session: string, ran: ReturnType<typeof run>) => void }> = [
+      {
+        words: "take checkout-ui",
+        command: (message) => /Start checkout-ui: `([^`]+)`/.exec(message)?.[1],
+        after: (alice, session, ran) => {
+          expect(ran.json?.unit, ran.out).toBe("checkout-ui");
+          const first = next(alice, personsChat(session));
+          expect([first.kind, first.stage, isReading(first)], shown(first)).toEqual(["run-stage", "functional-design", false]);
+        },
+      },
+      {
+        words: "what did refunds build?",
+        command: (message) => /run `([^`]*status[^`]*)`/.exec(message)?.[1],
+        after: (_alice, _session, ran) => expect(ran.out).toMatch(/\nYours: +refunds \(pushed, waiting for its merge\)\n/),
+      },
+      {
+        words: "what is ours to build?",
+        command: (message) => /If they only ask what is here, run `([^`]+)`/.exec(message)?.[1],
+        after: (_alice, _session, ran) => expect(ran.json?.ask_type, ran.out.slice(0, 800)).toBe("unit-take"),
+      },
+      {
+        words: "add a CSV export to the reports",
+        command: (message) => /run `([^`]*next --request [^`]+)`/.exec(message)?.[1],
+        after: (_alice, _session, ran) => {
+          expect(String(ran.json?.message ?? ""), ran.out.slice(0, 800)).toStartWith('The person said: "add a CSV export to the reports".');
+          expect(isReading(ran.json ?? {})).toBe(false);
+        },
+      },
+    ];
+    for (const [i, path] of paths.entries()) {
+      const alice = pushedBuild();
+      const session = `t-unit-take-first-follow-${i}`;
+      const reading = firstStep(alice, "claude", session, path.words);
+      expect(isReading(reading), shown(reading)).toBe(true);
+      const command = path.command(String(reading.message));
+      expect(command, String(reading.message)).toBeDefined();
+      const ran = runNamed(alice, session, command!);
+      expect(ran.status, ran.out.slice(0, 800)).toBe(0);
+      path.after(alice, session, ran);
+    }
   });
 });
