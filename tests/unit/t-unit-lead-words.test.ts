@@ -5,10 +5,9 @@
 // verb with whatever it wrote to the request file. The record of a sign-off,
 // an answer to a proposed change, a turn-down, a merge by word and a send-back
 // keeps what the lead typed and the one message it came in (main's message
-// store: the message named with `--message <id>`, the reply held for the
-// engine's own question, or the latest message in this chat), never the chat
-// before it and never the agent's text labelled as theirs. What a team hears
-// stays the words the agent relayed.
+// store: the message named with `--message <id>`, else the latest message in
+// this chat), never the chat before it and never the agent's text labelled as
+// theirs. What a team hears stays the words the agent relayed.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";

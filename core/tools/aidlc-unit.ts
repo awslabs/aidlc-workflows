@@ -123,7 +123,6 @@ import {
   parseReviewRecordBytes,
   personAskedSinceGate,
   pairedReviewRecordForCompletion,
-  OPEN_QUESTION_FIELD,
   personsGateReply,
   personsWordsText,
   markPersonLinesHeard,
@@ -8895,13 +8894,16 @@ function requireLeadsWord(pd: string, what: string, unasked?: string): void {
 // The lead's word that settles a team's Unit, as the engine's other decisions
 // keep the person's words: the message the agent names (`--message <id>`, proved by proveMessage's
 // request form, which stands in for the turn requireLeadsWord looks for), else
-// the one message the request came in: their latest reply in this chat since
+// the one message the request came in: their latest message in this chat since
 // the last decision (personsGateReply's window, over a window no stage starts),
 // never the chat before it, since the words go onto the claim every team reads.
-// A reply sent while the engine's own question for this verb (`ask`) was on
-// screen answers that question, and the window holds it aside: the turn the
-// hook wrote names the question, so its message is taken as a named one, as
-// `log answer` takes an inherited id. `said`
+// The latest is by its turn's place on the record, a reply or one the window
+// holds aside because an engine question was on screen when it came, whichever
+// question that was: an answer typed or picked later supersedes an earlier
+// "Not now". A held one is taken as a named one, as `log answer` takes an
+// inherited id; one its proof refuses (an autonomy grant named it, and a
+// command to AIDLC came after it) names no message, never an older one in its
+// place. `said`
 // is what they typed, from the message store, and only it goes on a row as
 // theirs (`fields`); null when the store kept no words of theirs (hooks off, a
 // host that passed no text), where the request file's text is all there is.
@@ -8910,7 +8912,6 @@ function leadsWord(
   pd: string,
   flags: Record<string, string | undefined>,
   what: string,
-  ask?: string,
   unasked?: string,
 ): { said: string | null; fields: Record<string, string> } {
   const { proveMessage, readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
@@ -8930,13 +8931,14 @@ function leadsWord(
     }
     const reply = personsGateReply(pd, chat, LEAD_WORD_WINDOW);
     const held = new Set(reply.elsewhere.map((entry) => entry.id));
-    const answered = ask === undefined || held.size === 0 ? undefined : readAuditShardEvents(pd).findLast((row) =>
-      row.event === "HUMAN_TURN" && held.has(auditBlockField(row.block, "Message Id") ?? "") &&
-      auditBlockField(row.block, OPEN_QUESTION_FIELD) === ask);
-    const id = answered === undefined ? null : auditBlockField(answered.block, "Message Id");
-    const proof = id === null ? null : proveMessage(pd, id, "decision", { request: true });
-    if (proof !== null && "message" in proof) message = proof.message;
-    else {
+    const window = new Set([...held, ...reply.replies.map((entry) => entry.id)]);
+    const latest = held.size === 0 ? undefined : readAuditShardEvents(pd).findLast((row) =>
+      row.event === "HUMAN_TURN" && window.has(auditBlockField(row.block, "Message Id") ?? ""));
+    const latestId = latest === undefined ? null : auditBlockField(latest.block, "Message Id");
+    if (latestId !== null && held.has(latestId)) {
+      const proof = proveMessage(pd, latestId, "decision", { request: true });
+      message = "message" in proof ? proof.message : null;
+    } else {
       message = reply.messageId === null ? null : readMessage(pd, reply.messageId);
       // A message the store kept only in part: named, its words left to its record.
       if (message?.cut === true) return { said: null, fields: { "Message Id": message.id } };
@@ -17172,7 +17174,7 @@ function amendInput(args: string[], projectDir?: string): void {
       ` The change${these.length > 1 ? "s" : ""} ${builderOf(live!)} proposed to ` +
         `${joinNames(these.map((entry) => `the ${inputName(entry.input)} (${shellArg(entry.input)})`))} ${these.length > 1 ? "wait" : "waits"} for your answer.`));
   }
-  const lead = leadsWord(pd, flags, "The answer to a proposed change", "unit-amend");
+  const lead = leadsWord(pd, flags, "The answer to a proposed change");
   const name = inputName(proposal.input);
   const reply: NonNullable<UnitWord["answers"]>[number] = {
     input: proposal.input, at: proposal.at, answer: answer === "approve" ? "approved" : "turned down", ...(words ? { words } : {}),
@@ -18217,7 +18219,7 @@ function leadHere(args: string[], projectDir?: string): void {
     const latest = chat === null ? null : chatLatestMessage(pd, chat);
     if (latest !== null && latest.words !== null) flags = { ...flags, message: latest.id };
   }
-  const lead = leadsWord(pd, flags, off ? "Not leading this work here" : "Carrying this work on here as its lead", undefined,
+  const lead = leadsWord(pd, flags, off ? "Not leading this work here" : "Carrying this work on here as its lead",
     off ? "Not leading this work here is the person's own word, so nothing changed. Run it with `--message <id>` when they say it." : undefined);
   // Their no in a checkout that never led the work: it stays with the lead, and the turn ends.
   const never = off && ledFromElsewhere(pd);
@@ -18308,7 +18310,7 @@ function signOff(args: string[], projectDir?: string): void {
     return;
   }
   if (live?.status !== "claimed" || !live.payload.result) fail(`${unit} has no result to sign off.`);
-  const lead = leadsWord(pd, flags, "The sign-off", "unit-signoff");
+  const lead = leadsWord(pd, flags, "The sign-off");
   const words = lead.said ?? given;
   const sent = writeUnitWord(pd, live, `${unit} signed off`, (word) => ({ ...word, signoff: { words, at: isoTimestamp() } }));
   failUnlessWritten(pd, sent, `${unit}'s sign-off`, lead.fields["Message Id"]);
@@ -18327,7 +18329,7 @@ function signOff(args: string[], projectDir?: string): void {
 // The lead's sign-off of a Unit whose build is a pull request they named: on
 // its word on the plan, done there at once when every named one is merged.
 function signOffNamed(pd: string, unit: string, flags: Record<string, string>, given: string): void {
-  const lead = leadsWord(pd, flags, "The sign-off", "unit-signoff");
+  const lead = leadsWord(pd, flags, "The sign-off");
   const words = lead.said ?? given;
   let merged = false;
   let verdicts: NonNullable<UnitWord["verdicts"]> = [];

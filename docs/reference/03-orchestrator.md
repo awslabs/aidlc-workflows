@@ -1003,9 +1003,10 @@ theirs behind it (`requireLeadsWord` over `personAskedSinceGate`, unless the
 human-presence guard is off; a refusal adds `unattendedHumanPresenceHint`), or
 on the message the agent names (`--message <id>`, proved by `proveMessage`'s
 request form). Their words come from the message store (`leadsWord`): the named
-message, else the reply the hook held for the engine's own `unit-amend` or
-`unit-signoff` question, else this chat's replies since the last decision
-(`personsGateReply`); each row carries its `Message Id`, and the request file's
+message, else their latest message in this chat since the last decision
+(`personsGateReply`), a reply or one the hook held while an engine question was
+on screen, whichever question it was; each row carries its `Message Id`, and the
+request file's
 text is used only where the store kept none, never labelled as theirs. The words
 a team hears (a turn-down's, an answer to its proposal, an amendment's, a
 send-back's failure) stay the request file's: a team's notice is said once by its
