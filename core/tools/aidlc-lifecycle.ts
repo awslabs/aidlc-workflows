@@ -2086,7 +2086,7 @@ export function repairedReleaseLine(version: string): string {
 // back when its mode is not the release's: a program without its execute bit
 // cannot run. An entry the release does not have stays. Says whether anything
 // was put back.
-function putReleaseBack(destination: string, candidate: string): boolean {
+function putReleaseBack(version: string, destination: string, candidate: string): boolean {
   const root = machineTransactionRoot();
   const program = process.platform === "win32" ? "aidlc.exe" : "aidlc";
   const operations: TransactionOperation[] = [];
@@ -2107,8 +2107,63 @@ function putReleaseBack(destination: string, candidate: string): boolean {
       : { kind: "copy", path, source, sourceHash, mode: sourceStat.mode & 0o777, expected });
   }
   if (operations.length === 0) return false;
-  executePlan({ schemaVersion: 1, root, operations });
+  // Windows will not replace a file that carries the read-only mark, so the
+  // mark comes off each file the plan replaces, and goes back on any that a
+  // failed plan leaves as it was.
+  const marked = process.platform === "win32" ? takeReadOnlyMarksOff(operations, root) : [];
+  try {
+    executePlan({ schemaVersion: 1, root, operations });
+  } catch (error) {
+    for (const file of marked) {
+      try {
+        if (transactionState(file.path) === file.state) chmodSync(file.path, file.mode);
+      } catch {
+        // The file's bytes are as they were; only its mark is gone.
+      }
+    }
+    // What is left on Windows is a refusal to replace a file that a program
+    // has open, or that this account may not change. Windows gives the same
+    // code for both, so the line names the likely cause without stating it as
+    // certain. A folder where the release has a file is neither.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (
+      process.platform === "win32" && (code === "EPERM" || code === "EBUSY") &&
+      !operations.some((operation) => operation.kind === "copy" && String(operation.expected).startsWith("tree:"))
+    ) {
+      commandError(windowsRefusedRepairLine(version, destination), EXIT.failure);
+    }
+    throw error;
+  }
   return true;
+}
+
+function takeReadOnlyMarksOff(
+  operations: readonly TransactionOperation[],
+  root: string,
+): Array<{ path: string; mode: number; state: string }> {
+  const marked: Array<{ path: string; mode: number; state: string }> = [];
+  for (const operation of operations) {
+    if (operation.kind !== "copy") continue;
+    const path = join(root, operation.path);
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || (stat.mode & 0o200) !== 0) continue;
+      const state = transactionState(path);
+      chmodSync(path, (stat.mode & 0o777) | 0o200);
+      marked.push({ path, mode: stat.mode & 0o777, state });
+    } catch {
+      // A mark that cannot come off stops the plan at that file instead.
+    }
+  }
+  return marked;
+}
+
+function windowsRefusedRepairLine(version: string, folder: string): string {
+  return `Some of AI-DLC ${version}'s files on this computer are missing or changed, and Windows would not let them be put back; ` +
+    "everything was left as it was. Most often a program is using one of AI-DLC's files: close your coding tools " +
+    "(such as Claude Code, Codex, Cursor or Kiro), then run the AI-DLC installer (install.ps1). If you see this again, " +
+    "restart your computer and run the installer before opening anything else; if it still happens, your Windows account " +
+    `may not be allowed to change the files in ${folder}.`;
 }
 
 async function installVersion(options: {
@@ -2231,7 +2286,7 @@ async function installVersion(options: {
           }],
         });
       } else if (!releaseOnDisk(version, destination, candidate, release.manifest.assets, required, binaryAsset(target))) {
-        repaired = putReleaseBack(destination, candidate);
+        repaired = putReleaseBack(version, destination, candidate);
       }
       const pluginCatalogue = options.activate
         ? activate(version, { replaceLauncher: options.replaceLauncher })
