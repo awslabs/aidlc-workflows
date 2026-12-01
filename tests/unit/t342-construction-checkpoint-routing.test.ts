@@ -889,14 +889,17 @@ describe("t342 Construction checkpoint routing", () => {
     const before = readFileSync(seededStateFile(p), "utf-8");
     const auditBefore = readAllAuditShards(p);
     const orchestrate = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
-    const ways = `run \`${orchestrate} next --skip infrastructure-design\`: its step skips it the way they asked. ` +
-      `Otherwise run \`${orchestrate} next\` and do the step it returns.`;
+    // Only the person's own words in this chat send the skip on; a project
+    // rule or the agent's reading of the stage is said not to be their ask.
+    const ways = "Only a skip the person asked for in their own words in this chat goes through " +
+      `\`${orchestrate} next --skip infrastructure-design\`; a project rule or your own reading of the stage is ` +
+      `not their ask. Otherwise run \`${orchestrate} next\` and do the step it returns.`;
     const said: Record<string, string> = {
       "--unit alpha": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, for one ' +
-        "unit or for every unit, and sending it again returns this same step. A skip here is the person's and " +
-        `covers every unit: if they asked for that, ${ways}`,
+        "unit or for every unit, and sending it again returns this same step. A skip here covers every unit. " +
+        ways,
       "": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, and sending it ' +
-        `again returns this same step. If the person asked to skip it, ${ways}`,
+        `again returns this same step. ${ways}`,
     };
     for (const pin of [["--unit", "alpha"], []]) {
       const reported = spawnSync(process.execPath, [
