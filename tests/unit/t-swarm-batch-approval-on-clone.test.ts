@@ -20,7 +20,8 @@
 // holds it as executable, one a release from before line endings were read as
 // LF wrote over CRLF, and a clone that does not hold the
 // landing either (a shallow clone, a branch rewritten) read as they do without
-// the reviewed commit, so nothing is asked there.
+// the reviewed commit, so nothing is asked there. A batch sent back and built
+// again leaves no kept change of its sent-back reviews in the record.
 //
 // With the reviewed commit here, under strict, a Unit's files as its own landing
 // left them count as checked: what the person's own Git did to them as they landed
@@ -469,10 +470,10 @@ function reviewedListingOf(pd: string, unit = "alpha"): string {
   return join(folder, readdirSync(folder).find((name) => name.startsWith("reviewed-source-"))!);
 }
 
-// alpha and beta built side by side, landed, sent back at their question,
-// built again and landed again.
-function sentBackAndBuiltAgain(policy: string): string {
-  const pd = built({ policy, committed: true });
+// alpha and beta built side by side (or as `pd` already holds them), landed,
+// sent back at their question, built again and landed again.
+function sentBackAndBuiltAgain(policy: string, landedBatch?: string): string {
+  const pd = landedBatch ?? built({ policy, committed: true });
   ok(batchCommand(pd, "ask"));
   humanChoice(pd, "Request Changes", "batch");
   ok(batchCommand(pd, "reject", 1, UNITS, ["--user-input", "Request Changes", "--reason", "Please revise both"]));
@@ -670,6 +671,30 @@ describe("where the reviewed commit is gone, the listing its review committed st
       expect(batchCommand(clone, "ask").code).not.toBe(0);
     }
   });
+});
+
+// What each Unit's review recorded: its digest and fingerprints.
+function reviewValues(pd: string): Set<string> {
+  return new Set(readAuditShardEvents(pd).filter((row) => row.event === "REVIEW_COMPLETED").flatMap((row) =>
+    ["Review Record Digest", "Artifact Fingerprint", "Source Fingerprint", "Unit Source Fingerprint"]
+      .map((field) => auditBlockField(row.block, field)).filter((value): value is string => value !== null)));
+}
+
+// Each such row is the one line a rebuilt Unit's review request said about its
+// sibling's sent-back review.
+describe("a batch sent back and built again keeps nothing of its sent-back reviews", () => {
+  for (const policy of ["strict", "relaxed", "off"]) {
+    test(`${policy}: no kept change names a review you sent back, and the batch reads approved on a clone`, () => {
+      const pd = built({ policy, committed: true });
+      const sentBack = reviewValues(pd);
+      sentBackAndBuiltAgain(policy, pd);
+      expect(readAuditShardEvents(pd).filter((row) => row.event === "CHANGE_ACCEPTED" &&
+        sentBack.has(auditBlockField(row.block, "Recorded") ?? "")).map((row) => auditBlockField(row.block, "Details"))).toEqual([]);
+      approveBatch(pd);
+      const approval = status(pd).fingerprint;
+      approvedAs(cloneOf(pd, pushed(pd), [UNITS, ["later"]]), approval);
+    });
+  }
 });
 
 // The batch question's choices, as the last ask recorded them.
