@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditBlockField, clearEngineAskMark, engineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 // Read by name at each call, so a case red before these exist fails on its own.
@@ -16,6 +16,7 @@ import {
   cleanupTeamBuild,
   cloneOf,
   commitMessage,
+  finishBuild,
   git,
   hook,
   next,
@@ -658,5 +659,62 @@ describe("the offer after the push, and its yes", () => {
     const said = run(UNIT, ["push", "--merge-main"], alice, personsChat("t-unit-main-moved-no-turn"));
     expect(String(said.json?.notice)).toBe("No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
     expect(git(hosts.billing, ["rev-parse", "refunds"])).toBe(before);
+  });
+});
+
+// The commands for her words in the note for the agent: over a build of hers that is over and pushed, on every
+// step, a question's too, the offer's commands when it was put and the push to her fork; on a build that is not over,
+// only on the steps that are not a question, after the offer; never while its result waits (put off, or not taken).
+describe("the commands for her words over her build", () => {
+  const OFFERED = "When the person asks to bring origin/main into refunds, or says a merge of it is resolved, run `[^`]+unit push " +
+    "--merge-main`; when they ask to undo a merge of it that waits, run `[^`]+unit push --undo-merge`";
+  const named = (step: Record<string, unknown>): string => String(step.board_note ?? "");
+
+  test("over a build that is over, after the offer: the offer's commands and the push to her fork, the offer's question included", () => {
+    const { alice, record } = takenThenMainMoves({ "README.md": README.replace("# billing", "# Billing service") });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-main-moved");
+    const after = next(alice);
+    for (const step of [ask, after]) {
+      expect(named(step), JSON.stringify(step).slice(0, 800)).toMatch(new RegExp(`${OFFERED}; when they ask to push refunds to ` +
+        "their fork, run `[^`]+ push --to-fork`; tell them in plain words what it reports\\."));
+    }
+  });
+
+  test("on a build that is not over: the offer's question carries no note, and the step after it the offer's commands only", () => {
+    const { alice } = movedAndPushed();
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-main-moved");
+    expect(ask.board_note).toBeUndefined();
+    const after = next(alice);
+    expect(after.kind).not.toBe("ask");
+    expect(named(after)).toMatch(new RegExp(`${OFFERED}; tell them in plain words what it reports\\.`));
+    expect(named(after)).not.toContain("push --to-fork");
+  });
+
+  test("over a build that is over whose push was put off, or whose result its repository did not take: no step names them", () => {
+    const later = refundsTakenInClone();
+    codeWrote(later.alice, later.record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(later.record);
+    expect(run(UNIT, ["push", "--later"], later.alice).status).toBe(0);
+    expect(readFileSync(join(later.record, "aidlc-state.md"), "utf-8")).toContain("- **Unit Push**: later");
+    const unsent = refundsTakenInClone();
+    codeWrote(unsent.alice, unsent.record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(unsent.record);
+    // refunds's record is in checkout-api, whose host refuses records by a rule.
+    const refuses = join(unsent.hosts["checkout-api"], "hooks", "pre-receive");
+    writeFileSync(refuses, "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/aidlc/claims/*|refs/heads/aidlc/claims/*) echo 'closed' >&2; exit 1;; esac; done\n");
+    chmodSync(refuses, 0o755);
+    expect(run(UNIT, ["push"], unsent.alice).status).toBe(0);
+    expect(readFileSync(join(unsent.record, "aidlc-state.md"), "utf-8")).toContain("- **Unit Push**: unsent");
+    for (const alice of [later.alice, unsent.alice]) {
+      for (const step of [next(alice), next(alice)]) {
+        expect(JSON.stringify(step), JSON.stringify(step).slice(0, 600)).not.toContain("push --merge-main");
+        expect(JSON.stringify(step)).not.toContain("push --to-fork");
+      }
+    }
   });
 });
