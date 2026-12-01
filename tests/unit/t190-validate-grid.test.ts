@@ -1,4 +1,4 @@
-// covers: function:validateGrid, function:validateScope, subcommand:aidlc-graph:validate-grid
+// covers: function:validateGrid, function:validateScope, function:planChangeStarvation, subcommand:aidlc-graph:validate-grid
 //
 // t190 - the P1 arbitrary-grid validator (adaptive workflows).
 //
@@ -46,8 +46,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as graphTool from "../../dist/claude/.claude/tools/aidlc-graph.ts";
 import {
+  loadGraph,
+  planChangeStarvation,
   validateGrid,
   validateScope,
 } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
@@ -598,22 +599,13 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
 
 // recompose refuses a change on its new strict errors, and a person's skip names the stages those errors are about,
 // from one check: the two can never disagree.
-type PlanChangeStarvation = (
-  plan: (slug: string) => string | undefined,
-  stateContent: string,
-  change: { skip: readonly string[]; add: readonly string[] },
-  label: string,
-) => { errors: string[]; stages: string[] };
-
 describe("t190 a plan change's new strict errors and the stages they name", () => {
   test("for every stock scope and each stage it runs, its skip names exactly the stages its new errors name, in stage order", () => {
-    const starvation = (graphTool as unknown as { planChangeStarvation?: PlanChangeStarvation }).planChangeStarvation;
-    if (starvation === undefined) throw new Error("aidlc-graph.ts exports no planChangeStarvation");
     let withReaders = 0;
     for (const [scope, def] of Object.entries(loadScopeMapping())) {
-      for (const stage of graphTool.loadGraph()) {
+      for (const stage of loadGraph()) {
         if (def.stages[stage.slug] !== "EXECUTE") continue;
-        const { errors, stages } = starvation((slug) => def.stages[slug], "", { skip: [stage.slug], add: [] }, `recomposed ${scope}`);
+        const { errors, stages } = planChangeStarvation((slug) => def.stages[slug], "", { skip: [stage.slug], add: [] }, `recomposed ${scope}`);
         const named = errors.flatMap((error) => /^Stage "([^"]+)"/.exec(error)?.[1] ?? []);
         expect(stages, `${scope} without ${stage.slug}`).toEqual([...new Set(named)]);
         if (stages.length > 0) withReaders++;
@@ -621,7 +613,7 @@ describe("t190 a plan change's new strict errors and the stages they name", () =
     }
     expect(withReaders).toBeGreaterThan(0);
     const feature = loadScopeMapping().feature.stages;
-    expect(starvation((slug) => feature[slug], "", { skip: ["infrastructure-design"], add: [] }, "recomposed feature").stages)
+    expect(planChangeStarvation((slug) => feature[slug], "", { skip: ["infrastructure-design"], add: [] }, "recomposed feature").stages)
       .toEqual(["deployment-pipeline", "environment-provisioning", "observability-setup", "incident-response"]);
   });
 });

@@ -115,13 +115,13 @@ import {
   loadScopeGrid,
   saveComposedScope,
   memoryDirFor,
+  planChangeStarvation,
   recompileForRuleFiles,
   ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
   stageGraphDrift,
   type GraphStage,
   takeComposerScores,
-  validateGrid,
   validateScope,
   withStageProgressRow,
 } from "./aidlc-graph.ts";
@@ -13541,47 +13541,13 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       );
     }
 
-    // --- Build the proposed effective grid and validate STRICT --------------
-    // Strictness is a DIFF against the pre-flip baseline: a stock scope may be
-    // CREATED with structural advisories (e.g. bugfix's code-generation consumes
-    // unit-of-work from the skipped units-generation - the scope author owns
-    // that upstream work), and those must not veto an unrelated flip. What the
-    // recompose validator hard-rejects is NEW starvation the flips introduce:
-    // any strict error present post-flip that was absent pre-flip.
-    const baseGrid: Record<string, string> = {};
-    for (const s of graph) baseGrid[s.slug] = effective(s.slug);
-    const proposed: Record<string, string> = { ...baseGrid };
-    for (const slug of skipList) proposed[slug] = "SKIP";
-    for (const slug of addList) proposed[slug] = "EXECUTE";
-    // Stages already completed [x] satisfy their consumers even if the plan
-    // now skips them - mark them EXECUTE for the dependency walk (in BOTH
-    // grids) so a flip after a producer already ran is not falsely starved.
-    for (const c of checkboxes) {
-      if (c.state === "completed") {
-        baseGrid[c.slug] = "EXECUTE";
-        proposed[c.slug] = "EXECUTE";
-      }
-    }
-    // A stage this work skipped and the person now puts back (the undo, their
-    // own words later, a jump to it) is judged as the plan had it before the
-    // skip: what it reads that the plan leaves out is not new starvation. A
-    // stage the work never skipped is checked, alone or beside a put back.
-    const skippedHere = addList.length > 0 ? stagesSkippedInThisWork(projectDir, flags.intent, flags.space) : new Set();
-    for (const slug of addList) if (skippedHere.has(slug)) baseGrid[slug] = "EXECUTE";
-    const projectType = (getField(content, "Project Type") || "").toLowerCase();
-    const pt = projectType === "brownfield" || projectType === "greenfield"
-      ? (projectType as "brownfield" | "greenfield")
-      : undefined;
-    const label = `recomposed ${scope}`;
-    const baseErrors = new Set(
-      validateGrid(baseGrid, { strict: true, projectType: pt, label }).errors,
-    );
-    const validation = validateGrid(proposed, {
-      strict: true,
-      projectType: pt,
-      label,
-    });
-    const newErrors = validation.errors.filter((e) => !baseErrors.has(e));
+    // --- Validate the change STRICT against the plan before it --------------
+    // What recompose refuses is NEW starvation the flips introduce
+    // (planChangeStarvation). A stage this work skipped and the person now puts
+    // back is judged as the plan had it before the skip; a stage the work never
+    // skipped is checked, alone or beside a put back.
+    const putBack = addList.length > 0 ? stagesSkippedInThisWork(projectDir, flags.intent, flags.space) : new Set<string>();
+    const newErrors = planChangeStarvation(effective, content, { skip: skipList, add: addList, putBack }, `recomposed ${scope}`).errors;
     // A stage the person named is skipped as they asked (the engine's skip
     // step passes its own reason for that): the stages after it run from what
     // there is, as they do after a stage skipped where it stood.

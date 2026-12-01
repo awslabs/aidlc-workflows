@@ -272,7 +272,8 @@ describe("t-skip-undo-window: a skip names the later stages that normally use it
     await say(proj, "/aidlc", "claude", { session: SECOND_SESSION });
     expect(JSON.stringify((await next(proj, [], { session: SECOND_SESSION })).directive)).not.toContain("normally use");
     const again = await step(proj, "skip infrastructure design", ["--skip", "infrastructure-design"]);
-    expect(line(again)).toBe("Infrastructure Design is already skipped. The plan is unchanged.");
+    expect(again).toContain('"Infrastructure Design is already skipped. The plan is unchanged."');
+    expect(again).not.toContain("normally use");
   });
 
   test("eight; three, an ampersand in a name as the name has it; two, a name with and in it", async () => {
