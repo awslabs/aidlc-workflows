@@ -17,7 +17,8 @@
 // (nothing recorded says its landing is what was kept), a listing that does not
 // hash to its review or is not there, one that names a file as executable on a
 // copy whose git keeps no executable bit or as not executable where its landing
-// holds it as executable, and a clone that does not hold the
+// holds it as executable, one a release from before line endings were read as
+// LF wrote over CRLF, and a clone that does not hold the
 // landing either (a shallow clone, a branch rewritten) read as they do without
 // the reviewed commit, so nothing is asked there.
 //
@@ -86,6 +87,10 @@ type Shape = {
   keepDocuments?: boolean;
   // A file Git ignores is written in alpha's folder after its review.
   ignoredAfterReview?: boolean;
+  // alpha's file has CRLF line endings in its worktree, as Git checks text out
+  // on Windows, and its review hashed the raw bytes, as a release from before
+  // line endings were read as LF did.
+  crlfReview?: boolean;
   // A project that commits its records, as AI-DLC's own .gitignore part has it.
   committed?: boolean;
   // The Units' code in this repository of a workspace.
@@ -107,7 +112,8 @@ function built(shape: Shape = {}, made?: () => string): string {
     if (unit === "alpha" && shape.hook === "refuse") writeFileSync(join(wt(pd, unit), "src", "alpha.ts"), LOGGED);
     if (made || shape.repo) copyDocuments(pd, unit);
     ok(swarm(pd, ["check", unit]));
-    reviewRevisedSource(pd, unit);
+    if (unit === "alpha" && shape.crlfReview) reviewedOverCrlf(pd, unit);
+    else reviewRevisedSource(pd, unit);
   }
   if (shape.keep) writeUnitSource(pd, "alpha", 7);
   if (shape.keepDocuments) {
@@ -127,6 +133,34 @@ function built(shape: Shape = {}, made?: () => string): string {
   for (const unit of UNITS) runs.push(ok(land(pd, unit)));
   landings.set(pd, runs);
   return pd;
+}
+
+// AIDLC_TEST_RAW_LINE_ENDINGS has the engine hash the raw bytes, as a release
+// from before line endings were read as LF did.
+function reviewedOverCrlf(pd: string, unit: string): void {
+  const child = wt(pd, unit);
+  git(child, ["config", "core.autocrlf", "true"]);
+  const file = join(child, "src", `${unit}.ts`);
+  writeFileSync(file, readFileSync(file, "utf-8").replace(/\r?\n/g, "\r\n"));
+  process.env.AIDLC_TEST_RAW_LINE_ENDINGS = "1";
+  ISOLATED_GIT_ENV.AIDLC_TEST_RAW_LINE_ENDINGS = "1";
+  try {
+    reviewRevisedSource(pd, unit);
+  } finally {
+    delete process.env.AIDLC_TEST_RAW_LINE_ENDINGS;
+    delete ISOLATED_GIT_ENV.AIDLC_TEST_RAW_LINE_ENDINGS;
+  }
+}
+
+// The review rows as a release from before line endings were read as LF wrote
+// them: with no Source Listing.
+function reviewRowsWithoutSourceListing(pd: string): void {
+  const audit = join(recordDir(pd)!, "audit");
+  for (const name of readdirSync(audit).filter((entry) => entry.endsWith(".md"))) {
+    const path = join(audit, name);
+    writeFileSync(path, readFileSync(path, "utf-8").split(/(?<=\n---\r?\n)/).map((block) =>
+      /^\*\*Event\*\*: REVIEW_COMPLETED\r?$/m.test(block) ? block.replace(/^\*\*Source Listing\*\*: .*\r?\n/gm, "") : block).join(""));
+  }
 }
 
 // What each Unit's landing printed, by project.
@@ -603,6 +637,19 @@ describe("where the reviewed commit is gone, the listing its review committed st
       expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
       expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
     }
+  });
+
+  // Its listing names the raw bytes, which a clone with LF files cannot read
+  // as it reads files.
+  test("relaxed: a Unit a release from before line endings were read as LF reviewed over CRLF reads as without the reviewed commit on a clone", () => {
+    const pd = built({ policy: "relaxed", committed: true, crlfReview: true });
+    reviewRowsWithoutSourceListing(pd);
+    approveBatch(pd);
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    const read = status(clone);
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
+    expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+    expect(batchCommand(clone, "ask").code).not.toBe(0);
   });
 
   test("a listing that is not what the review wrote, or is not there, reads as without the reviewed commit", () => {
