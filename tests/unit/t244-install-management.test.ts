@@ -6,11 +6,13 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -2305,6 +2307,8 @@ describe("t244 a release whose files on this computer are missing or changed is 
     const failed = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
     expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
     expect(failed.stdout + failed.stderr).not.toContain(PUT_BACK(AIDLC_VERSION));
+    // A folder standing where a file belongs is not a program in the way.
+    expect(failed.stdout + failed.stderr).not.toContain("Windows would not let them be put back");
     expect(fingerprint(machine)).toEqual(before);
     rmSync(join(folder, "version.json"), { recursive: true });
     const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
@@ -2312,6 +2316,92 @@ describe("t244 a release whose files on this computer are missing or changed is 
     expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
     expect(complete(machine, project)).toBe(true);
     expect(readdirSync(machine).filter((name) => name.startsWith(".aidlc-txn-") || name.startsWith(".aidlc-recovery-"))).toEqual([]);
+  });
+
+  const WINDOWS_REFUSED = (version: string, folder: string) =>
+    `Some of AI-DLC ${version}'s files on this computer are missing or changed, and Windows would not let them be put back; ` +
+    "everything was left as it was. Most often a program is using one of AI-DLC's files: close your coding tools " +
+    "(such as Claude Code, Codex, Cursor or Kiro), then run the AI-DLC installer (install.ps1). If you see this again, " +
+    "restart your computer and run the installer before opening anything else; if it still happens, your Windows account " +
+    `may not be allowed to change the files in ${folder}.`;
+
+  function changeProgram(folder: string): void {
+    writeFileSync(join(folder, PROGRAM), Buffer.concat([readFileSync(join(folder, PROGRAM)), Buffer.from("\n# changed\n")]));
+  }
+
+  // On Windows the mode's write bit is the file's read-only mark.
+  const writable = (path: string) => (statSync(path).mode & 0o200) !== 0;
+
+  test.skipIf(process.platform !== "win32")("on Windows a release file with the read-only mark is put back, and the mark comes off it", () => {
+    const { machine, project, env, folder } = installed("repair-readonly");
+    changeProgram(folder);
+    chmodSync(join(folder, PROGRAM), 0o444);
+    expect(writable(join(folder, PROGRAM))).toBe(false);
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(times(repaired.stdout, PUT_BACK(AIDLC_VERSION)), repaired.stdout).toBe(1);
+    expect(readFileSync(join(folder, PROGRAM)).equals(releaseProgram())).toBe(true);
+    expect(writable(join(folder, PROGRAM))).toBe(true);
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows a repair that fails part-way puts the read-only mark back where it took it off", () => {
+    const { machine, project, env, folder } = installed("repair-readonly-rollback");
+    changeProgram(folder);
+    chmodSync(join(folder, PROGRAM), 0o444);
+    rmSync(join(folder, "version.json"));
+    mkdirSync(join(folder, "version.json"));
+    writeFileSync(join(folder, "version.json", "keep.txt"), "a folder in the way\n");
+    const before = fingerprint(machine);
+    const failed = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
+    expect(failed.stdout + failed.stderr).not.toContain(PUT_BACK(AIDLC_VERSION));
+    expect(fingerprint(machine)).toEqual(before);
+    expect(writable(join(folder, PROGRAM))).toBe(false);
+    rmSync(join(folder, "version.json"), { recursive: true });
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows a file held open is not put back, and the line says what to try without naming the cause as certain", () => {
+    const { machine, project, env, folder } = installed("repair-held");
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const before = fingerprint(machine);
+    // An open file in the runtime folder keeps Windows from moving the folder.
+    const held = openSync(join(folder, SETTINGS), "r");
+    let refused: { status: number; stdout: string; stderr: string };
+    try {
+      refused = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    } finally {
+      closeSync(held);
+    }
+    expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+    expect(refused.stdout.trim()).toBe(`error: ${WINDOWS_REFUSED(AIDLC_VERSION, folder)}`);
+    expect(fingerprint(machine)).toEqual(before);
+    const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(repaired.stdout).toContain(PUT_BACK(AIDLC_VERSION));
+  });
+
+  test.skipIf(process.platform === "win32")("on Linux and macOS a read-only release file and a file held open are put back as before", () => {
+    const { machine, project, env, folder } = installed("repair-posix");
+    changeProgram(folder);
+    chmodSync(join(folder, PROGRAM), 0o444);
+    writeFileSync(join(folder, SETTINGS), "{}\n");
+    const held = openSync(join(folder, SETTINGS), "r");
+    let repaired: { status: number; stdout: string; stderr: string };
+    try {
+      repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
+    } finally {
+      closeSync(held);
+    }
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+    expect(times(repaired.stdout, PUT_BACK(AIDLC_VERSION)), repaired.stdout).toBe(1);
+    expect(repaired.stdout).not.toContain("Windows would not let them be put back");
+    expect(statSync(join(folder, PROGRAM)).mode & 0o777).toBe(0o755);
+    expect(complete(machine, project)).toBe(true);
   });
 
   test("a whole folder installed one way and updated another reads and does what it does today", async () => {
