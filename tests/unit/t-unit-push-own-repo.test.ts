@@ -1776,6 +1776,257 @@ describe("a Unit on the workspace's own repository", () => {
       "Still open on main, and landing as they finish: checkout-ui (web); reporting, not taken yet. refunds waits for your sign-off.");
   });
 
+  // The lead's word on a Unit with no --message: their latest message in this chat since the last decision, a reply or
+  // one held while an engine question was on screen, whichever question it was.
+  const typed = (dir: string, session: string, words: string): string => {
+    says(dir, session, words);
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+    return auditBlockField(turn!.block, "Message Id") ?? "";
+  };
+  // The agent's command for a Unit verb, the lead's words in the request file it names.
+  const leadRuns = (dir: string, session: string, args: string[], words: string): ReturnType<typeof run> => {
+    const file = `unit-${args[0]}-${args[1]}.txt`;
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "request-text", file), `${words}\n`);
+    return run(UNIT, [...args, "--request-file", `aidlc/.aidlc-engine/request-text/${file}`], dir, personsChat(session));
+  };
+  const runs = (dir: string, session: string, args: string[], words: string): void => {
+    const r = leadRuns(dir, session, args, words);
+    expect(r.status, r.out).toBe(0);
+  };
+  // The message the latest row of `event` names, and the words it keeps as theirs.
+  const named = (dir: string, event: string): Array<string | null> => {
+    const row = readAuditShardEvents(dir).findLast((entry) => entry.event === event);
+    return [auditBlockField(row!.block, "Message Id"), auditBlockField(row!.block, "Person Reply")];
+  };
+  const wordOf = (home: ReturnType<typeof makeHome>, unit: string): Record<string, unknown> =>
+    (JSON.parse(git(home.remote, ["show", `refs/aidlc/plans/${fixtureIntentId8(home.dir)}:plan.json`])) as
+      { units: Array<{ name: string; word?: Record<string, unknown> }> }).units.find((entry) => entry.name === unit)?.word ?? {};
+  // A teammate's change to the requirements of their Unit, proposed to the lead.
+  const proposes = (home: ReturnType<typeof makeHome>, who: string, unit: string, file: string, space: string, words: string): void => {
+    const clone = cloneOf(home.remote, who);
+    const record = builtHere(clone, unit, file, space);
+    writeFileSync(join(record, "inception", "requirements-analysis", "requirements.md"), `# Requirements\n\nFR1 ${words}.\n`);
+    const r = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", words], clone);
+    expect(r.status, r.out).toBe(0);
+  };
+
+  test("Not now to the sign-off, then a proposal's question on screen, then a typed sign-off: its row names that message and its words, never the Not now", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-repo-word-over-amend";
+    says(home.dir, session, "/aidlc");
+    notNow(home.dir, session, next(home.dir, personsChat(session)), "typed");
+    proposes(home, "bea", "checkout-ui", "checkout.ts", "web", "a guest checkout");
+    expect(next(home.dir, personsChat(session)).ask_type).toBe("unit-amend");
+    const later = typed(home.dir, session, "sign off refunds now");
+    runs(home.dir, session, ["sign-off", "refunds"], "sign off refunds now");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([later, "sign off refunds now"]);
+  });
+
+  test("Not now to refunds' sign-off, checkout-ui's picked and run, then a typed sign-off of refunds: each row names its own message", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-repo-word-two-units";
+    says(home.dir, session, "/aidlc");
+    notNow(home.dir, session, next(home.dir, personsChat(session)), "typed");
+    const bea = cloneOf(home.remote, "bea");
+    builtHere(bea, "checkout-ui", "checkout.ts", "web");
+    expect(run(UNIT, ["push"], bea).status).toBe(0);
+    mergeOnHost(home.remote, "checkout-ui", "merge");
+    const second = next(home.dir, personsChat(session));
+    expect(second.question).toBe("checkout-ui came back from bea: the repo merged. Sign it off?");
+    picks(home.dir, session, second, "Sign it off");
+    const pick = auditBlockField(readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id");
+    runs(home.dir, session, ["sign-off", "checkout-ui"], "Sign it off");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([pick, "Sign it off"]);
+    next(home.dir, personsChat(session));
+    const later = typed(home.dir, session, "sign off refunds");
+    runs(home.dir, session, ["sign-off", "refunds"], "sign off refunds");
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([later, "sign off refunds"]);
+  });
+
+  test("with the sign-off question on screen, a typed send-back: its row names that message and its words, never the reply before it", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home, true);
+    const session = "t-unit-own-repo-word-held-send-back";
+    movesOnPast(home, session);
+    mergeOnHost(home.remote, "refunds", "merge");
+    says(home.dir, session, "carry on");
+    expect(next(home.dir, personsChat(session)).question).toBe(SIGN_OFF);
+    const back = typed(home.dir, session, "send refunds back, the total is off by one");
+    runs(home.dir, session, ["send-back", "refunds"], "send refunds back, the total is off by one");
+    expect(named(home.dir, "UNIT_SENT_BACK")).toEqual([back, "send refunds back, the total is off by one"]);
+  });
+
+  test("with the sign-off question on screen, a typed turn-down: the plan keeps the lead's words as theirs", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home, true);
+    const session = "t-unit-own-repo-word-held-turn-down";
+    says(home.dir, session, "/aidlc");
+    expect(next(home.dir, personsChat(session)).question).toBe(SIGN_OFF_UNMERGED);
+    says(home.dir, session, "turn refunds down, the totals are wrong");
+    runs(home.dir, session, ["turned-down", "refunds", "--repo", "."], "turn refunds down, the totals are wrong");
+    expect(wordOf(home, "refunds").turned_down).toMatchObject({ person_reply: "turn refunds down, the totals are wrong" });
+  });
+
+  // An autonomy grant named the held message, so it no longer stands; the command to AIDLC after it is no word of
+  // theirs. The record keeps whole seconds, so the grant comes a second after the message, as in a run.
+  test("the latest message held, an autonomy grant named on it, then a command to AIDLC: the sign-off's row names no message, never an older one", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    refundsPushed(home);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-repo-word-held-spent";
+    says(home.dir, session, "carry on");
+    expect(next(home.dir, personsChat(session)).question).toBe(SIGN_OFF);
+    const words = "sign off refunds, and run Construction on its own from here";
+    const held = typed(home.dir, session, words);
+    Bun.sleepSync(1100);
+    const granted = run(join(AIDLC_SRC, "tools", "aidlc-bolt.ts"), ["set-autonomy", "--mode", "autonomous", "--message", held], home.dir, personsChat(session));
+    expect(granted.status, granted.out).toBe(0);
+    says(home.dir, session, "/aidlc");
+    next(home.dir, personsChat(session));
+    runs(home.dir, session, ["sign-off", "refunds"], words);
+    expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([null, null]);
+  });
+
+  for (const where of ["the same chat", "a new chat"] as const) {
+    test(`one sign-off question, Not now, then the sign-off later in ${where}: its row names the later message`, () => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      refundsPushed(home);
+      mergeOnHost(home.remote, "refunds", "merge");
+      const session = `t-unit-own-repo-word-one-${where === "the same chat" ? "same" : "new"}`;
+      says(home.dir, session, "/aidlc");
+      notNow(home.dir, session, next(home.dir, personsChat(session)), "typed");
+      const chat = where === "the same chat" ? session : `${session}-2`;
+      const later = typed(home.dir, chat, "sign off refunds now");
+      runs(home.dir, chat, ["sign-off", "refunds"], "sign off refunds now");
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([later, "sign off refunds now"]);
+    });
+  }
+
+  for (const answer of ["Sign it off picked", "Sign it off typed", "Approve it picked", "Turn it down picked"] as const) {
+    test(`an answer while its question is on screen, ${answer}: its row names that message and its words`, () => {
+      const home = oneRepoTeams();
+      const session = `t-unit-own-repo-word-on-screen-${answer.replace(/ /g, "-").toLowerCase()}`;
+      const signs = answer.startsWith("Sign");
+      if (signs) {
+        signOffOn(home);
+        refundsPushed(home);
+        mergeOnHost(home.remote, "refunds", "merge");
+      } else {
+        proposes(home, "alice", "refunds", "refunds.ts", "payments", "faster refunds");
+      }
+      says(home.dir, session, "/aidlc");
+      const ask = next(home.dir, personsChat(session));
+      expect(ask.ask_type).toBe(signs ? "unit-signoff" : "unit-amend");
+      const label = signs ? "Sign it off" : answer.startsWith("Approve") ? "Approve it" : "Turn it down";
+      const words = answer === "Sign it off typed" ? "yes, sign it off" : label;
+      if (answer.endsWith("typed")) says(home.dir, session, words);
+      else picks(home.dir, session, ask, label);
+      const id = auditBlockField(readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id");
+      if (signs) runs(home.dir, session, ["sign-off", "refunds"], words);
+      else runs(home.dir, session, ["amend", "refunds", "--input", "requirements.md", "--answer", label === "Approve it" ? "approve" : "reject"], words);
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([id, words]);
+    });
+  }
+
+  test("with no question on screen, each verb's row or the plan's word is the latest message's own words", () => {
+    const plain = (session: string, words: string): { home: ReturnType<typeof makeHome>; id: string } => {
+      const home = oneRepoTeams();
+      refundsPushed(home, true);
+      says(home.dir, session, "/aidlc");
+      expect(next(home.dir, personsChat(session)).kind).toBe("print");
+      return { home, id: typed(home.dir, session, words) };
+    };
+    {
+      const { home } = plain("t-unit-own-repo-word-plain-turn-down", "turn refunds down, the totals are wrong");
+      runs(home.dir, "t-unit-own-repo-word-plain-turn-down", ["turned-down", "refunds", "--repo", "."], "turn refunds down, the totals are wrong");
+      expect(wordOf(home, "refunds").turned_down).toMatchObject({ person_reply: "turn refunds down, the totals are wrong" });
+    }
+    {
+      const { home } = plain("t-unit-own-repo-word-plain-merged", "refunds is merged in the repo");
+      runs(home.dir, "t-unit-own-repo-word-plain-merged", ["merged", "refunds", "--repo", "."], "refunds is merged in the repo");
+      expect(wordOf(home, "refunds")).toMatchObject({ said_merged: [{ repo: ".", words: "refunds is merged in the repo" }] });
+    }
+    {
+      const { home, id } = plain("t-unit-own-repo-word-plain-sign-off", "sign off refunds");
+      runs(home.dir, "t-unit-own-repo-word-plain-sign-off", ["sign-off", "refunds"], "sign off refunds");
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([id, "sign off refunds"]);
+    }
+    {
+      const home = oneRepoTeams();
+      refundsPushed(home, true);
+      const session = "t-unit-own-repo-word-plain-send-back";
+      movesOnPast(home, session);
+      mergeOnHost(home.remote, "refunds", "merge");
+      says(home.dir, session, "carry on");
+      expect(next(home.dir, personsChat(session)).kind).toBe("run-stage");
+      const back = typed(home.dir, session, "send refunds back, the total is off by one");
+      runs(home.dir, session, ["send-back", "refunds"], "send refunds back, the total is off by one");
+      expect(named(home.dir, "UNIT_SENT_BACK")).toEqual([back, "send refunds back, the total is off by one"]);
+    }
+    {
+      const home = oneRepoTeams();
+      proposes(home, "alice", "refunds", "refunds.ts", "payments", "faster refunds");
+      const session = "t-unit-own-repo-word-plain-amend";
+      const answer = typed(home.dir, session, "approve alice's change");
+      runs(home.dir, session, ["amend", "refunds", "--input", "requirements.md", "--answer", "approve"], "approve alice's change");
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([answer, "approve alice's change"]);
+    }
+  });
+
+  test("the lead's word for a sign-off: the message --message names, a refusal with no word of theirs, a message kept only in part, and hooks off", () => {
+    const merged = (): ReturnType<typeof makeHome> => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      refundsPushed(home);
+      mergeOnHost(home.remote, "refunds", "merge");
+      return home;
+    };
+    {
+      const home = merged();
+      const session = "t-unit-own-repo-word-named";
+      const first = typed(home.dir, session, "I will sign refunds off");
+      says(home.dir, session, "and something else entirely");
+      const r = run(UNIT, ["sign-off", "refunds", "--message", first], home.dir, personsChat(session));
+      expect(r.status, r.out).toBe(0);
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([first, "I will sign refunds off"]);
+    }
+    {
+      const home = merged();
+      const r = run(UNIT, ["sign-off", "refunds"], home.dir, personsChat("t-unit-own-repo-word-none"));
+      expect(r.status).toBe(1);
+      expect(r.json?.error).toBe("The sign-off is the person's own word: ask them first, then run this with their words. If the person " +
+        "already replied, that reply was not recorded for this question. Tell them exactly this, with nothing about why: \"Your answer " +
+        "didn't reach AI-DLC. Please give it once more. If it happens again, type /aidlc --doctor.\" Never offer to turn a check off for them.");
+    }
+    {
+      const home = merged();
+      const session = "t-unit-own-repo-word-cut";
+      const cut = typed(home.dir, session, `sign off refunds ${"and more words ".repeat(700)}`);
+      runs(home.dir, session, ["sign-off", "refunds"], "sign off refunds");
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([cut, null]);
+    }
+    {
+      const home = merged();
+      appendAuditEntry("HUMAN_TURN", { "Person Reply": "sign off refunds" }, home.dir);
+      mkdirSync(join(home.dir, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+      writeFileSync(join(home.dir, "aidlc", ".aidlc-engine", "request-text", "unit-sign-off-refunds.txt"), "sign off refunds\n");
+      const r = run(UNIT, ["sign-off", "refunds", "--request-file", "aidlc/.aidlc-engine/request-text/unit-sign-off-refunds.txt"], home.dir, ENV);
+      expect(r.status, r.out).toBe(0);
+      expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([null, null]);
+    }
+  });
+
   // A pushed Unit is said where it stands from any branch of the clone, the
   // person's own as anyone's: the branch it was pushed from is no carry-on of it.
   test("a person's own pushed Unit, seen from main in the same clone, is said as pushed and then merged, and is never offered to carry on", () => {
