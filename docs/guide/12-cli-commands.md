@@ -1086,7 +1086,9 @@ it is off by default. While it is on, a taken Unit counts as done only once the
 lead signed its result off and every repo it changed merged. A Unit with no result at
 the lead's project that you count merged in your own words is done on that word: there
 is nothing to sign off. The lead's project asks
-once as a result arrives, and the board keeps the choice after a "Not now"; the
+once as a result arrives, and past the Unit stages a move kept, at the step that
+records its merge; the answer counts, so after a "Not now" the question is not
+put again and the board offers the choice once in each later chat; the
 agent runs `sign-off <unit> --request-file <file>` with their reply written to
 that file, under the same rules as any answer of theirs (their own words, after
 the question was shown, not the agent's). The record keeps their reply as they
