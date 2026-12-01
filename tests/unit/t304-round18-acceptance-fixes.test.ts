@@ -1377,7 +1377,7 @@ describe("t304 copied projection configuration", () => {
       expect(installed.status, installed.stdout + installed.stderr).toBe(0);
       expect(installed.stdout).toContain(`Installed ${OTHER_VERSION}.`);
       expect(installed.stdout).not.toContain(putBack);
-      rmSync(join(machine.AIDLC_INSTALL_ROOT, "versions", OTHER_VERSION, "runtime"), { recursive: true });
+      rmSync(join(machine.AIDLC_INSTALL_ROOT as string, "versions", OTHER_VERSION, "runtime"), { recursive: true });
       const repaired = await runCopiedAsync(project, args, { env });
       expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
       expect(times(repaired.stdout, putBack), repaired.stdout).toBe(1);
