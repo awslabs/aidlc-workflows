@@ -110,9 +110,11 @@ const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oi
 // the record holds. The caller read that manifest's folder through no link.
 // Where git here reads no executable bit (Windows, or core.fileMode off), a
 // file reviewed as executable cannot read the same, so such a listing does not
-// stand in.
+// stand in; nor one that names a file as not executable that the landing holds
+// as executable, as a review made where git reads no bit lists it.
 function reviewedListing(
-  root: string, repo: string, unit: string, review: AuditShardEvent, converged: string, manifestSha256: string,
+  root: string, repo: string, unit: string, review: AuditShardEvent, converged: string,
+  landing: { listing: WorkspaceSourceListing; rawBytesSha256: string },
 ): WorkspaceSourceListing | null {
   const hex = /^sha256:([0-9a-f]{64})$/.exec(auditBlockField(review.block, "Unit Source Fingerprint") ?? "")?.[1];
   if (!hex || auditBlockField(review.block, "Source Fingerprint") !== converged) return null;
@@ -123,11 +125,14 @@ function reviewedListing(
     const text = committedTextBytes(bytes);
     if (![bytes, text].some((form) => createHash("sha256").update(form).digest("hex") === hex)) return null;
     const parsed = parseUnitSourceListing(text.toString("utf-8"));
-    if (!parsed || currentFingerprintForm(parsed.manifestSha256) !== manifestSha256) return null;
-    const executable = [...parsed.listing.values()].some((entry) => entry.startsWith("100755 "));
+    if (!parsed || currentFingerprintForm(parsed.manifestSha256) !== landing.rawBytesSha256) return null;
+    const entries = [...parsed.listing];
+    const executable = entries.some(([, entry]) => entry.startsWith("100755 "));
+    const madeExecutable = entries.some(([key, entry]) =>
+      entry.startsWith("100644 ") && landing.listing.get(key)?.startsWith("100755 "));
     const noExecutableBit = (): boolean => process.platform === "win32" ||
       git(repo, ["config", "--type=bool", "--get", "core.filemode"])?.trim() === "false";
-    return executable && noExecutableBit() ? null : parsed.listing;
+    return madeExecutable || (executable && noExecutableBit()) ? null : parsed.listing;
   } catch {
     return null;
   }
@@ -307,19 +312,21 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       const reviewed = readAt(commit);
       // The reviewed commit stays only where the batch was built, until git
       // prunes it: its landing deletes its ref. Where it is gone, the landing
-      // this row names (on every clone) stands in for it, only for a Unit with
-      // no change kept at finalize: nothing recorded shows that a kept Unit's
-      // landing is what was kept (git merges a file both sides changed without
-      // naming it in Landed changes).
+      // this row names (on every clone) stands in for it where it gives what
+      // was reviewed, only for a Unit with no change kept at finalize: nothing
+      // recorded shows that a kept Unit's landing is what was kept (git merges
+      // a file both sides changed without naming it in Landed changes).
       const landing = merged && auditBlockField(merged.block, "Merge commit");
       const atLanding = review && !reviewed.ok && landing && commitMissing(sourceRepo, commit) ? readAt(landing) : null;
-      const reviewedBinding = review && currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
-      // Where that landing does not stand in and its manifest checks: what the
-      // review saw, from the listing it committed.
-      const standsIn = keptAtFinalize.length === 0 && atLanding?.ok === true &&
-        unitSourceFingerprint(atLanding.listing, atLanding, atLanding.rawBytesSha256) === reviewedBinding;
+      // currentFingerprintForm maps a review recorded over raw line endings
+      // only once the same files were fingerprinted, so it is read after.
+      const standsIn = review !== null && keptAtFinalize.length === 0 && atLanding?.ok === true &&
+        unitSourceFingerprint(atLanding.listing, atLanding, atLanding.rawBytesSha256) ===
+          currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
+      // Where it does not, and its manifest checks: what the review saw, from
+      // the listing it committed.
       const fromRecord = review && !standsIn && atLanding?.ok && nativeSource
-        ? reviewedListing(root, sourceRepo, unit, review, nativeSource, atLanding.rawBytesSha256) : null;
+        ? reviewedListing(root, sourceRepo, unit, review, nativeSource, atLanding) : null;
       const landed = fromRecord !== null || keptAtFinalize.length === 0 ? atLanding : null;
       const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
@@ -328,8 +335,10 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // A Unit finalize kept a change for lands as it was kept, not as reviewed.
       // A list of files changed after that is kept under relaxed or off.
       const bound = unitSourceFingerprint(committed, manifest, manifest.rawBytesSha256);
-      // A landing that is not what was reviewed cannot say what changed
-      // without the reviewed commit: the batch reads as it does without it.
+      const reviewedBinding = currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
+      // Without the reviewed commit, where neither the landing nor the review's
+      // listing gives what was reviewed, nothing says what changed: the batch
+      // reads as it does without it.
       if (!reviewed.ok && bound !== reviewedBinding) throw new Error(reviewed.reason);
       if (keptAtFinalize.length === 0 && bound !== reviewedBinding) {
         const error = "source manifest or claimed source does not match the native reviewed binding";

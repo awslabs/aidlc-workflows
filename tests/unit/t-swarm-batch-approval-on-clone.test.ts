@@ -362,7 +362,7 @@ test("a batch that landed and was not approved yet can be asked, approved and se
     auditBlockField(row.block, "Checkpoint") === "swarm-batch")).toHaveLength(UNITS.length);
 });
 
-describe("where the landing does not stand in, the batch reads as it does without the reviewed commit", () => {
+describe("where neither the landing nor the review's listing stands in, the batch reads as it does without the reviewed commit", () => {
   test("a shallow clone, and a clone of a branch rewritten since, do not hold the landing either", () => {
     const pd = built({ committed: true });
     approveBatch(pd);
