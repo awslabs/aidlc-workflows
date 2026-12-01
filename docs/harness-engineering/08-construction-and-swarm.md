@@ -179,7 +179,10 @@ The verifier records a tool-owned `CHECKPOINT_VERIFICATION_RECORDED` receipt
 alongside the proof file, and approval requires that receipt; a hand-written
 proof file cannot verify a Unit. On a checkout with no proof file at all (a
 fresh clone, another machine), that receipt stands in for the proof of a Unit
-already approved whose evidence is unchanged, so nothing runs again.
+already approved whose evidence is unchanged, so nothing runs again. In the same
+way, at the close of a Code Generation built side by side whose every batch is
+approved, a Unit's written review that is not on this machine keeps its recorded
+verdict under every Guard Policy, said once per Unit.
 
 A final stage directive carrying `construction_policy.completion_only: true`
 and `human_completion_required: false` only reconciles recorded approvals: skip

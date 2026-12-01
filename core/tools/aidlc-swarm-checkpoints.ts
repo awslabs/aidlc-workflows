@@ -223,15 +223,21 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     // do not run another checker or manufacture another review receipt.
     const review = latest(rows.filter((row) => row.event === "REVIEW_COMPLETED" &&
       auditBlockField(row.block, "Stage") === STAGE && auditBlockField(row.block, "Unit") === unit));
-    // What finalize kept after this review under relaxed or off: the review
-    // stands for the kept content, and finalize already said so once. The
-    // review row reaches this audit at merge, after finalize's row, so the
+    // The review-receipt rows after this review: what finalize kept under
+    // relaxed or off (the review stands for the kept content, and finalize
+    // already said so once), and what a later read of the reviews recorded.
+    // The review row reaches this audit at merge, after finalize's row, so the
     // two are ordered by time (to the second, so the same second counts), not
     // by position.
     const keptRows = review ? rows.filter((row) => row.event === "CHANGE_ACCEPTED" &&
       auditBlockField(row.block, "Checkpoint") === "review-receipt" &&
       auditBlockField(row.block, "Stage") === STAGE && auditBlockField(row.block, "Unit") === unit &&
       review.timestamp <= row.timestamp) : [];
+    // Of those, the ones finalize wrote: in the shard of the Unit's converged
+    // row, before it. A row a later review scan wrote (another clone's, or this
+    // machine's once its own ignored copies are gone) is no change kept at
+    // finalize.
+    const keptAtFinalize = native ? keptRows.filter((row) => row.shard === native.shard && row.pos < native.pos) : [];
     const reviewedOrKept = (field: string): string | null => {
       const recorded = review ? currentFingerprintForm(auditBlockField(review.block, field)) : null;
       const kept = latest(keptRows.filter((row) => currentFingerprintForm(auditBlockField(row.block, "Recorded")) === recorded));
@@ -273,7 +279,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // landing is what was kept (git merges a file both sides changed without
       // naming it in Landed changes).
       const landing = merged && auditBlockField(merged.block, "Merge commit");
-      const landed = review && keptRows.length === 0 && !reviewed.ok && landing && commitMissing(sourceRepo, commit)
+      const landed = review && keptAtFinalize.length === 0 && !reviewed.ok && landing && commitMissing(sourceRepo, commit)
         ? readAt(landing) : null;
       const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
@@ -286,7 +292,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // A landing that is not what was reviewed cannot say what changed
       // without the reviewed commit: the batch reads as it does without it.
       if (!reviewed.ok && bound !== reviewedBinding) throw new Error(reviewed.reason);
-      if (keptRows.length === 0 && bound !== reviewedBinding) {
+      if (keptAtFinalize.length === 0 && bound !== reviewedBinding) {
         const error = "source manifest or claimed source does not match the native reviewed binding";
         if (!acceptsChanges) throw new Error(error);
         changedAfterCheck(unit, `${unit}: ${error}`, {
