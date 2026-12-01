@@ -111,13 +111,17 @@ const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oi
 // Where git here reads no executable bit (Windows, or core.fileMode off), a
 // file reviewed as executable cannot read the same, so such a listing does not
 // stand in; nor one that names a file as not executable that the landing holds
-// as executable, as a review made where git reads no bit lists it.
+// as executable, as a review made where git reads no bit lists it. Review rows
+// carry Source Listing only since line endings were read as LF, so a row
+// without it can be older, and its listing can name a CRLF file's raw bytes,
+// which nothing here can read as it reads files: it does not stand in either.
 function reviewedListing(
   root: string, repo: string, unit: string, review: AuditShardEvent, converged: string,
   landing: { listing: WorkspaceSourceListing; rawBytesSha256: string },
 ): WorkspaceSourceListing | null {
   const hex = /^sha256:([0-9a-f]{64})$/.exec(auditBlockField(review.block, "Unit Source Fingerprint") ?? "")?.[1];
-  if (!hex || auditBlockField(review.block, "Source Fingerprint") !== converged) return null;
+  if (!hex || auditBlockField(review.block, "Source Fingerprint") !== converged ||
+    auditBlockField(review.block, "Source Listing") === null) return null;
   try {
     const bytes = readRegularFileNoFollowOrThrow(
       reviewedSourceEvidencePath(root, unit, STAGE, hex.slice(0, 12)), "Unit reviewed source listing");
