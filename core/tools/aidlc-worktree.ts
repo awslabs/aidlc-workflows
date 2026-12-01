@@ -75,6 +75,8 @@ import {
   type WorkflowSelection,
   UNBINDABLE_FINGERPRINT,
   mainCheckoutChangeAllowed,
+  mainCheckoutChangeAskedKey,
+  mainCheckoutChangesAsked,
   validateUnitName,
   workspaceSourceFailureSuffix,
   recordedSourceListingUnderCurrentBoundary,
@@ -2028,8 +2030,7 @@ const PERSON_DECIDES_CHANGES =
 // wrote from `recorded` (the fingerprint this link opens at, or
 // STAGE_START_UNAVAILABLE), since this Unit last converged. `opened` is that
 // row's Current: the checkout the first run opened from. `keptPaths` are the
-// files its line names, as recordAcceptedChanges wrote them (ten, the tenth
-// with its count of the rest); none when it could not list them.
+// files its line names (keptRowPaths).
 function keptByStagedLanding(
   pd: string,
   record: BoundConvergedSourceRecord,
@@ -2054,9 +2055,32 @@ function keptByStagedLanding(
     rowAfter(candidate, converged))).at(-1);
   const kept = row === undefined ? null : auditBlockField(row.block, "Details");
   const opened = row === undefined ? null : auditBlockField(row.block, "Current");
-  const listed = row === undefined ? null : auditBlockField(row.block, "Changed");
-  const keptPaths = listed === null || listed === "(paths unavailable)" ? null : listed.split(", ");
+  const keptPaths = row === undefined ? null : keptRowPaths(row.block);
   return kept ? { kept, ...(opened ? { opened } : {}), ...(keptPaths ? { keptPaths } : {}) } : {};
+}
+
+// The files a kept row's line names, as recordAcceptedChanges wrote them (ten,
+// the tenth with its count of the rest); null when it could not list them.
+function keptRowPaths(block: string): string[] | null {
+  const listed = auditBlockField(block, "Changed");
+  return listed === null || listed === "(paths unavailable)" ? null : listed.split(", ");
+}
+
+// The files the kept rows of this Code Generation attempt name, whichever step
+// kept them (a landing, the batch check, completion). The rows carry no run
+// floor, so the attempt starts at its first convergence of a Unit at this stage.
+function keptInAttempt(pd: string, record: BoundConvergedSourceRecord, intent?: string, space?: string): Set<string> {
+  const rows = readAuditShardEvents(pd, intent, space);
+  const first = sortWorktreeAuditRows(rows.filter((row) =>
+    row.event === "SWARM_UNIT_CONVERGED" &&
+    auditBlockField(row.block, "Stage") === record.stage &&
+    auditBlockField(row.block, "Run floor") === record.floor))[0];
+  if (first === undefined) return new Set();
+  return new Set(rows.filter((row) =>
+    row.event === "CHANGE_ACCEPTED" &&
+    auditBlockField(row.block, "Checkpoint") === "swarm-batch" &&
+    auditBlockField(row.block, "Stage") === record.stage &&
+    rowAfter(row, first)).flatMap((row) => keptRowPaths(row.block) ?? []));
 }
 
 // What a landing says of the person's own change it kept.
@@ -2762,25 +2786,30 @@ function landingWayBack(
   return `\`${git}show ${short}${paths}\` ${shows}, and \`${git}revert ${mergeCommit ? "-m 1 " : ""}${short}\` undoes the landing.`;
 }
 
-// Of the files settled by hand (`paths`, in the Unit's repository), those that
-// landed exactly as the Unit's reviewed version over a change made on main
-// outside this attempt's landings: the landing commit holds the Source
-// Commit's object for the file, and a commit main took since the Unit's base
-// touches it that no landing of this attempt made. The two commits are
-// compared, not the listings landedDifferences compares, since the line's
-// commands speak about the commit. None when git or the record cannot tell.
-function settledOverMainChange(
+// Of the files settled by hand (`paths`, in the Unit's repository), those whose
+// change the person made on main is gone: the record names the file as theirs
+// (under strict a file they asked to change, under relaxed or off one a kept
+// row of this attempt names), the landing commit holds the Source Commit's
+// object for it, and a commit main took since the Unit's base touches it that
+// no landing of this attempt made. The two commits are compared, not the
+// listings landedDifferences compares, since the line's commands speak about
+// the commit. None when git or the record cannot tell.
+function settledOverTheirChange(
   pd: string, record: BoundConvergedSourceRecord, repoCwd: string, landed: string, priorHead: string,
-  paths: readonly string[], selection: { intent?: string; space?: string },
+  paths: readonly string[], repo: string | null, selection: { intent?: string; space?: string },
 ): string[] {
   try {
+    const kept = guardPolicyAcceptsChanges(pd, undefined, { selection }) ? keptInAttempt(pd, record, selection.intent, selection.space) : null;
+    const asked = mainCheckoutChangeAskedKey(kept === null ? mainCheckoutChangesAsked(pd, selection) : null);
+    const theirs = paths.filter((path) => (kept === null ? asked(`${repo ?? ""}\0${path}`) : kept.has(repo ? `${repo}/${path}` : path)));
+    if (theirs.length === 0) return [];
     const differs = gitPaths(repoCwd, ["--no-renames", record.commit, landed]);
     const base = runGit(["merge-base", priorHead, record.commit], repoCwd);
     if (differs === null || !base.ok) return [];
     const landings = new Set(readAuditShardEvents(pd, selection.intent, selection.space).filter((row) =>
       row.event === "SWARM_SOURCE_MERGED" && auditBlockField(row.block, "Stage") === record.stage &&
       auditBlockField(row.block, "Run floor") === record.floor).map((row) => auditBlockField(row.block, "Merge commit")));
-    return paths.filter((path) => {
+    return theirs.filter((path) => {
       if (differs.has(path) || !runGit(["cat-file", "-e", `${landed}:${path}`], repoCwd).ok) return false;
       const touched = runGit(["--literal-pathspecs", "rev-list", "--first-parent", `${base.stdout.trim()}..${priorHead}`, "--", path], repoCwd);
       return touched.ok && touched.stdout.split(/\r?\n/).some((sha) => sha !== "" && !landings.has(sha));
@@ -3659,22 +3688,22 @@ function handleMerge(args: string[]): void {
       );
     }
     // Named the way landedDifferences names every landed path: with its repository.
-    const settled = combined.map((path) => (repoTarget.repo ? `${repoTarget.repo}/${path}` : path));
-    // When every file settled by hand landed as the Unit's version alone over
-    // the change the person asked for there (under relaxed or off the change
-    // this landing kept, under strict the files they asked to change), the
-    // landing says that change is gone.
-    const keptPaths = aggregateBefore.keptPaths;
-    const where = { intent: flags.intent, space: flags.space };
-    const asked = settled.length > 0 && (keptPaths !== undefined
-      ? settled.every((path) => keptPaths.includes(path))
-      : mainCheckoutChangeAllowed(pd, settled, where) !== null);
-    const gone = asked && !noCommit && strategy === "squash" &&
-        settledOverMainChange(pd, sourceRecord, repoCwd, commitSha, priorTargetHead, combined, where).length === combined.length
-      ? changeGoneLine(sourceRecord.unit, settled, combined, commitSha, repoTarget.repo)
-      : null;
+    const named = (path: string) => (repoTarget.repo ? `${repoTarget.repo}/${path}` : path);
+    const settled = combined.map(named);
+    // The landing says the person's change is gone in the files settled by hand
+    // where it is, naming only those.
+    const goneFiles = combined.length === 0 || noCommit || strategy !== "squash"
+      ? []
+      : settledOverTheirChange(
+        pd, sourceRecord, repoCwd, commitSha, priorTargetHead, combined, repoTarget.repo, { intent: flags.intent, space: flags.space },
+      );
+    const gone = goneFiles.length === 0 ? null : changeGoneLine(sourceRecord.unit, goneFiles.map(named), goneFiles, commitSha, repoTarget.repo);
     // Their change there was not kept: the line that says it was names the rest.
-    const keptRest = gone === null || keptPaths === undefined ? null : keptPaths.filter((path) => !settled.includes(path));
+    const goneNames = gone === null ? [] : goneFiles.map(named);
+    const keptPaths = aggregateBefore.keptPaths;
+    const keptRest = keptPaths?.some((path) => goneNames.includes(path))
+      ? keptPaths.filter((path) => !goneNames.includes(path))
+      : null;
     const keptLine = keptRest === null ? aggregateBefore.kept : keptRest.length > 0 ? keptChangeLine(sourceRecord.unit, keptRest, false) : undefined;
     if (keptLine) landingNotices.push(keptLine);
     const landed = landedDifferences(
