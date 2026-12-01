@@ -26,10 +26,12 @@
 //            a stock scope with a `Plan: <name>` line (the name the gate showed), and
 //            `.codex/scopes/` keeps its stock files.
 //
-// The task is the one the sibling compose-front journeys use (t-tui,
-// t-acp-kiro): no stock grid fits it and it asks for a custom plan, so a stock
-// match is a live failure signal. A task a stock scope fits lets the composer
-// match it, which is correct and leaves no Plan line to assert.
+// The task is the one the sibling compose-front journeys use (t192, t-tui,
+// t-acp-kiro; t192 says how its words were chosen). Read as written, the
+// stages its words settle keep every stock grid at least five stages away. The
+// composer matches a stock scope when its plan is within two stages of that
+// scope's grid at a compatible depth, so a match takes at least three of those
+// stages read the other way, and a matched plan has no Plan line to assert.
 //
 // Under workspace-write codex carves the project-root `.codex/` out of the
 // writable root (same read-only-by-design treatment as `.git/`). Approve does
@@ -87,7 +89,7 @@ const STOCK_SCOPES = new Set([
 ]);
 
 const TASK =
-  "harden the deployment pipeline and add observability for our existing service - no new features, compose a custom plan for exactly this";
+  "build a new small text-message service, with no app or web pages, that warns the fruit growers in our valley of frost each evening; we are a team of three. First research whether growers would pay for it and check that the weather data we need exists at a price we can pay, then build it with tests, deploy it, add monitoring and an on-call runbook, load-test it so every warning goes out within five minutes, and plan how we tune it from the first month of real use";
 
 const CODEX_DIST = join(REPO_ROOT, "dist", "codex");
 const CODEX_BIN = process.env.AIDLC_CODEX_BIN ?? "codex";
