@@ -712,8 +712,9 @@ const WORKSPACE_MUTATION_LOCK_RETRIES = Math.ceil(LONG_SUBPROCESS_TIMEOUT_MS / 1
 // backstop: with no output at all the wait reads as a command that never ran,
 // and an agent runs it again. Not under the dispatcher's --json, and not in
 // the Kiro reply child, whose pointer already says the command is still
-// running and whose reply file puts stderr after the finished output. Written
-// at once, because the waiting loop blocks the process; a reader that has gone
+// running. On stdout, with the command's other lines: Windows PowerShell 5.1
+// stops a script that stops on errors at a stderr line it captures. Written at
+// once, because the waiting loop blocks the process; a reader that has gone
 // (EPIPE) loses only the line, never the wait.
 let saidWaitingForWorkspace = false;
 function sayWaitingForWorkspace(): void {
@@ -721,9 +722,9 @@ function sayWaitingForWorkspace(): void {
   saidWaitingForWorkspace = true;
   if (process.env.AIDLC_ROUTE_OUTPUT_MODE === "json" || process.env[KIRO_REPLY_TEE_ENV] === "1") return;
   try {
-    writeSync(2, "AI-DLC is waiting to make changes in this project. Leave this command running.\n");
+    writeSync(1, "AI-DLC is waiting to make changes in this project. Leave this command running.\n");
   } catch {
-    // Nobody reads stderr any more.
+    // Nobody reads stdout any more.
   }
 }
 

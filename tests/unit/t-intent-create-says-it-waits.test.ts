@@ -3,7 +3,7 @@
 // intent create waits for the workspace lock while another AI-DLC process
 // holds it, for as long as the workspace backstop allows, and in a Claude Code
 // project first while it settles a pending Claude turn under the same lock.
-// It says so once, on stderr, while it is still waiting, so the person and the
+// It says so once, on stdout, while it is still waiting, so the person and the
 // agent can tell a waiting command from one that never ran. It stays quiet
 // under the dispatcher's --json, and in the Kiro reply child, whose pointer
 // line already says the command is still running. Under the lock, a round
@@ -11,13 +11,13 @@
 // notice: waiting does not free that folder.
 //
 // Mechanism: cli - this process holds the workspace lock and spawns the
-// shipped intent-create against temp projects, reading its stderr from a pipe
+// shipped intent-create against temp projects, reading its output from pipes
 // as it comes, then releases the lock; the lock cases call acquireAuditLock in
 // process with the fault hooks and the process's wait notice set.
 
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -132,18 +132,21 @@ describe("intent create says it is waiting for the workspace", () => {
       }
       const run = spawnCreate(proj, "waiting");
       const running = () => run.child.exitCode === null;
-      const seen = await holdUntil(proj, () => running() && run.stderr().includes(WAITING), running);
+      const seen = await holdUntil(proj, () => running() && run.stdout().includes(WAITING), running);
       const exit = await run.exited;
-      expect(seen, run.stderr()).toBe(true);
+      expect(seen, run.stdout()).toBe(true);
       expect(exit, run.stderr()).toBe(0);
-      expect(countOf(run.stderr(), WAITING)).toBe(1);
+      expect(countOf(run.stdout(), WAITING)).toBe(1);
       expect(run.stdout()).toContain("Intent created:");
+      // Not on stderr: a Windows PowerShell 5.1 script that stops on errors
+      // would stop at a line it captures there.
+      expect(run.stderr()).not.toContain(WAITING);
       // The settlement ran: a chat file with nothing left pending goes.
       if (pendingClaudeTurn) expect(existsSync(join(proj, CLAUDE_TURNS_PENDING_DIR, "chat-1.json"))).toBe(false);
     });
   }
 
-  test("a stderr reader that has gone loses only the line: the command still creates the work", async () => {
+  test("a stdout reader that has gone loses only the line: the command still creates the work", async () => {
     const proj = heldProject();
     const child = Bun.spawn({
       cmd: [
@@ -162,23 +165,26 @@ describe("intent create says it is waiting for the workspace", () => {
       stderr: "pipe",
       env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
     });
-    await child.stderr.cancel();
-    const stdout = collect(child.stdout);
+    await child.stdout.cancel();
+    const stderr = collect(child.stderr);
     // Started after it, a plain run says the line once it reaches the notice;
     // the lock stays held for twice the notice time after that, so the
     // closed-pipe run has written to its pipe by the time the lock frees.
     const witness = spawnCreate(proj, "witness");
     const seen = await holdUntil(
       proj,
-      () => witness.stderr().includes(WAITING),
+      () => witness.stdout().includes(WAITING),
       () => child.exitCode === null && witness.child.exitCode === null,
       4_000,
     );
-    const [exit] = await Promise.all([child.exited, witness.exited]);
-    await stdout.done;
-    expect(exit).toBe(0);
-    expect(stdout.text()).toContain("Intent created:");
-    expect(seen, witness.stderr()).toBe(true);
+    await Promise.all([child.exited, witness.exited]);
+    await stderr.done;
+    // The work is made whatever then happens to its own closing lines on the
+    // closed stdout: two records, the witness's and this one's.
+    const made = readdirSync(join(proj, "aidlc", "spaces", "default", "intents"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.includes("build-a-small-todo-app"));
+    expect(made.length, stderr.text()).toBe(2);
+    expect(seen, witness.stdout()).toBe(true);
   });
 
   for (const [name, env] of [
@@ -194,13 +200,14 @@ describe("intent create says it is waiting for the workspace", () => {
       const witness = spawnCreate(proj, "witness");
       const seen = await holdUntil(
         proj,
-        () => witness.stderr().includes(WAITING),
+        () => witness.stdout().includes(WAITING),
         () => quiet.child.exitCode === null && witness.child.exitCode === null,
         4_000,
       );
       const exits = await Promise.all([quiet.exited, witness.exited]);
-      expect(seen, witness.stderr()).toBe(true);
+      expect(seen, witness.stdout()).toBe(true);
       expect(exits, `${quiet.stderr()}\n${witness.stderr()}`).toEqual([0, 0]);
+      expect(quiet.stdout()).not.toContain(WAITING);
       expect(quiet.stderr()).not.toContain(WAITING);
     });
   }
