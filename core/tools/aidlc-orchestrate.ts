@@ -649,6 +649,7 @@ import {
   markComposerPlanNamed,
   memoryDirFor,
   openComposerScores,
+  planChangeStarvation,
   producersOf,
   scopeSettingsOf,
   subgraphForScope,
@@ -19931,9 +19932,12 @@ function planChangeDirective(
     return `${slugs.length === 1 ? "It" : slugs.length === 2 ? "Either one" : "Any of them"} can still be run on its own with ${
       own.length <= 1 ? own.join("") : `${own.slice(0, -1).join(", ")} or ${own.at(-1)}`}.`;
   };
+  const order = loadGraph().map((stage) => stage.slug);
+  // Reverse Engineering the work still owes behind the cursor: its undo holds until a later stage starts.
+  const owedBehind = (slug: string): boolean =>
+    slug === "reverse-engineering" && order.indexOf(slug) < order.indexOf(current);
   const undoHolds = (skipped: string[] = planSkip, added: string[] = add, what = "that"): string => {
     if (skipped.length === 0) return `You can undo ${what} any time.`;
-    const order = loadGraph().map((stage) => stage.slug);
     const first = [...skipped, ...added].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0];
     const onTheWalk = walk?.steps.includes(first) === true;
     // A walk step added in the same change has no plain window of its own.
@@ -19942,7 +19946,7 @@ function planChangeDirective(
     const past = `You can undo ${what} until the work moves past ${
       what === "that" && skipped.length === 1 && added.length === 0 ? "it" : name(first)}.`;
     if (plan === null) return past;
-    const owed = first === "reverse-engineering" && order.indexOf(first) < order.indexOf(current);
+    const owed = owedBehind(first);
     // Another stage behind the cursor (an add the work had just passed over,
     // skipped again before `next` went back to it) has no plain window.
     if (!owed && order.indexOf(first) <= order.indexOf(current)) return `You can undo ${what} any time.`;
@@ -20082,7 +20086,26 @@ function planChangeDirective(
     : started === null && skippedFirst.length === 0
       ? undoHolds()
       : ownForm(skip);
-  const line = `"${summary.charAt(0).toUpperCase()}${summary.slice(1)}. ${wayBack}${noted ? ` ${noted}` : ""}${parkedTail}"`;
+  // The later stages that normally use what the one stage this change takes off
+  // the plan makes, as recompose's own check finds them: the line names two or
+  // more. The one gate for which lines do: one stage named, sent to recompose
+  // with no add, and a way back that names no other stage (not the every-Unit
+  // line, not owed Reverse Engineering).
+  const readers = (): string[] => {
+    if (plan === null || skip.length !== 1 || planSkip.length !== 1 || add.length > 0 || everyUnit.length > 0 ||
+        owedBehind(planSkip[0])) {
+      return [];
+    }
+    try {
+      return planChangeStarvation(actionOf, plan.stateContent, { skip: planSkip, add: [] }, `recomposed ${switched ?? plan.scope}`).stages;
+    } catch {
+      // A plan the check cannot read names nobody; the skip goes on as before.
+      return [];
+    }
+  };
+  const usedBy = readers();
+  const usedLine = usedBy.length < 2 ? "" : ` ${listed(usedBy.map(name))} normally use its documents, so they'll work from what's there instead.`;
+  const line = `"${summary.charAt(0).toUpperCase()}${summary.slice(1)}. ${wayBack}${usedLine}${noted ? ` ${noted}` : ""}${parkedTail}"`;
   const undo = planSkip.length === 0 && add.length === 0 ? "" : ` If they later ask to undo it, run \`${undone}\`.`;
   // The question named the stages after the skipped one too, and the same
   // reply can approve them: "skip Functional Design and approve the rest".

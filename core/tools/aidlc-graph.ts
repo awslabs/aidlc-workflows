@@ -1914,7 +1914,8 @@ function asCreated(
 /** Each required input `grid` leaves unmade: a stage it runs whose required
  *  artifact no stage it runs produces (`producers` empty when no stage in the
  *  graph does). In stage order, then consume order. The one walk behind
- *  validateGrid's errors and advisories and the plan offer's skippedInputs.
+ *  validateGrid's errors and advisories, the plan offer's skippedInputs and
+ *  the stages planChangeStarvation names.
  *  required: false is silent; projectType filters conditional_on consumes. */
 function unmadeInputs(
   grid: Record<string, string>,
@@ -1936,6 +1937,43 @@ function unmadeInputs(
     }
   }
   return unmade;
+}
+
+/** What a plan change newly leaves its stages without, judged strict: each
+ *  error the changed plan has that the plan before it does not, and the stages
+ *  those errors name, once each, in stage order. The one check behind
+ *  recompose's refusal and the line a person's skip says, so the two never
+ *  disagree. A diff, since a stock scope may leave inputs unmade by design
+ *  (bugfix's code-generation reads unit-of-work from the skipped
+ *  units-generation). A stage already done counts as run in both plans; one
+ *  the change puts back (`putBack`) is judged as the plan had it before its
+ *  skip. */
+export function planChangeStarvation(
+  plan: (slug: string) => string | undefined,
+  stateContent: string,
+  change: { skip: readonly string[]; add: readonly string[]; putBack?: ReadonlySet<string> },
+  label: string,
+): { errors: string[]; stages: string[] } {
+  const base: Record<string, string> = {};
+  for (const stage of loadGraph()) base[stage.slug] = plan(stage.slug) === "EXECUTE" ? "EXECUTE" : "SKIP";
+  const proposed: Record<string, string> = { ...base };
+  for (const slug of change.skip) proposed[slug] = "SKIP";
+  for (const slug of change.add) proposed[slug] = "EXECUTE";
+  for (const box of parseCheckboxes(stateContent)) {
+    if (box.state !== "completed") continue;
+    base[box.slug] = "EXECUTE";
+    proposed[box.slug] = "EXECUTE";
+  }
+  for (const slug of change.add) if (change.putBack?.has(slug)) base[slug] = "EXECUTE";
+  const declared = (getField(stateContent, "Project Type") || "").toLowerCase();
+  const projectType = declared === "brownfield" || declared === "greenfield" ? declared : undefined;
+  const before = new Set(validateGrid(base, { strict: true, projectType, label }).errors);
+  const key = (gap: { stage: GraphStage; artifact: string }): string => `${gap.stage.slug} ${gap.artifact}`;
+  const had = new Set(unmadeInputs(base, projectType).map(key));
+  return {
+    errors: validateGrid(proposed, { strict: true, projectType, label }).errors.filter((error) => !before.has(error)),
+    stages: [...new Set(unmadeInputs(proposed, projectType).filter((gap) => !had.has(key(gap))).map((gap) => gap.stage.slug))],
+  };
 }
 
 /** The stages a custom plan skips, for the offer's one line: every stage it

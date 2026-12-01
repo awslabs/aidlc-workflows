@@ -1,4 +1,4 @@
-// covers: function:validateGrid, function:validateScope, subcommand:aidlc-graph:validate-grid
+// covers: function:validateGrid, function:validateScope, function:planChangeStarvation, subcommand:aidlc-graph:validate-grid
 //
 // t190 - the P1 arbitrary-grid validator (adaptive workflows).
 //
@@ -47,9 +47,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  loadGraph,
+  planChangeStarvation,
   validateGrid,
   validateScope,
 } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
+import { loadScopeMapping } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { AIDLC_SRC } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -591,5 +594,26 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     expect(fresh.plan_changes?.skip).toEqual(["reverse-engineering", "deployment-execution"]);
     expect((fresh.plan_changes?.skip ?? []).filter((slug) => !named(fresh).includes(display.get(slug) ?? slug)))
       .toEqual(["reverse-engineering"]);
+  });
+});
+
+// recompose refuses a change on its new strict errors, and a person's skip names the stages those errors are about,
+// from one check: the two can never disagree.
+describe("t190 a plan change's new strict errors and the stages they name", () => {
+  test("for every stock scope and each stage it runs, its skip names exactly the stages its new errors name, in stage order", () => {
+    let withReaders = 0;
+    for (const [scope, def] of Object.entries(loadScopeMapping())) {
+      for (const stage of loadGraph()) {
+        if (def.stages[stage.slug] !== "EXECUTE") continue;
+        const { errors, stages } = planChangeStarvation((slug) => def.stages[slug], "", { skip: [stage.slug], add: [] }, `recomposed ${scope}`);
+        const named = errors.flatMap((error) => /^Stage "([^"]+)"/.exec(error)?.[1] ?? []);
+        expect(stages, `${scope} without ${stage.slug}`).toEqual([...new Set(named)]);
+        if (stages.length > 0) withReaders++;
+      }
+    }
+    expect(withReaders).toBeGreaterThan(0);
+    const feature = loadScopeMapping().feature.stages;
+    expect(planChangeStarvation((slug) => feature[slug], "", { skip: ["infrastructure-design"], add: [] }, "recomposed feature").stages)
+      .toEqual(["deployment-pipeline", "environment-provisioning", "observability-setup", "incident-response"]);
   });
 });
