@@ -154,6 +154,7 @@ import {
   ACTIVE_INTENT_POINTER,
   activeIntent,
   activeIntentUuid,
+  addPendingPersonLines,
   applicableTeamUnitScopeStamp,
   attemptEventDefinitelyBefore,
   AUDIT_SHARD_FILE_RE,
@@ -183,6 +184,8 @@ import {
   copiedAuditBlocks,
   delegatedWorktreeIntent,
   displaySlugFromDirName,
+  docsRoot,
+  engineDir,
   gcSessionPidEntries,
   getField,
   helperSessionPath,
@@ -267,6 +270,7 @@ export {
   ACTIVE_INTENT_POINTER,
   activeIntent,
   activeIntentUuid,
+  addPendingPersonLines,
   ARCHIVED_INTENT_STATUS,
   attemptEventDefinitelyBefore,
   auditBlockField,
@@ -286,6 +290,7 @@ export {
   BOLT_SLUG_REGEX,
   boltName,
   boltSlugForUnit,
+  carryPendingPersonLines,
   CHECKBOX_MAP,
   type CheckboxLine,
   type CheckboxState,
@@ -297,8 +302,11 @@ export {
   copiedAuditBlocks,
   delegatedWorktreeIntent,
   displaySlugFromDirName,
+  docsRoot,
+  engineDir,
   getField,
   helperSessionRoot,
+  humanTurnMarkerPath,
   idSuffix,
   type IntentInfo,
   type IntentRegistryEntry,
@@ -313,10 +321,15 @@ export {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  markPersonLineHeardThisTurn,
+  markPersonLinesHeard,
   maximalAttemptEvents,
   parseAuditShardEvents,
   parseCheckboxes,
+  pendingPersonLines,
   PERSON_ASKED_SKIP_REASON,
+  personLineHeard,
+  personLineHeardThisTurn,
   type ProcessIdentity,
   projectStateForDigest,
   readActiveIntentCursor,
@@ -7106,296 +7119,6 @@ export function takeSessionSelectionNotice(projectDir: string, sessionId: string
   } catch {
     return null;
   }
-}
-
-// Lines the person must hear that the engine puts on a step the agent passes
-// through without speaking (the print that creates the work, the reply to
-// "new project or existing code"). They are kept for this chat and said, in
-// order, with the next step the agent speaks from, then cleared. They belong to
-// the person's current turn, and a line still waiting when that turn ends is
-// carried into the next one (carryPendingPersonLines, from the prompt hook and
-// from creation), so one the person has not heard yet is not lost because they
-// answered something in between; an age past PENDING_PERSON_LINES_MAX_AGE_MS
-// ends the wait, and nothing surfaces in another chat. The same file keeps,
-// per work, the lines this chat has already heard that the engine would
-// otherwise repeat (a finished stage that is out of date).
-//
-// A line kept for the reply (forReply) comes from a checkpoint the agent
-// approved itself under Continue automatically, where the next step it speaks
-// from is still the middle of a long turn. It rides every step the agent speaks
-// from, so the step it stops on carries it whenever the turn ends, and goes
-// only once the person has written after a step carried it (the prompt hook's
-// carry); it has no age limit.
-const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
-const PERSON_LINES_SAID_MAX = 20;
-
-interface PendingPersonLine {
-  line: string;
-  at: number;
-  // The person's turn the line belongs to.
-  turn: string;
-  // Kept for the reply the person reads: said until the person writes again.
-  reply?: true;
-  // A step carried this reply line in the turn it belongs to.
-  handed?: true;
-}
-
-interface PendingPersonLines {
-  lines: PendingPersonLine[];
-  // Lines this chat already heard on this work.
-  said: string[];
-}
-
-function pendingPersonLinesPath(projectDir: string, sessionId: string): string {
-  const recordPath = sessionRecordPath(projectDir, sessionId);
-  return recordPath ? `${recordPath}.person-lines` : "";
-}
-
-// The selected work, and the person's current turn on it as the prompt hook
-// marks it.
-function personTurnAndWork(projectDir: string): { turn: string; work: string } {
-  try {
-    const selection = resolveWorkflowSelection(projectDir);
-    if (!selection.intent) return { turn: "none", work: "none" };
-    const work = `${selection.space}/${selection.intent}`;
-    try {
-      return { turn: String(statSync(humanTurnMarkerPath(projectDir, selection.intent, selection.space)).mtimeMs), work };
-    } catch {
-      return { turn: "none", work };
-    }
-  } catch {
-    return { turn: "none", work: "none" };
-  }
-}
-
-function readPendingPersonLines(path: string, turn: string, work: string, text?: string): PendingPersonLines {
-  try {
-    const saved = JSON.parse(text ?? readFileSync(path, "utf-8")) as { work?: unknown; lines?: unknown; said?: unknown };
-    const now = Date.now();
-    const lines = (Array.isArray(saved.lines) ? saved.lines : []).filter((entry): entry is PendingPersonLine => {
-      if (!entry || typeof entry !== "object") return false;
-      const { line, at, turn: lineTurn } = entry as Partial<PendingPersonLine>;
-      if (typeof line !== "string" || typeof at !== "number") return false;
-      return lineTurn === turn && ((entry as PendingPersonLine).reply === true || now - at <= PENDING_PERSON_LINES_MAX_AGE_MS);
-    });
-    const said = saved.work === work && Array.isArray(saved.said)
-      ? saved.said.filter((line): line is string => typeof line === "string")
-      : [];
-    return { lines, said };
-  } catch {
-    return { lines: [], said: [] };
-  }
-}
-
-function writePendingPersonLines(projectDir: string, path: string, work: string, saved: PendingPersonLines): void {
-  if (saved.lines.length === 0 && saved.said.length === 0) {
-    rmSync(path, { force: true });
-    return;
-  }
-  mkdirSync(sessionsDir(projectDir), { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ work, ...saved })}\n`, "utf-8");
-}
-
-// Keep the lines for the next step the agent speaks from. False when they
-// could not be kept, so the caller says them on its own step instead.
-export function addPendingPersonLines(
-  projectDir: string,
-  sessionId: string,
-  lines: readonly string[],
-  options: { forReply?: boolean } = {},
-): boolean {
-  const path = pendingPersonLinesPath(projectDir, sessionId);
-  const added = lines.filter((line) => line.trim().length > 0);
-  if (!path || added.length === 0) return false;
-  const { turn, work } = personTurnAndWork(projectDir);
-  try {
-    const saved = readPendingPersonLines(path, turn, work);
-    const at = Date.now();
-    for (const line of added) saved.lines.push({ line, at, turn, ...(options.forReply ? { reply: true as const } : {}) });
-    writePendingPersonLines(projectDir, path, work, saved);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// The lines waiting for the next step the agent speaks from; with `replyOnly`
-// (a question the agent logs before asking it) only those kept for the reply,
-// with `ordinaryOnly` (the question box at a gate) only the others.
-// `said()` clears the ordinary lines handed out once the step carries them and
-// marks the reply lines carried, which keep riding the steps until the person
-// writes; until then every line stays waiting. What was written to the record
-// after the read (a line a command queued while its output was relayed, a
-// carry, a heard mark) stays as written.
-export function pendingPersonLines(
-  projectDir: string,
-  sessionId: string,
-  options: { replyOnly?: boolean; ordinaryOnly?: boolean } = {},
-): { lines: string[]; reply: boolean; said(): void } {
-  const path = pendingPersonLinesPath(projectDir, sessionId);
-  const none = { lines: [], reply: false, said: () => {} };
-  if (!path || !existsSync(path)) return none;
-  const { turn, work } = personTurnAndWork(projectDir);
-  const record = (): string => {
-    try {
-      return readFileSync(path, "utf-8");
-    } catch {
-      return "";
-    }
-  };
-  const read = record();
-  const saved = readPendingPersonLines(path, turn, work, read);
-  const handed = saved.lines.filter((entry) =>
-    options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true);
-  return {
-    lines: handed.map((entry) => entry.line),
-    // Whether a line kept for the reply is among them.
-    reply: handed.some((entry) => entry.reply === true),
-    said: () => {
-      // A record that could not be read is left as it is.
-      if (read === "") return;
-      try {
-        const waiting = saved.lines
-          .filter((entry) => entry.reply === true || !handed.includes(entry))
-          .map((entry) => (entry.reply === true && handed.includes(entry) ? { ...entry, handed: true as const } : entry));
-        const now = record();
-        if (now === read) {
-          writePendingPersonLines(projectDir, path, work, { lines: waiting, said: saved.said });
-          return;
-        }
-        // Each entry as read becomes what `waiting` made of it (gone when it was
-        // handed, or out of this turn or past its age); an entry the read never
-        // saw, or one changed since, stays as it is now.
-        const raw = (text: string): { work?: unknown; lines?: unknown; said?: unknown } => {
-          try {
-            const parsed = JSON.parse(text) as unknown;
-            return parsed !== null && typeof parsed === "object" ? parsed : {};
-          } catch {
-            return {};
-          }
-        };
-        const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-        const becomes = new Map<string, Array<PendingPersonLine | null>>();
-        for (const entry of saved.lines) {
-          const key = JSON.stringify(entry);
-          const next = !handed.includes(entry) ? entry : entry.reply === true ? { ...entry, handed: true as const } : null;
-          becomes.set(key, [...(becomes.get(key) ?? []), next]);
-        }
-        const seen = new Map<string, number>();
-        for (const entry of entries(raw(read).lines)) {
-          const key = JSON.stringify(entry);
-          seen.set(key, (seen.get(key) ?? 0) + 1);
-        }
-        const current = raw(now);
-        const lines: PendingPersonLine[] = [];
-        for (const entry of entries(current.lines)) {
-          const key = JSON.stringify(entry);
-          const left = seen.get(key) ?? 0;
-          if (left === 0) {
-            lines.push(entry as PendingPersonLine);
-            continue;
-          }
-          seen.set(key, left - 1);
-          const next = becomes.get(key)?.shift();
-          if (next) lines.push(next);
-        }
-        writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
-          lines,
-          said: entries(current.said).filter((line): line is string => typeof line === "string"),
-        });
-      } catch {
-        /* the next step says them again rather than never */
-      }
-    },
-  };
-}
-
-/**
- * Keep the lines the person has not heard yet when what they are keyed to moves
- * on: this chat starts new work (creation selects the new record), or the person
- * takes another turn before any step said them (they answered a question the
- * agent asked of its own accord, which is how a switch line went unsaid on Kiro
- * CLI). Either way the line is still about what they just asked for, so it
- * follows them and the next step the agent speaks from says it. Each line keeps
- * the time it was first queued, so the age cap still ends an ordinary line's
- * wait; a line kept for the reply has none.
- */
-export function carryPendingPersonLines(
-  projectDir: string,
-  sessionId: string | null,
-  // The person wrote (the prompt hook): a reply line a step carried in the turn
-  // that just ended was said there, so it goes; one no step carried follows them.
-  options: { afterPrompt?: boolean } = {},
-): void {
-  if (!sessionId) return;
-  const path = pendingPersonLinesPath(projectDir, sessionId);
-  if (!path || !existsSync(path)) return;
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf-8")) as { work?: unknown; lines?: unknown; said?: unknown };
-    const now = Date.now();
-    const waiting = (Array.isArray(raw.lines) ? raw.lines : []).filter((entry): entry is PendingPersonLine =>
-      entry !== null && typeof entry === "object" &&
-      typeof (entry as PendingPersonLine).line === "string" &&
-      typeof (entry as PendingPersonLine).at === "number" &&
-      ((entry as PendingPersonLine).reply === true || now - (entry as PendingPersonLine).at <= PENDING_PERSON_LINES_MAX_AGE_MS) &&
-      !(options.afterPrompt === true && (entry as PendingPersonLine).handed === true));
-    const dropped = options.afterPrompt === true &&
-      (Array.isArray(raw.lines) ? raw.lines : []).some((entry) => (entry as PendingPersonLine)?.handed === true);
-    if (waiting.length === 0 && !dropped) return;
-    const { turn, work } = personTurnAndWork(projectDir);
-    // What this chat already heard belongs to the work it heard it on.
-    const said = raw.work === work && Array.isArray(raw.said)
-      ? raw.said.filter((line): line is string => typeof line === "string")
-      : [];
-    writePendingPersonLines(projectDir, path, work, {
-      lines: waiting.map((entry) => ({
-        line: entry.line, at: entry.at, turn,
-        ...(entry.reply === true ? { reply: true as const } : {}),
-        ...(entry.handed === true ? { handed: true as const } : {}),
-      })),
-      said,
-    });
-  } catch {
-    // A line the person may miss never blocks the turn or creation.
-  }
-}
-
-// Count `lines` as heard in this chat on the selected work, so the engine does
-// not say them again there.
-export function markPersonLinesHeard(projectDir: string, sessionId: string, lines: readonly string[]): void {
-  const path = pendingPersonLinesPath(projectDir, sessionId);
-  if (!path || lines.length === 0) return;
-  const { turn, work } = personTurnAndWork(projectDir);
-  if (work === "none") return;
-  try {
-    const saved = readPendingPersonLines(path, turn, work);
-    const said = [...saved.said.filter((line) => !lines.includes(line)), ...lines].slice(-PERSON_LINES_SAID_MAX);
-    writePendingPersonLines(projectDir, path, work, { lines: saved.lines, said });
-  } catch {
-    /* unrecorded: the engine says it once more */
-  }
-}
-
-// Whether this chat already heard `line` on the selected work.
-export function personLineHeard(projectDir: string, sessionId: string, line: string): boolean {
-  const path = pendingPersonLinesPath(projectDir, sessionId);
-  if (!path || !existsSync(path)) return false;
-  const { turn, work } = personTurnAndWork(projectDir);
-  return readPendingPersonLines(path, turn, work).said.includes(line);
-}
-
-// The same record for a line that stays true across turns (a lock folder a
-// program holds): said once a turn, and again after the person next speaks.
-function turnKeyedPersonLine(projectDir: string, line: string): string {
-  return `${personTurnAndWork(projectDir).turn}\u0000${line}`;
-}
-
-export function personLineHeardThisTurn(projectDir: string, sessionId: string, line: string): boolean {
-  return personLineHeard(projectDir, sessionId, turnKeyedPersonLine(projectDir, line));
-}
-
-export function markPersonLineHeardThisTurn(projectDir: string, sessionId: string, line: string): void {
-  markPersonLinesHeard(projectDir, sessionId, [turnKeyedPersonLine(projectDir, line)]);
 }
 
 // What the person asked to leave out of a build (#1342): the `Deferred` items
@@ -28160,26 +27883,6 @@ export function resolveConstructionRepo(
 // absolute, projectDir-keyed shape here is incompatible with them. They re-root
 // via relativeRecordDir() threaded from the engine instead.
 
-// The record-tree ROOT for a project: the per-intent record dir when an intent
-// resolves, else the bare space record root (aidlc/spaces/<sp>/intents/). Every
-// family helper below joins under this so the whole tree moves with the intent in
-// lockstep. Stays total (never throws) so the hooks that call the family at
-// module top on a pre-creation shell don't crash.
-export function docsRoot(projectDir: string, intent?: string, space?: string): string {
-  const resolved = resolveRecordDir(projectDir, intent, space);
-  return resolved.dir ?? spaceRecordRoot(projectDir, resolved.space);
-}
-
-// All record-local framework state lives here. Review audit references retain
-// their exact legacy paths; sensors, hook health, and summary authorizations
-// have read-only directory fallbacks, and source-review snapshots fall back per
-// file (sourceSnapshotReadPath). Everything else is
-// transient or derived and is rebuilt at the new path without a fallback.
-// These helpers never create directories.
-export function engineDir(projectDir: string, intent?: string, space?: string): string {
-  return engineDirFor(docsRoot(projectDir, intent, space));
-}
-
 function engineReadDirFor(recordRoot: string, current: string, legacyName: string): string {
   const legacy = join(recordRoot, legacyName);
   // An existing but malformed new entry is not absence. In particular, do not
@@ -28744,9 +28447,6 @@ export function stopHookDir(projectDir: string, intent?: string, space?: string)
 // markers describe one workflow's turn shape, so they travel with the intent.
 // Already covered by the shipped `aidlc/spaces/*/intents/*/.aidlc-*` gitignore
 // rule, so neither marker is ever committed.
-export function humanTurnMarkerPath(projectDir: string, intent?: string, space?: string): string {
-  return join(engineDir(projectDir, intent, space), "human-turn");
-}
 export function engineTouchMarkerPath(projectDir: string, intent?: string, space?: string): string {
   return join(engineDir(projectDir, intent, space), "engine-touch");
 }
