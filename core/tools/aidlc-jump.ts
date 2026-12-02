@@ -16,6 +16,7 @@ import {
   addedStagesPassedOver,
   addPendingPersonLines,
   type CheckboxState,
+  constructionCheckpointsApply,
   countCheckboxes,
   emitError,
   errorMessage,
@@ -536,16 +537,19 @@ function handleResolve(args: string[]): void {
   else direction = "redo";
 
   // Compute affected stages (against the EFFECTIVE plan, not the static grid)
-  const graph = loadStageGraph();
-  const affectedSlugs: string[] = [];
+  let affectedSlugs: string[] = [];
+  let notice: string | undefined;
 
   if (direction === "forward") {
-    for (let i = currentIdx + 1; i < targetIdx; i++) {
-      if (effectiveAction(suffixes, scopeMapping, graph[i].slug) === "EXECUTE") {
-        affectedSlugs.push(graph[i].slug);
-      }
+    const moved = movedState(content, targetStage.slug, targetStage, direction, scope, suffixes, scopeMapping,
+      keepsTeamUnitStagesOpen(content, scope, targetStage.slug));
+    affectedSlugs = moved.stagesSkipped;
+    if (constructionCheckpointsApply(content) && !constructionCheckpointsApply(moved.content)) {
+      notice = "This jump disables Construction Checkpoints, including any Unit checkpoints already approved. " +
+        "Continue through the remaining stage gates to keep those approvals.";
     }
   } else if (direction === "backward") {
+    const graph = loadStageGraph();
     for (let i = targetIdx; i < graph.length; i++) {
       if (effectiveAction(suffixes, scopeMapping, graph[i].slug) === "EXECUTE") {
         affectedSlugs.push(graph[i].slug);
@@ -564,10 +568,19 @@ function handleResolve(args: string[]): void {
       current_number: currentStage.number,
       direction,
       affected_stages: affectedSlugs,
+      ...(notice ? { notice } : {}),
       ...(targetSkipped ? { target_skipped: true } : {}),
       valid: true,
     })
   );
+}
+
+function keepsTeamUnitStagesOpen(content: string, scope: string, targetSlug: string): boolean {
+  if (!isTeamUnitOwnership(content)) return false;
+  const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
+  return unitStages.length > 0 &&
+    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]) &&
+    unitMajorConstructionStageSlugs(scope, content).length > 0;
 }
 
 // The state a jump to `targetSlug` leaves: the stages it skips (forward) or
@@ -842,10 +855,7 @@ async function handleExecute(args: string[]): Promise<void> {
   // taken a Unit yet: the Units are the teams', and each still lands into them
   // as it finishes. With every Unit stage done the move is like any other. The
   // teams' claims are fetched first only so the line names who has each Unit.
-  const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
-  const keepsUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
-    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]) &&
-    unitMajorConstructionStageSlugs(scope, content).length > 0;
+  const keepsUnitStages = direction === "forward" && keepsTeamUnitStagesOpen(content, scope, targetSlug);
   if (keepsUnitStages) {
     try {
       // This work's claims, by the one quiet fetch the board reads.
