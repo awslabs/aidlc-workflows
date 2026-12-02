@@ -33,7 +33,8 @@ import {
   literalOrchestrateVerb,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { isAidlcClaudeStatusLine } from "../../dist/claude/.claude/tools/aidlc-statusline-choice.ts";
-import { aidlcInvocation, copyLaunchPrefix, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { ACTIVE_MEMORY_DIR } from "../../dist/claude/.claude/tools/aidlc-includes.ts";
+import { aidlcInvocation, copyLaunchPrefix, WORKSPACE_ENGINE_DIR, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { ROUTES } from "../../core/tools/aidlc.ts";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
@@ -707,14 +708,16 @@ describe("t-copy-launch-project-config: the issue report on a native install wit
   }
 
   // Every file of the project but the report folders and AI-DLC's memory copy (which the doctor run refreshes, as
-  // the skill tells the person before it runs), with its content, and what git says.
+  // the skill tells the person before it runs), with its content, and what git says. The copy is in AI-DLC's engine
+  // folder, and its first write there makes that folder's own .gitignore.
+  const leftOut = [".git", "aidlc/diagnostics/issue-reports", ACTIVE_MEMORY_DIR, `aidlc/${WORKSPACE_ENGINE_DIR}/.gitignore`];
   function projectState(project: string): string[] {
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const path = join(dir, entry.name);
         const rel = relative(project, path).replaceAll("\\", "/");
-        if ([".git", "aidlc/diagnostics/issue-reports", "aidlc/active-memory"].includes(rel)) continue;
+        if (leftOut.includes(rel)) continue;
         if (entry.isDirectory()) walk(path);
         else files.push(`${rel} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
       }

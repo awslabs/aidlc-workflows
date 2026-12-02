@@ -133,8 +133,11 @@ import {
   groupedProject,
   swarmState,
 } from "../harness/plan-approval-ask.ts";
+import { driveCodeGeneration, teammateTakes } from "../harness/early-start.ts";
+import { cleanupTeamBuild, git } from "../harness/team-build.ts";
 
 setDefaultTimeout(120_000);
+afterEach(cleanupTeamBuild);
 
 afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
@@ -2593,6 +2596,20 @@ describe("the engine writes the plan's Testing Contract itself", () => {
         .toBe(`# Plan for ${unit}\n\n## Summary\n\n- Builds: ${unit}\n\n## Steps\n- [ ] Implement ${unit}\n\n${contract(pd)}`);
     }
   });
+});
+
+// An early start the person switched onto after the take: what the
+// dependency's pushed branch brought is where the build started, so the code
+// plan question names only what the person changed since.
+describe("the code plan question of an early start", () => {
+  test("names the person's own file already changed, never what the dependency's branch brought", () => {
+    const build = teammateTakes({ early: true, uncommitted: true });
+    git(build.code, ["switch", "-q", build.unit]);
+    writeFileSync(join(build.code, "NOTES.md"), "mine\n");
+    const ran = driveCodeGeneration(build);
+    expect(ran.plans.length).toBeGreaterThan(0);
+    expect(ran.plans[0]).toContain("Already changed before you approved: NOTES.md.");
+  }, NATIVE_STARTUP_TIMEOUT_MS);
 });
 
 // After a git pull, the files a teammate's commit brought are not something

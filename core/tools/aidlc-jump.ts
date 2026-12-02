@@ -848,7 +848,8 @@ async function handleExecute(args: string[]): Promise<void> {
     unitMajorConstructionStageSlugs(scope, content).length > 0;
   if (keepsUnitStages) {
     try {
-      (await import("./aidlc-unit.ts")).refreshClaimRefs(pd);
+      // This work's claims, by the one quiet fetch the board reads.
+      (await import("./aidlc-unit.ts")).refreshHomeClaims(pd, { now: true });
     } catch {
       // The claims as this checkout last saw them.
     }
@@ -859,11 +860,16 @@ async function handleExecute(args: string[]): Promise<void> {
   // other commands start without it (a compiled build takes no require() of it).
   let unitSteps: ForwardJumpUnitSteps | null = null;
   let stillOpen: string | null = null;
+  // Through the lead's plan (a Home Location) going back after a kept move is an ordinary jump.
+  let ordinaryWayBack = false;
   if (direction === "forward") {
     try {
       const { forwardJumpUnitSteps, unitsStillOpenLine } = await import("./aidlc-orchestrate.ts");
       unitSteps = forwardJumpUnitSteps(pd, scope, content, targetSlug);
-      if (keepsUnitStages) stillOpen = unitsStillOpenLine(pd);
+      if (keepsUnitStages) {
+        stillOpen = unitsStillOpenLine(pd);
+        ordinaryWayBack = (await import("./aidlc-unit-teams.ts")).homeLocation(content) !== null;
+      }
     } catch {
       // The line names the stages instead; the jump never fails for it.
     }
@@ -994,8 +1000,9 @@ async function handleExecute(args: string[]): Promise<void> {
     const skipped = graph.filter((node) => stagesSkipped.includes(node.slug));
     // With the teams' claims as refs in this repository, a move that kept the
     // Unit stages names no way back: once a team has taken a Unit, going back
-    // reopens only the Units this checkout builds (teamRedoNarrowed).
-    notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages) +
+    // reopens only the Units this checkout builds (teamRedoNarrowed). Through
+    // the lead's plan going back is an ordinary jump, so the line names it.
+    notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages || ordinaryWayBack) +
       (stillOpen ? ` ${stillOpen}` : "");
   } else if (direction === "redo" && targetSlug === "reverse-engineering" && from && from.slug !== targetSlug) {
     notice = reverseEngineeringRedoNotice(from);

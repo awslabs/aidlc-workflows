@@ -23,7 +23,7 @@ import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AIDLC_SRC, createTestProject, seedAidlcMemory, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
+import { AIDLC_SRC, createTestProject, runOrchestrateNext, seedAidlcMemory, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
   artifactFilename,
   auditBlockField,
@@ -68,6 +68,9 @@ const LATER = [
   "observability-setup", "incident-response", "performance-validation", "feedback-optimization",
 ];
 const MOVED = "Moved to Build and Test.";
+const MOVE_ON = "Move main on to Build and Test now; the teams keep building their Units.";
+// The reading of their words that names the move, as a one-person main's does.
+const READS_THE_MOVE = "report --result resumed --choice <redo|jump|fresh>";
 const BOARD_BROKEN = "could not compose its local board";
 
 // --- The lead's main: Units alpha, beta and gamma; Functional Design the one
@@ -217,6 +220,20 @@ function moveOn(lead: string): { directive: Record<string, unknown>; said: strin
   return { ...moved, events: eventsSince(lead, from) };
 }
 
+/** The person's own words alone on `next`, as the first `next` of a new chat passes them. */
+function wordsOnNext(checkout: string, words: string): Record<string, unknown> {
+  const read = runOrchestrateNext(ORCH, checkout, [words], { cwd: checkout });
+  expect(read.status, read.out).toBe(0);
+  return read.directive ?? {};
+}
+
+/** The re-entry report of a move to Build and Test, and the move it names. */
+function reportsTheMove(checkout: string): void {
+  const report = runMergeTool(ORCH, ["report", "--result", "resumed", "--choice", "jump", "--target", BT], checkout);
+  expect(report.status, report.out).toBe(0);
+  expect(report.out).toContain(`next --stage ${BT}`);
+}
+
 /** A team's Unit, from its own step to its publish, in its own clone. */
 function teamBuilds(team: string, unit: string): void {
   const own = nextDirective(team);
@@ -259,6 +276,18 @@ describe("a lead's main whose team holds a Unit moves on to Build and Test", () 
     expect(rowOf(lead, "alpha")).toBe(alphaRow);
   });
 
+  test("a team that took its Unit under the label default is named with it, as every team is", () => {
+    const { lead, remote } = leadsCheckout();
+    expect(unitVerb(lead, "start", "alpha").status).toBe(0);
+    finish(lead, "alpha");
+    nextDirective(lead);
+    commitAndPush(lead, "the lead's alpha");
+    const claimed = runMergeTool(UNIT, ["claim", "gamma", "--team", "default"], clone(remote, "team-default"));
+    expect(claimed.status, claimed.out).toBe(0);
+    const moved = moveOn(lead);
+    expect(moved.said).toEqual([`${MOVED} Still open on main, and landing as they finish: gamma (default); beta, not taken yet.`]);
+  });
+
   test("the move asked again on the way back into the work says the same, once", () => {
     const { lead } = gammaClaimed();
     const reentry = runMergeTool(ORCH, ["report", "--result", "resumed", "--choice", "jump", "--target", BT], lead);
@@ -269,6 +298,24 @@ describe("a lead's main whose team holds a Unit moves on to Build and Test", () 
     expect(moved.said).toEqual([
       `${MOVED} Still open on main, and landing as they finish: gamma (team-g); beta, not taken yet.`,
     ]);
+  });
+
+  test("the lead's own words asking for the move are read for it, and Build and Test runs", () => {
+    const { lead } = gammaClaimed();
+    expect(message(wordsOnNext(lead, MOVE_ON))).toContain(READS_THE_MOVE);
+    reportsTheMove(lead);
+    const moved = moveOn(lead);
+    expect([moved.directive.kind, moved.directive.stage]).toEqual(["run-stage", BT]);
+    expect(moved.said).toEqual([
+      `${MOVED} Still open on main, and landing as they finish: gamma (team-g); beta, not taken yet.`,
+    ]);
+  });
+
+  test("in a teammate's clone that has taken no Unit, the same words are read for the move a typed one makes", () => {
+    const { remote } = gammaClaimed();
+    const teamC = clone(remote, "team-c");
+    expect(message(wordsOnNext(teamC, MOVE_ON))).toContain(READS_THE_MOVE);
+    reportsTheMove(teamC);
   });
 
   test("a team that pulls the pushed main keeps its own step, and its Unit lands on main", () => {
@@ -349,7 +396,7 @@ describe("a lead's main whose team holds a Unit moves on to Build and Test", () 
     const back = runMergeTool(ORCH, ["next", "--stage", FD], lead);
     expect(JSON.parse(back.stdout)).toEqual({
       kind: "print",
-      message: "Run nothing. Tell the person in one line: \"Functional Design is not redone for every unit once a team " +
+      message: "Run nothing. Tell the person in one line: \"Functional Design is not redone for every unit once someone " +
         "has taken a unit: alpha is finished, gamma is built by team-g and beta is not taken yet.\"",
     });
     expect(stateOf(lead)).toContain("- **Current Stage**: build-and-test");
@@ -601,6 +648,57 @@ describe("main moves on before any team has taken a Unit", () => {
     expect(built).toEqual(expect.arrayContaining(["beta", "gamma"]));
     expect(stateOf(lead)).toContain("- [x] functional-design");
     expect(completion(lead)).toBe("1/2 stages (50%)");
+  });
+});
+
+// --- The lead finished alpha and shared the plan with the teams; no team has
+// taken a Unit yet. Built once, copied per case. ---
+
+const sharedBeforeAnyClaim = builtOnce((): { lead: string; remote: string } => {
+  const { lead, remote } = leadsCheckout();
+  expect(unitVerb(lead, "start", "alpha").status).toBe(0);
+  finish(lead, "alpha");
+  nextDirective(lead);
+  git(lead, ["add", "-A"]);
+  git(lead, ["commit", "-m", "the lead's alpha"]);
+  const shared = runMergeTool(UNIT, ["share"], lead);
+  expect(shared.status, shared.out).toBe(0);
+  expect(message(nextDirective(lead))).toContain("# Team Construction Board");
+  return { lead, remote };
+});
+
+describe("a lead who shared the plan moves on before any team has taken a Unit", () => {
+  test("the Unit stages stay open, the lead is told what is still open, and Build and Test runs, with status working", () => {
+    const { lead } = sharedBeforeAnyClaim();
+    const moved = moveOn(lead);
+    expect(moved.events, message(moved.directive)).toEqual(["STAGE_JUMPED", "STAGE_STARTED"]);
+    expect(auditBlockField(lastJump(lead).block, "Unit Work")).toBe("kept");
+    expect(stateOf(lead)).toContain("- [-] functional-design");
+    expect([moved.directive.kind, moved.directive.stage]).toEqual(["run-stage", BT]);
+    expect(moved.said).toEqual([
+      `${MOVED} Still open on main, and landing as they finish: beta, not taken yet; gamma, not taken yet.`,
+    ]);
+    const again = nextSaying(lead, ["next"]);
+    expect([again.directive.kind, again.directive.stage]).toEqual(["run-stage", BT]);
+    const shown = status(lead);
+    expect(shown.status, shown.out).toBe(0);
+    expect(shown.out).toContain("Build and Test");
+  });
+
+  test("a team that takes a Unit after the move gets that Unit's step, the lead stays on Build and Test, and the Unit lands", () => {
+    const { lead, remote } = sharedBeforeAnyClaim();
+    moveOn(lead);
+    commitAndPush(lead, "main moved on");
+    const teamG = clone(remote, "team-g");
+    const claimed = runMergeTool(UNIT, ["claim", "gamma", "--team", "team-g"], teamG);
+    expect(claimed.status, claimed.out).toBe(0);
+    const mains = nextDirective(lead);
+    expect([mains.kind, mains.stage], message(mains)).toEqual(["run-stage", BT]);
+    teamBuilds(teamG, "gamma");
+    git(lead, ["fetch", "origin"]);
+    expect(message(nextDirective(lead))).toContain("gamma is ready from team-g: review and merge it?");
+    lands(lead, "gamma");
+    expect(rowOf(lead, "gamma")).toMatch(/\| \[x\] \|$/);
   });
 });
 
