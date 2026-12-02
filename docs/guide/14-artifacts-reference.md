@@ -108,7 +108,11 @@ aidlc/spaces/<space>/intents/<YYMMDD>-<label>/   # one record dir per intent
 and agent cost (tokens and USD on Claude Code, credits on Kiro, with no cost
 columns when usage tracking is off or the harness records none) set against
 what it produced (time, outcome, reviews, revisions, units, artifacts, sensor
-results, human turns). When the run recorded which models ran, it also shows
+results, human turns). It also counts the questions each stage asked, per
+stage, per phase and for the run: every `[Answer]:` tag in the stages'
+`<stage>-questions.md` files as they are now, answered or not, each question
+counting the same; the approvals a stage asks for are in Reviews and Revisions,
+not here. When the run recorded which models ran, it also shows
 the models each stage used, the cost per model and per phase, and for each agent
 the model it was configured for beside the models it ran on, with a `⚠` and a
 note where they differ (for example an agent set to a model that ran on Kiro's

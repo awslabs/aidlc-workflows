@@ -580,3 +580,64 @@ describe("t408 buildRunReport", () => {
     expect(buildRunReport(unitMajorInput())).toBe(buildRunReport(unitMajorInput()));
   });
 });
+
+// Requirements Analysis and Code Generation each approved once, no usage.
+function questionsInput(extra: Partial<RunReportInput> = {}): RunReportInput {
+  return {
+    label: "2026-12-02-ask-run",
+    scope: "feature",
+    shares: [],
+    status: "active",
+    startedAt: "2026-12-02T09:00:00Z",
+    endedAt: null,
+    events: [
+      ev("STAGE_STARTED", "2026-12-02T09:00:00Z", { Stage: "requirements-analysis" }),
+      ev("STAGE_COMPLETED", "2026-12-02T09:30:00Z", { Stage: "requirements-analysis" }),
+      ev("STAGE_STARTED", "2026-12-02T10:00:00Z", { Stage: "code-generation" }),
+      ev("STAGE_COMPLETED", "2026-12-02T11:00:00Z", { Stage: "code-generation" }),
+    ],
+    graph: GRAPH,
+    usage: null,
+    ...extra,
+  };
+}
+
+describe("t408 questions", () => {
+  test("shows questions by stage, by phase and in the output line", () => {
+    const out = buildRunReport(questionsInput({ questions: { "requirements-analysis": 8, "code-generation": 2 } }));
+    expect(out).toContain(", 10 questions,");
+    expect(out).toContain("| Phase | Stages | Time | Reviews | Revisions | Questions |");
+    expect(out).toContain("| Inception | 1 | 30m | 0 | 0 | 8 |");
+    expect(out).toContain("| Construction | 1 | 1h0m | 0 | 0 | 2 |");
+    expect(out).toContain("| Reviews | Revisions | Artifacts | Questions |");
+    expect(out).toContain("| Inception | Requirements Analysis | aidlc-product-agent | 1 | approved | 30m | 0 | 0 | 0 | 8 |");
+    expect(stageColumn(out, "Code Generation", "Questions")).toBe("2");
+    golden("questions-run.md", out);
+  });
+
+  test("says one question in the singular", () => {
+    expect(buildRunReport(questionsInput({ questions: { "code-generation": 1 } }))).toMatch(/, 1 question(?!s)/);
+  });
+
+  test("a run with no questions has no Questions column and no questions figure", () => {
+    const plain = buildRunReport(questionsInput());
+    for (const questions of [{}, { "code-generation": 0 }]) {
+      const out = buildRunReport(questionsInput({ questions }));
+      expect(out).not.toContain("Questions");
+      expect(out).not.toContain("question");
+      expect(out).toBe(plain);
+    }
+    expect(plain).not.toContain("uestion");
+  });
+
+  test("a stage known only by its questions file still gets a row", () => {
+    const out = buildRunReport(questionsInput({ questions: { "application-design": 4 } }));
+    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | 0 | — | — | 0 | 0 | 0 | 4 |");
+    expect(out).toContain(", 4 questions,");
+  });
+
+  test("a stage with no questions shows 0 beside one that has some", () => {
+    const out = buildRunReport(questionsInput({ questions: { "requirements-analysis": 3 } }));
+    expect(stageColumn(out, "Code Generation", "Questions")).toBe("0");
+  });
+});

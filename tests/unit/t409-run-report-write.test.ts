@@ -17,7 +17,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -39,7 +39,7 @@ import {
   type UsageRow,
 } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import { writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
-import { writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
+import { readStageQuestionCounts, writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
 import { cleanupTestProject, createTestProject, DEFAULT_RECORD_DIR, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 
 const TOOLS_DIR = join(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools");
@@ -409,5 +409,55 @@ describe("t409 - usage from before the record existed", () => {
     expect(reportOf(pd)).not.toContain("before the run's record existed");
     writeFileSync(ledgerPath(pd), "{not json");
     expect(preRecordUsage(pd, CHAT)).toBeNull();
+  });
+});
+
+// A questions file with two questions, one answered.
+const TWO_QUESTIONS = "# Questions\n\n## Q1. A?\n\n[Answer]: A\n\n## Q2. B?\n\n[Answer]: \n";
+
+function questionsFile(pd: string, folder: string[], name: string, body = TWO_QUESTIONS): string {
+  const dir = join(recordOf(pd), ...folder);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, name);
+  writeFileSync(path, body);
+  return path;
+}
+
+describe("t409 - questions files", () => {
+  test("reads each stage's questions file into the report", () => {
+    const { pd, run } = started();
+    questionsFile(pd, ["ideation", STAGE], `${STAGE}-questions.md`);
+    expect(run("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+    const report = readFileSync(join(recordOf(pd), "run-report.md"), "utf-8");
+    expect(report).toContain(", 2 questions");
+    expect(report).toContain("| Questions |");
+    expect(report).toMatch(new RegExp(`\\| ${STAGE_NAME} \\|.*\\| 2 \\|\\n`));
+    expect(report).not.toContain("A?");
+  });
+
+  test("sums a stage's questions across Units", () => {
+    const { pd } = started();
+    for (const unit of ["unit-a", "unit-b"]) {
+      questionsFile(pd, ["construction", unit, "code-generation"], "code-generation-questions.md");
+    }
+    expect(readStageQuestionCounts(recordOf(pd), new Set(["code-generation"]))).toEqual({ "code-generation": 4 });
+  });
+
+  test("skips files it cannot place or read", () => {
+    const { pd } = started();
+    const real = questionsFile(pd, ["ideation", "elsewhere"], "not-a-stage-questions.md");
+    questionsFile(pd, ["ideation", "feasibility"], "feasibility-questions.md", `${TWO_QUESTIONS}${"x".repeat(2 * 1024 * 1024)}`);
+    questionsFile(pd, ["ideation", "scope-definition"], "scope-definition-questions.md", "# Questions\n\nNone.\n");
+    if (process.platform !== "win32") {
+      mkdirSync(join(recordOf(pd), "ideation", STAGE), { recursive: true });
+      symlinkSync(real, join(recordOf(pd), "ideation", STAGE, `${STAGE}-questions.md`));
+    }
+    const slugs = new Set([STAGE, "feasibility", "scope-definition"]);
+    expect(readStageQuestionCounts(recordOf(pd), slugs)).toEqual({});
+  });
+
+  test("a record folder that is missing gives no counts and does not throw", () => {
+    const { pd } = started();
+    expect(readStageQuestionCounts(join(pd, "nowhere"), new Set([STAGE]))).toEqual({});
   });
 });

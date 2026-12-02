@@ -22,9 +22,11 @@
 // the record folder name the caller passes in, and the audit is read only for
 // event names, stage slugs and timestamps.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { readBoundedRegularFile } from "./aidlc-inline-context.ts";
 import {
+  countQuestions,
   getField,
   loadStageGraph,
   recordDir,
@@ -69,6 +71,8 @@ export type RunReportInput = {
   // This chat's usage from before the run's record existed (preRecordUsage):
   // in no figure, named in a note.
   preRecord?: Totals | null;
+  // Questions each stage asked, by stage slug (readStageQuestionCounts).
+  questions?: Record<string, number>;
 };
 
 // A cost sum. `unpriced` means some tokens in it came from a model with no
@@ -404,6 +408,7 @@ type StageRow = {
   first: Cost;
   rework: Cost;
   facts: StageFacts | undefined;
+  questions: number;
 };
 
 type Buckets = Map<string, { visit: number; bucket: StageBucket; unpriced: boolean }[]>;
@@ -610,7 +615,9 @@ function reportModel(input: RunReportInput): ReportModel {
   }
   for (const list of bucketsBySlug.values()) list.sort((a, b) => a.visit - b.visit);
 
-  const slugs = [...new Set([...facts.stages.keys(), ...bucketsBySlug.keys()])].sort((a, b) => {
+  // A stage whose questions file is all the record has of it still asked them.
+  const asked = Object.entries(input.questions ?? {}).filter(([, n]) => n > 0).map(([slug]) => slug);
+  const slugs = [...new Set([...facts.stages.keys(), ...bucketsBySlug.keys(), ...asked])].sort((a, b) => {
     const ia = graphIndex.get(a) ?? Number.POSITIVE_INFINITY;
     const ib = graphIndex.get(b) ?? Number.POSITIVE_INFINITY;
     return ia - ib || (a < b ? -1 : a > b ? 1 : 0);
@@ -639,6 +646,7 @@ function reportModel(input: RunReportInput): ReportModel {
       first,
       rework,
       facts: f,
+      questions: input.questions?.[slug] ?? 0,
     };
   });
 
@@ -743,6 +751,8 @@ function headerSection(m: ReportModel): string[] {
   if (facts.boltsCompleted) output.push(plural(facts.boltsCompleted, "bolt completed", "bolts completed"));
   if (facts.boltsFailed) output.push(plural(facts.boltsFailed, "bolt failed", "bolts failed"));
   output.push(plural(facts.artifacts, "artifact", "artifacts"));
+  const questions = rows.reduce((acc, r) => acc + r.questions, 0);
+  if (questions) output.push(plural(questions, "question", "questions"));
   if (facts.humanTurns) output.push(plural(facts.humanTurns, "human turn", "human turns"));
   if (totalMs > 0) output.push(`${fmtDuration(totalMs)} stage time`);
   out.push(`Output: ${output.join(", ")}`);
@@ -760,6 +770,8 @@ const worked = (r: StageRow): boolean =>
 // some stage has one.
 const showHumanTurns = (m: ReportModel): boolean => m.rows.some((r) => (r.facts?.humanTurns ?? 0) > 0);
 
+const showQuestions = (m: ReportModel): boolean => m.rows.some((r) => r.questions > 0);
+
 function phaseSection(m: ReportModel): string[] {
   const { input, rows } = m;
   // In the order phases first appear in the graph.
@@ -767,6 +779,7 @@ function phaseSection(m: ReportModel): string[] {
   for (const s of input.graph) if (!phaseOrder.includes(s.phase)) phaseOrder.push(s.phase);
   for (const r of rows) if (!phaseOrder.includes(r.phase)) phaseOrder.push(r.phase);
   const turns = showHumanTurns(m);
+  const asks = showQuestions(m);
   const headers = [
     "Phase",
     "Stages",
@@ -775,6 +788,7 @@ function phaseSection(m: ReportModel): string[] {
     ...(m.showTokens ? ["Tokens in/out", "USD"] : []),
     "Reviews",
     "Revisions",
+    ...(asks ? ["Questions"] : []),
     ...(turns ? ["Human turns"] : []),
   ];
   const body: string[][] = [];
@@ -791,6 +805,7 @@ function phaseSection(m: ReportModel): string[] {
       ...(m.showTokens ? [fmtTokens(c), fmtUsd(c)] : []),
       String(count((f) => f.reviews)),
       String(count((f) => f.revisions)),
+      ...(asks ? [String(inPhase.reduce((acc, r) => acc + r.questions, 0))] : []),
       ...(turns ? [String(count((f) => f.humanTurns))] : []),
     ]);
   }
@@ -809,6 +824,7 @@ function stageModels(m: ReportModel, r: StageRow): string {
 function stageSection(m: ReportModel): string[] {
   const showCost = m.showCredits || m.showTokens;
   const turns = showHumanTurns(m);
+  const asks = showQuestions(m);
   const sensors = m.facts.sensorRows;
   const headers = [
     "Phase",
@@ -822,6 +838,7 @@ function stageSection(m: ReportModel): string[] {
     "Reviews",
     "Revisions",
     "Artifacts",
+    ...(asks ? ["Questions"] : []),
     ...(sensors ? ["Sensors"] : []),
     ...(turns ? ["Human turns"] : []),
   ];
@@ -838,6 +855,7 @@ function stageSection(m: ReportModel): string[] {
     String(r.facts?.reviews ?? 0),
     String(r.facts?.revisions ?? 0),
     String(r.facts?.artifacts ?? 0),
+    ...(asks ? [String(r.questions)] : []),
     ...(sensors ? [r.facts ? fmtSensors(r.facts.sensors) : "—"] : []),
     ...(turns ? [String(r.facts?.humanTurns ?? 0)] : []),
   ]);
@@ -1122,6 +1140,47 @@ function eventTimes(events: AuditShardEvent[], name: string): string[] {
 
 type RunRecord = NonNullable<ReturnType<typeof runRecord>>;
 
+// A stage's questions file sits in the stage's folder, or for a stage walked
+// per Unit in <record>/construction/<unit>/<slug>/: four folders down at most.
+const QUESTIONS_WALK_DEPTH = 5;
+const RECORD_FILE_MAX_BYTES = 1024 * 1024;
+
+// How many questions each stage's questions files hold now, by stage slug,
+// summed over a stage's Units. A file named for no stage in `slugs`, a symlink,
+// and a file or folder that cannot be read add nothing: the report is written
+// from hooks and must not fail on what a record happens to hold.
+export function readStageQuestionCounts(recordDir: string, slugs: ReadonlySet<string>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const suffix = "-questions.md";
+  const walk = (dir: string, depth: number): void => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < QUESTIONS_WALK_DEPTH) walk(path, depth + 1);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(suffix)) continue;
+      const slug = entry.name.slice(0, -suffix.length);
+      if (!slugs.has(slug)) continue;
+      try {
+        const text = readBoundedRegularFile(path, RECORD_FILE_MAX_BYTES);
+        const total = text === null ? 0 : countQuestions(text).total;
+        if (total > 0) counts[slug] = (counts[slug] ?? 0) + total;
+      } catch {
+        // Unreadable: this file adds nothing.
+      }
+    }
+  };
+  walk(recordDir, 1);
+  return counts;
+}
+
 export function collectRunReportInput(projectDir: string, sessionId?: string): RunReportInput | null {
   const run = runRecord(projectDir, sessionId);
   return run === null ? null : inputFor(projectDir, run, sessionId);
@@ -1131,6 +1190,7 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
   // Read as an observer (bind=false): writing a report must never settle which
   // record a chat belongs to.
   const events = readAuditShardEvents(projectDir, run.intent, run.space, undefined, false);
+  const graph = loadStageGraph();
   const usage = usageTrackingDisabled() ? null : readRunShares(projectDir, sessionId);
   return {
     label: basename(run.dir),
@@ -1140,9 +1200,10 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
     startedAt: eventTimes(events, "WORKFLOW_STARTED")[0] ?? null,
     endedAt: eventTimes(events, "WORKFLOW_COMPLETED").at(-1) ?? null,
     events,
-    graph: loadStageGraph(),
+    graph,
     usage: usage?.usage ?? null,
     preRecord: usage === null ? null : preRecordUsage(projectDir, sessionId),
+    questions: readStageQuestionCounts(run.dir, new Set(graph.map((s) => s.slug))),
   };
 }
 
