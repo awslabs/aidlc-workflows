@@ -2609,7 +2609,7 @@ describe("the code plan question of an early start", () => {
     const ran = driveCodeGeneration(build);
     expect(ran.plans.length).toBeGreaterThan(0);
     expect(ran.plans[0]).toContain("Already changed before you approved: NOTES.md.");
-  });
+  }, NATIVE_STARTUP_TIMEOUT_MS);
 });
 
 // After a git pull, the files a teammate's commit brought are not something
