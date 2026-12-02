@@ -1156,6 +1156,20 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
   }
 }
 
+// The shell hook's line for the chat's marked lines (a move forward's), where
+// the host draws a hook's line to the person: taken off the chat's waiting
+// lines first, so they are shown once and no step hands them out. Null when
+// there are none or they could not be taken; they wait for the next call.
+export function markedLinesMessage(projectDir: string, session: unknown): string | null {
+  if (typeof session !== "string" || session === "" || !gateNoticesInBox(projectDir)) return null;
+  try {
+    const taken = forPayloadChat(projectDir, session, () => pendingPersonLines(projectDir, session, { tool: "only" }).take()) ?? [];
+    return taken.length === 0 ? null : `${JSON.stringify({ systemMessage: taken.join("\n") })}\n`;
+  } catch {
+    return null;
+  }
+}
+
 // The person's own answer on the `[Answer]:` line, as the file's instructions
 // invite ("write your answer after `[Answer]:` and tell me in chat when you
 // are done"). Empty when they

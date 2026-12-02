@@ -17,6 +17,7 @@ import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, REPO_ROO
 import { addPendingPersonLines, pendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { inputsNote, planNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { withAuditLock } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import {
   finishedAtCodeGeneration, openCodeGenerationGate, openRecoveryQuestion, reply as replyAfterFinish, runNamed, STATES,
   type StateBuilder,
@@ -74,6 +75,16 @@ function created(proj: string, scope: string, words: string): void {
   expect(made.status, `${made.stdout}${made.stderr}`).toBe(0);
 }
 
+// The person writes: the prompt hook marks their turn and carries what they have not heard into it.
+function personWrites(proj: string, prompt = "ok, carry on"): void {
+  const hook = spawnSync(BUN, [AIDLC, "engine", "hook", "record-human-turn"], {
+    encoding: "utf-8", cwd: proj, env: { ...chat, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(hook.status, `${hook.stdout}${hook.stderr}`).toBe(0);
+}
+
 describe("t-lines-said-before-they-reply: the lines the person must hear ride change_notices, said before they reply", () => {
   test("creation's lines ride the first step the agent speaks from, with the order, and not its narration", () => {
     const proj = project();
@@ -117,16 +128,6 @@ describe("t-lines-said-before-they-reply: the lines the person must hear ride ch
     expect(String(step.narration ?? "")).not.toContain(line);
     expect(String(step.change_notices_note)).toContain(WHEN);
   });
-
-  // The person writes: the prompt hook marks their turn and carries what they have not heard into it.
-  function personWrites(proj: string, prompt = "ok, carry on"): void {
-    const hook = spawnSync(BUN, [AIDLC, "engine", "hook", "record-human-turn"], {
-      encoding: "utf-8", cwd: proj, env: { ...chat, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
-      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    expect(hook.status, `${hook.stdout}${hook.stderr}`).toBe(0);
-  }
 
   // The person answers a question box the agent showed (Claude Code's AskUserQuestion).
   function personAnswersBox(proj: string, question: string, answer: string): void {
@@ -515,5 +516,92 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     const after = raw(proj);
     expect(after.lines).toEqual([{ line: "Carried line.", at: after.lines[0].at, turn: "another-turn" }]);
     expect(after.said).toEqual(["Heard elsewhere."]);
+  });
+});
+
+// On Claude Code's interactive CLI the shell hook shows a line its writer marked (`tool` on its entry) to the person
+// after the call that wrote it. It takes the line off the chat's waiting lines before it prints it, so the line is
+// shown once, by one hook, and a step the agent speaks from never hands it as well.
+describe("t-lines-said-before-they-reply: a marked line is taken once before the shell hook shows it", () => {
+  const LINE = "Moved to Requirements Analysis; skipped Feasibility & Constraints. You can go back to Feasibility & Constraints any time.";
+  const record = (proj: string): string => `${sessionRecordPath(proj, SESSION)}.person-lines`;
+  const raw = (proj: string): { lines: Array<Record<string, unknown>> } => JSON.parse(readFileSync(record(proj), "utf-8"));
+  const cli = (proj: string): NodeJS.ProcessEnv => ({ ...chat, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, CLAUDE_CODE_ENTRYPOINT: "cli" });
+  const payload = JSON.stringify({
+    hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "Bash", tool_input: { command: "git status --short" },
+    tool_response: { stdout: "", stderr: "", interrupted: false },
+  });
+  const hook = [BUN, AIDLC, "engine", "hook", "rebuild-stage-graph"];
+
+  // The chat's work, with LINE waiting as the move's writer keeps it.
+  function waiting(): string {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [LINE])).toBe(true);
+    const saved = raw(proj);
+    for (const entry of saved.lines) if (entry.line === LINE) entry.tool = true;
+    writeFileSync(record(proj), `${JSON.stringify(saved)}\n`, "utf-8");
+    return proj;
+  }
+
+  function shell(proj: string): string {
+    const run = spawnSync(hook[0], hook.slice(1), {
+      encoding: "utf-8", cwd: proj, env: cli(proj), input: payload, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    return run.stdout;
+  }
+
+  const shown = `${JSON.stringify({ systemMessage: LINE })}\n`;
+  const left = (proj: string): string[] => (existsSync(record(proj)) ? raw(proj).lines.map((entry) => String(entry.line)) : []);
+
+  test("two shell calls at once show it once, and it is off the record", async () => {
+    const proj = waiting();
+    const input = join(proj, "post-tool-use.json");
+    writeFileSync(input, payload, "utf-8");
+    const runs = [0, 1].map(() => Bun.spawn(hook, {
+      cwd: proj, env: cli(proj) as Record<string, string>, stdin: Bun.file(input), stdout: "pipe", stderr: "pipe",
+    }));
+    const outs = await Promise.all(runs.map(async (run) => {
+      const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+      expect(code, err).toBe(0);
+      return out;
+    }));
+    expect(outs.filter((out) => out === shown), JSON.stringify(outs)).toHaveLength(1);
+    expect(outs.filter((out) => out === ""), JSON.stringify(outs)).toHaveLength(1);
+    expect(left(proj)).not.toContain(LINE);
+  });
+
+  // The same race without the timing: two hooks that read the line before either took it.
+  test("of two reads of the same line, the first take gets it and the second gets nothing", () => {
+    const proj = waiting();
+    const first = pendingPersonLines(proj, SESSION, { tool: "only" });
+    const second = pendingPersonLines(proj, SESSION, { tool: "only" });
+    expect([first.lines, second.lines]).toEqual([[LINE], [LINE]]);
+    expect(first.take()).toEqual([LINE]);
+    expect(second.take()).toEqual([]);
+    expect(left(proj)).not.toContain(LINE);
+  });
+
+  test("while another command holds the audit lock past the take's wait, nothing is shown and the line waits for the next call", () => {
+    const proj = waiting();
+    expect(withAuditLock(proj, () => shell(proj))).toBe("");
+    expect(left(proj)).toContain(LINE);
+    expect(shell(proj)).toBe(shown);
+    expect(left(proj)).not.toContain(LINE);
+  });
+
+  test("the person writing before it is shown keeps it marked, and the next shell call shows it", () => {
+    const proj = waiting();
+    personWrites(proj);
+    expect(raw(proj).lines.filter((entry) => entry.line === LINE).map((entry) => entry.tool)).toEqual([true]);
+    expect(shell(proj)).toBe(shown);
+  });
+
+  test("one an earlier command left rides the next step once, as any line does, and is not shown again", () => {
+    const proj = waiting();
+    const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
+    expect(notices(step.directive ?? {}).filter((line) => line === LINE), step.out).toHaveLength(1);
+    expect(shell(proj)).toBe("");
   });
 });
