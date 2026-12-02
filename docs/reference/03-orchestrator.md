@@ -1083,12 +1083,15 @@ the plan's address (`forkPlaceOf`), the take keeps an engine mark that the fork
 offer is due; the next step drafts the empty commit's message (its own file,
 `unit-fork-message-<record>.txt`) and is then `ask_type: unit-to-fork` once,
 never in an unattended run, the fork's address printed with no user name or
-token. Putting it is what lets `unit push --to-fork` act (`pushToFork`): the
+token. Putting it, or the person's own ask for it in their words
+(`ownTurnFor`), is what lets `unit push --to-fork` act (`pushToFork`): the
 plan's main fetched with the person's git, the Unit's branch made from it with
 `--no-track`, one empty commit only where the branch has none of its own, and
-`git push -u` to the fork; no audit row is written, and an engine mark named
-with the head it pushed lets a later `--replace` lease on it (`lastPushedHeads`)
-while no `UNIT_PUSHED` row exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
+`git push -u` to the fork. On the offer no audit row is written; on their own
+ask, the one `QUESTION_ANSWERED` row of their word (`unit-to-fork`) is written
+once the push is made. An engine mark named with the head it pushed lets a
+later `--replace` lease on it (`lastPushedHeads`) while no `UNIT_PUSHED` row
+exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
 makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
 answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
 it; an unattended run puts none), with `amend_command` for the person's words and the

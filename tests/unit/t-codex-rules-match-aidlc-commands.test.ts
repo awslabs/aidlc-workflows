@@ -96,8 +96,10 @@ const LIVE_COMMANDS: string[][] = [
   [...LAUNCH, tool("aidlc.ts"), "engine", "swarm", "finalize", "--batch", "1", "--units", "u1-shout,u2-version", "--claimed", "u1-shout,u2-version"],
   [...LAUNCH, tool("aidlc-worktree.ts"), "merge", "--slug", "u1-shout", "--target", "main", "--strategy", "squash"],
   [...LAUNCH, tool("aidlc-orchestrate.ts"), "next"],
-  // The two a step over a teammate's finished, pushed Unit build names (mainMovedNote): both fetch or push with git.
+  // The three a step over a teammate's finished, pushed Unit build names (mainMovedNote): each fetches, pushes or
+  // takes a merge back out with git.
   [...LAUNCH, tool("aidlc-unit.ts"), "push", "--merge-main"],
+  [...LAUNCH, tool("aidlc-unit.ts"), "push", "--undo-merge"],
   [...LAUNCH, tool("aidlc-unit.ts"), "push", "--to-fork"],
 ];
 

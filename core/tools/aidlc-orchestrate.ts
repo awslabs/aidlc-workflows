@@ -11320,11 +11320,14 @@ function unitToForkAsk(projectDir: string, stateContent: string): AskDirective |
 // The commands for the agent when the person asks in words about their Unit's
 // pushed branch: after that offer, while its push stands or a merge of that
 // branch waits on it, bringing that branch in and the undo; over their own
-// build that is over, offered or not, bringing in the branch it merges into
-// and, where the clone has a fork for it, the push to their fork. `ask`: for
-// a question's step, which carries the note only over a build that is over. Over that build both commands are the
-// unit tool script's, the spelling every shipped allow list lets run as it is
-// (Codex runs it outside its sandbox, where git can fetch and push).
+// build that is over, offered or not, bringing in the branch it merges into,
+// the undo once the offer was put, and, where the clone has a fork for it,
+// the push to their fork. `ask`: for a question's step, which carries the
+// note only over a build that is over. Over that build every command named is
+// the unit tool script's, the spelling every shipped allow list lets run as it
+// is (Codex runs it outside its sandbox, where git can fetch and push); on a
+// build that is not over, the merge and its undo are the table's
+// (CHECKOUT_STEPS), as the offer's own choice names them.
 function mainMovedNote(projectDir: string, ask = false): string | null {
   // A record an earlier State Version wrote has no Unit build: no note, read as it is or brought up to date.
   const state = stateFileAsItIs(projectDir);
@@ -11337,21 +11340,25 @@ function mainMovedNote(projectDir: string, ask = false): string | null {
   const due = moved.filter((repo) => repo.files.length > 0);
   const offered = due.length > 0 && engineAskMark(projectDir, mainMovedAsked(build.unit, moved)) !== null;
   if (!offered && !over) return null;
-  // The push to their fork only where its command finds the fork to push to, so no step sends them to a command that
-  // cannot serve them; read from this clone alone, nothing looked for or written.
+  const unitPush = (flag: string): string => `${aidlcToolInvocation("unit")} push ${flag}`;
+  const merge = over ? unitPush("--merge-main") : CHECKOUT_STEPS.merge.via();
+  const undo = over ? unitPush("--undo-merge") : CHECKOUT_STEPS.merge.undoVia();
+  // The push to their fork only where its command finds the fork to push to,
+  // so no step sends them to a command that cannot serve them; read from this
+  // clone alone, nothing looked for or written.
   let forkPlace: ReturnType<typeof forkPlaceOf> = null;
   try {
     forkPlace = over ? forkPlaceOf(projectDir, build, undefined, false) : null;
   } catch {
-    // No plan of the build's to read here: no fork place.
+    // Whatever keeps the fork place from being read here (no plan of the
+    // build's, a home or record that does not read, several remotes none of
+    // them the work's) leaves no fork place: the note names the merge alone.
   }
-  const fork = forkPlace === null ? ""
-    : `; when they ask to push ${build.unit} to their fork, run \`${aidlcToolInvocation("unit")} push --to-fork\``;
+  const fork = forkPlace === null ? "" : `; when they ask to push ${build.unit} to their fork, run \`${unitPush("--to-fork")}\``;
   return (offered
     ? `When the person asks to bring ${due[0].into} into ${build.unit}, or says a merge of it is resolved, run ` +
-      `\`${CHECKOUT_STEPS.merge.via()}\`; when they ask to undo a merge of it that waits, run \`${CHECKOUT_STEPS.merge.undoVia()}\``
-    : `When the person asks to bring in the branch ${build.unit} merges into, run \`${aidlcToolInvocation("unit")} push --merge-main\`, ` +
-      "which merges it in and pushes") +
+      `\`${merge}\`; when they ask to undo a merge of it that waits, run \`${undo}\``
+    : `When the person asks to bring in the branch ${build.unit} merges into, run \`${merge}\`, which merges it in and pushes`) +
     `${fork}; tell them in plain words what it reports.`;
 }
 
