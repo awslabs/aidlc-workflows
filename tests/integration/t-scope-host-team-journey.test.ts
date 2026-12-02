@@ -589,10 +589,10 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     expect(merges(pat)).toEqual(NOT_ASKED);
   });
 
-  // Each step over that build names AI-DLC's own command for bringing main in and for the push to a fork, so the
-  // agent runs it, not git of its own: the step for their words in a new chat and the reading after it, the Units
-  // question a bare /aidlc puts, and in the chat that pushed it, the step after the push and the end after that.
-  // Only the note for the agent carries them: the rest of the step is what it was.
+  // Each step over that build names AI-DLC's own command for bringing main in, and for the push to a fork where their
+  // clone has a fork for it, so the agent runs it, not git of its own: the step for their words in a new chat and the
+  // reading after it, the Units question a bare /aidlc puts, and in the chat that pushed it, the step after the push
+  // and the end after that. Only the note for the agent carries them: the rest of the step is what it was.
   const WORDS = "please bring main into my ledger branch";
   const namedIn = (step: Directive, tail: string): string => {
     const { board_note, ...rest } = step;
@@ -620,12 +620,18 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
   // Both in the unit tool script's spelling, the one every shipped allow list lets run as it is.
   const MERGE = "tools/aidlc-unit.ts push --merge-main";
   const FORK = "tools/aidlc-unit.ts push --to-fork";
-  const namesBoth = (step: Directive): void => {
+  // The merge always; the push to a fork only with a fork remote in the clone of the record's repository.
+  const names = (step: Directive, fork: boolean): void => {
     namedIn(step, MERGE);
-    namedIn(step, FORK);
+    if (fork) namedIn(step, FORK);
+    else expect(JSON.stringify(step)).not.toContain("push --to-fork");
   };
+  const SENTENCE = (fork: boolean): RegExp => new RegExp("^When the person asks to bring in the branch ledger merges into, run " +
+    "`[^`]+/aidlc-unit\\.ts push --merge-main`, which merges it in and pushes; " +
+    `${fork ? "when they ask to push ledger to their fork, run `[^`]+/aidlc-unit\\.ts push --to-fork`; " : ""}` +
+    "tell them in plain words what it reports\\.$");
 
-  test("in a new chat, their ask in their own words: the step for it and the reading after it name the commands, and the one named for it brings main in", () => {
+  test("in a new chat, their ask in their own words: the step for it and the reading after it name the merge, and the command named brings main in", () => {
     const { pat } = endedAndPushed();
     pat.agent.host.newSession();
     pat.person.say(WORDS);
@@ -634,40 +640,38 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     expect(request, JSON.stringify(units).slice(0, 800)).toBeString();
     const finished = pat.agent.next("--request", request!);
     for (const step of [units, finished]) {
-      namesBoth(step);
-      // What each command does, so an ask to rebase is not read as this one.
-      expect(String(step.board_note)).toMatch(new RegExp("^When the person asks to bring in the branch ledger merges into, run " +
-        "`[^`]+/aidlc-unit\\.ts push --merge-main`, which merges it in and pushes; when they ask to push ledger to their fork, run " +
-        "`[^`]+/aidlc-unit\\.ts push --to-fork`; tell them in plain words what it reports\\.$"));
+      names(step, false);
+      // What the command does, so an ask to rebase is not read as this one.
+      expect(String(step.board_note)).toMatch(SENTENCE(false));
     }
     expect(runs(pat, namedIn(finished, MERGE))).toEqual(BROUGHT);
     expect(mergeRow(pat)).toEqual([keptAs(pat, WORDS), WORDS]);
   });
 
-  test("a bare /aidlc in a new chat: the Units question names the commands, and their ask as the reply runs the one named for it", () => {
+  test("a bare /aidlc in a new chat: the Units question names the merge, and their ask as the reply runs the command named", () => {
     const { pat } = endedAndPushed();
     pat.agent.host.newSession();
     pat.person.say("/aidlc");
     const question = pat.agent.next("--entry");
     expect(question.ask_type, JSON.stringify(question).slice(0, 600)).toBe("unit-take");
-    namesBoth(question);
+    names(question, false);
     const reply = "bring main into my ledger branch first";
     pat.person.say(reply);
     expect(runs(pat, namedIn(question, MERGE))).toEqual(BROUGHT);
     expect(mergeRow(pat)).toEqual([keptAs(pat, reply), reply]);
   });
 
-  test("in the chat that pushed it: the step after the push and the end after that name the commands", () => {
+  test("in the chat that pushed it: the step after the push and the end after that name the merge", () => {
     const { pat, after } = endedAndPushed();
     pat.person.say("/aidlc");
     const end = pat.agent.next("--entry");
     expect(end.kind, JSON.stringify(end).slice(0, 600)).toBe("done");
-    for (const step of [after, end]) namesBoth(step);
+    for (const step of [after, end]) names(step, false);
     pat.person.say(WORDS);
     expect(runs(pat, namedIn(end, MERGE))).toEqual(BROUGHT);
   });
 
-  test("their ask to push it to their fork: the step names the command, which run as named pushes the branch there", () => {
+  test("their ask to push it to their fork, with a fork remote in their clone: the step names it, which run as named pushes the branch there", () => {
     const { pat } = endedAndPushed();
     const api = join(pat.dir, "checkout-api");
     const fork = join(tempDir("fork"), "checkout-api-fork.git");
@@ -676,6 +680,8 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     pat.agent.host.newSession();
     pat.person.say("push my ledger branch to my fork");
     const step = pat.agent.next("--entry");
+    names(step, true);
+    expect(String(step.board_note)).toMatch(SENTENCE(true));
     expect(runs(pat, namedIn(step, FORK))).toEqual({
       pushed: true, unit: "ledger", notice: "Pushed branch ledger to fork in checkout-api. It starts from origin/main. Open a PR from it your usual way.",
     });

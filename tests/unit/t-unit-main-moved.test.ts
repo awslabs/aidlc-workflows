@@ -701,18 +701,22 @@ describe("the commands for her words over her build", () => {
     "--merge-main`; when they ask to undo a merge of it that waits, run `[^`]+unit push --undo-merge`";
   const named = (step: Record<string, unknown>): string => String(step.board_note ?? "");
 
-  test("over a build that is over, after the offer: the offer's commands and the push to her fork, the offer's question included", () => {
+  test("over a build that is over, after the offer: the offer's commands, the offer's question included, and the push to her fork once her clone has one", () => {
     const { alice, record } = takenThenMainMoves({ "README.md": README.replace("# billing", "# Billing service") });
     codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
     finishBuild(record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     const ask = next(alice);
     expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-main-moved");
+    expect(named(ask), JSON.stringify(ask).slice(0, 800)).toMatch(new RegExp(`${OFFERED}; tell them in plain words what it reports\\.`));
+    expect(named(ask)).not.toContain("push --to-fork");
+    // refunds's record is in checkout-api: her fork of it, as one remote of her clone there.
+    const fork = join(tempDir("fork"), "checkout-api-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    git(join(alice, "checkout-api"), ["remote", "add", "fork", fork]);
     const after = next(alice);
-    for (const step of [ask, after]) {
-      expect(named(step), JSON.stringify(step).slice(0, 800)).toMatch(new RegExp(`${OFFERED}; when they ask to push refunds to ` +
-        "their fork, run `[^`]+ push --to-fork`; tell them in plain words what it reports\\."));
-    }
+    expect(named(after), JSON.stringify(after).slice(0, 800)).toMatch(new RegExp(`${OFFERED}; when they ask to push refunds to ` +
+      "their fork, run `[^`]+ push --to-fork`; tell them in plain words what it reports\\."));
   });
 
   test("on a build that is not over: the offer's question carries no note, and the step after it the offer's commands only", () => {

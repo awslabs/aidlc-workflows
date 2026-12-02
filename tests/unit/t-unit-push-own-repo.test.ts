@@ -3885,3 +3885,26 @@ describe("a teammate's build of work that lists the workspace beside its first r
     expect(pushed.out).toContain("refunds's Code Generation record names what it wrote in a way its repos do not have, so nothing was pushed.");
   });
 });
+
+// Over a teammate's finished, pushed build in a workspace whose own repository is the one the plan names, the steps
+// name AI-DLC's command for bringing main in, and never the push to a fork, which finds no fork place there.
+describe("the commands each step names over a finished, pushed build on the workspace's own repository", () => {
+  test("the merge is named; the push to a fork is not, with a fork remote in the clone or without one", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    const record = builtHere(alice, "refunds", "refunds.ts");
+    finishBuild(record);
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    const fork = join(tempDir("fork"), "shop-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    for (const withFork of [false, true]) {
+      if (withFork) git(alice, ["remote", "add", "fork", fork]);
+      for (const step of [next(alice), next(alice)]) {
+        expect(String(step.board_note ?? ""), JSON.stringify(step).slice(0, 600))
+          .toMatch(/`[^`]+\/aidlc-unit\.ts push --merge-main`, which merges it in and pushes; tell them in plain words what it reports\./);
+        expect(JSON.stringify(step)).not.toContain("push --to-fork");
+      }
+    }
+  });
+});
