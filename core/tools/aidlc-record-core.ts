@@ -2957,6 +2957,21 @@ export function setField(content: string, field: string, value: string): string 
   return content;
 }
 
+// Which way a jump to `target` moves the work from `current`, its Current
+// Stage (state-init before one is recorded), in the stage graph's `order`.
+// The jump tool and the guard's recovery remedies both read it here, so they
+// agree on which restart would jump the work forward.
+export function jumpDirection(
+  order: readonly { slug: string }[],
+  current: string | null,
+  target: string,
+): "forward" | "backward" | "redo" {
+  const at = (slug: string): number => order.findIndex((stage) => stage.slug === slug);
+  const from = at(current || "state-init");
+  const to = at(target);
+  return to > from ? "forward" : to < from ? "backward" : "redo";
+}
+
 // --- Checkbox operations ---
 
 export interface CheckboxLine {

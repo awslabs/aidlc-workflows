@@ -1792,8 +1792,18 @@ keeps its finished work (`requestChangesUnit`). The stage-wide resets offered in
 other states (`request-changes` for a refusal that names no Unit or for a Unit whose
 step is still open, `redo-jump`, `restore-or-jump`) say in their action that
 they throw away every Unit's finished work and that each Unit then redoes it and
-needs its approvals again. A `skipped` stage, which the walk never routes,
-stage-major, and team walks keep their remedies.
+needs its approvals again. Outside such a walk, in solo work, the remedies offer a
+stage restart only where it is no forward jump, that is for a stage not after
+Current Stage in the direction `jump resolve` gives (`jumpDirection`); a stage
+graph that cannot be read keeps the restart. After Current Stage, a `pending`
+per-unit stage offers `reopen-unit-step` for the Unit the
+refusal names when the work allows a review. When the refusal is that its
+questions were never asked (`SUMMARY_QUESTIONS_MISSING`), that reopen carries
+`via: "redo"` (`--via redo`), so the step comes back to be redone from scratch
+and its documents are not offered for keeping, which could not clear the
+refusal. Anything else there (no Unit named,
+no review allowed, a `skipped` stage, which no walk routes) offers nothing, so
+the person is asked how to go on. Team-owned work keeps its remedies.
 
 The setter the agent runs applies the person's typed switch to the piece of
 work selected by the message or the chat's session.
@@ -1839,8 +1849,8 @@ selection, and follows the selected interaction:
 
 `aidlc-guard-operation.ts` defines six operations:
 `{kind: "restart-stage", stage}`, `{kind: "abort-bolt", unit, slug}`,
-`{kind: "lower-fence", fence}`, `{kind: "reopen-unit", stage, unit}` (one Unit's
-step of a unit-major walk starts again, above), `{kind: "review-advisory"}`, and
+`{kind: "lower-fence", fence}`, `{kind: "reopen-unit", stage, unit, via?: "redo"}`
+(one Unit's step starts again, or over with `via: "redo"`, above), `{kind: "review-advisory"}`, and
 `{kind: "record-unit-completion", stage, unit}`. `review-advisory` renders
 `aidlc engine config set review advisory` and is offered beside
 `apply-repairs-then-request` as `review-advisory-gate`: when the person wants to

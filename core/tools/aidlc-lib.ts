@@ -184,6 +184,7 @@ import {
   auditBlockField,
   gateStagesFromBlock,
   gateStagesReopened,
+  jumpDirection,
   auditFilePath,
   type AuditMark,
   auditShardBlocks,
@@ -31796,14 +31797,14 @@ function redoUnitStepRemedy(stage: string, unit: string): GuardRemedy {
   };
 }
 
-function reopenUnitStepRemedy(stage: string, unit: string): GuardRemedy {
+function reopenUnitStepRemedy(stage: string, unit: string, via?: "redo"): GuardRemedy {
   return {
     op: "reopen-unit-step",
     action:
       `Start "${stage}" again for unit "${unit}" only, then re-run next. Unit "${unit}" does that ` +
       "step again; the other units keep their finished work, reviews, Plan Approvals and " +
       "checkpoint approvals.",
-    ...guardOperation({ kind: "reopen-unit", stage, unit }),
+    ...guardOperation({ kind: "reopen-unit", stage, unit, ...(via ? { via } : {}) }),
     requiresHuman: true,
     executableNow: true,
   };
@@ -32017,22 +32018,21 @@ function lifecycleResetRemedies(
   const cost = (reset: "jump" | "reject"): string =>
     walk ? unitMajorResetCost(reset, input.stage) : "";
   if (state === "pending" || state === "skipped") {
-    if (!walk) return [restartStageRemedy(input.stage)];
-    if (walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
+    if (walk !== null && walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
       return [redoUnitStepRemedy(input.stage, walk.unit)];
     }
-    // Restarting the first block stage is not a forward jump, so it is still
-    // offered with its cost. A later block stage's restart either lands back on
-    // the same step (when the walk is on it), which cannot clear the refusal, or
-    // jumps and starts every Unit's finished work over. So the Unit on this
-    // step starts it again on its own: a new attempt, which clears every
-    // refusal about the old one unless this work allows no review at all. With
-    // no such Unit nothing is offered and a repeated refusal reaches the
-    // terminal ask, where the person decides.
-    if (!walk.firstStage) {
-      return walk.unit !== null && walk.live && input.attempt.reviewBudget?.limit !== 0
-        ? [reopenUnitStepRemedy(input.stage, walk.unit)]
-        : [];
+    // Solo work gets no restart that jumps forward, skipping the stages between for
+    // every Unit: the Unit the refusal names starts its step again instead, unless no
+    // review is allowed; with no such Unit, or a skipped stage, nothing is offered.
+    let graph: StageEntry[] = [];
+    try { graph = loadStageGraph(); } catch { /* unreadable: restart */ }
+    if (walk ? !walk.firstStage : input.teamGate === undefined && !isTeamUnitOwnership(input.stateContent) &&
+      jumpDirection(graph, getField(input.stateContent, "Current Stage"), input.stage) === "forward") {
+      const stage = graph.find((entry) => entry.slug === input.stage);
+      const unit = walk ? (walk.live ? walk.unit : null)
+        : state === "pending" && stage && isPerUnitStage(stage) ? input.unit ?? null : null;
+      return unit !== null && input.attempt.reviewBudget?.limit !== 0
+        ? [reopenUnitStepRemedy(input.stage, unit, !walk && input.code === "SUMMARY_QUESTIONS_MISSING" ? "redo" : undefined)] : [];
     }
     const restart = restartStageRemedy(input.stage);
     return [{ ...restart, action: restart.action + cost("jump") }];
