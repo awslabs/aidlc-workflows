@@ -653,7 +653,9 @@ describe("t351 (4) next carries the plan's typed changes and checks every echoed
     expect(suffixOf(stateOf(proj), "deployment-pipeline")).toBe("EXECUTE");
     const d = nextDirective(proj, ["--skip", "deployment-pipeline"]);
     expect(d.kind).toBe("print");
-    expect(d.message).toContain('"Skipped Deployment Pipeline. You can undo that until the work moves past it."');
+    // On bugfix, Deployment Execution is the one later stage that reads what Deployment Pipeline makes.
+    expect(d.message).toContain('"Skipped Deployment Pipeline. You can undo that until the work moves past it. ' +
+      "Deployment Execution normally uses the documents from Deployment Pipeline, so it'll work from what's there instead.\"");
     const skip = runTool(proj, "aidlc.ts", engine(/Run `([^`]*engine recompose [^`]*)`/.exec(d.message)?.[1] ?? ""));
     expect(skip.status, skip.out).toBe(0);
     expect(suffixOf(stateOf(proj), "deployment-pipeline")).toBe("SKIP");
@@ -792,7 +794,9 @@ describe("t351 (4) next carries the plan's typed changes and checks every echoed
     expect(d.kind).toBe("print");
     expect(d.message).toContain("engine recompose --skip deployment-pipeline,deployment-execution --reason 'the person asked to skip it'`");
     expect(d.message).toContain(
-      '"Skipped Deployment Pipeline and Deployment Execution. You can undo that until the work moves past Deployment Pipeline."',
+      '"Skipped Deployment Pipeline and Deployment Execution. You can undo that until the work moves past Deployment Pipeline. ' +
+        "Environment Provisioning and Feedback & Optimization normally use the documents from Deployment Pipeline and Deployment " +
+        "Execution, so they'll work from what's there instead.\"",
     );
     expect(d.message).toContain("the open Build and Test question");
     expect(d.message).toContain("report --stage build-and-test --result approved --user-input Approve");

@@ -18150,8 +18150,9 @@ function unitMajorFinishedWalk(
 // that Unit, the step it is on and how (working on it, or stopped at its
 // summary, paused on it, or at its checkpoint), the walk's steps in order, and
 // whether another Unit still owes the step (so "this Unit" and "every Unit
-// from here" differ), whether another Unit already did the step, and whether
-// the walk has no other Unit at all. Null when the walk is not on a Unit.
+// from here" differ), whether another Unit already did the step, whether
+// the walk has no other Unit at all, and the walk's steps some Unit still owes.
+// Null when the walk is not on a Unit.
 // A team's main checkout that works every Unit itself walks them one at a time
 // too; there a Unit can also wait at its team approval (`gate`).
 type PlanChangeWalk = {
@@ -18162,6 +18163,7 @@ type PlanChangeWalk = {
   others: boolean;
   worked: boolean;
   alone: boolean;
+  owed: string[];
 };
 function planChangeWalk(projectDir: string, scope: string, stateContent: string): PlanChangeWalk | null {
   const current = (getField(stateContent, "Current Stage") ?? "").trim();
@@ -18174,19 +18176,21 @@ function planChangeWalk(projectDir: string, scope: string, stateContent: string)
   if (walk === null || walk.step.kind === "covered") return null;
   const steps = walk.block.map((step) => step.slug);
   const alone = walk.context.units.length === 1;
+  const owed = walk.block.filter((step) => unitsOwingStage(projectDir, step, walk.context, stateContent).length > 0)
+    .map((step) => step.slug);
   if (walk.step.kind === "checkpoint") {
-    return { stage: "", unit: walk.step.unit, at: "checkpoint", steps, others: true, worked: false, alone };
+    return { stage: "", unit: walk.step.unit, at: "checkpoint", steps, others: true, worked: false, alone, owed };
   }
   if (walk.step.kind === "paused") {
-    return { stage: walk.step.stage, unit: walk.step.checkpoint.unit, at: "paused", steps, others: true, worked: false, alone };
+    return { stage: walk.step.stage, unit: walk.step.checkpoint.unit, at: "paused", steps, others: true, worked: false, alone, owed };
   }
   if (walk.step.kind === "gate") {
-    return { stage: walk.step.stage.slug, unit: walk.step.unit, at: "gate", steps, others: true, worked: false, alone };
+    return { stage: walk.step.stage.slug, unit: walk.step.unit, at: "gate", steps, others: true, worked: false, alone, owed };
   }
   const { stage, unit } = walk.step;
   const others = unitsOwingStage(projectDir, stage, walk.context, stateContent).some((u) => u !== unit);
   const worked = unitsWithStageWork(projectDir, stage, walk.context).some((u) => u !== unit);
-  return { stage: stage.slug, unit, at: walk.step.kind, steps, others, worked, alone };
+  return { stage: stage.slug, unit, at: walk.step.kind, steps, others, worked, alone, owed };
 }
 
 // Whether this checkout is a team's main that works the Units itself: no Unit
@@ -19895,6 +19899,32 @@ function planChangeDirective(
       : everyUnit.includes(slug) ? `${name(slug)} for every Unit from here` : name(slug);
   const listed = (names: string[]): string =>
     names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  // The later stages that normally use what the stages this change takes off
+  // the plan make, as recompose's own check finds them, said after the way
+  // back with the skipped stages whose documents they lose, in the order the
+  // line names those. The one gate for which skips do: every stage named goes
+  // to recompose, with no add, and there are one or two of them. A walk step no
+  // Unit still owes leaves nothing missing.
+  const starved = ((): { stages: string[]; from: string[] } => {
+    if (plan === null || planSkip.length === 0 || planSkip.length > 2 || planSkip.length !== skip.length || add.length > 0) {
+      return { stages: [], from: [] };
+    }
+    const missing = planSkip.filter((slug) => walk === null || !walk.steps.includes(slug) || walk.owed.includes(slug));
+    if (missing.length === 0) return { stages: [], from: [] };
+    try {
+      return planChangeStarvation(actionOf, plan.stateContent, { skip: missing, add: [] }, `recomposed ${switched ?? plan.scope}`);
+    } catch {
+      // A plan the check cannot read names nobody; the skip goes on as before.
+      return { stages: [], from: [] };
+    }
+  })();
+  const usedLine = (skipped: string[]): string => {
+    const from = skipped.filter((slug) => starved.from.includes(slug));
+    if (starved.stages.length === 0 || from.length === 0) return "";
+    const one = starved.stages.length === 1;
+    return ` ${listed(starved.stages.map(name))} normally ${one ? "uses" : "use"} the documents from ${listed(from.map(name))}, ` +
+      `so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+  };
   // Walk steps a skip for one Unit waits on: that Unit's own turn at them.
   const oneUnitOnly = (slugs: string[]): string =>
     `${listed(slugs.map(name))} can be skipped for one Unit while that Unit is working on it`;
@@ -20043,7 +20073,7 @@ function planChangeDirective(
           `"${notNow([unitStep.stage])}" ` +
           "and stop. ") +
         `If they name no Unit, they mean every Unit from here, the ${unitName} Unit included: run ${fromHere}, then ` +
-        `tell the person in one line: "${everyLine}${parkedTail}" and stop. ` +
+        `tell the person in one line: "${everyLine}${usedLine([...walkNamed, ...otherNamed])}${parkedTail}" and stop. ` +
         "Do not show a command's output. If a command refuses, tell the person in plain " +
         "words why it could not, and the way it names to do it instead, then stop." +
         (replanned
@@ -20086,26 +20116,7 @@ function planChangeDirective(
     : started === null && skippedFirst.length === 0
       ? undoHolds()
       : ownForm(skip);
-  // The later stages that normally use what the one stage this change takes off
-  // the plan makes, as recompose's own check finds them: the line names two or
-  // more. The one gate for which lines do: one stage named, sent to recompose
-  // with no add, and a way back that names no other stage (not the every-Unit
-  // line, not owed Reverse Engineering).
-  const readers = (): string[] => {
-    if (plan === null || skip.length !== 1 || planSkip.length !== 1 || add.length > 0 || everyUnit.length > 0 ||
-        owedBehind(planSkip[0])) {
-      return [];
-    }
-    try {
-      return planChangeStarvation(actionOf, plan.stateContent, { skip: planSkip, add: [] }, `recomposed ${switched ?? plan.scope}`).stages;
-    } catch {
-      // A plan the check cannot read names nobody; the skip goes on as before.
-      return [];
-    }
-  };
-  const usedBy = readers();
-  const usedLine = usedBy.length < 2 ? "" : ` ${listed(usedBy.map(name))} normally use its documents, so they'll work from what's there instead.`;
-  const line = `"${summary.charAt(0).toUpperCase()}${summary.slice(1)}. ${wayBack}${usedLine}${noted ? ` ${noted}` : ""}${parkedTail}"`;
+  const line = `"${summary.charAt(0).toUpperCase()}${summary.slice(1)}. ${wayBack}${usedLine(planSkip)}${noted ? ` ${noted}` : ""}${parkedTail}"`;
   const undo = planSkip.length === 0 && add.length === 0 ? "" : ` If they later ask to undo it, run \`${undone}\`.`;
   // The question named the stages after the skipped one too, and the same
   // reply can approve them: "skip Functional Design and approve the rest".

@@ -616,4 +616,22 @@ describe("t190 a plan change's new strict errors and the stages they name", () =
     expect(planChangeStarvation((slug) => feature[slug], "", { skip: ["infrastructure-design"], add: [] }, "recomposed feature").stages)
       .toEqual(["deployment-pipeline", "environment-provisioning", "observability-setup", "incident-response"]);
   });
+
+  // The skip line names, after "the documents from", only the skipped stages whose documents the named stages lose.
+  test("the skipped stages whose documents those stages lose are exactly the skipped producers its new errors name", () => {
+    const feature = loadScopeMapping().feature.stages;
+    const starved = (skip: string[]): { errors: string[]; from?: string[] } =>
+      planChangeStarvation((slug) => feature[slug], "", { skip, add: [] }, "recomposed feature");
+    for (const skip of [
+      ["infrastructure-design", "incident-response"], ["incident-response", "infrastructure-design"],
+      ["nfr-requirements", "nfr-design"], ["code-generation", "build-and-test"], ["deployment-execution"], ["incident-response"],
+    ]) {
+      const { errors, from } = starved(skip);
+      const producers = new Set(errors.flatMap((error) => /whose producer\(s\) \[([^\]]*)\]/.exec(error)?.[1].split(", ") ?? []));
+      expect(from, skip.join(" and ")).toEqual(skip.filter((slug) => producers.has(slug)));
+    }
+    expect(starved(["infrastructure-design", "incident-response"]).from).toEqual(["infrastructure-design"]);
+    expect(starved(["nfr-requirements", "nfr-design"]).from).toEqual(["nfr-requirements", "nfr-design"]);
+    expect(starved(["incident-response"]).from).toEqual([]);
+  });
 });
