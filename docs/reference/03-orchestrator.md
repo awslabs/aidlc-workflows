@@ -1068,10 +1068,13 @@ then a plain push; nothing of the Unit's is
 committed, sent to its record or written in its audit. After that offer, each
 step that is not a question carries `board_note` (`mainMovedNote`, one builder)
 with that command and `--undo-merge`. Over a teammate's own build that is over
-and pushed, each step, a question's too, carries `unit push --merge-main` and
-`unit push --to-fork` whether or not the offer was put; `--undo-merge` comes
-with them only once the offer was put. A build whose push was put off, whose
-result its record's repository did not take, or that was turned down or sent
+and pushed, each step, a question's too, carries `unit push --merge-main`
+whether or not the offer was put, and `unit push --to-fork` only where the
+clone of the record's repository has the fork that command pushes to
+(`forkPlaceOf`, read from the clone alone, nothing looked for or written);
+`--undo-merge` comes with them only once the offer was put. A build whose push
+was put off, whose result its record's repository did not take, or that was
+turned down or sent
 back is not over: it gets the merge command only after the offer, as above, and
 never the fork's; the note's look at a turn-down writes nothing. When a take's record
 write was refused for want of access (never a host rule on the record's refs

@@ -755,6 +755,7 @@ import {
   mainMovedAsked,
   mainMovedRepos,
   forkOfferOf,
+  forkPlaceOf,
   toForkDueMark,
   toForkMark,
   toForkMessage,
@@ -11320,8 +11321,8 @@ function unitToForkAsk(projectDir: string, stateContent: string): AskDirective |
 // pushed branch: after that offer, while its push stands or a merge of that
 // branch waits on it, bringing that branch in and the undo; over their own
 // build that is over, offered or not, bringing in the branch it merges into
-// and the push to their fork. `ask`: for a question's step, which carries the
-// note only over a build that is over. Over that build both commands are the
+// and, where the clone has a fork for it, the push to their fork. `ask`: for
+// a question's step, which carries the note only over a build that is over. Over that build both commands are the
 // unit tool script's, the spelling every shipped allow list lets run as it is
 // (Codex runs it outside its sandbox, where git can fetch and push).
 function mainMovedNote(projectDir: string, ask = false): string | null {
@@ -11336,7 +11337,16 @@ function mainMovedNote(projectDir: string, ask = false): string | null {
   const due = moved.filter((repo) => repo.files.length > 0);
   const offered = due.length > 0 && engineAskMark(projectDir, mainMovedAsked(build.unit, moved)) !== null;
   if (!offered && !over) return null;
-  const fork = over ? `; when they ask to push ${build.unit} to their fork, run \`${aidlcToolInvocation("unit")} push --to-fork\`` : "";
+  // The push to their fork only where its command finds the fork to push to, so no step sends them to a command that
+  // cannot serve them; read from this clone alone, nothing looked for or written.
+  let forkPlace: ReturnType<typeof forkPlaceOf> = null;
+  try {
+    forkPlace = over ? forkPlaceOf(projectDir, build, undefined, false) : null;
+  } catch {
+    // No plan of the build's to read here: no fork place.
+  }
+  const fork = forkPlace === null ? ""
+    : `; when they ask to push ${build.unit} to their fork, run \`${aidlcToolInvocation("unit")} push --to-fork\``;
   return (offered
     ? `When the person asks to bring ${due[0].into} into ${build.unit}, or says a merge of it is resolved, run ` +
       `\`${CHECKOUT_STEPS.merge.via()}\`; when they ask to undo a merge of it that waits, run \`${CHECKOUT_STEPS.merge.undoVia()}\``

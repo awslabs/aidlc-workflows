@@ -14965,11 +14965,13 @@ const toForkPushedMark = (unit: string, head: string): string => `unit-to-fork-p
 
 // Where a Unit's build would push its branch early: the person's clone of the
 // repository its record goes to, the plan's address and branch for it, and
-// the clone's fork. Null where there is no such fork. Local reads only.
-export function forkPlaceOf(pd: string, build: UnitBuild, named?: string):
+// the clone's fork. Null where there is no such fork. Local reads only, but
+// for one look at the plan's repository where this clone holds no copy of the
+// plan (recordPlaceOf); with `look` false (a note), never that look.
+export function forkPlaceOf(pd: string, build: UnitBuild, named?: string, look = true):
   { name: string; dir: string; address: string; branch: string | null; fork: string; forkAddress: string } | null {
   const home = buildsHome(pd, build);
-  const place = recordPlaceOf(pd, home, build.unit);
+  const place = recordPlaceOf(pd, home, build.unit, look);
   const planned = planEntryOf(pd, build, place.repo);
   const dir = repoDir(pd, place.repo);
   if (!planned?.address || !isGitRepoDir(dir)) return null;
