@@ -31710,14 +31710,14 @@ function redoUnitStepRemedy(stage: string, unit: string): GuardRemedy {
   };
 }
 
-function reopenUnitStepRemedy(stage: string, unit: string): GuardRemedy {
+function reopenUnitStepRemedy(stage: string, unit: string, via?: "redo"): GuardRemedy {
   return {
     op: "reopen-unit-step",
     action:
       `Start "${stage}" again for unit "${unit}" only, then re-run next. Unit "${unit}" does that ` +
       "step again; the other units keep their finished work, reviews, Plan Approvals and " +
       "checkpoint approvals.",
-    ...guardOperation({ kind: "reopen-unit", stage, unit }),
+    ...guardOperation({ kind: "reopen-unit", stage, unit, ...(via ? { via } : {}) }),
     requiresHuman: true,
     executableNow: true,
   };
@@ -31944,7 +31944,8 @@ function lifecycleResetRemedies(
       const stage = graph.find((entry) => entry.slug === input.stage);
       const unit = walk ? (walk.live ? walk.unit : null)
         : state === "pending" && stage && isPerUnitStage(stage) ? input.unit ?? null : null;
-      return unit !== null && input.attempt.reviewBudget?.limit !== 0 ? [reopenUnitStepRemedy(input.stage, unit)] : [];
+      return unit !== null && input.attempt.reviewBudget?.limit !== 0
+        ? [reopenUnitStepRemedy(input.stage, unit, !walk && input.code === "SUMMARY_QUESTIONS_MISSING" ? "redo" : undefined)] : [];
     }
     const restart = restartStageRemedy(input.stage);
     return [{ ...restart, action: restart.action + cost("jump") }];

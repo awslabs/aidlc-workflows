@@ -1786,7 +1786,11 @@ needs its approvals again. Outside such a walk a stage restart is offered only
 where it is no forward jump, that is for a stage not after Current Stage in the
 direction `jump resolve` gives (`jumpDirection`). After Current Stage, in solo
 work, a `pending` per-unit stage offers `reopen-unit-step` for the Unit the
-refusal names when the work allows a review; anything else there (no Unit named,
+refusal names when the work allows a review. When the refusal is that its
+questions were never asked (`SUMMARY_QUESTIONS_MISSING`), that reopen carries
+`via: "redo"` (`--via redo`), so the step comes back to be redone from scratch
+and its documents are not offered for keeping, which could not clear the
+refusal. Anything else there (no Unit named,
 no review allowed, a `skipped` stage, which no walk routes) offers nothing, so
 the person is asked how to go on. Team walks keep their remedies.
 
@@ -1834,8 +1838,8 @@ selection, and follows the selected interaction:
 
 `aidlc-guard-operation.ts` defines six operations:
 `{kind: "restart-stage", stage}`, `{kind: "abort-bolt", unit, slug}`,
-`{kind: "lower-fence", fence}`, `{kind: "reopen-unit", stage, unit}` (one Unit's
-step starts again, above), `{kind: "review-advisory"}`, and
+`{kind: "lower-fence", fence}`, `{kind: "reopen-unit", stage, unit, via?: "redo"}`
+(one Unit's step starts again, or over with `via: "redo"`, above), `{kind: "review-advisory"}`, and
 `{kind: "record-unit-completion", stage, unit}`. `review-advisory` renders
 `aidlc engine config set review advisory` and is offered beside
 `apply-repairs-then-request` as `review-advisory-gate`: when the person wants to
