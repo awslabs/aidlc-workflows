@@ -13398,7 +13398,11 @@ function steeringChunks(content: RuleContent[], targetBytes: number): RuleConten
   const chunks: RuleContent[][] = [];
   let current: RuleContent[] = [];
   for (const piece of steeringPieces(content, targetBytes)) {
-    const candidate = [...current, piece];
+    // Sections of one file share a path; repeating it can cost another page.
+    const last = current.at(-1);
+    const candidate = last?.path === piece.path
+      ? [...current.slice(0, -1), { path: piece.path, text: last.text + piece.text }]
+      : [...current, piece];
     const bytes = Buffer.byteLength(JSON.stringify(candidate), "utf-8");
     if (current.length > 0 && bytes > targetBytes) {
       chunks.push(current);

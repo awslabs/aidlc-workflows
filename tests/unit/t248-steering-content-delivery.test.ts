@@ -607,6 +607,30 @@ describe("t248 deterministic steering delivery", () => {
     );
   });
 
+  test("adjacent sections share their file path so a complete bundle needs only one rules page", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    const rule = `# Organization rules\n\n${Array.from(
+      { length: 120 },
+      (_, i) => `## Policy ${i}\n\n${"x".repeat(135)}\n\n`,
+    ).join("")}`;
+    writeFileSync(orgPath(proj), rule, "utf-8");
+    const personaPath = join(proj, ".claude", "agents", "aidlc-product-agent.md");
+    appendFileSync(personaPath, `\n\n${"Persona fixture. ".repeat(500)}`, "utf-8");
+
+    const result = drive(proj, []);
+    expect(result.loads).toHaveLength(1);
+    expect(result.sizes).toHaveLength(2);
+    expect(result.sizes.every((bytes) => bytes <= MAX_DIRECTIVE_BYTES)).toBe(true);
+    expect(reconstructed(result.contents, "aidlc/spaces/default/memory/org.md")).toBe(rule);
+    expect(result.loads[0]?.rules_content?.filter((entry) => entry.path.endsWith("/org.md"))).toHaveLength(1);
+    for (const path of result.final.rules_in_context ?? []) {
+      expect(reconstructed(result.contents, path)).toBe(readFileSync(join(proj, path), "utf-8"));
+    }
+    expect(result.final.kind).toBe("run-stage");
+    expect(result.final).not.toHaveProperty("rules_content");
+    expect(result.final.lead_persona?.text).toBe(readFileSync(personaPath, "utf-8"));
+  });
+
   // Large rules are chunked into parts, continued by receipt; the closing
   // run-stage carries no inline rules because they did not fit beside it.
   test("large rules are automatically chunked and every directive fits 28 KiB", () => {
