@@ -1227,6 +1227,18 @@ ask for this; asked in their own words ("I want to sign off Bob's part myself"),
 AI-DLC switches it on, and the record keeps their words whole
 (`LEAD_SIGN_OFF_SET`).
 
+When the shared plan has a change that was not made here, in the copy of the project you lead from (one from your
+other computer, say, or from someone who leads the work with you), your project asks you once whether to keep it,
+because your next plan updates would go on top of it: **Keep it**, **Take it out** or **Not now**. **Take it out**
+undoes the change the next time your project updates the plan; that is done as a new commit, so the change can
+still be seen in the plan's history. After **Not now** the question is not put again by itself. The board and
+status say: "The plan in <repo> has a change that was not made here. Keep that change or take it out? Your own
+plan updates wait until you decide." The board offers the same choice once in each later chat, and the end of the
+work says that line once too. Until you decide, your own updates to the plan (switching the lead's sign-off on,
+say) wait: ask for one and you are asked first, with **Keep it** and **Take it out** only. If another change
+arrives before the one you said to take out has been undone, you are asked about the newer one on its own:
+keeping it keeps the earlier one too, and taking it out undoes both.
+
 ---
 
 ## Two-day workshop walkthrough

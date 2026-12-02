@@ -1154,6 +1154,13 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
+A change on the plan the lead's checkout did not write (`planChangeAt`) makes the home's step `ask_type:
+lead-plan-change` once per tip, with Not now, which runs nothing: its answer counts (`engineAskAnswered`), an
+unattended run puts none, and `planEndsOwed` asks it once at the plan's end, by its mark. While it waits, the
+board, team-board and status say so under the Units (`planChangeWaitsLine`), the work's end says it once, the
+board's note names both answers with the tip, and the board offers it once in each later chat, each choice with its
+detail. The commits under a `plan-out-<tip>` mark are not asked about again (`planTakenOut`), and the Keep of a
+newer change says they stay too.
 
 When skeleton-on applies, the first DAG Unit must be planned as the smallest
 working integrated slice. It completes its applicable per-unit stages before

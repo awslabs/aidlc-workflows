@@ -786,7 +786,8 @@ export interface UnitPlanChangeAskDirective extends AskDirectiveBase {
 }
 
 // A change on the shared plan that the lead's checkout did not write: keep it,
-// or take it out at the lead's next write. Each choice is one complete command.
+// or take it out at the lead's next write, each one complete command; put as a
+// step of its own, also Not now, which runs nothing.
 export interface LeadPlanChangeAskDirective extends AskDirectiveBase {
   ask_type: "lead-plan-change";
   response_route: "command";
@@ -1075,10 +1076,10 @@ export interface PrintDirective {
   commit_message_file?: string;
   // On a step that says where things stand and ends the turn, for the agent:
   // the commands for what the person may say back to the board, and each offer
-  // the step makes the person, in their words as a question, with the choices
-  // and what each runs.
+  // the step makes the person, in their words as a question, with the choices,
+  // what each means where the offer says it, and what each runs.
   board_note?: string;
-  offers?: Array<{ question: string; choices: Array<{ label: string; command?: string; recommended?: true }> }>;
+  offers?: Array<{ question: string; choices: Array<{ label: string; detail?: string; command?: string; recommended?: true }> }>;
   /** As on the take question: someone else's builds listed as being built, with the command that carries each on. */
   carry_on?: CarryOnCommand[];
 }
