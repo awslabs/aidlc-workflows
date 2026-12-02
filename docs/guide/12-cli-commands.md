@@ -1994,15 +1994,16 @@ that the message is yours, came through this chat, and has not been used up by
 a decision after it (the one approval or answer that same message gave leaves
 it standing); the setting then reads `set by you`, and a setting turned off
 keeps your whole message on its audit row as `Person Reply`. A message that
-does not check out is refused,
-and the refusal says why. Without `--message`, the setting reads `set by you`
-only when you typed it on your own line or ran the command at your own
-terminal, and `set by a command` otherwise (it is applied either way); a
-lowering (a check off, plan approval or summary confirmation off, Guard Policy
-`relaxed` or `off`) is refused instead. `--person-words '<words>'` and
-`--person-words-file <file>` are still taken but prove nothing: the engine
-keeps those words as the agent's own text (`Conductor Summary`), and the
-setting reads `set by a command`.
+does not check out is refused, and the refusal says why, unless you typed that
+setting yourself (on your own line in the chat, or at your own terminal): then
+the setting goes ahead as it does without `--message`. Without `--message`, the
+setting reads `set by you` only when you typed it on your own line or ran the
+command at your own terminal, and `set by a command` otherwise (it is applied
+either way); a lowering (a check off, plan approval or summary confirmation off,
+Guard Policy `relaxed` or `off`) is refused instead. `--person-words '<words>'`
+and `--person-words-file <file>` are still taken but prove nothing: the engine
+keeps those words as the agent's own text (`Conductor Summary`), and the setting
+reads `set by a command`.
 
 ```bash
 aidlc engine config set guard-policy relaxed --sensors off --intent login-fix --space platform

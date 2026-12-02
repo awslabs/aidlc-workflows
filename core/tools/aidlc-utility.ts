@@ -14425,14 +14425,16 @@ function readPersonWordsFile(projectDir: string, flags: Record<string, string>, 
 // approval or another decision does not also stand for a setting (messageReach);
 // `request` is a caller that changes no setting (what the folder is, or a scope
 // or stage change that carries none), proved as any request is. A message that
-// does not prove refuses with the proof's own words. Words passed the way from
+// does not prove refuses with the proof's own words, unless `theirsWithout`
+// says the setting is already theirs with no message named: it is then carried
+// out as the same command with no --message is. Words passed the way from
 // before --message (--person-words, --person-words-file) are the agent's own
 // text: kept as such, proving nothing.
 function setterMessage(
   projectDir: string,
   flags: Record<string, string>,
   unreadableIsNone = false,
-  { newWork = false, request = false } = {},
+  { newWork = false, request = false, theirsWithout }: { newWork?: boolean; request?: boolean; theirsWithout?: () => boolean } = {},
 ): { message?: StoredMessage; agentText?: string } {
   readPersonWordsFile(projectDir, flags, unreadableIsNone);
   const words = flags["person-words"];
@@ -14442,13 +14444,36 @@ function setterMessage(
   const planApprovalOff = !newWork && Object.entries(flags).some(([key, value]) => turnsPlanApprovalOff(key, value));
   const lowers = Object.entries(flags).some(([key, value]) => turnsPersonsCheckOff(key, value));
   const proof = proveMessage(projectDir, flags.message, request ? "request" : "setting", { request: true, planApprovalOff, lowers });
-  if ("refusal" in proof) die(proof.refusal);
+  if ("refusal" in proof) {
+    if (theirsWithout?.() === true) return { agentText };
+    die(proof.refusal);
+  }
   return { message: proof.message, agentText };
 }
 
+// Whether every setting this command carries is the person's with no message
+// named, by the setter's own rule (settingTheirs): their own typed line in this
+// chat, or their own terminal. A line that is only a command to AIDLC carries
+// no words of theirs, so no message proves it, and no id the agent names can.
+function settingsTheirsWithoutMessage(
+  projectDir: string, flags: Record<string, string>, requested: IntentSettingsRequest,
+): boolean {
+  try {
+    const selection = resolveWorkflowSelection(projectDir, { intent: flags.intent, space: flags.space });
+    const where = { intent: selection.intent ?? undefined, space: selection.space };
+    const settings = Object.entries(requested);
+    return settings.length > 0 && settings.every(([key, setting]) =>
+      settingTheirs(projectDir, selection.sessionId, key, setting?.value.trim().toLowerCase(), undefined, where) !== null);
+  } catch {
+    return false;
+  }
+}
 
 function handleConfigChange(projectDir: string, flags: Record<string, string>): void {
-  const named = setterMessage(projectDir, flags);
+  const requested = intentSettingsFromFlags(flags);
+  const named = setterMessage(projectDir, flags, false, {
+    theirsWithout: () => settingsTheirsWithoutMessage(projectDir, flags, requested),
+  });
   const selection = resolveWorkflowSelection(projectDir, { intent: flags.intent, space: flags.space });
   const intent = selection.intent ?? undefined;
   const space = selection.space;
@@ -14460,13 +14485,13 @@ function handleConfigChange(projectDir: string, flags: Record<string, string>): 
   if (!existsSync(stateFilePath(projectDir, intent, space))) {
     if (!selection.sessionId || flags.intent !== undefined || selection.intent !== null) die(NO_STATE_FILE_MESSAGE);
     const lines = keepSettingsForNextWork(
-      projectDir, selection.sessionId, intentSettingsFromFlags(flags), space, die,
+      projectDir, selection.sessionId, requested, space, die,
       workToPickUp(projectDir, space, null) !== null, named.message,
     );
     process.stdout.write(`${lines.join("\n")}\n`);
     return;
   }
-  const { lines, checkOffInTheirName } = writeSettings(projectDir, intent, space, intentSettingsFromFlags(flags), {
+  const { lines, checkOffInTheirName } = writeSettings(projectDir, intent, space, requested, {
     sessionId: selection.sessionId, fail: die, ...named,
   });
   // A setting the chat changed on its work is its step there (chatTookStep).
