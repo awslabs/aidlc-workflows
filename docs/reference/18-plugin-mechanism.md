@@ -236,8 +236,11 @@ names found on compiled nodes and scope files) while holding the workspace
 mutation lock. It copies the project surfaces to staging, strips disabled
 contributions there, writes `harness.json`, recompiles the graph/grid,
 regenerates stage/scope runners, and refreshes the generated tables in `tables.md`, beside the orchestrator skill.
-Only then does it diff staging against the live project and submit the complete
-set of changed files to `aidlc-transaction.ts`. The audit append is the
+Only then does it compare staging with the copy it started from and submit every
+file the selection changed to `aidlc-transaction.ts`, each checked against what
+the copy saw. If another session changed one of those files in the meantime, it
+starts once more from a fresh copy; if one changed again, it changes nothing and
+names the file and the command to run again. The audit append is the
 transaction's committed validator: if it fails, the engine restores every
 selection, graph, runner, table, contribution, and sidecar byte. This replaces
 the older three-file snapshot convention. `/aidlc --doctor` reports the enabled
@@ -328,9 +331,12 @@ A plugin installed twice, an old `aidlc-<name>` copy beside its rebuilt one, is
 
 `aidlc engine plugin sync` composes every enabled installed plugin in a staged project,
 bases first (§8), regenerates graph and runner surfaces, writes composition and ownership records,
-diffs the staged project, and submits one project transaction. Expected-state
-checks reject concurrent live edits; a commit failure rolls back all bytes,
-modes, stamps, and ownership records. The staged copy holds no links: a link on
+diffs the staged project against the copy it started from, and submits one
+project transaction. Expected-state checks reject a file sync would write that
+another session changed meanwhile (edits to other files are kept); sync then
+starts once more from a fresh copy, and if one changed again it changes nothing
+and names the file and the command to run again. A commit failure rolls back all
+bytes, modes, stamps, and ownership records. The staged copy holds no links: a link on
 the way to or inside AI-DLC's own folders, or on the way to a file sync would
 write, stops sync before anything changes and names the link, or the AI-DLC
 folder that holds it when the link sits deeper inside. A supported host

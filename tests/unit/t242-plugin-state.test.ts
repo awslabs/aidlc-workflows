@@ -851,6 +851,25 @@ await Bun.file(${JSON.stringify(removed)}).delete();
     }
   });
 
+  // A copy that lost a file's mode would make every sync that writes that file
+  // meet it as changed.
+  test("a file that is already read-only is copied with its mode", () => {
+    const project = temp("aidlc-plugin-read-only-before-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "hook.sh");
+    writeFileSync(file, "before");
+    chmodSync(file, 0o444);
+
+    try {
+      const before = copyProjectSurfaces(project, staged, ".claude");
+      expect(before.get(".claude/hook.sh")?.mode).toBe(lstatSync(file).mode & 0o777);
+    } finally {
+      chmodSync(file, 0o666);
+      if (existsSync(join(staged, ".claude", "hook.sh"))) chmodSync(join(staged, ".claude", "hook.sh"), 0o666);
+    }
+  });
+
   // Another session writing a rule file that sync or select also writes.
   const OTHER_SESSION_RULE = "\n- A rule written in another session.\n";
   const TEST_PRO_RULES = "## Rules from the test-pro plugin";
@@ -932,18 +951,22 @@ if (${once === undefined ? "true" : `!(await Bun.file(${JSON.stringify(once)}).e
       Object.entries(surfaceSnapshot(project)).filter(([path]) => path !== "aidlc/spaces/default/memory/team.md"),
     );
     const before = everythingElse();
+    const line = (options: string): string =>
+      "The file aidlc/spaces/default/memory/team.md changed while AI-DLC was updating your plugins, so AI-DLC stopped " +
+      `rather than overwrite it, and nothing was updated. Run \`${aidlcInvocation()} engine plugin sync${options}\` in your terminal to update them.\n`;
 
     const stopped = await pluginOutput(["sync", "--project-dir", project]);
     expect(stopped.code).toBe(1);
-    expect(stopped.printed).toBe(
-      "The file aidlc/spaces/default/memory/team.md changed while AI-DLC was updating your plugins, so AI-DLC stopped " +
-        `rather than overwrite it, and nothing was updated. Run \`${aidlcInvocation()} engine plugin sync\` in your terminal to update them.\n`,
-    );
+    expect(stopped.printed).toBe(line(""));
     expect(everythingElse()).toEqual(before);
     const kept = readFileSync(team, "utf-8");
     expect(kept.startsWith(rulesBefore)).toBe(true);
-    expect(kept).toContain(OTHER_SESSION_RULE);
+    // The file changed on the first try and on the one start again, no more.
+    expect(kept.split(OTHER_SESSION_RULE).length - 1).toBe(2);
     expect(kept).not.toContain(TEST_PRO_RULES);
+    // The command to run carries what the person asked for.
+    const asked = await pluginOutput(["sync", "--project-dir", project, "--rules-level", "test-pro=team"]);
+    expect(asked.printed).toBe(line(" --rules-level test-pro=team"));
 
     writeFileSync(compose, composeAsShipped);
     const next = await pluginOutput(["sync", "--project-dir", project]);
@@ -989,6 +1012,7 @@ if (${once === undefined ? "true" : `!(await Bun.file(${JSON.stringify(once)}).e
     expect(readFileSync(join(project, "aidlc", "plugin-rules", "test-pro.json"), "utf-8")).toBe(recordBefore);
     const team = readFileSync(join(memory, "team.md"), "utf-8");
     expect(team.startsWith(teamBefore)).toBe(true);
+    expect(team.split(OTHER_SESSION_RULE).length - 1).toBe(2);
     expect(team).toContain(TEST_PRO_RULES);
 
     putBack();

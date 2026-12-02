@@ -320,7 +320,7 @@ function verifyExpectedState(
     (operation.expected !== undefined && transactionState(target) !== operation.expected) ||
     (operation.expectedMode !== undefined && (lstatSync(target).mode & 0o777) !== operation.expectedMode)
   ) {
-    throw new Error(`${rel}: source changed after planning`);
+    throw new TransactionTargetChangedError(rel);
   }
 }
 
@@ -560,6 +560,17 @@ export class TransactionBusyError extends TransactionLockStateError {
       "wait for it to finish, then run this command again.",
       cause,
     );
+  }
+}
+
+// A file the plan was made against changed before the plan was applied. A
+// commit that meets it rolls back first, so when it reaches a caller nothing of
+// the plan is applied; plugin sync and plugin select start again once on
+// exactly this class. Unlike the filesystem errors above it keeps the name
+// "Error", so a caller that prints the name or the stack shows a plain Error.
+export class TransactionTargetChangedError extends Error {
+  constructor(readonly path: string) {
+    super(`${path}: source changed after planning`);
   }
 }
 

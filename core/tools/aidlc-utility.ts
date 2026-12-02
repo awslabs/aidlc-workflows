@@ -566,7 +566,7 @@ import {
 import { pluginAuthorCommand, renderPluginTestHelp, resolveHookPath } from "./aidlc.ts";
 import { projectPluginCommands } from "./aidlc-plugin-commands.ts";
 import { pluginScriptLaunch } from "./aidlc-plugin-script.ts";
-import { executePlan, withTransactionFix } from "./aidlc-transaction.ts";
+import { executePlan, TransactionTargetChangedError, withTransactionFix } from "./aidlc-transaction.ts";
 import {
   bunLaunchAt,
   bunLaunchFlags,
@@ -1454,11 +1454,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
   const names = [...new Set(parsedSelection.names)].sort();
   requireInstalledHarness(projectDir);
 
-  // A plugin compose holds the workspace lock across compile + runner
-  // regeneration, and select-plugins legitimately queues behind it. The
-  // compound acquisition backstop only changes how long valid live work can
-  // finish; dead-holder/ownership predicates remain independent of that wait.
-  withAuditLock(projectDir, () => {
+  const selectOnce = (): void => {
     // Compose can install a plugin while this command waits for the lock, so
     // discover and validate identities only after entering the transaction.
     const known = knownPluginNames();
@@ -1580,9 +1576,36 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
       }
     } catch (err) {
       resetSelectionSensitiveCaches();
+      if (err instanceof TransactionTargetChangedError) throw err;
       die(`plugin select failed: ${withTransactionFix(err, errorMessage(err))}`);
     } finally {
       rmSync(stagingRoot, { recursive: true, force: true });
+    }
+  };
+  const selectAgain = `${entrySkillInvocation()} plugin select${keepSelection ? "" : ` ${names.join(",")}`}` +
+    (rulesLevels.size > 0 ? ` --rules-level ${[...rulesLevels].map(([plugin, level]) => `${plugin}=${level}`).join(",")}` : "");
+
+  // A plugin compose holds the workspace lock across compile + runner
+  // regeneration, and select-plugins legitimately queues behind it. The
+  // compound acquisition backstop only changes how long valid live work can
+  // finish; dead-holder/ownership predicates remain independent of that wait.
+  withAuditLock(projectDir, () => {
+    try {
+      selectOnce();
+    } catch (err) {
+      if (!(err instanceof TransactionTargetChangedError)) throw err;
+      // A file the selection writes changed after the copy: start once more
+      // from a copy of the project as it is now, and if one changed again, say
+      // which and change nothing.
+      try {
+        selectOnce();
+      } catch (again) {
+        if (!(again instanceof TransactionTargetChangedError)) throw again;
+        die(
+          `The file ${again.path} changed while AI-DLC was applying your plugin choice, so AI-DLC stopped rather than ` +
+            `overwrite it, and your plugins are as they were. Run \`${selectAgain}\` to try again.`,
+        );
+      }
     }
   }, undefined, undefined, WORKSPACE_MUTATION_LOCK_RETRIES);
 }
