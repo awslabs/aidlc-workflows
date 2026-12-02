@@ -352,7 +352,7 @@ describe("a landing clash over a file the person asked to change, settled by han
     const sha = shaOf(landed);
     expect(noticesOf(landed)).toEqual([
       "Landed Unit alpha with README.md settled by hand against what was already on main. " +
-        "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+        "Only alpha's version of README.md was kept, so the change you made there is gone. " +
         `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
     // The way back is real: the commit shows their line going, and reverting it puts it back.
@@ -374,7 +374,7 @@ describe("a landing clash over a file the person asked to change, settled by han
     expect(noticesOf(landed)).toEqual([]);
     expect(pendingPersonLines(pd, SESSION).lines).toEqual([
       "Landed Unit alpha with README.md settled by hand against what was already on main. " +
-        "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+        "Only alpha's version of README.md was kept, so the change you made there is gone. " +
         `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
   });
@@ -390,7 +390,7 @@ describe("a landing clash over a file the person asked to change, settled by han
     const sha = shaOf(landed);
     expect(noticesOf(landed)).toEqual([
       "Landed Unit alpha with 2 files settled by hand against what was already on main: NOTES.md, README.md. " +
-        "Only alpha's version of NOTES.md and README.md was kept, so the changes you asked for there are gone. " +
+        "Only alpha's version of NOTES.md and README.md was kept, so the changes you made there are gone. " +
         `\`git show ${sha} -- NOTES.md README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
   });
@@ -407,7 +407,7 @@ describe("a landing clash over a file the person asked to change, settled by han
     const sha = shaOf(landed);
     expect(pendingPersonLines(pd, SESSION).lines).toEqual([
       "Landed Unit alpha with 3 files settled by hand against what was already on main: NOTES.md, README.md, TODO.md. " +
-        "Only alpha's version of NOTES.md, README.md and TODO.md was kept, so the changes you asked for there are gone. " +
+        "Only alpha's version of NOTES.md, README.md and TODO.md was kept, so the changes you made there are gone. " +
         `\`git show ${sha} -- NOTES.md README.md TODO.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
   });
@@ -436,7 +436,7 @@ describe("a landing clash over a file the person asked to change, settled by han
     const sha = shaOf(landed);
     expect(noticesOf(landed)).toEqual([
       "Landed Unit beta with README.md settled by hand against what was already on main. " +
-        "Only beta's version of README.md was kept, so the change you asked for there is gone. " +
+        "Only beta's version of README.md was kept, so the change you made there is gone. " +
         `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
   });
@@ -488,7 +488,7 @@ describe("a landing clash over a file the person asked to change, settled by han
     const sha = shaOf(mixed);
     expect(noticesOf(mixed)).toEqual([
       "Landed Unit alpha with 2 files settled by hand against what was already on main: NOTES.md, README.md. " +
-        "Only alpha's version of README.md was kept, so the change you asked for there is gone. " +
+        "Only alpha's version of README.md was kept, so the change you made there is gone. " +
         `\`git show ${sha} -- README.md\` shows what changed, and \`git revert ${sha}\` undoes the landing.`,
     ]);
   });

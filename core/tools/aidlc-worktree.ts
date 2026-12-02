@@ -2828,7 +2828,7 @@ function changeGoneLine(unit: string, names: readonly string[], paths: readonly 
   const one = names.length === 1;
   return wayBack === null
     ? null
-    : `Only ${unit}'s version of ${andNames(names)} was kept, so the change${one ? "" : "s"} you asked for there ${one ? "is" : "are"} gone. ${wayBack}`;
+    : `Only ${unit}'s version of ${andNames(names)} was kept, so the change${one ? "" : "s"} you made there ${one ? "is" : "are"} gone. ${wayBack}`;
 }
 
 function assertLandedOnTop(
