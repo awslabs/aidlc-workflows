@@ -942,7 +942,9 @@ describe("t342 Construction checkpoint routing", () => {
   // never asked), the way on offered is that step again for that Unit: a
   // restart of the stage would be a forward jump that skips Functional Design
   // for every Unit. Picked, it writes the Unit's own reopen and nothing else,
-  // the step comes back for that Unit, and the Unit goes on to its checkpoint.
+  // and the step comes back to be redone, so its documents are not offered for
+  // keeping: a Keep would close it again with its questions still unasked and
+  // bring the same question back. The Unit then goes on to its checkpoint.
   test("a skeleton Unit's step that cannot go ahead is offered again for that Unit, and nothing is skipped", () => {
     const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm" });
     cover(p, "alpha", ["functional-design"]);
@@ -960,21 +962,23 @@ describe("t342 Construction checkpoint routing", () => {
     const count = (event: string) => readAuditShardEvents(p).filter((row) => row.event === event).length;
     const before = progress();
     const started = count("STAGE_STARTED");
-    const ask = next(p, summaryChecked) as unknown as {
-      ask_type?: string; reason_codes?: string[];
-      remedies?: Array<{ op: string; label?: string; operation?: unknown; command?: string }>;
+    type Ask = {
+      ask_type?: string; reason_codes?: string[]; question_id?: string;
+      remedies?: Array<{ op: string; label?: string; operation?: Parameters<typeof guardOperationInvocation>[0]; command?: string }>;
     };
+    const ask = next(p, summaryChecked) as unknown as Ask;
     const label = JSON.stringify(ask);
     expect(ask.ask_type, label).toBe("guard-recovery");
     expect(ask.reason_codes, label).toContain("SUMMARY_QUESTIONS_MISSING");
     expect(ask.remedies?.map((remedy) => remedy.op), label).toEqual(["reopen-unit-step"]);
-    expect(ask.remedies?.[0]).toMatchObject({
-      label: "Do this step again for the Unit",
-      operation: { kind: "reopen-unit", stage: "nfr-requirements", unit: "alpha" },
-    });
+    expect(ask.remedies?.[0].label).toBe("Do this step again for the Unit");
+    expect(ask.remedies?.[0].operation as unknown).toEqual({ kind: "reopen-unit", stage: "nfr-requirements", unit: "alpha", via: "redo" });
+    expect(ask.remedies?.[0].command).toMatch(/ reopen --target nfr-requirements --units alpha --via redo$/);
     expect(label).not.toContain("next --stage nfr-requirements");
+    // Asked again on the same state, it is the same question.
+    expect((next(p, summaryChecked) as unknown as Ask).question_id).toBe(ask.question_id);
 
-    const reopen = guardOperationInvocation({ kind: "reopen-unit", stage: "nfr-requirements", unit: "alpha" });
+    const reopen = guardOperationInvocation(ask.remedies![0].operation!);
     const run = spawnSync(process.execPath, [
       join(AIDLC_SRC, `tools/aidlc-${reopen.route}.ts`), ...reopen.args, "--project-dir", p,
     ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
@@ -982,12 +986,18 @@ describe("t342 Construction checkpoint routing", () => {
     const rejected = readAuditShardEvents(p).filter((row) => row.event === "GATE_REJECTED");
     expect(rejected).toHaveLength(1);
     expect(auditBlockField(rejected[0].block, "Unit")).toBe("alpha");
-    expect(auditBlockField(rejected[0].block, "Reopen")).toBe("jump");
+    expect(auditBlockField(rejected[0].block, "Reopen")).toBe("redo");
+    const redone = readAuditShardEvents(p).filter((row) => row.event === "ARTIFACT_REUSED");
+    expect(redone.map((row) => [auditBlockField(row.block, "Decision"), auditBlockField(row.block, "Unit"),
+      auditBlockField(row.block, "Source")])).toEqual([["redo", "alpha", REDO_REUSE_SOURCE]]);
     expect(count("STAGE_JUMPED")).toBe(0);
     expect(count("STAGE_SKIPPED")).toBe(0);
     expect(count("STAGE_STARTED")).toBe(started);
     expect(progress()).toEqual(before);
-    expect(next(p, summaryChecked)).toMatchObject({ kind: "run-stage", stage: "nfr-requirements", unit: "alpha" });
+    // The step comes back to be redone: it carries the person's redo, so no Keep is put to them.
+    expect(next(p, summaryChecked)).toMatchObject({
+      kind: "run-stage", stage: "nfr-requirements", unit: "alpha", artifact_reuse: { decision: "redo", unit: "alpha" },
+    });
 
     // alpha does the step and its later stages, and its checkpoint opens.
     cover(p, "alpha", stages.slice(1));

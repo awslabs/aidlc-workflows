@@ -3665,6 +3665,18 @@ describe("unit-major resets name what they throw away", () => {
       operation: { kind: "reopen-unit", stage: "code-generation", unit: "beta" },
     });
     expect(named.remedies[0].command).toContain("reopen --target code-generation --units beta");
+    expect(named.remedies[0].operation).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta" });
+    // Its questions never asked, the step is redone, its documents not offered
+    // for keeping: a kept step would bring the same refusal back.
+    const unasked = refusal({ code: "SUMMARY_QUESTIONS_MISSING" }).remedies.find((remedy) => remedy.op === "reopen-unit-step");
+    expect(unasked?.operation as unknown).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta", via: "redo" });
+    expect(unasked?.command).toMatch(/ reopen --target code-generation --units beta --via redo$/);
+    // A walk one Unit at a time keeps its plain reopen for the same refusal.
+    const stuck = walkRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      attempt: { ...settled, reviewBudget: { used: 3, limit: 3 } },
+    }).remedies.find((remedy) => remedy.op === "reopen-unit-step");
+    expect(stuck?.operation).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta" });
     const none: Array<[string, Partial<GuardRefusalInput>]> = [
       ["no Unit named", { unit: undefined }],
       ["no review allowed", { attempt: { ...settled, reviewBudget: { used: 0, limit: 0 } } }],
