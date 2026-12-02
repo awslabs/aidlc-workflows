@@ -23,12 +23,12 @@ AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05,
 ([Root Integrations and Ownership](../18-install-and-lifecycle.md#root-integrations-and-ownership)).
 
 > [!IMPORTANT]
-> **Run AI-DLC on Kiro with Claude Opus 4.8.** The conductor drives a
+> **Run AI-DLC on Kiro with Claude Opus 5.5.** The conductor drives a
 > multi-step ritual per stage — clarifying questions, artifact generation, a
-> reviewer pass, the learnings ritual, then the approval gate. Opus 4.8
+> reviewer pass, the learnings ritual, then the approval gate. Opus 5.5
 > follows the full ritual and pauses correctly at every gate. Weaker models
 > skip optional steps (the reviewer pass and the learnings ritual) and may
-> rush gates. Set the chat model to **Claude Opus 4.8** before starting a
+> rush gates. Set the chat model to **Claude Opus 5.5** before starting a
 > workflow.
 
 ## Prerequisites
@@ -37,7 +37,7 @@ AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05,
   (`kiro-cli --version`), signed in. These are the oldest builds this
   distribution has been checked on. `/aidlc --doctor` warns when the
   `kiro-cli` on the PATH is older; it cannot read the Kiro IDE version.
-- **Claude Opus 4.8** selected as the chat model (see the note above)
+- **Claude Opus 5.5** selected as the chat model (see the note above)
 - **bun** only when generating or running the source/development `dist/`
   projection or the versioned manual-copy runtime. Native installs are
   self-contained.
@@ -905,7 +905,7 @@ See [Porting to a New Harness](../../harness-engineering/09-porting-to-a-new-har
 ## Kiro CLI (V2)
 
 > [!NOTE]
-> AI-DLC on Kiro CLI works best with **Claude Opus 4.8**, which requires a
+> AI-DLC on Kiro CLI works best with **Claude Opus 5.5**, which requires a
 > **paid Kiro plan**. On weaker models the conductor may skip optional stage
 > steps (reviewer pass, learnings ritual) or rush approval gates. The
 > Kiro distribution is documented in the
