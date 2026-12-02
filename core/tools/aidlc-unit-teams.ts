@@ -1246,6 +1246,10 @@ export function arrivedAtLastPull(
   const me = gitUserName(projectDir);
   // Each record once per person who changed it, newest first as git lists them.
   const byPerson = new Map<string, string[]>();
+  // Each record's label made once, whoever changed it and however many of its
+  // files the pull brought: where a build stands is a look at its repos, and a
+  // second look could answer differently.
+  const byRecord = new Map<string, string>();
   for (const commit of log.stdout.split("\u0001").slice(1)) {
     const [author, ...paths] = commit.split("\n");
     const who = author.trim();
@@ -1254,15 +1258,20 @@ export function arrivedAtLastPull(
       const match = /^aidlc\/spaces\/([^/]+)\/intents\/([^/]+)\//.exec(path.trim());
       if (match === null) continue;
       const [, space, dirName] = match;
-      let label = dirName;
-      try {
-        const state = readStateFile(projectDir, dirName, space);
-        const entry = listIntents(projectDir, space).find((intent) => intent.dirName === dirName);
-        const unit = unitBuildOf(state)?.unit;
-        const where = unit === undefined ? null : standing?.({ space, dirName }) ?? null;
-        label = unit === undefined ? (entry !== undefined ? intentDisplayLabel(entry) : dirName) : where === null ? unit : `${unit} (${where})`;
-      } catch {
-        // A record no longer here keeps its folder name.
+      const record = `${space}/${dirName}`;
+      let label = byRecord.get(record);
+      if (label === undefined) {
+        label = dirName;
+        try {
+          const state = readStateFile(projectDir, dirName, space);
+          const entry = listIntents(projectDir, space).find((intent) => intent.dirName === dirName);
+          const unit = unitBuildOf(state)?.unit;
+          const where = unit === undefined ? null : standing?.({ space, dirName }) ?? null;
+          label = unit === undefined ? (entry !== undefined ? intentDisplayLabel(entry) : dirName) : where === null ? unit : `${unit} (${where})`;
+        } catch {
+          // A record no longer here keeps its folder name.
+        }
+        byRecord.set(record, label);
       }
       const theirs = byPerson.get(who) ?? [];
       if (!theirs.includes(label)) byPerson.set(who, [...theirs, label]);
