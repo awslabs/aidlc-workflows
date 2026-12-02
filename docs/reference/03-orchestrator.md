@@ -539,7 +539,9 @@ agent speaks from, and the question it logs before asking one in its own words
 no time limit drops it, and it goes once the person writes after a step carried
 it (the prompt hook), except when they answered a question box the agent showed
 without logging it: no step stood just before that box, so the line rides on to
-the reply that ends the turn. In a run where the person approves each checkpoint those
+the reply that ends the turn. On Claude Code's interactive CLI a marked one (the
+landing's) rides no step and no `log decision`: the gate's box shows it under its
+question, or the Stop hook when the turn ends. In a run where the person approves each checkpoint those
 lines stay on their own step. When a file a landing settled by hand landed as
 the Unit's version alone over a change the person made on main there, the
 landing's line says that change is gone, naming only those files, with the

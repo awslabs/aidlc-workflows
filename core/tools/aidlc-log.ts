@@ -1488,9 +1488,16 @@ function handleDecision(args: string[]): void {
   // automatically) ride with it, once, with their order; a run that keeps none
   // prints as before.
   let forReply: { lines: string[]; said(): void } = { lines: [], said: () => {} };
+  // A marked one is the box's or the Stop hook's to show where they do (markedLinesMessage).
+  let leave: { tool?: "leave" } = {};
+  try {
+    if (planApprovalAsk().gateNoticesInBox(pd)) leave = { tool: "leave" };
+  } catch {
+    // Read as any host: the question carries them.
+  }
   try {
     const chat = fields.Session || resolveInvokingSessionId(pd);
-    if (chat) forReply = pendingPersonLines(pd, chat, { replyOnly: true });
+    if (chat) forReply = pendingPersonLines(pd, chat, { replyOnly: true, ...leave });
   } catch {
     // The next reply says them.
   }
@@ -1987,7 +1994,8 @@ function protectedPersonsWords(pd: string, session: string | undefined): Record<
   return session ? protectedResponseFields(readProtectedResponse(pd, session)) : {};
 }
 
-// The engine's Plan Approval question, loaded only on its answer path.
+// The engine's Plan Approval question and the question box's host rule, loaded
+// when a decision or an answer needs them, not at start.
 function planApprovalAsk(): typeof import("./aidlc-plan-approval-ask.ts") {
   return require("./aidlc-plan-approval-ask.ts") as typeof import("./aidlc-plan-approval-ask.ts");
 }

@@ -34,6 +34,7 @@ import {
   changeControlSourceLabel,
   claimAttemptFields,
   collectStalePlanApprovalReceipts,
+  conversationHasNotJoined,
   enterHookWorkflow,
   hookStandsOutside,
   errorMessage,
@@ -1103,12 +1104,14 @@ export function writeNoGitLineSaid(projectDir: string): void {
 
 // The box and the chat's kept lines, when it is one single-choice question while
 // a stage awaits approval, and none of the engine's own questions whose text a
-// reader matches (the code plan question, an engine ask, a logged decision).
+// reader matches (the code plan question, an engine ask, a logged decision):
+// the gate's own lines, then a marked line kept for the reply
+// (markedLinesMessage), which the answer takes.
 function gateNoticeLines(
   projectDir: string,
   toolInput: unknown,
   session: unknown,
-): { box: BoxQuestion; lines: string[]; said: () => void } | null {
+): { box: BoxQuestion; lines: string[]; said: () => void; reply: string[]; take: () => void } | null {
   if (typeof session !== "string" || session === "" || !gateNoticesInBox(projectDir)) return null;
   const box = singleBoxQuestion(toolInput);
   if (box === null) return null;
@@ -1120,18 +1123,31 @@ function gateNoticeLines(
       boxQuestionId(projectDir, session, box.question) !== null
     ) return null;
     const kept = pendingPersonLines(projectDir, session, { ordinaryOnly: true });
-    return kept.lines.length === 0 ? null : { box, lines: kept.lines, said: kept.said };
+    const reply = pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only" });
+    return kept.lines.length === 0 && reply.lines.length === 0
+      ? null
+      : { box, lines: kept.lines, said: kept.said, reply: reply.lines, take: () => void reply.take() };
   });
 }
 
-// The box with the kept lines under the agent's question when they all fit;
-// null otherwise, so it goes out as written and the lines wait. Writes nothing.
+// The question as the box shows it: the gate's lines when they fit, and the
+// lines kept for the reply after them when those fit too; null when the gate's
+// own do not fit, so the box goes out as written and the lines wait.
+function boxQuestionWithLines(found: NonNullable<ReturnType<typeof gateNoticeLines>>): string | null {
+  const own = [found.box.question, ...found.lines].join("\n\n");
+  if (own.length > BOX_QUESTION_MAX_CHARS) return null;
+  const all = [own, ...found.reply].join("\n\n");
+  if (found.reply.length > 0 && all.length <= BOX_QUESTION_MAX_CHARS) return all;
+  return found.lines.length > 0 ? own : null;
+}
+
+// The box with the kept lines under the agent's question when they fit; null
+// otherwise, so it goes out as written and the lines wait. Writes nothing.
 export function gateNoticeBoxInput(projectDir: string, toolInput: unknown, session: unknown): Record<string, unknown> | null {
   try {
     const found = gateNoticeLines(projectDir, toolInput, session);
-    if (found === null) return null;
-    const question = [found.box.question, ...found.lines].join("\n\n");
-    if (question.length > BOX_QUESTION_MAX_CHARS) return null;
+    const question = found === null ? null : boxQuestionWithLines(found);
+    if (found === null || question === null) return null;
     return { ...(toolInput as Record<string, unknown>), questions: [{ ...found.box.entry, question }] };
   } catch {
     return null;
@@ -1148,22 +1164,47 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
     const shown = gateNoticesInBox(projectDir) ? singleBoxQuestion(parsed.tool_input) : null;
     if (shown?.question.split("\n\n").slice(1).includes(NO_GIT_LINE)) writeNoGitLineSaid(projectDir);
     const found = gateNoticeLines(projectDir, parsed.tool_input, parsed.session_id);
-    const tail = found === null ? "" : ["", ...found.lines].join("\n\n");
-    if (found === null || !found.box.question.endsWith(tail) || found.box.question.length <= tail.length) return;
-    found.said();
+    if (found === null) return;
+    const ends = (lines: readonly string[]): boolean => {
+      const tail = ["", ...lines].join("\n\n");
+      return lines.length > 0 && found.box.question.endsWith(tail) && found.box.question.length > tail.length;
+    };
+    if (found.reply.length > 0 && ends([...found.lines, ...found.reply])) {
+      found.said();
+      found.take();
+    } else if (ends(found.lines)) {
+      found.said();
+    }
   } catch {
     // The lines stay for the next step.
   }
 }
 
-// The shell hook's line for the chat's marked lines (a move forward's), where
-// the host draws a hook's line to the person: taken off the chat's waiting
-// lines first, so they are shown once and no step hands them out. Null when
-// there are none or they could not be taken; they wait for the next call.
-export function markedLinesMessage(projectDir: string, session: unknown): string | null {
+// The hook's line for the chat's marked lines, where the host draws a hook's
+// line to the person: taken off the chat's waiting lines first, so they are
+// shown once and no step hands them out. The shell hook shows the ordinary ones
+// (a move forward's) under the call that made them; one kept for the reply (a
+// landing settled by hand) waits for the gate's box or for the Stop hook on a
+// stop that ends the turn (`reply`), as the person may be away until then.
+// Finished work still owes its lines, so only a chat that has not joined this
+// work stands aside. Null when there are none or they could not be taken; they
+// wait for the next call.
+export function markedLinesMessage(
+  projectDir: string,
+  session: unknown,
+  { reply = false }: { reply?: boolean } = {},
+): string | null {
   if (typeof session !== "string" || session === "" || !gateNoticesInBox(projectDir)) return null;
   try {
-    const taken = forPayloadChat(projectDir, session, () => pendingPersonLines(projectDir, session, { tool: "only" }).take()) ?? [];
+    const workflow = enterHookWorkflow(projectDir, session);
+    let taken: string[] = [];
+    try {
+      if (!conversationHasNotJoined(workflow)) {
+        taken = pendingPersonLines(projectDir, session, { [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only" }).take();
+      }
+    } finally {
+      workflow.restore();
+    }
     return taken.length === 0 ? null : `${JSON.stringify({ systemMessage: taken.join("\n") })}\n`;
   } catch {
     return null;

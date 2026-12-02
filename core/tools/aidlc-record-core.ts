@@ -3166,9 +3166,10 @@ export function addPendingPersonLines(
 // writes; until then every line stays waiting. What was written to the record
 // after the read (a line a command queued while its output was relayed, a
 // carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
-// the marked lines) leaves out a marked line this command wrote, which the
-// shell hook after it shows; one an earlier command left (its hook did not run,
-// or waited beside an engine error) rides this step as any line does. `tool:
+// the marked lines) leaves out every marked line kept for the reply, which the
+// gate's box or the Stop hook shows, and a marked line this command wrote, which
+// the shell hook after it shows; one an earlier command left (its hook did not
+// run, or waited beside an engine error) rides this step as any line does. `tool:
 // "only"` hands the marked ones to the hook, which takes them (`take()`) before
 // it prints them.
 export function pendingPersonLines(
@@ -3200,7 +3201,8 @@ export function pendingPersonLines(
   const saved = readPendingPersonLines(path, turn, work, read);
   // When this command started: a line written since is its own.
   const started = Date.now() - process.uptime() * 1000;
-  const hookShows = (entry: PendingPersonLine): boolean => entry.tool === true && entry.at >= started;
+  const hookShows = (entry: PendingPersonLine): boolean =>
+    entry.tool === true && (entry.reply === true || entry.at >= started);
   const handed = saved.lines.filter((entry) =>
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
     (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));

@@ -42,7 +42,9 @@
 // its writer marked `tool` (a move forward's) is taken from the chat's waiting
 // lines and shown as a `systemMessage`, right under the shell call that made
 // it, and the agent is handed nothing. Beside a relay line or a say-once note
-// it waits for the chat's next shell call; elsewhere a step carries it.
+// it waits for the chat's next shell call; elsewhere a step carries it. A
+// marked line kept for the reply (a landing settled by hand) is not this
+// hook's: the gate's box or the Stop hook shows it.
 
 import { LONG_SUBPROCESS_TIMEOUT_MS } from "../tools/aidlc-runtime-budget.ts";
 import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
