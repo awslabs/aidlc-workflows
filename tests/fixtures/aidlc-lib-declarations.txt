@@ -295,10 +295,8 @@ OpenReviewRequest
 OrchestratorVerb
 OrderedPipelineEvidenceEvent
 OwedPipelineLinks
-PENDING_PERSON_LINES_MAX_AGE_MS
 PERSONS_WORDS
 PERSON_CHECK_SWITCH_VALUES
-PERSON_LINES_SAID_MAX
 PERSON_TEXT_FIELDS
 PER_UNIT_FOR_EACH
 PHASES
@@ -317,8 +315,6 @@ PROTECTED_RESPONSE_WORDS_MAX_CHARS
 PackageJson
 PackedGitObjectLocation
 PairedReviewCompletion
-PendingPersonLine
-PendingPersonLines
 PendingReviewProgress
 PendingReviewRequestStatus
 PersonsWords
@@ -568,7 +564,6 @@ activeDirectiveStorageDir
 activeSummaryAuthorizationForRecordPath
 activeUnitCheckpoint
 activeWorkflowDescriptions
-addPendingPersonLines
 addReachesPassedOver
 addedStagesPassedOver
 advanceContinuationCursor
@@ -638,7 +633,6 @@ boxPicksAddANote
 candidateAttemptEventMatches
 candidateReviewCoverageProjection
 canonicalEngineCommand
-carryPendingPersonLines
 ceremonyOffList
 ceremonyPolicyValues
 changeAlreadyAccepted
@@ -776,7 +770,6 @@ discardSubagentInflight
 discoverSiblingRepos
 dispatchStep
 docsDir
-docsRoot
 documentExtractors
 documentInputRequestFilePath
 dropLegacyPoisonNamingFreshAuthority
@@ -796,7 +789,6 @@ engineAskMark
 engineAskMarkPath
 engineAskPassedOver
 engineCommandHarnessPattern
-engineDir
 engineErrorRelayLine
 engineErrorRelayMessage
 engineErrorRelayText
@@ -957,7 +949,6 @@ humanActedSinceLastAnswer
 humanAuthorityState
 humanPresenceGuardDisabled
 humanRepliedSinceGate
-humanTurnMarkerPath
 humanTurnState
 identityScopedUnitPath
 ignoredPathClaimable
@@ -1122,8 +1113,6 @@ mapOfListsField
 markEngineTouch
 markHumanTurn
 markKiroIdeLegacyPlanApprovalHost
-markPersonLineHeardThisTurn
-markPersonLinesHeard
 markProtectedQuestionReplied
 markSelectedWork
 markStageWorkLogged
@@ -1249,8 +1238,6 @@ pausedBySelection
 pausedLine
 pausedPlugins
 pendingGuardRecoveryAsk
-pendingPersonLines
-pendingPersonLinesPath
 pendingRequestCurrency
 pendingReviewRequestStatus
 personAskedForThisLowering
@@ -1258,15 +1245,12 @@ personAskedSinceGate
 personAtOwnTerminal
 personCheckSwitchAllowed
 personCommandedSinceGateShown
-personLineHeard
-personLineHeardThisTurn
 personMayApproveOverUnfinishedReview
 personRepliedAfter
 personRepliedSinceGateShown
 personRepliedSincePresentation
 personSaidProjectType
 personSpokeSinceReviewRequest
-personTurnAndWork
 personsGateReply
 personsWordsKept
 personsWordsText
@@ -1355,7 +1339,6 @@ readListedIntents
 readNextLine
 readNextTokens
 readOrchestratorLauncherOptions
-readPendingPersonLines
 readPlanApprovalChallenge
 readPlanApprovalLegacyOffer
 readPlanApprovalLegacyRecoveryChallenge
@@ -1771,7 +1754,6 @@ transposeScopeGridForMapping
 treeGeneration
 turnEndIsOpen
 turnEndMarkerPath
-turnKeyedPersonLine
 turnMarkerStat
 turnMarkersShowConversational
 turnSinceGateShown
@@ -1909,7 +1891,6 @@ writeGuardAgentContext
 writeGuardStoodAside
 writeHookStatusFile
 writeIntentRegistry
-writePendingPersonLines
 writePlanApprovalChallenge
 writePlanApprovalLegacyOffer
 writePlanApprovalLegacyRecoveryChallenge
