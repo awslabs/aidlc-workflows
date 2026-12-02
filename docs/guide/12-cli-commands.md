@@ -1915,9 +1915,9 @@ override instead: the scope's cap applies again and follows later scope
 changes. No override raises a class above the stage's declaration or adds a
 reviewer a stage does not declare.
 Without an override, classic runs one advisory pass per reviewer-bearing stage
-in the gated flow, with the findings presented at the approval gate. Explicit
-autonomous construction is exempt: it retains its single pre-merge reviewer,
-including under classic. Neither the scope cap nor the ceremony switches disable that review.
+in the gated flow, with the findings presented at the approval gate. Reviews of
+Units a swarm builds are exempt: they keep the stage's own class, including
+under classic. Neither the scope cap nor the ceremony switches disable those reviews.
 Updates the `Review Override` field in `aidlc-state.md` and logs a
 `REVIEW_CLASS_CHANGED` audit event. It can be supplied when a workflow is
 created or alongside `--scope`; a same-as-current scope applies the review
@@ -2427,8 +2427,8 @@ their chat (`/aidlc --learnings off <request>`, or before any work exists),
 which records `set by you`. The saved override is committed with the intent
 and survives sessions. An environment kill switch takes precedence without
 overwriting that saved choice. Turning a ceremony off does not uninstall or
-remove hooks, remove required stage gates, or disable the single pre-merge
-reviewer used when you explicitly choose autonomous construction.
+remove hooks, remove required stage gates, or disable the reviews of Units a swarm
+builds.
 
 Turning summary confirmation off removes the person's `Looks correct`
 checkpoint, so it follows the fence rule: the person types
