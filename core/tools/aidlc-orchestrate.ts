@@ -185,7 +185,6 @@ import {
   withAgentNotes,
 } from "./aidlc-directive.ts";
 import {
-  countQuestions,
   docsRoot,
   holdsAnyFile,
   intentDisplayLabel,
@@ -962,6 +961,7 @@ import {
   shownAgainFields,
   shownHere,
   shownOnlyInOtherChats,
+  countQuestions,
 } from "./aidlc-questions.ts";
 import {
   isPlanApprovalBeat,

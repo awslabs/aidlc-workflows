@@ -658,8 +658,12 @@ not in the upstream reference.
      Delivery Planning; story priorities inform that decision.
    - Breakdown approach options (by feature, persona, workflow, domain area,
      or epic)
+   - The story granularity question, always asked, with exactly the choices
+     `A. Coarse` (a few large stories, one per capability), `B. In between`
+     and `C. Fine` (many small stories, one per behaviour) before
+     `X. Other (please specify)`
    - Embedded questions using `[Answer]:` tag format for user input on
-     personas and story granularity
+     personas and the story granularity question
 
 5. **Collect Answers** -- Collect answers following stage-protocol.md section 3
    question flow (collect answers, write back to
@@ -688,6 +692,11 @@ not in the upstream reference.
    - Persona relationships and priority ranking
 
    and `<record>/inception/user-stories/stories.md`:
+   - Right under the title, on a line of its own, the answer to the story
+     granularity question: `**Granularity:** coarse`, `**Granularity:**
+     in-between` or `**Granularity:** fine` (in English whatever the
+     conversation language; left out when the person answered Other). The run
+     report reads this line.
    - User stories in standard format: "As a [persona], I want [goal], so that
      [benefit]"
    - Acceptance criteria for each story

@@ -412,6 +412,8 @@ describe("t409 - usage from before the record existed", () => {
   });
 });
 
+const CODE_GENERATION = { slug: "code-generation", phase: "construction" };
+
 // A questions file with two questions, one answered.
 const TWO_QUESTIONS = "# Questions\n\n## Q1. A?\n\n[Answer]: A\n\n## Q2. B?\n\n[Answer]: \n";
 
@@ -440,7 +442,7 @@ describe("t409 - questions files", () => {
     for (const unit of ["unit-a", "unit-b"]) {
       questionsFile(pd, ["construction", unit, "code-generation"], "code-generation-questions.md");
     }
-    expect(readStageQuestionCounts(recordOf(pd), new Set(["code-generation"]))).toEqual({ "code-generation": 4 });
+    expect(readStageQuestionCounts(recordOf(pd), [CODE_GENERATION])).toEqual({ "code-generation": 4 });
   });
 
   test("skips files it cannot place or read", () => {
@@ -452,13 +454,31 @@ describe("t409 - questions files", () => {
       mkdirSync(join(recordOf(pd), "ideation", STAGE), { recursive: true });
       symlinkSync(real, join(recordOf(pd), "ideation", STAGE, `${STAGE}-questions.md`));
     }
-    const slugs = new Set([STAGE, "feasibility", "scope-definition"]);
-    expect(readStageQuestionCounts(recordOf(pd), slugs)).toEqual({});
+    const stages = [STAGE, "feasibility", "scope-definition"].map((slug) => ({ slug, phase: "ideation" }));
+    expect(readStageQuestionCounts(recordOf(pd), stages)).toEqual({});
   });
 
   test("a record folder that is missing gives no counts and does not throw", () => {
     const { pd } = started();
-    expect(readStageQuestionCounts(join(pd, "nowhere"), new Set([STAGE]))).toEqual({});
+    expect(readStageQuestionCounts(join(pd, "nowhere"), [{ slug: STAGE, phase: "ideation" }])).toEqual({});
+  });
+
+  test("counts a stage's own file only, not a copy kept elsewhere in the record", () => {
+    const { pd } = started();
+    questionsFile(pd, ["ideation", STAGE], `${STAGE}-questions.md`);
+    for (const folder of [["archive", `2026-12-02-${STAGE}`], [".aidlc-engine"], ["run-report"], ["ideation", "elsewhere"], ["inception", STAGE]]) {
+      questionsFile(pd, folder, `${STAGE}-questions.md`);
+    }
+    questionsFile(pd, ["archive", "unit-a", "code-generation"], "code-generation-questions.md");
+    expect(readStageQuestionCounts(recordOf(pd), [{ slug: STAGE, phase: "ideation" }, CODE_GENERATION])).toEqual({ [STAGE]: 2 });
+  });
+
+  test("an approval of a Unit's code plan is not a question", () => {
+    const { pd } = started();
+    const approval = "# Code Generation\n\n## Plan Approval\n\nApprove the plan?\n\n[Answer]: Approve Plan\n";
+    questionsFile(pd, ["construction", "unit-a", "code-generation"], "code-generation-questions.md", approval);
+    questionsFile(pd, ["construction", "unit-b", "code-generation"], "code-generation-questions.md", `${TWO_QUESTIONS}\n${approval}`);
+    expect(readStageQuestionCounts(recordOf(pd), [CODE_GENERATION])).toEqual({ "code-generation": 2 });
   });
 });
 

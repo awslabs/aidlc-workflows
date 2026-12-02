@@ -26,7 +26,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readBoundedRegularFile } from "./aidlc-inline-context.ts";
 import {
-  countQuestions,
   getField,
   loadStageGraph,
   recordDir,
@@ -35,6 +34,7 @@ import {
   writeFileAtomic,
   type StageEntry,
 } from "./aidlc-lib.ts";
+import { countQuestions } from "./aidlc-questions.ts";
 import { auditBlockField, readAuditShardEvents, type AuditShardEvent } from "./aidlc-record-core.ts";
 import {
   fmtTokensCompact,
@@ -97,7 +97,9 @@ export type StoryFigures = {
 // stories again), and a criterion counts only for a story the file has.
 export function storyFigures(text: string): StoryFigures {
   const body = text.replace(/\r\n/g, "\n");
-  const chosen = /^\*\*Granularity:\*\*[ \t]*(coarse|in-between|fine)[ \t]*$/m.exec(body);
+  // On a line of its own, as the stage rule says; a list marker, an indent or a
+  // capital on it is the same answer.
+  const chosen = /^[ \t]*(?:[-*][ \t]+)?\*\*Granularity:\*\*[ \t]*(coarse|in-between|fine)[ \t]*$/im.exec(body);
   const perStory = new Map<string, Set<string>>();
   for (const m of body.matchAll(/\bUS(\d+)\.(\d+)\b/g)) {
     const story = `${m[1]}.${m[2]}`;
@@ -106,7 +108,7 @@ export function storyFigures(text: string): StoryFigures {
   for (const m of body.matchAll(/\bAC(\d+)\.(\d+)\.(\d+)\b/g)) perStory.get(`${m[1]}.${m[2]}`)?.add(m[3]);
   const sizes = [...perStory.values()].map((set) => set.size);
   return {
-    granularity: (chosen?.[1] as StoryGranularity | undefined) ?? null,
+    granularity: (chosen?.[1].toLowerCase() as StoryGranularity | undefined) ?? null,
     stories: perStory.size,
     groups: new Set([...perStory.keys()].map((story) => story.split(".")[0])).size,
     criteria: sizes.reduce((acc, n) => acc + n, 0),
@@ -905,13 +907,16 @@ function stageSection(m: ReportModel): string[] {
 function storiesSection(m: ReportModel): string[] {
   const s = m.input.stories;
   if (s === null || s === undefined) return [];
-  const perStory = s.stories ? `${(s.criteria / s.stories).toFixed(1)} (${s.minCriteria}–${s.maxCriteria})` : "—";
+  // A file with no story id the report can read has stories it cannot count:
+  // a dash, not a zero.
+  const counted = s.stories > 0;
+  const perStory = counted ? `${(s.criteria / s.stories).toFixed(1)} (${s.minCriteria}–${s.maxCriteria})` : "—";
   return [
     "## User stories",
     "",
     ...table(
       ["Granularity chosen", "Stories", "Groups", "Criteria per story"],
-      [[s.granularity ?? "—", String(s.stories), String(s.groups), perStory]],
+      [[s.granularity ?? "—", counted ? String(s.stories) : "—", counted ? String(s.groups) : "—", perStory]],
     ),
   ];
 }
@@ -1216,49 +1221,38 @@ export function readStoryFigures(recordDir: string): StoryFigures | null {
   }
 }
 
-// A stage's questions file sits in the stage's folder, or for a stage walked
-// per Unit in <record>/construction/<unit>/<slug>/: four folders down at most.
-const QUESTIONS_WALK_DEPTH = 5;
-
-// How many questions each stage's questions files hold now, by stage slug,
-// summed over a stage's Units. A file named for no stage in `slugs`, a symlink,
-// and a file or folder that cannot be read add nothing: the report is written
-// from hooks and must not fail on what a record happens to hold.
-export function readStageQuestionCounts(recordDir: string, slugs: ReadonlySet<string>): Record<string, number> {
+// How many questions each stage's questions file holds now, by stage slug. The
+// file is read only where the stage keeps it (stageQuestionsFile in
+// aidlc-lib.ts): <record>/<phase>/<slug>/, and for a Construction stage walked
+// per Unit <record>/construction/<unit>/<slug>/ too, summed over the Units. A
+// copy elsewhere in the record (an archive of a redone stage) is not the
+// stage's file. A symlink and a file or folder that cannot be read add
+// nothing: the report is written from hooks and must not fail on what a record
+// happens to hold.
+export function readStageQuestionCounts(
+  recordDir: string,
+  stages: ReadonlyArray<{ slug: string; phase: string }>,
+): Record<string, number> {
   const counts: Record<string, number> = {};
-  const suffix = "-questions.md";
-  const walk = (dir: string, depth: number): void => {
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
+  let units: string[] = [];
+  try {
+    units = readdirSync(join(recordDir, "construction"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    // No Construction folder: no Unit has a file.
+  }
+  for (const { slug, phase } of stages) {
+    const name = `${slug}-questions.md`;
+    const files = [join(recordDir, phase, slug, name)];
+    if (phase === "construction") for (const unit of units) files.push(join(recordDir, "construction", unit, slug, name));
+    for (const file of files) {
+      const text = readBoundedRegularFile(file, RECORD_FILE_MAX_BYTES);
+      const total = text === null ? 0 : countQuestions(text, { approvals: false }).total;
+      if (total > 0) counts[slug] = (counts[slug] ?? 0) + total;
     }
-    for (const entry of entries) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (depth < QUESTIONS_WALK_DEPTH) walk(path, depth + 1);
-        continue;
-      }
-      if (!entry.isFile() || !entry.name.endsWith(suffix)) continue;
-      const slug = entry.name.slice(0, -suffix.length);
-      if (!slugs.has(slug)) continue;
-      try {
-        const text = readBoundedRegularFile(path, RECORD_FILE_MAX_BYTES);
-        const total = text === null ? 0 : countQuestions(text).total;
-        if (total > 0) counts[slug] = (counts[slug] ?? 0) + total;
-      } catch {
-        // Unreadable: this file adds nothing.
-      }
-    }
-  };
-  walk(recordDir, 1);
+  }
   return counts;
-}
-
-export function collectRunReportInput(projectDir: string, sessionId?: string): RunReportInput | null {
-  const run = runRecord(projectDir, sessionId);
-  return run === null ? null : inputFor(projectDir, run, sessionId);
 }
 
 function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunReportInput {
@@ -1278,7 +1272,7 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
     graph,
     usage: usage?.usage ?? null,
     preRecord: usage === null ? null : preRecordUsage(projectDir, sessionId),
-    questions: readStageQuestionCounts(run.dir, new Set(graph.map((s) => s.slug))),
+    questions: readStageQuestionCounts(run.dir, graph),
     stories: readStoryFigures(run.dir),
   };
 }

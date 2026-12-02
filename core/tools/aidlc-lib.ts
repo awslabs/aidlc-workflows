@@ -30517,25 +30517,6 @@ export function stageQuestionsFile(projectDir: string, phase: string, slug: stri
   return join(dir, `${slug}-questions.md`);
 }
 
-// What a questions file asks: its `[Answer]:` lines outside the Consolidated
-// Summary Confirmation (an approval, not a question), and how many hold an
-// answer. The status line and the run report both count through here, so they
-// cannot disagree on what a question is.
-export function countQuestions(text: string): { total: number; answered: number } {
-  let total = 0;
-  let answered = 0;
-  for (const section of text.replace(/\r\n/g, "\n").split(/^(?=## )/m)) {
-    if (/^## [^\n]*summary confirmation/i.test(section)) continue;
-    for (const line of section.split("\n")) {
-      const match = /^\[Answer\]:[ \t]*(.*)$/.exec(line);
-      if (match === null) continue;
-      total++;
-      if (/[^\s_]/.test(match[1])) answered++;
-    }
-  }
-  return { total, answered };
-}
-
 // Relative diary path recorded on a runtime-graph row — forward slashes
 // regardless of host OS so the schema stays portable across worktrees. Mirrors
 // the engine's memoryPathFor. `recordPrefix` is the relative per-intent record

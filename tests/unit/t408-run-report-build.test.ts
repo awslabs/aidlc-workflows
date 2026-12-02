@@ -698,9 +698,15 @@ describe("t408 user stories", () => {
     expect(buildRunReport(questionsInput({ view: "host", stories: storyFigures(STORIES) }))).toContain("## User stories");
   });
 
-  test("a granularity with no story yet shows dashes for what is not there", () => {
-    const out = buildRunReport(questionsInput({ stories: storyFigures("# User Stories\n\n**Granularity:** coarse\n") }));
-    expect(out).toContain("| coarse | 0 | 0 | — |");
+  test("a file with no story id it can read shows dashes, never zeros", () => {
+    const out = buildRunReport(questionsInput({ stories: storyFigures("# User Stories\n\n**Granularity:** coarse\n\n## Story 1\n") }));
+    expect(out).toContain("| coarse | — | — | — |");
+  });
+
+  test("reads the granularity line as a list item or with a capital too", () => {
+    expect(storyFigures("# User Stories\n- **Granularity:** fine\n").granularity).toBe("fine");
+    expect(storyFigures("# User Stories\n  **Granularity:** In-Between\n").granularity).toBe("in-between");
+    expect(storyFigures("# User Stories\n* **Granularity:** COARSE\n").granularity).toBe("coarse");
   });
 
   test("no stories.md means no section", () => {
