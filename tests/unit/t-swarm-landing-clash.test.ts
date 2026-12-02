@@ -18,7 +18,9 @@
 // landing says that change is gone instead, with the way to see it and undo the
 // landing. A Unit with nothing to change
 // lands with no commit and the batch goes on; settled by hand to what main
-// already has, it names no commit to undo.
+// already has, it names no commit to undo. Under relaxed or off the batch's
+// checkpoint then records the files a landing settled by hand as kept without
+// saying them again: the landing's own line said them.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -468,6 +470,85 @@ describe("under Continue automatically, a landing settled by hand is said in the
     const { out } = settled(pd);
     expect(out.notices).toEqual(["Landed Unit beta with src/shared.ts settled by hand against what was already on main."]);
     expect(pendingPersonLines(pd, CHAT).lines).toEqual([]);
+  });
+});
+
+// Under relaxed or off the batch check keeps each Unit's files that changed after the batch was checked, with one
+// line each. Where every file a Unit's line names is one the landing settled by hand here, the landing's own line
+// said them: the row is written and the line is not said again. A teammate's clone, which heard no landing line,
+// still hears it (t-swarm-batch-approval-on-clone), and a line that also names a file nobody settled is said whole.
+describe("after a landing settled by hand, the batch does not say again the files it settled", () => {
+  const LANDED = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
+  const kept = (unit: string, files = "src/shared.ts") =>
+    `Files from the ${unit} Unit changed after its batch was checked: ${files}. Kept them.`;
+  function underPolicy(pd: string, policy: string): void {
+    const path = seededStateFile(pd);
+    writeFileSync(path, readFileSync(path, "utf-8").replace(/^- \*\*Change Control\*\*: .*$/m, `- **Guard Policy**: ${policy} (set by you)`));
+  }
+  // beta clashes with alpha; both sides are combined in the main checkout and the same merge lands it.
+  function settleBeta(pd: string, code = pd): { commit_sha: string; notices?: string[] } {
+    expect(landInChat(pd, "beta").code).toBe(1);
+    writeFileSync(join(code, "src", "shared.ts"), COMBINED);
+    git(code, ["add", "src/shared.ts"]);
+    const landed = landInChat(pd, "beta");
+    expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
+    return JSON.parse(landed.out) as { commit_sha: string; notices?: string[] };
+  }
+  function batch(pd: string, action: string, extra: string[] = []) {
+    const r = Bun.spawnSync([process.execPath, join(AIDLC_SRC, "tools", "aidlc-bolt.ts"),
+      "swarm-checkpoint", "--action", action, "--batch", "1", "--units", "alpha,beta", ...extra, "--project-dir", pd,
+    ], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), cwd: pd, env: inChat(pd), stdout: "pipe", stderr: "pipe",
+    });
+    expect(r.exitCode, `${r.stdout}\n${r.stderr}`).toBe(0);
+    return JSON.parse(r.stdout.toString().trim()) as { ready: boolean; approved: boolean; notices?: string[] };
+  }
+  const keptRows = (pd: string) => readAuditShardEvents(pd)
+    .filter((row) => row.event === "CHANGE_ACCEPTED" && auditBlockField(row.block, "Checkpoint") === "swarm-batch")
+    .map((row) => [auditBlockField(row.block, "Unit"), auditBlockField(row.block, "Details")]);
+
+  test.each(["relaxed", "off"])("%s: the landing says the file once, and the batch question writes each Unit's row and says nothing more", (policy) => {
+    const pd = clashed();
+    underPolicy(pd, policy);
+    expect(settleBeta(pd).notices).toEqual([LANDED]);
+    const question = batch(pd, "ask", ["--session", CHAT]);
+    expect(question.ready).toBe(true);
+    expect(question.notices).toBeUndefined();
+    expect(keptRows(pd)).toEqual([["alpha", kept("alpha")], ["beta", kept("beta")]]);
+    personWrites(pd, "Approve");
+    const approved = batch(pd, "approve", ["--session", CHAT, "--user-input", "Approve"]);
+    expect(approved.approved).toBe(true);
+    expect(approved.notices).toBeUndefined();
+  });
+
+  test("a Unit's line that also names a file nobody settled is said whole, and only that line", () => {
+    const pd = clashed();
+    underPolicy(pd, "off");
+    settleBeta(pd);
+    writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 9;\n");
+    expect(batch(pd, "ask", ["--session", CHAT]).notices).toEqual([kept("alpha", "src/alpha.ts, src/shared.ts")]);
+    expect(keptRows(pd)).toEqual([["alpha", kept("alpha", "src/alpha.ts, src/shared.ts")], ["beta", kept("beta")]]);
+  });
+
+  test("under Continue automatically, the batch the agent approves keeps only the landing's line for the reply", () => {
+    const pd = clashed("src/shared.ts", "main", undefined, null, true);
+    underPolicy(pd, "off");
+    const sha = settleBeta(pd).commit_sha.slice(0, 12);
+    const approved = batch(pd, "approve");
+    expect(approved.approved).toBe(true);
+    expect(approved.notices).toBeUndefined();
+    expect(pendingPersonLines(pd, CHAT).lines).toEqual([
+      `${LANDED} \`git show ${sha} -- src/shared.ts\` shows how, and \`git revert ${sha}\` undoes the landing.`,
+    ]);
+    expect(keptRows(pd)).toEqual([["alpha", kept("alpha")], ["beta", kept("beta")]]);
+  });
+
+  test("in a workspace of several repositories, the file is named with its repository and not said again", () => {
+    const pd = clashed("src/shared.ts", "main", undefined, "repo-a");
+    underPolicy(pd, "off");
+    settleBeta(pd, join(pd, "repo-a"));
+    expect(batch(pd, "ask", ["--session", CHAT]).notices).toBeUndefined();
+    expect(keptRows(pd)).toEqual([["alpha", kept("alpha", "repo-a/src/shared.ts")], ["beta", kept("beta", "repo-a/src/shared.ts")]]);
   });
 });
 
