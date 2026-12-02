@@ -242,6 +242,32 @@ describe("the push of a Unit's branch early to the person's fork", () => {
       "No push of refunds to a fork was offered or asked for, so nothing was pushed.");
   });
 
+  // A first run that stops before anything is pushed leaves their word for the same message run again.
+  test("asked in their own words, the fork refuses the first push: the same message run again pushes, and its one row is written by that run", () => {
+    const { alice, fork } = forked();
+    const chat = personsChat("t-unit-to-fork-words-rerun");
+    const words = "push my refunds branch to my fork";
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-to-fork-words-rerun", prompt: words }).status).toBe(0);
+    const rows = (): string[] => readAuditShardEvents(alice)
+      .filter((row) => row.event === "QUESTION_ANSWERED" && auditBlockField(row.block, "Question Type") === "unit-to-fork")
+      .map((row) => String(auditBlockField(row.block, "Answer")));
+    const refuses = join(fork, "hooks", "pre-receive");
+    writeFileSync(refuses, "#!/bin/sh\necho 'pushes are paused' >&2\nexit 1\n");
+    chmodSync(refuses, 0o755);
+    const stopped = run(UNIT, ["push", "--to-fork"], alice, chat);
+    expect(String(stopped.json?.error)).toStartWith("The push of refunds to origin in checkout-api was refused: ");
+    expect(rows()).toEqual([]);
+    writeFileSync(refuses, "#!/bin/sh\nexit 0\n");
+    const again = run(UNIT, ["push", "--to-fork"], alice, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(String(again.json?.notice)).toStartWith("Pushed branch refunds to origin in checkout-api. It starts from upstream/main");
+    expect(onFork(fork)).toBe(0);
+    expect(rows()).toEqual([words]);
+    expect(String(run(UNIT, ["push", "--to-fork"], alice, chat).json?.notice)).toBe(
+      "No push of refunds to a fork was offered or asked for, so nothing was pushed.");
+    expect(rows()).toEqual([words]);
+  });
+
   test("asked or offered with that repository not cloned here: said, with the way on", () => {
     const { alice } = refundsTakenInClone((alice) => {
       renameSync(join(alice, "checkout-api"), join(alice, "..", "checkout-api-elsewhere"));

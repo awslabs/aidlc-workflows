@@ -1065,19 +1065,33 @@ clash left under way for them (`--merge-main` again finishes it, and so does a
 plain `unit push` once nothing is left to resolve, with git's own merge message
 or the one given to that push, while that push's mark is kept; `--undo-merge` takes it back out on their word),
 then a plain push; nothing of the Unit's is
-committed, sent to its record or written in its audit. When a take's record
+committed, sent to its record or written in its audit. After that offer, each
+step that is not a question carries `board_note` (`mainMovedNote`, one builder)
+with that command and `--undo-merge`. Over a teammate's own build that is over
+and pushed, each step, a question's too, carries `unit push --merge-main`
+whether or not the offer was put, and `unit push --to-fork` only where the
+clone of the record's repository has the fork that command pushes to
+(`forkPlaceOf`, read from the clone alone, nothing looked for or written);
+`--undo-merge` comes with them only once the offer was put. A build whose push
+was put off, whose result its record's repository did not take, or that was
+turned down or sent
+back is not over: it gets the merge command only after the offer, as above, and
+never the fork's; the note's look at a turn-down writes nothing. When a take's record
 write was refused for want of access (never a host rule on the record's refs
 alone) and the person's clone of that record's repository has one remote not at
 the plan's address (`forkPlaceOf`), the take keeps an engine mark that the fork
 offer is due; the next step drafts the empty commit's message (its own file,
 `unit-fork-message-<record>.txt`) and is then `ask_type: unit-to-fork` once,
 never in an unattended run, the fork's address printed with no user name or
-token. Putting it is what lets `unit push --to-fork` act (`pushToFork`): the
+token. Putting it, or the person's own ask for it in their words
+(`ownTurnFor`), is what lets `unit push --to-fork` act (`pushToFork`): the
 plan's main fetched with the person's git, the Unit's branch made from it with
 `--no-track`, one empty commit only where the branch has none of its own, and
-`git push -u` to the fork; no audit row is written, and an engine mark named
-with the head it pushed lets a later `--replace` lease on it (`lastPushedHeads`)
-while no `UNIT_PUSHED` row exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
+`git push -u` to the fork. On the offer no audit row is written; on their own
+ask, the one `QUESTION_ANSWERED` row of their word (`unit-to-fork`) is written
+once the push is made. An engine mark named with the head it pushed lets a
+later `--replace` lease on it (`lastPushedHeads`) while no `UNIT_PUSHED` row
+exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
 makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
 answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
 it; an unattended run puts none), with `amend_command` for the person's words and the
