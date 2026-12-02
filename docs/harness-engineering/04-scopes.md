@@ -42,7 +42,7 @@ The scope frontmatter fields are:
 | `name` | Yes | The scope name. Core files use `aidlc-<name>.md`; plugin scope files use a stem equal to `name`. |
 | `depth` | Yes | The default detail level — `Minimal`, `Standard`, or `Comprehensive`. |
 | `testStrategy` | No | Overrides test volume independent of depth. Defaults to matching `depth`. |
-| `review_cap` | No | Maximum review class under this scope: `adversarial`, `advisory`, or `none`. Absence means no scope-level lowering. A cap can lower but never raise a stage's `review_class`; a per-work `--review` level replaces the cap for that piece of work; autonomous swarm reviews retain the stage's declared class. |
+| `review_cap` | No | Maximum review class under this scope: `adversarial`, `advisory`, or `none`. Absence means no scope-level lowering. A cap can lower but never raise a stage's `review_class`; a per-work `--review` level replaces the cap for that piece of work; swarm reviews retain the stage's declared class. |
 | `keywords` | No | Hint words the agent reads when it proposes a plan for `/aidlc <freeform text>` (no tool matches them). Flat string lists may use block (`- item`) or flow (`[item, item]`) form; an empty list opts out. |
 | `description` | No | The one-liner rendered in `/aidlc --help`. (The compiled scope table in `tables.md`, beside the orchestrator skill, shows only Scope / Depth / TestStrategy / EXECUTE / Total, leaving the description out.) |
 | `skeleton` | No | `on` opts the scope into the walking-skeleton ceremony when practices are scope-dependent; `off` or absence opts out. |
@@ -68,7 +68,7 @@ express declares all four of those off, poc declares plan approval off and the
 other three on, and the other seven declare those four on; `collaborators` is
 on only on `enterprise` and off on every other scope. Classic's gated flow also
 caps reviews to one advisory pass and disables walking-skeleton ceremony, while
-explicit autonomy keeps the single pre-merge review.
+reviews of Units a swarm builds keep the stage's own class.
 
 Express turns sensors, learnings, and summary confirmation off; override them
 per intent with [`/aidlc --sensors on|off`](../guide/12-cli-commands.md#aidlc-sensors-learnings-summary-confirmation-ceremony-controls),

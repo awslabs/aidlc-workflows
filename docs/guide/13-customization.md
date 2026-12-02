@@ -284,8 +284,8 @@ for where it is set.
 Apart from plan approval, which is the approval it names, these switches do
 not remove approval gates, human-turn authority, audit, or team cross-unit
 write protection. Classic turns off
-walking-skeleton ceremony and caps gated-flow reviews at advisory; explicit autonomy retains
-the single pre-merge review.
+walking-skeleton ceremony and caps gated-flow reviews at advisory; reviews of Units a swarm
+builds keep the stage's own class.
 
 An isolated `--single` attempt uses its selected scope's policy rather than
 the main intent's ceremony overrides. That scope is recorded on the synthetic
