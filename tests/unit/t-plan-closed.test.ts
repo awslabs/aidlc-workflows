@@ -13,7 +13,8 @@
 // unarchive or a step back opens it again, said once; a write the plan's
 // repository did not take, or one that waits on the lead's question about a
 // change this computer did not write, goes at a later step in the workspace,
-// whichever work its chat is on, and the answer is kept for the closed work. A
+// whichever work its chat is on, and the answer is kept for the closed work;
+// after Not now, or in an unattended run, the step says the change waits. A
 // close another computer wrote is never undone by a state this one has not caught
 // up with. The archive of such work goes through with teams' Units under way and
 // names them; main's own team flow keeps its refusal. A team building a Unit
@@ -34,6 +35,7 @@ import {
   git,
   HOME_RECORD,
   homeState,
+  hook,
   makeHome,
   makePlanHome,
   next,
@@ -335,8 +337,8 @@ describe("the plan's end, written at the lead's own steps", () => {
     const chat = anotherWork(home.dir, "lead-on-another");
     const ask = personsNext(home.dir, chat, "lead-on-another");
     expect(ask.ask_type, JSON.stringify(ask).slice(0, 800)).toBe("lead-plan-change");
-    expect(String(ask.question)).toStartWith("The plan of fixture in checkout-api has a change this checkout did not write, by lead, ");
-    expect(String(ask.question)).toEndWith(`Its commit says "refunds signed off". Keep it on the plan?`);
+    expect(String(ask.question)).toStartWith("The plan of fixture in checkout-api has a change that was not made here: lead, ");
+    expect(String(ask.question)).toEndWith(`, "refunds signed off". Keep that change?`);
     const keep = ((ask.choices ?? []) as Array<{ label: string; command: string }>).find((choice) => choice.label === "Keep it")!;
     const tip = /--tip ([0-9a-f]+)/.exec(keep.command)![1];
     expect(run(UNIT, ["plan-change", "keep", "--tip", tip], home.dir, chat).status).toBe(0);
@@ -350,6 +352,41 @@ describe("the plan's end, written at the lead's own steps", () => {
     const after = personsNext(home.dir, chat, "lead-on-another");
     expect(said(after), JSON.stringify(after).slice(0, 800)).toContain(CLOSED_LINE);
     expect(planAt(host, home.id8)).toMatchObject({ settings: { note: "theirs" }, closed: expect.any(Object) });
+  });
+
+  test("a change this computer did not write when the work finishes: asked once, with Not now; after Not now, and in an unattended run, the step says it waits, never the question", () => {
+    const WAITS = "The plan in checkout-api has a change that was not made here. Keep that change or take it out? Your own plan updates wait until you decide.";
+    const finishedWithAChange = (): { home: ReturnType<typeof makePlanHome>; host: string } => {
+      const home = makePlanHome();
+      const host = home.hosts["checkout-api"];
+      planOnHost(host, home.id8, "a note", (plan) => {
+        plan.settings = { ...(plan.settings as Record<string, unknown>), note: "theirs" };
+      });
+      finishes(home.dir);
+      // The finished work stands at its last stage, as the finish leaves it.
+      const path = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, "aidlc-state.md");
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/^- \*\*Current Stage\*\*: .*$/m, "- **Current Stage**: build-and-test"));
+      return { home, host };
+    };
+    {
+      const { home, host } = finishedWithAChange();
+      const chat = personsChat("lead-finish");
+      const ask = personsNext(home.dir, chat, "lead-finish");
+      expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("lead-plan-change");
+      expect(labels(ask)).toEqual(["Keep it", "Take it out", "Not now"]);
+      expect(hook(home.dir, chat, { hook_event_name: "UserPromptSubmit", session_id: "lead-finish", prompt: "not now" }).status).toBe(0);
+      const after = next(home.dir, chat);
+      expect(after.ask_type, JSON.stringify(after).slice(0, 600)).not.toBe("lead-plan-change");
+      expect(said(after), JSON.stringify(after).slice(0, 600)).toContain(WAITS);
+      expect(JSON.stringify(next(home.dir, chat))).not.toContain(WAITS);
+      expect(planAt(host, home.id8).closed).toBeUndefined();
+    }
+    {
+      const { home } = finishedWithAChange();
+      const step = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "lead-unattended", AIDLC_UNATTENDED: "1" });
+      expect(step.ask_type, JSON.stringify(step).slice(0, 600)).not.toBe("lead-plan-change");
+      expect(said(step), JSON.stringify(step).slice(0, 600)).toContain(WAITS);
+    }
   });
 
   test("a close another computer of the lead's wrote is never taken off by one whose work still runs, asked about or kept, at any number of looks", () => {
@@ -539,8 +576,8 @@ describe("the archive while teams have Units under way", () => {
       plan.settings = { ...(plan.settings as Record<string, unknown>), note: "theirs" };
     });
     const waits = ARCHIVE(asked.home.dir);
-    expect(lines(waits.out).at(-1)).toEndWith("The plan does not say closed yet (it has a change this checkout did not write, which the next step " +
-      "asks you about): the next step in this workspace tries again.");
+    expect(lines(waits.out).at(-1)).toEndWith("The plan does not say closed yet: it has a change that was not made here, and your own plan " +
+      "updates wait until you decide. The next step in this workspace tries again.");
   });
 
   test("records that could not be read: from this computer's earlier read where it has one, else said in git's words", () => {

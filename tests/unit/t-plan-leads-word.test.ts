@@ -8,7 +8,10 @@
 // that does not answer keeps only its own Units as last read. A merge written
 // on the plan is said to its builder once. A change on the plan this computer
 // did not write is asked about before the lead's next word goes on it, and a
-// computer with no baseline carries on from the plan as it stands.
+// computer with no baseline carries on from the plan as it stands. Not now is
+// an answer: the board and status say the change waits, a later chat's board
+// offers it once, and an unattended run is not asked. A change on top of one
+// the lead said to take out is asked about on its own.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -393,6 +396,40 @@ function leadsLaptop(home: { dir: string; remote: string }): string {
 const notices = (step: Record<string, unknown>): string[] => (step.change_notices ?? []) as string[];
 const tipOf = (command: string): string => /--tip ([0-9a-f]+)/.exec(command)![1];
 
+// The question's choices and the line while it waits, in their decided words.
+const KEEP = "The plan stays as it is, and your next updates go on top.";
+const TAKE_OUT = "I'll undo it the next time I update the plan, as a new commit, so it stays in the history.";
+const NOT_NOW = "Leave it for now. Your own plan updates wait until you decide.";
+const WAITS = "The plan in checkout-api has a change that was not made here. Keep that change or take it out? Your own plan updates wait until you decide.";
+const QUESTION = /^The plan of \S+ in checkout-api has a change that was not made here: lead-laptop, \d{1,2} [A-Z][a-z]{2}, "refunds turned down in billing"\. Keep that change\?$/;
+const choicesOf = (step: Record<string, unknown>): string[][] =>
+  ((step.choices ?? []) as Array<{ label: string; detail?: string }>).map((choice) => [choice.label, choice.detail ?? ""]);
+const commandOf = (step: Record<string, unknown>, label: string): string =>
+  ((step.choices ?? []) as Array<{ label: string; command?: string }>).find((choice) => choice.label === label)?.command ?? "";
+type Offer = { question: string; choices: Array<{ label: string; detail?: string; command?: string }> };
+const planOffers = (step: Record<string, unknown>): Offer[] => ((step.offers ?? []) as Offer[]).filter((offer) => offer.question.includes("not made here"));
+const lastLine = (step: Record<string, unknown>): string => String(step.narration ?? "").split("\n").at(-1) ?? "";
+const planTip = (home: { id8: string; hosts: Record<string, string> }): string => git(home.hosts["checkout-api"], ["rev-parse", planRefOf(home.id8)]);
+// The lead's message through Claude Code's prompt hook, and their pick in its question box through the hook after AskUserQuestion.
+const says = (dir: string, chat: string, words: string): void => {
+  const said = hookRun(dir, personsChat(chat), { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: words });
+  expect(said.status, said.out).toBe(0);
+};
+const picks = (dir: string, chat: string, ask: Record<string, unknown>, label: string): void => {
+  const questions = [{
+    question: String(ask.question), header: "Plan", multiSelect: false,
+    options: ((ask.choices ?? []) as Array<{ label: string; detail?: string }>).map((choice) => ({ label: choice.label, description: choice.detail ?? "" })),
+  }];
+  const r = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+    cwd: dir, encoding: "utf-8", env: { ...personsChat(chat), CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir },
+    input: JSON.stringify({
+      cwd: dir, session_id: chat, hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions }, tool_response: { questions, answers: { [String(ask.question)]: label } },
+    }),
+  });
+  expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+};
+
 describe("a change on the plan this computer did not write", () => {
   // A team's push, the lead's look, and the lead's other computer that turns refunds down.
   function changedOnTheLaptop() {
@@ -415,11 +452,9 @@ describe("a change on the plan this computer did not write", () => {
     const { home } = changedOnTheLaptop();
     const ask = next(home.dir);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("lead-plan-change");
-    expect(String(ask.question)).toMatch(
-      /^The plan of \S+ in checkout-api has a change this checkout did not write, by lead-laptop, \d{1,2} [A-Z][a-z]{2}\. Its commit says "refunds turned down in billing"\. Keep it on the plan\?$/,
-    );
+    expect(String(ask.question)).toMatch(QUESTION);
     const choices = ask.choices as Array<{ label: string; detail: string; command: string }>;
-    expect(choices.map((choice) => choice.label)).toEqual(["Keep it", "Take it out"]);
+    expect(choices.map((choice) => choice.label)).toEqual(["Keep it", "Take it out", "Not now"]);
     // Until the lead answers, their project reads the lead's word as this computer last had it.
     const board = (): string => run(ORCH, ["team-board"], home.dir).out;
     expect(board()).not.toContain("turned down in billing");
@@ -437,7 +472,9 @@ describe("a change on the plan this computer did not write", () => {
     expect(next(home.dir).ask_type).toBe("lead-plan-change");
     const early = run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir);
     expect(early.status).not.toBe(0);
-    expect(String(early.json?.error)).toStartWith("Before I write refunds's sign-off: The plan of ");
+    expect(String(early.json?.error)).toMatch(new RegExp(`^Before I write refunds's sign-off: ${QUESTION.source.slice(1)}`));
+    // A word the lead asked for is the step here: its two answers, and no Not now.
+    expect((early.json?.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual(["Keep it", "Take it out"]);
     expect(early.json?.ask_type).toBe("lead-plan-change");
     expect(String(early.json?.after_answer)).toContain("sign-off refunds");
     const out = (early.json?.choices as Array<{ label: string; command: string }>).find((choice) => choice.label === "Take it out")!;
@@ -455,7 +492,7 @@ describe("a change on the plan this computer did not write", () => {
     notAPlanAt(hosts["checkout-api"], home.id8, true);
     const shared = run(UNIT, ["share", "--plan"], home.dir);
     expect(shared.status).not.toBe(0);
-    expect(String(shared.json?.error)).toMatch(/^The plan of \S+ in checkout-api has a change this checkout did not write, by lead-laptop, /);
+    expect(String(shared.json?.error)).toMatch(/^The plan of \S+ in checkout-api has a change that was not made here: lead-laptop, /);
     expect(shared.json?.ask_type).toBe("lead-plan-change");
     expect(String(shared.json?.after_answer)).toContain("share --plan");
     const keep = (shared.json?.choices as Array<{ label: string; command: string }>)[0];
@@ -470,11 +507,11 @@ describe("a change on the plan this computer did not write", () => {
     expect(run(UNIT, ["merged", "refunds", "--repo", "checkout-api", "--person-words", "merged by hand"], laptop).status).toBe(0);
     const ask = next(home.dir);
     const lines = String(ask.question).split("\n");
-    expect(lines[0]).toMatch(/^The plan of \S+ in checkout-api has 2 changes this checkout did not write:$/);
-    expect(lines[1]).toMatch(/^lead-laptop, \d{1,2} [A-Z][a-z]{2}\. Its commit says "refunds turned down in billing"\.$/);
-    expect(lines[2]).toMatch(/^lead-laptop, \d{1,2} [A-Z][a-z]{2}\. Its commit says "checkout-api counted merged for refunds"\.$/);
-    expect(lines.at(-1)).toBe("Keep them on the plan?");
-    expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual(["Keep them", "Take them out"]);
+    expect(lines[0]).toMatch(/^The plan of \S+ in checkout-api has 2 changes that were not made here:$/);
+    expect(lines[1]).toMatch(/^- lead-laptop, \d{1,2} [A-Z][a-z]{2}, "refunds turned down in billing"$/);
+    expect(lines[2]).toMatch(/^- lead-laptop, \d{1,2} [A-Z][a-z]{2}, "checkout-api counted merged for refunds"$/);
+    expect(lines.at(-1)).toBe("Keep them?");
+    expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual(["Keep them", "Take them out", "Not now"]);
   });
 
   test("a history put in place of the one this computer wrote is asked about, never carried on from", () => {
@@ -485,7 +522,7 @@ describe("a change on the plan this computer did not write", () => {
     const ask = next(home.dir);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("lead-plan-change");
     expect(String(ask.question)).toMatch(
-      /^The plan of \S+ in checkout-api has a change this checkout did not write, by someone, \d{1,2} [A-Z][a-z]{2}\. Its commit says "refunds signed off"\. Keep it on the plan\?$/,
+      /^The plan of \S+ in checkout-api has a change that was not made here: someone, \d{1,2} [A-Z][a-z]{2}, "refunds signed off"\. Keep that change\?$/,
     );
     expect(JSON.stringify(ask)).not.toContain("This computer carries on from it.");
   });
@@ -557,6 +594,89 @@ describe("a change on the plan this computer did not write", () => {
     expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
     const plan = JSON.parse(git(home.hosts["checkout-api"], ["show", `${planRefOf(home.id8)}:plan.json`])) as { settings: Record<string, string> };
     expect(plan.settings["Lead Sign-off"]).toBe("on");
+  });
+
+  // Not now, typed in the lead's own words or picked in the question box, is their answer: the question is not put
+  // again, the board says it waits, and a later chat's board offers it once.
+  for (const how of ["typed", "picked"] as const) {
+    test(`Not now ${how}: not asked again, the board and status say it waits, a later chat offers it once with each choice's detail, and nothing goes on the plan until Keep`, () => {
+      const { home, alice } = changedOnTheLaptop();
+      const chat = `t-plan-change-not-now-${how}`;
+      says(home.dir, chat, "/aidlc");
+      const ask = next(home.dir, personsChat(chat));
+      expect(ask.ask_type, JSON.stringify(ask)).toBe("lead-plan-change");
+      expect(String(ask.question)).toMatch(QUESTION);
+      expect(choicesOf(ask)).toEqual([["Keep it", KEEP], ["Take it out", TAKE_OUT], ["Not now", NOT_NOW]]);
+      const tip = planTip(home);
+      if (how === "typed") says(home.dir, chat, "later");
+      else picks(home.dir, chat, ask, "Not now");
+      for (let step = 1; step <= 2; step++) {
+        const board = next(home.dir, personsChat(chat));
+        expect([board.kind, lastLine(board), planOffers(board)], JSON.stringify(board)).toEqual(["print", WAITS, []]);
+      }
+      expect(run(ORCH, ["team-board"], home.dir).out).toContain(WAITS);
+      expect(run(UTILITY, ["status"], home.dir, personsChat(chat)).out).toContain(WAITS);
+      expect(run(UTILITY, ["status"], alice).out).not.toContain("not made here");
+      const later = `${chat}-later`;
+      says(home.dir, later, "/aidlc");
+      const offered = planOffers(next(home.dir, personsChat(later)));
+      expect(offered.map((offer) => [offer.question, offer.choices.map((choice) => [choice.label, choice.detail])]))
+        .toEqual([[String(ask.question), [["Keep it", KEEP], ["Take it out", TAKE_OUT], ["Not now", NOT_NOW]]]]);
+      expect(planOffers(next(home.dir, personsChat(later)))).toEqual([]);
+      expect(planTip(home)).toBe(tip);
+      expect(run(UNIT, ["plan-change", "keep", "--tip", tipOf(offered[0].choices[0].command ?? "")], home.dir).status).toBe(0);
+      expect(String(next(home.dir, personsChat(later)).narration)).not.toContain("not made here");
+      expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+      const plan = JSON.parse(git(home.hosts["checkout-api"], ["show", `${planRefOf(home.id8)}:plan.json`])) as { settings: Record<string, string> };
+      expect(plan.settings["Lead Sign-off"]).toBe("on");
+      expect(planWordAt(home, "refunds")).toMatchObject({ turned_down: { words: "from the laptop" } });
+    });
+  }
+
+  // A newer change from the laptop on top of one the lead said to take out, before any word of theirs is written.
+  function newerOverTakenOut() {
+    const { home, laptop } = changedOnTheLaptop();
+    expect(run(UNIT, ["plan-change", "take-out", "--tip", tipOf(commandOf(next(home.dir), "Take it out"))], home.dir).status).toBe(0);
+    expect(run(UNIT, ["merged", "refunds", "--repo", "checkout-api", "--person-words", "merged by hand"], laptop).status).toBe(0);
+    return { home, newer: next(home.dir) };
+  }
+
+  test("Take it out, then a newer change: the newer is asked alone, its Keep says the one taken out stays too, and Take it out of it puts the plan back under both", () => {
+    const { home, newer } = newerOverTakenOut();
+    expect(String(newer.question), JSON.stringify(newer)).toMatch(
+      /^The plan of \S+ in checkout-api has a change that was not made here: lead-laptop, \d{1,2} [A-Z][a-z]{2}, "checkout-api counted merged for refunds"\. Keep that change\?$/,
+    );
+    expect(choicesOf(newer)[0]).toEqual(["Keep it", `${KEEP} The change you said to take out stays in the plan too.`]);
+    expect(run(UNIT, ["plan-change", "take-out", "--tip", tipOf(commandOf(newer, "Take it out"))], home.dir).status).toBe(0);
+    const signed = run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir);
+    expect(signed.status, signed.out).toBe(0);
+    expect(String(signed.json?.notice)).toEndWith("The plan in checkout-api is back as you last had it. The 2 changes stay in its history.");
+    const word = planWordAt(home, "refunds") as Record<string, unknown>;
+    expect([word.turned_down, word.said_merged]).toEqual([undefined, undefined]);
+    expect(word.signoff).toMatchObject({ words: "looks right" });
+  });
+
+  test("Keep of a newer change over one said to take out keeps both, and the lead's next word goes on top", () => {
+    const { home, newer } = newerOverTakenOut();
+    expect(run(UNIT, ["plan-change", "keep", "--tip", tipOf(commandOf(newer, "Keep it"))], home.dir).status).toBe(0);
+    const signed = run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir);
+    expect(signed.status, signed.out).toBe(0);
+    expect(String(signed.json?.notice)).not.toContain("is back as you last had it");
+    expect(planWordAt(home, "refunds")).toMatchObject({
+      turned_down: { words: "from the laptop" }, said_merged: [{ repo: "checkout-api" }], signoff: { words: "looks right" },
+    });
+  });
+
+  test("an unattended run is not asked: its board says it waits, offers it, and its note names both answers until one is given", () => {
+    const { home } = changedOnTheLaptop();
+    const unattended = { ...ENV, AIDLC_SESSION_OVERRIDE: "t-plan-change-unattended", AIDLC_UNATTENDED: "1" };
+    const board = next(home.dir, unattended);
+    expect([board.kind, lastLine(board), planOffers(board).length], JSON.stringify(board)).toEqual(["print", WAITS, 1]);
+    const tip = planTip(home);
+    expect(String(board.board_note)).toContain(`plan-change keep --tip ${tip}\` to keep it or \``);
+    expect(String(board.board_note)).toContain(`plan-change take-out --tip ${tip}\` to take it out.`);
+    expect(run(UNIT, ["plan-change", "keep", "--tip", tip], home.dir).status).toBe(0);
+    expect(String(next(home.dir, unattended).board_note)).not.toContain("plan-change");
   });
 });
 
@@ -743,7 +863,7 @@ describe("a plan moved to another repository, at the lead's other computers", ()
   test("a change the moving computer made before the move is asked about alone", () => {
     const { ask } = changedThenMoved();
     expect(ask.ask_type, JSON.stringify(ask)).toBe("lead-plan-change");
-    expect(String(ask.question)).toMatch(/has a change this checkout did not write, by lead, .*Its commit says "refunds turned down in billing"\. Keep it on the plan\?$/);
+    expect(String(ask.question)).toMatch(/has a change that was not made here: lead, \d{1,2} [A-Z][a-z]{2}, "refunds turned down in billing"\. Keep that change\?$/);
   });
 
   test("Take it out of a change made before the move puts the plan back where it is now, never where it was", () => {
@@ -751,6 +871,25 @@ describe("a plan moved to another repository, at the lead's other computers", ()
     expect(ask.ask_type, JSON.stringify(ask)).toBe("lead-plan-change");
     const out = (ask.choices as Array<{ label: string; command: string }>).find((choice) => choice.label.startsWith("Take"))!;
     expect(run(UNIT, ["plan-change", "take-out", "--tip", tipOf(out.command)], laptop).status).toBe(0);
+    const set = run(UNIT, ["lead-sign-off", "on"], laptop);
+    expect(set.status, set.out).toBe(0);
+    const plan = planAtHost(hosts.billing, home.id8);
+    expect(plan.plan_repo.name).toBe("billing");
+    expect(plan.units.find((unit) => unit.name === "refunds")?.word.turned_down).toBeUndefined();
+  });
+
+  test("Take it out, then the plan moved on top of that change: nothing more is asked, and the next word puts it back where the plan is now", () => {
+    const { home, hosts } = refundsPushed();
+    const laptop = leadsLaptop(home);
+    next(laptop);
+    expect(run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", "the totals are wrong"], home.dir).status).toBe(0);
+    const ask = next(laptop);
+    expect(ask.ask_type, JSON.stringify(ask)).toBe("lead-plan-change");
+    expect(run(UNIT, ["plan-change", "take-out", "--tip", tipOf(commandOf(ask, "Take it out"))], laptop).status).toBe(0);
+    movedByHand(home, "billing");
+    followedTo(laptop, hosts.billing);
+    const after = next(laptop);
+    expect(after.ask_type, JSON.stringify(after)).not.toBe("lead-plan-change");
     const set = run(UNIT, ["lead-sign-off", "on"], laptop);
     expect(set.status, set.out).toBe(0);
     const plan = planAtHost(hosts.billing, home.id8);
