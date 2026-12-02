@@ -20,7 +20,7 @@ import {
   seedAidlcMemory,
 } from "../harness/fixtures.ts";
 import {
-  auditBlockField, getField, hooksHealthDir, lowerFenceRemedy, lowerFenceSentence, MESSAGE_FILL, MESSAGE_SLOT,
+  auditBlockField, getField, GUARD_POLICY_RENAME_NOTICE, hooksHealthDir, lowerFenceRemedy, lowerFenceSentence, MESSAGE_FILL, MESSAGE_SLOT,
   readAuditShardEvents, setGuardsOffLine,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { guardOperationMatchesCommand } from "../../dist/claude/.claude/tools/aidlc-guard-operation.ts";
@@ -107,6 +107,32 @@ function project(): { proj: string; path: string; state: () => string } {
 
 function rows(proj: string, event: string) {
   return readAuditShardEvents(proj).filter((row) => row.event === event);
+}
+
+// Their typed line, then a later reply that sent the stage back: that decision spends the line.
+function spentByALaterDecision(proj: string, typed: string): void {
+  const GATE = { AIDLC_SKIP_REVIEWER_GATE_GUARD: "1", AIDLC_SKIP_ARTIFACT_GUARD: "1", AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" };
+  const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
+  said(proj, typed);
+  Bun.sleepSync(1100);
+  const slug = String(getField(readFileSync(join(proj, "aidlc", "spaces", "default", "intents",
+    readFileSync(join(proj, "aidlc", "spaces", "default", "intents", "active-intent"), "utf-8").trim(), "aidlc-state.md"), "utf-8"), "Current Stage"));
+  for (const args of [["checkbox", `${slug}=in-progress`], ["gate-start", slug]]) {
+    const ran = spawnSync(BUN, [STATE, ...args, "--project-dir", proj], {
+      cwd: proj, env: { ...env(proj, SESSION), ...GATE }, encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+  }
+  const words = "please add the error message to the problem statement";
+  said(proj, words);
+  Bun.sleepSync(1100);
+  const sentBack = spawnSync(BUN, [STATE, "reject", slug, "--feedback", words, "--project-dir", proj], {
+    cwd: proj, env: { ...env(proj, SESSION), ...GATE }, encoding: "utf-8",
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(sentBack.status, `${sentBack.stdout}${sentBack.stderr}`).toBe(0);
+  Bun.sleepSync(1100);
 }
 
 describe("an agent's setter after a reply that never asked for it is the command's", () => {
@@ -688,38 +714,13 @@ describe("a setting typed on their line, with a --message that proves nothing", 
 
   // Theirs by no typed line: the message's own refusal, and nothing changes.
   test("a setting their line did not type, typed in another chat, or spent by a later decision, is still refused on that message", () => {
-    const GATE = { AIDLC_SKIP_REVIEWER_GATE_GUARD: "1", AIDLC_SKIP_ARTIFACT_GUARD: "1", AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" };
-    const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
-    // Their typed line, then a later reply that sent the stage back: that decision spends the line.
-    const spent = (proj: string) => {
-      said(proj, TYPED);
-      Bun.sleepSync(1100);
-      const slug = String(getField(readFileSync(join(proj, "aidlc", "spaces", "default", "intents",
-        readFileSync(join(proj, "aidlc", "spaces", "default", "intents", "active-intent"), "utf-8").trim(), "aidlc-state.md"), "utf-8"), "Current Stage"));
-      for (const args of [["checkbox", `${slug}=in-progress`], ["gate-start", slug]]) {
-        const ran = spawnSync(BUN, [STATE, ...args, "--project-dir", proj], {
-          cwd: proj, env: { ...env(proj, SESSION), ...GATE }, encoding: "utf-8",
-          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-        });
-        expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
-      }
-      const words = "please add the error message to the problem statement";
-      said(proj, words);
-      Bun.sleepSync(1100);
-      const sentBack = spawnSync(BUN, [STATE, "reject", slug, "--feedback", words, "--project-dir", proj], {
-        cwd: proj, env: { ...env(proj, SESSION), ...GATE }, encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-      });
-      expect(sentBack.status, `${sentBack.stdout}${sentBack.stderr}`).toBe(0);
-      Bun.sleepSync(1100);
-    };
     const refused: Array<[string, (proj: string) => void, string[]]> = [
       ["no typed line", (proj) => said(proj, "show me the status"), OFF],
       ["another check typed", (proj) => said(proj, "/aidlc config set guard.review-freeze off"), OFF],
       ["the check typed back on", (proj) => said(proj, "/aidlc config set guard.state-transition on"), OFF],
       ["typed in another chat", (proj) => { said(proj, TYPED, OTHER); said(proj, "what is next?"); }, OFF],
       ["a second check the line did not type", (proj) => said(proj, TYPED), [...OFF, "--guard.review-freeze", "off"]],
-      ["typed, then spent by a later decision", spent, OFF],
+      ["typed, then spent by a later decision", (proj) => spentByALaterDecision(proj, TYPED), OFF],
     ];
     for (const [what, setup, args] of refused) {
       const { proj, state } = project();
@@ -730,6 +731,145 @@ describe("a setting typed on their line, with a --message that proves nothing", 
       expect(set.out, what).toContain(`Cannot record this setting: no message record ${THEIR_WORDS} exists in this project.`);
       expect(getField(state(), "Guards Off"), what).toBe(before);
       expect(rows(proj, "GUARD_DISABLED"), what).toHaveLength(0);
+    }
+  });
+});
+
+// Guard Policy was called Change Control, and the setter still takes the old
+// name (`config set change-control relaxed`), saying the old names still work.
+// Typed on their own line under that name, the setting is theirs exactly as
+// under its current name: set on the first call, in each shape the agent runs
+// it, with the same lines, state and rows, and the setter's one note on the
+// rename where the call carries the old name.
+describe("a setting typed under its retired name", () => {
+  const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
+  const typed = (name: string) => `/aidlc config set ${name} relaxed`;
+  const theirWords = (name: string) => `config set ${name} relaxed`;
+  const written = (proj: string, since: number) =>
+    readAuditShardEvents(proj).slice(since).map((row) => row.block.replace(/^\*\*Timestamp\*\*:.*$/m, ""));
+  const notices = (stream: string) => stream.split("\n").filter((line) => line === GUARD_POLICY_RENAME_NOTICE).length;
+  // What the person reads after the call, and the rename notes the call printed.
+  const shapes: Array<[string, (proj: string, name: string) => { read: string; notes: number }]> = [
+    ["the setter with no --message", (proj, name) => {
+      const set = configSet(proj, [name, "relaxed"]);
+      expect(set.status, set.out).toBe(0);
+      return { read: set.out.replace(`${GUARD_POLICY_RENAME_NOTICE}\n`, ""), notes: notices(set.out) };
+    }],
+    ["the setter with their typed words as --message", (proj, name) => {
+      const set = configSet(proj, [name, "relaxed", "--message", theirWords(name)]);
+      expect(set.status, set.out).toBe(0);
+      return { read: set.out.replace(`${GUARD_POLICY_RENAME_NOTICE}\n`, ""), notes: notices(set.out) };
+    }],
+    ["next config set with their typed words as --message", (proj, name) => {
+      const result = runOrchestrateNext(ORCHESTRATE, proj, ["config", "set", name, "relaxed", "--message", theirWords(name)], { env: env(proj, SESSION) });
+      const directive = result.directive as { kind?: string; message?: string } | null;
+      expect(directive?.kind, result.out).toBe("print");
+      const message = String(directive?.message);
+      return { read: message.slice(message.indexOf("\n\n") + 2), notes: notices(result.out) };
+    }],
+  ];
+
+  test.each(shapes)("%s: set by you on the first call, as under its current name", (_shape, send) => {
+    const run = (name: string) => {
+      const { proj, state } = project();
+      said(proj, typed(name));
+      const since = readAuditShardEvents(proj).length;
+      const sent = send(proj, name);
+      return { ...sent, state: getField(state(), "Guard Policy"), rows: written(proj, since), proj };
+    };
+    const current = run("guard-policy");
+    expect(current.state).toBe("relaxed (set by you)");
+    expect(current.notes).toBe(0);
+    const retired = run("change-control");
+    expect(retired.read).toBe(current.read);
+    expect(retired.state).toBe(current.state);
+    expect(retired.rows).toEqual(current.rows);
+    expect(auditBlockField(rows(retired.proj, "GUARD_POLICY_SET").at(-1)!.block, "Source")).toBe("you");
+    expect(retired.notes).toBe(1);
+  });
+
+  // The agent may run the setter under the name the setter's note gives.
+  test("the setter run under its current name after the typed retired line: set by you on the first call, as after the current line", () => {
+    const run = (name: string) => {
+      const { proj, state } = project();
+      said(proj, typed(name));
+      const since = readAuditShardEvents(proj).length;
+      const set = configSet(proj, ["guard-policy", "relaxed"]);
+      expect(set.status, set.out).toBe(0);
+      return { out: set.out, state: getField(state(), "Guard Policy"), rows: written(proj, since) };
+    };
+    const current = run("guard-policy");
+    expect(current.state).toBe("relaxed (set by you)");
+    expect(run("change-control")).toEqual(current);
+  });
+
+  test("with no work selected in this chat yet: kept for the work it starts next as theirs, as under its current name", () => {
+    const kept = (name: string, message: string[]) => {
+      const proj = createTestProject();
+      created.push(proj);
+      seedAidlcMemory(proj);
+      said(proj, typed(name));
+      const since = readAuditShardEvents(proj).length;
+      const set = configSet(proj, [name, "relaxed", ...message]);
+      expect(set.status, set.out).toBe(0);
+      return { read: set.out.replace(`${GUARD_POLICY_RENAME_NOTICE}\n`, ""), notes: notices(set.out), rows: written(proj, since) };
+    };
+    for (const message of [[], ["--message", theirWords("change-control")]]) {
+      const current = kept("guard-policy", message.length === 0 ? [] : ["--message", theirWords("guard-policy")]);
+      expect(current.read).toContain("(set by you)");
+      const retired = kept("change-control", message);
+      expect(retired.read).toBe(current.read);
+      expect(retired.rows).toEqual(current.rows);
+      expect(retired.notes).toBe(1);
+    }
+  });
+
+  test("under a team's strict Guard Policy: refused with the team's line, as under its current name", () => {
+    const refusal = (name: string, message: string[]) => {
+      const { proj, state } = project();
+      const memory = join(proj, "aidlc", "spaces", "default", "memory");
+      mkdirSync(memory, { recursive: true });
+      writeFileSync(join(memory, "project.md"), "# Project\n\n## Guard Policy\n\nMode: strict\n");
+      said(proj, typed(name));
+      const set = configSet(proj, [name, "relaxed", ...message]);
+      expect(set.status, set.out).not.toBe(0);
+      expect(getField(state(), "Guard Policy")).toBe("strict (from scope enterprise)");
+      // The team's file, cut by its frame: on Windows the path has backslashes, escaped in the JSON.
+      return set.out.replace(`${GUARD_POLICY_RENAME_NOTICE}\n`, "").replace(/ to strict in .*? \(section: /, " to strict in <file> (section: ");
+    };
+    for (const message of [[], ["--message", theirWords("change-control")]]) {
+      const current = refusal("guard-policy", message.length === 0 ? [] : ["--message", theirWords("guard-policy")]);
+      expect(current).toContain("Your team set Guard Policy to strict in ");
+      expect(refusal("change-control", message)).toBe(current);
+    }
+  });
+
+  // Theirs only as the same line under its current name would be: each of these
+  // is refused on the setter's own words, and nothing changes.
+  test("a line that did not type it, typed another value, another chat, a spent line, a name never a setting, both names apart: still refused", () => {
+    const LOWERS = "Setting Guard Policy relaxed lowers fences, which is the person's call.";
+    const BOTH = "--change-control is the retired name of --guard-policy; pass one of them, not both.";
+    const refused: Array<[string, (proj: string) => void, string[], string]> = [
+      ["no typed line", (proj) => said(proj, "show me the status"), ["change-control", "relaxed"], LOWERS],
+      ["another value typed", (proj) => said(proj, typed("change-control").replace("relaxed", "off")), ["change-control", "relaxed"], LOWERS],
+      ["typed in another chat", (proj) => { said(proj, typed("change-control"), OTHER); said(proj, "what is next?"); }, ["change-control", "relaxed"], LOWERS],
+      ["typed, then spent by a later decision", (proj) => spentByALaterDecision(proj, typed("change-control")), ["change-control", "relaxed"], LOWERS],
+      ["a name that was never a setting", (proj) => said(proj, "/aidlc config set depth minimal --change_control relaxed"), ["change-control", "relaxed"], LOWERS],
+      ["both names with different values", (proj) => said(proj, `${typed("change-control")} --guard-policy strict`), ["change-control", "relaxed", "--guard-policy", "strict"], BOTH],
+    ];
+    for (const [what, setup, args, refusal] of refused) {
+      for (const message of [[], ["--message", theirWords("change-control")]]) {
+        const { proj, state } = project();
+        setup(proj);
+        const before = state();
+        const set = configSet(proj, [...args, ...message]);
+        expect(set.status, what).not.toBe(0);
+        expect(set.out, what).toContain(message.length === 0 || refusal === BOTH
+          ? refusal
+          : `Cannot record this setting: no message record ${theirWords("change-control")} exists in this project.`);
+        expect(state(), what).toBe(before);
+        expect(rows(proj, "GUARD_POLICY_SET"), what).toHaveLength(0);
+      }
     }
   });
 });
