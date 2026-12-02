@@ -1005,7 +1005,9 @@ async function handleExecute(args: string[]): Promise<void> {
   if (notice !== undefined) {
     try {
       const session = resolveWorkflowSelection(pd).sessionId;
-      if (session && addPendingPersonLines(pd, session, [notice])) notice = undefined;
+      // The move forward's line (what it passed over and the way back) is one a
+      // hook may show the person itself, under the call that made the move.
+      if (session && addPendingPersonLines(pd, session, [notice], { tool: direction === "forward" })) notice = undefined;
     } catch {
       // No chat to hold it: the output carries it.
     }

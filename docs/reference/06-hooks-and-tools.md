@@ -46,7 +46,7 @@ Eleven of the seventeen are **non-blocking**. Six are **flow-altering**: the `St
 | `write-audit-log.ts` | PostToolUse | Project-wide (settings.json) | `Write\|Edit` | Auto-log artifact writes to the `audit/` shards |
 | `run-sensors.ts` | PostToolUse | Project-wide (settings.json) | `Write\|Edit` | Fire the active directive stage's resolved Sensors on matching writes (advisory; never blocks); a state-bound per-intent marker preserves attribution when unit-major execution runs ahead of `Current Stage` |
 | `sync-workflow-state.ts` | PostToolUse | Project-wide (settings.json) | `TaskUpdate` | Auto-sync state file on stage task activation |
-| `rebuild-stage-graph.ts` | PostToolUse | Project-wide (settings.json) | `Bash` | Bind a successful `intent-create` to that tool event's exact host session ID; when the session already owns another intent, write the one-shot fresh-session handoff receipt; then recompile `runtime-graph.json` on transition-class audit emits. First, when the Bash call was one literal engine orchestrate command whose stdout is exactly an `error` directive, relay `directive.message` byte for byte to the human (see [Engine error relay](#engine-error-relay)); otherwise, after the setter switched a check off in the person's name, hand the model its say-once order (the end of that section) |
+| `rebuild-stage-graph.ts` | PostToolUse | Project-wide (settings.json) | `Bash` | Bind a successful `intent-create` to that tool event's exact host session ID; when the session already owns another intent, write the one-shot fresh-session handoff receipt; then recompile `runtime-graph.json` on transition-class audit emits. First, when the Bash call was one literal engine orchestrate command whose stdout is exactly an `error` directive, relay `directive.message` byte for byte to the human (see [Engine error relay](#engine-error-relay)); otherwise, after the setter switched a check off in the person's name, hand the model its say-once order (the end of that section); and when it wrote neither, on Claude Code's interactive CLI, show the person the chat's marked lines (the end of that section) |
 | `fold-usage.ts` | PreToolUse + PostToolUse | Project-wide (settings.json) | `*` | **Claude-only.** Fold the transcript's new token usage into the durable usage ledger every llm call: PreToolUse seals the completing main call and, before an engine boundary, every completed subagent call so lifecycle rollups are current; PostToolUse supplies the normal holdback fallback. Observe-only, never blocks; the Claude-Code transcript reader is wired only in the Claude harness, so on Kiro/Codex/opencode no producer runs and the ledger stays empty (every usage consumer degrades to no-data). `AIDLC_DISABLE_USAGE_TRACKING=1` disables it. See "Token usage and cost tracking" below |
 | `validate-state.ts` | PreCompact | Project-wide (settings.json) | `*` | Validate state file, record `SESSION_COMPACTED` |
 | `log-subagent.ts` | SubagentStop | Project-wide (settings.json) | (empty) | Remove one background-subagent ledger entry for the completing session and log subagent completion events. A forwarded `hook_event_name: "SubagentStart"` (Cursor's and Kiro IDE's adapters, which run no dispatch hook) records `SUBAGENT_DISPATCHED` instead and nothing else |
@@ -1516,6 +1516,17 @@ the order first and then the lines, as the one carrier. The engine's steps that 
 output as it is (`configSetCommand`, and the typed `config set` the engine runs
 itself) pass `--verbatim`, which leaves the order out. At the person's own
 terminal it is never printed.
+
+On Claude Code's interactive CLI (where the question box carries a gate's
+lines, `gateNoticesInBox`) a line the engine owes the person that its writer
+marks (`tool` on its entry in `aidlc/.aidlc-sessions/<session>.person-lines`:
+the move forward's line) is shown by this hook as a `systemMessage` after the
+shell call that made it, right under that call, and taken off the chat's
+waiting lines first, under the workspace audit lock, so it is shown once; no
+step hands it to the agent. Beside a relay line or a say-once note it waits for
+the next shell call, and one an earlier command left rides the next step as
+before. Under the SDK, `claude -p`, unattended and on every other harness it
+rides a step as before.
 
 See [Runtime Graph](13-runtime-graph.md) for the compile lifecycle and the locked schema.
 

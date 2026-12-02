@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withAuditLock, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -2851,6 +2851,12 @@ export function isPersonAskedSkipReason(reason: string | null | undefined): bool
 // from, so the step it stops on carries it whenever the turn ends, and goes
 // only once the person has written after a step carried it (the prompt hook's
 // carry); it has no age limit.
+//
+// A line its writer marks `tool` is one a hook may show the person itself where
+// the host draws a hook's line (gateNoticesInBox): the hook takes it off this
+// record before it prints it, and no step hands out a line a hook is still to
+// show. Everywhere else, and to an engine that does not know the mark, it is an
+// ordinary line and rides a step.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
 const PERSON_LINES_SAID_MAX = 20;
 
@@ -2863,6 +2869,8 @@ interface PendingPersonLine {
   reply?: true;
   // A step carried this reply line in the turn it belongs to.
   handed?: true;
+  // A hook may show it to the person itself.
+  tool?: true;
 }
 
 interface PendingPersonLines {
@@ -2871,7 +2879,7 @@ interface PendingPersonLines {
   said: string[];
 }
 
-function pendingPersonLinesPath(projectDir: string, sessionId: string): string {
+export function pendingPersonLinesPath(projectDir: string, sessionId: string): string {
   const recordPath = sessionRecordPath(projectDir, sessionId);
   return recordPath ? `${recordPath}.person-lines` : "";
 }
@@ -2927,7 +2935,7 @@ export function addPendingPersonLines(
   projectDir: string,
   sessionId: string,
   lines: readonly string[],
-  options: { forReply?: boolean } = {},
+  options: { forReply?: boolean; tool?: boolean } = {},
 ): boolean {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const added = lines.filter((line) => line.trim().length > 0);
@@ -2936,7 +2944,13 @@ export function addPendingPersonLines(
   try {
     const saved = readPendingPersonLines(path, turn, work);
     const at = Date.now();
-    for (const line of added) saved.lines.push({ line, at, turn, ...(options.forReply ? { reply: true as const } : {}) });
+    for (const line of added) {
+      saved.lines.push({
+        line, at, turn,
+        ...(options.forReply ? { reply: true as const } : {}),
+        ...(options.tool ? { tool: true as const } : {}),
+      });
+    }
     writePendingPersonLines(projectDir, path, work, saved);
     return true;
   } catch {
@@ -2951,14 +2965,19 @@ export function addPendingPersonLines(
 // marks the reply lines carried, which keep riding the steps until the person
 // writes; until then every line stays waiting. What was written to the record
 // after the read (a line a command queued while its output was relayed, a
-// carry, a heard mark) stays as written.
+// carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
+// the marked lines) leaves out a marked line this command wrote, which the
+// shell hook after it shows; one an earlier command left (its hook did not run,
+// or waited beside an engine error) rides this step as any line does. `tool:
+// "only"` hands the marked ones to the hook, which takes them (`take()`) before
+// it prints them.
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
-  options: { replyOnly?: boolean; ordinaryOnly?: boolean } = {},
-): { lines: string[]; reply: boolean; said(): void } {
+  options: { replyOnly?: boolean; ordinaryOnly?: boolean; tool?: "leave" | "only" } = {},
+): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
-  const none = { lines: [], reply: false, said: () => {} };
+  const none = { lines: [], reply: false, said: () => {}, take: () => [] };
   if (!path || !existsSync(path)) return none;
   const { turn, work } = personTurnAndWork(projectDir);
   const record = (): string => {
@@ -2968,10 +2987,23 @@ export function pendingPersonLines(
       return "";
     }
   };
+  const raw = (text: string): { work?: unknown; lines?: unknown; said?: unknown } => {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      return parsed !== null && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   const read = record();
   const saved = readPendingPersonLines(path, turn, work, read);
+  // When this command started: a line written since is its own.
+  const started = Date.now() - process.uptime() * 1000;
+  const hookShows = (entry: PendingPersonLine): boolean => entry.tool === true && entry.at >= started;
   const handed = saved.lines.filter((entry) =>
-    options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true);
+    (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
+    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));
   return {
     lines: handed.map((entry) => entry.line),
     // Whether a line kept for the reply is among them.
@@ -2991,15 +3023,6 @@ export function pendingPersonLines(
         // Each entry as read becomes what `waiting` made of it (gone when it was
         // handed, or out of this turn or past its age); an entry the read never
         // saw, or one changed since, stays as it is now.
-        const raw = (text: string): { work?: unknown; lines?: unknown; said?: unknown } => {
-          try {
-            const parsed = JSON.parse(text) as unknown;
-            return parsed !== null && typeof parsed === "object" ? parsed : {};
-          } catch {
-            return {};
-          }
-        };
-        const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
         const becomes = new Map<string, Array<PendingPersonLine | null>>();
         for (const entry of saved.lines) {
           const key = JSON.stringify(entry);
@@ -3030,6 +3053,48 @@ export function pendingPersonLines(
         });
       } catch {
         /* the next step says them again rather than never */
+      }
+    },
+    // The handed lines still on the record, taken off it before a hook prints
+    // them. The take holds the workspace's audit lock, so a second hook reads
+    // the record after the first wrote and finds them gone; a lock another
+    // command still holds after a short wait (5 tries, 20 ms apart) takes
+    // nothing, and the lines wait for the next call. The record is rewritten in
+    // place with what is on it then, a line written since the read included,
+    // less the lines taken, so a failure part way takes nothing.
+    take: () => {
+      if (read === "" || handed.length === 0) return [];
+      try {
+        return withAuditLock(projectDir, () => {
+          const now = record();
+          if (now === "") return [];
+          const current = raw(now);
+          const wanted = new Map<string, number>();
+          for (const entry of handed) {
+            const key = JSON.stringify(entry);
+            wanted.set(key, (wanted.get(key) ?? 0) + 1);
+          }
+          const taken: string[] = [];
+          const kept: PendingPersonLine[] = [];
+          for (const entry of entries(current.lines)) {
+            const key = JSON.stringify(entry);
+            const left = wanted.get(key) ?? 0;
+            if (left === 0) {
+              kept.push(entry as PendingPersonLine);
+              continue;
+            }
+            wanted.set(key, left - 1);
+            taken.push((entry as PendingPersonLine).line);
+          }
+          if (taken.length === 0) return [];
+          writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
+            lines: kept,
+            said: entries(current.said).filter((line): line is string => typeof line === "string"),
+          });
+          return taken;
+        }, undefined, undefined, 5, 20);
+      } catch {
+        return [];
       }
     },
   };
@@ -3077,6 +3142,7 @@ export function carryPendingPersonLines(
         line: entry.line, at: entry.at, turn,
         ...(entry.reply === true ? { reply: true as const } : {}),
         ...(entry.handed === true ? { handed: true as const } : {}),
+        ...(entry.tool === true ? { tool: true as const } : {}),
       })),
       said,
     });

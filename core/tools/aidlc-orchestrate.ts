@@ -1826,7 +1826,8 @@ function sayPendingPersonLines(
     }
     return { directive: withLead() };
   }
-  const pending = pendingPersonLines(projectDir, sessionId);
+  // Where a hook shows the marked lines, this command's are left to it.
+  const pending = pendingPersonLines(projectDir, sessionId, gateNoticesInBox(projectDir) ? { tool: "leave" } : {});
   // A line kept for the reply rides every step the agent speaks from, even one
   // with no line of its own, so the one it stops on carries it whenever that is
   // (the agent knows when it stops); a rules part never takes it.

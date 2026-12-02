@@ -178,7 +178,7 @@ Read-only command that inspects the current workflow without advancing it:
 
 ### `/aidlc --stage <id>` / `/aidlc --phase <name>` -- Jump to Stage/Phase
 
-Jumps directly to a specific stage or phase. Supports both forward and backward jumps. The engine resolves the target, validates scope membership, and computes the jump direction. Over running work it then runs `aidlc-jump.ts execute` itself and routes on from the state the jump wrote, so the same `next` returns the step the jump lands on, with the jump's own line (where the work moved, and the way back) said with it (in its `change_notices`, or, for a jump back in a chat, ahead of its `narration`); a refusal from the jump comes back as that `next`'s `error`. It names `aidlc-jump.ts execute` in a run-then-continue `print` instead, for the conductor to run before re-running `next`, in four cases: Code Generation is the step on record (the plan-approval guard judges a jump there at that command; see [Plan-Approval Guard Hook](06-hooks-and-tools.md#plan-approval-guard-hook)), a Stop-hook or route-check probe (which never moves the work), a target the plan skips (put back on the plan first, step 3), and a solo unit-major jump that moves only the Unit in flight on, which has steps and a line around it (step 4). The conductor never resolves or validates the jump itself. The numbered steps below describe what the jump computation (engine + tool) performs.
+Jumps directly to a specific stage or phase. Supports both forward and backward jumps. The engine resolves the target, validates scope membership, and computes the jump direction. Over running work it then runs `aidlc-jump.ts execute` itself and routes on from the state the jump wrote, so the same `next` returns the step the jump lands on, with the jump's own line (where the work moved, and the way back) said with it (in its `change_notices`, or, for a jump back in a chat, ahead of its `narration`; on Claude Code's interactive CLI the shell hook shows a forward move's line under that `next` instead); a refusal from the jump comes back as that `next`'s `error`. It names `aidlc-jump.ts execute` in a run-then-continue `print` instead, for the conductor to run before re-running `next`, in four cases: Code Generation is the step on record (the plan-approval guard judges a jump there at that command; see [Plan-Approval Guard Hook](06-hooks-and-tools.md#plan-approval-guard-hook)), a Stop-hook or route-check probe (which never moves the work), a target the plan skips (put back on the plan first, step 3), and a solo unit-major jump that moves only the Unit in flight on, which has steps and a line around it (step 4). The conductor never resolves or validates the jump itself. The numbered steps below describe what the jump computation (engine + tool) performs.
 
 **Forward jump** (target is ahead of current position):
 1. Resolves target: `--stage` accepts a slug (`code-generation`) or display number (`3.5`). `--phase` accepts a name (`construction`) or number (`3`), resolves to the first in-scope stage of that phase.
@@ -527,7 +527,11 @@ only the last, so a line said as its step came was lost there. Kiro CLI's
 hand-over of a step it ran itself gives its notices the same order. A line true
 only before the work it describes keeps its own order in the step
 (`plan_note` with plan approval off, `inputs_note`).
-A rules part (`load-steering`) never takes them; its `run-stage` does. They
+A rules part (`load-steering`) never takes them; its `run-stage` does. On
+Claude Code's interactive CLI an entry its writer marks `tool` (the move
+forward's line) is shown by the shell hook after the command that wrote it, and
+that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
+an engine that does not know the mark hands it out as an ordinary line. They
 belong to the person's current turn: a newer prompt on the work, or fifteen
 minutes with no prompt hook, drops them, so a line never surfaces later or in
 another chat. A line from a checkpoint the agent approves itself under Continue
