@@ -8134,7 +8134,7 @@ function withWordsOf(pd: string, mine: PlanJson, onto: { plan: PlanJson; files: 
 // This computer's newest plan of this work that the plan at `tip` does not
 // hold in its history: what it wrote where the plan was before it moved.
 function planWrittenHereNotOn(pd: string, tip: string | null, id8: string): PlanJson | null {
-  for (const commit of planCommitsHere(pd)) {
+  for (const commit of planCommitsMarked(pd)) {
     if (tip !== null && localGit(pd, ["merge-base", "--is-ancestor", commit, tip]).ok) continue;
     const plan = planJsonOf(localGit(pd, ["show", `${commit}:plan.json`, "--"]).stdout).plan;
     if (plan !== null && idSuffix(plan.work.id) === id8) return plan;
@@ -10380,9 +10380,9 @@ export function planMark(kind: "here" | "out" | "asked", commit: string): string
   return `plan-${kind}-${commit}.json`;
 }
 
-// The plan commits this computer wrote or said yes to, newest first by when it
-// marked each.
-function planCommitsHere(projectDir: string): string[] {
+// The plan commits this computer wrote or said yes to (`here`), or the tips the
+// lead said to take out (`out`), newest first by when it marked each.
+function planCommitsMarked(projectDir: string, kind: "here" | "out" = "here"): string[] {
   const root = recordDir(projectDir);
   let names: string[] = [];
   try {
@@ -10391,7 +10391,7 @@ function planCommitsHere(projectDir: string): string[] {
     // No engine folder: none marked.
   }
   return names.flatMap((name) => {
-    const commit = /^plan-here-([0-9a-f]+)\.json$/.exec(name)?.[1];
+    const commit = new RegExp(`^plan-${kind}-([0-9a-f]+)\\.json$`).exec(name)?.[1];
     const mark = commit === undefined ? null : engineAskMark(projectDir, name);
     return commit === undefined || mark === null ? [] : [{ commit, at: mark.at ?? "", offset: mark.offset }];
   }).sort((a, b) => (a.at === b.at ? b.offset - a.offset : a.at < b.at ? 1 : -1)).map((entry) => entry.commit);
@@ -10403,7 +10403,7 @@ function planCommitsHere(projectDir: string): string[] {
 // listed whole. Null when it has none (a computer that never wrote on the plan
 // or answered about it).
 function planChangesNotHere(projectDir: string, tip: string): { commits: string[]; base: string } | null {
-  const here = planCommitsHere(projectDir);
+  const here = planCommitsMarked(projectDir);
   if (here.length === 0) return null;
   // On standard input, as many as there are; one git no longer has is left out.
   const listed = localGit(projectDir, ["rev-list", "--ignore-missing", "--stdin"], undefined, `${tip}\n${here.map((commit) => `^${commit}\n`).join("")}`);
@@ -10431,16 +10431,18 @@ function onlyMovedThePlan(projectDir: string, commit: string): boolean {
 }
 
 // A change on the plan this checkout did not write, waiting for the lead's
-// answer: the tip asked about and each commit's name, day and words, oldest first.
-export type PlanChange = { tip: string; work: string; repo: string; changes: Array<{ name: string; day: string; what: string }> };
+// answer: the tip asked about and each commit's name, day and words, oldest
+// first; `takenOut`, the commits under it the lead already said to take out.
+export type PlanChange = { tip: string; work: string; repo: string; changes: Array<{ name: string; day: string; what: string }>; takenOut: number };
 
 // The plan at `tip`, read at the lead's project: a change someone else wrote
 // since this computer's last write or yes, unanswered; on a computer with
 // no baseline, the plan as it stands is where it carries on from, said once
-// (`first`), and nothing is asked.
-function planChangeAt(pd: string, tip: string, plan: PlanJson): { change: PlanChange | null; first: string | null } {
+// (`first`), and nothing is asked. A look (`query`) writes nothing.
+function planChangeAt(pd: string, tip: string, plan: PlanJson, query = false): { change: PlanChange | null; first: string | null } {
   const found = planChangesNotHere(pd, tip);
   if (found === null) {
+    if (query) return { change: null, first: null };
     noteEngineAskMark(pd, planMark("here", tip));
     const last = planLastChange(pd, tip);
     return {
@@ -10450,8 +10452,23 @@ function planChangeAt(pd: string, tip: string, plan: PlanJson): { change: PlanCh
     };
   }
   if (found.commits.length === 0 || engineAskMark(pd, planMark("out", tip)) !== null) return { change: null, first: null };
-  const changes = found.commits.map((commit) => planLastChange(pd, commit)).filter((entry) => entry !== null);
-  return { change: { tip, work: plan.work.label, repo: plan.plan_repo.name, changes }, first: null };
+  // A change the lead said to take out is not asked about again: only what came on top of it is, and Take it out of
+  // that puts the plan back under both (planPutBack). Here, not in planChangesNotHere, so the put-back still sees both.
+  const out = planTakenOut(pd);
+  const asked = found.commits.filter((commit) => !out.has(commit));
+  if (asked.length === 0) return { change: null, first: null };
+  const changes = asked.map((commit) => planLastChange(pd, commit)).filter((entry) => entry !== null);
+  return { change: { tip, work: plan.work.label, repo: plan.plan_repo.name, changes, takenOut: found.commits.length - asked.length }, first: null };
+}
+
+// The plan commits under a change the lead said to take out: each `plan-out` tip and its history, outside the
+// history of every commit this computer wrote or said yes to. A put-back commit is a `here` one, so a change already
+// put back is never in it.
+function planTakenOut(pd: string): Set<string> {
+  const outs = planCommitsMarked(pd, "out");
+  const listed = outs.length === 0 ? null : localGit(pd, ["rev-list", "--ignore-missing", "--stdin"], undefined,
+    `${outs.join("\n")}\n${planCommitsMarked(pd).map((commit) => `^${commit}\n`).join("")}`);
+  return new Set(listed?.ok ? listed.stdout.split(/\r?\n/).map((line) => line.trim()) : []);
 }
 
 // The plan a view's lead word is read from: as this workspace last read it;
@@ -10484,38 +10501,57 @@ function wordPlanOf(pd: string, id8: string): PlanJson | null {
 const planBaselines = new Map<string, string | null>();
 
 // The lead's own work, as this computer last read its plan (the look reads it first).
-export function leadPlanChange(projectDir: string): { change: PlanChange | null; first: string | null } {
+export function leadPlanChange(projectDir: string, query = false): { change: PlanChange | null; first: string | null } {
   const pd = resolveProjectDir(projectDir);
   try {
     const kept = keptPlan(pd, activeIdentity(pd).intentId8);
-    return kept === null ? { change: null, first: null } : planChangeAt(pd, kept.commit, kept.plan);
+    return kept === null ? { change: null, first: null } : planChangeAt(pd, kept.commit, kept.plan, query);
   } catch {
     return { change: null, first: null };
   }
 }
 
 // The lead's question about a change on the plan this checkout did not write,
-// with its two answers (`unit plan-change`); several changes are listed, oldest
-// first, the ten newest past ten.
-export function planChangeQuestion(change: PlanChange): { question: string; choices: Array<{ label: string; detail: string; command: string }> } {
+// with its two answers (`unit plan-change`) and the Not now a step of its own
+// adds; several changes are listed, oldest first, the ten newest past ten.
+export function planChangeQuestion(change: PlanChange): {
+  question: string;
+  choices: Array<{ label: string; detail: string; command: string }>;
+  notNow: { label: string; detail: string };
+} {
   const answer = (verb: string): string => `${aidlcToolInvocation("unit")} plan-change ${verb} --tip ${change.tip}`;
-  const keep = { detail: "The plan stays as it is, and what you decide next goes on top.", command: answer("keep") };
-  const put = (it: string, stays: string): string => `At my next write to the plan I put it back as you last had it, in a new commit on top. ` +
-    `Until then ${it} ${stays} in ${change.repo}, and ${it} ${stays} in the plan's history after.`;
-  const line = (entry: { name: string; day: string; what: string }): string => `${entry.name}, ${entry.day}. Its commit says "${entry.what}".`;
+  const under = change.takenOut === 0 ? "" : change.takenOut === 1 ? " The change you said to take out stays in the plan too."
+    : " The changes you said to take out stay in the plan too.";
+  const keep = { detail: `The plan stays as it is, and your next updates go on top.${under}`, command: answer("keep") };
+  const line = (entry: { name: string; day: string; what: string }): string => `${entry.name}, ${entry.day}, "${entry.what}"`;
   if (change.changes.length === 1) {
     return {
-      question: `The plan of ${change.work} in ${change.repo} has a change this checkout did not write, by ${line(change.changes[0])} Keep it on the plan?`,
-      choices: [{ label: "Keep it", ...keep }, { label: "Take it out", detail: put("it", "stays"), command: answer("take-out") }],
+      question: `The plan of ${change.work} in ${change.repo} has a change that was not made here: ${line(change.changes[0])}. Keep that change?`,
+      choices: [
+        { label: "Keep it", ...keep },
+        { label: "Take it out", detail: "I'll undo it the next time I update the plan, as a new commit, so it stays in the history.", command: answer("take-out") },
+      ],
+      notNow: { label: "Not now", detail: "Leave it for now. Your own plan updates wait until you decide." },
     };
   }
   const shown = change.changes.slice(-10);
   const earlier = change.changes.length - shown.length;
   return {
-    question: `The plan of ${change.work} in ${change.repo} has ${change.changes.length} changes this checkout did not write:\n` +
-      `${shown.map(line).join("\n")}${earlier > 0 ? `\nand ${earlier} earlier` : ""}\nKeep them on the plan?`,
-    choices: [{ label: "Keep them", ...keep }, { label: "Take them out", detail: put("they", "stay"), command: answer("take-out") }],
+    question: `The plan of ${change.work} in ${change.repo} has ${change.changes.length} changes that were not made here:\n` +
+      `${shown.map((entry) => `- ${line(entry)}`).join("\n")}${earlier > 0 ? `\nand ${earlier} earlier` : ""}\nKeep them?`,
+    choices: [
+      { label: "Keep them", ...keep },
+      { label: "Take them out", detail: "I'll undo them the next time I update the plan, as a new commit, so they stay in the history.", command: answer("take-out") },
+    ],
+    notNow: { label: "Not now", detail: "Leave them for now. Your own plan updates wait until you decide." },
   };
+}
+
+// The lead's board and status while a change on the plan waits for their answer: one line under the Units.
+export function planChangeWaitsLine(change: PlanChange): string {
+  const one = change.changes.length === 1;
+  return `The plan in ${change.repo} has ${one ? "a change" : `${change.changes.length} changes`} that ${one ? "was" : "were"} not made here. ` +
+    `${one ? "Keep that change" : "Keep them"} or take ${one ? "it" : "them"} out? Your own plan updates wait until you decide.`;
 }
 
 // The lead's answer about a change on the plan: kept on this computer only,
@@ -11172,11 +11208,17 @@ export function writePlan(
 // said to take out (`unit plan-change take-out`): its plan.json whole and
 // every other file those changes touched as it had them (null: not there),
 // with how many changes there were and whose the first was. Null when there is
-// nothing to put back.
+// nothing to put back. A tip with only what moved the plan on top of such a
+// change is put back too: it has nothing left to ask about (planChangeAt).
 function planPutBack(projectDir: string, place: PlanPlace, tip: string):
   { plan: PlanJson; files: Record<string, string | null>; count: number; name: string } | null {
-  if (engineAskMark(projectDir, planMark("out", tip)) === null) return null;
+  const marked = engineAskMark(projectDir, planMark("out", tip)) !== null;
+  if (!marked && planCommitsMarked(projectDir, "out").length === 0) return null;
   const out = planChangesNotHere(projectDir, tip);
+  if (!marked) {
+    const taken = planTakenOut(projectDir);
+    if (out === null || out.commits.length === 0 || out.commits.some((commit) => !taken.has(commit))) return null;
+  }
   const base = out === null || out.commits.length === 0 ? null : planAtCopy(projectDir, place.copy, { commit: out.base });
   if (out === null || base?.kind !== "read") return null;
   const files: Record<string, string | null> = {};
@@ -11439,9 +11481,11 @@ export function archiveEndLines(projectDir: string, work: { space: string; dirNa
     const own = leadsOwnClaims(pd, state, new Map(underWay.map((claim) => [claim.unit, claim])));
     for (const claim of underWay) if (claimIsMine(pd, claim) && findUnitBuild(pd, work.uuid, claim.unit) !== null) own.add(claim.unit);
     if (unread === null && underWay.every((claim) => own.has(claim.unit))) return lines;
-    const why = end !== null && "change" in end ? " (it has a change this checkout did not write, which the next step asks you about)"
-      : end !== null && "unsent" in end && end.unsent !== null ? ` (${end.unsent.trim().replace(/[.!?]+$/, "")})` : "";
+    const waits = end !== null && "change" in end ? end.change.changes.length : null;
+    const why = end !== null && "unsent" in end && end.unsent !== null ? ` (${end.unsent.trim().replace(/[.!?]+$/, "")})` : "";
     const after = keptPlan(pd, identity.intentId8)?.plan.closed !== undefined ? "AI-DLC sends no notice of the close."
+      : waits !== null ? `The plan does not say closed yet: it has ${waits === 1 ? "a change that was" : `${waits} changes that were`} not ` +
+        "made here, and your own plan updates wait until you decide. The next step in this workspace tries again."
       : `The plan does not say closed yet${why}: the next step in this workspace tries again.`;
     if (unread !== null) return [...lines, `Who has this work's Units could not be read here (${unread}), so one may be under way. ${after}`];
     const named = underWay.map((claim) => (own.has(claim.unit) ? `${claim.unit}, your own build here` : `${claim.unit}, taken by ${builderOf(claim)}${spaceWords(claim.owner)}`));

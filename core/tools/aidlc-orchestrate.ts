@@ -360,7 +360,6 @@ import {
   listSpaces,
   auditShardName,
   clearEngineAskMark,
-  personRepliedAfter,
   OPEN_QUESTION_FIELD,
   isReplyTurn,
   type AuditMark,
@@ -673,7 +672,9 @@ import {
   planUnitsAllDone,
   planUnitsKept,
   leadPlanChange,
+  type PlanChange,
   planChangeQuestion,
+  planChangeWaitsLine,
   planEndNow,
   planTakeDownAsk,
   planMark,
@@ -10518,7 +10519,11 @@ function homesOnDisk(projectDir: string): Array<{ intent: IntentInfo; space: str
 // The plan's end each lead work here is owed (planEndNow), at a step of any
 // chat: what was written, said once with the step; a change on that plan this
 // checkout did not write, asked about once per tip, before the step, in the
-// question's own words, which name the work.
+// question's own words, which name the work. Once is by its mark alone: the
+// work may not be the one whose trail this chat writes, so no answer of the
+// person's is read for it. Asked, it is the board's offer of it put in that
+// chat. Asked before, or with nobody to answer (an unattended run), the work
+// this chat is on says it waits, once, as its board does.
 function planEndsOwed(pd: string): AskDirective | null {
   if (isReadOnlyEngineProbe()) return null;
   for (const { intent, space } of homesOnDisk(pd)) {
@@ -10529,15 +10534,20 @@ function planEndsOwed(pd: string): AskDirective | null {
     const down = end === null || !("change" in end) ? planTakeDownAsk(pd, work) : null;
     if (down !== null) return { kind: "ask", ask_type: "lead-plan-change", response_route: "command", question: down.question, choices: down.choices };
     if (end === null || !("change" in end)) continue;
-    const asked = withWorkPinned({ space, intent: intent.dirName! }, () => {
-      const name = planMark("asked", end.change.tip);
+    const change = end.change;
+    const asked = process.env.AIDLC_UNATTENDED !== "1" && withWorkPinned({ space, intent: intent.dirName! }, () => {
+      const name = planMark("asked", change.tip);
       if (engineAskMark(pd, name) !== null) return false;
       noteEngineAskMark(pd, name);
       return true;
     });
-    if (!asked) continue;
-    const ask = planChangeQuestion(end.change);
-    return { kind: "ask", ask_type: "lead-plan-change", response_route: "command", question: ask.question, choices: ask.choices };
+    if (!asked) {
+      const here = engineSelection(pd);
+      if (here.intent === intent.dirName && here.space === space) sayWithStepOnce(pd, planChangeWaitsLine(change));
+      continue;
+    }
+    offersOnce(pd, [planChangeOffer(change)]);
+    return planChangeAsk(change);
   }
   return null;
 }
@@ -20511,6 +20521,19 @@ function signOffOffer(claim: UnitClaimView): StepOffer {
   };
 }
 
+// The lead's question about a change on the plan, put as a step of its own: its two answers and Not now, which runs
+// nothing. A write the lead asked for that stops on the change puts the two answers only (LeadWordUnwritten).
+function planChangeAsk(change: PlanChange): AskDirective {
+  const ask = planChangeQuestion(change);
+  return { kind: "ask", ask_type: "lead-plan-change", response_route: "command", question: ask.question, choices: [...ask.choices, ask.notNow] };
+}
+
+// The board's offer of it: the question's own sentence, each choice with its detail and command.
+function planChangeOffer(change: PlanChange): StepOffer {
+  const ask = planChangeQuestion(change);
+  return { question: ask.question, choices: [...ask.choices, ask.notNow] };
+}
+
 // The lead's sign-off of a team's result, when it is on, for the first Unit whose result waits for it and whose
 // question has not been answered: asked once, on the board as the result arrives and, past Unit stages the move kept,
 // at the step that records its merge (`mergedOnly`). Once is the engine's mark for the question and the person's
@@ -20903,7 +20926,9 @@ function teamHomeBoardText(projectDir: string, stateContent: string): string {
   }
   const { rows } = unitBoardRows(projectDir, stateContent, dag.batches.flat(), overview, results,
     homeMergedUnits(projectDir, stateContent, model, auditRows, finalStage), model?.section ?? stateContent);
-  return [renderUnitBoard(workLabel(projectDir), rows), ...settledNotices].join("\n");
+  // Where this checkout leads the work, a change on the plan waiting for the lead's answer, as their step says it.
+  const waits = planMadeElsewhere(projectDir) ? null : leadPlanChange(projectDir, true).change;
+  return [renderUnitBoard(workLabel(projectDir), rows), ...(waits === null ? [] : [planChangeWaitsLine(waits)]), ...settledNotices].join("\n");
 }
 
 // The Units an unclaimed team checkout walks itself once the teams take Units
@@ -20958,9 +20983,14 @@ function emitTeamUnitMajorRunStage(
   const { overview, results, heldElsewhere, keepsWalk } = teamHomeClaims(projectDir, teamHome);
   // The plan as the look read it: a computer with no baseline carries on from
   // it, said once; a change on it this checkout did not write is asked about
-  // once per tip, before anything of the lead's is written on it.
+  // once per tip, before anything of the lead's is written on it. Once is the
+  // question's mark and the person's answer after it (engineAskAnswered), and
+  // asked, it is the board's offer of it put in that chat. Not now leaves it
+  // waiting, and the board says so; an unattended run is not asked.
+  let planChange: PlanChange | null = null;
   if (teamHome && !isReadOnlyEngineProbe()) {
     const read = leadPlanChange(projectDir);
+    planChange = read.change;
     for (const line of [...(read.first === null ? [] : [read.first]), ...takePlanNotes()]) sayWithStepOnce(projectDir, line);
     // The answer here is no thin slice first and the plan still holds every Unit behind the first: said once, while true.
     const heldBack = skeletonHeldBackOnShare(projectDir);
@@ -20968,13 +20998,13 @@ function emitTeamUnitMajorRunStage(
       sayWithStepOnce(projectDir, `The plan in ${heldBack.repo} still has your earlier answer about building a thin slice first, so every ` +
         `other Unit in it waits on ${heldBack.unit}. I can share it again when you say so, or you can run \`${aidlcInvocation()} unit share --plan\`.`);
     }
-    if (read.change !== null) {
+    if (read.change !== null && process.env.AIDLC_UNATTENDED !== "1") {
       const askName = planMark("asked", read.change.tip);
       const mark = engineAskMark(projectDir, askName);
-      if (mark === null || !personRepliedAfter(projectDir, mark)) {
+      if (mark === null || !engineAskAnswered(projectDir, mark, "lead-plan-change")) {
         noteEngineAskMark(projectDir, askName);
-        const ask = planChangeQuestion(read.change);
-        emit({ kind: "ask", ask_type: "lead-plan-change", response_route: "command", question: ask.question, choices: ask.choices });
+        offersOnce(projectDir, [planChangeOffer(read.change)]);
+        emit(planChangeAsk(read.change));
         return;
       }
     }
@@ -21217,12 +21247,13 @@ function emitTeamUnitMajorRunStage(
   if ([...heldElsewhere].some((unit) => !mergedHere.has(unit))) {
     const { rows, notRead, pushedAt } = unitBoardRows(projectDir, stateContent, resolution.batches.flat(), overview, results, mergedHere, refreshedState);
     const unitTool = aidlcToolInvocation("unit");
-    // A sign-off or a proposal still waiting is the lead's to answer from the board, whether its question was put once
-    // or, in an unattended run, never.
-    const answers = [...(overview?.claims.values() ?? [])].filter((claim) => claim.status === "claimed").flatMap((claim) => [
-      ...proposalsWaiting(claim).map((entry) => amendOffer(projectDir, claim, entry)),
-      ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
-    ]);
+    // A change on the plan, a sign-off or a proposal still waiting is the lead's to answer from the board, whether its
+    // question was put once or, in an unattended run, never.
+    const answers = [...(planChange === null ? [] : [planChangeOffer(planChange)]), ...[...(overview?.claims.values() ?? [])]
+      .filter((claim) => claim.status === "claimed").flatMap((claim) => [
+        ...proposalsWaiting(claim).map((entry) => amendOffer(projectDir, claim, entry)),
+        ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
+      ])];
     // The rhythm is the lead's to choose, asked until they answer: each choice
     // runs the setter, so their answer is on the record and not asked again.
     // With every Unit done there is no Unit left to approve, so it is not asked.
@@ -21268,10 +21299,13 @@ function emitTeamUnitMajorRunStage(
           return { unit, team: claim?.status === "claimed" ? claim.owner : named.has(unit) ? "default" : null };
         }));
     }
+    // While a change on the plan waits, the board's note names its two answers, as it names the other answers.
+    const planAnswers = planChange === null ? [] : planChangeQuestion(planChange).choices;
     emit(lineEndingTurn(
-      renderUnitBoard(workLabel(projectDir), rows),
+      [renderUnitBoard(workLabel(projectDir), rows), ...(planChange === null ? [] : [planChangeWaitsLine(planChange)])].join("\n"),
       allOffers,
-      `Show the board as it is. ${teamCommandsNote(projectDir)}`,
+      `Show the board as it is. ${teamCommandsNote(projectDir)}` + (planAnswers.length === 0 ? "" : ` When they answer the change on ` +
+        `the plan, run \`${planAnswers[0].command}\` to keep it or \`${planAnswers[1].command}\` to take it out.`),
     ));
     return;
   }
