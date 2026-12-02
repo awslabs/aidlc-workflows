@@ -73,7 +73,47 @@ export type RunReportInput = {
   preRecord?: Totals | null;
   // Questions each stage asked, by stage slug (readStageQuestionCounts).
   questions?: Record<string, number>;
+  // What the run's stories.md holds (readStoryFigures); null or absent when
+  // the run has none.
+  stories?: StoryFigures | null;
 };
+
+export type StoryGranularity = "coarse" | "in-between" | "fine";
+
+// The run's user stories by their ids: `US{group}.{seq}` for a story,
+// `AC{group}.{seq}.{n}` for one of its acceptance criteria. `granularity` is
+// the choice the person made, which the User Stories stage writes as one fixed
+// line; null when the file has no such line.
+export type StoryFigures = {
+  granularity: StoryGranularity | null;
+  stories: number;
+  groups: number;
+  criteria: number;
+  minCriteria: number;
+  maxCriteria: number;
+};
+
+// An id counts once however often the file names it (a dependency list names
+// stories again), and a criterion counts only for a story the file has.
+export function storyFigures(text: string): StoryFigures {
+  const body = text.replace(/\r\n/g, "\n");
+  const chosen = /^\*\*Granularity:\*\*[ \t]*(coarse|in-between|fine)[ \t]*$/m.exec(body);
+  const perStory = new Map<string, Set<string>>();
+  for (const m of body.matchAll(/\bUS(\d+)\.(\d+)\b/g)) {
+    const story = `${m[1]}.${m[2]}`;
+    if (!perStory.has(story)) perStory.set(story, new Set());
+  }
+  for (const m of body.matchAll(/\bAC(\d+)\.(\d+)\.(\d+)\b/g)) perStory.get(`${m[1]}.${m[2]}`)?.add(m[3]);
+  const sizes = [...perStory.values()].map((set) => set.size);
+  return {
+    granularity: (chosen?.[1] as StoryGranularity | undefined) ?? null,
+    stories: perStory.size,
+    groups: new Set([...perStory.keys()].map((story) => story.split(".")[0])).size,
+    criteria: sizes.reduce((acc, n) => acc + n, 0),
+    minCriteria: sizes.length ? Math.min(...sizes) : 0,
+    maxCriteria: sizes.length ? Math.max(...sizes) : 0,
+  };
+}
 
 // A cost sum. `unpriced` means some tokens in it came from a model with no
 // rate, so `usd` is only the priced part. A currency with nothing recorded
@@ -862,6 +902,20 @@ function stageSection(m: ReportModel): string[] {
   return ["## By stage", "", ...table(headers, body)];
 }
 
+function storiesSection(m: ReportModel): string[] {
+  const s = m.input.stories;
+  if (s === null || s === undefined) return [];
+  const perStory = s.stories ? `${(s.criteria / s.stories).toFixed(1)} (${s.minCriteria}–${s.maxCriteria})` : "—";
+  return [
+    "## User stories",
+    "",
+    ...table(
+      ["Granularity chosen", "Stories", "Groups", "Criteria per story"],
+      [[s.granularity ?? "—", String(s.stories), String(s.groups), perStory]],
+    ),
+  ];
+}
+
 // The chat thread (`main` on Claude) is the stage's lead agent's work, and
 // Kiro credits arrive already keyed by the lead agent (or `conductor`); any
 // other Claude agent type is a sub-agent with its own tokens and USD
@@ -1110,7 +1164,15 @@ function modelNotes(m: ReportModel): string[] {
 
 export function buildRunReport(input: RunReportInput): string {
   const m = reportModel(input);
-  const sections = [headerSection(m), phaseSection(m), stageSection(m), agentSection(m), modelSection(m), notesSection(m)];
+  const sections = [
+    headerSection(m),
+    phaseSection(m),
+    stageSection(m),
+    storiesSection(m),
+    agentSection(m),
+    modelSection(m),
+    notesSection(m),
+  ];
   return `${sections.filter((s) => s.length).map((s) => s.join("\n")).join("\n\n")}\n`;
 }
 
@@ -1140,10 +1202,23 @@ function eventTimes(events: AuditShardEvent[], name: string): string[] {
 
 type RunRecord = NonNullable<ReturnType<typeof runRecord>>;
 
+// The cap on a record file the report reads, as the other record reads have.
+const RECORD_FILE_MAX_BYTES = 1024 * 1024;
+
+// The run's stories, from the one file the User Stories stage writes them to;
+// null when the record has none or it cannot be read.
+export function readStoryFigures(recordDir: string): StoryFigures | null {
+  try {
+    const text = readBoundedRegularFile(join(recordDir, "inception", "user-stories", "stories.md"), RECORD_FILE_MAX_BYTES);
+    return text === null ? null : storyFigures(text);
+  } catch {
+    return null;
+  }
+}
+
 // A stage's questions file sits in the stage's folder, or for a stage walked
 // per Unit in <record>/construction/<unit>/<slug>/: four folders down at most.
 const QUESTIONS_WALK_DEPTH = 5;
-const RECORD_FILE_MAX_BYTES = 1024 * 1024;
 
 // How many questions each stage's questions files hold now, by stage slug,
 // summed over a stage's Units. A file named for no stage in `slugs`, a symlink,
@@ -1204,6 +1279,7 @@ function inputFor(projectDir: string, run: RunRecord, sessionId?: string): RunRe
     usage: usage?.usage ?? null,
     preRecord: usage === null ? null : preRecordUsage(projectDir, sessionId),
     questions: readStageQuestionCounts(run.dir, new Set(graph.map((s) => s.slug))),
+    stories: readStoryFigures(run.dir),
   };
 }
 

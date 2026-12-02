@@ -737,7 +737,9 @@ and credits on Kiro IDE and Kiro CLI (v3 engine); a stage that was reopened
 shows its first visit's cost apart from the rework. A harness that records no
 usage, or `AIDLC_DISABLE_USAGE_TRACKING=1`, leaves the cost columns out and keeps
 the rest. The report also counts the questions each stage asked, per stage, per
-phase and for the run, from the stages' questions files. It prints one line, `Run report: <path>`, naming the whole-run report
+phase and for the run, from the stages' questions files, and for a run with
+user stories the granularity you chose, how many stories there are and how many
+acceptance criteria each has. It prints one line, `Run report: <path>`, naming the whole-run report
 relative to the project, or `No active run to report on.` when there is no piece of work.
 The report is the same one AI-DLC writes after each stage and at the end of the
 workflow, so running this changes no stage, approval or setting, and it never

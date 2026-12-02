@@ -39,7 +39,7 @@ import {
   type UsageRow,
 } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import { writeSessionBinding } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
-import { readStageQuestionCounts, writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
+import { readStageQuestionCounts, readStoryFigures, writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
 import { cleanupTestProject, createTestProject, DEFAULT_RECORD_DIR, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 
 const TOOLS_DIR = join(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools");
@@ -459,5 +459,53 @@ describe("t409 - questions files", () => {
   test("a record folder that is missing gives no counts and does not throw", () => {
     const { pd } = started();
     expect(readStageQuestionCounts(join(pd, "nowhere"), new Set([STAGE]))).toEqual({});
+  });
+});
+
+const STORIES_MD = [
+  "# User Stories",
+  "",
+  "**Granularity:** fine",
+  "",
+  "## US1.1 Sign in",
+  "- AC1.1.1 one",
+  "- AC1.1.2 two",
+  "- AC1.1.3 three",
+  "## US1.2 Sign out",
+  "- AC1.2.1 one",
+  "## US2.1 Export",
+  "",
+].join("\n");
+
+function storiesPath(pd: string): string {
+  const dir = join(recordOf(pd), "inception", "user-stories");
+  mkdirSync(dir, { recursive: true });
+  return join(dir, "stories.md");
+}
+
+describe("t409 - stories.md", () => {
+  test("reads the run's stories into the report", () => {
+    const { pd, run } = started();
+    writeFileSync(storiesPath(pd), STORIES_MD);
+    expect(run("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+    const report = readFileSync(join(recordOf(pd), "run-report.md"), "utf-8");
+    expect(report).toContain("## User stories");
+    expect(report).toContain("| fine | 3 | 2 | 1.3 (0–3) |");
+    expect(report).not.toContain("Sign in");
+  });
+
+  test("no stories.md gives null and no section", () => {
+    const { pd, run } = started();
+    expect(readStoryFigures(recordOf(pd))).toBeNull();
+    expect(run("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+    expect(readFileSync(join(recordOf(pd), "run-report.md"), "utf-8")).not.toContain("## User stories");
+  });
+
+  test("a stories.md that cannot be read gives null and the report is still written", () => {
+    const { pd, run } = started();
+    mkdirSync(storiesPath(pd), { recursive: true });
+    expect(readStoryFigures(recordOf(pd))).toBeNull();
+    expect(run("aidlc-run-report.ts", ["generate"]).status).toBe(0);
+    expect(existsSync(join(recordOf(pd), "run-report.md"))).toBe(true);
   });
 });

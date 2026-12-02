@@ -10,7 +10,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildRunReport, type RunReportInput } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
+import { buildRunReport, storyFigures, type RunReportInput } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
 import type { StageBucket, Totals, UsageAggregate } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
 import type { AuditShardEvent } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import type { StageEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -621,7 +621,8 @@ describe("t408 questions", () => {
 
   test("a run with no questions has no Questions column and no questions figure", () => {
     const plain = buildRunReport(questionsInput());
-    for (const questions of [{}, { "code-generation": 0 }]) {
+    const none: Record<string, number>[] = [{}, { "code-generation": 0 }];
+    for (const questions of none) {
       const out = buildRunReport(questionsInput({ questions }));
       expect(out).not.toContain("Questions");
       expect(out).not.toContain("question");
@@ -639,5 +640,75 @@ describe("t408 questions", () => {
   test("a stage with no questions shows 0 beside one that has some", () => {
     const out = buildRunReport(questionsInput({ questions: { "requirements-analysis": 3 } }));
     expect(stageColumn(out, "Code Generation", "Questions")).toBe("0");
+  });
+});
+
+const STORIES = [
+  "# User Stories",
+  "",
+  "**Granularity:** fine",
+  "",
+  "## US1.1 Sign in",
+  "- AC1.1.1 …",
+  "- AC1.1.2 …",
+  "- AC1.1.3 …",
+  "## US1.2 Sign out",
+  "- AC1.2.1 …",
+  "Depends on US1.1 (see AC1.1.1).",
+  "## US2.1 Export",
+  "No criteria yet.",
+].join("\n");
+
+describe("t408 user stories", () => {
+  test("counts each id once and a story with no criteria as zero", () => {
+    expect(storyFigures(STORIES)).toEqual({
+      granularity: "fine",
+      stories: 3,
+      groups: 2,
+      criteria: 4,
+      minCriteria: 0,
+      maxCriteria: 3,
+    });
+    expect(storyFigures(STORIES.replace(/\n/g, "\r\n"))).toEqual(storyFigures(STORIES));
+  });
+
+  test("a criterion of a story the file does not have is not counted", () => {
+    expect(storyFigures(`${STORIES}\n- AC9.9.1 orphan`).criteria).toBe(4);
+  });
+
+  test("an unknown or missing granularity prints a dash", () => {
+    expect(storyFigures(STORIES.replace("fine", "moyenne")).granularity).toBeNull();
+    expect(storyFigures(STORIES.replace("**Granularity:** fine", "")).granularity).toBeNull();
+    expect(storyFigures("Chosen: **Granularity:** fine in prose").granularity).toBeNull();
+    const out = buildRunReport(questionsInput({ stories: { ...storyFigures(STORIES), granularity: null } }));
+    expect(out).toContain("| — | 3 | 2 | 1.3 (0–3) |");
+  });
+
+  test("prints the section after By stage", () => {
+    const out = buildRunReport(questionsInput({ stories: storyFigures(STORIES) }));
+    expect(out).toContain(
+      "## User stories\n\n| Granularity chosen | Stories | Groups | Criteria per story |\n|---|---|---|---|\n| fine | 3 | 2 | 1.3 (0–3) |",
+    );
+    expect(out.indexOf("## By stage")).toBeLessThan(out.indexOf("## User stories"));
+    expect(out.indexOf("## User stories")).toBeLessThan(out.indexOf("## By agent"));
+    golden("stories-run.md", out);
+  });
+
+  test("a host's own report carries the section too", () => {
+    expect(buildRunReport(questionsInput({ view: "host", stories: storyFigures(STORIES) }))).toContain("## User stories");
+  });
+
+  test("a granularity with no story yet shows dashes for what is not there", () => {
+    const out = buildRunReport(questionsInput({ stories: storyFigures("# User Stories\n\n**Granularity:** coarse\n") }));
+    expect(out).toContain("| coarse | 0 | 0 | — |");
+  });
+
+  test("no stories.md means no section", () => {
+    const plain = buildRunReport(questionsInput());
+    for (const stories of [undefined, null]) {
+      const out = buildRunReport(questionsInput({ stories }));
+      expect(out).not.toContain("## User stories");
+      expect(out).toBe(plain);
+    }
   });
 });
