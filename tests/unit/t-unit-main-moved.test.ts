@@ -6,16 +6,20 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditBlockField, clearEngineAskMark, engineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 // Read by name at each call, so a case red before these exist fails on its own.
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { AIDLC_SRC } from "../harness/fixtures.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
+  bashLine,
   cleanupTeamBuild,
   cloneOf,
   commitMessage,
+  ENV,
+  finishBuild,
   git,
   hook,
   next,
@@ -602,6 +606,37 @@ describe("the offer after the push, and its yes", () => {
       "No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
   });
 
+  // A host that runs the command where git cannot fetch (a sandbox that keeps .git read-only) and then runs it again
+  // where it can, on the same message: their word is used by the run that does the work, not by the one that stopped.
+  test("asked in their own words, the first run stops at the fetch: the same message run again brings main in, and its one row is written by that run", () => {
+    const { alice, hosts, record } = takenThenMainMoves({ "docs/ops.md": "On call.\n" });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    onHostMain(hosts.billing, "README.md", README.replace("# billing", "# Billing service"), "dave");
+    const chat = personsChat("t-unit-main-moved-words-rerun");
+    const words = "please bring main into my refunds branch";
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-main-moved-words-rerun", prompt: words }).status).toBe(0);
+    const rows = (): string[] => readAuditShardEvents(alice)
+      .filter((row) => row.event === "QUESTION_ANSWERED" && auditBlockField(row.block, "Question Type") === "unit-main-moved")
+      .map((row) => String(auditBlockField(row.block, "Answer")));
+    const billing = join(alice, "billing");
+    const address = git(billing, ["remote", "get-url", "origin"]);
+    git(billing, ["remote", "set-url", "origin", join(tempDir("gone"), "nowhere.git")]);
+    const stopped = run(UNIT, ["push", "--merge-main"], alice, chat);
+    expect(String(stopped.json?.error)).toStartWith('origin/main could not be fetched in billing: git says "');
+    expect(rows()).toEqual([]);
+    git(billing, ["remote", "set-url", "origin", address]);
+    const again = run(UNIT, ["push", "--merge-main"], alice, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(String(again.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
+    expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("# Billing service");
+    expect(rows()).toEqual([words]);
+    // Used once: a run after the work, with no new message, is the not-asked line.
+    expect(String(run(UNIT, ["push", "--merge-main"], alice, chat).json?.notice)).toBe(
+      "No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
+    expect(rows()).toEqual([words]);
+  });
+
   test("the person asks in their own words while another question is on screen, with no offer behind it: main is brought in, recorded with that message and their words", () => {
     const { alice, hosts, record } = takenThenMainMoves({ "docs/ops.md": "On call.\n" });
     codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
@@ -637,7 +672,12 @@ describe("the offer after the push, and its yes", () => {
     const chat = personsChat("t-unit-main-moved-words-clash");
     const words = "please bring main into my refunds branch";
     expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-main-moved-words-clash", prompt: words }).status).toBe(0);
+    const rows = (): string[] => readAuditShardEvents(alice)
+      .filter((row) => row.event === "QUESTION_ANSWERED" && auditBlockField(row.block, "Question Type") === "unit-main-moved")
+      .map((row) => String(auditBlockField(row.block, "Answer")));
     expect(String(run(UNIT, ["push", "--merge-main"], alice, chat).json?.error)).toBe(CLASH);
+    // Their word's row is written by the run that left the clash for them, once.
+    expect(rows()).toEqual([words]);
     const billing = join(alice, "billing");
     writeFileSync(join(billing, "README.md"), README.replace("Keeps a ledger.", "Keeps two ledgers and refunds."));
     git(billing, ["add", "README.md"]);
@@ -647,6 +687,7 @@ describe("the offer after the push, and its yes", () => {
     expect(String(pushed.json?.notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
     expect(mergeWaits(billing)).toBe(false);
     expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("Keeps two ledgers and refunds.");
+    expect(rows()).toEqual([words]);
   });
 
   test("an agent with no turn of the person's behind the switch merges nothing", () => {
@@ -658,5 +699,103 @@ describe("the offer after the push, and its yes", () => {
     const said = run(UNIT, ["push", "--merge-main"], alice, personsChat("t-unit-main-moved-no-turn"));
     expect(String(said.json?.notice)).toBe("No merge of the branch refunds merges into was offered or asked for, so nothing was merged or pushed.");
     expect(git(hosts.billing, ["rev-parse", "refunds"])).toBe(before);
+  });
+});
+
+// The commands for her words in the note for the agent: over a build of hers that is over and pushed, on every
+// step, a question's too, the offer's commands when it was put and the push to her fork; on a build that is not over,
+// only on the steps that are not a question, after the offer; never while its result waits (put off, or not taken).
+describe("the commands for her words over her build", () => {
+  // After the offer: on a build that is not over, the merge and its undo as the offer's own choice names them
+  // (`aidlc.ts unit push`); over a build that is over, as the unit tool script runs them (`aidlc-unit.ts push`).
+  const offeredAs = (via: string): string => "When the person asks to bring origin/main into refunds, or says a merge of it is " +
+    `resolved, run \`[^\`]+${via} --merge-main\`; when they ask to undo a merge of it that waits, run \`[^\`]+${via} --undo-merge\``;
+  const OFFERED = offeredAs("/aidlc\\.ts unit push");
+  const OFFERED_OVER = offeredAs("/aidlc-unit\\.ts push");
+  const named = (step: Record<string, unknown>): string => String(step.board_note ?? "");
+
+  test("over a build that is over, after the offer: the offer's commands, the offer's question included, and the push to her fork once her clone has one", () => {
+    const { alice, record } = takenThenMainMoves({ "README.md": README.replace("# billing", "# Billing service") });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-main-moved");
+    expect(named(ask), JSON.stringify(ask).slice(0, 800)).toMatch(new RegExp(`${OFFERED_OVER}; tell them in plain words what it reports\\.`));
+    expect(named(ask)).not.toContain("push --to-fork");
+    // refunds's record is in checkout-api: her fork of it, as one remote of her clone there.
+    const fork = join(tempDir("fork"), "checkout-api-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    git(join(alice, "checkout-api"), ["remote", "add", "fork", fork]);
+    const after = next(alice);
+    expect(named(after), JSON.stringify(after).slice(0, 800)).toMatch(new RegExp(`${OFFERED_OVER}; when they ask to push refunds to ` +
+      "their fork, run `[^`]+/aidlc-unit\\.ts push --to-fork`; tell them in plain words what it reports\\."));
+  });
+
+  // Reached by the offer's yes, as here, and by an ask in her own words that stops at a clash, whose stop notes the
+  // offer's marks: either way the next step is the form after the offer.
+  test("over a build that is over, a merge of main that stops at a clash: the next step names the merge and its undo as the unit tool runs them, and each, run as named, does its work", () => {
+    const { alice, hosts, record } = takenThenMainMoves({ "README.md": README.replace("Keeps a ledger.", "Keeps two ledgers.") });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const offer = next(alice);
+    expect(offer.ask_type, JSON.stringify(offer).slice(0, 600)).toBe("unit-main-moved");
+    const yes = run(UNIT, ["push", "--merge-main"], alice);
+    expect(String(yes.json?.error), yes.out).toBe(CLASH);
+    const billing = join(alice, "billing");
+    const step = next(alice);
+    expect(named(step), JSON.stringify(step).slice(0, 800)).toMatch(new RegExp(`${OFFERED_OVER}; tell them in plain words what it reports\\.`));
+    const via = (flag: string): string => new RegExp(`\`([^\`]+/aidlc-unit\\.ts push ${flag})\``).exec(named(step))![1];
+    // As the agent runs them, from the project's own tool tree.
+    cpSync(AIDLC_SRC, join(alice, ".claude"), { recursive: true });
+    const asNamed = (command: string): Record<string, unknown> => {
+      const ran = spawnSync("bash", ["-c", bashLine(command)], { cwd: alice, encoding: "utf-8", env: ENV });
+      return JSON.parse(`${ran.stdout ?? ""}${ran.stderr ?? ""}`.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+    };
+    expect(String(asNamed(via("--undo-merge")).notice)).toBe(
+      "I undid the merge of origin/main into refunds in billing; refunds is as it was there, and nothing was pushed.");
+    expect(mergeWaits(billing)).toBe(false);
+    // Run again, the merge stops at the clash once more; resolved, the same command finishes it and pushes.
+    expect(String(asNamed(via("--merge-main")).error)).toBe(CLASH);
+    writeFileSync(join(billing, "README.md"), README.replace("Keeps a ledger.", "Keeps two ledgers and refunds."));
+    git(billing, ["add", "README.md"]);
+    expect(String(asNamed(via("--merge-main")).notice)).toBe("I brought the latest main into refunds in billing and pushed it.");
+    expect(mergeWaits(billing)).toBe(false);
+    expect(git(hosts.billing, ["show", "refunds:README.md"])).toContain("Keeps two ledgers and refunds.");
+  });
+
+  test("on a build that is not over: the offer's question carries no note, and the step after it the offer's commands only", () => {
+    const { alice } = movedAndPushed();
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 600)).toBe("unit-main-moved");
+    expect(ask.board_note).toBeUndefined();
+    const after = next(alice);
+    expect(after.kind).not.toBe("ask");
+    expect(named(after)).toMatch(new RegExp(`${OFFERED}; tell them in plain words what it reports\\.`));
+    expect(named(after)).not.toContain("push --to-fork");
+  });
+
+  test("over a build that is over whose push was put off, or whose result its repository did not take: no step names them", () => {
+    const later = refundsTakenInClone();
+    codeWrote(later.alice, later.record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(later.record);
+    expect(run(UNIT, ["push", "--later"], later.alice).status).toBe(0);
+    expect(readFileSync(join(later.record, "aidlc-state.md"), "utf-8")).toContain("- **Unit Push**: later");
+    const unsent = refundsTakenInClone();
+    codeWrote(unsent.alice, unsent.record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(unsent.record);
+    // refunds's record is in checkout-api, whose host refuses records by a rule.
+    const refuses = join(unsent.hosts["checkout-api"], "hooks", "pre-receive");
+    writeFileSync(refuses, "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/aidlc/claims/*|refs/heads/aidlc/claims/*) echo 'closed' >&2; exit 1;; esac; done\n");
+    chmodSync(refuses, 0o755);
+    expect(run(UNIT, ["push"], unsent.alice).status).toBe(0);
+    expect(readFileSync(join(unsent.record, "aidlc-state.md"), "utf-8")).toContain("- **Unit Push**: unsent");
+    for (const alice of [later.alice, unsent.alice]) {
+      for (const step of [next(alice), next(alice)]) {
+        expect(JSON.stringify(step), JSON.stringify(step).slice(0, 600)).not.toContain("push --merge-main");
+        expect(JSON.stringify(step)).not.toContain("push --to-fork");
+      }
+    }
   });
 });

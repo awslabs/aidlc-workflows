@@ -7,6 +7,8 @@ import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -26,11 +28,13 @@ import {
   announcePrune,
   collectPluginStatus,
   comparePluginState,
+  copyProjectSurfaces,
   discoverPluginInventory,
   fragmentProseHash,
   main as pluginMain,
   normalizeInstalledPlugin,
   pluginSourceHash,
+  projectDiffPlan,
   recordedContributionGaps,
   renderPluginStatuses,
   stripRecordedAdds,
@@ -44,6 +48,7 @@ import {
 } from "../../core/tools/aidlc-plugin.ts";
 import { committedTextBytes } from "../../core/tools/aidlc-lib.ts";
 import { aidlcInvocation } from "../../core/tools/aidlc-runtime-paths.ts";
+import { executePlan } from "../../core/tools/aidlc-transaction.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -768,6 +773,252 @@ describe("t242 transactional sync and ownership-safe prune", () => {
     ]);
     const second = await syncPlugins(project, [], ".claude");
     expect(second.operations).toBe(0);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("sync keeps files another session adds, edits or removes while the plugin composes", async () => {
+    const project = installedProject();
+    const plugin = temp("aidlc-plugin-concurrent-edit-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    const added = join(project, ".claude", "notes.txt");
+    const edited = join(project, ".claude", "settings.local.json");
+    const removed = join(project, ".claude", "old-notes.txt");
+    writeFileSync(edited, "{}");
+    writeFileSync(removed, "old notes");
+    appendFileSync(join(plugin, "hooks", "compose.ts"), `
+await Bun.write(${JSON.stringify(added)}, "new notes");
+await Bun.write(${JSON.stringify(edited)}, '{"model":"sonnet"}');
+await Bun.file(${JSON.stringify(removed)}).delete();
+`);
+
+    expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+    expect(readFileSync(added, "utf-8")).toBe("new notes");
+    expect(readFileSync(edited, "utf-8")).toBe('{"model":"sonnet"}');
+    expect(existsSync(removed)).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test.each(["write", "remove", "create"])("a staged %s keeps a conflicting edit in the project", (kind) => {
+    const project = temp("aidlc-plugin-conflict-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "shared.txt");
+    const stagedFile = join(staged, ".claude", "shared.txt");
+    if (kind !== "create") writeFileSync(file, "before");
+    const before = copyProjectSurfaces(project, staged, ".claude");
+    if (kind === "remove") rmSync(stagedFile);
+    else writeFileSync(stagedFile, "plugin edit");
+    writeFileSync(file, "other session");
+    const plan = projectDiffPlan(project, staged, ".claude", before);
+
+    expect(() => executePlan(plan)).toThrow("shared.txt: source changed after planning");
+    expect(readFileSync(file, "utf-8")).toBe("other session");
+  });
+
+  test.skipIf(process.platform === "win32")("a staged write keeps a concurrent permission change", () => {
+    const project = temp("aidlc-plugin-mode-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "hook.sh");
+    writeFileSync(file, "before", { mode: 0o600 });
+    const before = copyProjectSurfaces(project, staged, ".claude");
+    writeFileSync(join(staged, ".claude", "hook.sh"), "plugin edit");
+    const plan = projectDiffPlan(project, staged, ".claude", before);
+
+    expect(() => executePlan(plan, { validateCandidates: () => chmodSync(file, 0o700) }))
+      .toThrow("hook.sh: source changed after planning");
+    expect(readFileSync(file, "utf-8")).toBe("before");
+    expect(lstatSync(file).mode & 0o777).toBe(0o700);
+  });
+
+  // Windows keeps only the read-only bit of a file's mode, so this one runs there too.
+  test("a staged write keeps a concurrent switch to read-only", () => {
+    const project = temp("aidlc-plugin-read-only-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "hook.sh");
+    writeFileSync(file, "before");
+    const before = copyProjectSurfaces(project, staged, ".claude");
+    writeFileSync(join(staged, ".claude", "hook.sh"), "plugin edit");
+    const plan = projectDiffPlan(project, staged, ".claude", before);
+
+    try {
+      expect(() => executePlan(plan, { validateCandidates: () => chmodSync(file, 0o444) }))
+        .toThrow("hook.sh: source changed after planning");
+      expect(readFileSync(file, "utf-8")).toBe("before");
+      expect(lstatSync(file).mode & 0o777).toBe(0o444);
+    } finally {
+      chmodSync(file, 0o666);
+    }
+  });
+
+  // A copy that lost a file's mode would make every sync that writes that file
+  // meet it as changed.
+  test("a file that is already read-only is copied with its mode", () => {
+    const project = temp("aidlc-plugin-read-only-before-");
+    const staged = temp("aidlc-plugin-stage-");
+    mkdirSync(join(project, ".claude"));
+    const file = join(project, ".claude", "hook.sh");
+    writeFileSync(file, "before");
+    chmodSync(file, 0o444);
+
+    try {
+      const before = copyProjectSurfaces(project, staged, ".claude");
+      expect(before.get(".claude/hook.sh")?.mode).toBe(lstatSync(file).mode & 0o777);
+    } finally {
+      chmodSync(file, 0o666);
+      if (existsSync(join(staged, ".claude", "hook.sh"))) chmodSync(join(staged, ".claude", "hook.sh"), 0o666);
+    }
+  });
+
+  // Another session writing a rule file that sync or select also writes.
+  const OTHER_SESSION_RULE = "\n- A rule written in another session.\n";
+  const TEST_PRO_RULES = "## Rules from the test-pro plugin";
+
+  // Appended to a copied plugin's compose hook, so it writes the live project
+  // while sync composes: on every run, or with a marker only on the first.
+  function otherSessionDuringCompose(plugin: string, file: string, once?: string): void {
+    appendFileSync(join(plugin, "hooks", "compose.ts"), `
+if (${once === undefined ? "true" : `!(await Bun.file(${JSON.stringify(once)}).exists())`}) {
+  ${once === undefined ? "" : `await Bun.write(${JSON.stringify(once)}, "");`}
+  await Bun.write(${JSON.stringify(file)}, (await Bun.file(${JSON.stringify(file)}).text()) + ${JSON.stringify(OTHER_SESSION_RULE)});
+}
+`);
+  }
+
+  // Put at the top of the project's own graph tool, which runs as the main
+  // module only for the compile select starts in its staged copy. The tool is
+  // also loaded with require, so the lines stay synchronous.
+  function otherSessionDuringSelect(project: string, file: string, once?: string): () => void {
+    const tool = join(project, ".claude", "tools", "aidlc-graph.ts");
+    const original = readFileSync(tool);
+    writeFileSync(tool, [
+      `import { appendFileSync as otherAppend, existsSync as otherExists, writeFileSync as otherWrite } from "node:fs";`,
+      `if (import.meta.main${once === undefined ? "" : ` && !otherExists(${JSON.stringify(once)})`}) {`,
+      once === undefined ? "" : `  otherWrite(${JSON.stringify(once)}, "");`,
+      `  otherAppend(${JSON.stringify(file)}, ${JSON.stringify(OTHER_SESSION_RULE)});`,
+      "}",
+      original.toString("utf-8"),
+    ].join("\n"));
+    return () => writeFileSync(tool, original);
+  }
+
+  // The project's own select, as the person's /aidlc plugin select runs it,
+  // with the error text it prints.
+  function selectInProject(project: string, ...args: string[]): { status: number | null; error: string; output: string } {
+    const result = spawnSync(process.execPath, [join(project, ".claude", "tools", "aidlc-utility.ts"), "select-plugins", ...args], {
+      cwd: project,
+      encoding: "utf-8",
+      env: { ...process.env, CLAUDE_PROJECT_DIR: project, AIDLC_HARNESS_DIR: ".claude", AIDLC_COMPILED_EXECUTABLE: "" },
+    });
+    const error = result.stderr.split("\n").map((line) => {
+      try {
+        return String((JSON.parse(line) as { error?: unknown }).error ?? "");
+      } catch {
+        return "";
+      }
+    }).join("");
+    return { status: result.status, error, output: `${result.stdout}${result.stderr}` };
+  }
+
+  test("sync starts once more from a fresh copy when a rule file changes while the plugin composes, and keeps that edit", async () => {
+    const project = installedProject();
+    const plugin = temp("aidlc-plugin-rule-edit-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    const team = join(project, "aidlc", "spaces", "default", "memory", "team.md");
+    otherSessionDuringCompose(plugin, team, join(temp("aidlc-other-session-"), "written"));
+
+    expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+    const rules = readFileSync(team, "utf-8");
+    expect(rules).toContain(OTHER_SESSION_RULE);
+    expect(rules).toContain(TEST_PRO_RULES);
+    expect(collectPluginStatus(project, ".claude").statuses).toEqual([
+      expect.objectContaining({ key: "test-pro", state: "current" }),
+    ]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a sync that meets a changed file again changes nothing, names the file and the command, and the next sync goes through", async () => {
+    const project = installedProject();
+    const plugin = temp("aidlc-plugin-rule-edits-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    const team = join(project, "aidlc", "spaces", "default", "memory", "team.md");
+    const compose = join(plugin, "hooks", "compose.ts");
+    const composeAsShipped = readFileSync(compose);
+    otherSessionDuringCompose(plugin, team);
+    const rulesBefore = readFileSync(team, "utf-8");
+    const everythingElse = (): Record<string, string> => Object.fromEntries(
+      Object.entries(surfaceSnapshot(project)).filter(([path]) => path !== "aidlc/spaces/default/memory/team.md"),
+    );
+    const before = everythingElse();
+    const line = (options: string): string =>
+      "The file aidlc/spaces/default/memory/team.md changed while AI-DLC was updating your plugins, so AI-DLC stopped " +
+      `rather than overwrite it, and nothing was updated. Run \`${aidlcInvocation()} engine plugin sync${options}\` in your terminal to update them.\n`;
+
+    const stopped = await pluginOutput(["sync", "--project-dir", project]);
+    expect(stopped.code).toBe(1);
+    expect(stopped.printed).toBe(line(""));
+    expect(everythingElse()).toEqual(before);
+    const kept = readFileSync(team, "utf-8");
+    expect(kept.startsWith(rulesBefore)).toBe(true);
+    // The file changed on the first try and on the one start again, no more.
+    expect(kept.split(OTHER_SESSION_RULE).length - 1).toBe(2);
+    expect(kept).not.toContain(TEST_PRO_RULES);
+    // The command to run carries what the person asked for.
+    const asked = await pluginOutput(["sync", "--project-dir", project, "--rules-level", "test-pro=team"]);
+    expect(asked.printed).toBe(line(" --rules-level test-pro=team"));
+
+    writeFileSync(compose, composeAsShipped);
+    const next = await pluginOutput(["sync", "--project-dir", project]);
+    expect(next.code, next.printed).toBe(0);
+    expect(next.printed).toContain("plugin sync complete: 1 plugin(s)");
+    expect(readFileSync(team, "utf-8")).toContain(OTHER_SESSION_RULE);
+    expect(readFileSync(team, "utf-8")).toContain(TEST_PRO_RULES);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("plugin select starts once more when a rule file changes while it applies, and keeps that edit", async () => {
+    const project = installedProject();
+    withClaudeFixture(TEST_PRO);
+    await syncPlugins(project, [], ".claude");
+    const memory = join(project, "aidlc", "spaces", "default", "memory");
+    otherSessionDuringSelect(project, join(memory, "team.md"), join(temp("aidlc-other-session-"), "written"));
+
+    const selected = selectInProject(project, "--rules-level", "test-pro=org");
+    expect(selected.status, selected.output).toBe(0);
+    expect(readFileSync(join(memory, "org.md"), "utf-8")).toContain(TEST_PRO_RULES);
+    const team = readFileSync(join(memory, "team.md"), "utf-8");
+    expect(team).toContain(OTHER_SESSION_RULE);
+    expect(team).not.toContain(TEST_PRO_RULES);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a plugin select that meets a changed file again changes nothing and names the file and the command", async () => {
+    const project = installedProject();
+    withClaudeFixture(TEST_PRO);
+    await syncPlugins(project, [], ".claude");
+    const memory = join(project, "aidlc", "spaces", "default", "memory");
+    const orgBefore = readFileSync(join(memory, "org.md"), "utf-8");
+    const teamBefore = readFileSync(join(memory, "team.md"), "utf-8");
+    const recordBefore = readFileSync(join(project, "aidlc", "plugin-rules", "test-pro.json"), "utf-8");
+    const putBack = otherSessionDuringSelect(project, join(memory, "team.md"));
+
+    const stopped = selectInProject(project, "--rules-level", "test-pro=org");
+    expect(stopped.status, stopped.output).toBe(1);
+    expect(stopped.error).toBe(
+      "The file aidlc/spaces/default/memory/team.md changed while AI-DLC was applying your plugin choice, so AI-DLC " +
+        "stopped rather than overwrite it, and your plugins are as they were. " +
+        "Run `/aidlc plugin select --rules-level test-pro=org` to try again.",
+    );
+    expect(readFileSync(join(memory, "org.md"), "utf-8")).toBe(orgBefore);
+    expect(readFileSync(join(project, "aidlc", "plugin-rules", "test-pro.json"), "utf-8")).toBe(recordBefore);
+    const team = readFileSync(join(memory, "team.md"), "utf-8");
+    expect(team.startsWith(teamBefore)).toBe(true);
+    expect(team.split(OTHER_SESSION_RULE).length - 1).toBe(2);
+    expect(team).toContain(TEST_PRO_RULES);
+
+    putBack();
+    const next = selectInProject(project, "--rules-level", "test-pro=org");
+    expect(next.status, next.output).toBe(0);
+    expect(readFileSync(join(memory, "org.md"), "utf-8")).toContain(TEST_PRO_RULES);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("concurrent syncs converge and the loser replans as an idempotent no-op", async () => {

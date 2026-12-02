@@ -24,10 +24,10 @@
 // own: the lead's project building a Unit while a team's Unit merges, a team's
 // next Unit asked for in the chat of its pushed build, and a take of a Unit
 // someone else took, a take given back and the lead's board, and a teammate's
-// own ask to bring main into their ended, pushed build.
+// own ask to bring main into their ended, pushed build or push it to their fork.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
@@ -514,13 +514,13 @@ describe("a teammate on Copilot CLI and the open Units", () => {
 // A teammate's own ask to bring main in over their ended, pushed build, once main has moved past it. The build ends as
 // a real one does, by its own stages and its push, so its record has the work's finish row and the hook keeps the
 // teammate's messages beside it, writing no turn: their word is their latest message with words kept since the
-// finish, and with none kept, the chat's own turns as before.
+// finish, and with none kept, the chat's own turns as before. The push to their fork is asked for the same way.
 describe("a teammate's own ask to bring main into their ended, pushed build", () => {
   const MERGE_MAIN = "bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-unit.ts push --merge-main";
   const BROUGHT = { pushed: true, unit: "ledger", notice: "I brought the latest main into ledger in checkout-api and pushed it." };
   const NOT_ASKED = { pushed: false, unit: "ledger", notice: "No merge of the branch ledger merges into was offered or asked for, so nothing was merged or pushed." };
   // On Claude Code, pat takes ledger, builds it to its end and picks Push; main moves on the host after the push.
-  const endedAndPushed = (): { pat: Team; mainMoves: (message: string) => void } => {
+  const endedAndPushed = (): { pat: Team; mainMoves: (message: string) => void; after: Directive; home: Home } => {
     const hosts: Record<string, string> = { "checkout-api": codeHost("checkout-api"), "checkout-web": codeHost("checkout-web") };
     const { home } = leadsProject(hosts, [plan("ledger"), plan("checkout-ui")]);
     const pat = teamClone(home, hosts, plan("ledger"));
@@ -536,7 +536,7 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
       git(lead, ["push", "-q", "origin", "HEAD:main"]);
     };
     mainMoves("main moves on");
-    return { pat, mainMoves };
+    return { pat, mainMoves, after, home };
   };
   const merges = (pat: Team): Record<string, unknown> => {
     const ran = pat.agent.host.bash(MERGE_MAIN);
@@ -587,5 +587,127 @@ describe("a teammate's own ask to bring main into their ended, pushed build", ()
     mainMoves("main moves on again");
     pat.agent.host.newSession();
     expect(merges(pat)).toEqual(NOT_ASKED);
+  });
+
+  // Each step over that build names AI-DLC's own command for bringing main in, and for the push to a fork where their
+  // clone has a fork for it, so the agent runs it, not git of its own: the step for their words in a new chat and the
+  // reading after it, the Units question a bare /aidlc puts, and in the chat that pushed it, the step after the push
+  // and the end after that. Only the note for the agent carries them: the rest of the step is what it was.
+  const WORDS = "please bring main into my ledger branch";
+  const namedIn = (step: Directive, tail: string): string => {
+    const { board_note, ...rest } = step;
+    const command = [...String(board_note ?? "").matchAll(/`([^`]+)`/g)].map((match) => match[1]).find((each) => each.endsWith(tail));
+    expect(command, `${tail} in ${JSON.stringify(step).slice(0, 1500)}`).toBeString();
+    expect(JSON.stringify(rest)).not.toContain(tail);
+    return command!;
+  };
+  const ledgerRecord = (pat: Team): string => {
+    const intents = join(pat.dir, "aidlc", "spaces", "platform", "intents");
+    return join(intents, readdirSync(intents).find((name) => name.endsWith("-ledger"))!);
+  };
+  // The build's Status, and the engine's own marks of a turn-down heard and of the build opened again for it.
+  const recordLeft = (record: string): { status: string | undefined; marks: string[] } => ({
+    status: /^- \*\*Status\*\*: (.+)$/m.exec(readFileSync(join(record, "aidlc-state.md"), "utf-8"))?.[1],
+    marks: existsSync(join(record, ".aidlc-engine"))
+      ? readdirSync(join(record, ".aidlc-engine")).filter((name) => name.startsWith("unit-turned-down-")).sort()
+      : [],
+  });
+  const runs = (pat: Team, command: string): Record<string, unknown> => {
+    const ran = pat.agent.host.bash(command);
+    expect(ran.status, ran.stdout + ran.stderr).toBe(0);
+    return JSON.parse(ran.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+  };
+  // Both in the unit tool script's spelling, the one every shipped allow list lets run as it is.
+  const MERGE = "tools/aidlc-unit.ts push --merge-main";
+  const FORK = "tools/aidlc-unit.ts push --to-fork";
+  // The merge always; the push to a fork only with a fork remote in the clone of the record's repository.
+  const names = (step: Directive, fork: boolean): void => {
+    namedIn(step, MERGE);
+    if (fork) namedIn(step, FORK);
+    else expect(JSON.stringify(step)).not.toContain("push --to-fork");
+  };
+  const SENTENCE = (fork: boolean): RegExp => new RegExp("^When the person asks to bring in the branch ledger merges into, run " +
+    "`[^`]+/aidlc-unit\\.ts push --merge-main`, which merges it in and pushes; " +
+    `${fork ? "when they ask to push ledger to their fork, run `[^`]+/aidlc-unit\\.ts push --to-fork`; " : ""}` +
+    "tell them in plain words what it reports\\.$");
+
+  test("in a new chat, their ask in their own words: the step for it and the reading after it name the merge, and the command named brings main in", () => {
+    const { pat } = endedAndPushed();
+    pat.agent.host.newSession();
+    pat.person.say(WORDS);
+    const units = pat.agent.next("--entry");
+    const request = /next --request (\S+)`/.exec(String(units.message ?? ""))?.[1];
+    expect(request, JSON.stringify(units).slice(0, 800)).toBeString();
+    const finished = pat.agent.next("--request", request!);
+    for (const step of [units, finished]) {
+      names(step, false);
+      // What the command does, so an ask to rebase is not read as this one.
+      expect(String(step.board_note)).toMatch(SENTENCE(false));
+    }
+    expect(runs(pat, namedIn(finished, MERGE))).toEqual(BROUGHT);
+    expect(mergeRow(pat)).toEqual([keptAs(pat, WORDS), WORDS]);
+  });
+
+  test("a bare /aidlc in a new chat: the Units question names the merge, and their ask as the reply runs the command named", () => {
+    const { pat } = endedAndPushed();
+    pat.agent.host.newSession();
+    pat.person.say("/aidlc");
+    const question = pat.agent.next("--entry");
+    expect(question.ask_type, JSON.stringify(question).slice(0, 600)).toBe("unit-take");
+    names(question, false);
+    const reply = "bring main into my ledger branch first";
+    pat.person.say(reply);
+    expect(runs(pat, namedIn(question, MERGE))).toEqual(BROUGHT);
+    expect(mergeRow(pat)).toEqual([keptAs(pat, reply), reply]);
+  });
+
+  test("in the chat that pushed it: the step after the push and the end after that name the merge", () => {
+    const { pat, after } = endedAndPushed();
+    pat.person.say("/aidlc");
+    const end = pat.agent.next("--entry");
+    expect(end.kind, JSON.stringify(end).slice(0, 600)).toBe("done");
+    for (const step of [after, end]) names(step, false);
+    pat.person.say(WORDS);
+    expect(runs(pat, namedIn(end, MERGE))).toEqual(BROUGHT);
+  });
+
+  test("their ask to push it to their fork, with a fork remote in their clone: the step names it, which run as named pushes the branch there", () => {
+    const { pat } = endedAndPushed();
+    const api = join(pat.dir, "checkout-api");
+    const fork = join(tempDir("fork"), "checkout-api-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    git(api, ["remote", "add", "fork", fork]);
+    pat.agent.host.newSession();
+    pat.person.say("push my ledger branch to my fork");
+    const step = pat.agent.next("--entry");
+    names(step, true);
+    expect(String(step.board_note)).toMatch(SENTENCE(true));
+    expect(runs(pat, namedIn(step, FORK))).toEqual({
+      pushed: true, unit: "ledger", notice: "Pushed branch ledger to fork in checkout-api. It starts from origin/main. Open a PR from it your usual way.",
+    });
+    expect(git(fork, ["rev-parse", "ledger"])).toBe(git(api, ["rev-parse", "ledger"]));
+  });
+
+  // The lead's turn-down reaches the clone in a step that looks at the Units and opens nothing (what is here, then
+  // help): the build is not over now, so neither step carries the note, and the note's look at the turn-down writes
+  // nothing, so the record stays as those steps leave it; the step that answers the turn-down opens the build again.
+  test("the lead turns it down after the push: the steps that first see it carry no note and leave the record as they leave it", () => {
+    const { pat, home } = endedAndPushed();
+    git(home.dir, ["fetch", "-q", "origin"]);
+    const down = run(UNIT, ["turned-down", "ledger", "--repo", "checkout-api", "--person-words", "the ledger needs its totals"], home.dir);
+    expect(down.status, down.out).toBe(0);
+    const record = ledgerRecord(pat);
+    expect(recordLeft(record)).toEqual({ status: "Completed", marks: [] });
+    const opened = (): string[] => recordLeft(record).marks.filter((mark) => mark.startsWith("unit-turned-down-reopened-"));
+    pat.agent.host.newSession();
+    for (const step of [pat.agent.next("--units"), pat.agent.next("help")]) {
+      expect(JSON.stringify(step)).not.toContain("push --merge-main");
+      expect(JSON.stringify(step)).not.toContain("push --to-fork");
+      expect([recordLeft(record).status, opened()], JSON.stringify(step).slice(0, 400)).toEqual(["Completed", []]);
+    }
+    pat.person.say("/aidlc");
+    const back = pat.agent.next("--entry");
+    expect(back.ask_type, JSON.stringify(back).slice(0, 400)).toBe("unit-turned-down");
+    expect([recordLeft(record).status, opened().length]).toEqual(["Running", 1]);
   });
 });

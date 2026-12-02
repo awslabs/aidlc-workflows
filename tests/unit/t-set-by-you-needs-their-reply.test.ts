@@ -583,3 +583,153 @@ describe("a typed line and their own terminal stay theirs", () => {
     expect(getField(state(), "Sensors")).toBe("off (set by you)");
   });
 });
+
+// A line that is only a command to AIDLC carries no words of theirs, so no
+// message proves it, and an agent told to name the message they asked in has
+// no id to give. Live Claude Code runs named their typed words instead, on the
+// setter and through next, and the check went off only on a second call.
+// Whatever unproved message the agent names, a setting their typed line or
+// their own terminal already makes theirs (settingTheirs) is carried out on
+// that first call exactly as the same command with no --message is.
+describe("a setting typed on their line, with a --message that proves nothing", () => {
+  const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
+  const TYPED = "/aidlc config set guard.state-transition off";
+  const THEIR_WORDS = "config set guard.state-transition off";
+  const OFF = ["guard.state-transition", "off"];
+  // What the call wrote to the record, without the times.
+  const written = (proj: string, since: number) =>
+    readAuditShardEvents(proj).slice(since).map((row) => row.block.replace(/^\*\*Timestamp\*\*:.*$/m, ""));
+  // The same line typed in a twin project, and the same command with no --message.
+  const withoutMessage = <T>(send: (proj: string) => T, fresh: () => { proj: string; state: () => string } = project) => {
+    const { proj, state } = fresh();
+    said(proj, TYPED);
+    const since = readAuditShardEvents(proj).length;
+    return { out: send(proj), state: getField(state(), "Guards Off"), rows: written(proj, since) };
+  };
+  const theirsOnTheRow = (proj: string) => {
+    const row = rows(proj, "GUARD_DISABLED").at(-1)!;
+    expect(auditBlockField(row.block, "Source")).toBe("you");
+    expect(auditBlockField(row.block, "Message Id")).toBeNull();
+    expect(auditBlockField(row.block, "Person Reply")).toBeNull();
+  };
+
+  test.each(["their typed words", "the typed line's own id"])("the setter with %s as --message: set on the first call, as with none", (name) => {
+    const plain = withoutMessage((proj) => configSet(proj, OFF).out);
+    expect(plain.state).toBe("state-transition (set by you)");
+    const { proj, state } = project();
+    const id = said(proj, TYPED);
+    const since = readAuditShardEvents(proj).length;
+    const first = configSet(proj, [...OFF, "--message", name === "their typed words" ? THEIR_WORDS : id]);
+    expect(first.status, first.out).toBe(0);
+    expect(first.out).toBe(plain.out);
+    expect(getField(state(), "Guards Off")).toBe(plain.state);
+    expect(written(proj, since)).toEqual(plain.rows);
+    theirsOnTheRow(proj);
+  });
+
+  test("next config set with their typed words as --message: set on the first call, the setting's own line and nothing else", () => {
+    // The step's order to the agent names the command it ran; what it prints after that is the setter's output.
+    const sent = (proj: string, args: string[]) => {
+      const result = runOrchestrateNext(ORCHESTRATE, proj, ["config", "set", ...args], { env: env(proj, SESSION) });
+      const directive = result.directive as { kind?: string; message?: string } | null;
+      expect(directive?.kind, result.out).toBe("print");
+      const message = String(directive?.message);
+      return { printed: message.slice(message.indexOf("\n\n") + 2), stderr: result.stderr };
+    };
+    const plain = withoutMessage((proj) => sent(proj, OFF));
+    const { proj, state } = project();
+    said(proj, TYPED);
+    const since = readAuditShardEvents(proj).length;
+    expect(sent(proj, [...OFF, "--message", THEIR_WORDS])).toEqual(plain.out);
+    expect(getField(state(), "Guards Off")).toBe("state-transition (set by you)");
+    expect(written(proj, since)).toEqual(plain.rows);
+    theirsOnTheRow(proj);
+  });
+
+  test("with no work selected in this chat yet: kept for the work it starts next, as with none", () => {
+    const noWork = () => {
+      const proj = createTestProject();
+      created.push(proj);
+      seedAidlcMemory(proj);
+      return { proj, state: () => "" };
+    };
+    const plain = withoutMessage((proj) => configSet(proj, OFF), noWork);
+    expect(plain.out.status, plain.out.out).toBe(0);
+    const { proj } = noWork();
+    said(proj, TYPED);
+    const since = readAuditShardEvents(proj).length;
+    const first = configSet(proj, [...OFF, "--message", THEIR_WORDS]);
+    expect(first).toEqual(plain.out);
+    expect(written(proj, since)).toEqual(plain.rows);
+  });
+
+  test("run at their own terminal with a --message that proves nothing: set, as with none", () => {
+    const terminal = (proj: string, args: string[]) => {
+      const tty: NodeJS.ProcessEnv = { AIDLC_TEST_CONFIG_TTY: "1", AIDLC_PROJECT_DIR: proj };
+      for (const [key, value] of Object.entries(process.env)) {
+        if (!/^(CLAUDE|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_|TERM_PROGRAM|AIDLC_SESSION_OVERRIDE)/i.test(key)) {
+          tty[key] ??= value;
+        }
+      }
+      const result = spawnSync(BUN, [DISPATCHER, "engine", "config", "set", ...args, "--project-dir", proj], {
+        cwd: proj, env: tty, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      return { status: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+    };
+    const twin = project();
+    const plain = terminal(twin.proj, OFF);
+    expect(plain.status, plain.out).toBe(0);
+    const { proj, state } = project();
+    const first = terminal(proj, [...OFF, "--message", "deadbeef"]);
+    expect(first).toEqual(plain);
+    expect(getField(state(), "Guards Off")).toBe("state-transition (set by you)");
+    expect(getField(twin.state(), "Guards Off")).toBe("state-transition (set by you)");
+  });
+
+  // Theirs by no typed line: the message's own refusal, and nothing changes.
+  test("a setting their line did not type, typed in another chat, or spent by a later decision, is still refused on that message", () => {
+    const GATE = { AIDLC_SKIP_REVIEWER_GATE_GUARD: "1", AIDLC_SKIP_ARTIFACT_GUARD: "1", AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" };
+    const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
+    // Their typed line, then a later reply that sent the stage back: that decision spends the line.
+    const spent = (proj: string) => {
+      said(proj, TYPED);
+      Bun.sleepSync(1100);
+      const slug = String(getField(readFileSync(join(proj, "aidlc", "spaces", "default", "intents",
+        readFileSync(join(proj, "aidlc", "spaces", "default", "intents", "active-intent"), "utf-8").trim(), "aidlc-state.md"), "utf-8"), "Current Stage"));
+      for (const args of [["checkbox", `${slug}=in-progress`], ["gate-start", slug]]) {
+        const ran = spawnSync(BUN, [STATE, ...args, "--project-dir", proj], {
+          cwd: proj, env: { ...env(proj, SESSION), ...GATE }, encoding: "utf-8",
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        });
+        expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+      }
+      const words = "please add the error message to the problem statement";
+      said(proj, words);
+      Bun.sleepSync(1100);
+      const sentBack = spawnSync(BUN, [STATE, "reject", slug, "--feedback", words, "--project-dir", proj], {
+        cwd: proj, env: { ...env(proj, SESSION), ...GATE }, encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(sentBack.status, `${sentBack.stdout}${sentBack.stderr}`).toBe(0);
+      Bun.sleepSync(1100);
+    };
+    const refused: Array<[string, (proj: string) => void, string[]]> = [
+      ["no typed line", (proj) => said(proj, "show me the status"), OFF],
+      ["another check typed", (proj) => said(proj, "/aidlc config set guard.review-freeze off"), OFF],
+      ["the check typed back on", (proj) => said(proj, "/aidlc config set guard.state-transition on"), OFF],
+      ["typed in another chat", (proj) => { said(proj, TYPED, OTHER); said(proj, "what is next?"); }, OFF],
+      ["a second check the line did not type", (proj) => said(proj, TYPED), [...OFF, "--guard.review-freeze", "off"]],
+      ["typed, then spent by a later decision", spent, OFF],
+    ];
+    for (const [what, setup, args] of refused) {
+      const { proj, state } = project();
+      setup(proj);
+      const before = getField(state(), "Guards Off");
+      const set = configSet(proj, [...args, "--message", THEIR_WORDS]);
+      expect(set.status, what).not.toBe(0);
+      expect(set.out, what).toContain(`Cannot record this setting: no message record ${THEIR_WORDS} exists in this project.`);
+      expect(getField(state(), "Guards Off"), what).toBe(before);
+      expect(rows(proj, "GUARD_DISABLED"), what).toHaveLength(0);
+    }
+  });
+});

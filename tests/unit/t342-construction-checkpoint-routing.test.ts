@@ -936,6 +936,80 @@ describe("t342 Construction checkpoint routing", () => {
     expect(following.unit).toBe("alpha");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // Stage by stage with the Units side by side and the walking skeleton on,
+  // the first Unit is on NFR Requirements while Current Stage stays on
+  // Functional Design. When that step cannot go ahead (here its questions were
+  // never asked), the way on offered is that step again for that Unit: a
+  // restart of the stage would be a forward jump that skips Functional Design
+  // for every Unit. Picked, it writes the Unit's own reopen and nothing else,
+  // and the step comes back to be redone, so its documents are not offered for
+  // keeping: a Keep would close it again with its questions still unasked and
+  // bring the same question back. The Unit then goes on to its checkpoint.
+  test("a skeleton Unit's step that cannot go ahead is offered again for that Unit, and nothing is skipped", () => {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm" });
+    cover(p, "alpha", ["functional-design"]);
+    // alpha's Functional Design was finished before its summary was asked for,
+    // so it owes none; its NFR Requirements is closed with no questions file.
+    appendAuditEntry("CEREMONY_SET", { Key: "summary_confirmation", Old: "off", New: "on" }, p);
+    expect(next(p)).toMatchObject({ stage: "nfr-requirements", unit: "alpha" });
+    cover(p, "alpha", ["nfr-requirements"]);
+    const summaryChecked = { ...process.env };
+    delete summaryChecked.AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD;
+    const progress = () => {
+      const state = readFileSync(seededStateFile(p), "utf-8");
+      return [getField(state, "Current Stage"), ...state.split(/\r?\n/).filter((line) => /^- \[.\] /.test(line))];
+    };
+    const count = (event: string) => readAuditShardEvents(p).filter((row) => row.event === event).length;
+    const before = progress();
+    const started = count("STAGE_STARTED");
+    type Ask = {
+      ask_type?: string; reason_codes?: string[]; question_id?: string;
+      remedies?: Array<{ op: string; label?: string; operation?: Parameters<typeof guardOperationInvocation>[0]; command?: string }>;
+    };
+    const ask = next(p, summaryChecked) as unknown as Ask;
+    const label = JSON.stringify(ask);
+    expect(ask.ask_type, label).toBe("guard-recovery");
+    expect(ask.reason_codes, label).toContain("SUMMARY_QUESTIONS_MISSING");
+    expect(ask.remedies?.map((remedy) => remedy.op), label).toEqual(["reopen-unit-step"]);
+    expect(ask.remedies?.[0].label).toBe("Do this step again for the Unit");
+    expect(ask.remedies?.[0].operation as unknown).toEqual({ kind: "reopen-unit", stage: "nfr-requirements", unit: "alpha", via: "redo" });
+    expect(ask.remedies?.[0].command).toMatch(/ reopen --target nfr-requirements --units alpha --via redo$/);
+    expect(label).not.toContain("next --stage nfr-requirements");
+    // Asked again on the same state, it is the same question.
+    expect((next(p, summaryChecked) as unknown as Ask).question_id).toBe(ask.question_id);
+
+    const reopen = guardOperationInvocation(ask.remedies![0].operation!);
+    const run = spawnSync(process.execPath, [
+      join(AIDLC_SRC, `tools/aidlc-${reopen.route}.ts`), ...reopen.args, "--project-dir", p,
+    ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    const rejected = readAuditShardEvents(p).filter((row) => row.event === "GATE_REJECTED");
+    expect(rejected).toHaveLength(1);
+    expect(auditBlockField(rejected[0].block, "Unit")).toBe("alpha");
+    expect(auditBlockField(rejected[0].block, "Reopen")).toBe("redo");
+    const redone = readAuditShardEvents(p).filter((row) => row.event === "ARTIFACT_REUSED");
+    expect(redone.map((row) => [auditBlockField(row.block, "Decision"), auditBlockField(row.block, "Unit"),
+      auditBlockField(row.block, "Source")])).toEqual([["redo", "alpha", REDO_REUSE_SOURCE]]);
+    expect(count("STAGE_JUMPED")).toBe(0);
+    expect(count("STAGE_SKIPPED")).toBe(0);
+    expect(count("STAGE_STARTED")).toBe(started);
+    expect(progress()).toEqual(before);
+    // The step comes back to be redone: it carries the person's redo, so no Keep is put to them.
+    expect(next(p, summaryChecked)).toMatchObject({
+      kind: "run-stage", stage: "nfr-requirements", unit: "alpha", artifact_reuse: { decision: "redo", unit: "alpha" },
+    });
+
+    // alpha does the step and its later stages, and its checkpoint opens.
+    cover(p, "alpha", stages.slice(1));
+    const checkpoint = next(p);
+    expect(checkpoint.construction_checkpoint?.kind, JSON.stringify(checkpoint)).toBe("skeleton");
+    expect(checkpoint.construction_checkpoint?.unit).toBe("alpha");
+    approve(p, "alpha", "skeleton");
+    const following = next(p);
+    expect(following.construction_checkpoint, JSON.stringify(following)).toBeUndefined();
+    expect(progress()[0]).toBe("functional-design");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("reused artifacts get lifecycle receipts before the Unit checkpoint", () => {
     const p = fixture();
     cover(p, "alpha", stages, false);
@@ -1620,17 +1694,19 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(next(p)).toMatchObject({ stage: "code-generation", unit: "beta" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("stage-major control: a refusal for a stage not yet in progress still offers the restart", () => {
+  // Stage by stage, a restart of Code Generation while Current Stage is on
+  // Functional Design would be a forward jump for every Unit, so it is never
+  // offered. This work allows no review pass, so starting beta's step again
+  // cannot clear the refusal either: nothing is offered and the person is asked.
+  test("stage-major: a refusal for a stage after Current Stage offers no restart", () => {
     const p = fixture({ iteration: "stage-major" });
     for (const unit of ["alpha", "beta"]) cover(p, unit, stages.slice(0, 4));
+    const before = readFileSync(seededStateFile(p), "utf-8");
     const ask = reviewRefusalAsk(p);
-    const restart = ask.remedies.find((remedy) => remedy.op === "restart-stage");
-    expect(restart, JSON.stringify(ask)).toMatchObject({ executableNow: true, interaction: "command" });
-    expect(restart?.action).toBe(
-      "Restart this stage with /aidlc --stage code-generation; the recorded answers " +
-        "survive, and the stage will ask for confirmation again.",
-    );
-    expect(ask.remedies.map((remedy) => remedy.op)).not.toContain("redo-unit-step");
+    expect(ask.remedies, JSON.stringify(ask)).toEqual([]);
+    expect(ask.question).toMatch(/tell me how you want to proceed/i);
+    expect(JSON.stringify(ask)).not.toContain("--stage code-generation");
+    expect(readFileSync(seededStateFile(p), "utf-8")).toBe(before);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // An explicit jump goes through (#1411): the person drives. The jump's own

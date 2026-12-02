@@ -402,7 +402,7 @@ Authoritative data lives in the `.claude/scopes/aidlc-<name>.md` files plus each
 - **refactor** -- No Ideation. Same Inception start as bugfix. Adds Functional Design (as refactoring plan), then uses the same build, test, and deployment tail.
 - **infra** -- No Ideation. Infra-focused Requirements Analysis. NFR stages + Infrastructure Design + Code Generation (writes the IaC under Plan Approval) + Build and Test + CI Pipeline from Construction. Deployment and Observability from Operation.
 - **security-patch** -- No Ideation. Reverse Engineering on existing code to find vulnerability context plus minimal Requirements Analysis (the auditable statement of the vulnerability and its remediation criteria). NFR Requirements, Code Generation, Build and Test. Deployment Pipeline and Deployment Execution from Operation.
-- **classic** -- The implicit default (when neither the user nor `AWS_AIDLC_DEFAULT_SCOPE` names a scope): v1-style ceremony through Inception and Construction: one human approval per Inception stage; in Construction, Unit by Unit, each Unit's Plan Approval and, under `gated` autonomy (**Review each checkpoint**), its Unit checkpoint, so the per-Unit design stages carry no gate of their own, while team-owned Units keep their per-stage or unit-end gates. Ideation is skipped and Operation remains a placeholder; stage-declared execution modes and support agents are unchanged. Only the three Initialization stages, Requirements Analysis, Units Generation, Delivery Planning, Code Generation, and Build and Test are ALWAYS; the remaining stages self-select. Standard depth and Standard test strategy preserve the production test floor. Walking-skeleton ceremony and summary confirmation are off. Sensors run and the learnings ritual runs. Reviews are advisory (one pass per stage, findings at the approval gate); explicit autonomy keeps the single pre-merge review. Per-intent `/aidlc --sensors on|off`, `--learnings on|off`, and `--summary-confirmation on|off` override the scope, while `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`, and `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1` force their ceremony off. Approval gates, Plan Approval, human-turn authority, audit, and team write protection remain.
+- **classic** -- The implicit default (when neither the user nor `AWS_AIDLC_DEFAULT_SCOPE` names a scope): v1-style ceremony through Inception and Construction: one human approval per Inception stage; in Construction, Unit by Unit, each Unit's Plan Approval and, under `gated` autonomy (**Review each checkpoint**), its Unit checkpoint, so the per-Unit design stages carry no gate of their own, while team-owned Units keep their per-stage or unit-end gates. Ideation is skipped and Operation remains a placeholder; stage-declared execution modes and support agents are unchanged. Only the three Initialization stages, Requirements Analysis, Units Generation, Delivery Planning, Code Generation, and Build and Test are ALWAYS; the remaining stages self-select. Standard depth and Standard test strategy preserve the production test floor. Walking-skeleton ceremony and summary confirmation are off. Sensors run and the learnings ritual runs. Reviews are advisory (one pass per stage, findings at the approval gate); reviews of Units a swarm builds keep the stage's own class. Per-intent `/aidlc --sensors on|off`, `--learnings on|off`, and `--summary-confirmation on|off` override the scope, while `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`, and `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1` force their ceremony off. Approval gates, Plan Approval, human-turn authority, audit, and team write protection remain.
 - **workshop** -- The compatible facilitated-session lifecycle: Inception, Construction, and Operation, with the established `workshop` / `lab` / `training` keywords, advisory stage reviews, and a Minimal test-strategy override.
 - **express** -- The lightest requirements-to-deploy route: conditional Reverse Engineering, Requirements Analysis, one zero-Unit Code Generation iteration, Build and Test, and a conditional deploy/observability tail. It skips Units Generation, so Bolt, skeleton, ladder, per-Unit, and swarm paths are structurally unreachable. Code Generation artifact paths and validity receipts use the stage-level Construction directory. `review_cap: none` disables reviewers.
 
@@ -541,14 +541,16 @@ agent speaks from, and the question it logs before asking one in its own words
 no time limit drops it, and it goes once the person writes after a step carried
 it (the prompt hook), except when they answered a question box the agent showed
 without logging it: no step stood just before that box, so the line rides on to
-the reply that ends the turn. In a run where the person approves each checkpoint those
+the reply that ends the turn. On Claude Code's interactive CLI a marked one (the
+landing's) rides no step and no `log decision`: the gate's box shows it under its
+question, or the Stop hook when the turn ends. In a run where the person approves each checkpoint those
 lines stay on their own step. When a file a landing settled by hand landed as
 the Unit's version alone over a change the person made on main there, the
 landing's line says that change is gone, naming only those files, with the
 landing commit's `git show` and `git revert`, in either run, and the line that
 said their change was kept names only the files that were.
-On Claude Code's interactive CLI a kept line its writer marks `tool` (the move
-forward's line) is shown by the shell hook after the command that wrote it, and
+On Claude Code's interactive CLI an ordinary kept line its writer marks `tool`
+(the move forward's line) is shown by the shell hook after the command that wrote it, and
 that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
 an engine that does not know the mark hands it out as an ordinary line.
 A line a tool gives inside a stage (`document-input`'s
@@ -1067,19 +1069,33 @@ clash left under way for them (`--merge-main` again finishes it, and so does a
 plain `unit push` once nothing is left to resolve, with git's own merge message
 or the one given to that push, while that push's mark is kept; `--undo-merge` takes it back out on their word),
 then a plain push; nothing of the Unit's is
-committed, sent to its record or written in its audit. When a take's record
+committed, sent to its record or written in its audit. After that offer, each
+step that is not a question carries `board_note` (`mainMovedNote`, one builder)
+with that command and `--undo-merge`. Over a teammate's own build that is over
+and pushed, each step, a question's too, carries `unit push --merge-main`
+whether or not the offer was put, and `unit push --to-fork` only where the
+clone of the record's repository has the fork that command pushes to
+(`forkPlaceOf`, read from the clone alone, nothing looked for or written);
+`--undo-merge` comes with them only once the offer was put. A build whose push
+was put off, whose result its record's repository did not take, or that was
+turned down or sent
+back is not over: it gets the merge command only after the offer, as above, and
+never the fork's; the note's look at a turn-down writes nothing. When a take's record
 write was refused for want of access (never a host rule on the record's refs
 alone) and the person's clone of that record's repository has one remote not at
 the plan's address (`forkPlaceOf`), the take keeps an engine mark that the fork
 offer is due; the next step drafts the empty commit's message (its own file,
 `unit-fork-message-<record>.txt`) and is then `ask_type: unit-to-fork` once,
 never in an unattended run, the fork's address printed with no user name or
-token. Putting it is what lets `unit push --to-fork` act (`pushToFork`): the
+token. Putting it, or the person's own ask for it in their words
+(`ownTurnFor`), is what lets `unit push --to-fork` act (`pushToFork`): the
 plan's main fetched with the person's git, the Unit's branch made from it with
 `--no-track`, one empty commit only where the branch has none of its own, and
-`git push -u` to the fork; no audit row is written, and an engine mark named
-with the head it pushed lets a later `--replace` lease on it (`lastPushedHeads`)
-while no `UNIT_PUSHED` row exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
+`git push -u` to the fork. On the offer no audit row is written; on their own
+ask, the one `QUESTION_ANSWERED` row of their word (`unit-to-fork`) is written
+once the push is made. An engine mark named with the head it pushed lets a
+later `--replace` lease on it (`lastPushedHeads`) while no `UNIT_PUSHED` row
+exists. At the home, each proposal nobody answered (`proposalsWaiting`), in claim order,
 makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
 answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
 it; an unattended run puts none), with `amend_command` for the person's words and the
@@ -1140,6 +1156,13 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
+A change on the plan the lead's checkout did not write (`planChangeAt`) makes the home's step `ask_type:
+lead-plan-change` once per tip, with Not now, which runs nothing: its answer counts (`engineAskAnswered`), an
+unattended run puts none, and `planEndsOwed` asks it once at the plan's end, by its mark. While it waits, the
+board, team-board and status say so under the Units (`planChangeWaitsLine`), the work's end says it once, the
+board's note names both answers with the tip, and the board offers it once in each later chat, each choice with its
+detail. The commits under a `plan-out-<tip>` mark are not asked about again (`planTakenOut`), and the Keep of a
+newer change says they stay too.
 
 When skeleton-on applies, the first DAG Unit must be planned as the smallest
 working integrated slice. It completes its applicable per-unit stages before

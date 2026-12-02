@@ -1171,7 +1171,7 @@ Typing `guard policy relaxed|off` applies the choice through the human-turn
 hook immediately; `guard policy strict` runs the strict setter through the
 conductor, and either policy write removes the retired line and stops the notice.
 
-Ceremony settings control sensors, learnings, and consolidated-summary confirmation independently. Every shipped scope declares all three explicitly: `classic` sets sensors and learnings to `on` and summary confirmation to `off`, `bugfix` sets sensors to `on` and learnings and summary confirmation to `off`, `express` sets all three to `off`, and the other eight set all three to `on`. A scope file that omits a key still falls back to `on`. An explicit setting writes `<value> (set by you)` to the selected intent when the person typed it and `<value> (set by a command)` when the agent or a script ran it. Turning summary confirmation off on a running piece of work is the person's call, like a fence: their typed switch, or the setter the agent runs when they asked in their own words. `summary_confirmation: off` skips only the consolidated-summary "Looks correct" checkpoint declared by stage frontmatter; intent-capture's separate Assumption Confirmation decision remains. Turned on later (a scope change or the setting), it applies to stage work from then on: a Unit whose work for a per-Unit stage finished before the latest `CEREMONY_SET` that turned it on owes that stage no summary, until the Unit starts the stage again. Turning a ceremony off does not remove lifecycle hooks or the autonomous single pre-merge reviewer.
+Ceremony settings control sensors, learnings, and consolidated-summary confirmation independently. Every shipped scope declares all three explicitly: `classic` sets sensors and learnings to `on` and summary confirmation to `off`, `bugfix` sets sensors to `on` and learnings and summary confirmation to `off`, `express` sets all three to `off`, and the other eight set all three to `on`. A scope file that omits a key still falls back to `on`. An explicit setting writes `<value> (set by you)` to the selected intent when the person typed it and `<value> (set by a command)` when the agent or a script ran it. Turning summary confirmation off on a running piece of work is the person's call, like a fence: their typed switch, or the setter the agent runs when they asked in their own words. `summary_confirmation: off` skips only the consolidated-summary "Looks correct" checkpoint declared by stage frontmatter; intent-capture's separate Assumption Confirmation decision remains. Turned on later (a scope change or the setting), it applies to stage work from then on: a Unit whose work for a per-Unit stage finished before the latest `CEREMONY_SET` that turned it on owes that stage no summary, until the Unit starts the stage again. Turning a ceremony off does not remove lifecycle hooks or the reviews of Units a swarm builds.
 
 Ceremony precedence is environment kill switch (`1`) → valid per-intent field
 → scope default → `on`. A kill switch never rewrites the saved override. An
@@ -1792,8 +1792,18 @@ keeps its finished work (`requestChangesUnit`). The stage-wide resets offered in
 other states (`request-changes` for a refusal that names no Unit or for a Unit whose
 step is still open, `redo-jump`, `restore-or-jump`) say in their action that
 they throw away every Unit's finished work and that each Unit then redoes it and
-needs its approvals again. A `skipped` stage, which the walk never routes,
-stage-major, and team walks keep their remedies.
+needs its approvals again. Outside such a walk, in solo work, the remedies offer a
+stage restart only where it is no forward jump, that is for a stage not after
+Current Stage in the direction `jump resolve` gives (`jumpDirection`); a stage
+graph that cannot be read keeps the restart. After Current Stage, a `pending`
+per-unit stage offers `reopen-unit-step` for the Unit the
+refusal names when the work allows a review. When the refusal is that its
+questions were never asked (`SUMMARY_QUESTIONS_MISSING`), that reopen carries
+`via: "redo"` (`--via redo`), so the step comes back to be redone from scratch
+and its documents are not offered for keeping, which could not clear the
+refusal. Anything else there (no Unit named,
+no review allowed, a `skipped` stage, which no walk routes) offers nothing, so
+the person is asked how to go on. Team-owned work keeps its remedies.
 
 The setter the agent runs applies the person's typed switch to the piece of
 work selected by the message or the chat's session.
@@ -1839,8 +1849,8 @@ selection, and follows the selected interaction:
 
 `aidlc-guard-operation.ts` defines six operations:
 `{kind: "restart-stage", stage}`, `{kind: "abort-bolt", unit, slug}`,
-`{kind: "lower-fence", fence}`, `{kind: "reopen-unit", stage, unit}` (one Unit's
-step of a unit-major walk starts again, above), `{kind: "review-advisory"}`, and
+`{kind: "lower-fence", fence}`, `{kind: "reopen-unit", stage, unit, via?: "redo"}`
+(one Unit's step starts again, or over with `via: "redo"`, above), `{kind: "review-advisory"}`, and
 `{kind: "record-unit-completion", stage, unit}`. `review-advisory` renders
 `aidlc engine config set review advisory` and is offered beside
 `apply-repairs-then-request` as `review-advisory-gate`: when the person wants to

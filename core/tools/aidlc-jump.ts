@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry } from "./aidlc-audit.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
+import { jumpDirection } from "./aidlc-record-core.ts";
 import { beforePerUnitBlock, withStageProgressRow } from "./aidlc-graph.ts";
 import { keptSinceFinished } from "./aidlc-message-store.ts";
 import { isNonAnswer } from "./aidlc-reply-reader.ts";
@@ -528,13 +529,8 @@ function handleResolve(args: string[]): void {
     error("Usage: resolve --stage <slug|#> [--allow-skipped] or --phase <name|#> [--scope <scope>]");
   }
 
-  const currentIdx = stageIndex(currentStage.slug);
-  const targetIdx = stageIndex(targetStage.slug);
-
-  let direction: "forward" | "backward" | "redo";
-  if (targetIdx > currentIdx) direction = "forward";
-  else if (targetIdx < currentIdx) direction = "backward";
-  else direction = "redo";
+  const graph = loadStageGraph();
+  const direction = jumpDirection(graph, currentStage.slug, targetStage.slug);
 
   // Compute affected stages (against the EFFECTIVE plan, not the static grid)
   let affectedSlugs: string[] = [];
@@ -549,7 +545,7 @@ function handleResolve(args: string[]): void {
         "Continue through the remaining stage gates to keep those approvals.";
     }
   } else if (direction === "backward") {
-    const graph = loadStageGraph();
+    const targetIdx = stageIndex(targetStage.slug);
     for (let i = targetIdx; i < graph.length; i++) {
       if (effectiveAction(suffixes, scopeMapping, graph[i].slug) === "EXECUTE") {
         affectedSlugs.push(graph[i].slug);

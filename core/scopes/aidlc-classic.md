@@ -28,8 +28,8 @@ only (`/aidlc --collaborators on` brings the support agents in).
 Guard Policy defaults to off: changed inputs are recorded and announced in one line, and plan approval, review freeze, state transition, and reviewer read scope are lowered for undirected work. Human presence stays up.
 
 Reviews are advisory: one pass per stage whose findings reach the human at
-the approval gate, with no refute-and-repair loop; explicit autonomy keeps the
-single pre-merge review. Walking-skeleton ceremony and summary confirmation
+the approval gate, with no refute-and-repair loop; reviews of Units a
+swarm builds keep the stage's own class. Walking-skeleton ceremony and summary confirmation
 are off. Sensors run and the learnings ritual runs. Under off, Plan Approval,
 review freeze, state transition, and reviewer read scope stand aside for
 undirected work and record a `GUARD_STOOD_ASIDE` row each time; the approval
