@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -3324,6 +3324,74 @@ const SYNC_LOCK_NAME = "plugin-sync";
 // process wait for each other here before they contend for it across processes.
 const SYNC_QUEUE = new Map<string, Promise<unknown>>();
 
+// The staging folders this process made. Bun runs a signal listener only when
+// the event loop turns, never inside cpSync or spawnSync, so a sync turns it at
+// a stop point after each step: a stop sent during a step removes the folders
+// there and ends the process by that signal; one that lands in the commit lets
+// the commit finish first. A kill nothing catches leaves them in the temp
+// folder. On Windows no stop is held: none there is proved to reach a
+// listener, so a stop ends the sync as it always has.
+const OWN_STAGING = new Set<string>();
+const STAGING_STOPS: NodeJS.Signals[] = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+let stagingStopsHeld = false;
+
+// The stop always ends the process, even when a folder cannot be removed: a
+// sync that went on over a half-removed copy would plan its missing files as
+// removals from the project.
+function stopWithStaging(signal: NodeJS.Signals): void {
+  try {
+    for (const folder of OWN_STAGING) {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // One that cannot be removed stays in the temp folder.
+      }
+    }
+  } finally {
+    holdStagingStops(false);
+    try {
+      process.kill(process.pid, signal);
+    } finally {
+      // Reached only when another listener keeps the process alive, or when
+      // the signal cannot be sent.
+      process.exit(128 + (osConstants.signals[signal] ?? 0));
+    }
+  }
+}
+
+function holdStagingStops(hold: boolean): void {
+  if (hold === stagingStopsHeld) return;
+  stagingStopsHeld = hold;
+  for (const stop of STAGING_STOPS) {
+    if (hold) process.on(stop, stopWithStaging);
+    else process.off(stop, stopWithStaging);
+  }
+}
+
+function makeStagingFolder(prefix: string): string {
+  const folder = mkdtempSync(join(tmpdir(), prefix));
+  OWN_STAGING.add(folder);
+  holdStagingStops(true);
+  return folder;
+}
+
+const stagingStopPoint = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
+
+async function removeStagingFolder(folder: string): Promise<void> {
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } finally {
+    // The last stop point: a stop that came during the last step ends the sync
+    // here, by its signal, before the failure it caused is printed.
+    try {
+      await stagingStopPoint();
+    } finally {
+      OWN_STAGING.delete(folder);
+      if (OWN_STAGING.size === 0) holdStagingStops(false);
+    }
+  }
+}
+
 export function syncPlugins(
   projectDir: string,
   argv: string[],
@@ -3539,12 +3607,13 @@ async function syncPluginsLocked(
       rules: [],
     };
   }
-  const stagingRoot = mkdtempSync(join(tmpdir(), "aidlc-plugin-sync-"));
+  const stagingRoot = makeStagingFolder("aidlc-plugin-sync-");
   const stagedProject = join(stagingRoot, "project");
   try {
     const before = copyProjectSurfaces(projectDir, stagedProject, harnessDir);
     const priorOwnedPaths = new Map<string, Set<string>>();
     for (const plugin of plugins) {
+      await stagingStopPoint();
       priorOwnedPaths.set(
         plugin.key,
         replaceOwnedPluginPrimitives(
@@ -3604,6 +3673,7 @@ async function syncPluginsLocked(
     const skippedCommands = recordSkippedCommands(plugins, stagedData, evidence);
     if (pruned.length > 0) regenerateAfterPrune(stagedProject, harnessDir);
     const plan = projectDiffPlan(projectDir, stagedProject, harnessDir, before);
+    await stagingStopPoint();
     const failAfter = Number(process.env.AIDLC_PLUGIN_SYNC_FAIL_AFTER ?? "0");
     try {
       executePlan(plan, {
@@ -3688,7 +3758,7 @@ async function syncPluginsLocked(
       rules,
     };
   } finally {
-    rmSync(stagingRoot, { recursive: true, force: true });
+    await removeStagingFolder(stagingRoot);
   }
 }
 
