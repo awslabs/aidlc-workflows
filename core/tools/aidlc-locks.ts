@@ -1583,6 +1583,16 @@ function acquireOwnerStampedLock(
   return acquireOwnerStampedLockFor(lockDir, maxRetries, retryMs, reapLiveOwnerAfterStale).receipt;
 }
 
+// What a command a person or agent waits on says while one of its lock waits
+// goes on. It sets this once for its whole process, so every wait it meets
+// says so, however deep in the command; hooks never set it.
+let lockWaitNotice: (() => void) | null = null;
+const LOCK_WAIT_NOTICE_MS = 2000;
+
+export function sayWhileWaitingForLocks(notice: (() => void) | null): void {
+  lockWaitNotice = notice;
+}
+
 interface OwnerStampedLockAcquisition {
   receipt: OwnerStampedLockReceipt | null;
   // The rounds that ran out the budget were stopped by a dead owner's folder
@@ -1614,7 +1624,11 @@ function acquireOwnerStampedLockFor(
   // hundredfold. Never less than half a second, as the release, so a small
   // explicit count still gets its rounds. `heldSince` is when the rounds
   // started meeting a held folder.
-  const deadline = process.hrtime.bigint() + BigInt(Math.ceil(Math.max(500, maxRetries * retryMs))) * 1_000_000n;
+  const started = process.hrtime.bigint();
+  const deadline = started + BigInt(Math.ceil(Math.max(500, maxRetries * retryMs))) * 1_000_000n;
+  const notice = lockWaitNotice;
+  const noticeAt = started + BigInt(LOCK_WAIT_NOTICE_MS) * 1_000_000n;
+  let noticed = false;
   let heldSince: bigint | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const failures = HELD_FOLDER_RENAME_FAILURES;
@@ -1628,6 +1642,12 @@ function acquireOwnerStampedLockFor(
     const now = process.hrtime.bigint();
     heldSince = HELD_FOLDER_RENAME_FAILURES > failures ? heldSince ?? now : null;
     if (attempt >= maxRetries || now >= deadline || heldTooLong(heldSince, now)) break;
+    // Not for a round stopped by a folder a program holds: waiting does not
+    // free that folder.
+    if (notice && !noticed && heldSince === null && now >= noticeAt) {
+      noticed = true;
+      notice();
+    }
     Bun.sleepSync(retryMs);
   }
   return { receipt: null, folderHeld: heldSince !== null };
