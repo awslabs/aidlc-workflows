@@ -275,6 +275,15 @@ describe("t-jump-one-step: a move forward's line, where Claude Code draws a hook
     expect(afterCall("git status --short", "", CLI)).toBe("");
   });
 
+  // Finished work still owes its lines: only a chat that has not joined the work stands aside.
+  test("a line still waiting when the work has finished is shown by the next shell call", () => {
+    atFeasibility();
+    call(["next", "--stage", "requirements-analysis"], CLI);
+    writeFileSync(seededStateFile(proj), state().replace(/^- \*\*Status\*\*: .*$/m, "- **Status**: Completed"));
+    const shown = afterCall("git status --short", "", CLI);
+    expect(isMoved((JSON.parse(shown || "{}") as { systemMessage?: string }).systemMessage ?? ""), shown).toBe(true);
+  });
+
   // Only a move forward's line is the hook's to show; a move back's rides the step it lands on, as before.
   test("on the interactive CLI a move back's line still rides the step once, and the hook shows nothing", () => {
     atFeasibility();

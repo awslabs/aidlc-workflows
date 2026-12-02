@@ -314,3 +314,75 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     }
   });
 });
+
+// A landing settled by hand under Continue automatically keeps its line for the reply the person reads, marked `tool`.
+// Where the box can carry it, the next stage gate's box shows it after the gate's own lines when both fit, and its
+// answer takes it; otherwise a stop that ends the turn shows it. Never both, and never lost.
+describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gate's box, else at the turn's end", () => {
+  const LANDED = "Landed Unit beta with src/shared.ts settled by hand against what was already on main. " +
+    "`git show 1234567 -- src/shared.ts` shows how, and `git revert 1234567` undoes the landing.";
+  const waits = (proj: string, line = LANDED): boolean =>
+    existsSync(join(proj, KEPT)) &&
+    (JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { lines: Array<{ line: string }> }).lines.some((entry) => entry.line === line);
+
+  // The landing's line as the merge keeps it.
+  function keep(proj: string, line = LANDED): void {
+    expect(addPendingPersonLines(proj, SESSION, [line], { forReply: true })).toBe(true);
+    const saved = JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { lines: Array<Record<string, unknown>> };
+    for (const entry of saved.lines) if (entry.line === line) entry.tool = true;
+    writeFileSync(join(proj, KEPT), `${JSON.stringify(saved)}\n`);
+  }
+
+  // Claude Code's Stop hook when the agent ends its turn at the gate.
+  function stopped(proj: string): string {
+    const result = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "continue-workflow"], {
+      cwd: proj, env: env(proj, { env: CLI }), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "Stop", stop_hook_active: false, session_id: SESSION, cwd: proj }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  }
+  const shownAtStop = (line = LANDED): string => JSON.stringify({ systemMessage: line });
+
+  test("after the gate's own lines when both fit; the answer takes it, and the stop then shows nothing", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    const step = await report(proj, "awaiting-approval", CLI);
+    expect(heard(step)).not.toContain("Landed Unit beta");
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, ...lines, LANDED].join("\n\n"));
+    expect(waits(proj)).toBe(true);
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj)).toBe(false);
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("alone when the gate has none left to say", async () => {
+    const proj = await atGate();
+    await report(proj, "awaiting-approval", CLI);
+    answered(proj, beforeBox(proj, gateBox())!, "Request Changes");
+    keep(proj);
+    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, LANDED].join("\n\n"));
+  });
+
+  test("an agent question past the room: the box goes out as written, the line waits, and the stop shows it once", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    const long = `${QUESTION} ${"x".repeat(2000 - QUESTION.length - 1)}`;
+    expect(beforeBox(proj, gateBox(long))).toBeNull();
+    expect(waits(proj)).toBe(true);
+    expect(stopped(proj)).toBe(shownAtStop());
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("a box never answered (Esc): the stop shows it once", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    expect(beforeBox(proj, gateBox())?.question).toContain(LANDED);
+    expect(stopped(proj)).toBe(shownAtStop());
+    expect(waits(proj)).toBe(false);
+  });
+});
