@@ -355,7 +355,7 @@ function stageDidNotRun(stateContent: string | null, slug: string): boolean {
   return parseCheckboxes(stateContent).some((entry) => entry.slug === slug && entry.state === "skipped");
 }
 
-const NFR_REQUIREMENT_FILES = ["performance-requirements.md", "security-requirements.md", "scalability-requirements.md", "reliability-requirements.md"];
+const NFR_REQUIREMENT_FILES = ["performance-requirements.md", "security-requirements.md", "scalability-requirements.md", "reliability-requirements.md", "observability-requirements.md"];
 
 // The cross-Unit coverage check runs at this stage and reads these files of
 // each Unit's folder; a team's result brings them home (unitOutputsHomeReads).
@@ -365,7 +365,7 @@ const UNIT_NFR_TABLE = "nfr-requirements/traceability.json";
 export function crossUnitCoverageReads(): string[] {
   return [UNIT_CODE_TABLE, UNIT_NFR_TABLE, ...NFR_REQUIREMENT_FILES.map((name) => `nfr-requirements/${name}`)];
 }
-const NFR_DESIGN_FILES = ["performance-design.md", "security-design.md", "scalability-design.md", "reliability-design.md", "logical-components.md"];
+const NFR_DESIGN_FILES = ["performance-design.md", "security-design.md", "scalability-design.md", "reliability-design.md", "observability-design.md", "logical-components.md"];
 
 // NFRx.y IDs from one NFR stage's artifacts, or null when none of them exists.
 function detailedNfrIds(dir: string, names: string[]): Set<string> | null {

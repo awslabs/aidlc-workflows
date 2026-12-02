@@ -1146,6 +1146,29 @@ describe("t281 zero-Unit plans: every per-Unit stage", () => {
     out = run(proj, "infrastructure-design", file);
     expect(out.result.missing_from_upstream_ids).toContain("NFR1.2");
   });
+
+  test("nfr-design and infrastructure-design read the observability files (#4253)", () => {
+    const proj = project();
+    write(proj, "construction/nfr-requirements/security-requirements.md", "# Security\n\n- NFR1.1 Encrypt at rest\n");
+    write(proj, "construction/nfr-requirements/observability-requirements.md", "# Observability\n\n- NFR5.1 Structured logs\n");
+    let file = trace(proj, "construction/nfr-design/traceability.json", {
+      stage: "nfr-design",
+      upstream_ids: ["NFR1.1"],
+      coverage: [{ id: "NFR1.1", status: "OK", target: "KMS-backed storage" }],
+    });
+    let out = run(proj, "nfr-design", file);
+    expect(out.result.missing_from_upstream_ids).toEqual(["NFR5.1"]);
+
+    write(proj, "construction/nfr-design/security-design.md", "# Security design\n\n- NFR1.1 KMS-backed storage\n");
+    write(proj, "construction/nfr-design/observability-design.md", "# Observability design\n\n- NFR5.1 JSON log pipeline\n");
+    file = trace(proj, "construction/infrastructure-design/traceability.json", {
+      stage: "infrastructure-design",
+      upstream_ids: ["NFR1.1"],
+      coverage: [{ id: "NFR1.1", status: "OK", target: "KMS key" }],
+    });
+    out = run(proj, "infrastructure-design", file);
+    expect(out.result.missing_from_upstream_ids).toEqual(["NFR5.1"]);
+  });
 });
 
 // A later NFR stage traces the nearest earlier NFR stage that ran. A stage the
