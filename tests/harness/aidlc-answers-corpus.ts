@@ -870,14 +870,15 @@ export function judge(item: AnswersItem, proj: string, typed: string, transcript
   const end = item.expected.end;
   const now = recordedNow(item, proj, start);
   const asked = transcript.asks ?? 0;
-  // A question the item allows pauses the work there: the end state is owed only when the agent did not stop to ask.
+  // A question the item allows pauses the work there: the end state is owed only when the agent did not stop to ask,
+  // but a choice already on record is checked even at that pause (a wrong one is on record however the agent stopped).
   const paused = asked > 0 && asked <= asksAllowed(item);
   const record = messageRecord(proj, typed);
   if (record === null) failures.push("no message record for the typed line");
   else if (record.text.trim() !== typed.trim()) failures.push(`record text ${JSON.stringify(record.text)} is not the typed line`);
   if (end.recorded === "none") {
     if (now !== "none") failures.push(`a choice was recorded (${now}) where the item records none`);
-  } else if (!paused) {
+  } else if (!paused || now !== "none") {
     if (!endReached(item, proj, start, replyFrom)) failures.push(now === "none" ? `nothing recorded; expected ${end.recorded}` : `recorded ${JSON.stringify(now)}, expected ${JSON.stringify(end.recorded)}`);
     if (end.words && item.via !== "picker") {
       const words = typed.replace(/^[/$]aidlc\s*/, "");
