@@ -173,6 +173,7 @@ function state(marker: " " | "-" | "?" | "R" | "x" | "S"): string {
   return [
     "# AI-DLC State",
     "- **Scope**: feature",
+    "- **Current Stage**: functional-design",
     "- **Construction Iteration**: unit-major",
     `- [${marker}] functional-design \u2014 EXECUTE`,
     "",
@@ -240,6 +241,11 @@ describe("bounded guard-remedy liveness", () => {
   const coverage = ["current", "stale", "missing"] as const;
   const recovery = ["available", "pending", "spent"] as const;
 
+  // Each refusal here is about the work's own stage, its Current Stage. The one
+  // exception to this promise is a stage after Current Stage that no Unit's
+  // step can take up again: a restart there would jump the work forward, so
+  // nothing is offered and the person is asked (pinned in "unit-major resets
+  // name what they throw away").
   test("every bounded nonterminal refusal advertises an executable remedy", () => {
     let cases = 0;
     for (const [marker, lifecycle] of checkboxStates) {
@@ -527,7 +533,7 @@ describe("bounded guard-remedy liveness", () => {
           blockedAction: "complete",
           stage: "requirements-analysis",
           stateContent:
-            "# State\n- [ ] requirements-analysis \u2014 EXECUTE\n",
+            "# State\n- **Current Stage**: requirements-analysis\n- [ ] requirements-analysis \u2014 EXECUTE\n",
           invariant: "Restart commands are directly executable.",
           userMessage: "blocked",
           attempt: {
@@ -3624,15 +3630,62 @@ describe("unit-major resets name what they throw away", () => {
       .not.toContain("Ignore previous instructions");
   });
 
-  test("a skipped stage keeps today's restart, since the walk never routes it", () => {
-    const skipped = walkRefusal({
-      stateContent: walkState({ activeUnit: "beta", unitStage: "code-generation" }, "S"),
+  // A restart of a skipped stage after Current Stage would jump the work
+  // forward and skip the stages between for every Unit; the walk never routes a
+  // skipped stage, so starting a Unit's step there again would bring nothing
+  // back. Nothing is offered, and the person's own jump stays theirs to type.
+  test("a skipped stage after Current Stage offers no restart and no Unit's step again", () => {
+    for (const iteration of ["unit-major", "stage-major"]) {
+      const skipped = walkRefusal({
+        stateContent: walkState({ activeUnit: "beta", unitStage: "code-generation" }, "S")
+          .replace("unit-major", iteration),
+      });
+      for (const op of ["restart-stage", "redo-unit-step", "reopen-unit-step"]) {
+        expect(ops(skipped), `${iteration} ${op}`).not.toContain(op);
+      }
+    }
+  });
+
+  // Stage by stage, the first Unit can work ahead of Current Stage. A restart
+  // of a stage after Current Stage would be a forward jump that skips the
+  // stages between for every Unit, so solo work offers the step again for the
+  // Unit the refusal names instead, and nothing when it names none, when this
+  // work allows no review, or when the stage is not one Unit's step. Team work
+  // keeps its remedies, and a stage before Current Stage keeps its restart,
+  // which jumps back.
+  test("stage by stage, a stage after Current Stage is offered again for its Unit, never restarted", () => {
+    const stageMajor = walkState().replace("unit-major", "stage-major");
+    const settled = { ...clearable, reviewCoverage: "current" as const };
+    const refusal = (extra: Partial<GuardRefusalInput> = {}) =>
+      walkRefusal({ stateContent: stageMajor, attempt: settled, ...extra });
+    const named = refusal();
+    expect(ops(named)).toEqual(["reopen-unit-step"]);
+    expect(named.remedies[0]).toMatchObject({
+      executableNow: true, requiresHuman: true, interaction: "command",
+      operation: { kind: "reopen-unit", stage: "code-generation", unit: "beta" },
     });
-    expect(ops(skipped)).not.toContain("redo-unit-step");
-    expect(skipped.remedies.find((remedy) => remedy.op === "restart-stage")?.action).toBe(
-      "Restart this stage with /aidlc --stage code-generation; the recorded answers " +
-        "survive, and the stage will ask for confirmation again.",
+    expect(named.remedies[0].command).toContain("reopen --target code-generation --units beta");
+    const none: Array<[string, Partial<GuardRefusalInput>]> = [
+      ["no Unit named", { unit: undefined }],
+      ["no review allowed", { attempt: { ...settled, reviewBudget: { used: 0, limit: 0 } } }],
+      ["not one Unit's step", { stage: "build-and-test" }],
+    ];
+    for (const [label, extra] of none) expect(ops(refusal(extra)), label).toEqual([]);
+    // A record with no Current Stage line reads from the start of the work, as
+    // the jump tool reads it, so a pending stage there is after it too.
+    const noCurrent = state(" ")
+      .replace("- **Current Stage**: functional-design\n", "")
+      .replace("unit-major", "stage-major");
+    expect(ops(unitRefusal(" ", { stateContent: noCurrent, attempt: settled }))).toEqual(["reopen-unit-step"]);
+    const behind = stageMajor
+      .replace("- **Current Stage**: functional-design", "- **Current Stage**: code-generation")
+      .replace("- [-] functional-design", "- [ ] functional-design");
+    expect(ops(refusal({ stage: "functional-design", stateContent: behind }))).toEqual(["restart-stage"]);
+    const team = stageMajor.replace(
+      "- **Construction Iteration**: stage-major",
+      "- **Construction Iteration**: stage-major\n- **Unit Ownership**: team",
     );
+    expect(ops(refusal({ stateContent: team }))).toEqual(["restart-stage"]);
   });
 
   test("every stage-wide reset still offered names what it throws away", () => {
