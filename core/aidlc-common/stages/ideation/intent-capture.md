@@ -3,7 +3,7 @@ slug: intent-capture
 name: Intent Capture & Framing
 phase: ideation
 execution: ALWAYS
-condition: First stage of every workflow — establishes the initiative's foundation
+condition: First stage of every scope that runs Ideation — establishes the initiative's foundation
 lead_agent: aidlc-product-agent
 support_agents:
   - aidlc-architect-agent
