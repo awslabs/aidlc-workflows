@@ -1782,17 +1782,18 @@ keeps its finished work (`requestChangesUnit`). The stage-wide resets offered in
 other states (`request-changes` for a refusal that names no Unit or for a Unit whose
 step is still open, `redo-jump`, `restore-or-jump`) say in their action that
 they throw away every Unit's finished work and that each Unit then redoes it and
-needs its approvals again. Outside such a walk a stage restart is offered only
-where it is no forward jump, that is for a stage not after Current Stage in the
-direction `jump resolve` gives (`jumpDirection`). After Current Stage, in solo
-work, a `pending` per-unit stage offers `reopen-unit-step` for the Unit the
+needs its approvals again. Outside such a walk, in solo work, the remedies offer a
+stage restart only where it is no forward jump, that is for a stage not after
+Current Stage in the direction `jump resolve` gives (`jumpDirection`); a stage
+graph that cannot be read keeps the restart. After Current Stage, a `pending`
+per-unit stage offers `reopen-unit-step` for the Unit the
 refusal names when the work allows a review. When the refusal is that its
 questions were never asked (`SUMMARY_QUESTIONS_MISSING`), that reopen carries
 `via: "redo"` (`--via redo`), so the step comes back to be redone from scratch
 and its documents are not offered for keeping, which could not clear the
 refusal. Anything else there (no Unit named,
 no review allowed, a `skipped` stage, which no walk routes) offers nothing, so
-the person is asked how to go on. Team walks keep their remedies.
+the person is asked how to go on. Team-owned work keeps its remedies.
 
 The setter the agent runs applies the person's typed switch to the piece of
 work selected by the message or the chat's session.

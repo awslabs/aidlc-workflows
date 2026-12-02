@@ -2759,8 +2759,8 @@ export function setField(content: string, field: string, value: string): string 
 
 // Which way a jump to `target` moves the work from `current`, its Current
 // Stage (state-init before one is recorded), in the stage graph's `order`.
-// The jump tool and the guard's recovery remedies both read it here, so a
-// restart a remedy offers is never a forward jump.
+// The jump tool and the guard's recovery remedies both read it here, so they
+// agree on which restart would jump the work forward.
 export function jumpDirection(
   order: readonly { slug: string }[],
   current: string | null,

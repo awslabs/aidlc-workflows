@@ -31934,11 +31934,11 @@ function lifecycleResetRemedies(
     if (walk !== null && walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
       return [redoUnitStepRemedy(input.stage, walk.unit)];
     }
-    // A restart is never a forward jump, which skips the stages between for every
-    // Unit: the Unit the refusal is about starts its step again instead, unless no
+    // Solo work gets no restart that jumps forward, skipping the stages between for
+    // every Unit: the Unit the refusal names starts its step again instead, unless no
     // review is allowed; with no such Unit, or a skipped stage, nothing is offered.
     let graph: StageEntry[] = [];
-    try { graph = loadStageGraph(); } catch { /* unreadable: the restart below */ }
+    try { graph = loadStageGraph(); } catch { /* unreadable: restart */ }
     if (walk ? !walk.firstStage : input.teamGate === undefined && !isTeamUnitOwnership(input.stateContent) &&
       jumpDirection(graph, getField(input.stateContent, "Current Stage"), input.stage) === "forward") {
       const stage = graph.find((entry) => entry.slug === input.stage);
