@@ -14,13 +14,15 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import createAdapter, { type PluginInput } from "../../harness/opencode/plugin/aidlc-opencode-adapter.ts";
 import { ENGINE_ERROR_RELAY_LABEL, engineErrorRelayLine } from "../../core/tools/aidlc-lib.ts";
 import { cleanupTestProject, createTestProject, REPO_ROOT, seedAidlcMemory } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { addPendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -191,6 +193,35 @@ describe("where the host hands the model a note the person does not see, the ord
     const out = set(asked);
     expect(out).not.toContain(ORDER);
     expect(noteOf(postToolUse(setter(asked), out))).toBe(`${ORDER}\n${out.trimEnd()}`);
+  });
+
+  // A line the shell hook shows the person itself on the interactive CLI (a move forward's) never rides the same hook
+  // line as the order: it waits for the chat's next shell call.
+  test("claude: beside the order the hook shows no line of its own, and a marked line waiting is shown on the next call", () => {
+    const { proj, said, set, setter } = project("claude");
+    const id = said("turn the summary confirmation off");
+    const out = set(id);
+    const line = "Moved to Requirements Analysis; skipped Feasibility & Constraints. You can go back to Feasibility & Constraints any time.";
+    expect(addPendingPersonLines(proj, SESSION, [line])).toBe(true);
+    const record = `${sessionRecordPath(proj, SESSION)}.person-lines`;
+    const saved = JSON.parse(readFileSync(record, "utf-8")) as { lines: Array<Record<string, unknown>> };
+    for (const entry of saved.lines) entry.tool = true;
+    writeFileSync(record, `${JSON.stringify(saved)}\n`, "utf-8");
+    const after = (command: string, stdout: string): string => {
+      const run = spawnSync(BUN, [join(proj, ".claude", "tools", "aidlc.ts"), "engine", "hook", "rebuild-stage-graph"], {
+        cwd: proj, env: { ...chatEnv(proj), CLAUDE_CODE_ENTRYPOINT: "cli" }, encoding: "utf-8",
+        input: JSON.stringify({
+          hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "Bash", tool_input: { command },
+          tool_response: { stdout, stderr: "", interrupted: false },
+        }),
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(run.status, run.stderr ?? "").toBe(0);
+      return run.stdout ?? "";
+    };
+    expect(noteOf(after(setter(id), out))).toBe(`${ORDER}\n${out.trimEnd()}`);
+    expect(after("git status --short", "")).toBe(`${JSON.stringify({ systemMessage: line })}\n`);
+    expect(after("git status --short", "")).toBe("");
   });
 
   test("claude: once the person has written again, the note is dropped, never said late", () => {

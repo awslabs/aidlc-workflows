@@ -6,7 +6,9 @@
 // then `next`). The jump's own line rides that step. Where the plan-approval
 // guard judges the jump at its own door (Code Generation is the step on record)
 // and on a read-only probe, `next` still names the jump command and changes
-// nothing.
+// nothing. On Claude Code's interactive CLI the line of a move forward (what it
+// passed over and the way back) is shown by the shell hook right under the call
+// that made it, and no step hands it to the agent.
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -176,4 +178,114 @@ describe("t-jump-one-step: where `next` still names the jump and changes nothing
     expect(state()).toBe(before);
     expect(events("STAGE_JUMPED")).toHaveLength(0);
   });
+});
+
+describe("t-jump-one-step: a move forward's line, where Claude Code draws a hook's line", () => {
+  const CHAT = "01995000-7a11-7000-8000-0000000000a6";
+  const CLI = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const MOVE = "bun .claude/tools/aidlc.ts engine orchestrate next --stage requirements-analysis";
+  const isMoved = (line: string): boolean =>
+    line.startsWith("Moved to Requirements Analysis; skipped ") &&
+    line.endsWith("You can go back to Feasibility & Constraints any time.");
+
+  // Mid Ideation, in a chat whose hooks are running.
+  function atFeasibility(): void {
+    proj = createOrchestrationTestProject();
+    seedStateFile(proj, MID_IDEATION);
+    const health = join(seededRecordDir(proj), ".aidlc-engine", "hooks-health");
+    mkdirSync(health, { recursive: true });
+    writeFileSync(join(health, "pre-tool-use.last"), new Date().toISOString());
+  }
+
+  // One engine call the agent makes in that chat, on the host `host` names.
+  function call(args: string[], host: Record<string, string>): { stdout: string; step: Record<string, unknown> } {
+    const res = spawnSync(process.execPath, [TOOL, ...args, "--project-dir", proj], {
+      cwd: proj,
+      encoding: "utf-8",
+      env: cleanEnv({ AIDLC_SESSION_OVERRIDE: CHAT, AIDLC_SESSION_OVERRIDE_SOURCE: "payload", ...host }),
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS, { phase: "jump call" }),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    return { stdout: res.stdout, step: JSON.parse(res.stdout.trim()) as Record<string, unknown> };
+  }
+
+  // The shell PostToolUse hook as Claude Code runs it after that call: what it prints.
+  function afterCall(command: string, stdout: string, host: Record<string, string>): string {
+    const res = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "rebuild-stage-graph"], {
+      cwd: proj,
+      encoding: "utf-8",
+      env: cleanEnv({ CLAUDE_PROJECT_DIR: proj, ...host }),
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse", session_id: CHAT, tool_name: "Bash", tool_input: { command },
+        tool_response: { stdout, stderr: "", interrupted: false },
+      }),
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS, { phase: "jump hook" }),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
+  }
+
+  // The move as the agent makes it: `next`, then each `continue` its rules parts name, the hook after every call.
+  function move(host: Record<string, string>): { steps: Array<Record<string, unknown>>; printed: string[] } {
+    const steps: Array<Record<string, unknown>> = [];
+    const printed: string[] = [];
+    let made = call(["next", "--stage", "requirements-analysis"], host);
+    let command = MOVE;
+    for (;;) {
+      steps.push(made.step);
+      printed.push(afterCall(command, made.stdout, host));
+      if (made.step.kind !== "load-steering" || typeof made.step.receipt !== "string") break;
+      command = `bun .claude/tools/aidlc.ts engine orchestrate continue ${made.step.receipt}`;
+      made = call(["continue", made.step.receipt], host);
+    }
+    expect(steps.at(-1)?.kind).toBe("run-stage");
+    expect(steps.at(-1)?.stage).toBe("requirements-analysis");
+    return { steps, printed };
+  }
+
+  const said = (steps: Array<Record<string, unknown>>): string[] =>
+    steps.flatMap((step) => [...notices(step), String(step.narration ?? ""), String(step.message ?? "")]).filter(isMoved);
+
+  test("on the interactive CLI no step hands the agent the line, and the hook after the move's call shows it once", () => {
+    atFeasibility();
+    const { steps, printed } = move(CLI);
+    expect(said(steps), JSON.stringify(steps)).toEqual([]);
+    // Right under the `next` that moved, as one line Claude Code draws for the person.
+    expect(printed[0].split("\n").filter((line) => line !== "")).toHaveLength(1);
+    const shown = (JSON.parse(printed[0]) as { systemMessage?: string }).systemMessage ?? "";
+    expect(isMoved(shown), printed[0]).toBe(true);
+    expect(printed[0]).toBe(`${JSON.stringify({ systemMessage: shown })}\n`);
+    // Once: no later call shows it again, and no later step carries it.
+    expect(printed.slice(1).every((out) => out === "")).toBe(true);
+    expect(afterCall("git status --short", "", CLI)).toBe("");
+    expect(said([call(["next"], CLI).step])).toEqual([]);
+  });
+
+  test("a call that ends in an engine error shows the error alone; the line waits and the next call shows it", () => {
+    atFeasibility();
+    // The move made by `next` whose hook never ran (the host stopped the turn first).
+    const first = call(["next", "--stage", "requirements-analysis"], CLI);
+    expect(said([first.step])).toEqual([]);
+    const error = `${JSON.stringify({ kind: "error", message: "Unknown scope \"frobnicate\"." })}\n`;
+    const relayed = afterCall("bun .claude/tools/aidlc.ts engine orchestrate next --scope frobnicate", error, CLI);
+    expect(relayed).toContain("The workflow stopped with this error:");
+    expect(relayed).not.toContain("Moved to Requirements Analysis");
+    const shown = afterCall("git status --short", "", CLI);
+    expect(isMoved((JSON.parse(shown) as { systemMessage?: string }).systemMessage ?? ""), shown).toBe(true);
+    expect(afterCall("git status --short", "", CLI)).toBe("");
+  });
+
+  for (const [name, host] of [
+    ["under the SDK", { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }],
+    ["with no entrypoint named", {}],
+    ["in an unattended run", { ...CLI, AIDLC_UNATTENDED: "1" }],
+    ["on Codex", { ...CLI, AIDLC_HARNESS_NAME: "codex" }],
+  ] as Array<[string, Record<string, string>]>) {
+    test(`${name} a step carries the line once, as before, and the hook shows nothing`, () => {
+      atFeasibility();
+      const { steps, printed } = move(host);
+      expect(said(steps), JSON.stringify(steps)).toHaveLength(1);
+      expect(printed.every((out) => out === ""), JSON.stringify(printed)).toBe(true);
+    });
+  }
 });
