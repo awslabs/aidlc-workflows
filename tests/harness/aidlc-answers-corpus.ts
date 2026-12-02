@@ -931,22 +931,25 @@ export interface ClaudeAnswerRead { firstText: string; transcript: Transcript; s
  * its result is read.
  *
  * Turn 1: the agent shows the open question. The person does not use the box when they reply in chat or after
- * /aidlc ("Chat about this"), and their line is turn 2; a picker reply answers the box in turn 1. Every box after
- * the person's own answer is a question put to them after it: it stays open (the drive never answers for them,
- * which would approve or pick on their behalf), and the turn ends there. The drive also ends one tool call after
- * the choice is on record (the agent says its line to the person between that step and its next tool call, and
- * would then carry on into work this item does not judge), or after REPLY_TOOL_BUDGET tool calls past the reply.
+ * /aidlc ("Chat about this"), and their line is turn 2; a picker reply answers the box in turn 1. The first box after
+ * the person's own answer is a question put to them after it, and the drive ends at it: it never answers for them
+ * (which would approve or pick on their behalf), and what the agent says once that box goes to chat answers nobody,
+ * so the item is not judged on it. The drive also ends one tool call after the choice is on record (the agent says
+ * its line to the person between that step and its next tool call, and would then carry on into work this item does
+ * not judge), or after REPLY_TOOL_BUDGET tool calls past the reply.
  */
 export function claudeAnswerDrive(item: AnswersItem, run: ClaudeAnswerRun): { options: DriveOptions; read: (r: DriveResult) => ClaudeAnswerRead } {
   let firstTurn: DriveTurnEnd | undefined;
   let reachedAt: number | null = null;
   let boxes = 0;
+  let askedAfterReply = false;
   const picker = pickerSpec(item);
   const options: DriveOptions = {
     permissionMode: "bypassPermissions",
     chatAboutQuestionWhen: () => {
       boxes += 1;
       if (item.via === "picker" && boxes === 1) run.replying();
+      if (item.via === "picker" ? boxes > 1 : run.first === null || firstTurn !== undefined) askedAfterReply = true;
       return item.via !== "picker" || boxes > 1;
     },
     answerScript: { kind: "sequence", specs: [picker.spec] },
@@ -957,6 +960,7 @@ export function claudeAnswerDrive(item: AnswersItem, run: ClaudeAnswerRun): { op
       return run.typed;
     },
     stopWhen: (results) => {
+      if (askedAfterReply && results.at(-1)?.toolName === "AskUserQuestion") return true;
       if (reachedAt === null && run.reached()) reachedAt = results.length;
       const replied = item.via === "picker" ? boxes > 0 : firstTurn !== undefined;
       const since = results.length - (item.via === "picker" ? 0 : (firstTurn?.toolResults ?? 0));
