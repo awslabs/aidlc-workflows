@@ -31,6 +31,7 @@ import {
   readAuditShardEvents, workspaceSourceFingerprint, workspaceSourceListing, writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import {
   CHECK, ISOLATED_GIT_ENV, STAGE, cleanupCheckpointFixtures, fixture, git, nextDirective, prepare, reviewRevisedSource,
   runCheckpointTool, swarm, wt, writeUnitSource,
@@ -422,6 +423,22 @@ describe("under Continue automatically, a landing settled by hand is said in the
     expect(pendingPersonLines(pd, CHAT).lines).toEqual([line(sha, `git revert -m 1 ${sha}`)]);
     git(pd, ["-c", "user.name=t", "-c", "user.email=t@example.com", "revert", "--no-edit", "-m", "1", sha]);
     expect(readFileSync(join(pd, "src", "shared.ts"), "utf-8")).toBe("export const shared = 2;\n");
+  });
+
+  // On Claude Code's interactive CLI the next stage gate's box or the Stop hook shows it (t-gate-notice-in-box,
+  // t-stop-attended-turn-ends), so it is kept marked and no step hands it to the agent.
+  test("on Claude Code's interactive CLI the line is kept marked for the gate's box or the turn's end, and no step carries it", () => {
+    const pd = clashed("src/shared.ts", "main", undefined, null, true);
+    const { out } = settled(pd);
+    const sha = out.commit_sha.slice(0, 12);
+    const kept = JSON.parse(readFileSync(`${sessionRecordPath(pd, CHAT)}.person-lines`, "utf-8")) as { lines: Array<Record<string, unknown>> };
+    expect(kept.lines.filter((entry) => entry.line === line(sha)).map((entry) => [entry.reply, entry.tool])).toEqual([[true, true]]);
+    const step = runOrchestrateNext(join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts"), pd, [], {
+      cwd: pd, env: { ...inChat(pd), CLAUDE_CODE_ENTRYPOINT: "cli" },
+    });
+    expect(step.status, step.out).toBe(0);
+    expect(noticesOf(step.directive ?? {})).not.toContain(line(sha));
+    expect(pendingPersonLines(pd, CHAT).lines).toEqual([line(sha)]);
   });
 
   // The run this was found in: Guard Policy off, the agent changes a file after the landing and approves the

@@ -539,14 +539,16 @@ agent speaks from, and the question it logs before asking one in its own words
 no time limit drops it, and it goes once the person writes after a step carried
 it (the prompt hook), except when they answered a question box the agent showed
 without logging it: no step stood just before that box, so the line rides on to
-the reply that ends the turn. In a run where the person approves each checkpoint those
+the reply that ends the turn. On Claude Code's interactive CLI a marked one (the
+landing's) rides no step and no `log decision`: the gate's box shows it under its
+question, or the Stop hook when the turn ends. In a run where the person approves each checkpoint those
 lines stay on their own step. When a file a landing settled by hand landed as
 the Unit's version alone over a change the person made on main there, the
 landing's line says that change is gone, naming only those files, with the
 landing commit's `git show` and `git revert`, in either run, and the line that
 said their change was kept names only the files that were.
-On Claude Code's interactive CLI a kept line its writer marks `tool` (the move
-forward's line) is shown by the shell hook after the command that wrote it, and
+On Claude Code's interactive CLI an ordinary kept line its writer marks `tool`
+(the move forward's line) is shown by the shell hook after the command that wrote it, and
 that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
 an engine that does not know the mark hands it out as an ordinary line.
 A line a tool gives inside a stage (`document-input`'s

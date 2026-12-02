@@ -7512,7 +7512,7 @@ export function enterHookWorkflow(
 // This conversation has not joined the selected record, or participation cannot
 // be decided. A selection with no record (a cold workspace) has not failed to
 // join one: there is nothing to protect.
-function conversationHasNotJoined(workflow: ReturnType<typeof enterHookWorkflow>): boolean {
+export function conversationHasNotJoined(workflow: ReturnType<typeof enterHookWorkflow>): boolean {
   if (workflow.selection === null) return true;
   if (workflow.selection.intent !== null) return workflow.participation !== "participant";
   // Bound to no record because the record it found was not joined: still outside

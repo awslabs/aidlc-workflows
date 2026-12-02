@@ -2111,7 +2111,8 @@ export function personLinesForRelay(
 // Person lines kept from steps the agent passed through this turn are said,
 // in order and once, with the step it speaks from, in its change_notices and
 // under their note (`withAgentNotes` again); a line kept for the reply rides
-// each such step until the person writes (pendingPersonLines). One that would
+// each such step until the person writes (pendingPersonLines), except a marked
+// one where a hook shows it (the gate's box or the turn's end). One that would
 // push the step over its size limit waits for the next one. They count as said
 // only once that step is written (the returned callback), so a step replaced by
 // an error leaves them for the error, or for the next step. `endsTurn`: the
@@ -2140,7 +2141,7 @@ function sayPendingPersonLines(
     }
     return { directive: withLead() };
   }
-  // Where a hook shows the marked lines, this command's are left to it.
+  // Where a hook shows the marked lines, those it is still to show are left to it.
   const pending = pendingPersonLines(projectDir, sessionId, gateNoticesInBox(projectDir) ? { tool: "leave" } : {});
   // A line kept for the reply rides every step the agent speaks from, even one
   // with no line of its own, so the one it stops on carries it whenever that is

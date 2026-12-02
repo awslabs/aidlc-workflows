@@ -604,4 +604,40 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     expect(notices(step.directive ?? {}).filter((line) => line === LINE), step.out).toHaveLength(1);
     expect(shell(proj)).toBe("");
   });
+
+  // A marked line kept for the reply (a landing settled by hand) is the gate's box's or the Stop hook's to show, so on
+  // the interactive CLI nothing before them hands it to the agent or shows it mid-turn.
+  const REPLY = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
+  function replyWaiting(): string {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const saved = raw(proj);
+    for (const entry of saved.lines) if (entry.line === REPLY) entry.tool = true;
+    writeFileSync(record(proj), `${JSON.stringify(saved)}\n`, "utf-8");
+    return proj;
+  }
+  function logged(proj: string, env: NodeJS.ProcessEnv): Record<string, unknown> {
+    const run = spawnSync(BUN, [LOG, "decision", "--stage", "requirements-analysis", "--decision",
+      "Build and Test failed: how would you like to proceed?", "--options", "Accept failure,Abort", "--project-dir", proj,
+    ], { encoding: "utf-8", env, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+  }
+
+  test("one kept for the reply: on the interactive CLI no step, no logged question and no shell call hands or shows it", () => {
+    const proj = replyWaiting();
+    const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
+    expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe("");
+    expect(left(proj)).toContain(REPLY);
+  });
+
+  test("one kept for the reply, off the interactive CLI: the step and the logged question carry it, as before", () => {
+    const proj = replyWaiting();
+    const step = runOrchestrateNext(ORCH, proj, [], { env: chat });
+    expect(notices(step.directive ?? {}).filter((line) => line === REPLY), step.out).toHaveLength(1);
+    expect(notices(logged(proj, chat))).toEqual([REPLY]);
+  });
 });
