@@ -3109,7 +3109,8 @@ the blocking gate checks of the checkpoint's stages on the Unit's own outputs; a
 failing one refuses with the Unit named for the check's Fix or Override question,
 and the person's Override is retried with `--override-blocking-sensors --user-input
 "Override blocking sensors"` ([blocking checks at a Unit's checkpoint](../reference/07-sensor-system.md#default_severity)). Approval requires a current
-verified proof. Show "Verified with `<full command>` (exit 0)" in the human
+verified proof, or the person's "approve it as it is" over a check that ran and did not pass
+(`--over-failed-check`, above). Show "Verified with `<full command>` (exit 0)" in the human
 approval question, copying the complete `verification_command` from the current
 tool output into a code span without abbreviation. This display label is the full
 canonical command, not a prefix. Only after `verify` reports `verified: true` and

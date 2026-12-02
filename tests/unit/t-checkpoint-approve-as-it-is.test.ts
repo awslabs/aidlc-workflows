@@ -824,4 +824,17 @@ describe("approving a Unit as it is over a check that did not pass", () => {
     const status = checkpoint(p, "alpha", "status");
     expect(status.json, status.out).toMatchObject({ approved: true, verified: false, check_not_passed: { approved_in_words: true } });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The conductor reads the checkpoint module, not this file: it names the way
+  // over the check, and the approve verify hands back when it still did not
+  // pass, never "verified only".
+  test("the checkpoint module the conductor reads names the way over a check that did not pass", () => {
+    const module = readFileSync(join(AIDLC_SRC, "aidlc-common/protocols/stage-protocol-checkpoint.md"), "utf-8")
+      .replace(/\s+/g, " ");
+    expect(module).toContain("run `verify` again with `--over-failed-check --message <id>`");
+    expect(module).toContain("When its result carries `check_not_passed` and `next_step`, the check still did not pass " +
+      "and their words are the approval");
+    expect(module).toContain("then follow `next_step`, which names the `approve` to run at once without asking anything");
+    expect(module).not.toContain("Only a verified checkpoint can be approved.");
+  });
 });
