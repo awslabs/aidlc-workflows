@@ -185,6 +185,7 @@ import {
   withAgentNotes,
 } from "./aidlc-directive.ts";
 import {
+  countQuestions,
   docsRoot,
   holdsAnyFile,
   intentDisplayLabel,
@@ -1179,17 +1180,7 @@ const QUESTIONS_COUNT_MAX_BYTES = 1024 * 1024;
 function questionsCount(path: string): string {
   const text = readBoundedRegularFile(path, QUESTIONS_COUNT_MAX_BYTES);
   if (text === null) return "";
-  let total = 0;
-  let answered = 0;
-  for (const section of text.replace(/\r\n/g, "\n").split(/^(?=## )/m)) {
-    if (/^## [^\n]*summary confirmation/i.test(section)) continue;
-    for (const line of section.split("\n")) {
-      const match = /^\[Answer\]:[ \t]*(.*)$/.exec(line);
-      if (match === null) continue;
-      total++;
-      if (/[^\s_]/.test(match[1])) answered++;
-    }
-  }
+  const { total, answered } = countQuestions(text);
   if (total === 0) return "";
   const noun = total === 1 ? "question" : "questions";
   const done = answered === total ? "all answered" : answered === 0 ? "none answered" : `${answered} answered`;
