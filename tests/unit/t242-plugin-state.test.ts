@@ -797,6 +797,279 @@ await Bun.file(${JSON.stringify(removed)}).delete();
     expect(existsSync(removed)).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // A git checkout of the person's own inside a folder a sync stages (Claude
+  // Code keeps its worktrees in .claude/worktrees/) is never composed into. Its
+  // size is counted by what the copy takes of it, never by seconds.
+  function git(cwd: string, args: string[]): void {
+    const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${result.stderr}`);
+  }
+
+  function gitRepository(folder: string): void {
+    git(folder, ["init", "-q"]);
+    git(folder, ["config", "user.email", "t242@example.com"]);
+    git(folder, ["config", "user.name", "t242"]);
+    git(folder, ["config", "commit.gpgsign", "false"]);
+  }
+
+  // A copied project in a repository of its own. Set up, `aidlc config` has
+  // written the install record a person's project has; not set up, it is a
+  // copied tree no config run has recorded yet.
+  function committedProject(setUp: boolean): string {
+    const project = installedProject();
+    gitRepository(project);
+    if (setUp) {
+      const env = { ...process.env };
+      for (const name of Object.keys(env)) {
+        if (name.startsWith("AIDLC_") || name.startsWith("CLAUDE_")) delete env[name];
+      }
+      const machine = temp("aidlc-plugin-machine-");
+      const config = spawnSync(process.execPath, [
+        join(project, ".claude", "tools", "aidlc.ts"),
+        "config", "models", "--agent", "developer", "--effort", "high", "--project", "--yes",
+      ], {
+        cwd: project,
+        encoding: "utf-8",
+        env: { ...env, AIDLC_INSTALL_ROOT: join(machine, "share", "aidlc"), AIDLC_BIN_DIR: join(machine, "bin") },
+      });
+      expect(config.status, `${config.stdout}${config.stderr}`).toBe(0);
+    }
+    expect(existsSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"))).toBe(setUp);
+    git(project, ["add", "-A"]);
+    git(project, ["commit", "-q", "-m", "set up"]);
+    return project;
+  }
+  const configuredProject = (): string => committedProject(true);
+
+  // A real worktree where Claude Code puts one, with dependencies installed and
+  // the two files the person edits and deletes while a sync or select runs.
+  function claudeWorktree(project: string): string {
+    const tree = join(project, ".claude", "worktrees", "example");
+    git(project, ["worktree", "add", "-q", tree]);
+    mkdirSync(join(tree, "node_modules", "dep"), { recursive: true });
+    for (let index = 0; index < 50; index++) writeFileSync(join(tree, "node_modules", "dep", `f${index}.js`), "x\n");
+    writeFileSync(join(tree, "edited.txt"), "person\n");
+    writeFileSync(join(tree, "deleted.txt"), "person\n");
+    return tree;
+  }
+
+  function fileHashes(root: string): Record<string, string> {
+    const hashes: Record<string, string> = {};
+    const visit = (directory: string, prefix: string): void => {
+      for (const entry of readdirSync(directory).sort()) {
+        const path = join(directory, entry);
+        const rel = prefix ? `${prefix}/${entry}` : entry;
+        if (lstatSync(path).isDirectory()) visit(path, rel);
+        else hashes[rel] = createHash("sha256").update(readFileSync(path)).digest("hex");
+      }
+    };
+    visit(root, "");
+    return hashes;
+  }
+
+  // What the person does in their worktree while the staged step runs: a file
+  // created, one edited and one deleted. Synchronous, and the same on a run
+  // that starts once more.
+  const changesInWorktree = (tree: string): string => [
+    `mkdirSync(${JSON.stringify(join(tree, "new"))}, { recursive: true });`,
+    `writeFileSync(${JSON.stringify(join(tree, "new", "file.txt"))}, "hello\\n");`,
+    `writeFileSync(${JSON.stringify(join(tree, "edited.txt"))}, "person\\n# edit\\n");`,
+    `rmSync(${JSON.stringify(join(tree, "deleted.txt"))}, { force: true });`,
+  ].join("\n");
+
+  // Counts the files the staged copy holds under .claude/worktrees/.
+  const stagedWorktreeCount = (stagedRoot: string, count: string): string => `
+const stagedTrees = join(${stagedRoot}, ".claude", "worktrees");
+let stagedFiles = 0;
+const countFiles = (directory: string): void => {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (lstatSync(path).isDirectory()) countFiles(path);
+    else stagedFiles++;
+  }
+};
+if (existsSync(stagedTrees)) countFiles(stagedTrees);
+writeFileSync(${JSON.stringify(count)}, String(stagedFiles));
+`;
+
+  function expectWorktreeAsLeft(tree: string, others: Record<string, string>): void {
+    expect(readFileSync(join(tree, "new", "file.txt"), "utf-8")).toBe("hello\n");
+    expect(readFileSync(join(tree, "edited.txt"), "utf-8")).toBe("person\n# edit\n");
+    expect(existsSync(join(tree, "deleted.txt"))).toBe(false);
+    const now = fileHashes(tree);
+    for (const rel of ["new/file.txt", "edited.txt"]) delete now[rel];
+    expect(now).toEqual(others);
+  }
+
+  function worktreeOthers(tree: string): Record<string, string> {
+    const others = fileHashes(tree);
+    for (const rel of ["edited.txt", "deleted.txt"]) delete others[rel];
+    return others;
+  }
+
+  test("the copy leaves out a git checkout of the person's own and keeps one that holds AI-DLC's files", () => {
+    const record = (project: string, harness: string, files: string[]): string => {
+      const path = join(project, harness, "tools", "data", "aidlc-manifest.json");
+      mkdirSync(join(project, harness, "tools", "data"), { recursive: true });
+      writeFileSync(path, `${JSON.stringify({ schemaVersion: 1, files: Object.fromEntries(files.map((file) => [file, "sha256:0"])) })}\n`);
+      return path;
+    };
+    const worktree = (path: string): void => {
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, ".git"), "gitdir: ../../../.git/worktrees/example\n");
+      writeFileSync(join(path, "README.md"), "mine\n");
+    };
+    const project = temp("aidlc-plugin-checkouts-");
+    const recordPath = record(project, ".claude", [".claude/skills/aidlc/SKILL.md"]);
+    mkdirSync(join(project, ".claude", "skills", "aidlc"), { recursive: true });
+    writeFileSync(join(project, ".claude", "skills", "aidlc", "SKILL.md"), "# aidlc\n");
+    // A clone the release writes into stays AI-DLC's to copy.
+    mkdirSync(join(project, ".claude", "skills", ".git"));
+    writeFileSync(join(project, ".claude", "skills", ".git", "HEAD"), "ref: refs/heads/main\n");
+    worktree(join(project, ".claude", "worktrees", "example"));
+    const trees = (snapshot: Map<string, unknown>, folder: string): string[] =>
+      [...snapshot.keys()].filter((path) => path.startsWith(folder));
+
+    const copied = copyProjectSurfaces(project, temp("aidlc-plugin-stage-"), ".claude");
+    expect(trees(copied, ".claude/worktrees/")).toEqual([]);
+    expect(copied.has(".claude/skills/aidlc/SKILL.md")).toBe(true);
+    // The record is gone and the project is no git checkout, so nothing is
+    // left out.
+    rmSync(recordPath);
+    expect(trees(copyProjectSurfaces(project, temp("aidlc-plugin-stage-"), ".claude"), ".claude/worktrees/")).toEqual([
+      ".claude/worktrees/example/.git",
+      ".claude/worktrees/example/README.md",
+    ]);
+
+    // With no install record (a copied tree no config run has set up), a
+    // worktree of the project's own repository is left out, and a worktree of
+    // another repository, a clone or a submodule is copied as it was.
+    const unrecorded = temp("aidlc-plugin-checkouts-unrecorded-");
+    mkdirSync(join(unrecorded, ".claude", "skills", "mine"), { recursive: true });
+    writeFileSync(join(unrecorded, "README.md"), "project\n");
+    gitRepository(unrecorded);
+    git(unrecorded, ["add", "README.md"]);
+    git(unrecorded, ["commit", "-q", "-m", "start"]);
+    git(unrecorded, ["worktree", "add", "-q", join(unrecorded, ".claude", "worktrees", "real")]);
+    gitRepository(join(unrecorded, ".claude", "skills", "mine"));
+    writeFileSync(join(unrecorded, ".claude", "skills", "mine", "SKILL.md"), "# mine\n");
+    const modules = join(unrecorded, ".git", "modules", "sub");
+    git(unrecorded, ["init", "-q", "--bare", modules]);
+    mkdirSync(join(unrecorded, ".claude", "agents", "sub"), { recursive: true });
+    writeFileSync(join(unrecorded, ".claude", "agents", "sub", ".git"), `gitdir: ${modules}\n`);
+    writeFileSync(join(unrecorded, ".claude", "agents", "sub", "agent.md"), "# sub\n");
+    const other = temp("aidlc-plugin-other-repository-");
+    gitRepository(other);
+    writeFileSync(join(other, "README.md"), "shared\n");
+    git(other, ["add", "README.md"]);
+    git(other, ["commit", "-q", "-m", "shared"]);
+    git(other, ["worktree", "add", "-q", join(unrecorded, ".claude", "skills", "shared")]);
+    const noRecord = copyProjectSurfaces(unrecorded, temp("aidlc-plugin-stage-"), ".claude");
+    expect(trees(noRecord, ".claude/worktrees/")).toEqual([]);
+    expect(noRecord.has(".claude/skills/mine/SKILL.md")).toBe(true);
+    expect(noRecord.has(".claude/agents/sub/agent.md")).toBe(true);
+    expect(noRecord.has(".claude/skills/shared/README.md")).toBe(true);
+
+    // opencode and Copilot keep AI-DLC's own folder, and its Unit worktrees, in .aidlc.
+    const shared = temp("aidlc-plugin-checkouts-aidlc-");
+    record(shared, ".aidlc", [".aidlc/tools/x.ts"]);
+    writeFileSync(join(shared, ".aidlc", "tools", "x.ts"), "x\n");
+    worktree(join(shared, ".aidlc", "worktrees", "unit"));
+    const aidlcCopied = copyProjectSurfaces(shared, temp("aidlc-plugin-stage-"), ".aidlc");
+    expect(trees(aidlcCopied, ".aidlc/worktrees/")).toEqual([]);
+    expect(aidlcCopied.has(".aidlc/tools/x.ts")).toBe(true);
+  });
+
+  test.each([
+    ["a project config has set up", true],
+    ["a copied tree with no install record", false],
+  ] as Array<[string, boolean]>)("sync in %s leaves a Claude Code worktree out of its copy and keeps what the person changes there while it runs", async (_, setUp) => {
+    const project = committedProject(setUp);
+    const tree = claudeWorktree(project);
+    const others = worktreeOthers(tree);
+    const plugin = temp("aidlc-plugin-beside-worktree-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    const count = join(temp("aidlc-staged-count-"), "count.txt");
+    appendFileSync(join(plugin, "hooks", "compose.ts"), `
+{
+  const { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  ${stagedWorktreeCount("process.env.AIDLC_PROJECT_DIR as string", count)}
+  ${changesInWorktree(tree)}
+}
+`);
+
+    expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+    expect(readFileSync(count, "utf-8")).toBe("0");
+    expectWorktreeAsLeft(tree, others);
+    expect(collectPluginStatus(project, ".claude").statuses).toEqual([
+      expect.objectContaining({ key: "test-pro", state: "current" }),
+    ]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("plugin select leaves a Claude Code worktree out of its copy and keeps what the person changes there while it runs", async () => {
+    const project = configuredProject();
+    withClaudeFixture(TEST_PRO);
+    await syncPlugins(project, [], ".claude");
+    const tree = claudeWorktree(project);
+    const others = worktreeOthers(tree);
+    const count = join(temp("aidlc-staged-count-"), "count.txt");
+    // At the top of the project's own graph tool, which runs as the main module
+    // only for the compile select starts in its staged copy.
+    const tool = join(project, ".claude", "tools", "aidlc-graph.ts");
+    const original = readFileSync(tool);
+    writeFileSync(tool, [
+      `import * as worktreeFs from "node:fs";`,
+      `import * as worktreePath from "node:path";`,
+      "if (import.meta.main) {",
+      "  const { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } = worktreeFs;",
+      "  const { join } = worktreePath;",
+      stagedWorktreeCount(`join(import.meta.dir, "..", "..")`, count),
+      changesInWorktree(tree),
+      "}",
+      original.toString("utf-8"),
+    ].join("\n"));
+
+    let selected: ReturnType<typeof selectInProject>;
+    try {
+      selected = selectInProject(project, "--rules-level", "test-pro=org");
+    } finally {
+      writeFileSync(tool, original);
+    }
+    expect(selected.status, selected.output).toBe(0);
+    expect(readFileSync(count, "utf-8")).toBe("0");
+    expectWorktreeAsLeft(tree, others);
+    expect(readFileSync(join(project, "aidlc", "spaces", "default", "memory", "org.md"), "utf-8")).toContain(TEST_PRO_RULES);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a git clone that holds AI-DLC's own files is still copied and composed", async () => {
+    const project = configuredProject();
+    git(join(project, ".claude", "skills"), ["init", "-q"]);
+    withClaudeFixture(TEST_PRO);
+
+    expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+    expect(readFileSync(join(project, ".claude", "skills", "aidlc", "tables.md"), "utf-8")).toContain("test-pro-integration");
+    expect(existsSync(join(project, ".claude", "skills", "test-pro-integration", "SKILL.md"))).toBe(true);
+    expect(collectPluginStatus(project, ".claude").statuses).toEqual([
+      expect.objectContaining({ key: "test-pro", state: "current" }),
+    ]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A sync merges a plugin's rules into every space and reads them back after,
+  // so a space kept as a checkout of its own is AI-DLC's to copy.
+  test("a space kept as its own git checkout still gets the plugin's rules", async () => {
+    const project = configuredProject();
+    const spaces = join(project, "aidlc", "spaces");
+    cpSync(join(spaces, "default", "memory"), join(spaces, "second", "memory"), { recursive: true });
+    git(join(spaces, "second"), ["init", "-q"]);
+    withClaudeFixture(TEST_PRO);
+
+    expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+    expect(readFileSync(join(spaces, "second", "memory", "team.md"), "utf-8")).toContain(TEST_PRO_RULES);
+    expect((await syncPlugins(project, [], ".claude")).operations).toBe(0);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test.each(["write", "remove", "create"])("a staged %s keeps a conflicting edit in the project", (kind) => {
     const project = temp("aidlc-plugin-conflict-");
     const staged = temp("aidlc-plugin-stage-");
