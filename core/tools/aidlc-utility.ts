@@ -71,6 +71,7 @@ import {
   planApprovalCreationAsked,
   planApprovalMemoryLockRefusal,
   resolvePlanApprovalSetting,
+  RETIRED_CONFIG_KEYS,
   type ReviewOverride,
   settingTheirs,
   storedReviewOverride,
@@ -653,9 +654,6 @@ import {
 // ---------------------------------------------------------------------------
 
 const CONFIG_READ_KEYS = [...CONFIG_KEYS, "guard.human-presence"] as const;
-
-// Retired key spellings, accepted for one release and read as their new name.
-const RETIRED_CONFIG_KEYS: Record<string, ConfigKey> = { "change-control": "guard-policy" };
 
 function parseCeremonyOverrides(flags: Record<string, string>): Partial<CeremonyPolicy> {
   const overrides: Partial<CeremonyPolicy> = {};
