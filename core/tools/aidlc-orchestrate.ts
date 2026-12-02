@@ -2821,6 +2821,12 @@ function withPlanApprovalRoute(directive: Directive): Directive {
   if (routed !== directive && directive.kind === "run-stage" && directive.single === true) {
     isolatedRunQuestions.add(routed);
   }
+  // A Unit's completion receipt rides only the build of an approved plan, as
+  // the conductor's own step; an unapproved plan has its own step instead.
+  if (routed.kind === "run-stage" && routed.unit_record_step !== undefined) {
+    if (routed.plan_approval?.status === "approved") routed.mode = "inline";
+    else delete routed.unit_record_step;
+  }
   return routed;
 }
 
@@ -3038,12 +3044,6 @@ function withParkedReply(directive: Directive): Directive {
 
 function emit(requested: Directive): void {
   const directive = withBuiltPlanReviewRoute(withPlanApprovalRoute(requested));
-  if (directive.kind === "run-stage" && directive.unit_record_step !== undefined &&
-    directive.plan_approval?.status !== "approved") {
-    delete directive.unit_record_step;
-  } else if (directive.kind === "run-stage" && directive.unit_record_step !== undefined) {
-    directive.mode = "inline";
-  }
   // A refusal that offers building the plan anyway keeps when it was first
   // shown, so a reply of the person's after it can be told from one before.
   if (planApprovalOverrideOffers.has(directive) && !isReadOnlyEngineProbe()) {
@@ -16198,21 +16198,30 @@ function unitWorkIsThisAttempts(projectDir: string, slug: string, unit: string, 
 // `next` again. A read-only route check (the one `unit start` runs) still sees
 // the Unit's stage, so the named start command matches the engine's route.
 function emitUnitStepOrStage(step: UnitRecordStep | null, directive: Directive): void {
-  if (step === null || isReadOnlyEngineProbe()) {
+  if (step === null || isReadOnlyEngineProbe() || attachUnitRecordStep(step, directive)) {
     emit(directive);
     return;
   }
-  if (step.receipt && directive.kind === "run-stage" && directive.stage === "code-generation") {
-    // Keep the routed Unit and its authority on the normal publication path.
-    // A print alone leaves a stale marker in place, so the hook refuses the
-    // very completion next names. Plan Approval routing still runs before this
-    // recovery is delivered; an unapproved plan gets its own applicable step.
-    // A review step is printed: the hook does not check a review request.
-    directive.unit_record_step = `${step.text} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`;
-    emit(directive);
-    return;
-  }
+  // A review step, and another stage's step, is printed: the hook does not
+  // check a review request.
   emit(printDirective(`${step.text} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`));
+}
+
+// A Code Generation Unit's completion receipt rides the Unit's work step, so
+// the routed Unit and its authority stay on the normal publication path: a
+// print alone leaves a stale marker in place, and the hook refuses the very
+// completion `next` names. Plan Approval routing still runs before it is
+// delivered (`withPlanApprovalRoute`). The `continue` that delivers the step's
+// rules in parts works the step out again and attaches it here, so both build
+// the same step for the same state. True when the step rides the run-stage.
+function attachUnitRecordStep(step: UnitRecordStep | null, directive: Directive): boolean {
+  if (step === null || !step.receipt || directive.kind !== "run-stage" || !takesUnitRecordStep(directive)) return false;
+  directive.unit_record_step = `${step.text} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`;
+  return true;
+}
+
+function takesUnitRecordStep(directive: RunStageDirective): boolean {
+  return directive.stage === "code-generation" && !isReadOnlyEngineProbe();
 }
 
 // The receipt step for one named Unit of a solo per-unit stage, or null.
@@ -24379,6 +24388,15 @@ function handleContinue(line: string[], projectDir: string | undefined): void {
         attachBoundedWave(directive, wave.wave);
       }
     }
+  }
+  // The completion receipt the Unit still owes, worked out from the state as
+  // `next` does when it routes to the Unit. Attached before plan routing, which
+  // reads a step that carries it as the Unit's completion, not its build.
+  if (directive.unit !== undefined && takesUnitRecordStep(directive)) {
+    attachUnitRecordStep(unitReceiptOnlyStep(
+      pd, node, directive.unit, engineRelativeRecordDir(pd), codekbCtxFor(pd), payload.k,
+      unitLedgerFor(pd, node.slug), payload.a ? liveState : null, payload.c,
+    ), directive);
   }
 
   requestedSteeringContinuation = payload;
