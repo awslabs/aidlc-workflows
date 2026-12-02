@@ -137,6 +137,13 @@ export function hasRealGitEntry(dir: string): boolean {
   }
 }
 
+// A git checkout of the person's own inside a folder AI-DLC manages (Claude
+// Code keeps its worktrees in .claude/worktrees/): a folder with a real .git
+// entry where AI-DLC keeps none of its files, as `aidlcHas` answers.
+export function personsCheckout(path: string, aidlcHas: (path: string) => boolean): boolean {
+  return lstatSync(path).isDirectory() && hasRealGitEntry(path) && !aidlcHas(path);
+}
+
 // Parse .gitmodules (ini-like) into submodule entries. Pure and exported for
 // direct unit testing. Line-oriented, tolerant: malformed content degrades to
 // whatever parses (total garbage yields []); it never throws. An entry with no

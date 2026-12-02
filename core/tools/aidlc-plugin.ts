@@ -19,6 +19,8 @@ import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabular
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
+import { personsCheckout } from "./aidlc-git.ts";
+import { gitCommonDirectory, gitMetadataDirectory } from "./aidlc-locks.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -1299,6 +1301,30 @@ function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
 
 type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
 
+// The files the harness's install record names (`aidlc config` keeps it), or
+// null when there is none to read. A record of another schema is none, as
+// config reads it.
+function installRecordFiles(projectDir: string, harnessDir: string): string[] | null {
+  try {
+    const record = readJson(join(harnessDataDir(projectDir, harnessDir), "aidlc-manifest.json")) as {
+      schemaVersion?: unknown;
+      files?: unknown;
+    };
+    return record.schemaVersion === 1 && isPlainObject(record.files) ? Object.keys(record.files) : null;
+  } catch {
+    return null;
+  }
+}
+
+// A git worktree of the project's own repository: its .git file names a git
+// folder whose commondir file names the project's common git folder. An
+// unreadable .git pointer is no worktree.
+function gitWorktree(path: string, projectCommon: string): boolean {
+  const gitDir = gitMetadataDirectory(path);
+  const common = gitDir === null ? null : gitCommonDirectory(gitDir);
+  return common !== null && common !== gitDir && common === projectCommon;
+}
+
 export function copyProjectSurfaces(
   projectDir: string,
   stagedProject: string,
@@ -1306,6 +1332,21 @@ export function copyProjectSurfaces(
 ): SurfaceSnapshot {
   refuseLinkedOwnFolders(projectDir, harnessDir);
   mkdirSync(stagedProject, { recursive: true });
+  // A git checkout of the person's own (a Claude Code worktree, say) holds
+  // nothing a sync composes, so it stays out of the copy, and so out of the
+  // plan, however large it is. AI-DLC keeps its files in all of aidlc/, whose
+  // spaces a sync merges rules into, and wherever its install record names a
+  // file. With no install record, a worktree of the project's own repository
+  // is left out and every other checkout is copied.
+  const recorded = installRecordFiles(projectDir, harnessDir);
+  const projectGitDir = recorded === null ? gitMetadataDirectory(projectDir) : null;
+  const projectCommon = projectGitDir === null ? null : gitCommonDirectory(projectGitDir);
+  const aidlcHas = (path: string): boolean => {
+    const rel = relative(projectDir, path).split(sep).join("/");
+    if (rel === "aidlc" || rel.startsWith("aidlc/")) return true;
+    if (recorded !== null) return recorded.some((file) => file.startsWith(`${rel}/`));
+    return projectCommon === null || !gitWorktree(path, projectCommon);
+  };
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
     const source = join(projectDir, entry);
     // No link reaches the staged copy, so nothing a staged step writes can
@@ -1314,7 +1355,7 @@ export function copyProjectSurfaces(
     if (existsSync(source)) {
       cpSync(source, join(stagedProject, entry), {
         recursive: true,
-        filter: (path) => !lstatSync(path).isSymbolicLink(),
+        filter: (path) => !lstatSync(path).isSymbolicLink() && !personsCheckout(path, aidlcHas),
       });
     }
   }
