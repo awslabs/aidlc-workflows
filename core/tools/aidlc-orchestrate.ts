@@ -1996,8 +1996,8 @@ function keepGateLinesForTheBox(
 // what else it can ask for, once, with the first step it speaks from. The
 // engine says it: left to the protocol, it went unsaid.
 let pickingUp = false;
-// The stage a step with none of its own picks up at (an open question shown
-// again on a bare re-entry).
+// The stage a step with none of its own picks up at (a finished stage's review
+// step).
 let pickUpStage: string | null = null;
 const PICK_UP_LEAD = "Picking up where we left off, at ";
 function pickUpLine(directive: Directive): string | null {
@@ -4994,7 +4994,8 @@ const SHOWN_AGAIN_CHECKPOINTS: ReadonlySet<string> = new Set([
   VERIFICATION_COMMAND_CHECKPOINT, CONSTRUCTION_POLICY_CHECKPOINT, SUMMARY_CONFIRMATION_CHECKPOINT,
 ]);
 
-// A bare re-entry (`/aidlc` alone, or `--resume`) while the current stage has
+// A bare re-entry (`/aidlc` alone, or `--resume`), or a bare `next` in a chat
+// never shown it, while the current stage has
 // a question the agent asked in chat that the step `next` returns would not
 // name (one logged with no checkpoint, the verification command, a
 // Construction policy question a record carries, the summary confirmation):
@@ -14351,7 +14352,8 @@ const QUOTED_LINE_CREATION_KEYS = new Set(["projectType", "planChanges"]);
 // same holds for the agent's first step after their line, a bare `next` or the
 // `next --resume` a re-entry sends (measured on Claude Code: the open stage came
 // back and their new work was gone): `--resume` is the agent's, never theirs. A
-// later bare `next` is the work in hand. Their `/aidlc` alone over work in hand
+// later bare `next` is the work in hand (or an open question this chat was
+// never shown, routeNext's re-entry branch). Their `/aidlc` alone over work in hand
 // is a resume whichever the agent sent. A reply in plain words is the agent's to
 // pass on, and is read here only for a bare `next` or `--resume` while the
 // current stage waits on its open question (openStageQuestion), whole, as
@@ -17380,15 +17382,23 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   }
   // A bare re-entry while the stage has a question open that the next step
   // would not name: it is shown again, and the turn ends at it
-  // (openQuestionAgainDirective).
+  // (openQuestionAgainDirective). So does a bare `next` in a chat that was
+  // never shown it as it stands and has no reply of the person's since it was
+  // asked (the first one after a pick in a teammate's clone), when the step
+  // carries the question's own id: its QUESTION_SHOWN then names this chat, and
+  // the next bare `next` goes on with the stage. The question is the whole
+  // step, so where the work picks up is not said beside it.
   if (
-    flags.resume && !flags.intent && !flags.stage && !flags.phase && !flags.single && question === undefined &&
-    !isTeamUnitOwnership(stateContent)
+    (flags.resume || args.length === 0) && !flags.intent && !flags.stage && !flags.phase && !flags.single &&
+    question === undefined && !isTeamUnitOwnership(stateContent)
   ) {
     const open = openStageQuestion(pd, stateContent);
     const again = open === null ? null : openQuestionAgainDirective(pd, open, stateContent);
-    if (open !== null && again !== null) {
-      pickUpStage = open.stage;
+    const unseen = open !== null && again?.question_id !== undefined &&
+      shownHere(pd, again.question_id, engineSessionId ?? null) === false &&
+      chatReplies(pd, open.stage).replies.length === 0;
+    if (open !== null && again !== null && (flags.resume || unseen)) {
+      pickingUp = false;
       leadsToSpeech.add(again);
       turnEndingPrints.add(again);
       emit(again);
