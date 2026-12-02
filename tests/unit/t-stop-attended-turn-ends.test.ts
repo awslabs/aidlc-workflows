@@ -208,6 +208,7 @@ describe("a marked line kept for the reply is shown by a stop that ends the turn
   function finished(proj: string): void {
     const path = seededStateFile(proj);
     writeFileSync(path, readFileSync(path, "utf-8").replace(/^- \*\*Status\*\*: .*$/m, "- **Status**: Completed"));
+    expect(readFileSync(path, "utf-8")).toContain("- **Status**: Completed");
   }
 
   test("an attended stop shows it once, as its one line, and the next stop shows nothing", async () => {
@@ -263,11 +264,13 @@ describe("a marked line kept for the reply is shown by a stop that ends the turn
     ["in an unattended run", { ...CLI, AIDLC_UNATTENDED: "1" }],
     ["on Codex", { ...CLI, AIDLC_HARNESS_NAME: "codex" }],
   ] as Array<[string, NodeJS.ProcessEnv]>) {
-    test(`${name} a stop shows nothing and the line waits; the interactive CLI's stop then shows it once`, async () => {
+    // Finished work, so each stop is one the hook lets through: only the host rule keeps the line back.
+    test(`${name} a stop it lets through shows nothing and the line waits; the interactive CLI's stop then shows it once`, async () => {
       const proj = project();
       await askedInProse(proj);
       keep(proj);
-      expect(stopped(proj, extra)).not.toContain("Landed Unit beta");
+      finished(proj);
+      expect(stopped(proj, extra)).toBe("");
       expect(waiting(proj)).toBe(true);
       expect(stopped(proj)).toBe(shown);
     });

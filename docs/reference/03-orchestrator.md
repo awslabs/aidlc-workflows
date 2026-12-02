@@ -547,8 +547,8 @@ the Unit's version alone over a change the person made on main there, the
 landing's line says that change is gone, naming only those files, with the
 landing commit's `git show` and `git revert`, in either run, and the line that
 said their change was kept names only the files that were.
-On Claude Code's interactive CLI a kept line its writer marks `tool` (the move
-forward's line) is shown by the shell hook after the command that wrote it, and
+On Claude Code's interactive CLI an ordinary kept line its writer marks `tool`
+(the move forward's line) is shown by the shell hook after the command that wrote it, and
 that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
 an engine that does not know the mark hands it out as an ordinary line.
 A line a tool gives inside a stage (`document-input`'s

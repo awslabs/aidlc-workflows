@@ -358,12 +358,43 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
     expect(stopped(proj)).toBe("");
   });
 
-  test("alone when the gate has none left to say", async () => {
+  test("alone when the gate has none left to say, and the answer takes it", async () => {
     const proj = await atGate();
     await report(proj, "awaiting-approval", CLI);
     answered(proj, beforeBox(proj, gateBox())!, "Request Changes");
     keep(proj);
-    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, LANDED].join("\n\n"));
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, LANDED].join("\n\n"));
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj)).toBe(false);
+  });
+
+  // A landing that settled many files by hand names them all, so its line can be longer than the box has room for.
+  const MANY_FILES = `Landed Unit beta with ${Array.from({ length: 130 }, (_, i) => `src/part-${i + 1}.ts`).join(", ")} ` +
+    "settled by hand against what was already on main. `git show 1234567 --stat` shows how, and `git revert 1234567` " +
+    "undoes the landing.";
+
+  test("a reply line past the room beside the gate's own: the box shows the gate's lines alone, the answer leaves the reply line, and the stop shows it once", async () => {
+    expect(MANY_FILES.length).toBeGreaterThan(1900);
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj, MANY_FILES);
+    await report(proj, "awaiting-approval", CLI);
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, ...lines].join("\n\n"));
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj, MANY_FILES)).toBe(true);
+    expect(stopped(proj)).toBe(shownAtStop(MANY_FILES));
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("a reply line past the room with no gate lines left: the box goes out as written and the stop shows it once", async () => {
+    const proj = await atGate();
+    await report(proj, "awaiting-approval", CLI);
+    answered(proj, beforeBox(proj, gateBox())!, "Request Changes");
+    keep(proj, MANY_FILES);
+    expect(beforeBox(proj, gateBox())).toBeNull();
+    expect(stopped(proj)).toBe(shownAtStop(MANY_FILES));
   });
 
   test("an agent question past the room: the box goes out as written, the line waits, and the stop shows it once", async () => {

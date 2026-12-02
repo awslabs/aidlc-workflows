@@ -1132,7 +1132,8 @@ function gateNoticeLines(
 
 // The question as the box shows it: the gate's lines when they fit, and the
 // lines kept for the reply after them when those fit too; null when the gate's
-// own do not fit, so the box goes out as written and the lines wait.
+// own do not fit, or when the gate has none and the reply lines do not fit, so
+// the box goes out as written and the lines wait.
 function boxQuestionWithLines(found: NonNullable<ReturnType<typeof gateNoticeLines>>): string | null {
   const own = [found.box.question, ...found.lines].join("\n\n");
   if (own.length > BOX_QUESTION_MAX_CHARS) return null;

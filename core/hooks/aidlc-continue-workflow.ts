@@ -1692,8 +1692,8 @@ export async function run(input: string): Promise<number> {
 
 // On a stop it lets through, the chat's marked lines kept for the reply
 // (markedLinesMessage), as a `systemMessage` Claude Code draws when the turn
-// ends without carrying it on. It prints nothing else, so the stop stays one.
-// A chat with no waiting-lines record loads nothing more.
+// ends without carrying it on. It prints nothing else, so that line is the
+// stop's whole output. A chat with no waiting-lines record loads nothing more.
 async function showKeptLines(projectDir: string, session: unknown): Promise<void> {
   try {
     const chat = typeof session === "string" ? validSessionId(session) : null;

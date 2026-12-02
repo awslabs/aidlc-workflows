@@ -280,6 +280,7 @@ describe("t-jump-one-step: a move forward's line, where Claude Code draws a hook
     atFeasibility();
     call(["next", "--stage", "requirements-analysis"], CLI);
     writeFileSync(seededStateFile(proj), state().replace(/^- \*\*Status\*\*: .*$/m, "- **Status**: Completed"));
+    expect(field(state(), "Status")).toBe("Completed");
     const shown = afterCall("git status --short", "", CLI);
     expect(isMoved((JSON.parse(shown || "{}") as { systemMessage?: string }).systemMessage ?? ""), shown).toBe(true);
   });
