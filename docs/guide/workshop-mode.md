@@ -335,7 +335,7 @@ Run `/aidlc` in the claimed checkout. The engine routes only the stamped Unit:
 4. Infrastructure Design (3.4)
 5. Code Generation (3.5)
 
-Plan Approval remains mandatory during Code Generation.
+Code Generation normally waits for your approval of the Unit's code plan, and can build it without asking when [plan approval](13-customization.md#plan-approval) is off.
 
 You can ask for changes to the step your Unit is on, even if you paused it. Other Units keep their work.
 
@@ -408,7 +408,8 @@ with git object plumbing, not by merging or creating a worktree:
   `reviewers_approved_over_concerns` names every stage approved with a finding
   open, under either verdict, with each finding's id, severity and what the
   approval recorded for it;
-- Plan Approval fingerprint and explicit approval;
+- for a Unit that ran Code Generation, the plan fingerprint and either its
+  approval or the record that it was built with plan approval off;
 - the candidate state row;
 - the transportable team audit shard;
 - a merge with main that leaves no file in conflict, tried with
