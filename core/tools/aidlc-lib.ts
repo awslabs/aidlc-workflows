@@ -161,6 +161,7 @@ import {
   auditBlockField,
   gateStagesFromBlock,
   gateStagesReopened,
+  jumpDirection,
   auditFilePath,
   type AuditMark,
   auditShardBlocks,
@@ -31930,22 +31931,20 @@ function lifecycleResetRemedies(
   const cost = (reset: "jump" | "reject"): string =>
     walk ? unitMajorResetCost(reset, input.stage) : "";
   if (state === "pending" || state === "skipped") {
-    if (!walk) return [restartStageRemedy(input.stage)];
-    if (walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
+    if (walk !== null && walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
       return [redoUnitStepRemedy(input.stage, walk.unit)];
     }
-    // Restarting the first block stage is not a forward jump, so it is still
-    // offered with its cost. A later block stage's restart either lands back on
-    // the same step (when the walk is on it), which cannot clear the refusal, or
-    // jumps and starts every Unit's finished work over. So the Unit on this
-    // step starts it again on its own: a new attempt, which clears every
-    // refusal about the old one unless this work allows no review at all. With
-    // no such Unit nothing is offered and a repeated refusal reaches the
-    // terminal ask, where the person decides.
-    if (!walk.firstStage) {
-      return walk.unit !== null && walk.live && input.attempt.reviewBudget?.limit !== 0
-        ? [reopenUnitStepRemedy(input.stage, walk.unit)]
-        : [];
+    // A restart is never a forward jump, which skips the stages between for every
+    // Unit: the Unit the refusal is about starts its step again instead, unless no
+    // review is allowed; with no such Unit, or a skipped stage, nothing is offered.
+    let graph: StageEntry[] = [];
+    try { graph = loadStageGraph(); } catch { /* unreadable: the restart below */ }
+    if (walk ? !walk.firstStage : input.teamGate === undefined && !isTeamUnitOwnership(input.stateContent) &&
+      jumpDirection(graph, getField(input.stateContent, "Current Stage"), input.stage) === "forward") {
+      const stage = graph.find((entry) => entry.slug === input.stage);
+      const unit = walk ? (walk.live ? walk.unit : null)
+        : state === "pending" && stage && isPerUnitStage(stage) ? input.unit ?? null : null;
+      return unit !== null && input.attempt.reviewBudget?.limit !== 0 ? [reopenUnitStepRemedy(input.stage, unit)] : [];
     }
     const restart = restartStageRemedy(input.stage);
     return [{ ...restart, action: restart.action + cost("jump") }];

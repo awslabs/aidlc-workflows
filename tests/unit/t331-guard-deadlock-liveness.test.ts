@@ -3,7 +3,7 @@
 // function:reviewInvalidationAttemptView, function:attemptEventAfterFrontier,
 // function:reviewAttemptAccounting, function:worktreeReviewAttemptProjection,
 // function:candidateReviewCoverageProjection, function:approvalOpenFindings,
-// function:evaluateGuardRefusal,
+// function:evaluateGuardRefusal, function:jumpDirection,
 // function:requestChangesResetIsExecutable, function:requestChangesReportArgs,
 // function:requestChangesReportCommand,
 // function:guardRefusalStreakView,
