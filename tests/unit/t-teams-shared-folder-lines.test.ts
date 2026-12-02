@@ -738,6 +738,37 @@ describe("where things stand", () => {
     expect(run(UTILITY, ["status"], ana, ENV).out)
       .toContain("From others, at your last pull that brought changes:    bea: checkout-ui (building), reporting (building)\n");
   });
+
+  // Where a build stands is a look at its repos, and two looks can answer
+  // differently (a repo slow to answer once): one look per build, however many
+  // of its files the pull brought and whoever changed them.
+  test("each build a pull brought is looked up once and said once, with the same words for everyone who changed it", () => {
+    const home = makeHome({ dependencies: DEPENDENCIES.replace("depends_on: [refunds]", "depends_on: []") });
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    git(home.dir, ["add", "-A"]);
+    git(home.dir, ["commit", "-q", "-m", "teams"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const plan = sharePlan(home);
+    const ana = cloneOf(home.remote, "ana");
+    const bea = cloneOf(home.remote, "bea");
+    expect(run(UNIT, ["take", "checkout-ui", ...planFrom(plan)], bea).status).toBe(0);
+    expect(run(UNIT, ["take", "reporting", ...planFrom(plan)], bea).status).toBe(0);
+    checkIn(bea, "checkout-ui and reporting started");
+    git(home.dir, ["pull", "-q", "--no-rebase", "--no-edit"]);
+    const intents = join(home.dir, "aidlc", "spaces", "default", "intents");
+    writeFileSync(join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!, "notes.md"), "Lead's note.\n");
+    checkIn(home.dir, "the lead's note on checkout-ui");
+    git(ana, ["pull", "-q", "--no-rebase", "--no-edit"]);
+    // A first look at a build says merged, any later look at it pushed.
+    const looks = new Map<string, number>();
+    const where = (built: { space: string; dirName: string }): string => {
+      const seen = (looks.get(built.dirName) ?? 0) + 1;
+      looks.set(built.dirName, seen);
+      return seen === 1 ? "merged" : "pushed";
+    };
+    expect({ said: arrivedAtLastPull(ana, where), looks: [...looks.values()] })
+      .toEqual({ said: "lead: checkout-ui (merged); bea: checkout-ui (merged), reporting (merged)", looks: [1, 1] });
+  });
 });
 
 // A live run on Codex: a member's fresh clone of the lead's workspace ran
