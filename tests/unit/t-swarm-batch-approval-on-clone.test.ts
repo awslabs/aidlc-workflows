@@ -15,13 +15,19 @@
 // batch sent back and built again, and a Unit whose documents finalize kept read
 // there as on the machine that built the batch. A Unit whose code finalize kept
 // (nothing recorded says its landing is what was kept), a listing that does not
-// hash to its review or is not there, one that names a file as executable on a
-// copy whose git keeps no executable bit or as not executable where its landing
-// holds it as executable, one a release from before line endings were read as
-// LF wrote over CRLF, and a clone that does not hold the
+// hash to its review or is not there, one a release from before line endings
+// were read as LF wrote over CRLF, and a clone that does not hold the
 // landing either (a shallow clone, a branch rewritten) read as they do without
 // the reviewed commit, so nothing is asked there. A batch sent back and built
 // again leaves no kept change of its sent-back reviews in the record.
+//
+// Where the review's listing stands in, a file's executable bit is compared as
+// git on the clone compares it: on a clone whose git keeps none (core.fileMode
+// off, as on Windows) a file's two modes read as one, so a change of the bit
+// alone after the landing is not noticed there, as git does not notice it, and
+// on one whose git keeps the bit it still sends the batch back; a file the
+// review lists as not executable that git holds as executable from its landing
+// on, as a review made on Windows lists it, reads as reviewed.
 //
 // With the reviewed commit here, under strict, a Unit's files as its own landing
 // left them count as checked: what the person's own Git did to them as they landed
@@ -80,8 +86,10 @@ type Shape = {
   // or, with "revert", writes it back as it was reviewed; with "unstaged" it
   // adds the line and stages nothing; with "refuse" it refuses alpha's landing
   // over a console.log, and the fix is staged before the same merge again;
-  // with "executable" it makes src/alpha.ts executable and stages it.
-  hook?: boolean | "revert" | "unstaged" | "refuse" | "executable";
+  // with "executable" it makes src/alpha.ts executable and stages it, its bit
+  // in git too (where git keeps none on disk); with "bit" it sets the bit in
+  // git alone, so the file on disk keeps none, as on Windows.
+  hook?: boolean | "revert" | "unstaged" | "refuse" | "executable" | "bit";
   // alpha's code changes after its review, and finalize keeps the change.
   keep?: boolean;
   // alpha's documents change after its review, and finalize keeps the change.
@@ -185,10 +193,27 @@ function formatOnCommit(code: string, hook: NonNullable<Shape["hook"]>, file = "
   ] : [
     `if git diff --cached --name-only | grep -q '^${file}$'; then`,
     hook === "revert" ? `  printf 'export const alpha = 2;\\n' > ${file}`
-      : hook === "executable" ? `  chmod +x ${file}` : `  printf '// formatted\\n' >> ${file}`,
-    ...(hook === "unstaged" ? [] : [`  git add ${file}`]),
+      : hook === "executable" ? `  chmod +x ${file}`
+      : hook === "bit" ? `  git update-index --chmod=+x ${file}` : `  printf '// formatted\\n' >> ${file}`,
+    ...(hook === "unstaged" || hook === "bit" ? [] : [`  git add ${file}`]),
+    ...(hook === "executable" ? [`  git update-index --chmod=+x ${file}`] : []),
   ]), "fi", ""].join("\n"));
   chmodSync(join(hooks, "pre-commit"), 0o755);
+}
+
+// alpha and beta built side by side, alpha's file held as executable from the
+// project's first commit, as a repository made where git keeps the bit holds a
+// script, and the person's hook changing it as it lands.
+function executableAlpha(policy: string): string {
+  return built({ policy, hook: true }, () => {
+    const made = fixtureWithShippedGitignore(UNITS, (code) => {
+      chmodSync(join(code, "src", "alpha.ts"), 0o755);
+      git(code, ["add", "src/alpha.ts"]);
+      git(code, ["update-index", "--chmod=+x", "src/alpha.ts"]);
+    }, policy);
+    ok(prepare(made, UNITS));
+    return made;
+  });
 }
 
 function batchCommand(pd: string, action: string, batch = 1, units = UNITS, extra: string[] = []) {
@@ -603,41 +628,75 @@ describe("where the reviewed commit is gone, the listing its review committed st
     approvedAs(pd, approval);
   });
 
-  // A review on Windows never lists a file as executable: its file system keeps no such bit.
-  test.skipIf(process.platform === "win32")("relaxed: a file reviewed as executable reads approved on a clone whose git keeps the bit, and as without the reviewed commit on one whose git keeps none", () => {
-    const pd = built({ policy: "relaxed", hook: true }, () => {
-      const made = fixtureWithShippedGitignore(UNITS, (code) => {
-        chmodSync(join(code, "src", "alpha.ts"), 0o755);
-        git(code, ["add", "src/alpha.ts"]);
-        git(code, ["update-index", "--chmod=+x", "src/alpha.ts"]);
-      }, "relaxed");
-      ok(prepare(made, UNITS));
-      return made;
-    });
+  // On Windows the review lists the file as not executable, its file system
+  // keeping no such bit, and a clone there keeps none either.
+  test("relaxed: a file git holds as executable is asked with both choices on a clone whose git keeps no executable bit, and once you approve it reads approved on a clone and on one whose git keeps none, executable on disk or not", () => {
+    const pd = executableAlpha("relaxed");
+    const before = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    git(before, ["config", "core.fileMode", "false"]);
+    askedWithBoth(before, [KEPT("alpha", "src/alpha.ts")]);
     approveBatch(pd);
     const approval = status(pd).fingerprint;
     const remote = pushed(pd);
     approvedAs(cloneOf(pd, remote, [UNITS, ["later"]]), approval);
-    const noBit = cloneOf(pd, remote, [UNITS, ["later"]]);
-    git(noBit, ["config", "core.fileMode", "false"]);
-    const read = status(noBit);
-    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
-    expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+    for (const onDisk of [0o755, 0o644]) {
+      const noBit = cloneOf(pd, remote, [UNITS, ["later"]]);
+      git(noBit, ["config", "core.fileMode", "false"]);
+      chmodSync(join(noBit, "src", "alpha.ts"), onDisk);
+      approvedAs(noBit, approval);
+    }
   });
 
-  // The same rule the other way: the person's hook makes the file executable as
-  // it lands, so the landing holds a bit the review did not list, as a review
-  // made where git keeps no bit lists none.
-  test.skipIf(process.platform === "win32")("relaxed: a file reviewed as not executable that its landing holds as executable reads as without the reviewed commit on a clone and after Git prunes", () => {
+  // The person's hook makes the file executable as it lands, so the landing
+  // holds a bit the review did not list.
+  test("relaxed: a file reviewed as not executable that its landing holds as executable reads approved on a clone and after Git prunes", () => {
     const pd = built({ policy: "relaxed", hook: "executable", committed: true });
     approveBatch(pd);
+    const approval = status(pd).fingerprint;
     const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
     prune(pd);
-    for (const machine of [clone, pd]) {
-      const read = status(machine);
-      expect(read).toMatchObject({ ready: false, approved: false, send_back_only: false });
-      expect(read.errors.some((error) => error.startsWith("alpha: ") && error.includes(UNAVAILABLE))).toBe(true);
+    for (const machine of [clone, pd]) approvedAs(machine, approval);
+  });
+
+  // The landing names no file, as for a review made on Windows of a file git
+  // held as executable from the start: the review lists it as not executable.
+  test("strict: a file the review lists as not executable that git holds as executable, with nothing at its landing naming it, reads approved on a clone and after Git prunes", () => {
+    const pd = built({ hook: "bit", committed: true });
+    const audit = join(recordDir(pd)!, "audit");
+    for (const name of readdirSync(audit).filter((file) => file.endsWith(".md"))) {
+      const path = join(audit, name);
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/^\*\*Landed changes\*\*: .*\r?\n/gm, ""));
     }
+    approveBatch(pd);
+    const approval = status(pd).fingerprint;
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    expect(git(clone, ["ls-files", "-s", "src/alpha.ts"])).toStartWith("100755 ");
+    prune(pd);
+    for (const machine of [clone, pd]) approvedAs(machine, approval);
+  });
+
+  // git status on such a clone says nothing of the change either.
+  test("strict: a change of only a file's executable bit after it landed is not noticed on a clone whose git keeps no executable bit", () => {
+    const pd = executableAlpha("strict");
+    approveBatch(pd);
+    const approval = status(pd).fingerprint;
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    git(clone, ["config", "core.fileMode", "false"]);
+    chmodSync(join(clone, "src", "alpha.ts"), 0o644);
+    expect(git(clone, ["status", "--porcelain", "--", "src"])).toBe("");
+    approvedAs(clone, approval);
+  });
+
+  // A Windows file system keeps no executable bit, so nothing there can change it alone.
+  test.skipIf(process.platform === "win32")("strict: a change of only a file's executable bit after it landed sends the batch back on a clone whose git keeps the bit", () => {
+    const pd = executableAlpha("strict");
+    approveBatch(pd);
+    const clone = cloneOf(pd, pushed(pd), [UNITS, ["later"]]);
+    chmodSync(join(clone, "src", "alpha.ts"), 0o644);
+    expect(git(clone, ["status", "--porcelain", "--", "src"])).toBe("M src/alpha.ts");
+    const read = status(clone);
+    expect(read).toMatchObject({ ready: false, approved: false, send_back_only: true });
+    expect(read.errors).toContain(DRIFT);
   });
 
   // Its listing names the raw bytes, which a clone with LF files cannot read

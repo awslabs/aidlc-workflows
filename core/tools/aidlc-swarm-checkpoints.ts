@@ -1,7 +1,7 @@
 /** Human review of a completed native swarm batch, independent of its driver. */
 import { createHash } from "node:crypto";
 import { appendAuditEntries, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { git } from "./aidlc-git.ts";
+import { git, gitKeepsExecutableBit } from "./aidlc-git.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
   autonomyGranted, checkpointRecordForms, loadConstructionEvidence, type ApprovalFindingDispositions,
@@ -108,16 +108,12 @@ const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oi
 // manifest: only where finalize converged on the code as reviewed, the bytes
 // hash to the review's Unit Source Fingerprint, and the header names the manifest
 // the record holds. The caller read that manifest's folder through no link.
-// Where git here reads no executable bit (Windows, or core.fileMode off), a
-// file reviewed as executable cannot read the same, so such a listing does not
-// stand in; nor one that names a file as not executable that the landing holds
-// as executable, as a review made where git reads no bit lists it. Review rows
-// carry Source Listing only since line endings were read as LF, so a row
-// without it can be older, and its listing can name a CRLF file's raw bytes,
-// which nothing here can read as it reads files: it does not stand in either.
+// Review rows carry Source Listing only since line endings were read as LF, so
+// a row without it can be older, and its listing can name a CRLF file's raw
+// bytes, which nothing here can read as it reads files: it does not stand in
+// either.
 function reviewedListing(
-  root: string, repo: string, unit: string, review: AuditShardEvent, converged: string,
-  landing: { listing: WorkspaceSourceListing; rawBytesSha256: string },
+  root: string, unit: string, review: AuditShardEvent, converged: string, landing: { rawBytesSha256: string },
 ): WorkspaceSourceListing | null {
   const hex = /^sha256:([0-9a-f]{64})$/.exec(auditBlockField(review.block, "Unit Source Fingerprint") ?? "")?.[1];
   if (!hex || auditBlockField(review.block, "Source Fingerprint") !== converged ||
@@ -130,16 +126,28 @@ function reviewedListing(
     if (![bytes, text].some((form) => createHash("sha256").update(form).digest("hex") === hex)) return null;
     const parsed = parseUnitSourceListing(text.toString("utf-8"));
     if (!parsed || currentFingerprintForm(parsed.manifestSha256) !== landing.rawBytesSha256) return null;
-    const entries = [...parsed.listing];
-    const executable = entries.some(([, entry]) => entry.startsWith("100755 "));
-    const madeExecutable = entries.some(([key, entry]) =>
-      entry.startsWith("100644 ") && landing.listing.get(key)?.startsWith("100755 "));
-    const noExecutableBit = (): boolean => process.platform === "win32" ||
-      git(repo, ["config", "--type=bool", "--get", "core.filemode"])?.trim() === "false";
-    return madeExecutable || (executable && noExecutableBit()) ? null : parsed.listing;
+    return parsed.listing;
   } catch {
     return null;
   }
+}
+
+// `files` with each file's executable bit as git here compares it: not at all
+// where git keeps none. Where it keeps one, a file listed as not executable
+// that the landing (`landed`) and this checkout (`here`) both hold as
+// executable with the same content reads as executable: a review made on
+// Windows lists every file as not executable.
+function bitAsGitHere(
+  files: ReadonlyMap<string, string>, keepsBit: boolean,
+  landed?: ReadonlyMap<string, string>, here?: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  return new Map([...files].map(([key, entry]) => {
+    const sha = /^100(?:644|755) (\S+)$/.exec(entry)?.[1];
+    if (sha === undefined) return [key, entry];
+    if (!keepsBit) return [key, `100644 ${sha}`];
+    const executable = `100755 ${sha}`;
+    return [key, landed?.get(key) === executable && here?.get(key) === executable ? executable : entry];
+  }));
 }
 
 function locked<T>(
@@ -330,7 +338,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       // Where it does not, and its manifest checks: what the review saw, from
       // the listing it committed.
       const fromRecord = review && !standsIn && atLanding?.ok && nativeSource
-        ? reviewedListing(root, sourceRepo, unit, review, nativeSource, atLanding) : null;
+        ? reviewedListing(root, unit, review, nativeSource, atLanding) : null;
       const landed = fromRecord !== null || keptAtFinalize.length === 0 ? atLanding : null;
       const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
@@ -363,6 +371,13 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       if (!listing) throw new Error("claimed source cannot be fingerprinted");
       source = unitSourceFingerprint(listing, parentClaims, manifest.rawBytesSha256);
       const checked = unitSourceFingerprint(projected, parentClaims, manifest.rawBytesSha256);
+      // Where the review's listing stands in, the files here are compared with
+      // it as git here compares their executable bit.
+      const keepsBit = fromRecord === null || gitKeepsExecutableBit(sourceRepo);
+      const asHere = (files: ReadonlyMap<string, string>, held?: ReadonlyMap<string, string>) =>
+        fromRecord === null ? files : bitAsGitHere(files, keepsBit, held, listing);
+      const asChecked = asHere(projected, landed?.ok ? project(landed.listing) : undefined);
+      const now = unitSourceFingerprint(asHere(listing), parentClaims, manifest.rawBytesSha256);
       // Under strict, the Unit's files as its own landing left them count as
       // checked: the person's git changed them as they landed (a hook, staged
       // or not, a filter), and the landing said so once. A fix staged after
@@ -375,7 +390,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         const left = kept ? readBaselineSourceSnapshot(pd, STAGE, kept) : null;
         const at = left === null && landing ? readAt(landing) : null;
         const files = left ?? (at?.ok ? project(at.listing) : null);
-        return files && unitSourceFingerprint(files, parentClaims, manifest.rawBytesSha256);
+        return files && unitSourceFingerprint(asHere(files), parentClaims, manifest.rawBytesSha256);
       };
       // And only where that landing settled nothing by hand and names each
       // file that differs: a clash settled by hand, a file git merged from
@@ -392,11 +407,12 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         const names = new Set(named.split(", "));
         return paths.every((path) => names.has(path));
       };
-      if (source !== checked) {
+      if (now === unitSourceFingerprint(asChecked, parentClaims, manifest.rawBytesSha256)) source = checked;
+      else {
         const claimed = (from: ReadonlyMap<string, string>) =>
           new Map([...from].filter(([key]) => sourceClaimCovers(key, parentClaims)));
-        const paths = sourceListingChangedPaths(claimed(projected), claimed(listing));
-        if (!acceptsChanges && asLanded() === source && namedByTheirGit(paths)) source = checked;
+        const paths = sourceListingChangedPaths(claimed(asChecked), claimed(asHere(listing)));
+        if (!acceptsChanges && asLanded() === now && namedByTheirGit(paths)) source = checked;
         else {
           changedAfterCheck(unit, `${unit}: claimed source differs from the verified native Source Commit`, {
             changed: paths, recorded: checked, current: source,

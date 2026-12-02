@@ -40,6 +40,13 @@ export function git(pd: string, args: string[], outside = false): string | null 
   }
 }
 
+// Whether git in `dir` reads a file's executable bit: not where core.fileMode
+// is false, as Git for Windows sets it in each repository it makes, so a change
+// of the bit alone is no change to git there.
+export function gitKeepsExecutableBit(dir: string): boolean {
+  return git(dir, ["config", "--type=bool", "--get", "core.filemode"])?.trim() !== "false";
+}
+
 // True when `pd` is inside a git work tree. (`--is-inside-work-tree` prints
 // "true"/"false"; a non-repo exits non-zero -> git() returns null -> false.)
 export function isGitRepo(pd: string, outside = false): boolean {
