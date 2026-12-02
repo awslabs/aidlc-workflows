@@ -2757,7 +2757,9 @@ person Request Changes only; under relaxed or off the change is kept, recorded
 once as `CHANGE_ACCEPTED` (`swarm-batch`), and `ask` / `approve` return its line
 in `notices`, except a Unit's line whose every file a landing of the batch made
 on this clone settled by hand: that landing's own line named them, so only the
-row is written. Under strict, what the person's own git (a pre-commit hook, a
+row is written. The row of a landing that settled more than 20 files by hand
+names 20 and then how many more, so the lines about its files are returned.
+Under strict, what the person's own git (a pre-commit hook, a
 filter) did to a Unit's files as they landed is not such a change: the landing
 told the person once, and the batch stays ready. The same holds for a fix staged
 for a landing their hook refused, and for a file their hook changed and left
