@@ -3058,7 +3058,7 @@ export function pendingPersonLines(
     // The handed lines still on the record, taken off it before a hook prints
     // them. The take holds the workspace's audit lock, so a second hook reads
     // the record after the first wrote and finds them gone; a lock another
-    // command still holds after a short wait (5 tries, 20 ms apart) takes
+    // command still holds after a short wait (six tries, 20 ms apart) takes
     // nothing, and the lines wait for the next call. The record is rewritten in
     // place with what is on it then, a line written since the read included,
     // less the lines taken, so a failure part way takes nothing.

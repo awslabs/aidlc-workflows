@@ -527,11 +527,7 @@ only the last, so a line said as its step came was lost there. Kiro CLI's
 hand-over of a step it ran itself gives its notices the same order. A line true
 only before the work it describes keeps its own order in the step
 (`plan_note` with plan approval off, `inputs_note`).
-A rules part (`load-steering`) never takes them; its `run-stage` does. On
-Claude Code's interactive CLI an entry its writer marks `tool` (the move
-forward's line) is shown by the shell hook after the command that wrote it, and
-that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
-an engine that does not know the mark hands it out as an ordinary line. They
+A rules part (`load-steering`) never takes them; its `run-stage` does. They
 belong to the person's current turn: a newer prompt on the work, or fifteen
 minutes with no prompt hook, drops them, so a line never surfaces later or in
 another chat. A line from a checkpoint the agent approves itself under Continue
@@ -549,6 +545,10 @@ the Unit's version alone over a change the person made on main there, the
 landing's line says that change is gone, naming only those files, with the
 landing commit's `git show` and `git revert`, in either run, and the line that
 said their change was kept names only the files that were.
+On Claude Code's interactive CLI a kept line its writer marks `tool` (the move
+forward's line) is shown by the shell hook after the command that wrote it, and
+that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
+an engine that does not know the mark hands it out as an ordinary line.
 A line a tool gives inside a stage (`document-input`'s
 `selection_note` and `onboard_note`) is said by the stage as soon as it gets
 it, on a **SAY:** line in the stage file, next to the untrusted-path notice. Without a chat to keep them for, a line

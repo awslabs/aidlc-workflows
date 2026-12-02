@@ -572,6 +572,17 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     expect(left(proj)).not.toContain(LINE);
   });
 
+  // The same race without the timing: two hooks that read the line before either took it.
+  test("of two reads of the same line, the first take gets it and the second gets nothing", () => {
+    const proj = waiting();
+    const first = pendingPersonLines(proj, SESSION, { tool: "only" });
+    const second = pendingPersonLines(proj, SESSION, { tool: "only" });
+    expect([first.lines, second.lines]).toEqual([[LINE], [LINE]]);
+    expect(first.take()).toEqual([LINE]);
+    expect(second.take()).toEqual([]);
+    expect(left(proj)).not.toContain(LINE);
+  });
+
   test("while another command holds the audit lock past the take's wait, nothing is shown and the line waits for the next call", () => {
     const proj = waiting();
     expect(withAuditLock(proj, () => shell(proj))).toBe("");

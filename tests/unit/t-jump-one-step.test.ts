@@ -275,6 +275,25 @@ describe("t-jump-one-step: a move forward's line, where Claude Code draws a hook
     expect(afterCall("git status --short", "", CLI)).toBe("");
   });
 
+  // Only a move forward's line is the hook's to show; a move back's rides the step it lands on, as before.
+  test("on the interactive CLI a move back's line still rides the step once, and the hook shows nothing", () => {
+    atFeasibility();
+    seedStateFile(proj, CONSTRUCTION);
+    const back = "Moved back to Intent Capture & Framing. You can return to Functional Design any time.";
+    let made = call(["next", "--phase", "ideation"], CLI);
+    const steps = [made.step];
+    const printed = [afterCall("bun .claude/tools/aidlc.ts engine orchestrate next --phase ideation", made.stdout, CLI)];
+    while (made.step.kind === "load-steering" && typeof made.step.receipt === "string") {
+      const command = `bun .claude/tools/aidlc.ts engine orchestrate continue ${made.step.receipt}`;
+      made = call(["continue", made.step.receipt], CLI);
+      steps.push(made.step);
+      printed.push(afterCall(command, made.stdout, CLI));
+    }
+    expect(steps.at(-1)?.stage).toBe("intent-capture");
+    expect(steps.flatMap((step) => notices(step)).filter((line) => line === back), JSON.stringify(steps)).toHaveLength(1);
+    expect(printed.every((out) => out === ""), JSON.stringify(printed)).toBe(true);
+  });
+
   for (const [name, host] of [
     ["under the SDK", { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }],
     ["with no entrypoint named", {}],

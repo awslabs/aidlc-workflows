@@ -197,7 +197,8 @@ function handSayOnceNote(projectDir: string, parsed: ClaudeCodeHookInput): boole
 }
 
 // The chat's marked lines (markedLinesMessage), taken before they are printed.
-// A chat with no waiting lines, as most calls have, loads nothing more.
+// A chat with no waiting-lines record loads nothing more; the record also keeps
+// the lines a chat already heard, so one that has it loads the show each call.
 async function showMarkedLines(projectDir: string, parsed: ClaudeCodeHookInput): Promise<void> {
   const chat = validSessionId(parsed.session_id);
   const record = chat ? pendingPersonLinesPath(projectDir, chat) : "";
