@@ -223,7 +223,9 @@ and explicit iteration choices are not converted by the new defaults.
 
 With skeleton-on, the first Unit is planned as the smallest working integrated
 slice. Its applicable design work and Code Generation finish, a real integrated
-check passes, and you approve the skeleton before later Units start. A first
+check runs, and you approve the skeleton before later Units start (also over a
+check that ran to its end and did not pass, unless your team has locked Guard
+Policy to strict). A first
 design document is not a working skeleton. Skeleton-off offers **Continue
 automatically** / **Review each checkpoint** at Construction entry; skeleton-on
 offers it after the skeleton checkpoint. A recorded choice is not repeated,
