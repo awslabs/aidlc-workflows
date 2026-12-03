@@ -1091,7 +1091,11 @@ closed.
 
 **The plan and the records.** When the host takes no direct push to main, the
 lead's share says so once, with the host's words: "origin takes no direct push
-to main (<host words>), so the plan is not shared yet." The next step offers
+to main (<host words>), so the plan is not shared yet." When the plan is
+already shared with the teams, the line says so instead: "The plan is shared in
+`<repo>`, and this workspace's origin takes no direct push to main
+(`<host words>`), so AI-DLC's notes on the work are not in main yet.", and the
+offer puts those notes on their own branch. The next step offers
 once to put the plan on its own branch and push that, as **Share by pull
 request** does; until the plan is in main, each look and status say where it
 waits in place of the board. Once it is in main, AI-DLC offers once to switch

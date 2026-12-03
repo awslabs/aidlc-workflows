@@ -688,6 +688,7 @@ import {
   sliceCodeWaits,
   sliceWaitLine,
   planWithTheTeams,
+  notesAloneForMain,
   planBranchOffered,
   planShareWork,
   leadsOwnTeamWork,
@@ -6348,15 +6349,19 @@ function planWaitStep(projectDir: string, planOnly: boolean): AskDirective | Pri
   const wait = planWait(projectDir);
   const target = wait === null ? null : shareTarget(projectDir);
   if (wait === null || target === null) return null;
-  const onItsBranch = `${aidlcInvocation()} unit share --branch${planOnly ? " --plan" : ""}`;
+  // The teams already have the plan: the branch carries AI-DLC's notes on the
+  // work, and `--plan` would share the plan's ref again instead (shareMain).
+  const notes = notesAloneForMain(projectDir);
+  const onItsBranch = `${aidlcInvocation()} unit share --branch${planOnly && !notes ? " --plan" : ""}`;
   const code = skeletonCodeName(projectDir);
   if (wait.state === "committed" && wait.offer !== null) {
     return teamHandoverAsk(projectDir, {
       handovers: ["share"],
       marks: [wait.offer],
-      question: `Want me to put ${code?.name ?? "the plan"} on its own branch and push that, so you can open a pull request from it?`,
+      question: `Want me to put ${notes ? "AI-DLC's notes on the work on their" : `${code?.name ?? "the plan"} on its`} own branch and push that, ` +
+        "so you can open a pull request from it?",
       choices: [{ label: "Put it on its own branch", detail: planByPullRequestDetail(projectDir), command: onItsBranch }],
-      notNow: { label: "Not now", detail: "Nothing is pushed; the plan stays committed here." },
+      notNow: { label: "Not now", detail: notes ? "Nothing is pushed; AI-DLC's notes on the work stay on your computer." : "Nothing is pushed; the plan stays committed here." },
     });
   }
   if (wait.state === "merged") {

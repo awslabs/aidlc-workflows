@@ -751,7 +751,11 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = refs/heads/main ] && { echo 'main takes pull requests only' >&2; exit 1; }; done\nexit 0\n");
     chmodSync(refuse, 0o755);
     const straight = (last.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label.startsWith("Push refunds straight to main"));
-    spawnSync("bash", ["-c", bashLine(straight!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    const pushed = spawnSync("bash", ["-c", bashLine(straight!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    // The plan is shared and the code built here is what main still lacks.
+    expect(String(JSON.parse(pushed.stdout.trim().split("\n").at(-1) ?? "{}").notice), pushed.stdout).toMatch(
+      /^The plan is shared in \S+, and origin takes no direct push to main \(main takes pull requests only \(pre-receive hook declined\)\), so refunds's code is not in main yet\.$/,
+    );
     expect(git(home.dir, ["branch", "--show-current"])).toBe("main");
     const offered = next(home.dir);
     expect(String(offered.question), JSON.stringify(offered).slice(0, 600)).toStartWith("Want me to put refunds's code on its own branch and push that");

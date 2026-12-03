@@ -6719,6 +6719,12 @@ export function planWithTheTeams(projectDir: string): boolean {
   return leadsOwnTeamWork(projectDir) && planUnitsKept(projectDir) !== null;
 }
 
+// The teams already have the plan and no Unit's code is built here: what the
+// share has for main is AI-DLC's notes on the work alone.
+export function notesAloneForMain(projectDir: string): boolean {
+  return skeletonCodeName(projectDir) === null && planWithTheTeams(projectDir);
+}
+
 // The lead's own work that teams build each Unit of (not a Unit's build).
 export function leadsOwnTeamWork(projectDir: string): boolean {
   try {
@@ -6815,7 +6821,9 @@ function firstFreePlanBranch(pd: string, remote: string): string {
 export function planByPullRequestDetail(projectDir: string): string {
   const pd = resolveProjectDir(projectDir);
   const branch = shareOfferTarget(pd)?.branch ?? "main";
-  return `I put ${planShareName(pd)} on ${skeletonCodeName(pd) === null ? "its" : "their"} own branch, ${planBranchOffered(pd)}, ` +
+  const notes = notesAloneForMain(pd);
+  return `I put ${notes ? "AI-DLC's notes on the work" : planShareName(pd)} on ${skeletonCodeName(pd) === null && !notes ? "its" : "their"} own branch, ` +
+    `${planBranchOffered(pd)}, ` +
     "push it and give you the host's link to open the pull request. You work on that branch until it is merged; " +
     `${branch} stays as it is.`;
 }
@@ -7021,7 +7029,10 @@ function putPlanOnItsBranch(pd: string, remote: string, branch: string, madeNow:
       git(pd, ["update-ref", "--stdin"], undefined, `delete refs/heads/${free} ${head}\n`);
       stays(
         `${remote} did not take the branch ${free} (${pushRefusal(pushed.stderr)}), so ` +
-          `${madeNow === null ? "nothing changed: the plan is still committed here." : "nothing is pushed: the plan is committed here."}`,
+          (notesAloneForMain(pd)
+            ? `${madeNow === null ? "nothing changed: AI-DLC's notes on the work are still" : "nothing is pushed: AI-DLC's notes on the work are"} ` +
+              `on your computer. The teams already have the plan; get the notes into ${branch} your usual way.`
+            : madeNow === null ? "nothing changed: the plan is still committed here." : "nothing is pushed: the plan is committed here."),
       );
     }
     words = hostLinkWords(pushed.stderr, free);
@@ -8765,20 +8776,29 @@ function shareMain(args: string[], projectDir?: string): void {
       console.log(JSON.stringify({ shared: false, ...onMainRefused(planFirst, branch, pushRefusal(pushed.stderr), needs) }));
       return;
     }
+    // The teams already have the plan: what main lacks is AI-DLC's notes on the work.
+    const place = notesAloneForMain(pd) ? planPlaceForShare(pd) : null;
+    const sharedIn = place !== null && "repo" in place
+      ? `The plan is shared in ${place.repo}, and this workspace's ${remote} takes no direct push to ${branch} (${pushRefusal(pushed.stderr)})`
+      : null;
     if (earlier === null || (madeNow === null && earlier.length === 0)) {
       if (landed.length > 0) {
         clearTeamHandoverMarks(pd, [PUSH_REFUSED]);
         noteEngineAskMark(pd, landingPushRefusedMark(head));
       }
-      fail(`${remote} takes no direct push to ${branch} (${pushRefusal(pushed.stderr)}). ` +
-        (landed.length > 0 ? landedNotPushedLine({ remote, branch }, landed, true) : planWayOn(branch)));
+      fail(landed.length === 0 && sharedIn !== null
+        ? `${sharedIn}. AI-DLC's notes on the work are committed on ${branch} and not pushed: push them on a branch and get them merged your usual way.`
+        : `${remote} takes no direct push to ${branch} (${pushRefusal(pushed.stderr)}). ` +
+          (landed.length > 0 ? landedNotPushedLine({ remote, branch }, landed, true) : planWayOn(branch)));
     }
     if (madeNow !== null) noteEngineAskMark(pd, shareCommitMark(madeNow));
     noteTeamShared(pd);
     given?.spend();
     console.log(JSON.stringify({
       shared: false,
-      notice: (planFirst === null
+      notice: (sharedIn !== null
+        ? `${sharedIn}, so AI-DLC's notes on the work are not in ${branch} yet.`
+        : planFirst === null
         ? `${remote} takes no direct push to ${branch} (${pushRefusal(pushed.stderr)}), so the plan is not shared yet.`
         : `The plan is shared in ${planFirst.repo}, and ${remote} takes no direct push to ${branch} (${pushRefusal(pushed.stderr)}), so ` +
           `${namesInProse(builtHereCode(pd).units.map((unit) => `${unit}'s code`))} is not in ${branch} yet.`) + (needs === null ? "" : ` ${needs}`),
