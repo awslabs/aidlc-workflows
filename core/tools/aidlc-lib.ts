@@ -3431,9 +3431,8 @@ const ENGINE_TOOL_STEM = /aidlc-(?:orchestrate|state|jump|bolt|swarm|unit)\b(?!\
 
 function legacyEngineEngagementSegment(seg: string): boolean {
   if (!ENGINE_TOOL_STEM.test(seg)) return false;
-  // A PURE read-only query: a read-only flag present AND no mutating/advancing
-  // verb in the SAME segment. `next --status` is read-only; `report --status`
-  // (nonsensical, but) still has `report` so is engagement.
+  // Read-only: a read-only flag AND no advancing verb in the SAME segment.
+  // `next --status` is read-only; `report --status` is engagement.
   const hasReadOnlyFlag = /--status\b|--run-report\b|--doctor\b|--help\b|--version\b/.test(seg);
   if (/aidlc-orchestrate\b/.test(seg)) {
     const advances = /\bnext\b|\breport\b/.test(seg);
