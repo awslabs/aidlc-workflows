@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +20,8 @@ import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabular
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
+import { gitCommonDirOf, personsCheckout } from "./aidlc-git.ts";
+import { gitCommonDirectory, gitMetadataDirectory } from "./aidlc-locks.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -1299,6 +1302,15 @@ function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
 
 type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
 
+// A git worktree of the repository the project is in: its .git file names a
+// git folder whose commondir file names that repository's common git folder.
+// An unreadable .git pointer is no worktree.
+function gitWorktree(path: string, projectCommon: string): boolean {
+  const gitDir = gitMetadataDirectory(path);
+  const common = gitDir === null ? null : gitCommonDirectory(gitDir);
+  return common !== null && common !== gitDir && common === projectCommon;
+}
+
 export function copyProjectSurfaces(
   projectDir: string,
   stagedProject: string,
@@ -1306,6 +1318,21 @@ export function copyProjectSurfaces(
 ): SurfaceSnapshot {
   refuseLinkedOwnFolders(projectDir, harnessDir);
   mkdirSync(stagedProject, { recursive: true });
+  // A git worktree of the repository the project is in (a Claude Code
+  // worktree, say) holds nothing a sync composes, so it stays out of the copy,
+  // and so out of the plan, however large it is, whatever an install record
+  // names (the first config run on a copied tree records the files of one
+  // already there). Every other checkout is copied, and all of aidlc/, whose
+  // spaces a sync merges rules into. The repository is found from the project
+  // folder up, so a project in a subfolder of its repository tells its
+  // worktrees apart too.
+  const repository = gitCommonDirOf(projectDir);
+  const projectCommon = repository.ok && existsSync(repository.common) ? realpathSync(repository.common) : null;
+  const aidlcHas = (path: string): boolean => {
+    const rel = relative(projectDir, path).split(sep).join("/");
+    if (rel === "aidlc" || rel.startsWith("aidlc/")) return true;
+    return projectCommon === null || !gitWorktree(path, projectCommon);
+  };
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
     const source = join(projectDir, entry);
     // No link reaches the staged copy, so nothing a staged step writes can
@@ -1314,7 +1341,7 @@ export function copyProjectSurfaces(
     if (existsSync(source)) {
       cpSync(source, join(stagedProject, entry), {
         recursive: true,
-        filter: (path) => !lstatSync(path).isSymbolicLink(),
+        filter: (path) => !lstatSync(path).isSymbolicLink() && !personsCheckout(path, aidlcHas),
       });
     }
   }
