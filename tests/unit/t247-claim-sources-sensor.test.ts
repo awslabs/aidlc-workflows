@@ -848,6 +848,21 @@ describe("t247 claim-sources sensor", () => {
       expect(result.findings).toEqual([notListed("stakeholder-map.md")]);
     });
 
+    // The finding names the assumption it could not match, in the words the
+    // check compares, so the agent need not guess which one.
+    const NAME = "A procurement reviewer may be needed";
+    for (const [shape, retained, words] of [
+      ["a plain item", `- ${PROCUREMENT} [assumption]`, NAME],
+      ["the tag before the full stop", `- ${NAME} [assumption].`, NAME],
+      ["a leading tag beside a question tag", `- [assumption] ${PROCUREMENT} [Q5]`, NAME],
+      ["an item wrapped over two lines", `- ${NAME}\n  for purchases over the team budget. [assumption]`, `${NAME} for purchases over the team budget`],
+    ]) {
+      test(`the finding names the retained assumption it cannot match: ${shape}`, () => {
+        const result = run(accepted("- A legal reviewer may be needed.", retained));
+        expect(result.findings).toEqual([`${notListed("stakeholder-map.md")}: "${words}"`]);
+      });
+    }
+
     test("with Convert on record, plain entries still leave the assumptions unaccepted", () => {
       const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { answer: "Convert to follow-up questions" }));
       expect(result.findings).toEqual(["retained assumptions require an answered ## Assumption Confirmation with Accept assumptions"]);
@@ -918,6 +933,20 @@ describe("t247 claim-sources sensor", () => {
       const result = run(accepted(`- ${PROCUREMENT}\n${OPTIONS}\n## Assumption Confirmation\n\n- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`));
       expect(result.findings).toContain("questions file has duplicate ## Assumption Confirmation sections");
     });
+  });
+
+  test("a stakeholder table row tagged [assumption] is still outside the assumptions section", () => {
+    const dir = makeStageDir();
+    replaceInFile(
+      dir,
+      "stakeholder-map.md",
+      "| Requester | Receives exact local echo output. | [Q5] |",
+      "| Requester | Unknown (open question) [assumption] | [Q5] |",
+    );
+    const result = run(dir);
+    expect(result.findings).toEqual([
+      "stakeholder-map.md ## Key Stakeholders: [assumption] is outside ## Assumptions & Open Questions",
+    ]);
   });
 
   test("assumption tags outside the assumptions section fail", () => {
