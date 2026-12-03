@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import {
   seededRecordDir,
   cleanupTestProject,
@@ -1475,10 +1475,12 @@ describe("t165 intent delete", () => {
     const b = activeIntent(proj) as string;
     return { a, b };
   }
-  // Every file under a folder with its bytes, so "nothing changed" is exact.
+  // Every file under a folder with its bytes, so "nothing changed" is exact; the
+  // audit trail, where a refusal is recorded, is left out.
   function snapshot(dir: string): Record<string, string> {
     const files: Record<string, string> = {};
     for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+      if (name === "audit" || name.startsWith(`audit${sep}`) || name.startsWith("audit/")) continue;
       const path = join(dir, name);
       try {
         files[name] = readFileSync(path, "utf-8");
@@ -1666,6 +1668,121 @@ describe("t165 intent delete", () => {
     expect(snapshot(recordPath(a))).toEqual(files);
   });
 
+  describe("what the person reads", () => {
+    const question = (dir: string): { kind: string; question?: string; ask_type?: string; choices?: { label: string; detail?: string; command?: string }[] } =>
+      JSON.parse(next(["intent", "delete", dir]).stdout.trim());
+
+    test("the result says what went and which commit still has it", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      const head = git("rev-parse", "--short=7", "HEAD").stdout.trim();
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(
+        "Deleted `first-spike`: its files and its place in your list of work are gone from this project.\n" +
+          `The commit \`${head}\` still has it, as it was when that commit was made.\n`,
+      );
+    });
+
+    test("approvals or answers since the commit are said to be missing from it", () => {
+      const { a } = createTwo();
+      commitAll("work so far");
+      // The archive's own writes are what the commit lacks.
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("as it was when that commit was made, without what you approved or answered after.");
+    });
+
+    test("work not set aside is refused with the archive step", () => {
+      const { b } = createTwo();
+      const refused = util(["intent", "delete", b]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).toContain(
+        "`second-feature` is still in your list of work (in progress), so nothing was deleted. Only work you have set aside can be deleted: type `/aidlc intent archive second-feature` to set it aside, then delete it again.",
+      );
+    });
+
+    test("the question shows what would be lost, and its yes comes back bound to it", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "requirements.md"), "never committed\n");
+      writeFileSync(join(recordPath(a), "notes.md"), "never committed either\n");
+      const ask = question(a);
+      expect(ask.kind).toBe("ask");
+      expect(ask.ask_type).toBe("intent-delete");
+      expect(ask.question).toBe(
+        "Nothing is deleted yet: `first-spike` has work that is not saved in git (`notes.md` and 1 more file), and deleting it loses that work for good. " +
+          "To keep a way back, commit it first (or ask me to), then delete it again.",
+      );
+      expect(ask.choices?.map((c) => [c.label, c.detail])).toEqual([
+        ["Delete it", "Deletes `first-spike` now, with what is said above."],
+        ["Not now", "Nothing is deleted; `first-spike` stays set aside."],
+      ]);
+      expect(ask.choices?.[1].command).toBeUndefined();
+      const yes = ask.choices?.[0].command ?? "";
+      expect(yes).toMatch(/--expect-shown \S+$/);
+      const shown = yes.split(" ").at(-1) as string;
+      const step = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown]).stdout.trim());
+      expect(step.kind).toBe("print");
+      expect(step.message).toMatch(runStep(a, ` --expect-shown ${shown}`));
+      const deleted = util(["intent", "delete", a, "--expect-shown", shown]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("That commit does not have your latest `notes.md` and 1 more file, so those are gone.");
+    });
+
+    test("a changed fact is said before the question is asked again", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "requirements.md"), "first words\n");
+      const shown = (question(a).choices?.[0].command ?? "").split(" ").at(-1) as string;
+      writeFileSync(join(recordPath(a), "requirements.md"), "other words, longer than before\n");
+      const refused = util(["intent", "delete", a, "--expect-shown", shown]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).toContain("Nothing was deleted: `first-spike` changed since you were asked (`requirements.md` changed), so I checked it again.");
+      const again = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown]).stdout.trim());
+      expect(again.kind).toBe("ask");
+      expect(again.question).toStartWith("Nothing was deleted: `first-spike` changed since you were asked (`requirements.md` changed), so I checked it again.\n\nNothing is deleted yet: ");
+      expect(existsSync(recordPath(a))).toBe(true);
+    });
+
+    test("run directly, it shows the question and deletes nothing", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "requirements.md"), "never committed\n");
+      const asked = util(["intent", "delete", a]);
+      expect(asked.status).not.toBe(0);
+      expect(asked.out).toContain("Nothing is deleted yet: `first-spike` has work that is not saved in git (`requirements.md`)");
+      expect(asked.out).not.toContain("--yes");
+      expect(existsSync(recordPath(a))).toBe(true);
+    });
+
+    test("work never in git is said to be gone for good", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const ask = question(a);
+      expect(ask.question).toBe("Nothing is deleted yet: this project is not in git, so deleting `first-spike` loses it for good.");
+      const deleted = util(["intent", "delete", a, "--yes"]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("It was not in git, so it cannot be brought back.");
+    });
+
+    test("only its place in the list was left: that is said", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      mkdirSync(join(proj, "taken-out"));
+      renameSync(recordPath(a), join(proj, "taken-out", a));
+      const finished = util(["intent", "delete", a]);
+      expect(finished.status, finished.out).toBe(0);
+      expect(finished.stdout).toStartWith("`first-spike` was already gone from this project, so only its place in your list was left; that is gone now too.\n");
+    });
+  });
+
   describe("Bolts", () => {
     const WT = (args: string[]): Run => {
       const r = Bun.spawnSync({ cmd: [BUN, WORKTREE, ...args, "--project-dir", proj], cwd: proj, stdout: "pipe", stderr: "pipe" });
@@ -1711,6 +1828,7 @@ describe("t165 intent delete", () => {
       expect(git("branch", "--list", boltName(id8, "api")).stdout.trim()).toBe("");
       expect(parkedRefs(id8)).toBe("");
       expect(git("branch", "--list", "their-own").stdout.trim()).not.toBe("");
+      expect(deleted.stdout).toContain("The code it was building for `api` is gone too; bringing `bolt-work` back does not bring that code back.");
     });
 
     test("a try whose code a branch of theirs already has leaves no parked ref", () => {

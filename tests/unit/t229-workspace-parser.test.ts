@@ -654,7 +654,7 @@ describe("utility handlers and reservation chokepoints", () => {
   // whole, to read what the person meant (a mistyped verb or name, or something
   // the noun cannot do) and run that command, or ask them once.
   const INTENT_VERB_LIST =
-    "list, switch <name>, create, archive <name>, unarchive <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>";
+    "list, switch <name>, create, archive <name>, unarchive <name>, delete <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>";
   const SPACE_VERB_LIST = "list, switch <name>, create <name>";
   function activeIntentCursor(projectDir: string): string {
     const path = join(projectDir, "aidlc", "spaces", "default", "intents", "active-intent");
