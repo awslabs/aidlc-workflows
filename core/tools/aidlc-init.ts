@@ -7770,15 +7770,20 @@ function kiroKeptChangedNote(count: number, harnessDir: string, force: string): 
 }
 
 // A run that removes agent files Kiro upgraded leaves the backups Kiro kept of
-// them: AI-DLC never recorded those, and they are the person's way back to the
-// files from before the upgrade. The line counts only those files; a backup of
-// an upgraded file that stays is what shows it is Kiro's upgrade of AI-DLC's
-// file, so the line says the backups stay and leaves them to the person.
-function kiroBackupsKeptNote(count: number, harnessDir: string, dryRun: boolean): string {
-  return `Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} this run ${
-    dryRun ? "would remove" : "removes"
-  } stay in ` +
-    `${harnessDir}/agents (\`<name>.json.bak\`, \`<name>.json.bak.1\` and on); AI-DLC does not use them.`;
+// them: AI-DLC never recorded those, and with the file gone kiroUpgradedAgentFile
+// never reads them again, so they are the person's to delete. The line counts
+// only those files. A backup of an upgraded file that stays is what shows it is
+// Kiro's upgrade of AI-DLC's file, so when the run keeps one, `config` names the
+// command that would stop on that file without it.
+function kiroBackupsKeptNote(count: number, harnessDir: string, dryRun: boolean, config: string | null): string {
+  return `Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} ${
+    dryRun ? "that would be removed stay" : "removed here are still"
+  } in ` +
+    `${harnessDir}/agents (\`<name>.json.bak\`, \`<name>.json.bak.1\` and on); you can delete those.` +
+    (config === null
+      ? ""
+      : " Leave the backup beside any agent file that is still there: without it, AI-DLC takes Kiro's upgrade " +
+        `of that file for your own change, and \`${config}\` stops on it.`);
 }
 
 // A run that writes a model or effort value into a Kiro agent file that
@@ -14685,7 +14690,12 @@ export async function main(
     const kiroKeptChanged = actions.filter((action) => action.detail === KIRO_KEPT_CHANGED_DETAIL).length;
     if (kiroKeptChanged > 0) prepared.notes.push(kiroKeptChangedNote(kiroKeptChanged, descriptor.harnessDir, kiroForce));
     if (kiroUpgradesRemoved.size > 0) {
-      prepared.notes.push(kiroBackupsKeptNote(kiroUpgradesRemoved.size, descriptor.harnessDir, argv.includes("--dry-run")));
+      prepared.notes.push(kiroBackupsKeptNote(
+        kiroUpgradesRemoved.size,
+        descriptor.harnessDir,
+        argv.includes("--dry-run"),
+        kiroUpgraded + kiroKeptChanged > 0 ? configCommandForHarness(projectDir, descriptor.harnessDir) : null,
+      ));
     }
     const kiroPins = stamp.distribution === "kiro-ide"
       ? kiroAgentPinsNote(

@@ -1276,7 +1276,11 @@ Kiro said nothing about it on screen. After that, the hooks run on v3 too.
 `aidlc doctor --verbose` counts those agent JSON files as upgraded by Kiro, not as
 your changes, and a refresh keeps them as Kiro left them except where
 [Refresh Safety](../18-install-and-lifecycle.md#refresh-safety) says
-otherwise. To undo the upgrade, first run `kiro-cli settings
+otherwise. AI-DLC tells Kiro's upgrade of an agent file from your own edit by
+the backup beside it. Keep the backups, and commit them with the upgraded agent
+files so every clone of the project has them: an upgraded file with no backup
+beside it counts as your own change, and `aidlc config` stops rather than
+replace it. To undo the upgrade, first run `kiro-cli settings
 chat.enableAutoAgentUpgrade false`, or Kiro upgrades the files again at its
 next start on v3, then rename each agent JSON file's newest backup (the highest
 `.json.bak.N`, or `.json.bak` when there is no other) back to `.json`, and
