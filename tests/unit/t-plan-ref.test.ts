@@ -2449,13 +2449,14 @@ describe("the plan shared as its own ref, then a plain share that main's host re
   test("a plain share that main's host refuses after the plan is shared: the line says the plan is shared and AI-DLC's notes are not in main yet, and the one offer names the notes", () => {
     for (const [where, make] of Object.entries(homes)) {
       const home = make();
+      const tip = planTip(home);
       const chat = chatOf(`line-${where.length}`);
       const main = git(home.remote, ["rev-parse", "refs/heads/main"]);
       const shared = refusedShare(home, chat);
       expect(shared.status, shared.out).toBe(0);
       expect(shared.json, where).toMatchObject({ shared: false, notice: NOTES_WAIT(planRepo(home)) });
       expect(git(home.remote, ["rev-parse", "refs/heads/main"]), where).toBe(main);
-      expect(planTip(home), where).toBe(home.plan);
+      expect(planTip(home), where).toBe(tip);
       expect(git(home.dir, ["log", "--format=%s", "origin/main..HEAD"]), where).toBe("Share the plan");
       const offer = next(home.dir, chat);
       expect(String(offer.question), `${where}: ${JSON.stringify(offer).slice(0, 600)}`).toBe(NOTES_OFFER);
@@ -2473,6 +2474,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
   test("on yes the notes go on their own branch, pushed to origin for a pull request, the plan's ref stays as it was, and once the host merges it the lead is asked once to switch back to main", () => {
     for (const [where, make] of Object.entries(homes)) {
       const home = make();
+      const tip = planTip(home);
       const chat = chatOf(`branch-${where.length}`);
       const main = git(home.remote, ["rev-parse", "refs/heads/main"]);
       expect(refusedShare(home, chat).status).toBe(0);
@@ -2485,7 +2487,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
       expect(git(home.dir, ["log", "--format=%s", `${main}..HEAD`]), where).toBe("Share the plan");
       expect(git(home.remote, ["rev-parse", "refs/heads/main"]), where).toBe(main);
       expect(git(home.dir, ["rev-parse", "refs/heads/main"]), where).toBe(main);
-      expect(planTip(home), where).toBe(home.plan);
+      expect(planTip(home), where).toBe(tip);
       // While its pull request is open: the board.
       expect(next(home.dir, chat).kind, where).toBe("print");
       // The host merges it its own way; its rule lets its own merge through.
@@ -2525,6 +2527,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
   test("a commit of the lead's own on main: nothing is offered, and the stop says the plan is shared and how the notes get merged", () => {
     for (const [where, make] of Object.entries(homes)) {
       const home = make();
+      const tip = planTip(home);
       const chat = chatOf(`own-commit-${where.length}`);
       next(home.dir, chat);
       writeFileSync(join(home.dir, "notes.md"), "The lead's own.\n");
@@ -2536,7 +2539,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
       expect(shared.json?.error, where).toBe(NOTES_STOP(planRepo(home)));
       expect(git(home.dir, ["log", "-2", "--format=%s"]), where).toBe("Share the plan\nthe lead's notes");
       expect(planBranches(home.dir), where).toBe("");
-      expect(planTip(home), where).toBe(home.plan);
+      expect(planTip(home), where).toBe(tip);
       const after = next(home.dir, chat);
       expect(String(after.question ?? ""), where).not.toBe(NOTES_OFFER);
       expect(JSON.stringify(after), where).not.toContain("own branch");
@@ -2545,6 +2548,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
 
   test("the host refuses every branch too: nothing changed, the line names AI-DLC's notes and the way on, and the next step is the board", () => {
     const home = homes["a code repository"]();
+    const tip = planTip(home);
     const chat = chatOf("every-branch");
     expect(refusedShare(home, chat).status).toBe(0);
     const offer = next(home.dir, chat);
@@ -2556,7 +2560,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
     expect(git(home.dir, ["symbolic-ref", "HEAD"])).toBe("refs/heads/main");
     expect(git(home.dir, ["rev-parse", "HEAD"])).toBe(head);
     expect(planBranches(home.dir)).toBe("");
-    expect(planTip(home)).toBe(home.plan);
+    expect(planTip(home)).toBe(tip);
     expect(next(home.dir, chat).kind).toBe("print");
     // `unit share --branch` typed with nothing refused before: its commit is made in the same run, and nothing is pushed.
     const typedHome = homes["a code repository"]();
