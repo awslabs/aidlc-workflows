@@ -1214,7 +1214,9 @@ built here and the plan not shared yet, it says the plan was not shared by it an
 building Units. A push the remote refuses keeps the commit and says why. When it
 takes no direct push to the branch (a host's rule), it says so in the host's
 words and exits 0 with `"shared": false`, and the next step offers once to put
-the plan on its own branch. Otherwise, pull the branch, then share again.
+the plan on its own branch (when the plan is already shared with the teams, the
+line says so and the offer puts AI-DLC's notes on the work on their own branch
+instead). Otherwise, pull the branch, then share again.
 `--branch` puts the share's own commit on a branch of its own,
 `aidlc-plan-<work>` (`-2`, `-3` when taken), pushes it with its upstream and
 passes on the host's link to open the pull request; only then does the checkout
