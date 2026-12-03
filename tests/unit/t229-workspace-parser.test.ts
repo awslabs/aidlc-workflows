@@ -330,6 +330,33 @@ describe("parseWorkspaceCommand", () => {
     });
   });
 
+  test("intent delete parses as a lifecycle command that forwards verbatim", () => {
+    const plain = parseWorkspaceCommand(["intent", "delete", "260903-old-spike"]);
+    expect(plain).toEqual({
+      kind: "delete",
+      noun: "intent",
+      name: "260903-old-spike",
+      rest: [],
+    });
+    expect(workspaceCommandUtilityArgv(plain)).toEqual(["intent", "delete", "260903-old-spike"]);
+    // No name is the usage error, never a switch to a record named "delete".
+    expect(parseWorkspaceCommand(["intent", "delete"])).toMatchObject({
+      kind: "error",
+      noun: "intent",
+      code: "missing-name",
+      verb: "delete",
+    });
+    // The yes rides along verbatim, and is never taken for the name.
+    const withYes = parseWorkspaceCommand(["intent", "delete", "260903-old-spike", "--yes"]);
+    expect(withYes).toEqual({ kind: "delete", noun: "intent", name: "260903-old-spike", rest: ["--yes"] });
+    expect(workspaceCommandUtilityArgv(withYes)).toEqual(["intent", "delete", "260903-old-spike", "--yes"]);
+    expect(parseWorkspaceCommand(["intent", "delete", "--yes"])).toMatchObject({
+      kind: "error",
+      code: "missing-name",
+      verb: "delete",
+    });
+  });
+
   test("intent archive / unarchive parse as lifecycle commands that forward verbatim (issue #980)", () => {
     expect(parseWorkspaceCommand(["intent", "archive", "260903-old-spike"])).toEqual({
       kind: "archive",
@@ -431,6 +458,7 @@ describe("parseWorkspaceCommand", () => {
       "create",
       "archive",
       "unarchive",
+      "delete",
       "add-repo",
       "remove-repo",
       "set-repos",
