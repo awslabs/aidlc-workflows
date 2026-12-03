@@ -130,7 +130,14 @@ function runner(pd: string) {
     spawnSync(process.execPath, [join(TOOLS_DIR, tool), ...args, "--project-dir", pd], {
       cwd: pd,
       encoding: "utf-8",
-      env: { ...process.env, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" },
+      // These tests are about what an advance records, so the stage's own
+      // gates (its questions and summary, its full output set) are off.
+      env: {
+        ...process.env,
+        AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+        AIDLC_SKIP_ARTIFACT_GUARD: "1",
+        AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
+      },
     });
 }
 

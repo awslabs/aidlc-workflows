@@ -67,7 +67,15 @@ function runner(pd: string, extraEnv: Record<string, string> = {}): Run {
     spawnSync(process.execPath, [join(TOOLS_DIR, tool), ...args, "--project-dir", pd], {
       cwd: pd,
       encoding: "utf-8",
-      env: { ...process.env, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1", ...extraEnv },
+      // These tests are about the report an advance writes, so the stage's
+      // own gates (its questions and summary, its full output set) are off.
+      env: {
+        ...process.env,
+        AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+        AIDLC_SKIP_ARTIFACT_GUARD: "1",
+        AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
+        ...extraEnv,
+      },
     }) as ReturnType<typeof spawnSync> & { stdout: string };
 }
 
