@@ -505,7 +505,10 @@ The record of the work lives once, in `aidlc/`, not once per repo, so a change
 that touches both repos has one set of requirements and one audit trail. A
 command run from inside one of those repos, or from any folder of the workspace
 that is not set up itself, works on the workspace's `aidlc/` too, so nothing of
-AI-DLC's is written into the repo.
+AI-DLC's is written into the repo's files. In team work, AI-DLC also keeps who
+took each Unit, and the shared plan, on a code repository's remote, as git refs
+of its own beside the branches (or as branches, where the host refuses such
+refs); see [what AI-DLC keeps in a code repo](workshop-mode.md#teams-on-github-flow).
 
 The folder holding them does not have to be a git repo, and AI-DLC does not
 make it one. Because it holds no `.git` or project file, `aidlc config` can ask you
