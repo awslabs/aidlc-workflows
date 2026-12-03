@@ -2597,7 +2597,7 @@ describe("the plan shared as its own ref, then a plain share that main's host re
   }
   const SHARE_QUESTION = "Do you want me to share the plan?";
   const NOT_SHARED = `origin takes no direct push to main (${WORDS}), so the plan is not shared yet.`;
-  const ON_THE_BOARD = "waiting for someone to take it";
+  const ON_THE_BOARD = "waiting: the plan is not shared yet";
   // The lead's look, main's host refusing direct pushes, the plain share, then the share question it brings back.
   function refusedBeforeTheShare(home: { dir: string; remote: string }, chat: NodeJS.ProcessEnv, where: string): void {
     expect(String(next(home.dir, chat).question), where).toStartWith(SHARE_QUESTION);
