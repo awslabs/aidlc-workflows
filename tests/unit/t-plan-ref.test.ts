@@ -2404,7 +2404,6 @@ describe("the plan shared as its own ref, then a plain share that main's host re
     "origin, and your checkout is on it; main is as it was. Get it merged your usual way.";
   const BRANCH_REFUSED = `origin did not take the branch ${PLAN_BRANCH} (error: GH013: Repository rule violations found. (pre-receive hook declined)), so `;
   const STILL_HERE = "The teams already have the plan; get the notes into main your usual way.";
-  const PLAN_OFFER = "Want me to put the plan on its own branch and push that, so you can open a pull request from it?";
   // The plan shared to a code repository's own ref from a workspace on a host
   // of its own (the reporter's layout), or to the workspace's own repository's.
   const homes: Record<string, () => PlanHome & { remote: string }> = {
@@ -2575,25 +2574,105 @@ describe("the plan shared as its own ref, then a plain share that main's host re
     expect(planBranches(typedHome.dir)).toBe("");
   });
 
-  // As main has them, and stay so.
-  test("the plan not shared yet: the refused share says so, the share question comes next, and put off, the branch offer keeps the plan's words and command", () => {
-    const hosts = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing") };
-    const home = makeHome({ repos: hosts });
+  // The plan not shared yet, its place a code repository (checkout-api) or the
+  // workspace's own repository: teams chosen, committed and pushed. `hosts` is
+  // every repository the share could write to.
+  const unsharedHomes: Record<string, () => { dir: string; remote: string; hosts: string[] }> = {
+    "a code repository": () => {
+      const repos = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing") };
+      const home = makeHome({ repos });
+      return { ...teamsChosen(home), hosts: [home.remote, ...Object.values(repos)] };
+    },
+    "the workspace's own repository": () => {
+      const home = makeHome({ repos: {} });
+      return { ...teamsChosen(home), hosts: [home.remote] };
+    },
+  };
+  function teamsChosen(home: { dir: string; remote: string }): { dir: string; remote: string } {
     expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
     git(home.dir, ["add", "-A"]);
     git(home.dir, ["commit", "-q", "-m", "teams"]);
     git(home.dir, ["push", "-q", "origin", "main"]);
-    const chat = chatOf("not-shared");
-    expect(String(next(home.dir, chat).question)).toStartWith("Do you want me to share the plan?");
+    return home;
+  }
+  const SHARE_QUESTION = "Do you want me to share the plan?";
+  const NOT_SHARED = `origin takes no direct push to main (${WORDS}), so the plan is not shared yet.`;
+  const ON_THE_BOARD = "waiting for someone to take it";
+  // The lead's look, main's host refusing direct pushes, the plain share, then the share question it brings back.
+  function refusedBeforeTheShare(home: { dir: string; remote: string }, chat: NodeJS.ProcessEnv, where: string): void {
+    expect(String(next(home.dir, chat).question), where).toStartWith(SHARE_QUESTION);
     refuseMain(home.remote);
     const shared = run(UNIT, ["share"], home.dir, chat);
     expect(shared.status, shared.out).toBe(0);
-    expect(String(shared.json?.notice)).toStartWith(`origin takes no direct push to main (${WORDS}), so the plan is not shared yet.`);
-    expect(String(next(home.dir, chat).question)).toStartWith("Do you want me to share the plan?");
-    // Not now to it (its command is the next step): the branch offer, as main has it.
-    const offer = next(home.dir, chat);
-    expect(String(offer.question), JSON.stringify(offer).slice(0, 600)).toBe(PLAN_OFFER);
-    expect(choiceOf(offer, "Put it on its own branch")?.command).toMatch(/ unit share --branch --plan$/);
-    expect(choiceOf(offer, "Not now")?.detail).toBe("Nothing is pushed; the plan stays committed here.");
+    expect(String(shared.json?.notice), where).toStartWith(NOT_SHARED);
+    expect(String(next(home.dir, chat).question), where).toStartWith(SHARE_QUESTION);
+  }
+
+  test("the plan not shared yet: after the refused share and Not now to the share question, no branch is offered, the board comes, and nothing is shared", () => {
+    for (const [where, make] of Object.entries(unsharedHomes)) {
+      const home = make();
+      const chat = chatOf(`not-shared-${where.length}`);
+      const main = git(home.remote, ["rev-parse", "refs/heads/main"]);
+      refusedBeforeTheShare(home, chat, where);
+      // Not now to it (its command is the next step): the board, and nothing hands out a branch.
+      const after = next(home.dir, chat);
+      expect(after.kind, `${where}: ${JSON.stringify(after).slice(0, 600)}`).toBe("print");
+      expect(String(after.narration), where).toContain(ON_THE_BOARD);
+      expect(JSON.stringify(after), where).not.toContain("unit share --branch");
+      const again = next(home.dir, chat);
+      expect(again.narration, where).toBe(after.narration);
+      expect(JSON.stringify(again), where).not.toContain("unit share --branch");
+      const board = run(ORCH, ["team-board"], home.dir, chat);
+      expect(board.status, board.out).toBe(0);
+      expect(board.out, where).toContain(ON_THE_BOARD);
+      // Nothing is shared or pushed: the share's commit stays on the lead's main.
+      expect(git(home.remote, ["rev-parse", "refs/heads/main"]), where).toBe(main);
+      for (const host of home.hosts) {
+        expect(git(host, ["for-each-ref", "--format=%(refname)", "refs/aidlc/", "refs/heads/aidlc-plan*"]), where).toBe("");
+      }
+      expect(planBranches(home.dir), where).toBe("");
+      expect(git(home.dir, ["log", "--format=%s", "origin/main..HEAD"]), where).toBe("Share the plan");
+      // A plain share typed again: the same line and question, and Not now gives the board again.
+      const typed = run(UNIT, ["share"], home.dir, chat);
+      expect(typed.status, typed.out).toBe(0);
+      expect(String(typed.json?.notice), where).toStartWith(NOT_SHARED);
+      expect(String(next(home.dir, chat).question), where).toStartWith(SHARE_QUESTION);
+      const later = next(home.dir, chat);
+      expect(later.kind, `${where}: ${JSON.stringify(later).slice(0, 600)}`).toBe("print");
+      expect(String(later.narration), where).toContain(ON_THE_BOARD);
+      expect(JSON.stringify(later), where).not.toContain("unit share --branch");
+    }
+  });
+
+  test("the plan shared later in the lead's own words: the branch offer comes once, names AI-DLC's notes, and its choice makes that branch with the plan's ref as the share wrote it", () => {
+    for (const [where, make] of Object.entries(unsharedHomes)) {
+      const home = make();
+      const chat = chatOf(`shared-later-${where.length}`);
+      refusedBeforeTheShare(home, chat, where);
+      // Not now to the share question, then the lead's own word to share the plan.
+      next(home.dir, chat);
+      const main = git(home.remote, ["rev-parse", "refs/heads/main"]);
+      const shared = run(UNIT, ["share", "--plan"], home.dir, chat);
+      expect(shared.status, shared.out).toBe(0);
+      expect(shared.json?.shared, where).toBe(true);
+      const plan = shared.json?.plan as { address: string; commit: string };
+      const offer = next(home.dir, chat);
+      expect(String(offer.question), `${where}: ${JSON.stringify(offer).slice(0, 600)}`).toBe(NOTES_OFFER);
+      expect(choicesOf(offer).map((choice) => choice.label), where).toEqual(["Put it on its own branch", "Not now"]);
+      expect(choiceOf(offer, "Put it on its own branch")?.detail, where).toBe(NOTES_DETAIL);
+      expect(choiceOf(offer, "Put it on its own branch")?.command, where).toMatch(/ unit share --branch$/);
+      expect(choiceOf(offer, "Not now")?.detail, where).toBe(NOTES_NOT_NOW);
+      const done = runPrinted(String(choiceOf(offer, "Put it on its own branch")?.command), home.dir, chat);
+      expect(done.status, done.out).toBe(0);
+      expect(done.json, where).toMatchObject({ shared: false, branch: PLAN_BRANCH, remote: "origin", notice: ON_THEIR_BRANCH });
+      expect(git(home.remote, ["rev-parse", `refs/heads/${PLAN_BRANCH}`]), where).toBe(git(home.dir, ["rev-parse", "HEAD"]));
+      expect(git(home.dir, ["log", "--format=%s", `${main}..HEAD`]), where).toBe("Share the plan");
+      expect(git(home.remote, ["rev-parse", "refs/heads/main"]), where).toBe(main);
+      const id8 = registryOf(home.dir)[0].uuid.replace(/-/g, "").slice(-8);
+      expect(git(plan.address, ["rev-parse", planRefOf(id8)]), where).toBe(plan.commit);
+      const look = next(home.dir, chat);
+      expect(look.kind, `${where}: ${JSON.stringify(look).slice(0, 600)}`).toBe("print");
+      expect(String(look.question ?? ""), where).not.toBe(NOTES_OFFER);
+    }
   });
 });
