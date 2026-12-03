@@ -24,6 +24,7 @@ import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude
 import { latestCompletionBasesFromAudit } from "../../dist/claude/.claude/tools/aidlc-validity.ts";
 import {
   fetchRecords,
+  finishBuild,
   cleanupTeamBuild,
   cloneCode,
   cloneOf,
@@ -55,7 +56,7 @@ import {
   finishInception,
   planRefOf,
 } from "../harness/team-build.ts";
-import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, teammateTakes } from "../harness/early-start.ts";
+import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, recordOf, teammateTakes } from "../harness/early-start.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -293,6 +294,37 @@ describe("starting early", () => {
       "reporting is built on what is merged instead of refunds's branch.");
     expect(next(dana).kind).toBe("run-stage");
     expect(git(join(dana, "billing"), ["branch", "--show-current"])).toBe("reporting");
+  });
+
+  // A tester's run: an early Unit merged itself was still offered the move onto main once its dependency merged.
+  test("once the early Unit is done itself, its dependency's merge brings no offer to move it, and a move asked for moves nothing", () => {
+    const { home, hosts, dana } = refundsPushed();
+    expect(takeIn("data", ["reporting", ...planFrom(home), "--early"], dana).status).toBe(0);
+    const record = recordOf(dana, "data", "reporting");
+    mkdirSync(join(dana, "billing", "lib"), { recursive: true });
+    writeFileSync(join(dana, "billing", "lib", "report.ts"), "export const report = 1;\n");
+    const stage = join(record, "construction", "reporting", "code-generation");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "source-manifest.json"),
+      `${JSON.stringify({ stage: "code-generation", unit: "reporting", version: 1, writes: [{ repo: "billing", path: "lib/report.ts" }] })}\n`);
+    writeFileSync(join(stage, "code-summary.md"), "# Code summary\n\nReporting.\n");
+    finishBuild(record);
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "dana-chat" };
+    expect(run(UNIT, ["push"], dana, chat).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "merge");
+    mergeOnHost(hosts.billing, "reporting", "squash");
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    expect(planWordAt(home, "reporting")).toMatchObject({ done: true });
+    fetchRecords(dana);
+    const steps = [next(dana, chat), next(dana, chat), next(dana, chat)];
+    expect(steps.map((step) => step.ask_type ?? step.kind), JSON.stringify(steps.map((step) => step.question))).not.toContain("unit-move-onto");
+    const tip = git(join(dana, "billing"), ["rev-parse", "reporting"]);
+    const moved = run(UNIT, ["rebase"], dana, chat);
+    expect(moved.status, moved.out).toBe(0);
+    expect(moved.json?.moved).toBe(false);
+    expect(git(join(dana, "billing"), ["rev-parse", "reporting"])).toBe(tip);
   });
 
   test("the early team hears once when its dependency is turned down, and nothing else changes", () => {
