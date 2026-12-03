@@ -139,5 +139,4 @@ unconfirmed assumption set.
 
 A failing result also carries one `message` sentence with the fix its
 findings ask for where the check itself settles it: prefix an assumption or
-open question with `[assumption]`. The findings stay spelled as before beside
-it.
+open question with `[assumption]`. The findings stay beside it.

@@ -618,7 +618,7 @@ describe("t247 claim-sources sensor", () => {
     const result = run(dir);
     expect(result.pass).toBe(false);
     expect(result.findings).toContain(
-      "stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation",
+      'stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "A procurement reviewer may be needed"',
     );
   });
 
@@ -743,10 +743,11 @@ describe("t247 claim-sources sensor", () => {
   // tag of its own, in the same words, full stops at the end set aside.
   describe("the assumptions the person accepted", () => {
     const PROCUREMENT = "A procurement reviewer may be needed.";
+    const NAME = "A procurement reviewer may be needed";
     const LEGAL = "Legal review stays optional.";
     const OPTIONS = "\nA. Accept assumptions\nB. Convert to follow-up questions\n\n[Answer]: A. Accept assumptions\n";
-    const notListed = (file: string): string =>
-      `${file} ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation`;
+    const notListed = (file: string, words: string): string =>
+      `${file} ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "${words}"`;
 
     // `retained` in the stakeholder map (and `statement` in the intent
     // statement), `listed` under the heading, the person's answer on record.
@@ -815,7 +816,7 @@ describe("t247 claim-sources sensor", () => {
 
     test("with two retained assumptions and a plain list naming one, the other is still found", () => {
       const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { statement: `- ${LEGAL} [assumption]` }));
-      expect(result.findings).toEqual([notListed("intent-statement.md")]);
+      expect(result.findings).toEqual([notListed("intent-statement.md", "Legal review stays optional")]);
     });
 
     for (const [where, entry] of [
@@ -824,7 +825,7 @@ describe("t247 claim-sources sensor", () => {
     ]) {
       test(`a plain entry beside one in ${where}: the hidden one accepts nothing`, () => {
         const result = run(accepted(`- ${PROCUREMENT}\n- ${entry}`, `- ${PROCUREMENT} [assumption]`, { statement: `- ${LEGAL} [assumption]` }));
-        expect(result.findings).toEqual([notListed("intent-statement.md")]);
+        expect(result.findings).toEqual([notListed("intent-statement.md", "Legal review stays optional")]);
       });
     }
 
@@ -834,23 +835,22 @@ describe("t247 claim-sources sensor", () => {
     ] as const) {
       test(`a tagged entry whose own text is wholly hidden in ${where} accepts nothing`, () => {
         const hidden = `- ${hide(PROCUREMENT)} [assumption]`;
-        expect(run(accepted(hidden, hidden)).findings).toEqual([notListed("stakeholder-map.md")]);
+        expect(run(accepted(hidden, hidden)).findings).toEqual([notListed("stakeholder-map.md", hide(PROCUREMENT))]);
       });
 
       test(`an untagged entry in ${where}, retained the same way, accepts nothing`, () => {
         const result = run(accepted(`- ${hide(PROCUREMENT)}`, `- ${hide(PROCUREMENT)} [assumption]`));
-        expect(result.findings).toEqual([notListed("stakeholder-map.md")]);
+        expect(result.findings).toEqual([notListed("stakeholder-map.md", hide(PROCUREMENT))]);
       });
     }
 
     test("an untagged entry in other words leaves the retained assumption unaccepted", () => {
       const result = run(accepted("- A procurement reviewer might be needed.", `- ${PROCUREMENT} [assumption]`));
-      expect(result.findings).toEqual([notListed("stakeholder-map.md")]);
+      expect(result.findings).toEqual([notListed("stakeholder-map.md", NAME)]);
     });
 
     // The finding names the assumption it could not match, in the words the
     // check compares, so the agent need not guess which one.
-    const NAME = "A procurement reviewer may be needed";
     for (const [shape, retained, words] of [
       ["a plain item", `- ${PROCUREMENT} [assumption]`, NAME],
       ["the tag before the full stop", `- ${NAME} [assumption].`, NAME],
@@ -859,7 +859,7 @@ describe("t247 claim-sources sensor", () => {
     ]) {
       test(`the finding names the retained assumption it cannot match: ${shape}`, () => {
         const result = run(accepted("- A legal reviewer may be needed.", retained));
-        expect(result.findings).toEqual([`${notListed("stakeholder-map.md")}: "${words}"`]);
+        expect(result.findings).toEqual([notListed("stakeholder-map.md", words)]);
       });
     }
 
@@ -874,19 +874,19 @@ describe("t247 claim-sources sensor", () => {
       ["entries inside fenced code", `\`\`\`\n- ${PROCUREMENT}\n\`\`\``],
     ]) {
       test(`${shape} under the section accept nothing`, () => {
-        expect(run(accepted(listed, `- ${PROCUREMENT} [assumption]`)).findings).toEqual([notListed("stakeholder-map.md")]);
+        expect(run(accepted(listed, `- ${PROCUREMENT} [assumption]`)).findings).toEqual([notListed("stakeholder-map.md", NAME)]);
       });
     }
 
-    for (const [difference, listed, retained] of [
-      ["a bold label", "- Reviewer: a procurement reviewer may be needed.", "- **Reviewer:** a procurement reviewer may be needed. [assumption]"],
-      ["a code span", `- ${PROCUREMENT}`, "- A `procurement` reviewer may be needed. [assumption]"],
-      ["a typographic apostrophe", "- The reviewer\u2019s sign-off may be needed.", "- The reviewer's sign-off may be needed. [assumption]"],
-      ["a long dash", "- A reviewer \u2014 procurement \u2014 may be needed.", "- A reviewer - procurement - may be needed. [assumption]"],
-      ["a question mark for a full stop", "- A procurement reviewer may be needed?", `- ${PROCUREMENT} [assumption]`],
+    for (const [difference, listed, retained, words] of [
+      ["a bold label", "- Reviewer: a procurement reviewer may be needed.", "- **Reviewer:** a procurement reviewer may be needed. [assumption]", "**Reviewer:** a procurement reviewer may be needed"],
+      ["a code span", `- ${PROCUREMENT}`, "- A `procurement` reviewer may be needed. [assumption]", "A `procurement` reviewer may be needed"],
+      ["a typographic apostrophe", "- The reviewer\u2019s sign-off may be needed.", "- The reviewer's sign-off may be needed. [assumption]", "The reviewer's sign-off may be needed"],
+      ["a long dash", "- A reviewer \u2014 procurement \u2014 may be needed.", "- A reviewer - procurement - may be needed. [assumption]", "A reviewer - procurement - may be needed"],
+      ["a question mark for a full stop", "- A procurement reviewer may be needed?", `- ${PROCUREMENT} [assumption]`, NAME],
     ]) {
       test(`${difference} between the list and the document is still a difference`, () => {
-        expect(run(accepted(listed, retained)).findings).toEqual([notListed("stakeholder-map.md")]);
+        expect(run(accepted(listed, retained)).findings).toEqual([notListed("stakeholder-map.md", words)]);
       });
     }
 
@@ -925,7 +925,7 @@ describe("t247 claim-sources sensor", () => {
       test(`a plain list under ${JSON.stringify(heading)} accepts nothing`, () => {
         const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { heading }));
         expect(result.pass).toBe(false);
-        expect(result.findings).toContain(notListed("stakeholder-map.md"));
+        expect(result.findings).toContain(notListed("stakeholder-map.md", NAME));
       });
     }
 
@@ -1455,7 +1455,7 @@ describe("t247 claim-sources sensor", () => {
     const result = run(dir);
     expect(result.pass).toBe(false);
     expect(result.findings).toContain(
-      "stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation",
+      'stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "X 2. [note]: /url"',
     );
   });
 
