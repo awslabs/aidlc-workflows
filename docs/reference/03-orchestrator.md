@@ -1002,7 +1002,14 @@ one is merged. Every step at a team home
 (the board, and a stage the home builds itself) carries `board_note`
 (`teamCommandsNote`, one builder), the commands for those two, sign-off, amend,
 `lead-sign-off on|off` and `release`, so the lead's word is
-recorded from whatever step the chat is at. At such a home `team-board` prints
+recorded from whatever step the chat is at. Every step at a teammate's own
+build of a Unit, a question's too, carries `board_note` (`buildCommandsNote`,
+one builder): until its push is made, `unit release <unit>`, which gives it
+back whatever question is open; while its code push is due, and where the
+clone of a repository it wrote has one remote that is not the plan's address
+for it and the push does not go there already (`pushForkRemotes`),
+`unit push --remote <repo>=<remote>`, on the push question as an addition to
+that choice's command and elsewhere with the message held for it. At such a home `team-board` prints
 the home's own board from the step's builders (`teamHomeClaims`,
 `unitBoardRows`): it fetches the claims and each pushed repo's integration
 branch, checks the merges without writing them, and shows the same text the
@@ -1045,7 +1052,7 @@ me again once refunds is in main."), or merged where the plan names none; the
 other Units in the same set are said pushed where that opens an early start
 ("once refunds is in main and checkout-ui is pushed"), and its own row says the
 lead builds it ("lee builds refunds; it's done once it's in main."). Once a Unit
-a build started early on is done, the build's step is `ask_type:
+a build started early on is done, and the build's own Unit is not, the build's step is `ask_type:
 unit-move-onto` once (and once more if the build was pushed since), naming the
 integration branch it merged into; its choice runs `unit rebase`, which in each
 repo the build started early in fetches that branch and moves the build onto it

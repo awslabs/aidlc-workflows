@@ -752,6 +752,7 @@ import {
   takeDayOf,
   GitWriteRefused,
   earlyBaseMerged,
+  pushForkRemotes,
   chatLatestMessage,
   latestOwnRow,
   mainMovedAsked,
@@ -2318,6 +2319,16 @@ function prepareEmission(directive: Directive): PreparedEmission {
   if (levelNote !== null) {
     const before = "board_note" in directive && typeof directive.board_note === "string" ? directive.board_note : "";
     const noted = { ...directive, board_note: [before, levelNote].filter(Boolean).join(" ") } as Directive;
+    if (Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
+  }
+  // At a Unit's build every step carries the build's own commands, so the
+  // person's word about it is carried out from whatever step the chat is at.
+  // Added on its own, so a step near the size limit keeps the notes above.
+  const buildNote = engineProjectDir && directive.kind !== "load-steering" && directive.kind !== "error" && !isReadOnlyEngineProbe()
+    ? buildCommandsNote(engineProjectDir, directive.kind === "ask" && directive.ask_type === "unit-push") : null;
+  if (buildNote !== null) {
+    const before = "board_note" in directive && typeof directive.board_note === "string" ? directive.board_note : "";
+    const noted = { ...directive, board_note: [before, buildNote].filter(Boolean).join(" ") } as Directive;
     if (Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
   }
   // Per-unit Construction beats: `unit` is attached by callers after the
@@ -5918,6 +5929,37 @@ function doneUnitRoute(unit: string | null): string {
   return "When the person asks to send a Unit already done back to its builder, or to build it again here, run " +
     `\`${aidlcToolInvocation("orchestrate")} next --stage code-generation --unit ${unit === null ? "<unit>" : shellArg(unit)}\`` +
     `${unit === null ? ", with the name of the Unit they mean," : ""} and follow what it returns.`;
+}
+
+// For the agent at a Unit's build: its way back until its push is made (after
+// it the plan holds the result, and giveBack would only set the build aside),
+// and, while the code push is due, the push to the person's fork where their
+// clone has one (pushForkRemotes). On the push question that is the choice's
+// own command with `--remote` added, which keeps its message, branch and merge
+// to finish; elsewhere the push with the message held for it.
+function buildCommandsNote(projectDir: string, pushQuestion: boolean): string | null {
+  // A record an earlier State Version wrote has no Unit build: no note, read as it is or brought up to date.
+  const state = stateFileAsItIs(projectDir);
+  const build = state === null ? null : unitBuildOf(state);
+  if (state === null || build === null) return null;
+  const unitTool = aidlcToolInvocation("unit");
+  const unit = build.unit;
+  const push = getField(state, UNIT_PUSH_FIELD)?.trim();
+  const giveBack = push === "pushed" ? null : `When the person says ${unit} is not theirs to build, or asks to give it back, ` +
+    "whatever question is open, that is no new work and no change to the plan: run " +
+    `\`${unitTool} release ${quoteCommandArgument(unit)}\`, say the line it prints, then stop.`;
+  const due = push !== "unsent" && unitPastCodeGeneration(state) !== null && unitPushToOffer(projectDir, state);
+  const forks = due ? pushForkRemotes(projectDir, state) : [];
+  // Quoted as the push question quotes its own `--remote` pairs.
+  const pairs = forks.length === 0 ? "" : shellArg(forks.join(","));
+  const held = pairs === "" || pushQuestion ? null : heldCommitMessage(projectDir, commitMessageFile(projectDir));
+  const fork = pairs === "" ? null : pushQuestion
+    ? `When they ask to push ${unit} to their fork, add \`--remote ${pairs}\` to the push choice's command (only the pairs ` +
+      "for the repositories they mean)."
+    : `When they ask to push ${unit} to their fork, run \`${unitTool} push --remote ${pairs}` +
+      `${held === null ? "" : ` --commit-message-file ${shellArg(held.file)}`}\` (only the pairs for the repositories they mean) ` +
+      "and say what it reports.";
+  return [giveBack, fork].filter(Boolean).join(" ") || null;
 }
 
 // For the agent at a team home: the commands for the lead's words about the

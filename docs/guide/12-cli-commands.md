@@ -1044,7 +1044,7 @@ words; Build and Test then runs on what is here.
 
 In a Unit's build that started early on another Unit's pushed branch, once
 that Unit is done at the lead's project the build asks once whether to move onto the
-branch it merged into. `rebase` does it in each repo the build started early
+branch it merged into, unless the build's own Unit is done there too. `rebase` does it in each repo the build started early
 in: it fetches that branch and moves only the build's own commits onto it, with
 your own git (a plain rebase where the repo merged the other Unit with its
 commits kept, a rebase from the head the build started on after a squash or a

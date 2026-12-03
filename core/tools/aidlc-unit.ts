@@ -14983,6 +14983,31 @@ function remotesNotAt(dir: string, planAddress: string): string[] {
     .filter((name) => !sameGitAddress(git(dir, ["remote", "get-url", name]).stdout.trim(), planAddress));
 }
 
+// The `--remote` pairs for pushing a Unit's build to the person's fork: each
+// repository its Code Generation wrote whose clone here has one remote that is
+// not the plan's address for it, where the push does not go there already. A
+// repository whose push remote is the person's to pick (pushRemotesToPick) has
+// its remotes named by the push question itself. Local reads only; none where
+// anything does not read.
+export function pushForkRemotes(pd: string, stateContent: string): string[] {
+  try {
+    const build = unitBuildOf(stateContent);
+    if (build === null) return [];
+    const manifest = readUnitSourceManifest(pd, "code-generation", build.unit);
+    if (!manifest.ok) return [];
+    const branch = unitBranchOf(stateContent, build.unit);
+    return [...unitWriteTargets(pd, manifest.manifest.writes)].flatMap(([repo, { dir }]) => {
+      const address = planEntryOf(pd, build, repo)?.address;
+      if (!address || !isGitRepoDir(dir)) return [];
+      const fork = forkRemoteOf(dir, address);
+      const goes = pushRemoteOf(dir, branch);
+      return fork === null || typeof goes !== "string" || goes === fork ? [] : [`${repo}=${fork}`];
+    });
+  } catch {
+    return [];
+  }
+}
+
 // For the agent, after a line asking for the person's fork: on an address,
 // that one remote added to their clone on their word, then the push to it.
 function forkRemoteWay(pd: string, repo: string, push: string): string {
@@ -16507,7 +16532,8 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     }
   }
   // A Unit it started early on that is now done is offered as the move onto
-  // the integration branch (earlyBaseMerged), not as a line.
+  // the integration branch (earlyBaseMerged, while the build's own Unit is
+  // not done), not as a line.
   // One that changed none of this Unit's repos left nothing here on its branch.
   for (const dep of buildEarlyOn(projectDir, build, mine)) {
     const theirs = claims.get(dep.unit)?.payload;
@@ -16647,8 +16673,8 @@ export function otherBuildsTurnedDown(
   return found;
 }
 
-// The Units this build started early on that are now done at the home, and
-// in each repo it started early in and is not on the integration branch yet,
+// The Units this build started early on that are now done at the home, while
+// its own Unit is not, and in each repo it started early in and is not on the integration branch yet,
 // the git that moves it there for the way that repo merged the Unit: after a
 // merge that kept its commits, a plain rebase; after a squash or a host's
 // rebase (new commits), only the build's own commits, from the head it
@@ -16675,7 +16701,7 @@ export function earlyBaseMerged(
   }
   const branch = unitBranchOf(stateContent, build.unit);
   const earlyOn = buildEarlyOn(projectDir, build, claims.get(build.unit));
-  if (earlyOn.length === 0 || takeStanding(projectDir, build).state === "aside") return [];
+  if (earlyOn.length === 0 || claims.get(build.unit)?.payload.done || takeStanding(projectDir, build).state === "aside") return [];
   return earlyOn.flatMap((dep) => {
     const theirs = claims.get(dep.unit)?.payload;
     if (!theirs?.done || skip(dep.unit)) return [];
