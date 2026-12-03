@@ -6725,6 +6725,12 @@ export function notesAloneForMain(projectDir: string): boolean {
   return skeletonCodeName(projectDir) === null && planWithTheTeams(projectDir);
 }
 
+// The lead's own work, at the lead's checkout, whose plan this computer keeps
+// no copy of: nobody can take a Unit of it yet, and the board's rows say so.
+export function planNotSharedHere(projectDir: string): boolean {
+  return !planMadeElsewhere(projectDir) && leadsOwnTeamWork(projectDir) && planUnitsKept(projectDir) === null;
+}
+
 // The lead's own work that teams build each Unit of (not a Unit's build).
 export function leadsOwnTeamWork(projectDir: string): boolean {
   try {

@@ -156,7 +156,9 @@ chosen asks once whether to share the plan, naming the code repository it goes t
 and each Unit's repositories: **Share the plan** runs `aidlc unit share
 --plan`, which puts the plan in that repository as a ref of its own, one push
 with your own git; nothing is added to a branch or to your files, and nothing
-is committed here. **Not now** leaves it until you say you want it shared. To
+is committed here. **Not now** leaves it until you say you want it shared;
+until then nobody can take a Unit, and the board shows each Unit not built
+here as waiting because the plan is not shared yet. To
 put it in another repository everyone who takes a Unit can read, say so: the share takes
 `--repo <name or address>`, and once the plan is shared it moves the plan
 there, leaving a note in the old repository that says where it went (its
