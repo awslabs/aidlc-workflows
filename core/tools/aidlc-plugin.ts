@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -19,7 +20,7 @@ import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabular
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
-import { personsCheckout } from "./aidlc-git.ts";
+import { gitCommonDirOf, personsCheckout } from "./aidlc-git.ts";
 import { gitCommonDirectory, gitMetadataDirectory } from "./aidlc-locks.ts";
 import {
   acquireAuditLock,
@@ -1301,24 +1302,9 @@ function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
 
 type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
 
-// The files the harness's install record names (`aidlc config` keeps it), or
-// null when there is none to read. A record of another schema is none, as
-// config reads it.
-function installRecordFiles(projectDir: string, harnessDir: string): string[] | null {
-  try {
-    const record = readJson(join(harnessDataDir(projectDir, harnessDir), "aidlc-manifest.json")) as {
-      schemaVersion?: unknown;
-      files?: unknown;
-    };
-    return record.schemaVersion === 1 && isPlainObject(record.files) ? Object.keys(record.files) : null;
-  } catch {
-    return null;
-  }
-}
-
-// A git worktree of the project's own repository: its .git file names a git
-// folder whose commondir file names the project's common git folder. An
-// unreadable .git pointer is no worktree.
+// A git worktree of the repository the project is in: its .git file names a
+// git folder whose commondir file names that repository's common git folder.
+// An unreadable .git pointer is no worktree.
 function gitWorktree(path: string, projectCommon: string): boolean {
   const gitDir = gitMetadataDirectory(path);
   const common = gitDir === null ? null : gitCommonDirectory(gitDir);
@@ -1332,19 +1318,19 @@ export function copyProjectSurfaces(
 ): SurfaceSnapshot {
   refuseLinkedOwnFolders(projectDir, harnessDir);
   mkdirSync(stagedProject, { recursive: true });
-  // A git checkout of the person's own (a Claude Code worktree, say) holds
-  // nothing a sync composes, so it stays out of the copy, and so out of the
-  // plan, however large it is. AI-DLC keeps its files in all of aidlc/, whose
-  // spaces a sync merges rules into, and wherever its install record names a
-  // file. With no install record, a worktree of the project's own repository
-  // is left out and every other checkout is copied.
-  const recorded = installRecordFiles(projectDir, harnessDir);
-  const projectGitDir = recorded === null ? gitMetadataDirectory(projectDir) : null;
-  const projectCommon = projectGitDir === null ? null : gitCommonDirectory(projectGitDir);
+  // A git worktree of the repository the project is in (a Claude Code
+  // worktree, say) holds nothing a sync composes, so it stays out of the copy,
+  // and so out of the plan, however large it is, whatever an install record
+  // names (the first config run on a copied tree records the files of one
+  // already there). Every other checkout is copied, and all of aidlc/, whose
+  // spaces a sync merges rules into. The repository is found from the project
+  // folder up, so a project in a subfolder of its repository tells its
+  // worktrees apart too.
+  const repository = gitCommonDirOf(projectDir);
+  const projectCommon = repository.ok && existsSync(repository.common) ? realpathSync(repository.common) : null;
   const aidlcHas = (path: string): boolean => {
     const rel = relative(projectDir, path).split(sep).join("/");
     if (rel === "aidlc" || rel.startsWith("aidlc/")) return true;
-    if (recorded !== null) return recorded.some((file) => file.startsWith(`${rel}/`));
     return projectCommon === null || !gitWorktree(path, projectCommon);
   };
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
