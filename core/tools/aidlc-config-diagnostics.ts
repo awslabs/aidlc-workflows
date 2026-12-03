@@ -4339,6 +4339,28 @@ function changedFrameworkFiles(
   return changed.sort();
 }
 
+// The first release that marks a record written from its own files as
+// shipped-only, by the version a release build writes into the record.
+const FIRST_MARKED_RECORD = "2.10.1-preview.20261003.2";
+
+// A record such a release wrote without the mark was written from the
+// project's own files, by a config line that only records an answer on a
+// copied tree, so it can name files of the person's own. An older record is
+// read as its release's. config's refresh and doctor share it; config's
+// baseline write in aidlc-init.ts sets the mark.
+export function recordReadProjectFiles(record: unknown): boolean {
+  if (typeof record !== "object" || record === null) return false;
+  const { shippedOnly, frameworkVersion } = record as { shippedOnly?: unknown; frameworkVersion?: unknown };
+  if (shippedOnly === true || typeof frameworkVersion !== "string" || !VERSION_ID.test(frameworkVersion)) return false;
+  try {
+    return compareVersions(frameworkVersion, FIRST_MARKED_RECORD) >= 0;
+  } catch {
+    return false;
+  }
+}
+
+const NO_RECORD_ROW = "AI-DLC files: not checked, no record of what AI-DLC wrote";
+
 export function frameworkFilesDoctorCheck(
   projectDir: string,
   harnessDirHint?: string,
@@ -4353,8 +4375,11 @@ export function frameworkFilesDoctorCheck(
     ));
   } catch {
     // The instruction row reports a missing or unreadable record.
-    return { pass: true, label: "AI-DLC files: not checked, no record of what AI-DLC wrote" };
+    return { pass: true, label: NO_RECORD_ROW };
   }
+  // Such a record says what the project held, not what AI-DLC wrote, and
+  // config keeps a file of the person's it names.
+  if (recordReadProjectFiles(baseline)) return { pass: true, label: NO_RECORD_ROW };
   const differ = changedFrameworkFiles(projectDir, selected.harnessDir, selected.harness, baseline);
   // An agent file Kiro upgraded for its 3.0 engine is not the person's change.
   const upgraded = differ.filter((rel) => kiroUpgradedAgentFile(projectDir, rel));

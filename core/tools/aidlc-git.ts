@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { gitCommonDirectory, gitMetadataDirectory } from "./aidlc-locks.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 
 export function gitSubmoduleNames(checkoutDir: string, platformArgs: readonly string[], commit?: string): Map<string, string> {
@@ -142,6 +143,28 @@ export function hasRealGitEntry(dir: string): boolean {
 // entry where AI-DLC keeps none of its files, as `aidlcHas` answers.
 export function personsCheckout(path: string, aidlcHas: (path: string) => boolean): boolean {
   return lstatSync(path).isDirectory() && hasRealGitEntry(path) && !aidlcHas(path);
+}
+
+// The git worktrees of the repository `dir` is in, as a test of a folder: its
+// .git file names a git folder whose commondir file names that repository's
+// common git folder. The repository is found from `dir` up, so a project in a
+// subfolder of its repository tells its worktrees apart too, and git runs
+// once, when a folder is first asked about. An unreadable .git pointer is no
+// worktree. `options` are the caller's, as for gitCommonDirOf.
+export function repositoryWorktrees(
+  dir: string,
+  options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
+): (path: string) => boolean {
+  let common: string | null | undefined;
+  return (path) => {
+    if (common === undefined) {
+      const repository = gitCommonDirOf(dir, options);
+      common = repository.ok && existsSync(repository.common) ? realpathSync(repository.common) : null;
+    }
+    const gitDir = common === null ? null : gitMetadataDirectory(path);
+    const own = gitDir === null ? null : gitCommonDirectory(gitDir);
+    return own !== null && own !== gitDir && own === common;
+  };
 }
 
 // Parse .gitmodules (ini-like) into submodule entries. Pure and exported for

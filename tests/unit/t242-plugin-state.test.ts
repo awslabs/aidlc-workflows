@@ -871,6 +871,18 @@ await Bun.file(${JSON.stringify(removed)}).delete();
     expect(config.status, `${config.stdout}${config.stderr}`).toBe(0);
   }
 
+  // A config run leaves a worktree of the project's repository out of the
+  // record. The record an earlier release's first config run on a copied tree
+  // wrote named the worktree's files, so it is written in here at their bytes.
+  function recordWorktreeFiles(project: string, tree: string): void {
+    const path = join(project, ".claude", "tools", "data", "aidlc-manifest.json");
+    const record = JSON.parse(readFileSync(path, "utf-8")) as { files: Record<string, string> };
+    for (const [rel, hash] of Object.entries(fileHashes(tree))) {
+      if (!rel.split("/").includes("node_modules")) record.files[`.claude/worktrees/example/${rel}`] = `sha256:${hash}`;
+    }
+    writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+  }
+
   // A copied project in a repository of its own. Set up, `aidlc config` has
   // written the install record a person's project has; not set up, it is a
   // copied tree no config run has recorded yet.
@@ -1016,8 +1028,9 @@ writeFileSync(${JSON.stringify(count)}, String(stagedFiles));
     expect(copied.has(".claude/skills/shared/README.md")).toBe(true);
 
     // An install record changes neither: one that names a file in the worktree
-    // (the first config run on a copied tree records one already there) still
-    // leaves it out, and the clone it names nothing in is still copied.
+    // (an earlier release's first config run on a copied tree recorded one
+    // already there) still leaves it out, and the clone it names nothing in is
+    // still copied.
     record(project, ".claude", [".claude/worktrees/real/README.md"]);
     const recorded = copyProjectSurfaces(project, temp("aidlc-plugin-stage-"), ".claude");
     expect(trees(recorded, ".claude/worktrees/")).toEqual([]);
@@ -1056,8 +1069,8 @@ writeFileSync(${JSON.stringify(count)}, String(stagedFiles));
     await expectSyncLeavesWorktreeOut(project, tree);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // The first config run on a copied tree that meets a worktree already there
-  // records its files in the install record.
+  // The first config run on a copied tree that met a worktree already there
+  // recorded its files in the install record.
   test("sync leaves out a worktree of the project's own repository that the first config run on a copied tree recorded", async () => {
     const project = installedProject();
     gitRepository(project);
@@ -1065,6 +1078,7 @@ writeFileSync(${JSON.stringify(count)}, String(stagedFiles));
     git(project, ["commit", "-q", "-m", "copied in"]);
     const tree = claudeWorktree(project);
     setUpWithConfig(project);
+    recordWorktreeFiles(project, tree);
     const manifest = JSON.parse(readFileSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"), "utf-8")) as {
       files: Record<string, string>;
     };
@@ -1088,6 +1102,7 @@ writeFileSync(${JSON.stringify(count)}, String(stagedFiles));
     const tree = claudeWorktree(project);
     if (setUp) {
       setUpWithConfig(project);
+      recordWorktreeFiles(project, tree);
       const manifest = JSON.parse(readFileSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"), "utf-8")) as {
         files: Record<string, string>;
       };

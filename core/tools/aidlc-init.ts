@@ -393,6 +393,7 @@ import {
   readPluginSelection,
   readConfigDiagnosticRecords,
   reconcileProviderActions,
+  recordReadProjectFiles,
   refreshedTablesRel,
   runtimeFixesNeeded,
   runtimeIssues,
@@ -412,7 +413,7 @@ import {
   type RuntimeRecord,
   type TrustRecord,
 } from "./aidlc-config-diagnostics.ts";
-import { gitCommonDirOf, personsCheckout } from "./aidlc-git.ts";
+import { gitCommonDirOf, personsCheckout, repositoryWorktrees } from "./aidlc-git.ts";
 import { committedRecordIgnoreConflicts, untrackedSetupLine } from "./aidlc-gitignore.ts";
 import { deepFolder } from "./aidlc-folder-depth.ts";
 import {
@@ -4953,11 +4954,8 @@ function planProjectSettingsMutation(
   const gitignorePath = join(projectDir, ".gitignore");
   const gitignore = regularFile(gitignorePath) ? readFileSync(gitignorePath, "utf-8") : "";
   if (gitignore.split(/\r?\n/).includes(LOCAL_SETTINGS_FILE)) return null;
-  // This project's own clone: git's repository-redirect variables would point
-  // the lookup at another one. A linked worktree's list is in the shared dir.
-  const env = { ...process.env };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
-  const located = gitCommonDirOf(projectDir, { env, timeout: 10_000 });
+  // This project's own clone. A linked worktree's list is in the shared dir.
+  const located = gitCommonDirOf(projectDir, { env: ownCloneGitEnv(), timeout: 10_000 });
   if (!located.ok) return null;
   const exclude = join(located.common, "info", "exclude");
   if (regularFile(exclude) && readFileSync(exclude, "utf-8").split(/\r?\n/).includes(LOCAL_SETTINGS_FILE)) {
@@ -8323,14 +8321,23 @@ function unreadableProjectPath(error: unknown, projectDir: string): string | nul
   }
 }
 
-// The files an install record names, or null when there is none to read.
-function recordedFiles(path: string): string[] | null {
+// The install record, or null when there is none to read.
+function installRecordAt(path: string): Baseline | null {
   try {
     const record = readBaseline(path);
-    return record ? Object.keys(record.files) : null;
+    return record && isRecord(record.files) ? record : null;
   } catch {
     return null;
   }
+}
+
+// The environment for a git call about this project's own clone: git's
+// repository-redirect variables (set inside a git hook, say) would point it at
+// another one.
+function ownCloneGitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
+  return env;
 }
 
 function assertNoProjectLinks(
@@ -8403,13 +8410,21 @@ function copiedProjectSource(
   validateProjectionDescriptor(projectDir, stamp, descriptor, {
     allowMissingRootIntegrations: true,
   });
-  // AI-DLC's own files are the ones the install record names; with no record
-  // to read, every checkout is read as it was.
-  const recorded = recordedFiles(join(dataDir, "aidlc-manifest.json"));
+  // AI-DLC's own files are the ones the install record names, and with no
+  // record every checkout is read as it was, but for a worktree of the
+  // project's own repository: never release content, it is the person's
+  // whatever a record read from the project's files names. An older record is
+  // read as it is, since planManagedFiles would remove what it names that is
+  // left out here.
+  const record = installRecordAt(join(dataDir, "aidlc-manifest.json"));
+  const recorded = record === null ? null : Object.keys(record.files);
+  const worktree = record === null || recordReadProjectFiles(record)
+    ? repositoryWorktrees(projectDir, { env: ownCloneGitEnv(), timeout: 10_000 })
+    : () => false;
   const passedOver = (rel: string): boolean =>
     hostToolPath(rel) ||
-    (recorded !== null &&
-      personsCheckout(join(projectDir, rel), () => recorded.some((file) => file.startsWith(`${rel}/`))));
+    personsCheckout(join(projectDir, rel), (path) =>
+      !worktree(path) && (recorded === null || recorded.some((file) => file.startsWith(`${rel}/`))));
   for (const directory of descriptor.managedDirectories) {
     assertProjectionPathHasNoSymlinks(projectDir, directory);
     const source = join(projectDir, directory);
@@ -10549,6 +10564,10 @@ function planManagedFiles(
       });
     }
   }
+  // A record read from the project's own files can name the person's: a file
+  // this release does not ship stays, unlisted and unasked, --force or not,
+  // unless its bytes are ones a release shipped there.
+  const readProjectFiles = recordReadProjectFiles(prior);
   for (const [rel, priorHash] of Object.entries(prior?.files ?? {})) {
     // An earlier manifest may have taken over a host tool's own files; they
     // stay the tool's.
@@ -10560,6 +10579,7 @@ function planManagedFiles(
     ) continue;
     const target = join(projectDir, rel);
     if (!pathPresent(target)) continue;
+    if (readProjectFiles && !copyEraOwnFile(descriptor, rel, target)) continue;
     // An agent file Kiro upgraded from the one AI-DLC wrote, untouched since,
     // goes with the rest; its backups stay (kiroBackupsKeptNote).
     const regular = regularFile(target);
@@ -10664,8 +10684,7 @@ function retiredFilesReport(
 
 // The way back is named only when it works: git tracks every removed file.
 function gitTracksEvery(projectDir: string, paths: readonly string[]): boolean {
-  const env = { ...process.env };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
+  const env = ownCloneGitEnv();
   // One pathspec per top-level entry keeps the command line short.
   const tops = [...new Set(paths.map((path) => path.split("/")[0]))];
   const listed = spawnSync(
@@ -14709,6 +14728,8 @@ export async function main(
       harnessDir: stamp.harnessDir,
       mcpMode,
       files,
+      // A record without the mark is read as one taken from the project's own
+      // files (recordReadProjectFiles in aidlc-config-diagnostics.ts).
       ...(!selected.projectProjection || prior?.shippedOnly ? { shippedOnly: true as const } : {}),
       entries: prepared.entries,
       rootContributions,
