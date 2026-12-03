@@ -1169,6 +1169,7 @@ const HOST_LABELS: Readonly<Record<string, string>> = {
   codex: "Codex CLI",
   copilot: "GitHub Copilot",
   cursor: "Cursor",
+  hermes: "Hermes Agent",
   kiro: "Kiro CLI",
   "kiro-ide": "Kiro",
   opencode: "opencode",

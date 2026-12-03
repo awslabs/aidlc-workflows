@@ -45,6 +45,7 @@ export type ModelHarness =
   | "codex"
   | "copilot"
   | "cursor"
+  | "hermes"
   | "kiro"
   | "kiro-ide"
   | "opencode";
@@ -168,6 +169,13 @@ export const HARNESS_HONESTY = Object.freeze({
     message:
       "GitHub Copilot runs every agent on the model you choose in its model picker (/model in the Copilot CLI), so a model or effort set here is kept for other tools and changes nothing in GitHub Copilot.",
   }),
+  hermes: Object.freeze({
+    model: false,
+    effort: false,
+    groupEffort: false,
+    message:
+      "Hermes Agent runs every agent on the model you choose in its model picker, so a model or effort set here is kept for other tools and changes nothing in Hermes Agent.",
+  }),
 });
 
 type HarnessHonesty = {
@@ -213,6 +221,7 @@ export const HARNESS_PRODUCT_NAMES: Readonly<Record<ModelHarness, string>> = Obj
   codex: "Codex CLI",
   copilot: "GitHub Copilot",
   cursor: "Cursor",
+  hermes: "Hermes Agent",
   kiro: "Kiro CLI",
   "kiro-ide": "Kiro",
   opencode: "opencode",
