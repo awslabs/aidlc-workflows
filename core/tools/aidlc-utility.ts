@@ -185,7 +185,9 @@ import {
   insideGitRepository,
   instructionFileDoctorCheck,
   openCodeGlobalShortFormNote,
+  runtimeCommandFiles,
   runtimeDoctorChecks,
+  runtimeRequirements,
   workspaceShellRefreshCommand,
 } from "./aidlc-config-diagnostics.ts";
 import {
@@ -4588,18 +4590,30 @@ export async function collectDoctorReport(
         );
       }
       const nativeTrustReady = legacy.length === 0 && nativeHooks && nativePermission;
-      results.push({
-        pass: nativeTrustReady,
-        label: nativeTrustReady
-          ? "Native command trust: host hooks and permission entries select the installed `aidlc` command" +
-            (everyBashAllowed ? "; your Claude Code settings also allow every Bash command without asking (`Bash` in .claude/settings.json)" : "")
-          : `Native command trust is incomplete: ${legacy.length} Bun-shaped entr${
-            legacy.length === 1 ? "y" : "ies"
-          }, native hooks ${nativeHooks ? "present" : "missing"}, native permission/trust ${
-            nativePermission ? "present" : "missing"
-          }`,
-        fix: `refresh the project with \`${aidlcInvocation()} config\``,
-      });
+      // A project the copy channel set up runs AI-DLC on Bun by design, so its
+      // entries are Bun-shaped on purpose: this row is for one that runs on the
+      // installed command. A dropped plugin's own registration runs on either,
+      // so it is left out here as it is from the files above.
+      const pluginOwned = new Set(
+        droppedPluginRegistrations(projectDir, currentHarnessDir).map((rel) => join(projectDir, rel)),
+      );
+      const runsOn = runtimeRequirements(
+        runtimeCommandFiles(projectDir, currentHarnessDir).filter((file) => !pluginOwned.has(file)),
+      );
+      if (runsOn.aidlc || !runsOn.bun) {
+        results.push({
+          pass: nativeTrustReady,
+          label: nativeTrustReady
+            ? "Native command trust: host hooks and permission entries select the installed `aidlc` command" +
+              (everyBashAllowed ? "; your Claude Code settings also allow every Bash command without asking (`Bash` in .claude/settings.json)" : "")
+            : `Native command trust is incomplete: ${legacy.length} Bun-shaped entr${
+              legacy.length === 1 ? "y" : "ies"
+            }, native hooks ${nativeHooks ? "present" : "missing"}, native permission/trust ${
+              nativePermission ? "present" : "missing"
+            }`,
+          fix: `refresh the project with \`${aidlcInvocation()} config\``,
+        });
+      }
     }
   } else {
     results.push({
