@@ -1092,14 +1092,20 @@ closed.
 **The plan and the records.** When the host takes no direct push to main, the
 lead's share says so once, with the host's words: "origin takes no direct push
 to main (<host words>), so the plan is not shared yet." When the plan is
-already shared with the teams, the line says so instead: "The plan is shared in
-`<repo>`, and this workspace's origin takes no direct push to main
-(`<host words>`), so AI-DLC's notes on the work are not in main yet.", and the
-offer puts those notes on their own branch. The next step offers
-once to put the plan on its own branch and push that, as **Share by pull
-request** does; until the plan is in main, each look and status say where it
-waits in place of the board. Once it is in main, AI-DLC offers once to switch
-you back to main (`aidlc unit share --back`): it brings your main level with
+already shared with the teams and no Unit's code is built here, the line says so
+instead: "The plan is shared in `<repo>`, and this workspace's origin takes no
+direct push to main (`<host words>`), so AI-DLC's notes on the work are not in
+main yet.", and the next step offers once to put those notes on their own
+branch; while that branch waits for its pull request you see the board as
+usual. Where the plan reaches the teams without going through main (the share
+question says "I'd put it in `<repo>`"), no Unit's code is built here and the
+plan is not shared yet, the next step asks whether to share the plan instead,
+and the offer to put AI-DLC's notes on the work on their own branch comes once
+it is shared. Otherwise the next step offers once to put the plan on its own
+branch and push that, as **Share by pull request** does; until the plan is in
+main, each look and status say where it waits in place of the board. Once the
+plan or the notes are in main, AI-DLC offers once to switch you back to main
+(`aidlc unit share --back`): it brings your main level with
 origin's and keeps your own changes, or says git's reason and you stay where you are.
 A lead working on another branch is asked once whether to commit the plan
 there, so they can push it on a branch and get it merged their usual way;

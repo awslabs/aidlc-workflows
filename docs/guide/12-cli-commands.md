@@ -1216,12 +1216,15 @@ takes no direct push to the branch (a host's rule), it says so in the host's
 words and exits 0 with `"shared": false`, and the next step offers once to put
 the plan on its own branch (when the plan is already shared with the teams, the
 line says so and the offer puts AI-DLC's notes on the work on their own branch
-instead). Otherwise, pull the branch, then share again.
+instead; with `Home Location` recorded, no Unit's code built here and the plan
+not shared yet, the next step asks whether to share the plan, and the offer for
+those notes comes once it is shared). Otherwise, pull the branch, then share
+again.
 `--branch` puts the share's own commit on a branch of its own,
 `aidlc-plan-<work>` (`-2`, `-3` when taken), pushes it with its upstream and
 passes on the host's link to open the pull request; only then does the checkout
 go onto it and the integration branch go back where it was. A branch the host
-refuses too changes nothing. `--back`, once the plan is in the integration
+refuses too changes nothing. `--back`, once that commit is in the integration
 branch, brings that branch level with the remote's (fast-forward only) and
 switches to it; when git refuses, it says git's reason and the checkout stays where it is. A checkout on another branch
 commits the plan (aidlc/) there and pushes nothing, says it is not on the
