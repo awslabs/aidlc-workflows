@@ -587,6 +587,7 @@ import {
   PLAN_NAME_PATTERN,
   savedScopeNameRefusal,
   extractMarkdownSection,
+  markdownBlocks,
   validateUnitName,
   resolveStageAnswerMode,
   editedReviewNotice,
@@ -18173,7 +18174,8 @@ function applyGateOnlyShape(
     // stays whole.
     const narration = [
       elsewhere ? FINISHED_IN_OTHER_CHAT : null, line, practicesRulesGateLine(projectDir, gateNode),
-      practicesBranchGateLine(projectDir, gateNode), leftOutNotice(projectDir, gateNode, unit),
+      practicesBranchGateLine(projectDir, gateNode), deliveryBoltOrderGateLine(projectDir, gateNode.slug, stateContent),
+      leftOutNotice(projectDir, gateNode, unit),
       unitsWithoutInputsNotice(projectDir, gateNode, unit),
       broughtFilesGateLine(projectDir, gateNode, stateContent, directive.unit_gate ? unit : null),
       failedCheckNotices(projectDir, gateNode, unit).join(" "),
@@ -25597,6 +25599,52 @@ function practicesDraftRuleFormProblem(pd: string): string | null {
   );
 }
 
+function deliveryBoltOrderGateLine(pd: string, slug: string, state: string | null): string | null {
+  if (slug !== "delivery-planning" || !state || readConstructionIteration(state) !== "unit-major" ||
+    getField(state, "Construction Execution") === "swarm" || isTeamUnitOwnership(state)) return null;
+  const prefix = engineRelativeRecordDir(pd);
+  const dag = resolveBoltDag(pd);
+  if (prefix === null || dag.state !== "ok" || dag.units.length < 2) return null;
+
+  let plan: string;
+  try {
+    plan = readFileSync(join(pd, prefix, "inception", "delivery-planning", "bolt-plan.md"), "utf-8");
+  } catch {
+    return null;
+  }
+  const lines = plan.split(/\r?\n/);
+  const blocks = markdownBlocks(plan).lines;
+  const headers = lines.flatMap((line, index) =>
+    blocks[index]?.kind === "table" && blocks[index].containers.length === 0 &&
+    /^\|\s*Bolt\s*\|\s*Units\s*\|$/.test(line.trim()) ? [index] : []);
+  if (headers.length !== 1) return null;
+
+  // Only compare a complete membership table. The order within a Bolt is unspecified.
+  const start = headers[0];
+  const rank = new Map<string, number>();
+  const units = new Set(dag.units);
+  for (let row = start + 2; blocks[row]?.block === blocks[start].block; row++) {
+    const cells = /^\s*\|([^|]+)\|([^|]+)\|\s*$/.exec(lines[row]);
+    if (!cells) return null;
+    for (const cell of cells[2].split(",")) {
+      const unit = cell.trim().replace(/^`([^`]+)`$/, "$1");
+      if (!units.has(unit) || rank.has(unit)) return null;
+      rank.set(unit, row);
+    }
+  }
+  if (rank.size !== units.size) return null;
+
+  const actual = dag.batches.flat();
+  for (let i = 1; i < actual.length; i++) {
+    const before = actual[i - 1];
+    const after = actual[i];
+    if (rank.get(before)! > rank.get(after)!) {
+      return `The Bolt plan puts ${after} before ${before}, but Construction builds ${before} before ${after} when one person builds the Units. Return to Units Generation to change the dependencies if that order matters.`;
+    }
+  }
+  return null;
+}
+
 // The rules Approve at Practices Discovery adds to the project's rules, said
 // with the gate from the reading practices-promote writes them from; said too
 // when it adds none, so a summary that counts rules the draft does not hold as
@@ -27559,7 +27607,8 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         // whole), and the change lines stay what changed.
         const checks = failedCheckReport(pd, node, unit);
         const narration = [
-          line, practicesRulesGateLine(pd, node), practicesBranchGateLine(pd, node), leftOutNotice(pd, node, unit),
+          line, practicesRulesGateLine(pd, node), practicesBranchGateLine(pd, node),
+          deliveryBoltOrderGateLine(pd, slug, gateState), leftOutNotice(pd, node, unit),
           unitsWithoutInputsNotice(pd, node, unit),
           broughtFilesGateLine(pd, node, gateState), checks.lines.join(" "),
         ].filter(Boolean).join("\n");
