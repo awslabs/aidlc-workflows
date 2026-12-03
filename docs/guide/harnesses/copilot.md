@@ -277,6 +277,7 @@ then use the ignored local `dist/copilot/` output.
   one before it runs:
   - commands that throw away or merge your work: `engine worktree discard`,
     `purge`, and `merge`, `unit land`, `engine intent archive`,
+    `engine intent delete`,
     `engine swarm finalize`, and `engine bolt abort` (with or without
     `--discard`, since aborting a Bolt needs your consent);
   - commands that change which stages, gates, or reviews you see:

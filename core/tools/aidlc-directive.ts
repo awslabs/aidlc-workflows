@@ -794,6 +794,15 @@ export interface LeadPlanChangeAskDirective extends AskDirectiveBase {
   choices: AskChoice[];
 }
 
+// Deleting archived work would lose something for good, or leave the team's
+// plan open: Delete it, whose command comes back to the engine bound to what was
+// shown, or Not now, which runs nothing.
+export interface IntentDeleteAskDirective extends AskDirectiveBase {
+  ask_type: "intent-delete";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
 // In team-owned Construction on the workspace's own repository, a hand-over
 // between people put as one question at the moment it is due: share the plan
 // with the teams, take a Unit in another clone, publish a finished Unit, review
@@ -1029,6 +1038,7 @@ export type AskDirective =
   | UnitsReposAskDirective
   | UnitPlanChangeAskDirective
   | LeadPlanChangeAskDirective
+  | IntentDeleteAskDirective
   | TeamHandoverAskDirective
   | ReposManifestAskDirective
   | UnitTakeAskDirective
@@ -1909,7 +1919,7 @@ export function ceremonyNote(state: "on" | "off", questionsOnly = false): string
 // the numbers: a reply of "2" is read against this order, and the agent
 // renders nothing of its own. One builder, so every question has one shape.
 // Engine questions answered by running the picked choice's command.
-const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change"]);
+const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
 
 export interface AskChoice {
   label: string;
@@ -2084,6 +2094,9 @@ export function withAgentNotes<T extends object>(
       ? `${questionNote(invocation, choices?.length === 1)} ${TAKE_SPACE_NOTE}${carryOnNote(d.carry_on as CarryOnCommand[] | undefined)}`
       : typeof d.commit_message_file === "string"
       ? `${questionNote(invocation, choices?.length === 1)} ${commitMessageNote(d.ask_type === "unit-push" ? "push choice" : "choice")}`
+      : d.ask_type === "intent-delete"
+      ? "When their reply picks Delete it (its number, its words, or their own words for it), run its command and act on the step it returns. " +
+        "When it picks Not now, say that nothing was deleted, and stop: run nothing, and do not run `next`."
       : d.ask_type === "unit-signoff"
       ? questionNote(invocation, choices?.length === 1) + " Their words sign it off: when they do, write them, as they typed them, to the file signoff_command names with your file tool, never a shell, and run it; anything else leaves it waiting."
       : questionNote(invocation, choices?.length === 1);

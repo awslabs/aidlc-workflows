@@ -52,6 +52,7 @@ A workflow's `Running` state persists across Claude Code sessions. You start a w
 | `Running -> Completed` | Final stage outcome reported through `aidlc-orchestrate.ts report` | `tools/aidlc-state.ts` (internal emitter) |
 | `Running -> Archived`, `Completed -> Archived` | `aidlc-utility intent archive <name>` (human decision; refused only for claimed team Units of work on the workspace's own repository; team work whose plan is shared archives, and its plan says closed) | `tools/aidlc-utility.ts` |
 | `Archived -> Running`, `Archived -> Completed` | `aidlc-utility intent unarchive <name>` (back to the status recorded in `Archived From`) | `tools/aidlc-utility.ts` |
+| `Archived -> [deleted]` | `aidlc-utility intent delete <name>` (human decision; the engine asks once first when something would be lost for good) | `tools/aidlc-utility.ts` |
 | `Completed -> Running` | `aidlc-jump execute` (a redo or backward jump the person asked for on finished work) and `aidlc-jump reopen` (a Unit's step on work whose walk ended on it or a later stage of its phase): the work runs again on the target, the registry row goes back to `in-flight` (finishing again marks it `complete`), and `doctor` reads the later `STAGE_STARTED` or reopen rows as a reopened run, not drift | `tools/aidlc-jump.ts` |
 | `Completed -> Running` | `aidlc-utility scope-change` to a scope that runs a stage after the last one: the work reopens at that stage (`[-]`, one `STAGE_STARTED`, the registry row `in-flight`), past any stage skipped with the switch (`--skip`, off the plan with one `RECOMPOSED` row); `doctor` reads a `WORKFLOW_COMPLETED` followed by a later `STAGE_STARTED` as a reopened run, not drift | `tools/aidlc-utility.ts` |
 
@@ -858,7 +859,7 @@ Session hooks check for the active intent's `aidlc-state.md` (under `aidlc/space
 
 ## Audit event taxonomy
 
-**144 events**, grouped below into 20 categories (the canonical `audit-format.md` registry splits the same 144 into 27 - the grouping is presentational, the event set is the invariant). Each event's permitted tool or hook emitters are listed below. `GUARD_POLICY_SET` has distinct mutation and effective-memory-observation paths; neither duplicates the other's emission. Events pre-registered for an upcoming release have an Emitter cell reading `Reserved (v0.4.0 PR N)`, `Reserved (v0.5.0 PR N)`, or `Reserved (v0.6.0 PR N)`, and a retired event name that is still read but never written reads `Reserved (retired name)`; both are skipped by the drift test's forward check. The drift test `tests/integration/t48-audit-event-emitters.test.ts` enforces forward/reverse/tertiary/pairing/MD-MD consistency between this chapter's tables and the code.
+**145 events**, grouped below into 20 categories (the canonical `audit-format.md` registry splits the same 145 into 27 - the grouping is presentational, the event set is the invariant). Each event's permitted tool or hook emitters are listed below. `GUARD_POLICY_SET` has distinct mutation and effective-memory-observation paths; neither duplicates the other's emission. Events pre-registered for an upcoming release have an Emitter cell reading `Reserved (v0.4.0 PR N)`, `Reserved (v0.5.0 PR N)`, or `Reserved (v0.6.0 PR N)`, and a retired event name that is still read but never written reads `Reserved (retired name)`; both are skipped by the drift test's forward check. The drift test `tests/integration/t48-audit-event-emitters.test.ts` enforces forward/reverse/tertiary/pairing/MD-MD consistency between this chapter's tables and the code.
 
 ### Workflow lifecycle
 
@@ -873,6 +874,7 @@ Session hooks check for the active intent's `aidlc-state.md` (under `aidlc/space
 | `STATE_UPGRADED` | `tools/aidlc-state-upgrade.ts` | the engine's state read - a record an earlier State Version wrote (7, from 2.1.x to 2.3.0) brought up to the current one in place: renamed stages, their record folders, the state as it was kept beside it |
 | `INTENT_REPOS_CHANGED` | `tools/aidlc-utility.ts` | `intent add-repo <name>` / `intent remove-repo <name>` / `intent set-repos <name,...>` (`Added` and `Removed` list every name, `Named` says the set is the person's) - a repo added to or removed from a piece of work, at any stage (work that records none only before Construction) (an add may carry `Cloned From`, `Listed At` (the folder `--path` wrote into `repos.json`), `Reason`, `Person Words` and `Source Baseline Addition`; a clone of a repo the work already records is `Cloned` with no `Added`); written to that intent's own shard |
 | `INTENT_CHECKOUTS_CHANGED` | `tools/aidlc-utility.ts` | `intent add-checkout <path>` / `intent remove-checkout <path>` - a checkout recorded for the work's review, or taken out again; written to that intent's own shard |
+| `INTENT_DELETED` | `tools/aidlc-utility.ts` | `intent delete <name>` - archived work taken out of the project; written first to the space's own shard, carrying the work's registry row |
 
 ### Phase lifecycle
 

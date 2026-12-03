@@ -1161,6 +1161,11 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
+`intent delete <name>` (Branch 1b, `deleteStep`) runs the delete handler's read-only look (`aidlc-utility intent
+delete <name> --dry-run`): nothing that would be lost for good runs the delete; otherwise the step is `ask_type:
+intent-delete`, whose Delete it comes back through `next` bound to what was shown (`--expect-shown`), so a changed
+fact is said and asked again, and whose Not now runs nothing; a typed `--yes` skips it, and any other word after the
+name goes to the agent.
 A change on the plan the lead's checkout did not write (`planChangeAt`) makes the home's step `ask_type:
 lead-plan-change` once per tip, with Not now, which runs nothing: its answer counts (`engineAskAnswered`), an
 unattended run puts none, and `planEndsOwed` asks it once at the plan's end, by its mark. While it waits, the

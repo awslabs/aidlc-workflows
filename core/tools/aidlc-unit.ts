@@ -11489,6 +11489,57 @@ export function archivesWithSharedPlan(projectDir: string, work: { space: string
   return withWorkPinned({ space: work.space, intent: work.dirName }, () => ledSharedPlan(pd, work) !== null);
 }
 
+// A team's Units of that work as this computer last read them under way, which
+// of them are the lead's own builds here, and why none could be read. Called
+// with the work pinned (stateHere reads it).
+function unitsUnderWayHere(
+  pd: string,
+  work: { space: string; dirName: string; uuid: string },
+  dependencyBody: string,
+): { underWay: UnitClaimView[]; own: Set<string>; unread: string | null } {
+  const state = stateHere(pd) ?? "";
+  const identity = { space: work.space, intentUuid: work.uuid, intentId8: idSuffix(work.uuid) };
+  let underWay: UnitClaimView[] = [];
+  let unread: string | null = null;
+  try {
+    const overview = localUnitClaimOverviewForIntent(pd, { space: work.space, intentUuid: work.uuid, stateContent: state, dependencyBody });
+    underWay = overview.claimed.flatMap((entry) => overview.claims.get(entry.unit) ?? []);
+  } catch (cause) {
+    // What this computer read of them before, where it has it.
+    try {
+      underWay = [...cachedClaimsForIdentity(pd, identity, true).values()].filter((claim) => claim.status === "claimed" && claim.payload.done !== true);
+    } catch {
+      // None read before either.
+    }
+    if (underWay.length === 0) unread = errorMessage(cause).trim().replace(/[.!?]+$/, "");
+  }
+  // The lead's own: a Unit its walk builds here, or one this person took and builds in this workspace.
+  const own = leadsOwnClaims(pd, state, new Map(underWay.map((claim) => [claim.unit, claim])));
+  for (const claim of underWay) if (claimIsMine(pd, claim) && findUnitBuild(pd, work.uuid, claim.unit) !== null) own.add(claim.unit);
+  return { underWay, own, unread };
+}
+
+// For a deletion's line: the Units of the work under way with someone else, and
+// who has each, as this computer last read them.
+export function othersUnitsUnderWay(
+  projectDir: string,
+  work: { space: string; dirName: string; uuid: string },
+  dependencyBody: string,
+): Array<{ unit: string; by: string }> {
+  const pd = resolveProjectDir(projectDir);
+  return withWorkPinned({ space: work.space, intent: work.dirName }, () => {
+    const { underWay, own } = unitsUnderWayHere(pd, work, dependencyBody);
+    return underWay.filter((claim) => !own.has(claim.unit)).map((claim) => ({ unit: claim.unit, by: builderOf(claim) }));
+  });
+}
+
+// Whether this checkout's copy of a team's plan says closed, and its repository;
+// null when it keeps no copy.
+export function keptPlanClosed(projectDir: string, id8: string): { closed: boolean; repo: string } | null {
+  const kept = keptPlan(resolveProjectDir(projectDir), id8);
+  return kept === null ? null : { closed: kept.plan.closed !== undefined, repo: kept.plan.plan_repo.name };
+}
+
 // The archive's lines for that work, after its own: what the end write wrote,
 // then, where this computer last read a team's Unit of it as under way, each
 // Unit and who has it, and whether the plan says closed yet. Nothing is asked.
@@ -11497,25 +11548,8 @@ export function archiveEndLines(projectDir: string, work: { space: string; dirNa
   const end = planEndNow(pd, work, true);
   return withWorkPinned({ space: work.space, intent: work.dirName }, () => {
     const lines = end !== null && "line" in end ? [end.line] : [];
-    const state = stateHere(pd) ?? "";
     const identity = { space: work.space, intentUuid: work.uuid, intentId8: idSuffix(work.uuid) };
-    let underWay: UnitClaimView[] = [];
-    let unread: string | null = null;
-    try {
-      const overview = localUnitClaimOverviewForIntent(pd, { space: work.space, intentUuid: work.uuid, stateContent: state, dependencyBody });
-      underWay = overview.claimed.flatMap((entry) => overview.claims.get(entry.unit) ?? []);
-    } catch (cause) {
-      // What this computer read of them before, where it has it.
-      try {
-        underWay = [...cachedClaimsForIdentity(pd, identity, true).values()].filter((claim) => claim.status === "claimed" && claim.payload.done !== true);
-      } catch {
-        // None read before either.
-      }
-      if (underWay.length === 0) unread = errorMessage(cause).trim().replace(/[.!?]+$/, "");
-    }
-    // The lead's own: a Unit its walk builds here, or one this person took and builds in this workspace.
-    const own = leadsOwnClaims(pd, state, new Map(underWay.map((claim) => [claim.unit, claim])));
-    for (const claim of underWay) if (claimIsMine(pd, claim) && findUnitBuild(pd, work.uuid, claim.unit) !== null) own.add(claim.unit);
+    const { underWay, own, unread } = unitsUnderWayHere(pd, work, dependencyBody);
     if (unread === null && underWay.every((claim) => own.has(claim.unit))) return lines;
     const waits = end !== null && "change" in end ? end.change.changes.length : null;
     const why = end !== null && "unsent" in end && end.unsent !== null ? ` (${end.unsent.trim().replace(/[.!?]+$/, "")})` : "";
