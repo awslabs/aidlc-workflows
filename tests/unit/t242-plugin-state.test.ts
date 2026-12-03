@@ -775,6 +775,47 @@ describe("t242 transactional sync and ownership-safe prune", () => {
     expect(second.operations).toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("a sync leaves the stop listeners of its process as they were, whether it composes or fails", async () => {
+    const stops = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const listeners = () => stops.map((stop) => process.listenerCount(stop));
+    const before = listeners();
+    withClaudeFixture(TEST_PRO);
+    expect((await syncPlugins(installedProject(), [], ".claude")).synced).toEqual(["test-pro"]);
+    expect(listeners()).toEqual(before);
+
+    const failing = temp("aidlc-plugin-failing-compose-");
+    cpSync(TEST_PRO, failing, { recursive: true });
+    writeFileSync(join(failing, "hooks", "compose.ts"), 'process.stderr.write("compose broke\\n");\nprocess.exit(1);\n');
+    withClaudeFixture(failing);
+    await expect(syncPlugins(installedProject(), [], ".claude")).rejects.toThrow("compose broke");
+    expect(listeners()).toEqual(before);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A compose that runs inside the sync, as the installed aidlc command runs
+  // it, counts the listeners while the sync stages: one more for each stop
+  // where stops are held, none on Windows.
+  test("a sync holds one listener for each stop while it stages, and none on Windows", async () => {
+    const stops = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const listeners = () => stops.map((stop) => process.listenerCount(stop));
+    const before = listeners();
+    const plugin = temp("aidlc-plugin-counting-compose-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    const counted = join(temp("aidlc-plugin-counted-"), "listeners.json");
+    writeFileSync(join(plugin, "hooks", "compose.ts"), [
+      'import { writeFileSync } from "node:fs";',
+      "export function compose(): void {",
+      `  writeFileSync(${JSON.stringify(counted)}, JSON.stringify(${JSON.stringify(stops)}.map((stop) => process.listenerCount(stop))));`,
+      "}",
+      "",
+    ].join("\n"));
+    withClaudeFixture(plugin);
+    process.env.AIDLC_COMPILED_EXECUTABLE = process.execPath;
+    await syncPlugins(installedProject(), [], ".claude").catch(() => undefined);
+    const held = process.platform === "win32" ? 0 : 1;
+    expect(JSON.parse(readFileSync(counted, "utf-8"))).toEqual(before.map((count) => count + held));
+    expect(listeners()).toEqual(before);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("sync keeps files another session adds, edits or removes while the plugin composes", async () => {
     const project = installedProject();
     const plugin = temp("aidlc-plugin-concurrent-edit-");
