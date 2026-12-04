@@ -971,11 +971,11 @@ describe("t247 claim-sources sensor", () => {
     // Each round as the record keeps it: the question the agent logged, the
     // person's reply as the human-turn hook stamps it (its Message Id and the
     // digest of each entry of the questions file as it stood then), and the
-    // answer the agent logged, which names that reply. `shown` null: no reply
-    // on record; `id` null: an answer that names none.
+    // answer the agent logged, which names that reply. `id` null: an answer
+    // that names none; `digest`: the field as written, in place of the stamp.
     function onRecord(
       dir: string,
-      rounds: Array<{ shown: string | null; details: string; id?: string | null; file?: string }>,
+      rounds: Array<{ shown: string; details: string; id?: string | null; file?: string; digest?: string }>,
     ): void {
       const block = (event: string, fields: Record<string, string>) => [
         `## ${event}`, "**Timestamp**: 2026-10-23T00:00:00Z", `**Event**: ${event}`,
@@ -989,10 +989,11 @@ describe("t247 claim-sources sensor", () => {
             Stage: "intent-capture", Decision: "Do you accept these assumptions?",
             Options: "A. Accept assumptions,B. Convert to follow-up questions", "Question Kind": "assumption-confirmation",
           }),
-          ...(round.shown === null ? [] : [block("HUMAN_TURN", {
+          block("HUMAN_TURN", {
             Session: "t247-chat", Origin: "person", Source: "picker", "Message Id": reply,
-            "Questions Digest": JSON.stringify({ file: round.file ?? "intent-capture-questions.md", entries: questionEntryDigests(round.shown) }),
-          })]),
+            "Questions Digest": round.digest ??
+              JSON.stringify({ file: round.file ?? "intent-capture-questions.md", entries: questionEntryDigests(round.shown) }),
+          }),
           block("QUESTION_ANSWERED", { Stage: "intent-capture", Details: round.details, ...(id === null ? {} : { "Message Id": id }) }),
         ];
       });
@@ -1001,31 +1002,56 @@ describe("t247 claim-sources sensor", () => {
     }
 
     // A stage folder whose list read `shown` when the person accepted it and reads `now` today.
-    function stage(shown: string[], now: string[], docs: string[], options: { heading?: string } = {}): { dir: string; base: string } {
+    function stage(shown: string[], now: string[], docs: string[], options: { heading?: string } = {}): string {
       const dir = makeStageDir();
       const path = join(dir, "intent-capture-questions.md");
       const base = readFileSync(path, "utf-8");
       onRecord(dir, [{ shown: withList(base, shown, "", options.heading), details: "A. Accept assumptions" }]);
       writeFileSync(path, withList(base, now, "A. Accept assumptions", options.heading), "utf-8");
       documents(dir, docs);
-      return { dir, base };
+      return dir;
     }
 
     test("entries reworded after the pick to the documents' words are reported, with the way back", () => {
-      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED_DOC], [LOCAL, BY_HAND_DOC, SAVED_DOC]).dir);
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED_DOC], [LOCAL, BY_HAND_DOC, SAVED_DOC]));
       expect(result.findings).toEqual([CHANGED]);
       expect(result.message).toBe(PUT_BACK);
       expect(result.pass).toBe(false);
     });
 
+    test("a change with an assumption in other words is told the way back, not that the list stays", () => {
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED], [LOCAL, BY_HAND_DOC, SAVED_DOC]));
+      const words = SAVED_DOC.replace(/\.$/, "");
+      expect(result.findings).toEqual([notListed("intent-statement.md", words), notListed("stakeholder-map.md", words), CHANGED]);
+      expect(result.message).toBe(PUT_BACK);
+    });
+
+    test("the section taken out after the pick counts as a change", () => {
+      const dir = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
+      const path = join(dir, "intent-capture-questions.md");
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/\n## Assumption Confirmation\n[\s\S]*$/, "\n"), "utf-8");
+      expect(run(dir).findings).toContain(CHANGED);
+    });
+
+    test("with no assumption left in the documents, a changed list is not reported", () => {
+      const dir = makeStageDir();
+      const path = join(dir, "intent-capture-questions.md");
+      const base = readFileSync(path, "utf-8");
+      onRecord(dir, [{ shown: withList(base, [LOCAL, BY_HAND]), details: "A. Accept assumptions" }]);
+      writeFileSync(path, withList(base, [LOCAL], "A. Accept assumptions"), "utf-8");
+      const result = run(dir);
+      expect(result.findings).toEqual([]);
+      expect(result.message).toBeUndefined();
+    });
+
     test("an entry added to the list after the pick counts as a change", () => {
-      const result = run(stage([LOCAL, BY_HAND], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]).dir);
+      const result = run(stage([LOCAL, BY_HAND], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]));
       expect(result.findings).toEqual([CHANGED]);
       expect(result.message).toBe(PUT_BACK);
     });
 
     test("with the list as accepted, an assumption in other words is told the documents are the side to change", () => {
-      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED_DOC]).dir);
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED_DOC]));
       const words = SAVED_DOC.replace(/\.$/, "");
       expect(result.findings).toEqual([notListed("intent-statement.md", words), notListed("stakeholder-map.md", words)]);
       expect(result.message).toBe(KEEP_LIST);
@@ -1033,7 +1059,7 @@ describe("t247 claim-sources sensor", () => {
 
     test("a list under a decorated heading is held to what the person accepted the same way", () => {
       const heading = "## \u2705 Assumption Confirmation";
-      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED], [LOCAL, BY_HAND_DOC, SAVED], { heading }).dir);
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED], [LOCAL, BY_HAND_DOC, SAVED], { heading }));
       expect(result.findings).toEqual([CHANGED]);
     });
 
@@ -1055,7 +1081,7 @@ describe("t247 claim-sources sensor", () => {
     });
 
     test("the list as accepted, its answer filled after the pick and the file now in CRLF, passes with no hint", () => {
-      const { dir } = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
+      const dir = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
       const path = join(dir, "intent-capture-questions.md");
       writeFileSync(path, readFileSync(path, "utf-8").replace(/\n/g, "\r\n"), "utf-8");
       const result = run(dir);
@@ -1065,7 +1091,7 @@ describe("t247 claim-sources sensor", () => {
     });
 
     test("a follow-up question appended after the list leaves it as accepted", () => {
-      const { dir } = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
+      const dir = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
       const path = join(dir, "intent-capture-questions.md");
       writeFileSync(path, `${readFileSync(path, "utf-8")}\n## Q9. Does the echo keep blank lines?\n\nA. Yes.\nX. Other (please specify)\n\n[Answer]: A. Yes.\n`, "utf-8");
       expect(run(dir).findings).toEqual([]);
@@ -1083,17 +1109,19 @@ describe("t247 claim-sources sensor", () => {
       expect(result.message).toBeUndefined();
     });
 
-    // With nothing on record of what the list said when they replied, the
-    // check says what it always said: it never guesses at their decision.
+    // With nothing on record of what the list said when they replied, a
+    // change is not reported: the check never guesses at their decision.
     for (const [shape, round] of [
       ["the answer names no reply", { id: null }],
       ["no reply on record carries the answer's Message Id", { id: "another-reply" }],
       ["the reply's digest is of another questions file", { file: "other-questions.md" }],
+      ["the reply's digest cannot be read", { digest: "{not json" }],
     ] as const) {
-      test(`${shape}: a changed list reads as before, and "not listed" gets no hint`, () => {
+      test(`${shape}: a changed list is not reported, and "not listed" gets no hint`, () => {
         const dir = makeStageDir();
         const path = join(dir, "intent-capture-questions.md");
         const base = readFileSync(path, "utf-8");
+        writeFileSync(join(dir, "other-questions.md"), withList(base, [LOCAL, BY_HAND, SAVED]), "utf-8");
         onRecord(dir, [{ shown: withList(base, [LOCAL, BY_HAND, SAVED]), details: "A. Accept assumptions", ...round }]);
         writeFileSync(path, withList(base, [LOCAL, BY_HAND_DOC, SAVED], "A. Accept assumptions"), "utf-8");
         documents(dir, [LOCAL, BY_HAND_DOC, SAVED_DOC]);
@@ -1103,6 +1131,14 @@ describe("t247 claim-sources sensor", () => {
         expect(result.message).toBeUndefined();
       });
     }
+
+    // The record keeps these digests from before an upgrade, so a change to what
+    // questionEntryDigests reads shows here and not as every accepted list changed.
+    test("the digest of a section is the one the record already holds", () => {
+      const section = "## Assumption Confirmation\n\nThe documents record these assumptions:\n\n1. The requester runs the tool on one local machine.\n\n- A. Accept assumptions\n- B. Convert to follow-up questions\n\n[Answer]: A. Accept assumptions\n";
+      expect(questionEntryDigests(section)).toEqual({ "Assumption Confirmation": "b9b29c9819528004" });
+      expect(questionEntryDigests(section.replace(/\n/g, "\r\n"))).toEqual({ "Assumption Confirmation": "b9b29c9819528004" });
+    });
 
     test("a reply from before the list was written holds nothing of it", () => {
       const dir = makeStageDir();
