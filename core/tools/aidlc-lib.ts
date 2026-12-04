@@ -12050,7 +12050,7 @@ export function blockingSensorOverrideReport(slug: string, result: "awaiting-app
     `--override-blocking-sensors --user-input "${BLOCKING_SENSOR_OVERRIDE_CHOICE}"`;
 }
 
-const GATE_RESOLUTION_EVENTS = new Set([
+export const GATE_RESOLUTION_EVENTS = new Set([
   "GATE_APPROVED",
   "GATE_REJECTED",
   "QUESTION_ANSWERED",

@@ -402,6 +402,8 @@ import {
   splitSlugList,
   readAllAuditShards,
   readAuditShardEvents,
+  parseAuditShardEvents,
+  GATE_RESOLUTION_EVENTS,
   sortAttemptEvents,
   resolveBoltDag,
   ACCEPT_AS_IS_REVISION_CYCLES,
@@ -640,7 +642,7 @@ import {
   workspaceEngineFile,
 } from "./aidlc-runtime-paths.ts";
 import { KIRO_REPLY_TEE_ENV } from "./aidlc-kiro-ide-terminal.ts";
-import { ENGINE_DIR, sayWhileWaitingForLocks } from "./aidlc-locks.ts";
+import { ENGINE_DIR, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
@@ -10246,11 +10248,11 @@ type GitFacts =
       ignored: string[];
       // Git keeps the whole folder out by the person's own rules.
       allIgnored: boolean;
-      // The commit's state file or audit trail differs from what is deleted.
+      // The audit trail holds an approval or answer the commit's copy lacks.
       laterDecisions: boolean;
     };
 
-function gitFacts(pd: string, folderRel: string): GitFacts {
+function gitFacts(pd: string, folderRel: string, dirName: string, space: string): GitFacts {
   const version = gitIn(pd, ["--version"]);
   if (!version.ran) return { kind: "git-failed", said: version.err || "git did not start" };
   const inside = gitIn(pd, ["rev-parse", "--is-inside-work-tree"]);
@@ -10280,9 +10282,25 @@ function gitFacts(pd: string, folderRel: string): GitFacts {
   }
   const commit = commitHolding(pd, folderRel);
   if (commit === null && ignored.length > 0 && unsaved.length === 0) allIgnored = true;
-  const laterDecisions = commit !== null &&
-    !gitIn(pd, ["diff", "--quiet", commit, "--", `${folderRel}/aidlc-state.md`, `${folderRel}/audit`]).ok;
+  const laterDecisions = commit !== null && decidedSince(pd, folderRel, dirName, space, commit);
   return { kind: "git", commit, unsaved: unsaved.sort(), ignored: ignored.sort(), allIgnored, laterDecisions };
+}
+
+// An approval or answer in the work's audit trail that `commit`'s copy of the
+// trail does not hold. Setting it aside, and its state file's own fields, are
+// no decision of theirs.
+function decidedSince(pd: string, folderRel: string, dirName: string, space: string, commit: string): boolean {
+  const key = (event: { event: string; timestamp: string; block: string }): string =>
+    `${event.event}\0${event.timestamp}\0${event.block.replaceAll("\r\n", "\n").trim()}`;
+  const decided = readAuditShardEvents(pd, dirName, space).filter((event) => GATE_RESOLUTION_EVENTS.has(event.event));
+  if (decided.length === 0) return false;
+  const listed = gitIn(pd, ["ls-tree", "-r", "--name-only", commit, "--", `${folderRel}/audit`]);
+  const kept = new Set<string>();
+  for (const path of listed.out.split(/\r?\n/).filter(Boolean)) {
+    const shown = gitIn(pd, ["show", `${commit}:./${path}`]);
+    if (shown.ok) for (const event of parseAuditShardEvents(shown.out, path, 0)) kept.add(key(event));
+  }
+  return decided.some((event) => !kept.has(key(event)));
 }
 
 // Each Bolt of the work, live and parked, in each repository its audit names.
@@ -10320,6 +10338,20 @@ function onTheirBranch(repoCwd: string, tip: string): boolean {
 function boltTries(pd: string, dirName: string, space: string, id8: string, state: string): BoltTry[] {
   const tries: BoltTry[] = [];
   const rows = readAuditShardEvents(pd, dirName, space);
+  // Each repository's own Bolt branches of this work, first: a live checkout
+  // is the root's only when no repository holds its branch.
+  const branchesIn = new Map<string | null, Set<string>>();
+  for (const [repo] of recoveryRepoCandidates(pd, rows)) {
+    const repoCwd = repo === null ? pd : repoDir(pd, repo);
+    if (!existsSync(join(repoCwd, ".git"))) continue;
+    const branches = gitIn(repoCwd, ["for-each-ref", "--format=%(refname:short)", `refs/heads/bolt-${id8}_*`]);
+    const slugs = new Set<string>();
+    for (const branch of branches.out.split(/\r?\n/)) {
+      const parsed = parseBoltName(branch.trim());
+      if (parsed?.intentId8 === id8) slugs.add(parsed.slug);
+    }
+    branchesIn.set(repo, slugs);
+  }
   const live = new Set(parseRefsList(getField(state, "Bolt Refs") ?? ""));
   try {
     for (const name of readdirSync(worktreesDir(pd))) {
@@ -10329,16 +10361,14 @@ function boltTries(pd: string, dirName: string, space: string, id8: string, stat
   } catch {
     // No worktree folder: no live Bolt checkout here.
   }
-  for (const [repo] of recoveryRepoCandidates(pd, rows)) {
+  const inARepository = (slug: string): boolean =>
+    [...branchesIn].some(([repo, slugs]) => repo !== null && slugs.has(slug));
+  for (const [repo, branchSlugs] of branchesIn) {
     const repoCwd = repo === null ? pd : repoDir(pd, repo);
-    if (!existsSync(join(repoCwd, ".git"))) continue;
-    const branches = gitIn(repoCwd, ["for-each-ref", "--format=%(refname:short)", `refs/heads/bolt-${id8}_*`]);
-    const slugsHere = new Set<string>();
-    for (const branch of branches.out.split(/\r?\n/)) {
-      const parsed = parseBoltName(branch.trim());
-      if (parsed?.intentId8 === id8) slugsHere.add(parsed.slug);
+    const slugsHere = new Set(branchSlugs);
+    if (repo === null) {
+      for (const slug of live) if (existsSync(worktreePath(pd, id8, slug)) && !inARepository(slug)) slugsHere.add(slug);
     }
-    if (repo === null) for (const slug of live) if (existsSync(worktreePath(pd, id8, slug))) slugsHere.add(slug);
     for (const slug of slugsHere) {
       const dir = worktreePath(pd, id8, slug);
       const tip = gitIn(repoCwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${boltName(id8, slug)}^{commit}`]);
@@ -10506,7 +10536,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
     state = "";
   }
   const stage = (getField(state, "Current Stage") ?? "").trim() || "none";
-  const git = target.kind === "record" ? gitFacts(pd, folderRel) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
+  const git = target.kind === "record" ? gitFacts(pd, folderRel, target.dirName, space) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
   const id8 = target.uuid ? idSuffix(target.uuid) : "";
   const bolts = target.kind === "record" && id8 ? boltTries(pd, target.dirName, space, id8, state) : [];
   const documents = target.kind === "record" ? documentsOfWork(pd, space, target.uuid) : [];
@@ -10516,7 +10546,8 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
   if (target.kind === "record" && target.uuid && archivesWithSharedPlan(pd, work)) {
     // One more try of the archive's own close, as every step of the work makes it.
     const end = planEndNow(pd, work, true);
-    const kept = keptPlanSaysClosed(pd, target.uuid);
+    // The plan's place is read from the work's own state, not the chat's work.
+    const kept = withWorkPinned({ space, intent: target.dirName }, () => keptPlanSaysClosed(pd, target.uuid));
     plan = {
       team: true,
       repo: kept.repo,
@@ -10556,13 +10587,16 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
   }
   const lostCode = bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
   if (lostCode.length > 0) {
-    const slug = lostCode[0].slug;
-    const earlier = lostCode.filter((bolt) => bolt.slug === slug && bolt.stamp !== undefined).length -
-      (lostCode.some((bolt) => bolt.slug === slug && bolt.stamp === undefined) ? 0 : 1);
+    // Every Bolt whose code would go is named, and its earlier tries counted.
+    const slugs = [...new Set(lostCode.map((bolt) => bolt.slug))].sort();
+    const earlier = slugs.reduce((sum, slug) => sum + lostCode.filter((bolt) => bolt.slug === slug && bolt.stamp !== undefined).length -
+      (lostCode.some((bolt) => bolt.slug === slug && bolt.stamp === undefined) ? 0 : 1), 0);
     const also = earlier > 0 ? `, and ${earlier} earlier ${earlier === 1 ? "try" : "tries"} at it,` : "";
+    const named = slugs.map((slug) => `\`${slug}\``);
+    const forWhat = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
     reasons.push({
       code: "R7",
-      clause: `the code \`${name}\` was building for \`${slug}\`${also} is on no branch of yours, so deleting it loses that code for good`,
+      clause: `the code \`${name}\` was building for ${forWhat}${also} is on no branch of yours, so deleting it loses that code for good`,
       tail: "To keep that code, ask me to save it on a branch first.",
       facts: lostCode.map((bolt) => `${bolt.repo ?? "."}/${bolt.slug}/${bolt.stamp ?? "live"}`).join(","),
     });
@@ -10846,16 +10880,13 @@ function handleIntentDelete(
     const more = docs.length - 1;
     lines.push(`\`${docs[0]}\`${more > 0 ? ` and ${more} more document${more === 1 ? "" : "s"}` : ""} you added for this work ${more > 0 ? "are" : "is"} still in your project, but no other work uses ${more > 0 ? "them" : "it"}.`);
   }
+  // What the look read of the plan: the work's own state, which it read it from, is gone now.
   if (look.plan.team) {
-    const work = { space, dirName: found.dirName, uuid: found.uuid };
-    const end = look.plan.closed ? null : planEndNow(pd, work, true);
-    const closedNow = look.plan.closed || keptPlanSaysClosed(pd, found.uuid).closed;
-    if (closedNow) {
+    if (look.plan.closed) {
       lines.push("It is gone from your copy of the project only. The team's plan keeps it, marked closed, and your teammates keep theirs until you commit and push this deletion.");
       for (const { unit, by } of look.underWay.slice(0, 10)) lines.push(`When I last looked, ${by} was building \`${unit}\`; that stays theirs.`);
     } else {
-      const reason = end !== null && "unsent" in end && end.unsent ? end.unsent.trim().replace(/[.!?]+$/, "") : look.plan.reason;
-      lines.push(`It is gone from your copy of the project only. The team's plan in \`${look.plan.repo ?? "its repository"}\` could not be marked closed (${reason}), so your teammates still see \`${name}\` as open there, and they keep their copies until you commit and push this deletion.`);
+      lines.push(`It is gone from your copy of the project only. The team's plan in \`${look.plan.repo ?? "its repository"}\` could not be marked closed (${look.plan.reason}), so your teammates still see \`${name}\` as open there, and they keep their copies until you commit and push this deletion.`);
     }
   }
   process.stdout.write(`${lines.join("\n")}\n`);
