@@ -48,7 +48,11 @@ For each deliverable, the sensor verifies:
   `## Assumption Confirmation` the person accepted: the answer the agent
   recorded to that question (`log answer` after `log decision
   --question-kind assumption-confirmation`), never the file's answer line;
-  with no such question on record, nothing is said about acceptance
+  with no such question on record, nothing is said about acceptance; and that
+  section is as the questions file held it when the person gave that answer
+  (the `Questions Digest` the human-turn hook stamped on the reply the answer
+  names by its `Message Id`); with no such digest on record, nothing is said
+  about it
 
 Contract headings (`Sources`, `Q<n>`, `Assumption Confirmation`,
 `Assumptions & Open Questions`, `Initial Scope Signal`) are recognised by this
@@ -137,6 +141,8 @@ Emits `SENSOR_FAILED` and writes detail listing missing sections, untagged
 claim blocks, unresolved source ids, misplaced assumption tags, or an
 unconfirmed assumption set.
 
-A failing result also carries one `message` sentence with the fix its
-findings ask for where the check itself settles it: prefix an assumption or
-open question with `[assumption]`. The findings stay beside it.
+A failing result also carries a `message` with the fix its findings ask for
+where the check itself settles it: prefix an assumption or open question with
+`[assumption]`; change a document's assumption to the words of the list the
+person accepted, or take it out; put back a list the agent changed since they
+accepted it, or ask them about it again. The findings stay beside it.

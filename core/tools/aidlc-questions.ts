@@ -82,6 +82,9 @@ export function questionShows(parts: ReadonlyArray<string | null | undefined>): 
  * section by its heading), over the entry as the person sees it with every
  * `[Answer]:` line blanked: an answer written in, by them or the agent, and a
  * clone's Windows line endings change nothing; an edit to the question does.
+ * The claim-sources check compares this output with what the record holds for
+ * the reply that accepted Intent Capture's assumptions, so a change to what it
+ * digests makes every accepted list read as changed.
  */
 export function questionEntryDigests(content: string): Record<string, string> {
   const lines = visibleMarkdownLines(content, { preserveIndentedCode: true });

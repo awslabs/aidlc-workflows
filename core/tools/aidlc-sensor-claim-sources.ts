@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { headingKey } from "./aidlc-artifact-vocabulary.ts";
 import {
@@ -19,6 +19,7 @@ import {
 	sortAttemptEvents,
 	visibleMarkdownLines,
 } from "./aidlc-lib.ts";
+import { QUESTIONS_DIGEST_FIELD, questionEntryDigests } from "./aidlc-questions.ts";
 import { knownActiveSpace, sensorFireUsage, writeSensorResult } from "./aidlc-runtime-paths.ts";
 
 interface Flags {
@@ -37,10 +38,26 @@ interface Result {
 	message?: string;
 }
 
-function fixHints(findings: readonly string[]): string | undefined {
+const LIST_CHANGED = "questions file ## Assumption Confirmation changed after the person accepted it";
+
+function fixHints(findings: readonly string[], listAsAccepted: boolean | null): string | undefined {
 	const hints: string[] = [];
 	if (findings.some((finding) => finding.includes("assumption/open question lacks [assumption]"))) {
 		hints.push("Prefix each assumption or open question with [assumption].");
+	}
+	// The record says which side of a mismatch is the person's: the list they
+	// accepted stays, and the documents change to it.
+	if (findings.includes(LIST_CHANGED)) {
+		hints.push(
+			"If you changed ## Assumption Confirmation after the person accepted it, put it back and change the documents to match it; if you cannot tell, or the person changed it or asked for the change, ask them about the list as it stands, as Intent Capture Step 5 says.",
+		);
+	} else if (
+		listAsAccepted === true &&
+		findings.some((finding) => finding.includes("retained assumption is not listed in ## Assumption Confirmation"))
+	) {
+		hints.push(
+			"The person accepted ## Assumption Confirmation as it stands: change each assumption named here, in its document, to the words of its entry in that list, or take it out; for one the list does not hold, ask the person about it as Intent Capture Step 5 says.",
+		);
 	}
 	return hints.length === 0 ? undefined : hints.join(" ");
 }
@@ -62,6 +79,9 @@ interface SourceUniverse {
 	answeredQuestions: Set<string>;
 	// Null when the record holds no Assumption Confirmation question.
 	assumptionsAccepted: boolean | null;
+	// Whether the section is as the questions file held it when the person gave
+	// that accepting answer; null when the record holds nothing of it.
+	listAsAccepted: boolean | null;
 	acceptedAssumptions: Set<string>;
 	pastedDocumentPresent: boolean;
 	findings: string[];
@@ -371,10 +391,15 @@ function answerIsFilled(answer: string): boolean {
 // The record's own rows, never the questions file's answer line, which the
 // person may write in their own words. Null when no such question is on record
 // (a record from before it was logged): nothing is said about what it cannot
-// know.
-function assumptionsAcceptedOnRecord(stageDir: string, stage: string): boolean | null {
+// know. `shown` is what the questions file held when they gave an accepting
+// answer, as shownWhenAccepted reads it.
+function assumptionsAcceptedOnRecord(
+	stageDir: string,
+	stage: string,
+): { accepted: boolean | null; shown: { file: string; digest: string } | null } {
+	const none = { accepted: null, shown: null };
 	const recordRoot = findRecordRoot(stageDir);
-	if (!recordRoot) return null;
+	if (!recordRoot) return none;
 	let rows: AuditShardEvent[];
 	try {
 		const listed = (dir: string) =>
@@ -391,15 +416,61 @@ function assumptionsAcceptedOnRecord(stageDir: string, stage: string): boolean |
 		rows = sortAttemptEvents(shards.flatMap((shard, index) =>
 			parseAuditShardEvents(readFileSync(shard, "utf-8"), shard, index)));
 	} catch {
-		return null;
+		return none;
 	}
 	const ours = (row: AuditShardEvent): boolean => auditBlockField(row.block, "Stage") === stage;
 	const asked = rows.findLastIndex((row) =>
 		row.event === "DECISION_RECORDED" && ours(row) && isAssumptionConfirmationDecision(row.block));
-	if (asked < 0) return null;
+	if (asked < 0) return none;
 	const answer = rows.slice(asked + 1).find((row) => row.event === "QUESTION_ANSWERED" && ours(row));
-	return answer !== undefined && offeredChoiceLabel(auditBlockField(answer.block, "Details") ?? "",
+	if (answer === undefined) return { accepted: false, shown: null };
+	const accepted = offeredChoiceLabel(auditBlockField(answer.block, "Details") ?? "",
 		ASSUMPTION_CONFIRMATION_CHOICES)?.choice === ASSUMPTION_CONFIRMATION_CHOICES[0];
+	return { accepted, shown: accepted ? shownWhenAccepted(rows, answer) : null };
+}
+
+// What the questions file held when the person gave that answer: the
+// Assumption Confirmation digest the human-turn hook stamped on the reply the
+// answer names (turnQuestionFields in aidlc-questions.ts). Null when a link is
+// missing (no reply named, none on record, no digest of the section).
+function shownWhenAccepted(rows: AuditShardEvent[], answer: AuditShardEvent): { file: string; digest: string } | null {
+	const id = auditBlockField(answer.block, "Message Id");
+	const reply = id === null
+		? undefined
+		: rows.find((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === id);
+	const field = reply === undefined ? null : auditBlockField(reply.block, QUESTIONS_DIGEST_FIELD);
+	if (field === null) return null;
+	try {
+		const { file, entries } = JSON.parse(field) as { file?: unknown; entries?: Record<string, unknown> };
+		const digest = entries === undefined ? undefined : confirmationDigest(entries);
+		return typeof file === "string" && typeof digest === "string" ? { file, digest } : null;
+	} catch {
+		return null;
+	}
+}
+
+// The section's entry among a questions file's digests, which are keyed by each
+// heading as written, so a decorated heading still names it.
+function confirmationDigest(entries: Record<string, unknown>): unknown {
+	const key = Object.keys(entries).find((name) => headingKey(name) === "Assumption Confirmation");
+	return key === undefined ? undefined : entries[key];
+}
+
+// Whether the section reads as it did when the person accepted it, compared by
+// the same digest and only when that digest was taken from this file.
+function listAsAcceptedOnRecord(
+	shown: { file: string; digest: string } | null,
+	projectRoot: string,
+	questionsPath: string,
+	body: string,
+): boolean | null {
+	if (shown === null || projectRoot === "") return null;
+	try {
+		if (realpathSync(resolve(projectRoot, shown.file)) !== realpathSync(questionsPath)) return null;
+	} catch {
+		return null;
+	}
+	return confirmationDigest(questionEntryDigests(body)) === shown.digest;
 }
 
 function parseSourceUniverse(
@@ -413,6 +484,7 @@ function parseSourceUniverse(
 			registered: new Set(),
 				answeredQuestions: new Set(),
 				assumptionsAccepted: false,
+				listAsAccepted: null,
 				acceptedAssumptions: new Set(),
 				pastedDocumentPresent: false,
 				findings: [`questions file missing: ${questionsPath}`],
@@ -427,6 +499,7 @@ function parseSourceUniverse(
 			registered: new Set(),
 				answeredQuestions: new Set(),
 				assumptionsAccepted: false,
+				listAsAccepted: null,
 				acceptedAssumptions: new Set(),
 				pastedDocumentPresent: false,
 				findings: [
@@ -559,13 +632,15 @@ function parseSourceUniverse(
 			.filter((entry) => entry.length > 0),
 	);
 
+	const acceptance = assumptionsAcceptedOnRecord(stageDir, stage);
 	return {
 		registered,
 		...(findings.length === 0 && canonicalScopeDeclaration !== undefined
 			? { canonicalScopeDeclaration }
 			: {}),
 		answeredQuestions,
-			assumptionsAccepted: assumptionsAcceptedOnRecord(stageDir, stage),
+			assumptionsAccepted: acceptance.accepted,
+			listAsAccepted: listAsAcceptedOnRecord(acceptance.shown, authority.projectRoot, questionsPath, body),
 			acceptedAssumptions,
 			pastedDocumentPresent: authority.pastedDocumentPresent,
 			findings,
@@ -1125,8 +1200,11 @@ export function main(argv: string[]): void {
 			"retained assumptions require an answered ## Assumption Confirmation with Accept assumptions",
 		);
 	}
+	if (hasAssumptions && universe.assumptionsAccepted === true && universe.listAsAccepted === false) {
+		findings.push(LIST_CHANGED);
+	}
 
-	const hint = fixHints(findings);
+	const hint = fixHints(findings, universe.listAsAccepted);
 	const result: Result = {
 		pass: findings.length === 0,
 		findings,
