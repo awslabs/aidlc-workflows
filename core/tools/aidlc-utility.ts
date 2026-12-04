@@ -80,7 +80,7 @@ import {
 } from "./aidlc-guard-switch.ts";
 import { compareVersions, projectPinnedVersion, VERSION_ID } from "./aidlc-channel.ts";
 import { main as pluginBuildMain } from "./aidlc-plugin-build.ts";
-import { droppedPluginRegistrations } from "./aidlc-plugin-emit.ts";
+import { droppedPluginRegistrations, unreadableDroppedPluginsNote } from "./aidlc-plugin-emit.ts";
 import { main as pluginTestMain } from "./aidlc-plugin-test.ts";
 import { main as pluginValidateMain } from "./aidlc-plugin-validate.ts";
 import {
@@ -4615,6 +4615,16 @@ export async function collectDoctorReport(
               nativePermission ? "present" : "missing"
             }`,
           fix: `refresh the project with \`${aidlcInvocation()} config\``,
+        });
+      }
+      // Only Kiro projects hold dropped plugins.
+      const unreadablePlugins = currentHarnessDir === ".kiro" ? unreadableDroppedPluginsNote(projectDir, currentHarnessDir) : null;
+      if (unreadablePlugins !== null) {
+        results.push({
+          pass: false,
+          severity: "warn",
+          label: `Dropped plugins: ${unreadablePlugins}`,
+          fix: "make that folder readable for your user, then run doctor again",
         });
       }
     }

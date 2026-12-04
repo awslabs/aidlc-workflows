@@ -6,6 +6,7 @@ import {
 import { afterEach, describe, expect, spyOn, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -1890,10 +1891,10 @@ describe("t294 trust diagnostics", () => {
     }
   });
 
-  // Doctor's one native trust row for a Kiro project, as the installed aidlc
-  // command reads it. The environment is set for the read alone, so a config
-  // run between two reads gets the test's own.
-  async function kiroNativeTrust(project: string, harness: "kiro-ide" | "kiro") {
+  // Doctor's checks for a Kiro project, as the installed aidlc command reads
+  // them. The environment is set for the read alone, so a config run between
+  // two reads gets the test's own.
+  async function kiroDoctorChecks(project: string, harness: "kiro-ide" | "kiro") {
     const machine = temp(`aidlc-t294-trust-kiro-${harness}-machine-`);
     const overrides = {
       AIDLC_HARNESS_DIR: ".kiro",
@@ -1909,10 +1910,7 @@ describe("t294 trust diagnostics", () => {
     const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
     try {
       Object.assign(process.env, overrides);
-      const report = await collectDoctorReport(project);
-      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
-      expect(rows).toHaveLength(1);
-      return rows[0];
+      return (await collectDoctorReport(project)).checks;
     } finally {
       compiled.mockRestore();
       for (const [key, value] of previous) {
@@ -1920,6 +1918,12 @@ describe("t294 trust diagnostics", () => {
         else process.env[key] = value;
       }
     }
+  }
+  // Doctor's one native trust row for a Kiro project.
+  async function kiroNativeTrust(project: string, harness: "kiro-ide" | "kiro") {
+    const rows = (await kiroDoctorChecks(project, harness)).filter((check) => check.label.startsWith("Native command trust"));
+    expect(rows).toHaveLength(1);
+    return rows[0];
   }
   const KIRO_TRUST_INCOMPLETE =
     "Native command trust is incomplete: 1 Bun-shaped entry, native hooks present, native permission/trust present";
@@ -2049,6 +2053,27 @@ describe("t294 trust diagnostics", () => {
       expect(row.label).toBe(KIRO_TRUST_INCOMPLETE);
     });
 
+    // A folder whose mode keeps its owner out; root reads it anyway.
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(`${harness}: doctor says once that the plugins folder could not be read`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-unreadable-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      chmodSync(plugins, 0o000);
+      try {
+        const checks = await kiroDoctorChecks(project, harness);
+        expect(checks.filter((check) => check.label.startsWith("Dropped plugins:")).map(({ pass, severity, label }) => ({ pass, severity, label }))).toEqual([{
+          pass: false,
+          severity: "warn",
+          label: "Dropped plugins: AI-DLC could not read .kiro/aidlc-plugins (EACCES), so it cannot tell a dropped plugin's hook files from ones a person added",
+        }]);
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
+      const readable = await kiroDoctorChecks(project, harness);
+      expect(readable.filter((check) => check.label.startsWith("Dropped plugins:"))).toEqual([]);
+    });
+
     for (const earlier of EARLIER_KIRO_IDE_DROPS) {
       test(`${harness}: Kiro native trust passes with a plugin dropped from ${earlier.build}, a refresh keeps it so, and an edited registration or a leftover Bun entry still fails it`, async () => {
         const project = install(harness);
@@ -2127,6 +2152,9 @@ describe("t294 trust diagnostics", () => {
   } as const;
   type TrustHarness = keyof typeof TRUST_HARNESS_DIRS;
   async function trustRows(project: string, harness: TrustHarness) {
+    return await doctorRows(project, harness, "Native command trust");
+  }
+  async function doctorRows(project: string, harness: TrustHarness, prefix: string) {
     const harnessDir = TRUST_HARNESS_DIRS[harness];
     const machine = temp(`aidlc-t294-trust-rows-${harness}-machine-`);
     const overrides = {
@@ -2146,7 +2174,7 @@ describe("t294 trust diagnostics", () => {
       Object.assign(process.env, overrides);
       const report = await collectDoctorReport(project);
       return report.checks
-        .filter((check) => check.label.startsWith("Native command trust"))
+        .filter((check) => check.label.startsWith(prefix))
         .map(({ pass, label }) => ({ pass, label }));
     } finally {
       compiled.mockRestore();
@@ -2158,6 +2186,21 @@ describe("t294 trust diagnostics", () => {
   }
   const NATIVE_TRUST_READY =
     "Native command trust: host hooks and permission entries select the installed `aidlc` command";
+
+  // Only Kiro projects hold dropped plugins, so a folder of that name another
+  // harness's project keeps unreadable says nothing about one.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("claude: doctor says nothing of an unreadable aidlc-plugins folder", async () => {
+    const project = temp("aidlc-t294-plugins-unreadable-claude-");
+    cpSync(join(DIST_RELEASE, "claude"), project, { recursive: true });
+    const plugins = join(project, ".claude", "aidlc-plugins");
+    mkdirSync(plugins);
+    chmodSync(plugins, 0o000);
+    try {
+      expect(await doctorRows(project, "claude", "Dropped plugins:")).toEqual([]);
+    } finally {
+      chmodSync(plugins, 0o755);
+    }
+  });
 
   for (const harness of Object.keys(TRUST_HARNESS_DIRS) as TrustHarness[]) {
     test(`${harness}: the installed command's doctor shows no native command trust row for a project the copy channel set up`, async () => {

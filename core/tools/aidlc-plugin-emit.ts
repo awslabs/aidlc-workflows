@@ -615,6 +615,28 @@ function writtenRegistrations(
 // Far above any registration a build writes.
 const REGISTRATION_MAX_BYTES = 64 * 1024;
 
+// A plugins folder that is absent or not a folder holds no drop. One that is
+// there and cannot be listed leaves its drops unknown, which doctor says
+// (unreadableDroppedPluginsNote); config's own catch already names such a path
+// before a switch gets here.
+function listDroppedPluginsFolder(folder: string): { names: string[]; unreadable: string | null } {
+  try {
+    return { names: readdirSync(folder).sort(), unreadable: null };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { names: [], unreadable: code === "ENOENT" || code === "ENOTDIR" ? null : (code ?? "unreadable") };
+  }
+}
+
+// The line doctor shows when the project's plugins folder is there but cannot
+// be listed; null otherwise.
+export function unreadableDroppedPluginsNote(projectDir: string, harnessLeaf: string): string | null {
+  const { unreadable } = listDroppedPluginsFolder(join(projectDir, harnessLeaf, DROPPED_PLUGINS_FOLDER));
+  return unreadable === null
+    ? null
+    : `AI-DLC could not read ${harnessLeaf}/${DROPPED_PLUGINS_FOLDER} (${unreadable}), so it cannot tell a dropped plugin's hook files from ones a person added`;
+}
+
 // The hook files in a project that are exactly the registrations the builds of
 // its dropped plugins wrote, so config can tell them from hook files a person
 // added. An edited one is not the plugin's any more; a CRLF checkout is the
@@ -646,15 +668,9 @@ export function droppedPluginRegistrations(
     }
   };
   const folder = join(projectDir, harnessLeaf, DROPPED_PLUGINS_FOLDER);
-  // A plugins folder that is not a folder holds no drop; an earlier build's
+  // A plugins folder that cannot be listed gives no names; an earlier build's
   // marker at the root still can.
-  let hostNames: string[] = [];
-  try {
-    hostNames = readdirSync(folder).sort();
-  } catch {
-    // Absent, unreadable, or not a folder.
-  }
-  for (const hostName of hostNames) {
+  for (const hostName of listDroppedPluginsFolder(folder).names) {
     const manifestPath = join(folder, hostName, ".aidlc-plugin", "plugin.json");
     // Reading a FIFO would block doctor and the switch.
     if (!isRegularFile(manifestPath)) continue;
