@@ -799,6 +799,9 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
 describe("while the plan is not shared yet, each Unit nobody has taken says so", () => {
   const WAITS = "waiting: the plan is not shared yet";
   const OPEN = "open: waiting for someone to take it";
+  // Status's Current Stage line while the lead's project builds nothing.
+  const STAGE_WAITS = "Current Stage:  none here: the plan is not shared yet, so nobody can take the Units left (below)\n";
+  const STAGE_OPEN = "Current Stage:  none here: the Units left are taken or open to take (below)\n";
   const rows = (...lines: string[]): string => ["Units of fixture:", ...lines].join("\n");
   const every = (state: string): string => rows(...["refunds", "checkout-ui", "reporting"].map((unit) => `- ${unit}, ${state}`));
   const codeRepos = () => ({ "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") });
@@ -833,10 +836,12 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
       const status = run(UTILITY, ["status"], home.dir);
       expect(status.status, status.out).toBe(0);
       expect(status.out, where).toContain(every(WAITS));
+      expect(status.out, where).toContain(STAGE_WAITS);
       const shared = run(UNIT, ["share", "--plan"], home.dir, chat);
       expect(shared.status, shared.out).toBe(0);
       expect(String(next(home.dir, chat).narration), where).toBe(every(OPEN));
       expect(teamBoard(home.dir), where).toContain(every(OPEN));
+      expect(run(UTILITY, ["status"], home.dir).out, where).toContain(STAGE_OPEN);
       if (where === "the plan in a code repository") {
         expect(run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir, chat).status).toBe(0);
         expect(teamBoard(home.dir), where).toContain(every(OPEN));
