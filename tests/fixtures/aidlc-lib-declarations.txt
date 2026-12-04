@@ -108,9 +108,6 @@ CopilotCommandClaim
 CopilotDirectiveMetadata
 CopilotStopEvidence
 CreatedIntent
-DECISION_CLOSING_EVENTS
-DECISION_GATE_ANSWER_EVENTS
-DECISION_PAIRING_EVENTS
 DEPTH_VALUES
 DOCTOR_EXPORT_FLAGS
 DOCTOR_RUN_AUDIT_EVENTS
@@ -136,7 +133,6 @@ FenceSetting
 FilesystemSourceIdentity
 FlatMigrationResult
 FreshReviewReceipts
-GATE_ANSWERED_DECISION_CHECKPOINTS
 GATE_FIXED_SECONDS
 GATE_NOTE_SECONDS
 GATE_REPOS_PER_SECOND
@@ -344,7 +340,6 @@ ProjectDescriptionAuthority
 ProtectedQuestion
 ProtectedReply
 ProtectedResponse
-QUESTION_KIND_FIELD
 QUESTION_TURN_REPLY
 RAW_FINGERPRINTS
 READ_ONLY_FLAGS
@@ -751,7 +746,6 @@ cursorPastStage
 dateStamp
 decideFence
 decideGuard
-decisionAnsweredBy
 decisionWaitsOnPerson
 declaredProjectType
 decodeHarnessPlainText
@@ -1144,7 +1138,6 @@ nextFlagLacksValue
 nextFlagShape
 nextInScopeStage
 nextLineFlags
-nextOpenDecision
 nextReviewStepFor
 nextStageClaimSha256
 nextStageInvocation
