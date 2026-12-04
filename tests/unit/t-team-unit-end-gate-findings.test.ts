@@ -406,7 +406,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
     expect(shown).not.toContain("Approve accepts");
-    expect(shown).toContain("- **Approve** - continue.");
+    expect(shown).not.toContain("**Decision options:**");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
 
@@ -497,10 +497,6 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
         "| - | - | - | No findings |",
-        "",
-        "**Decision options:**",
-        "- **Approve** - continue; no findings are open.",
-        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
         "",
       ].join("\n"),
     );
@@ -810,10 +806,6 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
         "| - | - | - | No findings |",
-        "",
-        "**Decision options:**",
-        "- **Approve** - continue; no findings are open.",
-        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
         "",
       ].join("\n"),
     );

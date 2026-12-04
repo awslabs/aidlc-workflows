@@ -724,12 +724,8 @@ describe("t304 executable review brief scenarios", () => {
       expect(rendered).not.toContain(`**Review outcome:** ${verdict}`);
       if (verdict === "NOT-READY") expect(rendered).toContain("R-01");
       // Approve accepts open findings only when there are some, and the line
-      // after the findings says which.
-      expect(rendered).toContain(
-        verdict === "READY"
-          ? "- **Approve** - continue; no findings are open."
-          : "- **Approve** - continue.\n",
-      );
+      // after the findings says which; the gate's own question lists the choices.
+      expect(rendered).not.toContain("**Decision options:**");
     }
   });
 
@@ -744,7 +740,7 @@ describe("t304 executable review brief scenarios", () => {
     expect(one).toContain("> R-01 Suggested change: Add a delivery date");
     expect(one).not.toContain("Required action:");
     expect(gateApproveAcceptsLine(proj, stage)).toStartWith("Approve accepts the open review finding R-01 (Deadline is missing) as risk;");
-    expect(one).toContain("- **Approve** - continue.\n");
+    expect(one).not.toContain("**Decision options:**");
     const two = renderReviewBrief(
       requirementProject([ROW_NEW, ROW_NEW_SECOND.replace("| Major |", "| Minor |")]).proj,
       stage,
@@ -4618,14 +4614,17 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     return line === null ? [] : [line];
   };
 
-  test("three open findings: one line naming each with its text, and the Approve option says no more", () => {
+  test("three open findings: one line naming each with its text, and the brief lists no choices of its own", () => {
     const project = engineOwnedFindingProject(["Minor", "Minor", "Minor"]);
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     const line =
       "Approve accepts the open review findings R-01 (Concern 1), R-02 (Concern 2) and R-03 (Concern 3) as risk; " +
       'you can also approve and ask for one to be fixed, or reject one as not applying, saying why.';
     expect(lineAt(project.proj, STAGE, brief)).toEqual([line]);
-    expect(brief).toContain("- **Approve** - continue.\n");
+    // The line says what Approve accepts and the gate's question lists the
+    // choices, so a list of them here would be a second one.
+    expect(brief).not.toContain("**Decision options:**");
+    expect(brief).not.toContain("**Approve**");
     expect(brief).not.toContain("open findings accepted");
 
     // The ids are what Approve records, and it records them so.
@@ -4646,11 +4645,15 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     ]);
   });
 
-  test("no open finding: no line, and the option says none are open", () => {
+  test("no open finding: no line, and the brief lists no choices of its own", () => {
     const { proj } = requirementProject([]);
     const brief = renderReviewBrief(proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(proj, STAGE, brief)).toEqual([]);
-    expect(brief).toContain("- **Approve** - continue; no findings are open.");
+    // It ends with the findings: the gate's question lists every choice, and
+    // with nothing open there are no required actions to point at.
+    expect(brief).toEndWith("| - | - | - | No findings |");
+    expect(brief).not.toContain("**Decision options:**");
+    expect(brief).not.toContain("required actions");
   });
 
   test("after one is rejected, the revision brief names the ones still open", () => {
@@ -4738,7 +4741,14 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     );
     const own = renderReviewBrief(proj, findStageBySlug("code-generation")!, "first", "u2-note-tags");
     expect(lineAt(proj, "code-generation", own, "u2-note-tags")).toEqual([]);
-    expect(own).toContain("- **Approve** - continue with the open findings accepted.");
+    // No line of the step says what this Approve accepts, so the brief's list does, whole.
+    expect(own).toEndWith(
+      [
+        "**Decision options:**",
+        "- **Approve** - continue with the open findings accepted.",
+        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
+      ].join("\n"),
+    );
   });
 
   test("the printed brief leaves the line to the gate's step, and the brief kept for the gate holds it", () => {
