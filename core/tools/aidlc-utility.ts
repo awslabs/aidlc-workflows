@@ -10696,7 +10696,7 @@ function requireDeletable(pd: string, space: string, target: DeleteTarget): void
   const finished = target.row.status === "complete" || getField(state, "Status") === "Completed";
   die(
     `\`${target.label}\` is still in your list of work (${finished ? "finished" : "in progress"}), so nothing was deleted. ` +
-      `Only work you have set aside can be deleted: type \`${entrySkillInvocation()} intent archive ${target.commandName}\` to set it aside, then delete it again.`,
+      `Only work you have set aside can be deleted: set it aside first (\`${entrySkillInvocation()} intent archive ${target.commandName}\`), then delete it again.`,
   );
 }
 
