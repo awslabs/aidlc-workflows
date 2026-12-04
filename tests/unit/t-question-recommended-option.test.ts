@@ -3,14 +3,9 @@
 //
 // A question records which of its choices the agent recommended, beside its
 // choices and the answer, so a report can say whether the person followed it.
-// The recommendation is the one "(Recommended)" mark at the end of a label, the
-// mark the gates already strip: `log decision` keeps it as `Recommended` when
-// the labels it was given carry it, and the human-turn hook keeps it on a
-// question box's `QUESTION_REPLIED` from the labels the box showed (Claude
-// Code's AskUserQuestion, Codex's request_user_input). The agent writes nothing
-// twice. A question with no mark is recorded exactly as before, and `log
-// answers` reads an old record exactly as it did: only a row that carries the
-// field lists `recommended`.
+// `log decision` records recommended labels by position. The human-turn hook
+// carries them into each matching picker reply. Legacy "(Recommended)" labels
+// still work, and `log answers` lists `recommended` only when the row has it.
 //
 // Mechanism: function - `log decision`, `log answers` and the human-turn hook
 // (Claude Code's envelope, and Codex's through its adapter) on a seeded
@@ -25,7 +20,7 @@ import {
   readAuditShardEvents,
   writeSessionPidEntry,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { env, exec, LOG, SESSION } from "../harness/aidlc-input-corpus.ts";
+import { DISPATCHER, env, exec, SESSION } from "../harness/aidlc-input-corpus.ts";
 import {
   AIDLC_SRC, cleanupTestProject, FIXTURES_DIR, REPO_ROOT, seededRecordDir, seededStateFile, setupIntegrationProject,
 } from "../harness/fixtures.ts";
@@ -52,13 +47,16 @@ function requirements(): string {
 }
 
 async function log(proj: string, args: string[]): Promise<string> {
-  const run = await exec([process.execPath, LOG, ...args, "--project-dir", proj], { cwd: proj, env: env(proj) });
+  const run = await exec(
+    [process.execPath, DISPATCHER, "engine", "log", ...args, "--project-dir", proj],
+    { cwd: proj, env: env(proj) },
+  );
   expect(run.status, run.stderr).toBe(0);
   return run.stdout;
 }
 
-const decision = (proj: string, choices: string[]) =>
-  log(proj, ["decision", "--stage", STAGE, "--decision", QUESTION, ...choices]);
+const decision = (proj: string, choices: string[], question = QUESTION) =>
+  log(proj, ["decision", "--stage", STAGE, "--decision", question, ...choices]);
 
 const rows = (proj: string, event: string) => readAuditShardEvents(proj).filter((row) => row.event === event);
 const latest = (proj: string, event: string) => rows(proj, event).at(-1)!;
@@ -73,28 +71,40 @@ async function says(proj: string, prompt: string): Promise<void> {
   expect(run.status, run.stderr).toBe(0);
 }
 
+type PickerQuestion = { question: string; labels: string[]; answer: string; multiSelect?: boolean };
+
 // The person picks in Claude Code's question box.
-async function claudeBox(proj: string, labels: string[], answer: string, multiSelect = false): Promise<void> {
-  const questions = [{ question: QUESTION, header: "Lowercase", multiSelect, options: labels.map((label) => ({ label, description: "" })) }];
+async function claudeBatch(proj: string, items: PickerQuestion[]): Promise<void> {
+  const questions = items.map(({ question, labels, multiSelect = false }) => ({
+    question, header: "Choices", multiSelect, options: labels.map((label) => ({ label, description: "" })),
+  }));
+  const answers = Object.fromEntries(items.map(({ question, answer }) => [question, answer]));
   const run = await exec([process.execPath, join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
     cwd: proj, env: env(proj),
     input: JSON.stringify({
       hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", session_id: SESSION, cwd: proj,
-      tool_input: { questions }, tool_response: { questions, answers: { [QUESTION]: answer } },
+      tool_input: { questions }, tool_response: { questions, answers },
     }),
   });
   expect(run.status, run.stderr).toBe(0);
 }
 
+const claudeBox = (proj: string, labels: string[], answer: string, multiSelect = false) =>
+  claudeBatch(proj, [{ question: QUESTION, labels, answer, multiSelect }]);
+
 // The person picks in Codex's question box, through the Codex adapter.
-async function codexBox(proj: string, labels: string[], answer: string): Promise<void> {
+async function codexBatch(proj: string, items: PickerQuestion[]): Promise<void> {
   const codexTree = join(proj, ".codex");
   if (!existsSync(codexTree)) cpSync(join(REPO_ROOT, "dist", "codex", ".codex"), codexTree, { recursive: true });
   writeSessionPidEntry(proj, process.pid, SESSION);
+  const questions = items.map(({ question, labels }, index) => ({
+    id: `q${index + 1}`, header: "Choices", question, options: labels.map((label) => ({ label, description: "" })),
+  }));
+  const answers = Object.fromEntries(questions.map(({ id }, index) => [id, { answers: [items[index].answer] }]));
   const input = {
     hook_event_name: "PostToolUse", tool_name: "request_user_input", session_id: SESSION, turn_id: "t1", cwd: proj,
-    tool_input: { questions: [{ id: "q1", header: "Lowercase", question: QUESTION, options: labels.map((label) => ({ label, description: "" })) }] },
-    tool_response: JSON.stringify({ answers: { q1: { answers: [answer] } } }),
+    tool_input: { questions },
+    tool_response: JSON.stringify({ answers }),
   };
   const unset = { ...env(proj), CLAUDE_PROJECT_DIR: undefined, USER_PROMPT: undefined, CODEX_THREAD_ID: undefined, CODEX_SESSION_ID: undefined };
   const run = await exec([process.execPath, join(codexTree, "hooks", "aidlc-codex-adapter.ts"), "record-human-turn"], {
@@ -102,6 +112,8 @@ async function codexBox(proj: string, labels: string[], answer: string): Promise
   });
   expect(run.status, run.stderr).toBe(0);
 }
+
+const codexBox = (proj: string, labels: string[], answer: string) => codexBatch(proj, [{ question: QUESTION, labels, answer }]);
 
 // A row as the record keeps it, its timestamp and new id masked.
 const masked = (block: string) =>
@@ -115,7 +127,7 @@ describe("t-question-recommended-option: log decision keeps the choice the agent
     expect(field(proj, "DECISION_RECORDED", "Recommended")).toBe("toLowerCase()");
   });
 
-  test("a batch's marks are kept question by question, whole, in the list's own form", async () => {
+  test("legacy marks in a combined batch row are preserved", async () => {
     const proj = requirements();
     await decision(proj, [
       "--option", "Q1: Trim the name (Recommended)", "--option", "Q1: Keep it as given",
@@ -124,6 +136,25 @@ describe("t-question-recommended-option: log decision keeps the choice the agent
     const recommended = field(proj, "DECISION_RECORDED", "Recommended");
     expect(recommended).toBe("|Q1: Trim the name|Q2: Refuse it, with a message");
     expect(optionsList(recommended)).toEqual(["Q1: Trim the name", "Q2: Refuse it, with a message"]);
+  });
+
+  test("CLI help documents structured recommendations and their scope", async () => {
+    const proj = requirements();
+    const help = await log(proj, ["decision", "--help"]);
+    expect(help).toContain("--recommended-options <positions>");
+    expect(help).toContain("comma-separated, one-based positions in the displayed choice order");
+    expect(help).toContain("For an ordinary stage question");
+  });
+
+  test.each(["0", "1, 2", "3", "deux"])("rejects invalid recommendation positions %s before recording", async (positions) => {
+    const proj = requirements();
+    const run = await exec([
+      process.execPath, DISPATCHER, "engine", "log", "decision", "--stage", STAGE, "--decision", QUESTION,
+      "--options", "Standard,Minimal", "--recommended-options", positions, "--project-dir", proj,
+    ], { cwd: proj, env: env(proj) });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("--recommended-options needs comma-separated positions of offered choices");
+    expect(rows(proj, "DECISION_RECORDED")).toHaveLength(0);
   });
 
   test("choices passed in a file, Windows line endings and all, keep their mark the same way", async () => {
@@ -152,6 +183,31 @@ describe("t-question-recommended-option: log decision keeps the choice the agent
 });
 
 describe("t-question-recommended-option: a question box keeps the choice it showed as recommended", () => {
+  test.each([
+    ["Claude Code", claudeBatch],
+    ["Codex", codexBatch],
+  ] as const)("%s keeps each localized recommendation in a Guide me batch", async (_harness, pick) => {
+    const proj = requirements();
+    const first = { question: "Q1. Quel niveau de détail ?", labels: ["Un aperçu", "Bref, avec exemples"], answer: "Un aperçu" };
+    const second = { question: "Q2. Quel format utiliser ?", labels: ["Tableau", "Liste", "Texte"], answer: "Liste" };
+    await decision(proj, ["--option", first.labels[0], "--option", first.labels[1], "--recommended-options", "2"], first.question);
+    await decision(proj, ["--options", second.labels.join(","), "--recommended-options", "1,3"], second.question);
+    const ids = rows(proj, "DECISION_RECORDED").map(({ block }) => auditBlockField(block, "Question Id"));
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).not.toContain(null);
+
+    await pick(proj, [first, second]);
+    expect(rows(proj, "QUESTION_REPLIED").map(({ block }) => ({
+      question: auditBlockField(block, "Question"),
+      id: auditBlockField(block, "Question Id"),
+      reply: auditBlockField(block, "Reply"),
+      recommended: JSON.parse(auditBlockField(block, "Recommended") ?? "null"),
+    }))).toEqual([
+      { question: first.question, id: ids[0], reply: first.answer, recommended: [first.labels[1]] },
+      { question: second.question, id: ids[1], reply: second.answer, recommended: [second.labels[0], second.labels[2]] },
+    ]);
+  });
+
   test("a localized Claude picker records the recommendation from its logged option position", async () => {
     const proj = requirements();
     const labels = ["Standard", "Standard avec mémoire", "Minimal"];
@@ -215,6 +271,18 @@ describe("t-question-recommended-option: log answers lists the recommendation, a
     expect(entry.options).toEqual(LABELS);
     expect(entry.recommended).toEqual(["toLowerCase()"]);
     expect(entry.answer).toBe("toLocaleLowerCase() default");
+  });
+
+  test("a numbered Guide me batch retains the recommendation for each question after one answer", async () => {
+    const proj = requirements();
+    await decision(proj, ["--options", "Rapide,Complet,Autre", "--recommended-options", "2"], "Q1. Quel contrôle ?");
+    await decision(proj, ["--options", "Liste,Tableau,Autre", "--recommended-options", "1"], "Q2. Quel format ?");
+    await says(proj, "Q1: 2, Q2: 1");
+    await log(proj, ["answer", "--stage", STAGE, "--details", "Q1: Complet, Q2: Liste"]);
+    expect((await answers(proj)).answered.map(({ question, recommended }) => ({ question, recommended }))).toEqual([
+      { question: "Q1. Quel contrôle ?", recommended: ["Complet"] },
+      { question: "Q2. Quel format ?", recommended: ["Liste"] },
+    ]);
   });
 
   // An earlier release wrote the row, a mark in its choices and no field: it

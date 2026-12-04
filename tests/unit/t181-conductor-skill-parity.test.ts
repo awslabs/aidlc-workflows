@@ -1862,6 +1862,18 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     expect(missing).toEqual([]);
   });
 
+  test("Guide me logs recommendations per question and renders them beside the choice labels", () => {
+    const protocol = readConductorSurface("core/aidlc-common/protocols/stage-protocol.md").replace(/\s+/g, " ");
+    expect(protocol).toContain("run one `log decision` for each question");
+    expect(protocol).toContain("add `--recommended-options` with positions within that question");
+    expect(protocol).toContain("once for the batch");
+    for (const rel of harnessQuestionAnnexes()) {
+      const annex = readConductorSurface(rel).replace(/\s+/g, " ");
+      expect(annex, rel).toMatch(/keep the choice labels and order from `log decision`/);
+      expect(annex, rel).not.toContain('append "(Recommended)" to its label');
+    }
+  });
+
   test("a bare re-entry carries on: no surface offers the old resume menu", () => {
     // A new session's bare /aidlc used to stop on a Resume / Redo / Jump / Start
     // Fresh menu although the person wanted to carry on. Every copy of that rule

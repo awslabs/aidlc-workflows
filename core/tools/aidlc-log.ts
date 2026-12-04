@@ -1191,6 +1191,7 @@ function demoteReviewHeadings(body: Buffer): { bytes: Buffer; changed: string[] 
 
 // --- Subcommand: decision ---
 // Usage: aidlc-log decision --stage <slug> (--decision <text> | --decision-file <file>) [--options <csv>]
+//   [--recommended-options <positions>]
 //   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation]
 //   [--checkpoint summary-confirmation --questions-file <path> [--unit <unit>] [--single]]
 //
@@ -5852,7 +5853,7 @@ function logUsage(subcommand: string | undefined): string {
       "  Records a question before it is shown to the person. Required: --stage, --decision.",
       "  When a choice holds a comma, pass each choice as its own --option '<choice>' in place of --options; when one holds a $ or a backtick, write the choices one a line to <record>/.aidlc-engine/answer-text/options.txt and pass --options-file .aidlc-engine/answer-text/options.txt.",
       `  --checkpoint: ${DECISION_CHECKPOINTS.join(", ")}. An ordinary question, the learnings one included, takes none.`,
-      "  Pass --recommended-options <positions> to record recommendations by one-based choice position.",
+      "  For an ordinary stage question, pass --recommended-options <positions> with comma-separated, one-based positions in the displayed choice order (for example, 1,3).",
       `  Options: ${flags(DECISION_OPTIONS)}`,
     ],
     answer: [

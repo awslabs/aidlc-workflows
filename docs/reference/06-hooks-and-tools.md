@@ -504,9 +504,10 @@ again is refused, and the hook tells the agent to ask the same question again
 in its reply rather than in the box. A box that comes back with an answer, on
 Codex or Claude Code, also records one `QUESTION_REPLIED` row per question,
 with the question as shown and the reply as given, and the `Question Id` of the
-open question in that chat whose exact text the box showed; when a label the
-box showed ends in the "(Recommended)" mark, the row also keeps that choice,
-the mark cut, as `Recommended` (`recommendedChoices`). That row decides
+open question in that chat whose exact text the box showed. When the ordered
+picker labels match the logged choices, the reply row carries the question's
+recorded `Recommended` choices. The fallback reads a trailing "(Recommended)"
+mark from picker labels and keeps the choice with the mark removed. The row decides
 nothing and spends no turn. Each `HUMAN_TURN` also carries the ids of the
 questions open where the person replied (`Open Questions`) and a digest of
 each entry of the stage's questions file with its answers blanked (`Questions
@@ -2358,8 +2359,10 @@ permits both commands before approval; neither engages the forwarding loop.
 `log answers` returns `stage`, `answered`, `open`, and `ambiguous`. Questions
 carry `question`, `options`, and `askedAt`; pairs also carry `answer` and
 `answeredAt`. Optional `recommended` lists the choices the question's row keeps
-as `Recommended` (the labels it was logged with that carry the "(Recommended)"
-mark, the mark cut); a row without the field lists none. Optional `unit`,
+as `Recommended`. For an ordinary question, `log decision --recommended-options
+<positions>` selects labels by comma-separated, one-based positions in display
+order. The command also accepts legacy "(Recommended)" label suffixes when
+the flag is omitted. A row without the field lists none. Optional `unit`,
 `attemptGeneration`, and `workflow` preserve
 the interaction scope. A `DECISION_RECORDED` pairs only with a later
 `QUESTION_ANSWERED` in the same Stage, Unit, Attempt Generation, and Workflow,

@@ -514,7 +514,13 @@ short follow-up.
   at the first row of that stage after the park. A Unit's own step carries
   none, and a reply longer than one kept message (8,000 characters) rides as
   far as that, the note saying the whole message is on the park row
-- Log each batch with fresh ISO timestamp
+- Before showing a batch, run `aidlc engine log decision` for each question
+  with its exact text and its own choice labels in display order. For a
+  recommendation, pass `--recommended-options` with one-based positions
+  within that question, such as `1` or `1,3`. Explain the recommendation
+  in the conversation language in the option description or beside the
+  numbered choice. Record the batch's exact selections by question with
+  one `aidlc engine log answer` after the reply.
 - Only when `directive.ceremony.summary_confirmation === "on"`, present a consolidated answer summary where the person reads it (in the confirmation question itself, or right above it in the same message), then print
   `aidlc-review-brief.ts summary --stage <slug> --questions-file <path>` before
   the structured **Looks correct** / **Request changes** confirmation. The
