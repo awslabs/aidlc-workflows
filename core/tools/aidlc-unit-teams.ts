@@ -1802,7 +1802,15 @@ export function leadWaitsOnTeams(projectDir: string, stateContent: string): Wait
 
 // The wait in the person's words: some hosts show a hook's refusal to them as
 // written, so it is their sentence and names no step (the step is theirs).
-export function leadWaitSentence(waiting: readonly WaitingUnit[]): string {
+// `planNotShared`: nobody can take a Unit yet (planNotSharedHere, which
+// aidlc-unit.ts owns), so Units nobody holds wait on the plan, not on a taker.
+export function leadWaitSentence(waiting: readonly WaitingUnit[], planNotShared = false): string {
+  if (planNotShared && waiting.length > 0 && waiting.every(({ team }) => team === null)) {
+    const names = waiting.map(({ unit }) => unit);
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+    return `The plan is not shared yet, so nobody can take ${list}, and nothing is built here meanwhile: ` +
+      "the files here change only when you ask for a change.";
+  }
   const parts = waiting.map(({ unit, team }, at) =>
     `${unit}${at === 0 ? " waits" : ""} ${team === null ? "for someone to take it" : `on its build${spaceWords(team)}`}`);
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;

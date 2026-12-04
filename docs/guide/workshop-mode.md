@@ -959,9 +959,10 @@ own (`/aidlc team-board`) records nothing: a Unit whose repos it sees merged rea
 "not recorded yet", and the next step at the lead's project records it and opens
 the Units waiting on it; with no Unit of its own to build, that step starts
 nothing. While the lead's project builds nothing, `/aidlc --status` says so: its
-Current Stage reads "none here: the Units left are taken or open to take
-(below)", its Status "Waiting on the Units below", and it names no agent or next
-stage.
+Status reads "Waiting on the Units below", and it names no agent or next stage.
+Its Current Stage reads "none here: the plan is not shared yet, so nobody can
+take the Units left (below)" until the plan is shared, and "none here: the Units
+left are taken or open to take (below)" from then on.
 
 A Unit is done when every repo it changed has merged, however it merged (when a
 repo merged it in a way the board cannot see, tell the lead's chat and

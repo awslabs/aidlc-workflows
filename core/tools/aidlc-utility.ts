@@ -194,6 +194,7 @@ import {
   archiveEndLines,
   archivesWithSharedPlan,
   planEndNow,
+  planNotSharedHere,
   main as unitMain,
 } from "./aidlc-unit.ts";
 import {
@@ -2313,7 +2314,9 @@ To get started:
     ? currentStage
     : stageLabel(currentEntry, currentEntry.slug) ?? "this stage";
   const stageDisplay = waitsHere
-    ? "none here: the Units left are taken or open to take (below)"
+    ? planNotSharedHere(projectDir)
+      ? "none here: the plan is not shared yet, so nobody can take the Units left (below)"
+      : "none here: the Units left are taken or open to take (below)"
     : currentEntry
     ? `${currentName} (${currentEntry.number})`
     : currentStage;
