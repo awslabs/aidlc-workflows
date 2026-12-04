@@ -7771,15 +7771,19 @@ function kiroKeptChangedNote(count: number, harnessDir: string, force: string): 
 
 // A run that removes agent files Kiro upgraded leaves the backups Kiro kept of
 // them: AI-DLC never recorded those, and with the file gone kiroUpgradedAgentFile
-// never reads them again, so they are the person's to delete. The line counts
-// only those files. A backup of an upgraded file that stays is what shows it is
-// Kiro's upgrade of AI-DLC's file, so when the run keeps one, `config` names the
-// command that would stop on that file without it.
+// never reads them again, so they are the person's to delete. Until the run,
+// they are what shows each file is Kiro's untouched upgrade (kiroUpgradeOfOwnFile),
+// so a preview says they can go after it. The line counts only those files. A
+// backup of an upgraded file that stays is what shows it is Kiro's upgrade of
+// AI-DLC's file, so when the run keeps one, `config` names the command that
+// would stop on that file without it.
 function kiroBackupsKeptNote(count: number, harnessDir: string, dryRun: boolean, config: string | null): string {
   return `Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} ${
     dryRun ? "that would be removed stay" : "removed here are still"
   } in ` +
-    `${harnessDir}/agents (\`<name>.json.bak\`, \`<name>.json.bak.1\` and on); you can delete those.` +
+    `${harnessDir}/agents (\`<name>.json.bak\`, \`<name>.json.bak.1\` and on); you can delete those${
+      dryRun ? " after the run" : ""
+    }.` +
     (config === null
       ? ""
       : " Leave the backup beside any agent file that is still there: without it, AI-DLC takes Kiro's upgrade " +
