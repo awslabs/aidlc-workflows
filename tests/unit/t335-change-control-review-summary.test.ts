@@ -320,7 +320,8 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(brief.stdout).not.toContain("Changed after review");
     expect(brief.stdout).not.toContain("Reviewed content differs");
     expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(1);
-    expect(brief.stdout).toContain("**Decision options:**");
+    // With nothing open the brief ends at its findings, and no line of it says the change.
+    expect(brief.stdout).toEndWith("| - | - | - | No findings |\n");
   });
 
   // A live run (Codex, E15-X): the person took the offer, the re-check reviewed
