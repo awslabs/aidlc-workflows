@@ -545,6 +545,7 @@ function scratchProject(): string {
     "aidlc-model-policy.ts",
     "aidlc-guard-operation.ts",
     "aidlc-reply-reader.ts",
+    "aidlc-answer-mode.ts",
     "aidlc-audit.ts",
     // aidlc-log.ts imports the note builders from here.
     "aidlc-directive.ts",

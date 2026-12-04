@@ -10,10 +10,6 @@ AIDLC_AGENT_KEYS
 AIDLC_ROOT_SETTINGS_FILES
 AIDLC_SENSOR_CACHE_GLOBS
 AIDLC_SHELL_PATHS
-ANSWER_MODE_FIELD
-ANSWER_MODE_LABELS
-ANSWER_MODE_OTHERS
-ANSWER_MODE_QUESTION_KIND
 ANSWER_SOURCE_ON_INSTRUCTION
 ANSWER_TEXT_DIR
 ANSWER_TEXT_MAX_BYTES
@@ -39,7 +35,6 @@ ActiveDirectiveResume
 ActiveDirectiveTarget
 ActiveDirectiveWriteResult
 AgentMetadata
-AnswerModeChoice
 ApprovedPlanCopy
 AttemptFrontierView
 AttemptView
@@ -378,7 +373,6 @@ ReScope
 ReScopeParse
 ReadUnitSourceManifestOptions
 ReadUnitSourceManifestResult
-RecordedAnswerMode
 RecordedSourceCheckout
 RegisteredPhysicalSourceResolution
 RenderedReviewAuthority
@@ -463,7 +457,6 @@ SourceSymlinkResolution
 SourceSymlinkTargetMode
 SourceWalkTestHooks
 StableArtifactStat
-StageAnswerMode
 StageEntry
 StaleReviewProgress
 SummaryAuthorization
@@ -570,8 +563,6 @@ aidlcRootSettingsExcluded
 allowMainCheckoutChangeCommand
 ambiguousWorkspaceRecordDirs
 annotateSubagentInflight
-answerModeFromReply
-answerModeStageStartedFields
 answeredBeforeShownStep
 anyIntentRecordExists
 apostropheIsLetter
@@ -960,7 +951,6 @@ invalidateActiveDirectiveDelivery
 invalidateLiveClaimPayloadCache
 isAidlcAgentFile
 isAidlcSensorCachePath
-isAnswerModeDecision
 isAssumptionConfirmationDecision
 isAutonomousConstructionDecision
 isAutonomousConstructionGate
@@ -1048,7 +1038,6 @@ latestMainWorkflowStageRunFloorForProject
 latestMainWorkflowStageRunFloorFromRows
 latestMainWorkflowStageStarted
 latestPipelineLinkArtifactMtime
-latestRecordedAnswerMode
 latestReplyAfter
 latestReviewRecordRefs
 latestReviewerRowAfter
@@ -1457,7 +1446,6 @@ resolveProjectFlag
 resolveReviewClass
 resolveSourceSymlinkTarget
 resolveStage
-resolveStageAnswerMode
 resolveUniqueIntentDir
 restartStageRemedy
 restrictSourceListing
