@@ -616,6 +616,7 @@ import {
   type ProjectHarness,
   pinNamedHarness,
   quoteCommandArgument,
+  readHarnessName,
   resolveHarnessPath,
   resolveSkillsPath,
   runtimeHarnessDir,
@@ -4271,6 +4272,27 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
   return files;
 }
 
+// The native trust row's fix. A refresh names the harness: in a project already
+// set up, `config` alone at a terminal can walk the setup choices instead of
+// refreshing. A refresh can leave a Bun-shaped entry it did not write (a hook
+// the person added, a hook file no release shipped), so the files that hold
+// one are named for the person to see it and decide. Without the project's
+// harness.json the folder alone cannot tell two rows that share it apart: a
+// .kiro project is refreshed as the Kiro IDE and Kiro CLI v3 row, and an .aidlc
+// one (Copilot or opencode) gets the command with no harness named.
+function nativeTrustFix(projectDir: string, harnessDir: string, harnessName: string, entries: number, files: readonly string[]): string {
+  const named = readHarnessName(join(projectDir, harnessDir)) !== null;
+  const harness = named ? harnessName : harnessDir === ".kiro" ? "kiro-ide" : harnessDir === ".aidlc" ? null : harnessName;
+  const refresh = `refresh the project with \`${aidlcInvocation()} config${
+    harness === null ? "" : ` --harness ${typedHarnessName(harness)}`
+  }\``;
+  if (files.length === 0) return refresh;
+  const one = entries === 1;
+  return `${refresh}; the Bun-shaped entr${one ? "y is" : "ies are"} in ${preloadList(files)}, and if ${
+    one ? "it is" : "one is"
+  } still there after the refresh, keep it if you added it on purpose (this row then stays incomplete), or change or remove it there`;
+}
+
 // What a folder's bunfig.toml preloads for a script (its top-level `preload`;
 // `[test] preload` reaches only `bun test`), as the file has it, or null.
 function scriptPreloads(folder: string): string[] | null {
@@ -4492,6 +4514,14 @@ export async function collectDoctorReport(
       const trustFiles = hostRegistrationFiles(projectDir, currentHarnessDir, currentHarnessName);
       const agentsDir = join(harnessRoot, "agents");
       const personaCommands: string[] = [];
+      const bunShaped = (command: string): boolean =>
+        /\bbun\s+[^\n]*(?:\/(?:tools|hooks)\/aidlc|\\?\.kiro\/tools\/)/.test(command);
+      // The files that hold a Bun-shaped entry, for the fix to name: a refresh
+      // can leave an entry it did not write, and the person then finds it there.
+      const bunShapedFiles = new Set<string>();
+      const noteBunShaped = (path: string, found: readonly string[]): void => {
+        if (found.some(bunShaped)) bunShapedFiles.add(relative(projectDir, path).split(sep).join("/"));
+      };
       if (existsSync(agentsDir)) {
         // Kiro's Markdown agents grant their shell commands in frontmatter
         // permissions rules rather than in JSON. Only the conductor's grant
@@ -4502,6 +4532,7 @@ export async function collectDoctorReport(
           try {
             const allows = markdownShellAllows(readFileSync(join(agentsDir, name), "utf-8"));
             (isKiroConductorAgentFile(name) ? commands : personaCommands).push(...allows);
+            noteBunShaped(join(agentsDir, name), allows);
           } catch {
             // Existing structure checks report unreadable agent files.
           }
@@ -4511,6 +4542,7 @@ export async function collectDoctorReport(
         if (!existsSync(path)) continue;
         try {
           const parsed = JSON.parse(readFileSync(path, "utf-8"));
+          const before = commands.length;
           collectCommands(parsed);
           const allowed = (parsed as {
             toolsSettings?: { execute_bash?: { allowedCommands?: unknown } };
@@ -4524,13 +4556,12 @@ export async function collectDoctorReport(
           if (Array.isArray(permissions)) {
             commands.push(...permissions.filter((entry): entry is string => typeof entry === "string"));
           }
+          noteBunShaped(path, commands.slice(before));
         } catch {
           // Existing structure checks report malformed host configuration.
         }
       }
-      const legacy = [...commands, ...personaCommands].filter((command) =>
-        /\bbun\s+[^\n]*(?:\/(?:tools|hooks)\/aidlc|\\?\.kiro\/tools\/)/.test(command)
-      );
+      const legacy = [...commands, ...personaCommands].filter(bunShaped);
       let nativeHooks = commands.some((command) =>
         ["hook", "adapter", "statusline"].some((noun) =>
           command.includes(`${TRUSTED_COMMAND_PREFIX} ${noun}`)
@@ -4614,7 +4645,7 @@ export async function collectDoctorReport(
             }, native hooks ${nativeHooks ? "present" : "missing"}, native permission/trust ${
               nativePermission ? "present" : "missing"
             }`,
-          fix: `refresh the project with \`${aidlcInvocation()} config\``,
+          fix: nativeTrustFix(projectDir, currentHarnessDir, currentHarnessName, legacy.length, [...bunShapedFiles].sort()),
         });
       }
     }
