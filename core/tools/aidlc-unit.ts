@@ -10455,7 +10455,7 @@ export function planLastChange(projectDir: string, commit: string): { what: stri
 }
 
 // A recorded time's day and month as written ("16 Nov"), never converted; null for no time.
-function dayOf(at: string): string | null {
+export function dayOf(at: string): string | null {
   const read = /^\d{4}-(\d{2})-(\d{2})T/.exec(at);
   return read === null ? null : `${Number(read[2])} ${MONTHS[Number(read[1]) - 1]}`;
 }

@@ -436,13 +436,16 @@ the revived intent with `/aidlc intent <name>` when you want to continue it.
   code no branch of yours has, when the team's plan cannot be marked closed, or
   when your build of a team's Unit still has the Unit taken. Typing `--yes`
   after the name skips the question.
-- It tells you which commit still has it and what that commit lacks.
+- It tells you which commit still has it and what that commit lacks. To bring
+  it back, git brings back the folder and `/aidlc intent unarchive <name>` puts
+  it back in your list.
 - Team work goes from your copy only, until you commit and push. When your
   build of a team's Unit still has the Unit taken, deleting it hands the Unit
   back to the team.
 - If it stops part way, delete it again.
 - `delete` is a reserved name: no new piece of work or space can be named that.
-- The deletion is written in the space's own audit as `INTENT_DELETED`.
+- The deletion is written in the space's own audit as `INTENT_DELETED`, which
+  is how unarchive puts it back.
 
 ### `/aidlc intent add-repo <name>`: add a sibling repo to work already under way
 

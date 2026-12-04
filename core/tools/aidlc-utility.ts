@@ -196,6 +196,7 @@ import {
   localUnitClaimOverviewForIntent,
   archiveEndLines,
   archivesWithSharedPlan,
+  dayOf,
   handBackUnit,
   type HandBack,
   keptPlanClosed,
@@ -382,6 +383,9 @@ import {
   parseBoltName,
   parseCheckboxes,
   parseRefsList,
+  emitRefsList,
+  setFieldStrict,
+  displaySlugFromDirName,
   parseStageFrontmatter,
   parseStateStageSuffixes,
   asReviewClass,
@@ -10042,14 +10046,17 @@ function handleIntentLifecycle(
   const selection = resolveWorkflowSelection(projectDir);
   const space = selection.space;
   const intents = listIntents(projectDir, space, selection.intent);
+  if (verb === "unarchive") sayWayBackIfDeleted(projectDir, space, intents, target, ranInChat(selection));
   const match = resolveIntentByName(intents, target, space);
   const dirName = match.dirName;
-  if (match.uuid === "") {
+  const relisted = match.uuid === "" && verb === "unarchive" ? relistDeleted(projectDir, space, dirName) : null;
+  if (match.uuid === "" && relisted === null) {
     die(
       `Intent "${dirName}" has no intents.json row in space "${space}", so its lifecycle status cannot change. Repair the registry first (${entrySkillInvocation()} --doctor names the mismatch).`,
     );
   }
-  const { stage, completed, boltRefs } = withAuditLock(projectDir, () => {
+  const uuid = relisted?.uuid ?? match.uuid;
+  const { stage, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
     return withAuditLock(projectDir, () => {
       const row = readIntentRegistry(projectDir, space).find((entry) =>
         recordDirMatches(entry, dirName),
@@ -10084,6 +10091,7 @@ function handleIntentLifecycle(
           stage: currentStage,
           completed: priorStatus === "Completed",
           boltRefs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
+          wasArchived: false,
         };
       }
       const stateArchived = getField(state, "Status") === "Archived";
@@ -10097,17 +10105,22 @@ function handleIntentLifecycle(
       const restoreCompleted = stateArchived
         ? getField(state, ARCHIVED_FROM_FIELD) === "Completed"
         : getField(state, "Status") === "Completed";
+      const deletedBolts = boltsDeletedWith(projectDir, space, dirName, row.uuid);
       appendAuditEntryUnlocked("WORKFLOW_UNARCHIVED", { Stage: currentStage }, projectDir, dirName, space);
       let content = setField(state, "Status", restoreCompleted ? "Completed" : "Running");
       content = removeField(content, ARCHIVED_FROM_FIELD);
       content = setField(content, "Last Updated", timestamp);
+      const refs = getField(content, "Bolt Refs");
+      if (deletedBolts.size > 0 && refs !== null && refs !== undefined) {
+        content = setFieldStrict(content, "Bolt Refs", emitRefsList(parseRefsList(refs).filter((slug) => !deletedBolts.has(slug))));
+      }
       writeStateFile(projectDir, content, dirName, space);
       updateIntentStatus(projectDir, dirName, restoreCompleted ? "complete" : "in-flight", space);
-      return { stage: currentStage, completed: restoreCompleted, boltRefs: [] };
+      return { stage: currentStage, completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
     }, dirName, space);
   });
   // The plan's end of team work led here whose plan is shared, said after the line.
-  const work = { space, dirName, uuid: match.uuid };
+  const work = { space, dirName, uuid };
   const endLines = (): string => {
     if (verb === "unarchive") {
       const end = planEndNow(projectDir, work, true);
@@ -10121,8 +10134,15 @@ function handleIntentLifecycle(
     const back = completed
       ? `it is complete again and back in the default ${entrySkillInvocation()} intent list.`
       : `it is in-flight again at "${stage}". Switch to it with ${entrySkillInvocation()} intent ${dirName}.`;
+    const name = intentDisplayLabel({ slug: relisted?.slug ?? match.slug, dirName });
+    const where = relisted === null || wasArchived
+      ? `Unarchived intent → ${dirName} (space: ${space}); ${back}`
+      : completed
+        ? "It is finished, as that commit had it."
+        : `It is in progress at "${stage}", as that commit had it; switch to it with \`${entrySkillInvocation()} intent ${typedName(intents, relisted?.slug ?? match.slug, dirName)}\`.`;
     process.stdout.write(
-      `Unarchived intent → ${dirName} (space: ${space}); ${back}\n` +
+      (relisted === null ? "" : `\`${name}\` is back in your list of work.\n`) +
+        `${where}\n` +
         (reasonGiven ? "The --reason was not recorded: only intent archive records a reason.\n" : "") +
         endLines(),
     );
@@ -10173,6 +10193,10 @@ interface DeletionRecord {
   dirName: string;
   uuid: string;
   row: Record<string, unknown> | null;
+  // The full id of the commit that had its files, when one did.
+  commit: string | null;
+  at: string;
+  boltSlugs: string[];
 }
 
 // The deletions this space's own audit records, oldest first. A row arrives by
@@ -10191,9 +10215,84 @@ function deletionRecords(pd: string, space: string): DeletionRecord[] {
     }
     const uuid = (auditBlockField(event.block, "Intent") ?? "").trim();
     const dirName = typeof row?.dirName === "string" ? row.dirName : "";
-    if (dirName && isBindableIntentRecordName(dirName)) found.push({ dirName, uuid, row });
+    const commit = (auditBlockField(event.block, "Commit") ?? "").trim();
+    const boltSlugs = (auditBlockField(event.block, DELETED_BOLTS_FIELD) ?? "").split(",").map((slug) => slug.trim()).filter(Boolean);
+    if (dirName && isBindableIntentRecordName(dirName)) {
+      found.push({ dirName, uuid, row, commit: /^[0-9a-f]{40,64}$/.test(commit) ? commit : null, at: event.timestamp, boltSlugs });
+    }
   }
   return found;
+}
+
+// The part of a line that offers to do it for them. Only the chat that ran the
+// command has someone to ask; typed in a terminal, the line leaves it out.
+function askMe(words: string, chat: boolean): string {
+  return chat ? words : "";
+}
+
+// Whether a chat ran this command: the host names the chat a command runs in,
+// or the process tree reaches it. Nothing names one in a terminal of their own.
+function ranInChat(selection: { sessionId: string | null }): boolean {
+  return selection.sessionId !== null;
+}
+
+// The name a printed command gives for a piece of work: its slug, unless
+// another piece of work here shares it or the label is not the slug.
+function typedName(intents: readonly IntentInfo[], slug: string, dirName: string): string {
+  return intents.filter((i) => i.slug === slug).length > 1 || intentDisplayLabel({ slug, dirName }) !== slug ? dirName : slug;
+}
+
+// unarchive of a name that only a deletion names now: how to bring it back,
+// in place of the unknown-name line, so a later chat finds the commit too.
+function sayWayBackIfDeleted(pd: string, space: string, intents: readonly IntentInfo[], target: string, chat: boolean): void {
+  if (intents.some((i) => i.dirName !== null && (i.dirName === target || i.slug === target))) return;
+  const gone = deletionRecords(pd, space).reverse().find((d) => d.dirName === target || d.row?.slug === target);
+  const folder = gone ? join(intentsDir(pd, space), gone.dirName) : null;
+  if (!gone || !folder || existsSync(folder)) return;
+  const slug = typeof gone.row?.slug === "string" ? gone.row.slug : displaySlugFromDirName(gone.dirName);
+  const when = dayOf(gone.at);
+  const deleted = `\`${intentDisplayLabel({ slug, dirName: gone.dirName })}\` was deleted${when ? ` on ${when}` : ""}.`;
+  const folderRel = toPosix(relative(pd, folder));
+  const commit = gone.commit ?? commitHolding(pd, folderRel);
+  if (commit === null) die(`${deleted} It was not in git, so it cannot be brought back.`);
+  die(
+    `${deleted} The commit \`${commit.slice(0, 7)}\` still has it: to bring it back, ${askMe("ask me; or ", chat)}run ` +
+      `\`git checkout ${commit} -- ${folderRel}\` in a terminal in your project folder, then type \`${entrySkillInvocation()} intent unarchive ${target}\` again.`,
+  );
+}
+
+const RELISTED_ROW_STATUSES = new Set(["in-flight", "complete", ARCHIVED_INTENT_STATUS]);
+
+// A folder git brought back after its deletion goes back in the list with the
+// row the deletion carried, set aside, for unarchive to bring on as its state
+// file says: only when the space's own audit names this folder, no row has its
+// id or its folder now, and the carried row has a row's shape, since that
+// audit arrives by merge from other clones. Anything else is left out.
+function relistDeleted(pd: string, space: string, dirName: string): IntentRegistryEntry | null {
+  return withAuditLock(pd, () => {
+    const carried = deletionRecords(pd, space).reverse().find((d) => d.dirName === dirName)?.row;
+    if (
+      !carried || typeof carried.uuid !== "string" || carried.uuid === "" || typeof carried.slug !== "string" ||
+      carried.dirName !== dirName || typeof carried.status !== "string" || !RELISTED_ROW_STATUSES.has(carried.status)
+    ) {
+      return null;
+    }
+    const rows = readIntentRegistry(pd, space);
+    if (rows.some((entry) => entry.uuid === carried.uuid || recordDirMatches(entry, dirName))) return null;
+    const entry = { ...(carried as unknown as IntentRegistryEntry), status: ARCHIVED_INTENT_STATUS };
+    writeIntentRegistry(pd, [...rows, entry], space);
+    return entry;
+  });
+}
+
+// The Bolts the latest deletion of this work took, until an unarchive has run
+// since it: a state file brought back from git still names them in Bolt Refs.
+function boltsDeletedWith(pd: string, space: string, dirName: string, uuid: string): Set<string> {
+  const deletion = deletionRecords(pd, space).filter((d) => d.dirName === dirName && d.uuid === uuid).at(-1);
+  if (!deletion || deletion.boltSlugs.length === 0) return new Set();
+  const since = readAuditShardEvents(pd, dirName, space)
+    .some((event) => event.event === "WORKFLOW_UNARCHIVED" && event.timestamp >= deletion.at);
+  return since ? new Set() : new Set(deletion.boltSlugs);
 }
 
 function spaceShardPath(pd: string, space: string): string {
@@ -10459,10 +10558,9 @@ function resolveDeleteTarget(pd: string, space: string, target: string, selected
   const intents = listIntents(pd, space, selected);
   const rows = readIntentRegistry(pd, space);
   const deleted = deletionRecords(pd, space);
-  const shared = (slug: string): boolean => intents.filter((i) => i.slug === slug).length > 1;
   const named = (slug: string, dirName: string): { label: string; commandName: string } => ({
     label: intentDisplayLabel({ slug, dirName }),
-    commandName: shared(slug) || intentDisplayLabel({ slug, dirName }) !== slug ? dirName : slug,
+    commandName: typedName(intents, slug, dirName),
   });
   const record = intents.find((i) => i.dirName === target) ??
     (() => {
@@ -10532,7 +10630,7 @@ interface DeleteLook {
   digest: string;
 }
 
-function lookAtDeletion(pd: string, space: string, target: DeleteTarget): DeleteLook {
+function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: boolean): DeleteLook {
   const folderRel = toPosix(relative(pd, join(intentsDir(pd, space), target.dirName)));
   const folderThere = existsSync(join(intentsDir(pd, space), target.dirName, "aidlc-state.md"));
   let state = "";
@@ -10581,7 +10679,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
     reasons.push({
       code: "R1",
       clause: `\`${name}\` has work that is not saved in git (${namedFiles(git.unsaved)}), and deleting it loses that work for good`,
-      tail: `To keep a way back, commit it first (or ask me to), then delete it again${lost}`,
+      tail: `To keep a way back, commit it first${askMe(" (or ask me to)", chat)}, then delete it again${lost}`,
       facts: git.unsaved.map((file) => `${file}:${fileStamp(join(pd, folderRel, file))}`).join(","),
     });
   }
@@ -10605,7 +10703,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
     reasons.push({
       code: "R7",
       clause: `the code \`${name}\` was building for ${forWhat}${also} is on no branch of yours, so deleting it loses that code for good`,
-      tail: "To keep that code, ask me to save it on a branch first.",
+      tail: `To keep that code, ${askMe("ask me to ", chat)}save it on a branch first.`,
       facts: lostCode.map((bolt) => `${bolt.repo ?? "."}/${bolt.slug}/${bolt.stamp ?? "live"}`).join(","),
     });
   }
@@ -10694,9 +10792,9 @@ function whatChanged(before: string, look: DeleteLook): string {
 // It refuses as the run would (not archived, unknown), in the same words.
 // With the token a question showed, it also says what changed since, in the
 // person's line, so the engine can put it ahead of the question it asks again.
-function printDeletionLook(pd: string, space: string, target: DeleteTarget, before: string | undefined): void {
+function printDeletionLook(pd: string, space: string, target: DeleteTarget, before: string | undefined, chat: boolean): void {
   requireDeletable(pd, space, target);
-  const look = lookAtDeletion(pd, space, target);
+  const look = lookAtDeletion(pd, space, target, chat);
   const shown = shownToken(look);
   process.stdout.write(`${JSON.stringify({
     name: target.commandName,
@@ -10782,12 +10880,13 @@ function handleIntentDelete(
   const selection = resolveWorkflowSelection(projectDir);
   const space = selection.space;
   const found = resolveDeleteTarget(projectDir, space, target, selection.intent);
+  const chat = ranInChat(selection);
   if (flags["dry-run"] === "true") {
-    printDeletionLook(projectDir, space, found, flags["expect-shown"]);
+    printDeletionLook(projectDir, space, found, flags["expect-shown"], chat);
     return;
   }
   requireDeletable(projectDir, space, found);
-  const look = lookAtDeletion(projectDir, space, found);
+  const look = lookAtDeletion(projectDir, space, found, chat);
   const name = found.label;
   if (look.reasons.length > 0 && flags.yes !== "true") {
     const shown = flags["expect-shown"];
@@ -10803,6 +10902,8 @@ function handleIntentDelete(
   const takenCode = look.bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
   const slugs = [...new Set(look.bolts.filter((bolt) => bolt.restored === undefined).map((bolt) => bolt.slug))].sort();
   const row = found.row ?? deletionRecords(pd, space).reverse().find((d) => d.dirName === found.dirName)?.row ?? null;
+  // A Unit's build keeps its row in its own folder, so git brings both back.
+  const rowInFolder = existsSync(join(folder, RECORD_ENTRY_FILE));
   // Their build's Unit goes back to the team before anything of the build goes,
   // as the question said (and as a typed --yes asks too).
   const unit = look.unit;
@@ -10871,7 +10972,7 @@ function handleIntentDelete(
       deleteRecordFolder(folder);
     } catch (cause) {
       const back = commit
-        ? ` To get back what the commit \`${commit.slice(0, 7)}\` has of it instead, ask me, or run \`git checkout ${commit} -- ${folderRel}\` in your project folder.`
+        ? ` To get back what the commit \`${commit.slice(0, 7)}\` has of it instead, ${askMe("ask me, or ", chat)}run \`git checkout ${commit} -- ${folderRel}\` in your project folder.`
         : "";
       die(`Only part of \`${name}\` was deleted. If a program has its files open, close it, then delete it again to finish.${back} (The system said: ${errorMessage(cause)}.)`);
     }
@@ -10897,7 +10998,11 @@ function handleIntentDelete(
   const git = look.git;
   if (holding) {
     const later = git.kind === "git" && git.laterDecisions ? ", without what you approved or answered after" : "";
-    lines.push(`The commit \`${holding.slice(0, 7)}\` still has it, as it was when that commit was made${later}.`);
+    const checkout = `\`git checkout ${holding} -- ${folderRel}\` in a terminal in your project folder`;
+    const then = rowInFolder
+      ? "; it is then back in your list as that commit had it."
+      : `, then type \`${entrySkillInvocation()} intent unarchive ${found.commandName}\`.`;
+    lines.push(`The commit \`${holding.slice(0, 7)}\` still has it, as it was when that commit was made${later}. To bring it back, ${askMe("ask me; or ", chat)}run ${checkout}${then}`);
     if (git.kind === "git" && git.ignored.length > 0 && git.unsaved.length === 0) {
       lines.push(`${namedFiles(git.ignored)} ${git.ignored.length === 1 ? "was" : "were"} not in git (your git ignore rules keep ${git.ignored.length === 1 ? "it" : "them"} out), so ${git.ignored.length === 1 ? "it is" : "they are"} gone.`);
     }
@@ -10916,7 +11021,8 @@ function handleIntentDelete(
   if (look.documents.length > 0) {
     const docs = look.documents.map((doc) => doc.path.split("/").at(-1) ?? doc.id);
     const more = docs.length - 1;
-    lines.push(`\`${docs[0]}\`${more > 0 ? ` and ${more} more document${more === 1 ? "" : "s"}` : ""} you added for this work ${more > 0 ? "are" : "is"} still in your project, but no other work uses ${more > 0 ? "them" : "it"}.`);
+    const again = holding ? `; ${more > 0 ? "they are" : "it is"} used again if you bring it back` : "";
+    lines.push(`\`${docs[0]}\`${more > 0 ? ` and ${more} more document${more === 1 ? "" : "s"}` : ""} you added for this work ${more > 0 ? "are" : "is"} still in your project, but no other work uses ${more > 0 ? "them" : "it"}${again}.`);
   }
   // What the look read of the plan: the work's own state, which it read it from, is gone now.
   if (look.plan.team) {
