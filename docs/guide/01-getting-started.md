@@ -607,10 +607,6 @@ Review outcome: Concerns remain for your decision.
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric before
   inception begins.
 
-Decision options:
-- Approve - continue.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
-
 Review: aidlc/spaces/default/intents/261013-inventory-rest-api/ideation/intent-capture/
 
 The two wording points (R-01, R-02) are things I added that you didn't confirm, and they're easy

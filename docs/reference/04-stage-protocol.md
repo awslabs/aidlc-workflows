@@ -1356,7 +1356,7 @@ change. See
    normal flow: the workflow proceeds to the learnings ritual only when its module is listed, then the gate.
    Before that gate, `aidlc-review-brief.ts review --stage <slug> --why
    <first|revision|stale>` renders the exact stage, ordinary-language outcome,
-   review artifact(s), the engine-owned findings list, decision effects, and
+   review artifact(s), the engine-owned findings list, and
    concrete upstream/downstream invalidation paths (`reviewer_max_iterations`
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings Approve records as `Accepted risk`, each with the start of
