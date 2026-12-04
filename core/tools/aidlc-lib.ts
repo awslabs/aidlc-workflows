@@ -86,7 +86,7 @@ export {
   workspaceEngineFile,
   workspaceEnginePath,
 } from "./aidlc-runtime-paths.ts";
-import { gitUserName, humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
+import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
 import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
@@ -145,6 +145,7 @@ import {
   formatReceivedReply,
   isNonAnswer,
   offeredProtectedChoices,
+  optionsList,
   pickerOffersChoices,
   type ProtectedChoice,
   protectedChoiceDigests,
@@ -154,6 +155,7 @@ import {
 export {
   formatReceivedReply,
   isNonAnswer,
+  optionsList,
   stripRecommendedDecorator,
 } from "./aidlc-reply-reader.ts";
 import {
@@ -182,6 +184,8 @@ import {
   attemptEventDefinitelyBefore,
   AUDIT_SHARD_FILE_RE,
   auditBlockField,
+  DECISION_PAIRING_EVENTS,
+  decisionAnsweredBy,
   gateStagesFromBlock,
   gateStagesReopened,
   jumpDirection,
@@ -230,7 +234,9 @@ import {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  listSpaces,
   maximalAttemptEvents,
+  nextOpenDecision,
   OUT_OF_DATE_MAX_CHANGED,
   OUT_OF_DATE_TEXT,
   parseAuditShardEvents,
@@ -238,6 +244,7 @@ import {
   type ProcessIdentity,
   processIdentityReader,
   processIsAlive,
+  QUESTION_KIND_FIELD,
   readActiveIntentCursor,
   readAuditShardEvents,
   readAuditShardTexts,
@@ -301,6 +308,11 @@ export {
   ARCHIVED_INTENT_STATUS,
   attemptEventDefinitelyBefore,
   auditBlockField,
+  DECISION_CLOSING_EVENTS,
+  DECISION_GATE_ANSWER_EVENTS,
+  DECISION_PAIRING_EVENTS,
+  decisionAnsweredBy,
+  GATE_ANSWERED_DECISION_CHECKPOINTS,
   GATE_SKIPPED_STAGES_FIELD,
   gateStagesFromBlock,
   gateStagesReopened,
@@ -348,9 +360,11 @@ export {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  listSpaces,
   markPersonLineHeardThisTurn,
   markPersonLinesHeard,
   maximalAttemptEvents,
+  nextOpenDecision,
   parseAuditShardEvents,
   parseCheckboxes,
   pendingPersonLines,
@@ -359,6 +373,7 @@ export {
   personLineHeardThisTurn,
   type ProcessIdentity,
   projectStateForDigest,
+  QUESTION_KIND_FIELD,
   readActiveIntentCursor,
   readAuditShardEvents,
   readIntentRegistry,
@@ -387,6 +402,7 @@ export {
   setCheckbox,
   setField,
   sortAttemptEvents,
+  type SpaceInfo,
   spacesRoot,
   stateDigest,
   stateFilePath,
@@ -407,6 +423,19 @@ export {
   writeStateFile,
   COMPOSE_ASK_TYPE,
 } from "./aidlc-record-core.ts";
+export {
+  ANSWER_MODE_FIELD,
+  ANSWER_MODE_LABELS,
+  ANSWER_MODE_QUESTION_KIND,
+  type AnswerModeChoice,
+  answerModeFromReply,
+  answerModeStageStartedFields,
+  isAnswerModeDecision,
+  latestRecordedAnswerMode,
+  type RecordedAnswerMode,
+  resolveStageAnswerMode,
+  type StageAnswerMode,
+} from "./aidlc-answer-mode.ts";
 import {
   isReviewRecordRelativePath,
   REVIEW_RECORDS_DIR,
@@ -5233,36 +5262,6 @@ function keepUnreadableRegistry(path: string, bytes: Buffer): string {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-}
-
-// --- The deterministic query layer: "what exists" (one source, two modes) ----
-//
-// listSpaces()/listIntents() are the single shared readers the verb handlers,
-// the auto-create gate, the resume-rebind, and the statusline all call (P4
-// query-layer box). Pure reads — they never mutate. A space exists iff its dir
-// is present under aidlc/spaces/; an intent's authoritative row is the
-// registry, joined with the on-disk record presence.
-
-export interface SpaceInfo {
-  name: string;
-  active: boolean;
-}
-
-// Enumerate the spaces (dir names under aidlc/spaces/), sorted, each flagged
-// active per the active-space cursor. "default" is always reported even when no
-// spaces dir exists yet (the resolver treats it as always-valid — activeSpace()
-// returns it), so the listing never claims zero spaces on a fresh shell.
-export function listSpaces(projectDir: string, activeOverride?: string): SpaceInfo[] {
-  const active = activeOverride ?? activeSpace(projectDir);
-  const names = new Set<string>([DEFAULT_SPACE]);
-  try {
-    for (const name of readdirSync(spacesRoot(projectDir))) {
-      if (statSync(join(spacesRoot(projectDir), name)).isDirectory()) names.add(name);
-    }
-  } catch {
-    // no spaces dir → just the always-present default
-  }
-  return [...names].sort().map((name) => ({ name, active: name === active }));
 }
 
 // Enumerate a space's intents from the registry, joined with the on-disk record
@@ -14280,20 +14279,6 @@ export function isSummaryConfirmationChoice(text: string | undefined): boolean {
 }
 
 /** A decision whose offered options are the summary's two choices. */
-/**
- * The choices a question's Options field (or the `--options` it was logged
- * with, its `--option` choices joined in) lists, in order and trimmed. A list that starts with `|` separates
- * its choices with `|`, so a choice may hold a comma ("|Refuse it, with a
- * message|Save it as Untitled"); any other list is split on commas, as every
- * list was written before, and a `|` inside it is part of its choice ("Use
- * string | null"). Empty pieces are kept for the callers that number them; the
- * one owner of the grammar.
- */
-export function optionsList(text: string | null | undefined): string[] {
-  const value = (text ?? "").trimStart();
-  return (value.startsWith("|") ? value.slice(1).split("|") : value.split(",")).map((option) => option.trim());
-}
-
 export function isSummaryConfirmationOptions(options: string | undefined): boolean {
   if (options === undefined) return false;
   const offered = optionsList(options).filter(Boolean);
@@ -15023,93 +15008,6 @@ export const DOCTOR_RUN_AUDIT_EVENTS: ReadonlySet<string> = new Set(["GUARDRAIL_
 export function rejectionIsFreshAttempt(block: string): boolean {
   const reopen = auditBlockField(block, "Reopen");
   return reopen !== null && reopen !== "change";
-}
-
-// The audit events that close a DECISION_RECORDED. `aidlc-log answer` answers
-// an ordinary question with QUESTION_ANSWERED, but a Consolidated Summary
-// Confirmation, an approved verification command, an approved construction
-// policy and a Plan Approval recorded through `aidlc-log answer --checkpoint
-// plan-approval` (the legacy Kiro IDE picker path; the engine-asked flow logs
-// no DECISION_RECORDED) are each opened by DECISION_RECORDED and approved with
-// their own event. Request Changes uses QUESTION_ANSWERED for verification,
-// policy and plan approval; summary confirmation keeps its own event.
-// Each of these closes whichever decision is open.
-export const DECISION_CLOSING_EVENTS: ReadonlySet<string> = new Set([
-  "QUESTION_ANSWERED",
-  "SUMMARY_CONFIRMATION_RECORDED",
-  "VERIFICATION_COMMAND_RECORDED",
-  "CONSTRUCTION_POLICY_RECORDED",
-  "PLAN_APPROVAL_RECORDED",
-]);
-
-// Two checkpoints are answered by a gate row instead: `bolt swarm-checkpoint
-// --action ask` opens "Swarm Batch Approval" and `approve`/`reject` close it
-// with GATE_APPROVED / GATE_REJECTED (Checkpoint: swarm-batch, same Batch
-// number); `bolt checkpoint --action ask` opens "Construction Unit Approval"
-// and closes it the same way (Checkpoint: construction-unit or
-// walking-skeleton, same Unit and Kind). GATE_APPROVED / GATE_REJECTED also end
-// ordinary stage gates and other Units' checkpoints, so a gate row closes a
-// decision only when it belongs to that decision's own checkpoint and matches
-// the Fingerprint of the evidence presented, when recorded.
-export const GATE_ANSWERED_DECISION_CHECKPOINTS: Readonly<
-  Record<string, { readonly gateCheckpoints: readonly string[]; readonly key: string }>
-> = {
-  "Swarm Batch Approval": { gateCheckpoints: ["swarm-batch"], key: "Batch number" },
-  "Construction Unit Approval": {
-    gateCheckpoints: ["construction-unit", "walking-skeleton"],
-    key: "Unit",
-  },
-};
-export const DECISION_GATE_ANSWER_EVENTS: ReadonlySet<string> = new Set([
-  "GATE_APPROVED",
-  "GATE_REJECTED",
-]);
-// Every event a decision/answer reader must look at.
-export const DECISION_PAIRING_EVENTS: ReadonlySet<string> = new Set([
-  "DECISION_RECORDED",
-  ...DECISION_CLOSING_EVENTS,
-  ...DECISION_GATE_ANSWER_EVENTS,
-]);
-
-// True when `event` (with audit block `eventBlock`) answers the open decision
-// `openDecision` (its DECISION_RECORDED block, or null when none is open).
-export function decisionAnsweredBy(
-  openDecision: string | null,
-  event: string,
-  eventBlock: string,
-): boolean {
-  if (DECISION_CLOSING_EVENTS.has(event)) return true;
-  if (openDecision === null || !DECISION_GATE_ANSWER_EVENTS.has(event)) return false;
-  const checkpoint = auditBlockField(openDecision, "Checkpoint") ?? "";
-  if (!Object.hasOwn(GATE_ANSWERED_DECISION_CHECKPOINTS, checkpoint)) return false;
-  const rule = GATE_ANSWERED_DECISION_CHECKPOINTS[checkpoint];
-  const gateCheckpoint = auditBlockField(eventBlock, "Checkpoint");
-  if (gateCheckpoint === null || !rule.gateCheckpoints.includes(gateCheckpoint)) return false;
-  const want = auditBlockField(openDecision, rule.key);
-  if (want === null || want !== auditBlockField(eventBlock, rule.key)) return false;
-  if (checkpoint === "Construction Unit Approval") {
-    const kind = auditBlockField(openDecision, "Kind");
-    const expected = kind === "unit" ? "construction-unit"
-      : kind === "skeleton" ? "walking-skeleton" : null;
-    if (kind !== null && gateCheckpoint !== expected) return false;
-  }
-  // Preserve matching for rows without a fingerprint, but never ignore one
-  // that was recorded: a receipt for earlier evidence cannot answer it.
-  const fingerprint = auditBlockField(openDecision, "Fingerprint");
-  return fingerprint === null || fingerprint === auditBlockField(eventBlock, "Fingerprint");
-}
-
-// One step of the decision/answer pairing every reader shares
-// (hasPendingDecision below, hasPendingDecisionAtGate in aidlc-log.ts): the
-// open DECISION_RECORDED block after `event`, or null when nothing is open. An
-// unrelated row leaves the open decision as it was.
-export function nextOpenDecision(
-  openDecision: string | null,
-  event: string,
-  eventBlock: string,
-): string | null {
-  if (event === "DECISION_RECORDED") return eventBlock;
-  return decisionAnsweredBy(openDecision, event, eventBlock) ? null : openDecision;
 }
 
 // A DECISION_RECORDED followed by the event that answers it (nextOpenDecision)
@@ -39997,17 +39895,6 @@ export function learningsRitualRuns(learnings: CeremonyPolicy["learnings"]): boo
   return learnings === "on";
 }
 
-// --- Answer mode (stage-protocol.md section 3, Step 2) ---
-//
-// How the person answers a stage's questions: Guide me, I'll edit the file, or
-// Chat. The first stage with questions asks; later stages in the same piece of
-// work reuse the person's choice and say so in one line. The person changes it
-// by saying so, and the agent records the new choice the same way.
-export type AnswerModeChoice = "guide" | "file" | "chat";
-/** The STAGE_STARTED field recording the mode a stage starts with. */
-export const ANSWER_MODE_FIELD = "Answer Mode";
-/** The DECISION_RECORDED field naming which of the engine's own questions a row is. */
-export const QUESTION_KIND_FIELD = "Question Kind";
 /**
  * The learnings step's question about one correction the person made
  * (stage-protocol-learnings.md section 13): their change, as it follows "You
@@ -40031,32 +39918,8 @@ export const LEARNINGS_NOTE_QUESTION = "Anything to add for next time?";
 export const LEARNINGS_NOTE_CHOICES = ["Nothing to add", "Add a note"] as const;
 export const LEARNINGS_KEEP_QUESTION = "Which notes from this step should I keep as practices for future work?";
 export const LEARNINGS_KEEP_NONE = "Keep none of these";
-/** Its value for the mode question, written by the command the step note hands the agent. */
-export const ANSWER_MODE_QUESTION_KIND = "answer-mode";
 /** Its value for the learnings step's question, written by the command that module names. */
 export const LEARNINGS_NOTE_QUESTION_KIND = "learnings-note";
-export const ANSWER_MODE_LABELS: Record<AnswerModeChoice, string> = {
-  guide: "Guide me",
-  file: "I'll edit the file",
-  chat: "Chat",
-};
-
-/**
- * True when a DECISION_RECORDED block is the mode question: its Question Kind
- * says so (the engine's own command writes it). A row recorded before that
- * field existed is the mode question when it offers exactly the three ways to
- * answer. Its wording never decides: a stage's own question may start the
- * same way ("How would you like to answer support tickets?").
- */
-export function isAnswerModeDecision(block: string): boolean {
-  if (auditBlockField(block, "Checkpoint") !== null) return false;
-  const kind = auditBlockField(block, QUESTION_KIND_FIELD);
-  if (kind !== null) return kind === ANSWER_MODE_QUESTION_KIND;
-  const plain = (text: string) => text.trim().replace(/\u2019/g, "'").toLowerCase();
-  const offered = optionsList(auditBlockField(block, "Options")).map(plain).filter((option) => option !== "");
-  const labels = Object.values(ANSWER_MODE_LABELS).map(plain);
-  return offered.length === labels.length && labels.every((label) => offered.includes(label));
-}
 /**
  * True when a DECISION_RECORDED block is the learnings step's question: its
  * Question Kind says so. A row with no kind is that question when it offers
@@ -40143,192 +40006,6 @@ export function boxPicksAddANote(projectDir: string, messageId?: string): boolea
     return replies.some((reply) => reply.split(", ").includes(LEARNINGS_NOTE_CHOICES[1]));
   } catch {
     return null;
-  }
-}
-const ANSWER_MODE_OTHERS: Record<AnswerModeChoice, string> = {
-  guide: "edit the file or chat",
-  file: "be guided through them here or chat",
-  chat: "be guided through them here or edit the file",
-};
-
-/**
- * The mode a recorded answer to the mode question names: the option label the
- * agent recorded, or its option number. The agent reads what the person meant
- * and records the label; this reads only that exact label or number, so it
- * never judges the person's own words. Anything else names no mode.
- */
-export function answerModeFromReply(details: string | null | undefined): AnswerModeChoice | null {
-  if (!details) return null;
-  const text = details
-    .trim()
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\u2019/g, "'")
-    .trim()
-    .toLowerCase();
-  const numbered = /^([123])(?:\s*[.):]\s*(.*))?$/.exec(text);
-  const label = numbered ? (numbered[2] ?? "").trim() : text;
-  const byLabel = (Object.keys(ANSWER_MODE_LABELS) as AnswerModeChoice[])
-    .find((mode) => ANSWER_MODE_LABELS[mode].toLowerCase() === label);
-  if (numbered) {
-    const byNumber = (["guide", "file", "chat"] as const)[Number(numbered[1]) - 1];
-    return label === "" || byLabel === byNumber ? byNumber : null;
-  }
-  return byLabel ?? null;
-}
-
-export interface RecordedAnswerMode {
-  mode: AnswerModeChoice;
-  stage: string;
-  timestamp: string;
-  /** The audit shard (the clone) the answer is in. */
-  shard?: string;
-  /** Who works in that clone, by the newest Git Name its rows recorded, when one did. */
-  by?: string;
-}
-
-/**
- * The person's latest answer to the mode question in this piece of work's
- * main workflow: a QUESTION_ANSWERED that closes an open DECISION_RECORDED
- * whose Decision is the mode question (the same pairing hasPendingDecision
- * reads). Isolated `--single` rows never count. Null when none names a mode.
- */
-export function latestRecordedAnswerMode(
-  projectDir: string,
-  intent?: string,
-  space?: string,
-): RecordedAnswerMode | null {
-  let rows: AuditShardEvent[];
-  try {
-    rows = readAuditShardEvents(projectDir, intent, space);
-  } catch {
-    return null;
-  }
-  const events = rows
-    .filter((row) => DECISION_PAIRING_EVENTS.has(row.event))
-    .filter((row) => !(auditBlockField(row.block, "Workflow") ?? "").startsWith("single-stage:"))
-    .sort((a, b) => {
-      if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? -1 : 1;
-      if (a.shardIndex !== b.shardIndex) return a.shardIndex - b.shardIndex;
-      return a.pos - b.pos;
-    });
-  const open = new Map<string, string | null>();
-  let latest: RecordedAnswerMode | null = null;
-  for (const row of events) {
-    const stage = auditBlockField(row.block, "Stage");
-    if (stage === null) continue;
-    const key = `${stage}\u0000${auditBlockField(row.block, "Unit") ?? ""}`;
-    const before = open.get(key) ?? null;
-    const after = nextOpenDecision(before, row.event, row.block);
-    if (
-      before !== null && after === null && row.event === "QUESTION_ANSWERED" && isAnswerModeDecision(before)
-    ) {
-      const mode = answerModeFromReply(auditBlockField(row.block, "Details"));
-      if (mode !== null) latest = { mode, stage, timestamp: row.timestamp, shard: row.shard };
-    }
-    open.set(key, after);
-  }
-  // An answer row carries no name: the clone's newest named row says who works there.
-  const named = latest === null ? undefined
-    : rows.findLast((row) => row.shard === latest?.shard && auditBlockField(row.block, "Git Name"));
-  const by = named === undefined ? null : auditBlockField(named.block, "Git Name");
-  return latest === null || by === null ? latest : { ...latest, by };
-}
-
-export interface StageAnswerMode {
-  /** The mode this stage uses without asking; null when it asks. */
-  mode: AnswerModeChoice | null;
-  /** True when this stage presents the mode question before its questions. */
-  ask: boolean;
-  /** The stage whose recorded answer is reused, when the mode came from one. */
-  reused_from: string | null;
-  /** The one line the conductor shows the person about the mode. */
-  notice: string;
-}
-
-/**
- * The answer mode one stage runs with. `projectDir` null skips the recorded
- * choice (a piece of work being created, or an isolated run, has none).
- */
-export function resolveStageAnswerMode(
-  projectDir: string | null,
-  options: { intent?: string; space?: string } = {},
-): StageAnswerMode {
-  let recorded = projectDir === null ? null : latestRecordedAnswerMode(projectDir, options.intent, options.space);
-  // A Unit's build with no answer yet takes this person's newest answer on
-  // their other builds of the same lead's work (answered in this clone, its own
-  // audit shard), since they were told later stages keep it; a teammate's
-  // choice is never theirs.
-  if (recorded === null && projectDir !== null) {
-    try {
-      const own = readStateFile(projectDir, options.intent, options.space);
-      const home = getField(own, "Home Work")?.trim();
-      if (getField(own, "Unit Build") !== null && home) {
-        const shard = auditShardName(projectDir);
-        for (const { name: space } of listSpaces(projectDir)) {
-          for (const entry of listIntents(projectDir, space)) {
-            if (!entry.dirName) continue;
-            const other = readStateFile(projectDir, entry.dirName, space);
-            if (getField(other, "Unit Build") === null || getField(other, "Home Work")?.trim() !== home) continue;
-            const theirs = latestRecordedAnswerMode(projectDir, entry.dirName, space);
-            if (theirs?.shard === undefined || basename(theirs.shard) !== shard) continue;
-            if (recorded === null || theirs.timestamp > recorded.timestamp) recorded = theirs;
-          }
-        }
-      }
-    } catch {
-      // Unreadable: the stage asks, as before.
-    }
-  }
-  if (recorded !== null) {
-    // A Unit's build (its Unit Build field) carried on from someone else: the
-    // answer is another clone's (as buildLastWorked reads a build's last hand)
-    // and the one who works there is not this person, so the choice is theirs.
-    const carriedOn = (): boolean => {
-      try {
-        if (projectDir === null || getField(readStateFile(projectDir), "Unit Build") === null) return false;
-      } catch {
-        return false;
-      }
-      if (recorded.shard === undefined || basename(recorded.shard) === auditShardName(projectDir)) return false;
-      const me = gitUserName(projectDir);
-      return me !== null && me !== recorded.by;
-    };
-    const chose = recorded.by !== undefined && carriedOn()
-      ? `Answering the way ${recorded.by} chose for this build`
-      : "Answering the way you chose earlier";
-    return {
-      mode: recorded.mode,
-      ask: false,
-      reused_from: recorded.stage,
-      notice: `${chose}: ${ANSWER_MODE_LABELS[recorded.mode]}. ` +
-        `Say if you'd rather ${ANSWER_MODE_OTHERS[recorded.mode]}.`,
-    };
-  }
-  return {
-    mode: null,
-    ask: true,
-    reused_from: null,
-    notice: "Later stages will use this way too. Say any time if you'd rather switch.",
-  };
-}
-
-/**
- * STAGE_STARTED fields recording a reused answer mode, e.g.
- * `Answer Mode: guide (reused from requirements-analysis)`, so the audit shows
- * how a stage that asked no mode question was answered. Empty when the stage
- * asks (its own question and answer are the record) and on any read error.
- */
-export function answerModeStageStartedFields(
-  projectDir: string | null,
-  options: { intent?: string; space?: string } = {},
-): Record<string, string> {
-  try {
-    const mode = resolveStageAnswerMode(projectDir, options);
-    return mode.mode !== null && mode.reused_from !== null
-      ? { [ANSWER_MODE_FIELD]: `${mode.mode} (reused from ${mode.reused_from})` }
-      : {};
-  } catch {
-    return {};
   }
 }
 

@@ -954,6 +954,7 @@ const ORCH = "core/tools/aidlc-orchestrate.ts";
 const ASK = "core/tools/aidlc-plan-approval-ask.ts";
 const POSTURE = "core/tools/aidlc-testing-posture.ts";
 const READER = "core/tools/aidlc-reply-reader.ts";
+const ANSWER_MODE = "core/tools/aidlc-answer-mode.ts";
 const AUDIT = "core/tools/aidlc-audit.ts";
 const UNIT_CP = "core/tools/aidlc-construction-checkpoints.ts";
 const SWARM_CP = "core/tools/aidlc-swarm-checkpoints.ts";
@@ -1098,7 +1099,7 @@ export const ALLOWED: Record<string, Allowed> = {
   // A question box's labels, host structure: the box's own labels the agent gave it, never the person's reply.
   [`${READER}#recommendedChoices`]: { use: "decides", why: "a question box's labels, host structure: which of the labels the box showed carry the agent's \"(Recommended)\" mark, kept as the reply row's Recommended", from: [`${HOOK}#respond`] },
   [`${LOG}#questionView`]: { use: "decides", why: "log answers: lists a question row's Recommended, the labels the agent marked, beside its Options; nothing of the reply" },
-  [`${LIB}#optionsList`]: { use: "decides", why: "the one splitter of a choices list: splits a row's Recommended as it splits Options", from: [`${LOG}#questionView`] },
+  [`${READER}#optionsList`]: { use: "decides", why: "the one splitter of a choices list: splits a row's Recommended as it splits Options", from: [`${LOG}#questionView`] },
   [`${READER}#isOneOfChoices`]: { use: "decides", why: "a question box's pick, host structure: whether the box offered the protected question's own labels", from: [`${POSTURE}#pickerAsksProtectedQuestion`] },
   [`${POSTURE}#pickerAsksProtectedQuestion`]: { use: "decides", why: "a question box's pick, host structure (DESIGN 2.2 item 6: a box pick stays structure)", from: [`${POSTURE}#recordProtectedHumanResponse`] },
   [`${LIB}#guardRecoveryTextSha256`]: { use: "keeps", why: "the digest of the guard-recovery reply its record keeps (consumeSharedDirectiveAsk writes it)", from: [`${LIB}#consumeSharedDirectiveAsk`, `${TURN}#withdrawGuardRecoveryReply`] },
@@ -1216,8 +1217,8 @@ export const ALLOWED: Record<string, Allowed> = {
   // The legacy Kiro IDE nonce match, while that window exists (DESIGN 2.2a R11).
   [`${POSTURE}#recordPlanApprovalHumanResponse`]: { use: "decides", why: "the legacy Kiro IDE nonce match: the hash of their text against the hashed nonce labels, the only chat proof where no box exists", from: [`${HOOK}#respond`] },
   // The agent's own recorded answer (O4): the agent-argument checks over what the agent recorded, never a message.
-  [`${LIB}#latestRecordedAnswerMode`]: { use: "decides", why: "O4: the answer mode the agent recorded (QUESTION_ANSWERED Details)" },
-  [`${LIB}#answerModeFromReply`]: { use: "decides", why: "O4: reads the agent's recorded answer mode", from: [`${LIB}#latestRecordedAnswerMode`] },
+  [`${ANSWER_MODE}#latestRecordedAnswerMode`]: { use: "decides", why: "O4: the answer mode the agent recorded (QUESTION_ANSWERED Details)" },
+  [`${ANSWER_MODE}#answerModeFromReply`]: { use: "decides", why: "O4: reads the agent's recorded answer mode", from: [`${ANSWER_MODE}#latestRecordedAnswerMode`] },
   [`${LIB}#blockingSensorPicks`]: { use: "decides", why: "O4: the agent's recorded Fix findings or override choice (QUESTION_ANSWERED Details) against the engine's labels or their number on the decision's own Options list" },
   [`${ORCH}#learningsSinceStageStart`]: { use: "decides", why: "O4 and a question box's pick, host structure: whether every learnings pick since the stage started is exactly \"Nothing to add\" or \"Keep none of these\", from the recorded answer's Details and the box reply's labels for the ritual's two questions; never typed words" },
 };

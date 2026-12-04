@@ -2728,7 +2728,8 @@ imports only `aidlc-lib.ts` and `aidlc-audit.ts`, so the hook loads it on every
 prompt without the utility's dependency graph.
 
 `aidlc-reply-reader.ts` holds only the exact, syntax-level parts of a person's
-reply; it never reads meaning into their words. `exactOptionPick` says whether a
+reply and of the choices a question offers (`optionsList` splits a question's
+choices list); it never reads meaning into their words. `exactOptionPick` says whether a
 reply is exactly one offered option (its number, or its label in any case,
 allowing quotes, emphasis, `(Recommended)`, trailing punctuation, and a prefix
 that names the same option; its letter only where the caller says the options

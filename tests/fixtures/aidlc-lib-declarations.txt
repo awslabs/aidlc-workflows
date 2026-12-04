@@ -10,10 +10,6 @@ AIDLC_AGENT_KEYS
 AIDLC_ROOT_SETTINGS_FILES
 AIDLC_SENSOR_CACHE_GLOBS
 AIDLC_SHELL_PATHS
-ANSWER_MODE_FIELD
-ANSWER_MODE_LABELS
-ANSWER_MODE_OTHERS
-ANSWER_MODE_QUESTION_KIND
 ANSWER_SOURCE_ON_INSTRUCTION
 ANSWER_TEXT_DIR
 ANSWER_TEXT_MAX_BYTES
@@ -39,7 +35,6 @@ ActiveDirectiveResume
 ActiveDirectiveTarget
 ActiveDirectiveWriteResult
 AgentMetadata
-AnswerModeChoice
 ApprovedPlanCopy
 AttemptFrontierView
 AttemptView
@@ -108,9 +103,6 @@ CopilotCommandClaim
 CopilotDirectiveMetadata
 CopilotStopEvidence
 CreatedIntent
-DECISION_CLOSING_EVENTS
-DECISION_GATE_ANSWER_EVENTS
-DECISION_PAIRING_EVENTS
 DEPTH_VALUES
 DOCTOR_EXPORT_FLAGS
 DOCTOR_RUN_AUDIT_EVENTS
@@ -136,7 +128,6 @@ FenceSetting
 FilesystemSourceIdentity
 FlatMigrationResult
 FreshReviewReceipts
-GATE_ANSWERED_DECISION_CHECKPOINTS
 GATE_FIXED_SECONDS
 GATE_NOTE_SECONDS
 GATE_REPOS_PER_SECOND
@@ -344,7 +335,6 @@ ProjectDescriptionAuthority
 ProtectedQuestion
 ProtectedReply
 ProtectedResponse
-QUESTION_KIND_FIELD
 QUESTION_TURN_REPLY
 RAW_FINGERPRINTS
 READ_ONLY_FLAGS
@@ -383,7 +373,6 @@ ReScope
 ReScopeParse
 ReadUnitSourceManifestOptions
 ReadUnitSourceManifestResult
-RecordedAnswerMode
 RecordedSourceCheckout
 RegisteredPhysicalSourceResolution
 RenderedReviewAuthority
@@ -467,9 +456,7 @@ SourceSnapshotIndexShape
 SourceSymlinkResolution
 SourceSymlinkTargetMode
 SourceWalkTestHooks
-SpaceInfo
 StableArtifactStat
-StageAnswerMode
 StageEntry
 StaleReviewProgress
 SummaryAuthorization
@@ -576,8 +563,6 @@ aidlcRootSettingsExcluded
 allowMainCheckoutChangeCommand
 ambiguousWorkspaceRecordDirs
 annotateSubagentInflight
-answerModeFromReply
-answerModeStageStartedFields
 answeredBeforeShownStep
 anyIntentRecordExists
 apostropheIsLetter
@@ -752,7 +737,6 @@ cursorPastStage
 dateStamp
 decideFence
 decideGuard
-decisionAnsweredBy
 decisionWaitsOnPerson
 declaredProjectType
 decodeHarnessPlainText
@@ -967,7 +951,6 @@ invalidateActiveDirectiveDelivery
 invalidateLiveClaimPayloadCache
 isAidlcAgentFile
 isAidlcSensorCachePath
-isAnswerModeDecision
 isAssumptionConfirmationDecision
 isAutonomousConstructionDecision
 isAutonomousConstructionGate
@@ -1055,7 +1038,6 @@ latestMainWorkflowStageRunFloorForProject
 latestMainWorkflowStageRunFloorFromRows
 latestMainWorkflowStageStarted
 latestPipelineLinkArtifactMtime
-latestRecordedAnswerMode
 latestReplyAfter
 latestReviewRecordRefs
 latestReviewerRowAfter
@@ -1080,7 +1062,6 @@ legacyWorkspaceSourceAliases
 lifecycleResetRemedies
 linkTargetListingRel
 listField
-listSpaces
 listUnlistedIntentRecord
 literalEngineCommand
 literalOrchestrateVerb
@@ -1146,7 +1127,6 @@ nextFlagLacksValue
 nextFlagShape
 nextInScopeStage
 nextLineFlags
-nextOpenDecision
 nextReviewStepFor
 nextStageClaimSha256
 nextStageInvocation
@@ -1180,7 +1160,6 @@ openPendingDecision
 openPlanApprovalAsk
 openReviewRequests
 openUnitCheckpoints
-optionsList
 orderedPipelineEvidenceEvents
 otherOpenWorkClaims
 otherRepos
@@ -1467,7 +1446,6 @@ resolveProjectFlag
 resolveReviewClass
 resolveSourceSymlinkTarget
 resolveStage
-resolveStageAnswerMode
 resolveUniqueIntentDir
 restartStageRemedy
 restrictSourceListing

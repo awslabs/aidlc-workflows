@@ -315,6 +315,7 @@ function makeProject(withState: boolean): string {
     "aidlc-guard-switch.ts",
     "aidlc-guard-operation.ts",
     "aidlc-reply-reader.ts",
+    "aidlc-answer-mode.ts",
     "aidlc-audit.ts",
     "aidlc-workspace-manifest.ts",
     "aidlc-unit-teams.ts",

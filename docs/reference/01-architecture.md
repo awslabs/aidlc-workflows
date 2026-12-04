@@ -916,7 +916,7 @@ binding then precede the two shared per-user cursors:
   cursor > "default"`
   (`DEFAULT_SPACE` and the resolver `activeSpace()` in
   `core/tools/aidlc-locks.ts`). `listSpaces()` always reports `default` even
-  with nothing on disk (`core/tools/aidlc-lib.ts`).
+  with nothing on disk (`core/tools/aidlc-record-core.ts`).
 - **Intent** - precedence `explicit arg > session binding >
   aidlc/spaces/<space>/intents/active-intent cursor (if it names a real record
   holding aidlc-state.md) > lone-intent > null`. A `null` intent
