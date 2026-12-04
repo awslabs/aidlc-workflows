@@ -2038,6 +2038,17 @@ describe("t294 trust diagnostics", () => {
       expect(regular.pass, regular.label).toBe(true);
     });
 
+    test(`${harness}: Kiro native trust reads a plugins folder that is a file as holding no plugin`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-file-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      rmSync(plugins, { recursive: true });
+      writeFileSync(plugins, "");
+      const row = await kiroNativeTrust(project, harness);
+      expect(row.label).toBe(KIRO_TRUST_INCOMPLETE);
+    });
+
     for (const earlier of EARLIER_KIRO_IDE_DROPS) {
       test(`${harness}: Kiro native trust passes with a plugin dropped from ${earlier.build}, a refresh keeps it so, and an edited registration or a leftover Bun entry still fails it`, async () => {
         const project = install(harness);
@@ -2065,6 +2076,42 @@ describe("t294 trust diagnostics", () => {
       });
     }
   }
+
+  // A read of a FIFO blocks the whole process, so the recogniser runs in a
+  // child that a hang gets killed in.
+  test.skipIf(process.platform === "win32")("the dropped-plugin reads skip a FIFO where a plugin's manifest or an earlier build's marker sits", () => {
+    const recognised = (project: string): unknown => {
+      const result = spawnSync(BUN, [
+        "-e",
+        `const { droppedPluginRegistrations } = await import(${
+          JSON.stringify(join(REPO_ROOT, "core", "tools", "aidlc-plugin-emit.ts"))
+        }); console.log(JSON.stringify(droppedPluginRegistrations(${JSON.stringify(project)}, ".kiro")));`,
+      ], { encoding: "utf-8", timeout: 60_000, killSignal: "SIGKILL" });
+      expect(result.signal, result.stderr).toBeNull();
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const fifo = (path: string): void => {
+      rmSync(path);
+      const made = spawnSync("mkfifo", [path], { encoding: "utf-8" });
+      expect(made.status, made.stderr).toBe(0);
+    };
+    const registration = [".kiro/hooks/aidlc-test-pro-compose.json"];
+
+    const dropped = temp("aidlc-t294-plugin-manifest-fifo-");
+    cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), dropped, { recursive: true });
+    expect(recognised(dropped)).toEqual(registration);
+    fifo(join(dropped, ".kiro", "aidlc-plugins", "aidlc-test-pro", ".aidlc-plugin", "plugin.json"));
+    expect(recognised(dropped)).toEqual([]);
+
+    const earliest = EARLIER_KIRO_IDE_DROPS.find(({ build }) => build === "2.11.0");
+    if (earliest === undefined) throw new Error("no 2.11.0 drop");
+    const rooted = temp("aidlc-t294-plugin-marker-fifo-");
+    const [, marker] = earliest.drop(rooted);
+    expect(recognised(rooted)).toEqual(registration);
+    fifo(marker);
+    expect(recognised(rooted)).toEqual([]);
+  });
 
   // Doctor's native command trust rows for a project of any harness, as the
   // installed aidlc command reads them. A project the copy channel set up runs
