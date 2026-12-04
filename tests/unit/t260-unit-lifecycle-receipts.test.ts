@@ -67,6 +67,7 @@ import {
   swarmConvergedUnits,
   unitCompletedReceipts,
   unitLifecycleReceiptsInUse,
+  unitSkippedUnits,
   writeActiveDirectiveMarker,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
@@ -1048,6 +1049,48 @@ describe("t260 finished Units keep their receipts across a Construction policy c
     const next = runNext(proj);
     expect(next.out).not.toContain('"unit":"unit-a"');
     expect(next.out).toContain('"unit":"unit-b"');
+  });
+
+  test("switching back to stage-major keeps a skipped Unit out of the wave", () => {
+    policyProject("unit-major");
+    const stateFile = seededStateFile(proj);
+    writeFileSync(stateFile, readFileSync(stateFile, "utf-8").replace(
+      "## Scope Configuration",
+      "## Scope Configuration\n- **Summary Confirmation**: off (set by you)",
+    ));
+    appendFileSync(
+      seededAuditShard(proj),
+      block("UNIT_SKIPPED", "2026-01-03T00:00:00Z", `**Stage**: ${SLUG}\n**Unit**: unit-a\n**Run floor**: WORKFLOW_STARTED:2026-01-01T00:00:00Z#1\n**Reason**: not needed\n`),
+    );
+    const person = spawnSync(BUN, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      cwd: proj,
+      env: { ...process.env, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj },
+      input: JSON.stringify({
+        hook_event_name: "UserPromptSubmit",
+        session_id: "t260-unit-skip",
+        prompt: "Switch Construction to stage-major.",
+      }),
+    });
+    expect(person.status, person.stderr).toBe(0);
+    const turn = readAuditShardEvents(proj).findLast((row) => row.event === "HUMAN_TURN")!;
+    const message = auditBlockField(turn.block, "Message Id")!;
+    const switched = run(STATE, ["set-construction-iteration", "stage-major", "--message", message], proj);
+    expect(switched.rc, switched.out).toBe(0);
+    expect(unitSkippedUnits(proj, SLUG).has("unit-a")).toBe(true);
+
+    const next = runNext(proj);
+    expect(next.rc, next.out).toBe(0);
+    expect(JSON.parse(next.out)).toMatchObject({ unit: "unit-b", questions_only: true });
+
+    seedAnsweredUnitQuestions(proj, SLUG, ["unit-b"]);
+    const wave = runNext(proj);
+    expect(wave.rc, wave.out).toBe(0);
+    expect(JSON.parse(wave.out), wave.out).toMatchObject({
+      unit: "unit-b",
+      wave: { entries: [expect.objectContaining({ unit: "unit-b" })] },
+    });
   });
 
   test("turning Construction Checkpoints off while stage-major keeps a finished Unit", () => {
