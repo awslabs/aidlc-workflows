@@ -61,7 +61,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getField } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { getField, listIntentDirs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codexBedrockConfig, codexHeadlessArgs, codexWindowsSandboxConfig } from "../harness/exec-drive.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { codexExecDiagnostic, codexExecTimeout, codexPersonTurn, recordCodexExec, withCodexFixture } from "../harness/codex-test-lifecycle.ts";
@@ -208,14 +208,12 @@ function codexTurn(
   return { ...result, ...(result.rc === 0 ? turnEvidence(result.stdout) : { agentMessages: [] }) };
 }
 
+// A piece of work is a folder holding its state file, as AI-DLC counts one. The
+// other folders under intents/ are AI-DLC's own: the dot-folders of hook
+// plumbing, and audit/, the space's record of rows written before any work
+// existed and of team documents.
 function intentRecords(proj: string): string[] {
-  const dir = join(proj, "aidlc", "spaces", "default", "intents");
-  if (!existsSync(dir)) return [];
-  // Dot-dirs are hook plumbing (the Stop hook's .aidlc-engine/hooks-health
-  // heartbeat lands here on every turn), not intent records.
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-    .map((e) => e.name);
+  return listIntentDirs(proj, "default");
 }
 
 function scopeFiles(proj: string): string[] {
