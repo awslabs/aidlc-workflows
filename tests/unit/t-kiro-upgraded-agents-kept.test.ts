@@ -379,18 +379,20 @@ describe("Kiro's stamp tells its untouched upgrade from a file changed since", (
 
 describe("switching to the Kiro row removes the agent files Kiro upgraded from AI-DLC's", () => {
   const manifest = (project: string) => JSON.parse(readFileSync(record(project), "utf-8"));
-  // The backups of the files a run removes are the person's to delete; the
-  // line says to leave the backup beside an upgraded file only when the run
-  // keeps one, since without it config takes that file for the person's edit.
+  // The backups of the files a run removes are the person's to delete once it
+  // has run: until then they show each file is Kiro's untouched upgrade, which
+  // the run needs. The line says to leave the backup beside an upgraded file
+  // only when the run keeps one, since without it config takes that file for
+  // the person's edit.
   const LEAVE_THE_BACKUP =
     " Leave the backup beside any agent file that is still there: without it, AI-DLC takes Kiro's upgrade of that file for your own change, and `[^`]*config` stops on it\\.";
   const backupsKept = (count: number, run: "removes" | "would remove" = "removes", keepsUpgraded = false) =>
     new RegExp(
       `^ {2}Note: Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} ${
         run === "removes" ? "removed here are still" : "that would be removed stay"
-      } in \\.kiro/agents \\(\`<name>\\.json\\.bak\`, \`<name>\\.json\\.bak\\.1\` and on\\); you can delete those\\.${
-        keepsUpgraded ? LEAVE_THE_BACKUP : ""
-      }$`,
+      } in \\.kiro/agents \\(\`<name>\\.json\\.bak\`, \`<name>\\.json\\.bak\\.1\` and on\\); you can delete those${
+        run === "removes" ? "" : " after the run"
+      }\\.${keepsUpgraded ? LEAVE_THE_BACKUP : ""}$`,
       "m",
     );
 
