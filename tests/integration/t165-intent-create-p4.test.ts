@@ -1711,7 +1711,7 @@ describe("t165 intent delete", () => {
       const refused = util(["intent", "delete", b]);
       expect(refused.status).not.toBe(0);
       expect(refused.out).toContain(
-        "`second-feature` is still in your list of work (in progress), so nothing was deleted. Only work you have set aside can be deleted: type `/aidlc intent archive second-feature` to set it aside, then delete it again.",
+        "`second-feature` is still in your list of work (in progress), so nothing was deleted. Only work you have set aside can be deleted: set it aside first (`/aidlc intent archive second-feature`), then delete it again.",
       );
     });
 
