@@ -10257,7 +10257,7 @@ function sayWayBackIfDeleted(pd: string, space: string, intents: readonly Intent
   if (commit === null) die(`${deleted} It was not in git, so it cannot be brought back.`);
   die(
     `${deleted} The commit \`${commit.slice(0, 7)}\` still has it: to bring it back, ${askMe("ask me; or ", chat)}run ` +
-      `\`git checkout ${commit} -- ${folderRel}\` in a terminal in your project folder, then type \`${entrySkillInvocation()} intent unarchive ${target}\` again.`,
+      `\`git checkout ${commit} -- ${folderRel}\` in a terminal in your project folder, and \`${entrySkillInvocation()} intent unarchive ${target}\` again puts it back in your list.`,
   );
 }
 
@@ -11001,7 +11001,7 @@ function handleIntentDelete(
     const checkout = `\`git checkout ${holding} -- ${folderRel}\` in a terminal in your project folder`;
     const then = rowInFolder
       ? "; it is then back in your list as that commit had it."
-      : `, then type \`${entrySkillInvocation()} intent unarchive ${found.commandName}\`.`;
+      : `, and \`${entrySkillInvocation()} intent unarchive ${found.commandName}\` puts it back in your list.`;
     lines.push(`The commit \`${holding.slice(0, 7)}\` still has it, as it was when that commit was made${later}. To bring it back, ${askMe("ask me; or ", chat)}run ${checkout}${then}`);
     if (git.kind === "git" && git.ignored.length > 0 && git.unsaved.length === 0) {
       lines.push(`${namedFiles(git.ignored)} ${git.ignored.length === 1 ? "was" : "were"} not in git (your git ignore rules keep ${git.ignored.length === 1 ? "it" : "them"} out), so ${git.ignored.length === 1 ? "it is" : "they are"} gone.`);
