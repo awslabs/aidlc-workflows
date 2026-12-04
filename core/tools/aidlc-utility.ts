@@ -10518,7 +10518,8 @@ interface DeleteLook {
   git: GitFacts;
   bolts: BoltTry[];
   documents: { id: string; path: string }[];
-  plan: { closed: boolean; reason: string | null; repo: string | null; team: boolean };
+  // `kind` is what binds a yes: the reason's words can be git's, which differ on each try.
+  plan: { closed: boolean; reason: string | null; kind: string; repo: string | null; team: boolean };
   // A team's Units of it under way with someone else, as last read here.
   underWay: Array<{ unit: string; by: string }>;
   // The reasons to ask, each its clause and tail, in the question's order.
@@ -10541,19 +10542,21 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
   const bolts = target.kind === "record" && id8 ? boltTries(pd, target.dirName, space, id8, state) : [];
   const documents = target.kind === "record" ? documentsOfWork(pd, space, target.uuid) : [];
   const work = { space, dirName: target.dirName, uuid: target.uuid };
-  let plan: DeleteLook["plan"] = { closed: true, reason: null, repo: null, team: false };
+  let plan: DeleteLook["plan"] = { closed: true, reason: null, kind: "", repo: null, team: false };
   let underWay: DeleteLook["underWay"] = [];
   if (target.kind === "record" && target.uuid && archivesWithSharedPlan(pd, work)) {
     // One more try of the archive's own close, as every step of the work makes it.
     const end = planEndNow(pd, work, true);
     // The plan's place is read from the work's own state, not the chat's work.
     const kept = withWorkPinned({ space, intent: target.dirName }, () => keptPlanSaysClosed(pd, target.uuid));
+    const kind = kept.closed ? "" : end !== null && "change" in end ? "change" : end !== null && "unsent" in end && end.unsent ? "unsent" : "silent";
     plan = {
       team: true,
       repo: kept.repo,
       closed: kept.closed,
-      reason: kept.closed ? null : end !== null && "change" in end ? "it has changes made elsewhere that wait for your answer"
-        : end !== null && "unsent" in end && end.unsent ? end.unsent.trim().replace(/[.!?]+$/, "") : "it did not answer in time",
+      kind,
+      reason: kind === "" ? null : kind === "change" ? "it has changes made elsewhere that wait for your answer"
+        : kind === "unsent" && end !== null && "unsent" in end && end.unsent ? end.unsent.trim().replace(/[.!?]+$/, "") : "it did not answer in time",
     };
     const dependencyPath = unitDependencyPath(pd, target.dirName, space);
     underWay = othersUnitsUnderWay(pd, work, existsSync(dependencyPath) ? readFileSync(dependencyPath, "utf-8") : "");
@@ -10582,7 +10585,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
       code: "R5",
       clause: `the team's plan in \`${plan.repo ?? "its repository"}\` could not be marked closed just now (${plan.reason}), and once \`${name}\` is deleted it can no longer be closed from here, so your teammates would keep seeing it as open`,
       tail: "Delete it again once that is sorted out, and I will close the plan first.",
-      facts: plan.reason ?? "",
+      facts: plan.kind,
     });
   }
   const lostCode = bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
