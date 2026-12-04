@@ -1288,7 +1288,8 @@ describe("t304 executable review brief scenarios", () => {
 
   // A Unit's own approval, its Construction checkpoint, covers only that Unit,
   // so its brief shows only that Unit's review: a live run showed Unit 1's
-  // review table at Unit 2's approval. The stage's own brief shows every Unit.
+  // review table at Unit 2's approval. The stage's own brief shows every Unit
+  // whose review lists findings.
   test("a Unit's own approval brief shows only that Unit's review", () => {
     const units = ["u1-note-store", "u2-note-tags"];
     const { proj, artifacts } = perUnitReviewProject("code-generation", units);

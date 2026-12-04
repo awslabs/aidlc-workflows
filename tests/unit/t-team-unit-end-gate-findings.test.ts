@@ -498,13 +498,10 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     const proj = seedProject("unit-end");
     walkToGate(proj, {});
     expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
-    const plan = `${relative(proj, stageDir(proj, "code-generation")).replaceAll("\\", "/")}/code-generation-plan.md`;
     expect(brief(proj, "code-generation")).toBe(
       [
         "**Stage:** Code Generation",
         "**Review outcome:** No blocking concerns were found.",
-        "",
-        `**Review artifact:** \`${plan}\``,
         "",
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
@@ -807,13 +804,10 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
   test("with no open findings the checkpoint's brief reads as before and records none", () => {
     const proj = seedSoloProject();
     const shown = soloCheckpointBrief(proj, {});
-    const plan = `${relative(proj, stageDir(proj, "code-generation")).replaceAll("\\", "/")}/code-generation-plan.md`;
     expect(shown).toBe(
       [
         "**Stage:** Code Generation",
         "**Review outcome:** No blocking concerns were found.",
-        "",
-        `**Review artifact:** \`${plan}\``,
         "",
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",

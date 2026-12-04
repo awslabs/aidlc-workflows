@@ -1356,7 +1356,7 @@ change. See
    normal flow: the workflow proceeds to the learnings ritual only when its module is listed, then the gate.
    Before that gate, `aidlc-review-brief.ts review --stage <slug> --why
    <first|revision|stale>` renders the exact stage, ordinary-language outcome,
-   review artifact(s), the engine-owned findings list, and
+   the engine-owned findings list, and
    concrete upstream/downstream invalidation paths (`reviewer_max_iterations`
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings Approve records as `Accepted risk`, each with the start of
@@ -1378,7 +1378,8 @@ change. See
    its stage and the line offers the fix asked as they approve (`--fix-finding`
    goes with the stage whose finding it names) and not a rejection, which that
    question's change request cannot make for a later stage. The final gate of a per-Unit stage renders every Unit
-   covered by that single approval. A Unit's own approval (its Construction
+   covered by that single approval whose review lists findings, each under the file it is filed under, or one
+   No findings table when none does. A Unit's own approval (its Construction
    checkpoint or team Unit gate) passes `--unit "<unit>"` and shows only that
    Unit's review; at a team Unit's end-of-Unit gate that is every gated stage's
    review with an open finding or that did not finish, ahead of the last

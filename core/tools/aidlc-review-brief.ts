@@ -2114,9 +2114,22 @@ export function renderFindingsContext(
   if (contexts.length === 0) return "_No review findings were recorded._";
   const reviewer = audience === "reviewer";
   const lines: string[] = reviewer ? [PRIOR_FINDINGS_AS_DATA, ""] : [];
-  for (const context of contexts) {
-    lines.push(`**Review artifact:** \`${context.artifact}\``);
-    lines.push("");
+  // At the gate the file a review is filed under (Code Generation's is its
+  // plan, not the code it read) heads only a review that lists findings: there
+  // it tells the tables apart and is the name the finding flags take. A review
+  // that found nothing asks nothing of the person, so it shows no table of its
+  // own; when none lists anything, one No findings table says so.
+  const listsFindings = (context: ReviewArtifactContext): boolean =>
+    context.findings.length > 0 || context.findingsText !== undefined;
+  const shown = audience !== "gate"
+    ? contexts
+    : contexts.some(listsFindings)
+      ? contexts.filter(listsFindings)
+      : contexts.slice(0, 1);
+  for (const context of shown) {
+    if (audience !== "gate" || listsFindings(context)) {
+      lines.push(`**Review artifact:** \`${context.artifact}\``, "");
+    }
     if (reviewer) {
       const open = context.findings.filter((finding) =>
         finding.status === "New" || finding.status === "Unresolved"
