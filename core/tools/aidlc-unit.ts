@@ -6725,6 +6725,15 @@ export function notesAloneForMain(projectDir: string): boolean {
   return skeletonCodeName(projectDir) === null && planWithTheTeams(projectDir);
 }
 
+// The lead's own work, at the lead's checkout, whose plan this computer keeps
+// no copy of and of which nobody has taken a Unit (a take of solo work needs
+// no share): nobody can take a Unit of it yet. The board's rows, status's
+// Current Stage and the plan-approval guard's wait line say so.
+export function planNotSharedHere(projectDir: string): boolean {
+  return !planMadeElsewhere(projectDir) && leadsOwnTeamWork(projectDir) && planUnitsKept(projectDir) === null &&
+    !hasAnyUnitClaimRefs(projectDir);
+}
+
 // The lead's own work that teams build each Unit of (not a Unit's build).
 export function leadsOwnTeamWork(projectDir: string): boolean {
   try {

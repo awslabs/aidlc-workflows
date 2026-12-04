@@ -156,7 +156,9 @@ chosen asks once whether to share the plan, naming the code repository it goes t
 and each Unit's repositories: **Share the plan** runs `aidlc unit share
 --plan`, which puts the plan in that repository as a ref of its own, one push
 with your own git; nothing is added to a branch or to your files, and nothing
-is committed here. **Not now** leaves it until you say you want it shared. To
+is committed here. **Not now** leaves it until you say you want it shared;
+until then nobody can take a Unit, and the board shows each Unit not built
+here as waiting because the plan is not shared yet. To
 put it in another repository everyone who takes a Unit can read, say so: the share takes
 `--repo <name or address>`, and once the plan is shared it moves the plan
 there, leaving a note in the old repository that says where it went (its
@@ -966,9 +968,10 @@ own (`/aidlc team-board`) records nothing: a Unit whose repos it sees merged rea
 "not recorded yet", and the next step at the lead's project records it and opens
 the Units waiting on it; with no Unit of its own to build, that step starts
 nothing. While the lead's project builds nothing, `/aidlc --status` says so: its
-Current Stage reads "none here: the Units left are taken or open to take
-(below)", its Status "Waiting on the Units below", and it names no agent or next
-stage.
+Status reads "Waiting on the Units below", and it names no agent or next stage.
+Its Current Stage reads "none here: the plan is not shared yet, so nobody can
+take the Units left (below)" until the plan is shared, and "none here: the Units
+left are taken or open to take (below)" from then on.
 
 A Unit is done when every repo it changed has merged, however it merged (when a
 repo merged it in a way the board cannot see, tell the lead's chat and

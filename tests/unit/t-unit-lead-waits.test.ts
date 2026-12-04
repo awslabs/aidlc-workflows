@@ -222,6 +222,53 @@ describe("while the lead's project waits on the teams at Code Generation", () =>
   });
 });
 
+// Before the lead shares the plan nobody can take a Unit, and the wait says so;
+// once the plan is shared it reads as before.
+describe("while the plan is not shared yet, the lead's project waits on the teams at Code Generation", () => {
+  const ONE = "# Unit dependencies\n\n```yaml\nunits:\n  - name: reporting\n    repos: [billing]\n    depends_on: []\n```\n";
+  const plans: Record<string, { dependencies?: string; unshared: string; shared: string }> = {
+    "three Units": {
+      unshared: "The plan is not shared yet, so nobody can take refunds, checkout-ui or reporting, and nothing is built here " +
+        "meanwhile: the files here change only when you ask for a change.",
+      shared: "refunds waits for someone to take it, checkout-ui for someone to take it and reporting for someone to take it, " +
+        "so nothing is built here meanwhile: the files here change only when you ask for a change.",
+    },
+    "one Unit": {
+      dependencies: ONE,
+      unshared: "The plan is not shared yet, so nobody can take reporting, and nothing is built here meanwhile: the files here " +
+        "change only when you ask for a change.",
+      shared: "reporting waits for someone to take it, so nothing is built here meanwhile: the files here change only when you " +
+        "ask for a change.",
+    },
+  };
+  test("the agent's own write is refused with the wait in plain words: nobody can take the Units until the plan is shared", () => {
+    for (const [what, plan] of Object.entries(plans)) {
+      const hosts = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") };
+      const home = makeHome({ repos: hosts, ...(plan.dependencies ? { dependencies: plan.dependencies } : {}) });
+      expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+      // The lead's project at Code Generation, as after a Unit of its own built here.
+      const statePath = seededStateFile(home.dir);
+      writeFileSync(statePath, readFileSync(statePath, "utf-8").replace(/^- \*\*Current Stage\*\*: .*$/m, "- **Current Stage**: code-generation"));
+      git(home.dir, ["add", "-A"]);
+      git(home.dir, ["commit", "-q", "-m", "teams"]);
+      git(home.dir, ["push", "-q", "origin", "main"]);
+      expect(String(next(home.dir, LEAD).question), what).toStartWith("Do you want me to share the plan?");
+      // Not now (its command is the next step): the board, whose wait the guard reads.
+      expect(String(next(home.dir, LEAD).narration), what).toContain("- reporting, waiting: the plan is not shared yet");
+      const held = write(home.dir, "notes/for-data.md");
+      expect(held.status, held.out).toBe(2);
+      expect(reason(held.out).trim(), what).toBe(plan.unshared);
+      // Shared, the Units are open to take and the wait reads as before.
+      const shared = run(UNIT, ["share", "--plan"], home.dir, LEAD);
+      expect(shared.status, shared.out).toBe(0);
+      expect(String(next(home.dir, LEAD).narration), what).toContain("- reporting, open: waiting for someone to take it");
+      const after = write(home.dir, "notes/for-data.md");
+      expect(after.status, after.out).toBe(2);
+      expect(reason(after.out).trim(), what).toBe(plan.shared);
+    }
+  });
+});
+
 // This PR's push-question twin: in a Unit's build whose Code Generation is
 // approved, what the person asks for runs on their turn, and that pass now
 // leaves the same row, with the build's Unit.

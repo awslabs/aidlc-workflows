@@ -408,7 +408,17 @@ async function leadWaitsHere(projectDir: string, state: string | null): Promise<
   try {
     const { leadWaitsOnTeams, leadWaitSentence, waitingField } = await import("../tools/aidlc-unit-teams.ts");
     const waiting = leadWaitsOnTeams(projectDir, state);
-    return waiting === null ? null : { field: waitingField(waiting), sentence: leadWaitSentence(waiting) };
+    if (waiting === null) return null;
+    // Loaded only at the wait: whether anyone can take a Unit yet. It changes
+    // the sentence, never the wait, so a failed read keeps the sentence for
+    // Units open to take.
+    let planNotShared = false;
+    try {
+      planNotShared = (await import("../tools/aidlc-unit.ts")).planNotSharedHere(projectDir);
+    } catch {
+      // The wait is said as it is for Units open to take.
+    }
+    return { field: waitingField(waiting), sentence: leadWaitSentence(waiting, planNotShared) };
   } catch {
     return null;
   }

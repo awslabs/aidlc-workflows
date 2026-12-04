@@ -245,12 +245,12 @@ describe("a step that waits on the person, and every way on the round added, nev
   test("a Unit the lead asks to build here: the board's command for it moves on to building it", () => {
     const home = teamsHome();
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-no-loops-lead" };
-    // Not now to the share: the step after it is the board, every Unit open, with its offers (put once in the chat).
+    // Not now to the share: the step after it is the board, every Unit waiting on the plan, with its offers (put once in the chat).
     const share = next(home.dir, chat);
     expect(share.ask_type, JSON.stringify(share)).toBe("team-handover");
     const board = movesOn(home.dir, chat, share, choice(share, "Not now"));
     expect(board.kind, JSON.stringify(board)).toBe("print");
-    expect(String(board.narration)).toContain("- checkout-ui, open: waiting for someone to take it");
+    expect(String(board.narration)).toContain("- checkout-ui, waiting: the plan is not shared yet");
     // The lead's words to build checkout-ui here run the board's own command for them.
     const here = /`([^`]*assign --here <unit>[^`]*)`/.exec(String(board.board_note ?? ""))?.[1];
     expect(here, JSON.stringify(board)).toBeDefined();

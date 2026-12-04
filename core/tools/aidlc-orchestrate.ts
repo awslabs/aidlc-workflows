@@ -688,6 +688,7 @@ import {
   sliceCodeWaits,
   sliceWaitLine,
   planWithTheTeams,
+  planNotSharedHere,
   notesAloneForMain,
   planBranchOffered,
   planShareWork,
@@ -20917,6 +20918,9 @@ function unitBoardRows(
   const signOffWaits = leadsHere ? ", waiting for your sign-off" : ", waiting for the lead's sign-off";
   const home = homeLocation(stateContent) === null ? null : leftForTakesAtHome(projectDir, overview);
   const left = home?.units ?? new Set<string>();
+  // Nobody can take a Unit before the lead shares the plan: the rows a team
+  // could otherwise take say so.
+  const planNotShared = home !== null && planNotSharedHere(projectDir);
   // The lead's own build-here claims are built here, done ones too (leadsOwnClaims).
   const own = new Set([...(overview?.walked ?? []), ...(home?.own ?? [])]);
   const done = (unit: string): boolean => {
@@ -20962,7 +20966,11 @@ function unitBoardRows(
     if (team === null && left.has(unit) && waitsHere.length > 0) {
       return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
     }
-    if (team === null && left.has(unit)) return { unit, team: null, status: "waiting for someone to take it" };
+    if (team === null && left.has(unit)) {
+      return planNotShared
+        ? { unit, team: "waiting", status: "the plan is not shared yet" }
+        : { unit, team: null, status: "waiting for someone to take it" };
+    }
     if (team === null) {
       const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
       return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
