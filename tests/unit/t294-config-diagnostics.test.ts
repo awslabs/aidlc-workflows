@@ -394,6 +394,24 @@ describe("t294 runtime diagnostics", () => {
     );
   });
 
+  // A skill only names commands for the agent, so what the projection runs on
+  // is read from its hooks, agents and settings.
+  test("a skill that names the installed command does not make a copy project need it", () => {
+    const project = temp("aidlc-t294-runtime-skill-");
+    cpSync(join(DIST, "claude"), project, { recursive: true });
+    const skill = join(project, ".claude", "skills", "aidlc-own", "SKILL.md");
+    mkdirSync(join(skill, ".."), { recursive: true });
+    writeFileSync(skill, "Run `aidlc engine status` to see where the work stands.\n");
+    const required = (): Record<string, boolean> => Object.fromEntries(
+      probeRuntime(project, ".claude", "claude", { includeHarnessCli: false, baselinePath: "", which: () => null })
+        .binaries.map((binary) => [binary.name, binary.required]),
+    );
+    expect(required()).toEqual({ bun: true, aidlc: false });
+    // The same words in an agent file are read.
+    writeFileSync(join(project, ".claude", "agents", "aidlc-own-agent.md"), readFileSync(skill));
+    expect(required()).toEqual({ bun: true, aidlc: true });
+  });
+
   // The doctor row reported bun "interactive-only" while the project's hooks
   // were running through it, and an agent took that as the person's PATH being
   // broken. Hooks that fire settle it; without them the row says what it saw.
@@ -2047,6 +2065,89 @@ describe("t294 trust diagnostics", () => {
       });
     }
   }
+
+  // Doctor's native command trust rows for a project of any harness, as the
+  // installed aidlc command reads them. A project the copy channel set up runs
+  // AI-DLC on Bun by design, so it gets no such row; a native one keeps it.
+  const TRUST_HARNESS_DIRS = {
+    claude: ".claude",
+    codex: ".codex",
+    copilot: ".aidlc",
+    cursor: ".cursor",
+    kiro: ".kiro",
+    "kiro-ide": ".kiro",
+    opencode: ".aidlc",
+  } as const;
+  type TrustHarness = keyof typeof TRUST_HARNESS_DIRS;
+  async function trustRows(project: string, harness: TrustHarness) {
+    const harnessDir = TRUST_HARNESS_DIRS[harness];
+    const machine = temp(`aidlc-t294-trust-rows-${harness}-machine-`);
+    const overrides = {
+      AIDLC_HARNESS_DIR: harnessDir,
+      AIDLC_HARNESS_NAME: harness,
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, harnessDir),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      CODEX_HOME: machine,
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    try {
+      Object.assign(process.env, overrides);
+      const report = await collectDoctorReport(project);
+      return report.checks
+        .filter((check) => check.label.startsWith("Native command trust"))
+        .map(({ pass, label }) => ({ pass, label }));
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+  const NATIVE_TRUST_READY =
+    "Native command trust: host hooks and permission entries select the installed `aidlc` command";
+
+  for (const harness of Object.keys(TRUST_HARNESS_DIRS) as TrustHarness[]) {
+    test(`${harness}: the installed command's doctor shows no native command trust row for a project the copy channel set up`, async () => {
+      const project = temp(`aidlc-t294-trust-copy-${harness}-`);
+      cpSync(join(DIST, harness), project, { recursive: true });
+      expect(await trustRows(project, harness)).toEqual([]);
+    });
+
+    test(`${harness}: a native project keeps its native command trust row, passing word for word`, async () => {
+      const project = temp(`aidlc-t294-trust-native-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      expect(await trustRows(project, harness)).toEqual([{ pass: true, label: NATIVE_TRUST_READY }]);
+    });
+  }
+
+  // A dropped plugin's session-start registration runs through the installed
+  // command or Bun, whichever is there, so it says nothing of the project's.
+  for (const harness of ["kiro-ide", "kiro"] as const) {
+    test(`${harness}: the installed command's doctor shows no native command trust row for a project the copy channel set up with a plugin dropped in`, async () => {
+      const project = temp(`aidlc-t294-trust-copy-plugin-${harness}-`);
+      cpSync(join(DIST, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      expect(readFileSync(join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json"), "utf-8"))
+        .toContain("aidlc engine plugin sync");
+      expect(await trustRows(project, harness)).toEqual([]);
+    });
+  }
+
+  test("a folder with no AI-DLC command keeps the failing native command trust row", async () => {
+    const project = temp("aidlc-t294-trust-no-command-");
+    mkdirSync(join(project, ".claude"), { recursive: true });
+    writeFileSync(join(project, ".claude", "settings.json"), "{}\n");
+    expect(await trustRows(project, "claude")).toEqual([{
+      pass: false,
+      label: "Native command trust is incomplete: 0 Bun-shaped entries, native hooks missing, native permission/trust missing",
+    }]);
+  });
 
   test("Codex detects complete and missing user trust without changing the seed", () => {
     const project = temp("aidlc-t294-trust-codex-");

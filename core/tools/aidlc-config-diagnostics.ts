@@ -810,13 +810,17 @@ export function runtimeCommandFiles(
   return [...new Set([...direct, ...roots.flatMap(walkTextFiles)])].sort();
 }
 
-function runtimeRequirements(files: readonly string[]): {
+// What a projection's commands run on: Bun (the copy channel) or the installed
+// `aidlc` command. Doctor's runtime rows (probeRuntime) and its native command
+// trust row both ask it. A skill only names commands for the agent.
+export function runtimeRequirements(files: readonly string[]): {
   bun: boolean;
   aidlc: boolean;
 } {
   let bun = false;
   let aidlc = false;
   for (const file of files) {
+    if (file.replaceAll("\\", "/").includes("/skills/")) continue;
     let text = "";
     try {
       text = readFileSync(file, "utf-8");
@@ -1141,11 +1145,7 @@ export function probeRuntime(
   const baselinePath = deriveNonInteractivePath(options);
   const interactivePath = options.interactivePath ?? env.PATH ?? "";
   const commandFiles = runtimeCommandFiles(projectDir, harnessDir);
-  const requirements = runtimeRequirements(
-    commandFiles.filter((file) =>
-      !file.replaceAll("\\", "/").includes("/skills/")
-    ),
-  );
+  const requirements = runtimeRequirements(commandFiles);
   return {
     baselinePath,
     commandFiles,

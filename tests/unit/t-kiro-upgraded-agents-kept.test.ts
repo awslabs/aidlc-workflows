@@ -379,9 +379,20 @@ describe("Kiro's stamp tells its untouched upgrade from a file changed since", (
 
 describe("switching to the Kiro row removes the agent files Kiro upgraded from AI-DLC's", () => {
   const manifest = (project: string) => JSON.parse(readFileSync(record(project), "utf-8"));
-  const backupsKept = (count: number, verb = "removes") =>
+  // The backups of the files a run removes are the person's to delete once it
+  // has run: until then they show each file is Kiro's untouched upgrade, which
+  // the run needs. The line says to leave the backup beside an upgraded file
+  // only when the run keeps one, since without it config takes that file for
+  // the person's edit.
+  const LEAVE_THE_BACKUP =
+    " Leave the backup beside any agent file that is still there: without it, AI-DLC takes Kiro's upgrade of that file for your own change, and `[^`]*config` stops on it\\.";
+  const backupsKept = (count: number, run: "removes" | "would remove" = "removes", keepsUpgraded = false) =>
     new RegExp(
-      `^ {2}Note: Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} this run ${verb} stay in \\.kiro/agents \\(\`<name>\\.json\\.bak\`, \`<name>\\.json\\.bak\\.1\` and on\\); AI-DLC does not use them\\.$`,
+      `^ {2}Note: Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} ${
+        run === "removes" ? "removed here are still" : "that would be removed stay"
+      } in \\.kiro/agents \\(\`<name>\\.json\\.bak\`, \`<name>\\.json\\.bak\\.1\` and on\\); you can delete those${
+        run === "removes" ? "" : " after the run"
+      }\\.${keepsUpgraded ? LEAVE_THE_BACKUP : ""}$`,
       "m",
     );
 
@@ -409,6 +420,8 @@ describe("switching to the Kiro row removes the agent files Kiro upgraded from A
     expect(switched.out).toContain("that kiro-v2 ships and kiro does not:");
     expect(switched.out).toMatch(backupsKept(15));
     expect(switched.out.match(/Kiro's backups of the/g)?.length).toBe(1);
+    // No agent JSON file stays on the Kiro row, so nothing is said of one.
+    expect(`${preview.out}${switched.out}`).not.toContain("Leave the backup");
     expect(jsons.filter((rel) => existsSync(join(project, rel)))).toEqual([]);
     expect(snapshot(project, [...backups.keys()])).toEqual(backups);
     expect(manifest(project).distribution).toBe("kiro-ide");
@@ -442,7 +455,7 @@ describe("switching to the Kiro row removes the agent files Kiro upgraded from A
     }
   });
 
-  test("a refresh that retires one upgraded agent file removes it, keeps the others, and counts only its backups", () => {
+  test("a refresh that retires one upgraded agent file removes it, keeps the others, counts only its backups, and says to leave the backups of the others", () => {
     for (const revision of [2, 3]) retiredRefresh(revision);
   });
 
@@ -459,12 +472,16 @@ describe("switching to the Kiro row removes the agent files Kiro upgraded from A
     const kept = jsons.filter((rel) => rel !== retired);
     const before = snapshot(project, kept);
 
+    const preview = config(project, ["--yes", "--dry-run"]);
+    expect(preview.status, `revision ${revision}: ${preview.out}`).toBe(0);
+    expect(preview.out).toMatch(backupsKept(1, "would remove", true));
+
     const refresh = config(project, ["--yes"]);
     expect(refresh.status, `revision ${revision}: ${refresh.out}`).toBe(0);
     expect(existsSync(file)).toBe(false);
     expect(existsSync(`${file}.bak`)).toBe(true);
     expect(snapshot(project, kept)).toEqual(before);
-    expect(refresh.out).toMatch(backupsKept(1));
+    expect(refresh.out).toMatch(backupsKept(1, "removes", true));
     expect(refresh.out.match(/Kiro's backups of the/g)?.length).toBe(1);
   }
 });

@@ -677,6 +677,15 @@ code repos can live anywhere on disk: `repos.json` gives each one's path, and
 one person's `repos.local.json` their own
 ([Declaring the repo set](03-spaces-and-intents.md#declaring-the-repo-set-optional-manifest)).
 
+**Trying teams on one machine.** Use one clone for each teammate, and give each
+clone its own git name and email: in that clone, run
+`git config user.name "<name>"` and `git config user.email "<email>"` (without
+`--global`, which sets them for every clone on the machine). That is how AI-DLC
+knows who took a Unit: by the git name, or the git email, of the clone it was
+taken in. Two clones with the same name and email are one person to AI-DLC, so a
+Unit taken in one shows in the other as yours, not a teammate's. Worktrees of
+one clone share its name and email, so give each teammate a clone of their own.
+
 ### Take a Unit as your team's own work
 
 When the lead's project records `Home Location`, each team builds its Unit as a piece of
@@ -1059,7 +1068,7 @@ there (`aidlc unit push --branch <name>`), keeps it for later pushes, and uses
 git's own push remote for that branch. A team that pushes to a fork starts the
 Unit's branch from the repo's own main, not the fork's.
 
-**The workspace repo.** AI-DLC keeps each Unit's record (who took it, what was
+**What AI-DLC keeps in a code repo.** AI-DLC keeps each Unit's record (who took it, what was
 pushed, a change the team proposes) in the repository the shared plan names for
 that Unit, the one its code goes to, under
 `refs/aidlc/claims/<intent-id8>/<unit>`, a ref of its own beside the branches.
