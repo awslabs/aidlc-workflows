@@ -119,7 +119,7 @@ export function storyFigures(text: string): StoryFigures {
 
 // A cost sum. `unpriced` means some tokens in it came from a model with no
 // rate, so `usd` is only the priced part. A currency with nothing recorded
-// (`hasCredits`/`hasTokens` false) prints as `—`: a Kiro stage has no USD and
+// (`hasCredits`/`hasTokens` false) prints as `-`: a Kiro stage has no USD and
 // a Claude stage no credits, and neither is a zero.
 type Cost = {
   credits: number;
@@ -390,7 +390,7 @@ function stageMs(f: StageFacts | undefined): number {
 }
 
 function fmtDuration(ms: number): string {
-  if (ms <= 0) return "—";
+  if (ms <= 0) return "-";
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -401,13 +401,13 @@ function fmtDuration(ms: number): string {
 const fmtCredits = (n: number): string => n.toFixed(1);
 
 function fmtUsd(c: Cost): string {
-  if (!c.hasTokens) return "—";
+  if (!c.hasTokens) return "-";
   if (!c.unpriced) return `$${c.usd.toFixed(2)}`;
   return c.usd > 0 ? `$${c.usd.toFixed(2)} + unknown` : "unknown";
 }
 
-const fmtTokens = (c: Cost): string => (c.hasTokens ? `${fmtTokensCompact(c.tokIn)} / ${fmtTokensCompact(c.tokOut)}` : "—");
-const fmtCreditsOf = (c: Cost, unit = ""): string => (c.hasCredits ? `${fmtCredits(c.credits)}${unit}` : "—");
+const fmtTokens = (c: Cost): string => (c.hasTokens ? `${fmtTokensCompact(c.tokIn)} / ${fmtTokensCompact(c.tokOut)}` : "-");
+const fmtCreditsOf = (c: Cost, unit = ""): string => (c.hasCredits ? `${fmtCredits(c.credits)}${unit}` : "-");
 
 function fmtSensors(s: Sensors): string {
   const parts = [
@@ -415,7 +415,7 @@ function fmtSensors(s: Sensors): string {
     ...(s.failed ? [`${s.failed}✗`] : []),
     ...(s.couldNotRun ? [`${s.couldNotRun} not run`] : []),
   ];
-  return parts.join(" ") || "—";
+  return parts.join(" ") || "-";
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -427,7 +427,7 @@ function capitalize(s: string): string {
 }
 
 function dateOf(ts: string | null): string {
-  if (!ts) return "—";
+  if (!ts) return "-";
   return /^\d{4}-\d{2}-\d{2}/.test(ts) ? ts.slice(0, 10) : ts;
 }
 
@@ -626,7 +626,7 @@ function agentModelView(rows: StageRow[], bucketsBySlug: Buckets, rates: Record<
 }
 
 function configuredCell(e: AgentModelEntry | undefined): string {
-  if (!e || e.configured.length === 0) return "—";
+  if (!e || e.configured.length === 0) return "-";
   const distinct = new Set(e.configured.map((c) => configuredKey(c.snap)));
   return distinct.size > 1 ? "varies" : configuredLabel(e.configured[0].snap);
 }
@@ -683,7 +683,7 @@ function reportModel(input: RunReportInput): ReportModel {
       phase: g?.phase ?? "",
       lead: g?.lead_agent ?? null,
       visits: Math.max(f?.visits.length ?? 0, ...buckets.map((b) => b.visit)),
-      outcome: lastVisit?.outcome ?? "—",
+      outcome: lastVisit?.outcome ?? "-",
       ms: stageMs(f),
       first,
       rework,
@@ -765,7 +765,7 @@ function headerSection(m: ReportModel): string[] {
   const { input, facts, rows } = m;
   const host = input.view === "host";
   const share = input.unit ? ` · this host's share of Unit ${input.unit}` : " · this host's share";
-  const out: string[] = [`# Run report — ${input.label}${host ? share : ""}`];
+  const out: string[] = [`# Run report - ${input.label}${host ? share : ""}`];
   const meta: string[] = [];
   if (input.scope) meta.push(`Scope: ${input.scope}`);
   if (m.harnesses.length) meta.push(`${m.harnesses.length > 1 ? "Harnesses" : "Harness"}: ${m.harnesses.join(", ")}`);
@@ -840,7 +840,7 @@ function phaseSection(m: ReportModel): string[] {
     const c = inPhase.reduce((acc, r) => addCost(acc, stageCost(r)), emptyCost());
     const count = (pick: (f: StageFacts) => number) => inPhase.reduce((acc, r) => acc + (r.facts ? pick(r.facts) : 0), 0);
     body.push([
-      capitalize(phase) || "—",
+      capitalize(phase) || "-",
       String(inPhase.filter(worked).length),
       fmtDuration(inPhase.reduce((acc, r) => acc + r.ms, 0)),
       ...(m.showCredits ? [fmtCreditsOf(c)] : []),
@@ -860,7 +860,7 @@ function stageModels(m: ReportModel, r: StageRow): string {
   for (const b of m.bucketsBySlug.get(r.slug) ?? []) {
     for (const [key, t] of Object.entries(b.bucket.byModel)) if (holdsCost(t)) keys.add(key);
   }
-  return [...keys].sort(byLabel).map(modelLabel).join(", ") || "—";
+  return [...keys].sort(byLabel).map(modelLabel).join(", ") || "-";
 }
 
 function stageSection(m: ReportModel): string[] {
@@ -886,19 +886,19 @@ function stageSection(m: ReportModel): string[] {
   ];
   const cell = (c: Cost) => costCell(m, c);
   const body = m.rows.map((r) => [
-    capitalize(r.phase) || "—",
+    capitalize(r.phase) || "-",
     r.name,
-    r.lead ?? "—",
+    r.lead ?? "-",
     ...(m.showModels ? [stageModels(m, r)] : []),
     String(r.visits),
     r.outcome,
     fmtDuration(r.ms),
-    ...(showCost ? [cell(r.first), r.visits >= 2 ? cell(r.rework) : "—"] : []),
+    ...(showCost ? [cell(r.first), r.visits >= 2 ? cell(r.rework) : "-"] : []),
     String(r.facts?.reviews ?? 0),
     String(r.facts?.revisions ?? 0),
     String(r.facts?.artifacts ?? 0),
     ...(asks ? [String(r.questions)] : []),
-    ...(sensors ? [r.facts ? fmtSensors(r.facts.sensors) : "—"] : []),
+    ...(sensors ? [r.facts ? fmtSensors(r.facts.sensors) : "-"] : []),
     ...(turns ? [String(r.facts?.humanTurns ?? 0)] : []),
   ]);
   return ["## By stage", "", ...table(headers, body)];
@@ -910,13 +910,13 @@ function storiesSection(m: ReportModel): string[] {
   // A file with no story id the report can read has stories it cannot count:
   // a dash, not a zero.
   const counted = s.stories > 0;
-  const perStory = counted ? `${(s.criteria / s.stories).toFixed(1)} (${s.minCriteria}–${s.maxCriteria})` : "—";
+  const perStory = counted ? `${(s.criteria / s.stories).toFixed(1)} (${s.minCriteria}-${s.maxCriteria})` : "-";
   return [
     "## User stories",
     "",
     ...table(
       ["Granularity chosen", "Stories", "Groups", "Criteria per story"],
-      [[s.granularity ?? "—", counted ? String(s.stories) : "—", counted ? String(s.groups) : "—", perStory]],
+      [[s.granularity ?? "-", counted ? String(s.stories) : "-", counted ? String(s.groups) : "-", perStory]],
     ),
   ];
 }
@@ -965,7 +965,7 @@ function agentSection(m: ReportModel): string[] {
   const modelCells = (origin: Origin, name: string) => {
     const e = m.agents[origin].get(name);
     const used = [...(e?.used.entries() ?? [])].sort(([a], [b]) => byLabel(a, b));
-    const usedCell = used.map(([key, c]) => `${modelLabel(key)} ${costCell(m, c)}`).join(", ") || "—";
+    const usedCell = used.map(([key, c]) => `${modelLabel(key)} ${costCell(m, c)}`).join(", ") || "-";
     return [
       ...(m.showConfigured ? [`${configuredCell(e)}${differs(e) ? " ⚠" : ""}`] : []),
       ...(m.showUsed ? [usedCell] : []),
@@ -980,7 +980,7 @@ function agentSection(m: ReportModel): string[] {
   const out = [
     "## By agent",
     "",
-    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "—", ...cells("lead", name, e.cost)])),
+    ...table(headers, byName(leads).map(([name, e]) => [name, e.slugs.size ? String(e.slugs.size) : "-", ...cells("lead", name, e.cost)])),
   ];
   if (subs.size) {
     const subHeaders = ["Sub-agent", "Stages", ...headers.slice(2)];
@@ -999,7 +999,7 @@ function agentSection(m: ReportModel): string[] {
 
 // A cost in one cell, each currency apart: `12.3 cr · $1.20`.
 function costCell(m: ReportModel, c: Cost): string {
-  return costParts(m, c, " cr").filter((p) => p !== "—").join(" · ") || "—";
+  return costParts(m, c, " cr").filter((p) => p !== "-").join(" · ") || "-";
 }
 
 function subtractCost(a: Cost, b: Cost): Cost {
@@ -1050,7 +1050,7 @@ function modelSection(m: ReportModel): string[] {
   }
   const sumOf = (costs: Iterable<Cost>) => [...costs].reduce(addCost, emptyCost());
   const phaseCost = (phase: string) => m.rows.filter((r) => r.phase === phase).reduce((acc, r) => addCost(acc, stageCost(r)), emptyCost());
-  const headers = ["Model", ...phases.map((p) => capitalize(p) || "—"), "Total", ...(m.showTokens ? ["Tokens in/out"] : [])];
+  const headers = ["Model", ...phases.map((p) => capitalize(p) || "-"), "Total", ...(m.showTokens ? ["Tokens in/out"] : [])];
   const body = [...keys].sort(byLabel).map((key) => {
     const t = total.get(key) ?? sumOf(phases.map((p) => perPhase.get(p)?.get(key) ?? emptyCost()));
     return [

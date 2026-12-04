@@ -114,10 +114,10 @@ stage, per phase and for the run: every `[Answer]:` tag in the stages'
 counting the same; what you only sign off (a stage's summary confirmation, a
 code plan's approval) is not counted. A run that has a `stories.md` gets a "User stories" section: the
 granularity you chose in the User Stories stage (coarse, in-between or fine,
-from the `**Granularity:**` line of `stories.md`; `—` when the file has no such
+from the `**Granularity:**` line of `stories.md`; `-` when the file has no such
 line), the number of stories and of story groups, and the acceptance criteria
 per story as an average with the lowest and highest, all read from the `US` and
-`AC` ids (`—` when the file has no such id). When the run recorded which models ran, it also shows
+`AC` ids (`-` when the file has no such id). When the run recorded which models ran, it also shows
 the models each stage used, the cost per model and per phase, and for each agent
 the model it was configured for beside the models it ran on, with a `⚠` and a
 note where they differ (for example an agent set to a model that ran on Kiro's

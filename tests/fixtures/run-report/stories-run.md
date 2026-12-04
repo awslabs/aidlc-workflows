@@ -1,5 +1,5 @@
-# Run report — 2026-12-02-ask-run
-Scope: feature · Status: active · 2026-12-02 → —
+# Run report - 2026-12-02-ask-run
+Scope: feature · Status: active · 2026-12-02 → -
 
 Cost: no usage recorded
 Output: 2 stages approved, 0 artifacts, 1h30m stage time
@@ -22,7 +22,7 @@ Output: 2 stages approved, 0 artifacts, 1h30m stage time
 
 | Granularity chosen | Stories | Groups | Criteria per story |
 |---|---|---|---|
-| fine | 3 | 2 | 1.3 (0–3) |
+| fine | 3 | 2 | 1.3 (0-3) |
 
 ## By agent
 

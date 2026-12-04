@@ -1,4 +1,4 @@
-# Run report — 2026-11-18-models
+# Run report - 2026-11-18-models
 Scope: classic · Harness: Kiro · Status: completed · 2026-11-18 → 2026-11-18
 
 Cost: 12.0 credits
@@ -16,8 +16,8 @@ Ratios: 4.0 credits/approved stage · 6.0 credits/stage hour · rework 17% of cr
 
 | Phase | Stage | Lead agent | Model(s) used | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Inception | Requirements Analysis | aidlc-product-agent | Auto (chosen by Kiro) | 1 | approved | 30m | 4.0 cr | — | 0 | 0 | 0 |
-| Inception | Application Design | aidlc-architect-agent | Auto (chosen by Kiro) | 1 | approved | 30m | 3.0 cr | — | 0 | 0 | 0 |
+| Inception | Requirements Analysis | aidlc-product-agent | Auto (chosen by Kiro) | 1 | approved | 30m | 4.0 cr | - | 0 | 0 | 0 |
+| Inception | Application Design | aidlc-architect-agent | Auto (chosen by Kiro) | 1 | approved | 30m | 3.0 cr | - | 0 | 0 | 0 |
 | Construction | Code Generation | aidlc-developer-agent | claude-sonnet-4.5, claude-sonnet-4.5 + Auto (chosen by Kiro) | 2 | approved | 1h0m | 3.0 cr | 2.0 cr | 0 | 0 | 0 |
 
 ## By agent
@@ -34,9 +34,9 @@ Sub-agent runs (no credit figure of their own): aidlc-architecture-reviewer-agen
 
 | Model | Inception | Construction | Total |
 |---|---|---|---|
-| Auto (chosen by Kiro) | 7.0 cr | — | 7.0 cr |
-| claude-sonnet-4.5 | — | 4.0 cr | 4.0 cr |
-| claude-sonnet-4.5 + Auto (chosen by Kiro) | — | 1.0 cr | 1.0 cr |
+| Auto (chosen by Kiro) | 7.0 cr | - | 7.0 cr |
+| claude-sonnet-4.5 | - | 4.0 cr | 4.0 cr |
+| claude-sonnet-4.5 + Auto (chosen by Kiro) | - | 1.0 cr | 1.0 cr |
 
 ## Notes
 

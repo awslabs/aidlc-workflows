@@ -152,7 +152,7 @@ describe("t409 - run report write", () => {
     const path = join(recordOf(pd), "run-report.md");
     expect(existsSync(path)).toBe(true);
     const report = readFileSync(path, "utf-8");
-    expect(report).toContain("# Run report — ");
+    expect(report).toContain("# Run report - ");
     expect(report).toContain(APPROVED_ROW);
     expect(report).toContain("Scope: feature");
     expect(report).toContain("Status: running");
@@ -518,7 +518,7 @@ describe("t409 - stories.md", () => {
     expect(run("aidlc-run-report.ts", ["generate"]).status).toBe(0);
     const report = readFileSync(join(recordOf(pd), "run-report.md"), "utf-8");
     expect(report).toContain("## User stories");
-    expect(report).toContain("| fine | 3 | 2 | 1.3 (0–3) |");
+    expect(report).toContain("| fine | 3 | 2 | 1.3 (0-3) |");
     expect(report).not.toContain("Sign in");
   });
 

@@ -1,4 +1,4 @@
-# Run report — 2026-11-17-todo-api
+# Run report - 2026-11-17-todo-api
 Scope: classic · Harness: Kiro · Status: completed · 2026-11-17 → 2026-11-17
 
 Cost: 13.0 credits
@@ -16,7 +16,7 @@ Ratios: 13.0 credits/unit · 6.5 credits/approved stage · 6.2 credits/stage hou
 | Phase | Stage | Lead agent | Visits | Outcome | Time | Cost (first visit) | Cost (rework) | Reviews | Revisions | Artifacts |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Inception | Requirements Analysis | aidlc-product-agent | 2 | approved | 50m | 6.0 cr | 2.5 cr | 1 | 1 | 2 |
-| Inception | Application Design | aidlc-architect-agent | 1 | approved | 1h15m | 4.5 cr | — | 1 | 1 | 2 |
+| Inception | Application Design | aidlc-architect-agent | 1 | approved | 1h15m | 4.5 cr | - | 1 | 1 | 2 |
 
 ## By agent
 
@@ -24,7 +24,7 @@ Ratios: 13.0 credits/unit · 6.5 credits/approved stage · 6.2 credits/stage hou
 |---|---|---|
 | aidlc-architect-agent | 1 | 4.0 |
 | aidlc-product-agent | 1 | 8.5 |
-| conductor | — | 0.5 |
+| conductor | - | 0.5 |
 
 Sub-agent runs (no credit figure of their own): aidlc-architecture-reviewer-agent ×2, 4m
 

@@ -513,7 +513,7 @@ describe("t411 - the report", () => {
     usage.totals.credits += 1;
     const out = buildRunReport(input);
     const row = out.split("\n").find((l) => l.startsWith("| No model recorded |")) ?? "";
-    expect(row).toBe("| No model recorded | 1.0 cr | — | 1.0 cr |");
+    expect(row).toBe("| No model recorded | 1.0 cr | - | 1.0 cr |");
   });
 
   // The shape a live Claude run had: the stage's lead agent also ran as a

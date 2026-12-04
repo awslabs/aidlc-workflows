@@ -1,5 +1,5 @@
-# Run report — 2026-12-02-ask-run
-Scope: feature · Status: active · 2026-12-02 → —
+# Run report - 2026-12-02-ask-run
+Scope: feature · Status: active · 2026-12-02 → -
 
 Cost: no usage recorded
 Output: 2 stages approved, 0 artifacts, 10 questions, 1h30m stage time

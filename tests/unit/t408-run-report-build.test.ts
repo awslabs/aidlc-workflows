@@ -423,7 +423,7 @@ describe("t408 buildRunReport", () => {
 
   test("conductor keeps its credits but leads no stage", () => {
     const out = buildRunReport(kiroInput());
-    expect(out).toContain("| conductor | — | 0.5 |");
+    expect(out).toContain("| conductor | - | 0.5 |");
     expect(out).toContain("| aidlc-architect-agent | 1 | 4.0 |");
   });
 
@@ -437,8 +437,8 @@ describe("t408 buildRunReport", () => {
       ],
       usage: aggregate({ "custom-stage#1": bucket({ main }, { "opus-5-5": main }) }),
     });
-    expect(out).toContain("| (no lead agent) | — | $0.10 |");
-    expect(out.slice(out.indexOf("## By agent"))).not.toMatch(/^\| — \|/m);
+    expect(out).toContain("| (no lead agent) | - | $0.10 |");
+    expect(out.slice(out.indexOf("## By agent"))).not.toMatch(/^\| - \|/m);
   });
 
   test("mixed run ratios divide each currency by its own stages and skip per-unit", () => {
@@ -451,7 +451,7 @@ describe("t408 buildRunReport", () => {
   test("one gate rejection counts as one revision", () => {
     const out = buildRunReport(kiroInput());
     expect(out).not.toContain("| Rework |");
-    expect(out).toMatch(/\| Application Design \| aidlc-architect-agent \| 1 \| approved \| 1h15m \| 4\.5 cr \| — \| 1 \| 1 \|/);
+    expect(out).toMatch(/\| Application Design \| aidlc-architect-agent \| 1 \| approved \| 1h15m \| 4\.5 cr \| - \| 1 \| 1 \|/);
   });
 
   test("unit-major construction golden", () => {
@@ -466,7 +466,7 @@ describe("t408 buildRunReport", () => {
     expect(stageColumn(out, "NFR Requirements", "Time")).toBe("5m");
     expect(stageColumn(out, "NFR Design", "Time")).toBe("5m");
     // Only skipped, so no time.
-    expect(stageColumn(out, "Infrastructure Design", "Time")).toBe("—");
+    expect(stageColumn(out, "Infrastructure Design", "Time")).toBe("-");
     // Alpha 13:40:30 to its approved checkpoint at 14:17:00 (the rejection
     // and rework included), Beta 14:25:20 to 14:40:30.
     expect(stageColumn(out, "Code Generation", "Time")).toBe("51m");
@@ -532,7 +532,7 @@ describe("t408 buildRunReport", () => {
     const out = buildRunReport(unitMajorInput());
     expect(stageColumn(out, "Functional Design", "Sensors")).toBe("1✓");
     expect(stageColumn(out, "Code Generation", "Sensors")).toBe("1✓ 1✗ 1 not run");
-    expect(stageColumn(out, "Build and Test", "Sensors")).toBe("—");
+    expect(stageColumn(out, "Build and Test", "Sensors")).toBe("-");
     expect(buildRunReport(kiroInput())).not.toContain("| Sensors |");
   });
 
@@ -558,14 +558,14 @@ describe("t408 buildRunReport", () => {
     input.events.push(ev("STAGE_SKIPPED", "2026-11-17T08:30:00Z", { Stage: "application-design" }));
     const out = buildRunReport(input);
     expect(out).toMatch(/^\| Inception \| 1 \| 45s \|/m);
-    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | — | 1 | skipped |");
+    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | - | 1 | skipped |");
   });
 
   test("a host's own report shows its share of the cost beside the whole run's output, with no ratios", () => {
     const out = buildRunReport({ ...unitMajorInput(), view: "host" });
     golden("unit-major-host.md", out);
     const lines = out.split("\n");
-    expect(lines[0]).toBe("# Run report — 2026-11-18-unit-walk · this host's share");
+    expect(lines[0]).toBe("# Run report - 2026-11-18-unit-walk · this host's share");
     expect(out).toContain("Run `/aidlc --run-report` for the whole run's cost.");
     expect(out).not.toContain("Ratios:");
     expect(out).not.toContain("/stage hour");
@@ -633,7 +633,7 @@ describe("t408 questions", () => {
 
   test("a stage known only by its questions file still gets a row", () => {
     const out = buildRunReport(questionsInput({ questions: { "application-design": 4 } }));
-    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | 0 | — | — | 0 | 0 | 0 | 4 |");
+    expect(out).toContain("| Inception | Application Design | aidlc-architect-agent | 0 | - | - | 0 | 0 | 0 | 4 |");
     expect(out).toContain(", 4 questions,");
   });
 
@@ -681,13 +681,13 @@ describe("t408 user stories", () => {
     expect(storyFigures(STORIES.replace("**Granularity:** fine", "")).granularity).toBeNull();
     expect(storyFigures("Chosen: **Granularity:** fine in prose").granularity).toBeNull();
     const out = buildRunReport(questionsInput({ stories: { ...storyFigures(STORIES), granularity: null } }));
-    expect(out).toContain("| — | 3 | 2 | 1.3 (0–3) |");
+    expect(out).toContain("| - | 3 | 2 | 1.3 (0-3) |");
   });
 
   test("prints the section after By stage", () => {
     const out = buildRunReport(questionsInput({ stories: storyFigures(STORIES) }));
     expect(out).toContain(
-      "## User stories\n\n| Granularity chosen | Stories | Groups | Criteria per story |\n|---|---|---|---|\n| fine | 3 | 2 | 1.3 (0–3) |",
+      "## User stories\n\n| Granularity chosen | Stories | Groups | Criteria per story |\n|---|---|---|---|\n| fine | 3 | 2 | 1.3 (0-3) |",
     );
     expect(out.indexOf("## By stage")).toBeLessThan(out.indexOf("## User stories"));
     expect(out.indexOf("## User stories")).toBeLessThan(out.indexOf("## By agent"));
@@ -700,7 +700,7 @@ describe("t408 user stories", () => {
 
   test("a file with no story id it can read shows dashes, never zeros", () => {
     const out = buildRunReport(questionsInput({ stories: storyFigures("# User Stories\n\n**Granularity:** coarse\n\n## Story 1\n") }));
-    expect(out).toContain("| coarse | — | — | — |");
+    expect(out).toContain("| coarse | - | - | - |");
   });
 
   test("reads the granularity line as a list item or with a capital too", () => {
