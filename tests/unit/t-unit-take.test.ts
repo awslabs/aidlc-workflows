@@ -2994,6 +2994,46 @@ describe("the way back from a take, and the lead's release", () => {
     expect(recordAt(home, "refunds")?.json).toMatchObject({ status: "claimed", owner: "web", taken_by: "dora" });
   });
 
+  // A tester's run: in a teammate's build, with a Functional Design question
+  // open, "give it back" was read as words about other work and met the
+  // question of where that work belongs; only the second ask gave it back.
+  const GIVE_BACK = /`([^`]*aidlc-unit\.ts release refunds)`/;
+  const noteOf = (step: Record<string, unknown>): string => String(step.board_note ?? "");
+
+  test("at the build, a question open or not, each step names the give-back command, and the command named gives the Unit back", () => {
+    const { alice } = refundsTakenInClone();
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-chat" };
+    const stage = next(alice, chat);
+    expect(stage.kind, JSON.stringify(stage).slice(0, 400)).toBe("run-stage");
+    expect(noteOf(stage)).toMatch(GIVE_BACK);
+    const asked = run(join(AIDLC_SRC, "tools", "aidlc-log.ts"), ["decision", "--stage", "functional-design", "--decision",
+      "Q1: Should a refund over the order total be refused or capped?", "--options", "Refused,Capped"], alice, chat);
+    expect(asked.status, asked.out).toBe(0);
+    const words = next(alice, chat, ["--resume", "this unit is not mine, give it back"]);
+    expect(String(words.message)).toContain("has a question you asked that the person has not answered yet");
+    const command = GIVE_BACK.exec(noteOf(words))?.[1];
+    expect(command, JSON.stringify(words).slice(0, 600)).toBeDefined();
+    expect(noteOf(words)).toContain("whatever question is open, that is no new work and no change to the plan");
+    const back = run(UNIT, command!.replace(/^.*aidlc-unit\.ts /, "").split(" "), alice, chat);
+    expect(back.status, back.out).toBe(0);
+    expect(String(back.json?.notice)).toBe(
+      "refunds is given back. Written on its record in checkout-api. Its build here is set aside, with everything in it kept.",
+    );
+  });
+
+  test("the push question of a build not pushed yet names it too; once the build is pushed, no step names it", () => {
+    const { alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 400)).toBe("unit-push");
+    expect(noteOf(ask)).toMatch(GIVE_BACK);
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(noteOf(next(alice))).not.toMatch(GIVE_BACK);
+    expect(noteOf(next(alice, ENV, ["--resume", "give it back"]))).not.toMatch(GIVE_BACK);
+  });
+
   // Their words may be new work of their own: read against the Units offer
   // and kept, so nobody says them twice.
   test("a teammate's first words in their own space, before any take there, are read against the Units offer and kept", () => {
