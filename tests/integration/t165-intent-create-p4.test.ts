@@ -57,6 +57,7 @@ import {
   boltName,
   idSuffix,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 
 const BUN = process.execPath;
 // Every case here spawns several dist tools in sequence; under a parallel tier
@@ -1688,11 +1689,21 @@ describe("t165 intent delete", () => {
     test("approvals or answers since the commit are said to be missing from it", () => {
       const { a } = createTwo();
       commitAll("work so far");
-      // The archive's own writes are what the commit lacks.
+      appendAuditEntry("GATE_APPROVED", { Stage: "requirements-analysis" }, proj, a);
       expect(util(["intent", "archive", a]).status).toBe(0);
       const deleted = util(["intent", "delete", a]);
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).toContain("as it was when that commit was made, without what you approved or answered after.");
+    });
+
+    test("setting it aside after the commit is no approval or answer the commit lacks", () => {
+      const { a } = createTwo();
+      commitAll("work so far");
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("as it was when that commit was made.");
+      expect(deleted.stdout).not.toContain("without what you approved or answered after");
     });
 
     test("work not set aside is refused with the archive step", () => {
@@ -1829,6 +1840,64 @@ describe("t165 intent delete", () => {
       expect(parkedRefs(id8)).toBe("");
       expect(git("branch", "--list", "their-own").stdout.trim()).not.toBe("");
       expect(deleted.stdout).toContain("The code it was building for `api` is gone too; bringing `bolt-work` back does not bring that code back.");
+    });
+
+    test("a Bolt in the work's own repository whose code they saved on a branch there is not asked about", () => {
+      const app = join(proj, "app");
+      const inApp = (...args: string[]): { status: number; stdout: string } => {
+        const r = Bun.spawnSync({ cmd: ["git", "-C", app, ...args], stdout: "pipe", stderr: "pipe" });
+        return { status: r.exitCode, stdout: r.stdout.toString() };
+      };
+      mkdirSync(app);
+      expect(inApp("init", "-q", "-b", "main").status).toBe(0);
+      inApp("config", "user.email", "t@t");
+      inApp("config", "user.name", "t");
+      expect(inApp("commit", "-q", "--allow-empty", "-m", "start").status).toBe(0);
+      expect(util(["intent-create", "--scope", "feature", "--label", "app work", "--repos", "app"]).status).toBe(0);
+      const dir = activeIntent(proj) as string;
+      writeFileSync(join(recordPath(dir), "aidlc-state.md"), readFileSync(join(FIXTURES_DIR, "state-construction.md"), "utf-8"));
+      commitAll("work so far", ["-A", "aidlc"]);
+      const created = WT(["create", "--slug", "api", "--base", "main", "--repo", "app"]);
+      expect(created.status, created.out).toBe(0);
+      const id8 = idSuffix(rowOf(dir)?.uuid ?? "");
+      const worktree = join(proj, ".aidlc", "worktrees", boltName(id8, "api"));
+      writeFileSync(join(worktree, "api.txt"), "the Bolt's own code\n");
+      expect(Bun.spawnSync({ cmd: ["git", "-C", worktree, "add", "api.txt"] }).exitCode).toBe(0);
+      expect(Bun.spawnSync({ cmd: ["git", "-C", worktree, "commit", "-q", "-m", "bolt code"] }).exitCode).toBe(0);
+      // Saved on a branch of theirs, as the question would advise.
+      expect(inApp("branch", "their-own", boltName(id8, "api")).status).toBe(0);
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      const deleted = util(["intent", "delete", dir]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).not.toContain("is gone too");
+      expect(existsSync(worktree)).toBe(false);
+      expect(inApp("branch", "--list", "their-own").stdout.trim()).not.toBe("");
+    });
+
+    test("code on no branch for two or three Bolts: the question names every one of them", () => {
+      const { dir, worktree } = workWithBolt("api");
+      const withCode = (path: string): void => {
+        writeFileSync(join(path, "code.txt"), "the Bolt's own code\n");
+        expect(Bun.spawnSync({ cmd: ["git", "-C", path, "add", "code.txt"] }).exitCode).toBe(0);
+        expect(Bun.spawnSync({ cmd: ["git", "-C", path, "commit", "-q", "-m", "bolt code"] }).exitCode).toBe(0);
+      };
+      withCode(worktree);
+      const id8 = idSuffix(rowOf(dir)?.uuid ?? "");
+      expect(WT(["create", "--slug", "web", "--base", "main"]).status).toBe(0);
+      withCode(join(proj, ".aidlc", "worktrees", boltName(id8, "web")));
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      const two = util(["intent", "delete", dir]);
+      expect(two.status).not.toBe(0);
+      expect(two.out).toContain("the code `bolt-work` was building for `api` and `web` is on no branch of yours, so deleting it loses that code for good.");
+      expect(util(["intent", "unarchive", dir]).status).toBe(0);
+      expect(WT(["create", "--slug", "jobs", "--base", "main"]).status).toBe(0);
+      withCode(join(proj, ".aidlc", "worktrees", boltName(id8, "jobs")));
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      const three = util(["intent", "delete", dir]);
+      expect(three.status).not.toBe(0);
+      expect(three.out).toContain("the code `bolt-work` was building for `api`, `jobs` and `web` is on no branch of yours, so deleting it loses that code for good.");
     });
 
     test("a try whose code a branch of theirs already has leaves no parked ref", () => {
