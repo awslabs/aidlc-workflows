@@ -952,14 +952,18 @@ function sourceTags(block: ClaimBlock, labels: Set<string>): string[] {
 // Full stops at the end are set aside: taking out a tag written before the
 // stop leaves "text ." where the same words with the tag after it leave
 // "text.", and the agent writes the stop on either side, or not at all.
-function normalizedAssumption(text: string): string {
+function assumptionWords(text: string): string {
 	return text
 		.replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+/, "")
 		.replace(SOURCE_TAG_RE, "")
 		.replace(/\s+/g, " ")
 		.trim()
-		.replace(/[\s.]+$/, "")
-		.toLowerCase();
+		.replace(/[\s.]+$/, "");
+}
+
+// The comparison key; the finding quotes assumptionWords, in the document's case.
+function normalizedAssumption(text: string): string {
+	return assumptionWords(text).toLowerCase();
 }
 
 function inspectDeliverable(
@@ -1012,7 +1016,7 @@ function inspectDeliverable(
 				!universe.acceptedAssumptions.has(normalizedAssumption(block.text))
 			) {
 				findings.push(
-					`${location}: retained assumption is not listed in ## Assumption Confirmation`,
+					`${location}: retained assumption is not listed in ## Assumption Confirmation: "${assumptionWords(block.text)}"`,
 				);
 			}
 		} else {

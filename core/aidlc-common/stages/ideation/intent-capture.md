@@ -194,8 +194,7 @@ Create `<record>/ideation/intent-capture/stakeholder-map.md` containing:
 
 Every stakeholder and communication row carries its source tag in a `Source`
 column. Never invent a stakeholder role, interest, authority, or communication
-requirement. For required but unresolved fields, write
-`Unknown (open question) [assumption]`; omit optional fields.
+requirement.
 
 ### Step 5: Resolve Assumptions
 
