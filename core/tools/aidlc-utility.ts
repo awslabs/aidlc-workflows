@@ -10867,7 +10867,7 @@ function handleIntentDelete(
       lines.push(`${namedFiles(git.ignored)} ${git.ignored.length === 1 ? "was" : "were"} not in git (your git ignore rules keep ${git.ignored.length === 1 ? "it" : "them"} out), so ${git.ignored.length === 1 ? "it is" : "they are"} gone.`);
     }
     if (git.kind === "git" && git.unsaved.length > 0) {
-      lines.push(`That commit does not have your latest ${namedFiles(git.unsaved)}, so those are gone.`);
+      lines.push(`That commit does not have your latest ${namedFiles(git.unsaved)}, so ${git.unsaved.length === 1 ? "it is" : "those are"} gone.`);
     }
   } else if (git.kind === "git-failed") {
     lines.push("I could not check git, so I cannot tell whether it can be brought back.");
