@@ -551,6 +551,25 @@ describe("deleting the lead's work once it is set aside", () => {
     expect(deleted.out).not.toContain("The team's plan keeps it, marked closed");
   });
 
+  test("a yes to the plan question goes through when the host's refusal words differ on each try", () => {
+    const home = makePlanHome();
+    const host = home.hosts["checkout-api"];
+    // Like a connection that names how long it waited: other words every time.
+    const hook = join(host, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nn=$(cat tries 2>/dev/null || echo 0); n=$((n+1)); echo $n > tries\n" +
+      "while read old new ref; do case \"$ref\" in refs/aidlc/plans/*) echo \"plans are closed after try $n\" >&2; exit 1;; esac; done\nexit 0\n");
+    chmodSync(hook, 0o755);
+    expect(ARCHIVE(home.dir).status).toBe(0);
+    const look = run(UTILITY, ["intent", "delete", HOME_RECORD, "--dry-run"], home.dir);
+    expect(look.status, look.out).toBe(0);
+    const shown = String(JSON.parse(look.out.trim().split("\n").at(-1) ?? "{}").shown);
+    expect(shown).toContain("R5");
+    const deleted = run(UTILITY, ["intent", "delete", HOME_RECORD, "--expect-shown", shown], home.dir);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(deleted.out).not.toContain("changed since you were asked");
+    expect(deleted.out).toContain("could not be marked closed (");
+  });
+
   test("a plan the archive marked closed asks nothing of the plan, and the result says it keeps the work, marked closed", () => {
     const home = makePlanHome();
     const host = home.hosts["checkout-api"];
