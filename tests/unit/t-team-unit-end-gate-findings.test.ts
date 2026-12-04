@@ -421,6 +421,18 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     }
   });
 
+  // A review that found nothing asks nothing of the person: the gate shows the
+  // reviews with findings under their files, and no empty table for the rest.
+  test("beside an earlier stage's open findings, Code Generation's clean review shows no table and no plan", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": NFR_DESIGN_FINDINGS });
+    const shown = brief(proj, "code-generation");
+    expect(shown).toContain(`**Review artifact:** \`${recordedArtifact(proj, "nfr-design")}\``);
+    expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
+    expect(shown).not.toContain(recordedArtifact(proj, "code-generation"));
+    expect(shown).not.toContain("| - | - | - | No findings |");
+  });
+
   test("findings open on two stages are named with their stage, and a fix asked for one leaves the other accepted", () => {
     const proj = seedProject("unit-end");
     walkToGate(proj, {
