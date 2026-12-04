@@ -467,7 +467,6 @@ SourceSnapshotIndexShape
 SourceSymlinkResolution
 SourceSymlinkTargetMode
 SourceWalkTestHooks
-SpaceInfo
 StableArtifactStat
 StageAnswerMode
 StageEntry
@@ -1080,7 +1079,6 @@ legacyWorkspaceSourceAliases
 lifecycleResetRemedies
 linkTargetListingRel
 listField
-listSpaces
 listUnlistedIntentRecord
 literalEngineCommand
 literalOrchestrateVerb

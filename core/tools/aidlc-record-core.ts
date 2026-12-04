@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -386,6 +386,36 @@ export function writeTextIfChanged(path: string, text: string): void {
     // A new file.
   }
   writeFileAtomic(path, text);
+}
+
+// --- The deterministic query layer: "what exists" (one source, two modes) ----
+//
+// listSpaces()/listIntents() are the single shared readers the verb handlers,
+// the auto-create gate, the resume-rebind, and the statusline all call (P4
+// query-layer box). Pure reads — they never mutate. A space exists iff its dir
+// is present under aidlc/spaces/; an intent's authoritative row is the
+// registry, joined with the on-disk record presence.
+
+export interface SpaceInfo {
+  name: string;
+  active: boolean;
+}
+
+// Enumerate the spaces (dir names under aidlc/spaces/), sorted, each flagged
+// active per the active-space cursor. "default" is always reported even when no
+// spaces dir exists yet (the resolver treats it as always-valid — activeSpace()
+// returns it), so the listing never claims zero spaces on a fresh shell.
+export function listSpaces(projectDir: string, activeOverride?: string): SpaceInfo[] {
+  const active = activeOverride ?? activeSpace(projectDir);
+  const names = new Set<string>([DEFAULT_SPACE]);
+  try {
+    for (const name of readdirSync(spacesRoot(projectDir))) {
+      if (statSync(join(spacesRoot(projectDir), name)).isDirectory()) names.add(name);
+    }
+  } catch {
+    // no spaces dir → just the always-present default
+  }
+  return [...names].sort().map((name) => ({ name, active: name === active }));
 }
 
 export interface IntentInfo {

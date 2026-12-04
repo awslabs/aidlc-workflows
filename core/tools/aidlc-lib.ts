@@ -230,6 +230,7 @@ import {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  listSpaces,
   maximalAttemptEvents,
   OUT_OF_DATE_MAX_CHANGED,
   OUT_OF_DATE_TEXT,
@@ -348,6 +349,7 @@ export {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  listSpaces,
   markPersonLineHeardThisTurn,
   markPersonLinesHeard,
   maximalAttemptEvents,
@@ -387,6 +389,7 @@ export {
   setCheckbox,
   setField,
   sortAttemptEvents,
+  type SpaceInfo,
   spacesRoot,
   stateDigest,
   stateFilePath,
@@ -5233,36 +5236,6 @@ function keepUnreadableRegistry(path: string, bytes: Buffer): string {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-}
-
-// --- The deterministic query layer: "what exists" (one source, two modes) ----
-//
-// listSpaces()/listIntents() are the single shared readers the verb handlers,
-// the auto-create gate, the resume-rebind, and the statusline all call (P4
-// query-layer box). Pure reads — they never mutate. A space exists iff its dir
-// is present under aidlc/spaces/; an intent's authoritative row is the
-// registry, joined with the on-disk record presence.
-
-export interface SpaceInfo {
-  name: string;
-  active: boolean;
-}
-
-// Enumerate the spaces (dir names under aidlc/spaces/), sorted, each flagged
-// active per the active-space cursor. "default" is always reported even when no
-// spaces dir exists yet (the resolver treats it as always-valid — activeSpace()
-// returns it), so the listing never claims zero spaces on a fresh shell.
-export function listSpaces(projectDir: string, activeOverride?: string): SpaceInfo[] {
-  const active = activeOverride ?? activeSpace(projectDir);
-  const names = new Set<string>([DEFAULT_SPACE]);
-  try {
-    for (const name of readdirSync(spacesRoot(projectDir))) {
-      if (statSync(join(spacesRoot(projectDir), name)).isDirectory()) names.add(name);
-    }
-  } catch {
-    // no spaces dir → just the always-present default
-  }
-  return [...names].sort().map((name) => ({ name, active: name === active }));
 }
 
 // Enumerate a space's intents from the registry, joined with the on-disk record
