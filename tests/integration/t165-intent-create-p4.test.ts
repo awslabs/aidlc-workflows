@@ -1704,8 +1704,8 @@ describe("t165 intent delete", () => {
       expect(deleted.stdout).toBe(
         "Deleted `first-spike`: its files and its place in your list of work are gone from this project.\n" +
           `The commit \`${head}\` still has it, as it was when that commit was made. To bring it back, ask me; or run ` +
-          `\`git checkout ${full} -- aidlc/spaces/default/intents/${a}\` in a terminal in your project folder, then type ` +
-          "`/aidlc intent unarchive first-spike`.\n",
+          `\`git checkout ${full} -- aidlc/spaces/default/intents/${a}\` in a terminal in your project folder, and ` +
+          "`/aidlc intent unarchive first-spike` puts it back in your list.\n",
       );
     });
 
@@ -1718,8 +1718,8 @@ describe("t165 intent delete", () => {
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).toContain(
         "as it was when that commit was made. To bring it back, run " +
-          `\`git checkout ${full} -- aidlc/spaces/default/intents/${a}\` in a terminal in your project folder, then type ` +
-          "`/aidlc intent unarchive first-spike`.\n",
+          `\`git checkout ${full} -- aidlc/spaces/default/intents/${a}\` in a terminal in your project folder, and ` +
+          "`/aidlc intent unarchive first-spike` puts it back in your list.\n",
       );
       expect(deleted.out).not.toContain("ask me");
     });
@@ -1906,7 +1906,7 @@ describe("t165 intent delete", () => {
       const full = git("rev-parse", "HEAD").stdout.trim();
       expect(util(["intent", "delete", a]).status).toBe(0);
       const steps = (name: string): string =>
-        `run \`git checkout ${full} -- ${folderOf(a)}\` in a terminal in your project folder, then type \`/aidlc intent unarchive ${name}\` again.`;
+        `run \`git checkout ${full} -- ${folderOf(a)}\` in a terminal in your project folder, and \`/aidlc intent unarchive ${name}\` again puts it back in your list.`;
       const direct = util(["intent", "unarchive", "first-spike"], proj, TERMINAL);
       expect(direct.status).not.toBe(0);
       expect(direct.out).not.toContain("Unknown intent");
