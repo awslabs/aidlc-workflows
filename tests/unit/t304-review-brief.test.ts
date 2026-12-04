@@ -852,6 +852,15 @@ describe("t304 executable review brief scenarios", () => {
     ).toThrow("row has 7 cells, header declares 6: 1 unexpected extra cell(s)");
   });
 
+  test("a legacy finding row with a different prefix reports the accepted ID format", () => {
+    const review = reviewMarkdown("NOT-READY", [
+      "| F-01 | Minor | aidlc/requirements.md > FR-1 | Deadline is missing | Fix it | New |",
+    ]);
+    expect(() => parseReviewArtifact(review, "aidlc/requirements.md")).toThrow(
+      new Error('aidlc/requirements.md: invalid finding ID "F-01". Use R- followed by digits, for example R-01'),
+    );
+  });
+
   test("valid findings preserve escaped pipes and explicit empty cells", () => {
     expect(
       parseReviewArtifact(
@@ -1032,9 +1041,16 @@ describe("t304 executable review brief scenarios", () => {
       reviewMarkdown("NOT-READY", []),
       "must record at least one finding",
     ],
+    [
+      "an invalid legacy finding ID",
+      reviewMarkdown("NOT-READY", [
+        "| F-01 | Minor | aidlc/requirements.md > FR-1 | Deadline is missing | Fix it | New |",
+      ]),
+      'invalid finding ID "F-01". Use R- followed by digits, for example R-01. Write the whole review again',
+    ],
   ] satisfies [string, string, string][])(
     "review completion refuses a NOT-READY review with %s without recording a terminal receipt",
-    (_case, body, _expected) => {
+    (_case, body, expected) => {
       const { proj, artifact } = requirementProject([]);
       writeFileSync(artifact, "# Requirements\n\nFR-1: ship it.\n", "utf-8");
       const base = [
@@ -1056,6 +1072,7 @@ describe("t304 executable review brief scenarios", () => {
       const diagnostic = JSON.parse(completed.stderr).error;
       expect(diagnostic).toContain('Refusing REVIEW_COMPLETED for "requirements-analysis"');
       expect(diagnostic).toContain("the findings report could not be read");
+      expect(diagnostic).toContain(expected);
       // The draft survives the refusal, so the one retry the reviewer protocol
       // allows for an incomplete attempt has something to rewrite.
       expect(existsSync(draft)).toBe(true);
