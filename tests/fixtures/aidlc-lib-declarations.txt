@@ -1178,7 +1178,6 @@ openPendingDecision
 openPlanApprovalAsk
 openReviewRequests
 openUnitCheckpoints
-optionsList
 orderedPipelineEvidenceEvents
 otherOpenWorkClaims
 otherRepos
