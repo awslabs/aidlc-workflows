@@ -45,7 +45,7 @@
 // (AIDLC_CODEX_BIN or PATH). Bedrock uses the AWS default credential chain;
 // AIDLC_CODEX_AWS_PROFILE selects a named profile when needed.
 
-import { liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs, NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
+import { deterministicCaseTimeoutMs, liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs, NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -225,6 +225,43 @@ function scopeFiles(proj: string): string[] {
     .filter((f) => f.startsWith("aidlc-") && f.endsWith(".md"))
     .map((f) => f.slice("aidlc-".length, -".md".length));
 }
+
+// Offline: the shipped Codex tools only, no codex binary and no model. An agent
+// can record a scope before it creates the work; with no work to go to, the row
+// lands in the space's own audit record under intents/.
+describe("t-exec-codex-compose-front - what the journey counts as a piece of work", () => {
+  test.skipIf(!existsSync(CODEX_DIST))(
+    "a scope recorded before the work is created leaves AI-DLC's own record, not a second piece of work",
+    async () => {
+      const { proj, root } = setupCodexProject();
+      await withCodexFixture(root, () => rmSync(root, { recursive: true, force: true }), () => {
+        const engine = (...args: string[]) => {
+          const r = spawnSync(
+            process.execPath,
+            ["--config=.codex/tools/aidlc-bunfig.toml", "--no-env-file", ".codex/tools/aidlc.ts", "engine", ...args],
+            {
+              cwd: proj,
+              encoding: "utf-8",
+              // The dispatcher takes a project variable before its working
+              // directory; pinned so an inherited one cannot take the writes.
+              env: { ...process.env, AIDLC_PROJECT_DIR: proj },
+              timeout: remainingOperationTimeoutMs(NATIVE_FIXTURE_SETUP_TIMEOUT_MS),
+            },
+          );
+          expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+        };
+        engine("scope", "detect", "--scope", "classic", "--input", TASK);
+        engine("intent", "create", "--scope", "classic", "--arguments", TASK, "--label", "frost-warning");
+        const registry = JSON.parse(
+          readFileSync(join(proj, "aidlc", "spaces", "default", "intents", "intents.json"), "utf-8"),
+        ) as Array<{ dirName: string }>;
+        expect(registry).toHaveLength(1);
+        expect(intentRecords(proj)).toEqual([registry[0].dirName]);
+      });
+    },
+    deterministicCaseTimeoutMs(),
+  );
+});
 
 describe("t-exec-codex-compose-front - interactive compose over exec + exec resume", () => {
   test.skipIf(SKIP_REASON !== null)(
