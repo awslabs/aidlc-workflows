@@ -1744,6 +1744,16 @@ describe("t165 intent delete", () => {
       expect(deleted.stdout).toContain("That commit does not have your latest `notes.md` and 1 more file, so those are gone.");
     });
 
+    test("one file the commit lacks is said to be gone in the singular", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "notes.md"), "never committed\n");
+      const deleted = util(["intent", "delete", a, "--yes"]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("That commit does not have your latest `notes.md`, so it is gone.\n");
+    });
+
     test("a changed fact is said before the question is asked again", () => {
       const { a } = createTwo();
       expect(util(["intent", "archive", a]).status).toBe(0);
