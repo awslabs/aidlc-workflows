@@ -289,8 +289,8 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    each reviewer dispatch. Select `first` after the initial review, `revision`
    after a requested revision, and `stale` after artifact/source invalidation or
    a backward jump. Print stdout verbatim. It deterministically renders the
-   stage, plain-language outcome, path-specific reason, every review artifact
-   and derived findings table without exposing
+   stage, plain-language outcome, path-specific reason, and the derived findings
+   table without exposing
    the raw verdict token. On the
    terminal incomplete-attempt fallback the brief names the review that did not
    finish; when what the reviewer returned says why it stopped (for example that

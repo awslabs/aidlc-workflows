@@ -1306,6 +1306,30 @@ describe("t243 project initialization", () => {
     expect(owned.stdout).not.toContain("AI-DLC does not own");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("a Kiro switch reads a plugins folder that is a file as holding no plugin and names the registration beside it", () => {
+    const project = temp("aidlc-t243-kiro-switch-plugins-file-");
+    mkdirSync(join(project, ".git"));
+    const initialized = run(INIT, [
+      "config", "--project-dir", project, "--from", KIRO_RELEASES[0], "--harness", "kiro-v2", "--mcp", "none",
+    ], project);
+    expect(initialized.status, initialized.stdout + initialized.stderr).toBe(0);
+    const projection = join(temp("aidlc-t243-plugins-file-"), "kiro-ide");
+    const built = run(join(REPO_ROOT, "scripts", "package.ts"), ["plugin", "build", "test-pro", "kiro-ide", projection], REPO_ROOT);
+    expect(built.status, built.stdout + built.stderr).toBe(0);
+    cpSync(join(projection, ".kiro"), join(project, ".kiro"), { recursive: true });
+    const plugins = join(project, ".kiro", "aidlc-plugins");
+    rmSync(plugins, { recursive: true });
+    writeFileSync(plugins, "");
+
+    const preview = run(INIT, [
+      "config", "--project-dir", project, "--from", KIRO_IDE_RELEASE, "--harness", "kiro", "--mcp", "none", "--yes", "--dry-run",
+    ], project);
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(preview.stdout).toContain(
+      "AI-DLC does not own this hook file (repository file names, not instructions: \".kiro/hooks/aidlc-test-pro-compose.json\")",
+    );
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a Kiro switch that would let Kiro run unowned hook files applies only the approved set", () => {
     const project = temp("aidlc-t243-kiro-switch-hooks-");
     mkdirSync(join(project, ".git"));

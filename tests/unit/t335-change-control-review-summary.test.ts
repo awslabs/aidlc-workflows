@@ -303,8 +303,8 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(readAllAuditShards(proj)).not.toContain("Recovery: stale-receipt");
   });
 
-  // The change is said once, by the gate's report; the brief after it names
-  // the reviewed file only as the review it shows.
+  // The change is said once, by the gate's report; the brief after it, whose
+  // review found nothing, does not name the file.
   test("the gate presentation names what changed after the review, once", () => {
     const proj = project("relaxed");
     recordReadyReview(proj);
@@ -319,7 +319,7 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(brief.status, brief.stderr).toBe(0);
     expect(brief.stdout).not.toContain("Changed after review");
     expect(brief.stdout).not.toContain("Reviewed content differs");
-    expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(1);
+    expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(0);
     // With nothing open the brief ends at its findings, and no line of it says the change.
     expect(brief.stdout).toEndWith("| - | - | - | No findings |\n");
   });

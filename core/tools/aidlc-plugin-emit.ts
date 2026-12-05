@@ -47,7 +47,7 @@ import {
   readBoundedRegularFile,
   sharedKnowledgeWithoutFormatDocs,
 } from "./aidlc-inline-context.ts";
-import { committedTextBytes, runWithOwnerStampedLock } from "./aidlc-lib.ts";
+import { committedTextBytes, isRegularFile, runWithOwnerStampedLock } from "./aidlc-lib.ts";
 import { EXTENDED_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { typedHarnessName } from "./aidlc-runtime-paths.ts";
 
@@ -615,6 +615,28 @@ function writtenRegistrations(
 // Far above any registration a build writes.
 const REGISTRATION_MAX_BYTES = 64 * 1024;
 
+// A plugins folder that is absent or not a folder holds no drop. One that is
+// there and cannot be listed leaves its drops unknown, which doctor says
+// (unreadableDroppedPluginsNote); config's own catch already names such a path
+// before a switch gets here.
+function listDroppedPluginsFolder(folder: string): { names: string[]; unreadable: string | null } {
+  try {
+    return { names: readdirSync(folder).sort(), unreadable: null };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { names: [], unreadable: code === "ENOENT" || code === "ENOTDIR" ? null : (code ?? "unreadable") };
+  }
+}
+
+// The line doctor shows when the project's plugins folder is there but cannot
+// be listed; null otherwise.
+export function unreadableDroppedPluginsNote(projectDir: string, harnessLeaf: string): string | null {
+  const { unreadable } = listDroppedPluginsFolder(join(projectDir, harnessLeaf, DROPPED_PLUGINS_FOLDER));
+  return unreadable === null
+    ? null
+    : `AI-DLC could not read ${harnessLeaf}/${DROPPED_PLUGINS_FOLDER} (${unreadable}), so it cannot tell a dropped plugin's hook files from ones a person added`;
+}
+
 // The hook files in a project that are exactly the registrations the builds of
 // its dropped plugins wrote, so config can tell them from hook files a person
 // added. An edited one is not the plugin's any more; a CRLF checkout is the
@@ -646,12 +668,15 @@ export function droppedPluginRegistrations(
     }
   };
   const folder = join(projectDir, harnessLeaf, DROPPED_PLUGINS_FOLDER);
-  for (const hostName of existsSync(folder) ? readdirSync(folder).sort() : []) {
+  // A plugins folder that cannot be listed gives no names; an earlier build's
+  // marker at the root still can.
+  for (const hostName of listDroppedPluginsFolder(folder).names) {
+    const manifestPath = join(folder, hostName, ".aidlc-plugin", "plugin.json");
+    // Reading a FIFO would block doctor and the switch.
+    if (!isRegularFile(manifestPath)) continue;
     let manifest: Record<string, unknown>;
     try {
-      const parsed: unknown = JSON.parse(
-        readFileSync(join(folder, hostName, ".aidlc-plugin", "plugin.json"), "utf-8"),
-      );
+      const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf-8"));
       if (!isPlainRecord(parsed)) continue;
       manifest = parsed;
     } catch {
@@ -825,8 +850,10 @@ function assertBuildPathHasNoSymlinks(
 // The marker a build writes at the root of its output, naming the plugin and
 // the harness it was built for; null when the folder holds none.
 function readProjectionMarker(dir: string): { plugin: string; harness: string } | null {
+  const path = join(dir, PLUGIN_PROJECTION_MARKER);
+  if (!isRegularFile(path)) return null;
   try {
-    const marker = JSON.parse(readFileSync(join(dir, PLUGIN_PROJECTION_MARKER), "utf-8")) as unknown;
+    const marker = JSON.parse(readFileSync(path, "utf-8")) as unknown;
     if (
       isPlainRecord(marker) &&
       marker.schema === PLUGIN_PROJECTION_MARKER_SCHEMA &&
