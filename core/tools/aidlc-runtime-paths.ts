@@ -835,7 +835,7 @@ export function runtimeHarnessDir(projectDir = runtimeProjectDir()): string {
   return discoverProjectHarnesses(projectDir)[0]?.harnessDir ?? ".claude";
 }
 
-export function readHarnessName(root: string): string | null {
+function readHarnessName(root: string): string | null {
   try {
     const parsed = JSON.parse(
       readFileSync(join(root, "tools", "data", "harness.json"), "utf-8"),

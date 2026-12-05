@@ -616,7 +616,6 @@ import {
   type ProjectHarness,
   pinNamedHarness,
   quoteCommandArgument,
-  readHarnessName,
   resolveHarnessPath,
   resolveSkillsPath,
   runtimeHarnessDir,
@@ -4274,17 +4273,20 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
 
 // The native trust row's fix. A refresh names the harness: in a project already
 // set up, `config` alone at a terminal can walk the setup choices instead of
-// refreshing. A refresh can leave a Bun-shaped entry it did not write (a hook
-// the person added, a hook file no release shipped), so the files that hold
-// one are named for the person to see it and decide. Without the project's
-// harness.json the folder alone cannot tell two rows that share it apart: a
-// .kiro project is refreshed as the Kiro IDE and Kiro CLI v3 row, and an .aidlc
-// one (Copilot or opencode) gets the command with no harness named.
-function nativeTrustFix(projectDir: string, harnessDir: string, harnessName: string, entries: number, files: readonly string[]): string {
-  const named = readHarnessName(join(projectDir, harnessDir)) !== null;
-  const harness = named ? harnessName : harnessDir === ".kiro" ? "kiro-ide" : harnessDir === ".aidlc" ? null : harnessName;
+// refreshing. The harness named is the one config reads the project as (its
+// projection stamp, else harness.json); a project config cannot read gets the
+// command with no harness named. A refresh can leave a Bun-shaped entry it did
+// not write (a hook the person added, a hook file no release shipped), so the
+// files that hold one are named for the person to see it and decide.
+function nativeTrustFix(projectDir: string, harnessDir: string, entries: number, files: readonly string[]): string {
+  let installed: ProjectHarness | undefined;
+  try {
+    installed = discoverProjectHarnesses(projectDir).find((harness) => harness.harnessDir === harnessDir);
+  } catch {
+    installed = undefined;
+  }
   const refresh = `refresh the project with \`${aidlcInvocation()} config${
-    harness === null ? "" : ` --harness ${typedHarnessName(harness)}`
+    installed ? ` --harness ${typedHarnessName(installed.distribution)}` : ""
   }\``;
   if (files.length === 0) return refresh;
   const one = entries === 1;
@@ -4645,7 +4647,7 @@ export async function collectDoctorReport(
             }, native hooks ${nativeHooks ? "present" : "missing"}, native permission/trust ${
               nativePermission ? "present" : "missing"
             }`,
-          fix: nativeTrustFix(projectDir, currentHarnessDir, currentHarnessName, legacy.length, [...bunShapedFiles].sort()),
+          fix: nativeTrustFix(projectDir, currentHarnessDir, legacy.length, [...bunShapedFiles].sort()),
         });
       }
     }

@@ -2023,9 +2023,10 @@ describe("t294 trust diagnostics", () => {
     }
   });
 
-  // Copilot and opencode share .aidlc: with harness.json there the refresh names
-  // the row, and without it the folder cannot tell them apart, so none is named.
-  test("copilot: native trust names the file of a Bun entry, and names no harness without harness.json", async () => {
+  // Copilot and opencode share .aidlc: the refresh names the row config reads
+  // from the project's stamp, so a Copilot project missing harness.json is still
+  // refreshed as Copilot.
+  test("copilot: native trust names the file of a Bun entry, and the stamp's harness without harness.json", async () => {
     const project = install("copilot");
     const hooksPath = join(project, ".github", "hooks", "aidlc.json");
     const hooks = JSON.parse(readFileSync(hooksPath, "utf-8")) as { hooks: Record<string, unknown[]> };
@@ -2056,8 +2057,8 @@ describe("t294 trust diagnostics", () => {
       const named = await trustFix();
       expect(named).toContain(" config --harness copilot`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
       rmSync(join(project, ".aidlc", "tools", "data", "harness.json"));
-      const unnamed = await trustFix();
-      expect(unnamed).toContain(" config`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
+      const stamped = await trustFix();
+      expect(stamped).toContain(" config --harness copilot`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
     } finally {
       compiled.mockRestore();
       for (const [key, value] of previous) {
@@ -2103,14 +2104,20 @@ describe("t294 trust diagnostics", () => {
         "the Bun-shaped entry is in .kiro/hooks/aidlc-left-over.kiro.hook, and if it is still there after the refresh, " +
           "keep it if you added it on purpose (this row then stays incomplete), or change or remove it there",
       );
-      // Without harness.json the folder cannot tell Kiro's two rows apart: the
-      // refresh names the Kiro IDE and Kiro CLI v3 row.
+      // The harness named is the one config reads the project as: its stamp
+      // without harness.json, and none when it can read neither.
       const harnessJson = join(project, ".kiro", "tools", "data", "harness.json");
+      const stamp = join(project, ".kiro", "tools", "data", "aidlc-stamp.json");
       const harnessText = readFileSync(harnessJson);
+      const stampText = readFileSync(stamp);
       rmSync(harnessJson);
-      const unnamed = await kiroNativeTrust(project, harness);
-      expect(unnamed.fix).toContain(" config --harness kiro`; ");
+      const stamped = await kiroNativeTrust(project, harness);
+      expect(stamped.fix).toContain(` config --harness ${typedHarnessName(harness)}\`; `);
+      rmSync(stamp);
+      const unread = await kiroNativeTrust(project, harness);
+      expect(unread.fix).toContain(" config`; the Bun-shaped entry is in .kiro/hooks/aidlc-left-over.kiro.hook, ");
       writeFileSync(harnessJson, harnessText);
+      writeFileSync(stamp, stampText);
       rmSync(leftoverPath);
       const removed = await kiroNativeTrust(project, harness);
       expect(removed.pass, removed.label).toBe(true);
