@@ -535,6 +535,9 @@ export function opencodeTurn(proj: string, line: string, options: { sessionId?: 
     ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] as const } : { input, stdio: ["pipe", "pipe", "pipe"] as const }),
     env: { ...process.env, PWD: proj },
     timeout: remainingOperationTimeoutMs(options.timeoutMs ?? TEST_TIMEOUT_MS, { phase: "opencode turn" }),
+    // An opencode that does not act on SIGTERM would otherwise hold this call,
+    // and with it the test's only thread, past its limit.
+    killSignal: "SIGKILL",
     maxBuffer: 64 * 1024 * 1024,
   });
   keepAgentWords("opencode", opencodeReplies(result.stdout ?? "", true));
@@ -565,13 +568,15 @@ export function runOpencode(proj: string, args: string[]): ExecResult {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, PWD: proj },
       timeout: remainingOperationTimeoutMs(TEST_TIMEOUT_MS, { phase: "opencode exec" }),
+      // Why: see opencodeTurn.
+      killSignal: "SIGKILL",
     },
   );
   keepAgentWords("opencode", opencodeReplies(result.stdout ?? "", false));
   keepLegAudit(proj);
   return {
     rc: result.status ?? -1,
-    out: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
+    out: `${result.stdout ?? ""}\n${result.stderr ?? ""}${result.error ? `\n${result.error.message}` : ""}`,
   };
 }
 
