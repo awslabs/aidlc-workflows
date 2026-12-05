@@ -201,6 +201,24 @@ interface CopilotHookInput {
 const ARGUMENTS_TOKEN = "$ARGUMENTS";
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+// Copilot desktop on Windows reports its session root as an extended-length
+// path (\\?\C:\...), while the agent writes ordinary C:\... paths. Node and
+// Bun keep that spelling through realpath(), so the two forms land in
+// different path namespaces: relative() returns the target unchanged and
+// confinedPath() drops every in-project write. The same raw root is pinned as
+// AIDLC_PROJECT_DIR, where core hooks compare it with startsWith() against
+// plain paths and miss there too. Fold both forms into the ordinary one at
+// the trust boundary, for the root and for every target. Drive-letter case
+// is normalized separately by core's normalizeDriveLetter().
+function normalizeExtendedLengthPath(input: string): string {
+  if (platform() !== "win32") return input;
+  const drive = /^\\\\\?\\([A-Za-z]:[\\/].*)$/.exec(input);
+  if (drive) return drive[1].replace(/\//g, "\\");
+  const unc = /^\\\\\?\\UNC\\([^\\]+)\\([^\\]+)([\\/].*)?$/i.exec(input);
+  if (unc) return `\\\\${unc[1]}\\${unc[2]}${unc[3] ?? ""}`.replace(/\//g, "\\");
+  return input;
+}
+
 function copilotSkillInvocationLine(prompt: string, projectDir: string): string {
   const named = /<skill-context name="([^"]+)">/.exec(prompt)?.[1] ??
     /^The user explicitly invoked the "\/([^"]+)" skill\./.exec(prompt)?.[1];
@@ -286,7 +304,9 @@ export async function run(
     }
   }
 
-  const projectDirRaw = process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd();
+  const projectDirRaw = normalizeExtendedLengthPath(
+    process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd(),
+  );
   const projectDir = isAbsolute(projectDirRaw)
     ? projectDirRaw
     : resolve(process.cwd(), projectDirRaw);
@@ -1471,7 +1491,8 @@ export async function run(
 
   function confinedPath(raw: string): string | null {
     if (!PROJECT_ROOT) return null;
-    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(PROJECT_ROOT_LEXICAL, raw);
+    const normalized = normalizeExtendedLengthPath(raw);
+    const candidate = isAbsolute(normalized) ? resolve(normalized) : resolve(PROJECT_ROOT_LEXICAL, normalized);
     const missingSegments: string[] = [];
     let cursor = candidate;
     let canonical: string | null = null;
