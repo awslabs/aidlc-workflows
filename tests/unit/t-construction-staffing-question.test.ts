@@ -309,6 +309,38 @@ function approveDeliveryPlanning(proj: string): void {
   }
 }
 
+test.each([
+  ["different order", ["a", "c", "b"], "unit-major", true],
+  ["matching order", ["a", "b", "c"], "unit-major", false],
+  ["unknown Unit", ["a", "c", "other"], "unit-major", false],
+  ["stage-major", ["a", "c", "b"], "stage-major", false],
+] as const)("Delivery Planning gate reports a Bolt order mismatch only when comparable: %s", (_, planned, iteration, warns) => {
+  const proj = project({ at: "delivery-planning", iteration, ownership: "solo" }, ["a", "b", "c"]);
+  const unitsDir = join(seededRecordDir(proj), "inception", "units-generation");
+  mkdirSync(unitsDir, { recursive: true });
+  writeFileSync(join(unitsDir, "unit-of-work-dependency.md"), [
+    "```yaml", "units:", "  - name: a", "    depends_on: []", "  - name: b",
+    "    depends_on: [a]", "  - name: c", "    depends_on: [a]", "```", "",
+  ].join("\n"));
+  const dir = join(seededRecordDir(proj), "inception", "delivery-planning");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "bolt-plan.md"), [
+    "# Bolt plan", "", "| Bolt | Units |", "| --- | --- |",
+    ...planned.map((unit, i) => `| ${i + 1} | ${unit} |`), "",
+  ].join("\n"));
+  const result = spawnSync(BUN, [ORCH, "report", "--stage", "delivery-planning", "--result", "awaiting-approval", "--project-dir", proj], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: ENV,
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  const gate = JSON.parse(result.stdout.trim());
+  expect(gate.kind, result.stdout).toBe("print");
+  const line = "The Bolt plan puts c before b, but Construction builds b before c";
+  expect(String(gate.narration).includes(line)).toBe(warns);
+  const resumed = runOrchestrateNext(ORCH, proj, [], { env: ENV });
+  expect(resumed.directive?.gate_only, resumed.out).toBe(true);
+  expect(String(resumed.directive?.narration).includes(line)).toBe(warns);
+});
+
 describe("who builds the Units is asked once as Inception ends", () => {
   test("the first step into Construction with two Units and nobody asked is the question", () => {
     const proj = project();
