@@ -196,6 +196,7 @@ Gitignore:
   - aidlc/active-space, aidlc/spaces/*/intents/active-intent  (per-user cursors)
   - aidlc/.aidlc-engine/clone-id, aidlc/.aidlc-engine/sessions/             (machine-local)
   - aidlc/spaces/*/intents/*/runtime-graph.json              (re-derivable)
+  - aidlc/spaces/*/intents/*/run-report.md                   (whole-run cost report; each clone's run-report/<clone-id>.md is committed)
   - aidlc/spaces/*/intents/*/.aidlc-*
 ```
 

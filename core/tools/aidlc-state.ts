@@ -330,9 +330,11 @@ import {
   VALIDATION_WARNING_FIELD,
 } from "./aidlc-validity.ts";
 import {
+  phaseUsageAuditFields,
   stageUsageAuditFields,
   workflowUsageAuditFields,
 } from "./aidlc-usage.ts";
+import { writeRunReportSafely } from "./aidlc-run-report.ts";
 import { codeGenerationCompletionPlanWaits, deriveTeamUnitProgressModel, SWITCH_CHECKS_OFF_CHOICE } from "./aidlc-orchestrate.ts";
 import {
   askedQuestionFields,
@@ -509,12 +511,24 @@ function approvedTogetherWordsFields(row: AuditShardEvent): Record<string, strin
 // into the emit `fields`. "Before emitAudit" is NOT far enough - emitAudit runs
 // UNDER the held lock (see emitAudit above), so a ledger read there would still
 // happen inside the lock; computing it before the lock opens keeps the
-// completion path lock-clean. When no ledger exists (Kiro/Codex/opencode, or a
-// Claude session that never folded) this returns {} and the completion event is
-// unchanged.
+// completion path lock-clean. When the ledger holds no tokens (Kiro books
+// credits only, Codex/Cursor/opencode/Copilot write none, or a Claude session
+// never folded) this returns {} and the completion event is unchanged.
 function stageRollupFields(pd: string, stageSlug: string): Record<string, string> {
   try {
     return stageUsageAuditFields(pd, stageSlug);
+  } catch {
+    return {};
+  }
+}
+
+// Same fail-open contract as stageRollupFields: computed above the audit lock.
+// Takes the stage slug and resolves its phase inside the try, so a stage-graph
+// load failure cannot throw into the completion path.
+function phaseRollupFields(pd: string, stageSlug: string): Record<string, string> {
+  try {
+    const phase = findStageBySlug(stageSlug)?.phase;
+    return phase ? phaseUsageAuditFields(pd, phase) : {};
   } catch {
     return {};
   }
@@ -948,6 +962,10 @@ let projectDir: string | undefined;
 let lockIntent: string | undefined;
 let lockSpace: string | undefined;
 let stateSessionOverride: string | undefined;
+
+// How many run-reporting handlers are open (reportingRunAfter). Declared at
+// module top for the same temporal-dead-zone reason as changeControlPreflight.
+let runReportDepth = 0;
 
 // A guard refused. Carries the typed refusal so main() can render it as the
 // guard-recovery ask, and so the router, calling the same admission function
@@ -6327,6 +6345,20 @@ function reviewRecoverySpentInCurrentAttempt(
   return false;
 }
 
+// The run report is written once per command, after every audit lock is
+// released: approve runs advance or complete-workflow nested under its own
+// lock, so only the outermost of these handlers writes it. A handler that
+// refuses throws, so a refused command writes no report.
+function reportingRunAfter(pd: string, body: () => void): void {
+  runReportDepth++;
+  try {
+    body();
+  } finally {
+    runReportDepth--;
+  }
+  if (runReportDepth === 0) writeRunReportSafely(pd);
+}
+
 function handleAdvance(
   args: string[],
   inheritedValidationWarning?: string,
@@ -6347,6 +6379,8 @@ function handleAdvance(
   // inside the arrow below. {} when no ledger exists (non-Claude harness, or a
   // Claude session that never folded) - the event is then unchanged.
   const usageFields = stageRollupFields(pd, completedSlug);
+  // Phase rollup for PHASE_COMPLETED, same rule: read here, merged under the lock.
+  const phaseUsageFields = phaseRollupFields(pd, completedSlug);
   // C2b lost-update safety: the whole read→decide→emit-audit→write critical
   // section runs under one audit lock so the next-stage derivation, the 5 audit
   // rows, and the state write all commit atomically against a single snapshot
@@ -6354,7 +6388,7 @@ function handleAdvance(
   // append variant, so audit + state land together (audit-first). The replay
   // guard's early `return` exits the arrow cleanly; the lock releases in
   // withAuditLock's finally.
-  withAuditLock(pd, () => {
+  reportingRunAfter(pd, () => withAuditLock(pd, () => {
   let content = readStateFile(pd);
 
   // Look up stage data
@@ -6526,6 +6560,7 @@ function handleAdvance(
     if (!alreadyMarkedCompleted || !stageCompletedAlreadyAudited) {
       emitAudit(pd, "STAGE_COMPLETED", {
         Stage: completedSlug,
+        Phase: completedStage.phase,
         ...validationFields,
         Details: `Stage ${completedStage.name} completed`,
         ...usageFields,
@@ -6536,6 +6571,7 @@ function handleAdvance(
         "From phase": completedStage.phase,
         "To phase": nextStage.phase,
         "Stages completed": String(completedCount),
+        ...phaseUsageFields,
       });
       emitAudit(pd, "PHASE_VERIFIED", {
         "Phase boundary": `${completedStage.phase} → ${nextStage.phase}`,
@@ -6573,7 +6609,7 @@ function handleAdvance(
       ...(validationWarning ? { warnings: [validationWarning] } : {}),
     })
   );
-  });
+  }));
 }
 
 function handleFinalize(args: string[]): void {
@@ -6692,12 +6728,13 @@ function handleCompleteWorkflow(
 
   const pd = resolveProjectDir(projectDir);
   const stageUsageFields = stageRollupFields(pd, completedSlug);
+  const phaseUsageFields = phaseRollupFields(pd, completedSlug);
   const workflowUsageFields = workflowRollupFields(pd);
   // C2b lost-update safety: read→decide→emit-audit (4 rows)→write under one
   // lock so the 4 audit rows and the completion state commit atomically against
   // a single snapshot (audit-first / decide-inside-lock). emitAudit uses the
   // unlocked variant because the lock is held.
-  withAuditLock(pd, () => {
+  reportingRunAfter(pd, () => withAuditLock(pd, () => {
   let content = readStateFile(pd);
 
   const completedStage = findStageBySlug(completedSlug);
@@ -6767,6 +6804,7 @@ function handleCompleteWorkflow(
     if (!alreadyMarkedCompleted || !stageCompletedAlreadyAudited) {
       emitAudit(pd, "STAGE_COMPLETED", {
         Stage: completedSlug,
+        Phase: completedStage.phase,
         ...validationFields,
         Details: `Final stage ${completedStage.name} completed`,
         ...stageUsageFields,
@@ -6776,6 +6814,7 @@ function handleCompleteWorkflow(
       "From phase": completedStage.phase,
       "To phase": "(end)",
       "Stages completed": String(completedCount),
+      ...phaseUsageFields,
     });
     emitAudit(pd, "PHASE_VERIFIED", {
       "Phase boundary": `${completedStage.phase} → end`,
@@ -6818,7 +6857,7 @@ function handleCompleteWorkflow(
       ...(validationWarning ? { warnings: [validationWarning] } : {}),
     })
   );
-  });
+  }));
 }
 
 // --- New gate/approve/reject/skip/revise/resume/reuse-artifact commands (state-machine refactor #50) ---
@@ -8517,7 +8556,7 @@ function handleApprove(args: string[]): void {
   // no concurrent writer can interleave between approve's write and the
   // advance's re-read. The original ordering is preserved: approve writes its
   // own state (slug → [x]) BEFORE delegating, so the nested re-read sees it.
-  withAuditLock(pd, () => {
+  reportingRunAfter(pd, () => withAuditLock(pd, () => {
   let content = readStateFile(pd);
 
   const stage = findStageBySlug(slug);
@@ -8785,6 +8824,7 @@ function handleApprove(args: string[]): void {
 
     emitAudit(pd, "STAGE_COMPLETED", {
       Stage: slug,
+      Phase: stage.phase,
       ...validationFields,
       Details: `Stage ${stage.name} approved by gate`,
       ...usageFields,
@@ -8819,7 +8859,7 @@ function handleApprove(args: string[]): void {
     // PHASE_VERIFIED + WORKFLOW_COMPLETED. Reentrant call — see above.
     handleCompleteWorkflow([slug], validationWarning, personCall);
   }
-  });
+  }));
 }
 
 // The Unit plan as the person approved it; none written yet reads as no plan.

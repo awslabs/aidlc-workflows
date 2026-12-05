@@ -321,6 +321,7 @@ import {
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { readRequestFile } from "./aidlc-log.ts";
+import { RUN_COST_FOLDERS, isRunCostLeafOf, runCostLeafCloneForUnit } from "./aidlc-usage-share.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import {
   CLAIM_FILE,
@@ -2845,8 +2846,9 @@ function candidateBoundary(
   const space = activeSpace(projectDir);
   const keptRules = new Set(KEPT_RULE_SCOPES.map((scope) => keptRuleFile(space, scope)));
   const outsideUnitRecordPaths: string[] = [];
+  const unitCost = unitRunCostFiles(changedPaths, recordPrefix, unit, expectedAuditShard ?? changedAudit[0]);
   for (const path of changedPaths) {
-    if (leftOffMain(projectDir, path, recordPrefix)) continue;
+    if (unitCost.has(path) || leftOffMain(projectDir, path, recordPrefix)) continue;
     const pathKey = path.toLowerCase();
     const reviewMarkerIndex = path.indexOf(reviewUnitMarker);
     if (reviewMarkerIndex !== -1) {
@@ -3332,7 +3334,12 @@ function publishUnit(args: string[], projectDir?: string): void {
   }
   const changed = worktreeChanges(pd, "no", "Cannot inspect candidate worktree");
   const own = aidlcOwnRootParts(pd, changed);
-  if (changed.some((path) => !own.has(path))) {
+  // This checkout's own share and report, and the local whole-run report, are
+  // the engine's writes; another clone's changed here is not.
+  const changedRecord = relativeRecordDir(pd);
+  const enginesCost = (path: string): boolean =>
+    !!changedRecord && (isOwnRunCostFile(pd, path, changedRecord) || isLocalRunReport(path, changedRecord));
+  if (changed.some((path) => !own.has(path) && !enginesCost(path))) {
     fail("Unit publication requires a clean tracked worktree; commit the candidate first.");
   }
   const remote = repositoryRemote(pd);
@@ -3344,6 +3351,7 @@ function publishUnit(args: string[], projectDir?: string): void {
   ) {
     fail(`Unit "${unit}" claim is stale or released; publication refused.`);
   }
+  if (changedRecord) commitOwnRunCost(pd, changedRecord, unit);
   const headOid = gitOutput(pd, ["rev-parse", "HEAD"], "Cannot resolve candidate HEAD");
   const rawHeadTree = gitOutput(
     pd,
@@ -4029,6 +4037,81 @@ function isActiveIntentAuditPath(
   return /^[A-Za-z0-9._-]+\.md$/.test(leaf);
 }
 
+// Each clone's usage share and its own run report are committed engine writes
+// the usage producers and the report tool make on their own
+// (aidlc-usage-share.ts, aidlc-run-report.ts), one file per clone, or per
+// clone and Unit in a team Unit's checkout. The leaf of such a file under the
+// record, or null for any other path.
+function runCostRecordLeaf(path: string, recordPrefix: string): { leaf: string; extension: string } | null {
+  for (const [folder, extension] of RUN_COST_FOLDERS) {
+    const root = `${recordPrefix}/${folder}/`;
+    const leaf = path.slice(root.length);
+    if (path.startsWith(root) && leaf.endsWith(extension) && /^[A-Za-z0-9._-]+$/.test(leaf)) return { leaf, extension };
+  }
+  return null;
+}
+
+// The run-cost files this checkout writes: those named for its own clone id.
+// Publish and the landing's checkpoint take them as the engine's own write;
+// another clone's file changed here is the person's, checked like any other.
+function isOwnRunCostFile(projectDir: string, path: string, recordPrefix: string): boolean {
+  const file = runCostRecordLeaf(path, recordPrefix);
+  return file !== null && isRunCostLeafOf(ensureCloneId(projectDir), file.leaf, file.extension);
+}
+
+// The run-cost files a candidate carries onto main as ordinary files: those of
+// the clone that worked the Unit, named by the claim's audit shard (a team
+// clone's shard ends in its clone id) or by a file of this Unit's. Any other
+// run-cost file the candidate changed stays off main, as the state does, so a
+// copy that went stale or was edited by hand never overwrites main's.
+function unitRunCostFiles(
+  changed: readonly string[],
+  recordPrefix: string,
+  unit: string,
+  auditShard: string | undefined,
+): Set<string> {
+  const files = changed.flatMap((path) => {
+    const file = runCostRecordLeaf(path, recordPrefix);
+    return file === null ? [] : [{ path, ...file }];
+  });
+  const clones = new Set<string>();
+  const shardClone = auditShard ? /-([A-Za-z0-9]+)\.md$/.exec(auditShard)?.[1] : undefined;
+  if (shardClone) clones.add(shardClone);
+  for (const file of files) {
+    const clone = runCostLeafCloneForUnit(file.leaf, file.extension, unit);
+    if (clone !== null) clones.add(clone);
+  }
+  return new Set(files
+    .filter((file) => [...clones].some((clone) => isRunCostLeafOf(clone, file.leaf, file.extension)))
+    .map((file) => file.path));
+}
+
+// A share or report this checkout wrote after the Unit's commit goes into the
+// candidate in a commit of its own, so the Unit's cost travels with it to main.
+// A commit git refuses (a hook, say) leaves them as they are and publishes the
+// candidate without them: they are the engine's bookkeeping, never a reason
+// to stop.
+function commitOwnRunCost(projectDir: string, recordPrefix: string, unit: string): void {
+  const status = git(projectDir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", recordPrefix]);
+  if (!status.ok) return;
+  const paths = status.stdout.split("\u0000")
+    .filter((record) => record.length >= 4)
+    .map((record) => record.slice(3))
+    .filter((path) => isOwnRunCostFile(projectDir, path, recordPrefix));
+  if (paths.length === 0) return;
+  if (!git(projectDir, ["add", "-A", "--", ...paths]).ok) return;
+  if (!git(projectDir, ["commit", "-q", "-m", `Record the ${unit} Unit's usage`, "--", ...paths]).ok) {
+    git(projectDir, ["reset", "-q", "--", ...paths]);
+  }
+}
+
+// The whole-run report is local: the shipped .gitignore ignores it, so it is
+// never committed, and in a checkout config never ran in (no AI-DLC part in
+// .gitignore yet) it is left as it is rather than counted as the person's.
+function isLocalRunReport(path: string, recordPrefix: string): boolean {
+  return path === `${recordPrefix}/run-report.md`;
+}
+
 function isEngineMergeMetadata(
   projectDir: string,
   path: string,
@@ -4042,20 +4125,24 @@ function isEngineMergeMetadata(
     activeIntentPointer,
     `${recordPrefix}/aidlc-state.md`,
     `${recordPrefix}/runtime-graph.json`,
-  ]).has(path);
+  ]).has(path) || isOwnRunCostFile(projectDir, path, recordPrefix) || isLocalRunReport(path, recordPrefix);
 }
 
-// What a landing never merges onto main: AI-DLC's engine metadata, and a
-// claim's file and a Unit's results at any of their places. The metadata
-// checkpoint reads isEngineMergeMetadata alone, so it never commits a claim
-// file in the project's aidlc/ folder or a Unit result a checkout happens to
-// hold.
+// What a landing never merges onto main: AI-DLC's engine metadata, the
+// run-cost files that are not the Unit's own (`unitCost`, unitRunCostFiles),
+// and a claim's file and a Unit's results at any of their places. The
+// metadata checkpoint reads isEngineMergeMetadata alone, so it never commits a
+// claim file in the project's aidlc/ folder or a Unit result a checkout
+// happens to hold.
 function leftOffMain(
   projectDir: string,
   path: string,
   recordPrefix = relativeRecordDir(projectDir),
+  unitCost?: ReadonlySet<string>,
 ): boolean {
+  if (unitCost?.has(path)) return false;
   return isEngineMergeMetadata(projectDir, path, recordPrefix) ||
+    (!!recordPrefix && runCostRecordLeaf(path, recordPrefix) !== null) ||
     isClaimTreeFile(claimPrefixOf(projectDir), path);
 }
 
@@ -4420,9 +4507,10 @@ function checkpointMainMetadata(
   if (!recordPrefix) {
     fail("Cannot resolve active intent metadata for Unit landing.");
   }
-  // AI-DLC's own part of a shared root file stays as it is, uncommitted.
+  // AI-DLC's own part of a shared root file and its local whole-run report
+  // stay as they are, uncommitted.
   const own = aidlcOwnRootParts(projectDir, changed);
-  const paths = changed.filter((path) => !own.has(path));
+  const paths = changed.filter((path) => !own.has(path) && !isLocalRunReport(path, recordPrefix));
   const unsafe = paths.filter(
     (path) =>
       !isEngineMergeMetadata(projectDir, path, recordPrefix) &&
@@ -4461,11 +4549,12 @@ function checkpointMainMetadata(
 function restoreMainMetadata(
   projectDir: string,
   paths: string[],
+  unitCost: ReadonlySet<string>,
 ): void {
   const recordPrefix = relativeRecordDir(projectDir);
   const prefix = claimPrefixOf(projectDir);
   for (const path of paths.filter((path) =>
-    leftOffMain(projectDir, path, recordPrefix)
+    leftOffMain(projectDir, path, recordPrefix, unitCost)
   )) {
     if (gitPathExistsAt(projectDir, "HEAD", path)) {
       const restored = git(projectDir, ["checkout", "HEAD", "--", path]);
@@ -4601,9 +4690,12 @@ function inspectLandedTree(
       };
   const carriedOnly = (path: string): boolean =>
     isCarriedReviewRecord(projectDir, path, recordPrefix, mainParent);
+  const unitCost = recordPrefix
+    ? unitRunCostFiles(candidatePaths, recordPrefix, transaction.unit, transaction.audit_shard)
+    : new Set<string>();
   const allowedCommitChanges = new Set(
     candidatePaths.filter((path) =>
-      !leftOffMain(projectDir, path, recordPrefix) && !carriedOnly(path)
+      !leftOffMain(projectDir, path, recordPrefix, unitCost) && !carriedOnly(path)
     ),
   );
   const actualCommitChanges = gitOutput(
@@ -4618,7 +4710,7 @@ function inspectLandedTree(
   const objectMismatches: CandidateExactDetails["object_mismatches"] = [];
   for (const path of candidatePaths) {
     const actual = gitObjectAt(projectDir, treeish, path);
-    const expectedTreeish = leftOffMain(projectDir, path, recordPrefix) || carriedOnly(path)
+    const expectedTreeish = leftOffMain(projectDir, path, recordPrefix, unitCost) || carriedOnly(path)
       ? mainParent
       : transaction.pinned_oid;
     const expected = gitObjectAt(projectDir, expectedTreeish, path);
@@ -4919,6 +5011,10 @@ function landGit(
     fail("Another git merge is already in progress.");
   }
   const changed = candidateChangedPaths(projectDir, transaction);
+  const changedRecordPrefix = relativeRecordDir(projectDir);
+  const unitCost = changedRecordPrefix
+    ? unitRunCostFiles(changed, changedRecordPrefix, transaction.unit, transaction.audit_shard)
+    : new Set<string>();
   const yielded: YieldedRootPart[] = [];
   let landed = false;
   try {
@@ -4929,7 +5025,7 @@ function landGit(
         projectDir,
         ["merge", "--no-commit", "--no-ff", transaction.pinned_oid],
       );
-    restoreMainMetadata(projectDir, changed);
+    restoreMainMetadata(projectDir, changed, unitCost);
     const landingRecordPrefix = relativeRecordDir(projectDir);
     for (const path of changed.filter((path) =>
       isCarriedReviewRecord(projectDir, path, landingRecordPrefix, "HEAD")
@@ -4938,7 +5034,7 @@ function landGit(
       if (!dropped.ok) fail(`Failed to leave the review record ${path} out of the merge: ${dropped.stderr.trim()}.`);
     }
     const conflicts = conflictFiles(projectDir).filter(
-      (path) => !leftOffMain(projectDir, path),
+      (path) => !leftOffMain(projectDir, path, undefined, unitCost),
     );
     if (conflicts.length > 0) {
       git(projectDir, ["merge", "--abort"]);

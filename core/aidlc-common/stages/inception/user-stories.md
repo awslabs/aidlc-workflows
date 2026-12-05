@@ -92,7 +92,8 @@ Create a story plan in `<record>/inception/user-stories/user-stories-questions.m
 - **Story format** — Using INVEST criteria (Independent, Negotiable, Valuable, Estimable, Small, Testable)
 - **Story prioritization** — Assign MoSCoW priority (Must Have / Should Have / Could Have / Won't Have) to each story based on requirements analysis. The MVP boundary will be formally decided during Delivery Planning; story priorities inform that decision.
 - **Breakdown approach options** — By feature, by persona, by workflow, by domain area, by epic
-- **Embedded questions** — Using [Answer]: tag format for user input on personas, story granularity
+- **Story granularity question** — Always ask how finely to cut the stories, with exactly these choices before `X. Other (please specify)`: `A. Coarse` (a few large stories, one per capability), `B. In between`, `C. Fine` (many small stories, one per behaviour)
+- **Embedded questions** — Using [Answer]: tag format for user input on personas and the story granularity question above
 
 ### Step 5: Collect Answers
 
@@ -129,6 +130,7 @@ participants, and the Product Leader reviews afterwards (`stage-protocol-reviewe
 - Persona relationships and priority ranking
 
 **`<record>/inception/user-stories/stories.md`:**
+- Right under the title, on a line of its own, the answer to the story granularity question: `**Granularity:** coarse` for A, `**Granularity:** in-between` for B, `**Granularity:** fine` for C. The key and the value stay in English whatever the conversation language; the run report reads this line. Leave the line out when the person answered Other.
 - User stories in standard format: "As a [persona], I want [goal], so that [benefit]". Give each story a stable `US{group}.{seq}` ID (for example `US1.1`).
 - Acceptance criteria for each story. Give each criterion a three-segment `AC{story-group}.{story-seq}.{criterion-seq}` ID (for example `AC1.1.1`).
 - Story priority (Must Have / Should Have / Could Have / Won't Have)

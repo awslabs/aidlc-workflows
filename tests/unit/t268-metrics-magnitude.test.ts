@@ -171,6 +171,14 @@ describe("buildMagnitudeLines", () => {
     expect(lines.length).toBe(9);
   });
 
+  test("metrics tag phase on usage lines", () => {
+    const fields = { Phase: "inception", "Tokens In": "10", "Cost USD": "0.10", "By Model": "opus-4-8=0.10" };
+    const phaseTags = buildTagString(ctx({ stage: "code-generation", phase: fields.Phase }));
+    const lines = buildMagnitudeLines("STAGE_COMPLETED", fields, phaseTags, PREFIX);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.every((l) => l.includes("phase:inception"))).toBe(true);
+  });
+
   test("a custom prefix is applied to every line", () => {
     const fields = { "Tokens In": "5", "By Model": "opus-4-8=1.00" };
     const lines = buildMagnitudeLines("STAGE_COMPLETED", fields, tags, "myorg.aidlc");

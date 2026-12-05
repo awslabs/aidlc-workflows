@@ -626,3 +626,30 @@ export function boxQuestionId(projectDir: string, chat: string, question: string
     return null;
   }
 }
+
+// What a questions file asks: its `[Answer]:` lines outside the Consolidated
+// Summary Confirmation (an approval, not a question), and how many hold an
+// answer. The gate line and the run report both count through here, so they
+// cannot disagree on what a question is. The gate line also counts a code
+// plan's `## Plan Approval`, which is its file's one open item; the run report
+// passes `approvals: false`, since it counts what the person was asked about
+// the work and not what they signed off.
+export function countQuestions(
+  text: string,
+  options: { approvals?: boolean } = {},
+): { total: number; answered: number } {
+  const approvals = options.approvals ?? true;
+  let total = 0;
+  let answered = 0;
+  for (const section of text.replace(/\r\n/g, "\n").split(/^(?=## )/m)) {
+    if (/^## [^\n]*summary confirmation/i.test(section)) continue;
+    if (!approvals && /^## Plan Approval[ \t]*$/m.test(section.split("\n", 1)[0])) continue;
+    for (const line of section.split("\n")) {
+      const match = /^\[Answer\]:[ \t]*(.*)$/.exec(line);
+      if (match === null) continue;
+      total++;
+      if (/[^\s_]/.test(match[1])) answered++;
+    }
+  }
+  return { total, answered };
+}

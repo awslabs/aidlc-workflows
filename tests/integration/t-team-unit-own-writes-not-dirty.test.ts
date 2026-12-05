@@ -15,7 +15,10 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFi
 import { join } from "node:path";
 import { sha256Bytes } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
 import { addRootBlocks } from "../../dist/claude/.claude/tools/aidlc-includes.ts";
-import { REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
+import { ensureCloneId } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { writeRunReport } from "../../dist/claude/.claude/tools/aidlc-run-report.ts";
+import { intentUsageKey, ledgerPath } from "../../dist/claude/.claude/tools/aidlc-usage.ts";
+import { REPO_ROOT, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
   UNIT,
   approveMerge,
@@ -416,3 +419,180 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
   });
 
 });
+
+describe("the run reports and the usage share are AI-DLC's own writes in the record", () => {
+  const REPORT = "# Run report\n\nplaceholder\n";
+  const SHARE = '{"schemaVersion":1,"workflowKey":"placeholder"}\n';
+  function writeRecordFiles(checkout: string, suffix = "", stem?: string): void {
+    const paths = recordPaths(checkout, stem);
+    for (const path of [paths.report, paths.share]) mkdirSync(join(checkout, path, ".."), { recursive: true });
+    writeFileSync(join(checkout, paths.whole), `${REPORT}${suffix}`);
+    writeFileSync(join(checkout, paths.report), `${REPORT}${suffix}`);
+    writeFileSync(join(checkout, paths.share), `${SHARE}${suffix}`);
+  }
+
+  // No session ran here, so .gitignore has no AI-DLC part yet and the
+  // whole-run report is not ignored: it must still stay as it is.
+  test("landing from a checkout that just wrote all three lands; the checkpoint commits this clone's report and share, never the whole-run report", () => {
+    const { seed } = alphaPublished();
+    writeRecordFiles(seed);
+    const { whole, report, share } = recordPaths(seed);
+    gateAndLand(seed, "alpha");
+    expect(git(seed, ["status", "--porcelain", "--untracked-files=all", "--", report, share])).toBe("");
+    expect(git(seed, ["show", `HEAD:${report}`])).toBe(REPORT.trimEnd());
+    expect(git(seed, ["show", `HEAD:${share}`])).toBe(SHARE.trimEnd());
+    expect(git(seed, ["ls-files", "--", whole])).toBe("");
+    expect(bytes(seed, whole)).toBe(REPORT);
+    expect(stashes(seed)).toBe("");
+  });
+
+  test("with AI-DLC's part in .gitignore, the whole-run report is ignored and landing still lands", () => {
+    const { seed } = alphaPublished();
+    sessionStarts(seed);
+    writeRecordFiles(seed);
+    const { whole } = recordPaths(seed);
+    expect(git(seed, ["check-ignore", "-q", "--", whole])).toBe("");
+    gateAndLand(seed, "alpha");
+    expect(git(seed, ["ls-files", "--", whole])).toBe("");
+    expect(stashes(seed)).toBe("");
+  });
+
+  test("a Unit checkout whose committed report and usage share changed after the commit still publishes", () => {
+    const { remote } = seedWithRuntime();
+    let before: Record<string, string | null> = {};
+    prepareCandidate(remote, "alpha", "team-a", {
+      beforePublish: (clone) => {
+        writeRecordFiles(clone);
+        const { whole, report, share } = recordPaths(clone);
+        git(clone, ["add", "--", report, share]);
+        git(clone, ["commit", "-m", "this clone's run report"]);
+        writeRecordFiles(clone, "rewritten\n");
+        before = snapshot(clone, [whole, report, share]);
+      },
+    });
+    expect(Object.values(before).every((text) => text?.endsWith("rewritten\n"))).toBe(true);
+  });
+});
+
+// This checkout's own report and share, named for its clone id, or for
+// another clone's id when `stem` is given.
+function recordPaths(checkout: string, stem = ensureCloneId(checkout)): { whole: string; report: string; share: string } {
+  const record = recordOf(checkout);
+  return {
+    whole: `${record}/run-report.md`,
+    report: `${record}/run-report/${stem}.md`,
+    share: `${record}/usage/${stem}.json`,
+  };
+}
+
+function recordOf(checkout: string): string {
+  return seededRecordDir(checkout).slice(checkout.length + 1).split("\\").join("/");
+}
+
+// What a session in the checkout books to the run: a ledger holding `credits`
+// in all, then the run report, which writes this checkout's share and its own
+// report first.
+function bookAndReport(checkout: string, credits: number): void {
+  const totals = { tokens: { input: 0, output: 0, cacheCreate5m: 0, cacheCreate1h: 0, cacheRead: 0 }, usd: 0, credits };
+  const aggregate = {
+    totals,
+    byModel: {},
+    byAgent: { "aidlc-developer-agent": totals },
+    byStage: { "code-generation#1": { totals, byModel: {}, byAgent: { "aidlc-developer-agent": totals }, subAgents: {} } },
+  };
+  mkdirSync(join(ledgerPath(checkout), ".."), { recursive: true });
+  writeFileSync(ledgerPath(checkout), JSON.stringify({
+    schemaVersion: 4, cursors: {}, ...aggregate, workflows: { [intentUsageKey(checkout)]: { ...aggregate, sessions: {} } },
+  }));
+  writeRunReport(checkout);
+}
+
+describe("a Unit's cost reaches main with the Unit", () => {
+  test("a Unit checkout's share and its own report are on main after the landing, named for the clone and the Unit", () => {
+    const { seed, remote } = seedWithRuntime();
+    const { checkout } = prepareCandidate(remote, "alpha", "team-a", {
+      beforeCommit: (clone) => bookAndReport(clone, 2),
+    });
+    const stem = `${ensureCloneId(checkout)}-alpha`;
+    const { report, share } = recordPaths(checkout, stem);
+    gateAndLand(seed, "alpha");
+    expect(git(seed, ["show", `HEAD:${share}`])).toBe(bytes(checkout, share)!.trimEnd());
+    expect(git(seed, ["show", `HEAD:${report}`])).toBe(bytes(checkout, report)!.trimEnd());
+    expect(bytes(seed, report)).toContain("this host's share of Unit alpha");
+    expect(git(seed, ["status", "--porcelain", "--", share, report])).toBe("");
+  });
+
+  test("a share written after the Unit's commit is committed by publish and lands with the Unit", () => {
+    const { seed, remote } = seedWithRuntime();
+    const { checkout, candidateOid } = prepareCandidate(remote, "alpha", "team-a", {
+      beforePublish: (clone) => bookAndReport(clone, 3),
+    });
+    const { whole, share } = recordPaths(checkout, `${ensureCloneId(checkout)}-alpha`);
+    expect(git(checkout, ["show", `${candidateOid}:${share}`])).toBe(bytes(checkout, share)!.trimEnd());
+    expect(git(checkout, ["status", "--porcelain", "--", share])).toBe("");
+    // The whole-run report stays local.
+    expect(git(checkout, ["ls-files", "--", whole])).toBe("");
+    gateAndLand(seed, "alpha");
+    expect(git(seed, ["show", `HEAD:${share}`])).toBe(bytes(checkout, share)!.trimEnd());
+  });
+
+  test("two Units landed from one checkout are two shares on main, and main's whole-run report sums both", () => {
+    const { seed, remote } = seedWithRuntime();
+    const { checkout } = prepareCandidate(remote, "alpha", "team-a", {
+      beforeCommit: (clone) => bookAndReport(clone, 2),
+    });
+    gateAndLand(seed, "alpha");
+    git(seed, ["push", "origin", "main"]);
+    git(checkout, ["pull", "--ff-only", "origin", "main"]);
+    // The same chat goes on into beta: the ledger is the clone's whole run.
+    prepareCandidate(remote, "beta", "team-a", {
+      checkout,
+      beforeCommit: (clone) => bookAndReport(clone, 5),
+    });
+    gateAndLand(seed, "beta");
+    const clone = ensureCloneId(checkout);
+    const usage = `${recordOf(seed)}/usage`;
+    expect(git(seed, ["ls-tree", "--name-only", "HEAD", `${usage}/`]).split("\n").sort())
+      .toEqual([`${usage}/${clone}-alpha.json`, `${usage}/${clone}-beta.json`]);
+    const credits = (name: string): number => JSON.parse(git(seed, ["show", `HEAD:${usage}/${name}`])).usage.totals.credits;
+    expect(credits(`${clone}-alpha.json`)).toBe(2);
+    expect(credits(`${clone}-beta.json`)).toBe(3);
+    writeRunReport(seed);
+    expect(bytes(seed, `${recordOf(seed)}/run-report.md`)).toContain("Cost: 5.0 credits");
+  });
+
+  test("another clone's share changed by hand in the landing checkout stops landing with the same line", () => {
+    const { seed } = alphaPublished();
+    const { share } = recordPaths(seed, "otherclone001");
+    mkdirSync(join(seed, share, ".."), { recursive: true });
+    writeFileSync(join(seed, share), SHARE_TEXT);
+    git(seed, ["add", "--", share]);
+    git(seed, ["commit", "-m", "another clone's share"]);
+    writeFileSync(join(seed, share), SHARE_TEXT.replace("1", "2"));
+    approveMerge(seed, "alpha");
+    const head = git(seed, ["rev-parse", "HEAD"]);
+    const landed = runMergeTool(UNIT, ["land", "alpha"], seed);
+    expect(landed.status).not.toBe(0);
+    expect(landed.out).toContain(`Unit landing requires a clean source worktree; commit or stash: ${share}.`);
+    expect(git(seed, ["rev-parse", "HEAD"])).toBe(head);
+    expect(stashes(seed)).toBe("");
+  });
+
+  test("another clone's report changed by hand in a Unit checkout stops publish with the same line", () => {
+    const { checkout } = alphaPublished();
+    const { report } = recordPaths(checkout, "otherclone001");
+    mkdirSync(join(checkout, report, ".."), { recursive: true });
+    writeFileSync(join(checkout, report), "# Run report\n");
+    git(checkout, ["add", "--", report]);
+    git(checkout, ["commit", "-m", "another clone's report"]);
+    writeFileSync(join(checkout, report), "# Run report\n\nedited\n");
+    const head = git(checkout, ["rev-parse", "HEAD"]);
+    const published = runMergeTool(UNIT, ["publish", "alpha"], checkout);
+    expect(published.status).not.toBe(0);
+    expect(published.out).toContain(PUBLISH_REFUSAL);
+    expect(git(checkout, ["rev-parse", "HEAD"])).toBe(head);
+    expect(stashes(checkout)).toBe("");
+  });
+});
+
+const SHARE_TEXT = '{"schemaVersion":1,"workflowKey":"placeholder","n":1}\n';

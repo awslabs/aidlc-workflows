@@ -19,9 +19,10 @@
 //
 // HARNESS SCOPE. This is the Claude-Code usage producer: the transcript reader
 // in aidlc-usage.ts is Claude-Code-format-specific and this hook is wired only
-// in the Claude harness's settings.json. Kiro / Codex / opencode wire no
-// producer, so their ledger is never written and every usage consumer degrades
-// silently to no-data.
+// in the Claude harness's settings.json. The Kiro adapters have their own
+// producer (aidlc-usage-kiro.ts, per-turn credits); Codex, Cursor, opencode and
+// Copilot wire none, so their ledger is never written and every usage consumer
+// degrades silently to no-data.
 //
 // Contract. This hook OBSERVES only - it must never alter Claude Code's flow. It
 // prints NOTHING on success (any stdout could be read as hook output), guards
@@ -29,14 +30,6 @@
 // theirs), and returns 0 on every path.
 
 import { existsSync, readFileSync } from "node:fs";
-
-// The Current Stage slug from the state file - a minimal substring match,
-// replicating aidlc-continue-workflow.ts's currentStageSlug so byStage keys agree. Returns ""
-// when the field is absent.
-function currentStageSlug(stateContent: string): string {
-  const stageMatch = stateContent.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/);
-  return (stageMatch?.[1] ?? "").trim();
-}
 
 async function isLifecycleBoundaryToolCall(
   name: string,
@@ -53,12 +46,6 @@ async function isLifecycleBoundaryToolCall(
   const command = shellCommandText(input);
   return command !== null && isLifecycleBoundaryCommand(command);
 }
-
-// Null-intent bindings a session records by staying out of a record or leaving
-// one. "none" (nothing chose a record yet) still folds, as before any workflow.
-const LEFT_WORKFLOW_SOURCES: ReadonlySet<string | undefined> = new Set([
-  "unjoined", "archive", "space-switch-none",
-]);
 
 export async function run(input: string): Promise<number> {
   // Fast exit before the engine loads; a recorded bypass is honoured below by
@@ -90,17 +77,17 @@ export async function run(input: string): Promise<number> {
   if (!transcriptPath) return 0;
   const [
     {
-      readActiveDirectiveMarker,
       resolveProjectDirFromHook,
       resolveWorkflowSelection,
       stateFilePathForSelection,
       validSessionId,
-      workflowParticipation,
       writeCurrentSessionId,
     },
     {
       foldTranscriptIntoLedger,
+      sessionUsageOutsideWorkflow,
       skipTranscriptUsage,
+      usageStageFor,
       usageTrace,
       usageTrackingDisabled,
       writeCurrentTranscriptPath,
@@ -126,24 +113,14 @@ export async function run(input: string): Promise<number> {
     // Usage in a conversation that has not joined this workflow is not its usage,
     // and a session bound to no record because it stayed out or left carries no
     // usage key. Its bytes are skipped, not held: a later join must not fold them.
-    if (
-      (selection.intent !== null && workflowParticipation(projectDir, selection) !== "participant") ||
-      (selection.intent === null && selection.binding !== null &&
-        LEFT_WORKFLOW_SOURCES.has(selection.binding.source))
-    ) {
+    if (sessionUsageOutsideWorkflow(projectDir, selection)) {
       usageTrace("fold-skip-begin");
       skipTranscriptUsage(projectDir, transcriptPath);
       usageTrace("fold-skip-end");
       return 0;
     }
     const statePath = stateFilePathForSelection(projectDir, selection);
-    if (existsSync(statePath)) {
-      // Under unit-major Current Stage stays on the block's first stage while
-      // a later stage runs for a Unit; the active directive names that stage.
-      const stateContent = readFileSync(statePath, "utf-8");
-      currentStage = readActiveDirectiveMarker(projectDir, stateContent)?.stage ??
-        (currentStageSlug(stateContent) || null);
-    }
+    if (existsSync(statePath)) currentStage = usageStageFor(projectDir, readFileSync(statePath, "utf-8"));
   } catch {
     currentStage = null;
   }
@@ -159,6 +136,23 @@ export async function run(input: string): Promise<number> {
     sessionId,
   });
   usageTrace("fold-end");
+  // A flush-all fold closes every source's last group, so the ledger is complete
+  // enough to mirror into the committed share; the lighter folds would write a
+  // share that the next flush immediately outgrows. A share failure must never
+  // change this hook's output or exit code.
+  if (foldMode === "flush-all") {
+    try {
+      const { writeUsageShare } = await import("../tools/aidlc-usage-share.ts");
+      writeUsageShare(projectDir, undefined, sessionId || undefined);
+    } catch (e) {
+      try {
+        const { recordHookDrop } = await import("../tools/aidlc-lib.ts");
+        recordHookDrop(projectDir, "usage-share", e instanceof Error ? e.message : String(e));
+      } catch {
+        // Nothing left to report to.
+      }
+    }
+  }
   return 0;
 }
 

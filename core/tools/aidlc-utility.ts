@@ -958,6 +958,7 @@ Scopes (set depth, test strategy, and stage count):
 const HELP_TEXT_TAIL = `
 Utilities:
   --status          Show current workflow progress (read-only)
+  --run-report      Write this run's cost report now and name the file
   --config [section]  Configure models, runtime, providers, trust, flags, or project in-session
   --claim <unit>    Atomically claim a team-owned Unit in this checkout
   --release <unit>  Release a Unit claim from the unscoped main checkout
@@ -2184,6 +2185,23 @@ async function soloUnitWalk(
   } catch {
     return null;
   }
+}
+
+// /aidlc --run-report: write the run report now, even when nothing changed
+// since a stage last wrote it, and name the file. Loaded on demand so the
+// utility's other verbs keep their import graph.
+async function handleRunReport(projectDir: string): Promise<void> {
+  const { runReportPath, writeRunReport } = await import("./aidlc-run-report.ts");
+  // Every turn Kiro recorded, a stopped chat's last one too, before the report.
+  try {
+    (await import("./aidlc-usage-kiro.ts")).foldTrackedKiroSessions(projectDir);
+  } catch (e) {
+    recordHookDrop(projectDir, "kiro-usage", errorMessage(e));
+  }
+  const path = writeRunReport(projectDir) ?? runReportPath(projectDir);
+  process.stdout.write(
+    path === null ? "No active run to report on.\n" : `Run report: ${toPosix(relative(projectDir, path))}\n`,
+  );
 }
 
 async function handleStatus(projectDir: string, flags: Record<string, string>): Promise<void> {
@@ -15102,6 +15120,9 @@ export async function main(argv: string[]): Promise<void> {
       break;
     case "status":
       await handleStatus(projectDir, flags);
+      break;
+    case "run-report":
+      await handleRunReport(projectDir);
       break;
     case "claim":
       if (positional.length === 2 && !("help" in flags) && !rawArgs.includes("-h")) claimWhereTheUnitIs(projectDir, positional[1]);

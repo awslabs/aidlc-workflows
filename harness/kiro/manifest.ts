@@ -172,6 +172,9 @@ const manifest: HarnessManifest = {
           "sha256:91f5070ac1b7f2effcf608447a67261ab00dd92495385bf2277b53ca1723c6f0",
           // The variant 2.11.4 shipped, before the block ignored repos.local.json.
           "sha256:d0d2e38fbc662a86e2c8e3047ace37df838b9652710c6d6ae01232c8a6180422",
+          // The variant shipped before the block ignored the whole-run report
+          // (aidlc/spaces/*/intents/*/run-report.md).
+          "sha256:e23a316e00870ad313efbcb3b2022d3ab1865fd9f35620263eac4c09938631fa",
         ],
       },
     },
