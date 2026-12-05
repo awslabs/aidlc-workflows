@@ -2204,6 +2204,45 @@ describe("t294 trust diagnostics", () => {
       expect(readable.filter((check) => check.label.startsWith("Dropped plugins:"))).toEqual([]);
     });
 
+    // While the plugins folder cannot be read, the plugin's own registration in
+    // the hooks folder counts as a Bun-shaped entry: the fix says to read the
+    // folder first. A Bun-shaped entry outside the hooks folder is no plugin's,
+    // so its fix is the one it would get with the folder readable.
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(`${harness}: Kiro native trust says to make an unreadable plugins folder readable before naming hook files`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-unreadable-fix-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      chmodSync(plugins, 0o000);
+      try {
+        const row = await kiroNativeTrust(project, harness);
+        expect(row.label).toBe(KIRO_TRUST_INCOMPLETE);
+        expect(row.fix).toStartWith(
+          "make .kiro/aidlc-plugins readable for your user first and run doctor again; if this row still fails, " +
+            `refresh the project with \``,
+        );
+        expect(row.fix).toContain("the Bun-shaped entry is in .kiro/hooks/aidlc-test-pro-compose.json, ");
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
+      const readable = await kiroNativeTrust(project, harness);
+      expect(readable.pass, readable.label).toBe(true);
+      rmSync(join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+      writeFileSync(
+        join(project, ".kiro", "agents", "my-own.json"),
+        '{"hooks":{"agentSpawn":[{"command":"bun .kiro/tools/aidlc-my-own.ts"}]}}\n',
+      );
+      chmodSync(plugins, 0o000);
+      try {
+        const outside = await kiroNativeTrust(project, harness);
+        expect(outside.label).toBe(KIRO_TRUST_INCOMPLETE);
+        expect(outside.fix).toStartWith("refresh the project with `");
+        expect(outside.fix).toContain("the Bun-shaped entry is in .kiro/agents/my-own.json, ");
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
+    });
+
     for (const earlier of EARLIER_KIRO_IDE_DROPS) {
       test(`${harness}: Kiro native trust passes with a plugin dropped from ${earlier.build}, a refresh keeps it so, and an edited registration or a leftover Bun entry still fails it`, async () => {
         const project = install(harness);

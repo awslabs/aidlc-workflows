@@ -80,7 +80,7 @@ import {
 } from "./aidlc-guard-switch.ts";
 import { compareVersions, projectPinnedVersion, VERSION_ID } from "./aidlc-channel.ts";
 import { main as pluginBuildMain } from "./aidlc-plugin-build.ts";
-import { droppedPluginRegistrations, unreadableDroppedPluginsNote } from "./aidlc-plugin-emit.ts";
+import { DROPPED_PLUGINS_FOLDER, droppedPluginRegistrations, unreadableDroppedPluginsNote } from "./aidlc-plugin-emit.ts";
 import { main as pluginTestMain } from "./aidlc-plugin-test.ts";
 import { main as pluginValidateMain } from "./aidlc-plugin-validate.ts";
 import {
@@ -4633,6 +4633,8 @@ export async function collectDoctorReport(
       const pluginOwned = new Set(
         droppedPluginRegistrations(projectDir, currentHarnessDir).map((rel) => join(projectDir, rel)),
       );
+      // Only Kiro projects hold dropped plugins.
+      const unreadablePlugins = currentHarnessDir === ".kiro" ? unreadableDroppedPluginsNote(projectDir, currentHarnessDir) : null;
       const runsOn = runtimeRequirements(
         runtimeCommandFiles(projectDir, currentHarnessDir).filter((file) => !pluginOwned.has(file)),
       );
@@ -4647,11 +4649,16 @@ export async function collectDoctorReport(
             }, native hooks ${nativeHooks ? "present" : "missing"}, native permission/trust ${
               nativePermission ? "present" : "missing"
             }`,
-          fix: nativeTrustFix(projectDir, currentHarnessDir, legacy.length, [...bunShapedFiles].sort()),
+          // A dropped plugin's registrations in the hooks folder count here while
+          // its folder cannot be read, so reading it comes first (the Dropped
+          // plugins row below says why).
+          fix: `${
+            unreadablePlugins !== null && [...bunShapedFiles].some((file) => file.startsWith(`${currentHarnessDir}/hooks/`))
+              ? `make ${currentHarnessDir}/${DROPPED_PLUGINS_FOLDER} readable for your user first and run doctor again; if this row still fails, `
+              : ""
+          }${nativeTrustFix(projectDir, currentHarnessDir, legacy.length, [...bunShapedFiles].sort())}`,
         });
       }
-      // Only Kiro projects hold dropped plugins.
-      const unreadablePlugins = currentHarnessDir === ".kiro" ? unreadableDroppedPluginsNote(projectDir, currentHarnessDir) : null;
       if (unreadablePlugins !== null) {
         results.push({
           pass: false,
