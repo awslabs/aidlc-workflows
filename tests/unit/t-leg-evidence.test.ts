@@ -6,7 +6,8 @@
 // both at the end point it already owns: the SDK drive (through the SDK mock,
 // no model), a Codex exec, a Copilot or opencode turn (a stub CLI), and a TUI
 // session's Claude Code transcript. Nothing is written without a log folder,
-// no link is followed, and the budget cuts are said in what is kept.
+// no link is followed, and the budget cuts are said in what is kept. An
+// opencode call whose opencode does not act on SIGTERM still ends at its limit.
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import {
@@ -17,6 +18,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, sep } from "node:path";
 import type { SDKMessage, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { cleanupTestProject, createTestProject, seededAuditShard } from "../harness/fixtures.ts";
+import { FILE_CLEANUP_ENV, FILE_DEADLINE_ENV } from "../harness/test-budget.ts";
 
 type QueryInput = Parameters<typeof sdkQuery>[0];
 let scenario: (input: QueryInput) => AsyncGenerator<SDKMessage> = (): AsyncGenerator<SDKMessage> => {
@@ -61,7 +63,7 @@ process.env.AIDLC_OPENCODE_BIN = stub("opencode", opencodeJson);
 const { LEG_EVIDENCE_LIMITS, keepAgentWords, keepLegAudit, keepTranscriptWords } = await import("../harness/leg-evidence.ts");
 const { driveAidlc } = await import("../harness/sdk-drive.ts");
 const { codexPersonTurn, recordCodexExec } = await import("../harness/codex-test-lifecycle.ts");
-const { copilotReplies, copilotTurn, opencodeReplies, opencodeTurn } = await import("../harness/exec-drive.ts");
+const { copilotReplies, copilotTurn, opencodeReplies, opencodeTurn, runOpencode } = await import("../harness/exec-drive.ts");
 
 const posix = (p: string) => p.split(sep).join("/");
 const savedLogDir = process.env.AIDLC_TEST_LOG_DIR;
@@ -329,6 +331,30 @@ describe("what the agent told the person, kept with the leg", () => {
       { harness: "opencode", text: "The change is planned. Approve it?" },
     ]);
     expect(keptAudit()).toEqual({ "aidlc/spaces/default/intents/i/audit/h.md": "row\n" });
+  });
+
+  test.skipIf(process.platform === "win32")("an opencode call whose opencode does not act on SIGTERM is stopped at its limit", () => {
+    const proj = temp("aidlc-leg-proj-");
+    const bin = process.env.AIDLC_OPENCODE_BIN!;
+    const replies = readFileSync(bin, "utf8");
+    const saved = { [FILE_DEADLINE_ENV]: process.env[FILE_DEADLINE_ENV], [FILE_CLEANUP_ENV]: process.env[FILE_CLEANUP_ENV] };
+    writeFileSync(bin, "#!/bin/sh\ntrap '' TERM\nexec sleep 20\n");
+    try {
+      for (const call of [() => runOpencode(proj, ["--status"]), () => opencodeTurn(proj, "/aidlc --status")]) {
+        process.env[FILE_DEADLINE_ENV] = String(Date.now() + 2_000);
+        process.env[FILE_CLEANUP_ENV] = "0";
+        const started = Date.now();
+        const result = call();
+        expect({ ended: Date.now() - started < 10_000, rc: result.rc, timedOut: result.out.includes("ETIMEDOUT") })
+          .toEqual({ ended: true, rc: -1, timedOut: true });
+      }
+    } finally {
+      writeFileSync(bin, replies);
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   test("a TUI session's words come from its transcript: the lead's texts for that folder, with their times and turns", () => {
