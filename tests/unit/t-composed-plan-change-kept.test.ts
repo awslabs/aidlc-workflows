@@ -698,12 +698,11 @@ describe("Approve creates the plan the gate showed, whatever base the agent type
 });
 
 // With no composer to ask on the Approve turn, the agent can also retype the
-// plan's settings from memory with a list that is not the plan's. The step that
-// names the plan's own approval once carried what the agent typed, so a Guard
-// Policy the gate never showed went into the work, credited to the person's
-// "Approve". The approval it names now carries the plan's own depth, settings
-// and Guard Policy from the record, and the agent adds a setting only when the
-// person's reply asked for it.
+// plan's settings from memory with a list that is not the plan's. The approval
+// the step names carries the plan's own depth, settings and Guard Policy from
+// the record, never the agent's, so a Guard Policy the gate never showed does
+// not reach the work credited to the person's "Approve"; the agent adds a
+// setting only when the person's reply asked for it.
 describe("the approval named for a list that is not the plan's carries the plan's own Guard Policy", () => {
   const guardPolicyOf = (state: string) => /^- \*\*Guard Policy\*\*: (.*)$/m.exec(state)?.[1];
   /** One of the plan's own skips left off, as an agent retyping the plan from memory does. */
@@ -728,10 +727,10 @@ describe("the approval named for a list that is not the plan's carries the plan'
 
     const step = nextAsPerson(proj, ["--scope", shown.base, ...lists(missingOne(shown.changes)), "--guard-policy", "relaxed", "--request", request]);
     expectChangeStep(step, "are not those of the plan");
-    expect(step.message).toContain("adding the flag for any setting their reply asked for in their own words");
     const approval = commandIn(step, ` next --scope ${shown.base}`);
     expect(approval).toContain(lists(shown.changes).join(" "));
     expect(approval).not.toContain("--guard-policy");
+    expect(step.message).toContain("adding the flag for any setting their reply asked for in their own words");
 
     const created = nextAsPerson(proj, runNamedArgs(approval));
     expect(commandIn(created, "intent create")).not.toContain("--guard-policy");
@@ -787,7 +786,7 @@ describe("the approval named for a list that is not the plan's carries the plan'
     const created = nextAsPerson(proj, runNamedArgs(approval));
     expect(JSON.stringify(created.raw)).not.toContain("so it stays strict for everyone");
     create(proj, created, approve);
-    expect(guardPolicyOf(stateOf(proj))).toMatch(/^strict /);
+    expect(guardPolicyOf(stateOf(proj))).toBe("strict (from team.md)");
   });
 
   test("a Guard Policy the person asked for at Approve still reaches the work when the agent adds it to the named approval", () => {
