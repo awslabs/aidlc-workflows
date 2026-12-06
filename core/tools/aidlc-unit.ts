@@ -6239,36 +6239,76 @@ function releasedClaim(current: UnitClaimView): UnitClaimPayload {
   } as UnitClaimPayload;
 }
 
-function giveBack(pd: string, build: UnitBuild): void {
-  const unit = build.unit;
+// Where a build's Unit stands on its record, read by its address: taken by this
+// build (its take, at its attempt, nothing pushed, not opened again), not, or
+// the record out of reach. The give-back and the look before a deletion read it
+// the same way.
+type BuildsUnit =
+  | { kind: "taken"; repo: string; place: RecordPlace; ref: string; current: UnitClaimView }
+  | { kind: "not-taken"; repo: string }
+  | { kind: "unreached"; repo: string; why: string };
+
+function buildsUnit(pd: string, build: UnitBuild): BuildsUnit {
   const home = buildsHome(pd, build);
-  const ref = claimRef(home.id8, unit);
-  const place = recordPlaceOf(pd, home, unit);
+  const place = recordPlaceOf(pd, home, build.unit);
   let current: UnitClaimView | null;
   try {
-    current = readUnitRecord(pd, place, recordWork(home), unit, { typed: true });
+    current = readUnitRecord(pd, place, recordWork(home), build.unit, { typed: true });
   } catch (error) {
     if (!(error instanceof RecordUnread)) throw error;
-    fail(`${place.repo} could not be reached (${error.said ?? "it did not answer in time"}), so ${unit} is not given back yet and its build ` +
+    return { kind: "unreached", repo: place.repo, why: error.said ?? "it did not answer in time" };
+  }
+  const standing = takeStanding(pd, build).state;
+  if (current?.status === "claimed" && current.payload.taken_by !== undefined && current.generation === build.attempt &&
+    current.payload.result === undefined && standing === "recorded") {
+    return { kind: "taken", repo: place.repo, place, ref: claimRef(home.id8, build.unit), current };
+  }
+  return { kind: "not-taken", repo: place.repo };
+}
+
+// The look before a deletion: where the build's Unit stands, nothing written.
+// The lead's word rides the plan, read fresh first, so a Unit the lead opened
+// again reads as not taken.
+export function unitTakeOfBuild(
+  pd: string,
+  build: UnitBuild,
+): { kind: "taken" | "not-taken"; repo: string } | { kind: "unreached"; repo: string; why: string } {
+  if (isGitAddress(build.homeLocation)) lookAt(pd, build.homeLocation, [planRecordRef(idSuffix(build.homeWork))]);
+  const now = buildsUnit(pd, build);
+  return now.kind === "taken" ? { kind: "taken", repo: now.repo } : now;
+}
+
+// The give-back's record part: the builder's own record written as given back,
+// while the Unit is still theirs to give.
+export type HandBack =
+  | { kind: "given-back"; repo: string; branchLine: string | null }
+  | { kind: "not-taken"; repo: string }
+  | { kind: "unreached"; repo: string; why: string }
+  | { kind: "refused"; repo: string; why: string };
+
+export function handBackUnit(pd: string, build: UnitBuild): HandBack {
+  const now = buildsUnit(pd, build);
+  if (now.kind !== "taken") return now;
+  const { place, ref, current } = now;
+  const pushed = writeUnitRecord(pd, place, ref, createRecordCommit(pd, current.oid, releasedClaim(current), "given back"), current.oid, { firstBranch: true });
+  if (!pushed.ok) {
+    return { kind: "refused", repo: place.repo, why: "refused" in pushed ? pushed.refused : `its record in ${place.repo} changed while I was writing it` };
+  }
+  invalidateLiveClaimPayloadCache(pd, build.unit);
+  return { kind: "given-back", repo: place.repo, branchLine: pushed.branch === undefined ? null : recordOnBranchLine(place.repo, build.unit, pushed.branch) };
+}
+
+function giveBack(pd: string, build: UnitBuild): void {
+  const unit = build.unit;
+  const back = handBackUnit(pd, build);
+  if (back.kind === "unreached") {
+    fail(`${back.repo} could not be reached (${back.why}), so ${unit} is not given back yet and its build ` +
       "here stays as it is. Say when to try again.");
   }
-  let said: string;
-  const standing = takeStanding(pd, build).state;
-  const taken = current;
-  if (taken?.status === "claimed" && taken.payload.taken_by !== undefined && taken.generation === build.attempt &&
-    taken.payload.result === undefined && standing === "recorded") {
-    const pushed = writeUnitRecord(pd, place, ref, createRecordCommit(pd, taken.oid, releasedClaim(taken), "given back"), taken.oid, { firstBranch: true });
-    if (!pushed.ok) {
-      fail(`${unit} could not be given back: ${"refused" in pushed ? pushed.refused : `its record in ${place.repo} changed while I was writing it`}. ` +
-        "Say when to try again.");
-    } else {
-      invalidateLiveClaimPayloadCache(pd, unit);
-      said = `${unit} is given back. Written on its record in ${place.repo}.` +
-        (pushed.branch === undefined ? "" : ` ${recordOnBranchLine(place.repo, unit, pushed.branch)}`);
-    }
-  } else {
-    said = `Nothing changed for ${unit}: its record in ${place.repo} is as it was.`;
-  }
+  if (back.kind === "refused") fail(`${unit} could not be given back: ${back.why}. Say when to try again.`);
+  const said = back.kind === "given-back"
+    ? `${unit} is given back. Written on its record in ${back.repo}.${back.branchLine === null ? "" : ` ${back.branchLine}`}`
+    : `Nothing changed for ${unit}: its record in ${back.repo} is as it was.`;
   const dirName = resolveWorkflowSelection(pd).intent;
   const archived = dirName ? runEngineUtility(pd, ["intent", "archive", dirName, "--reason", "given back"]) : null;
   if (archived !== null && !archived.ok) fail(`${said} Its build here could not be set aside: ${(archived.stderr || archived.stdout).trim()}`);

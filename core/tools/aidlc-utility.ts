@@ -196,9 +196,12 @@ import {
   localUnitClaimOverviewForIntent,
   archiveEndLines,
   archivesWithSharedPlan,
+  handBackUnit,
+  type HandBack,
   keptPlanClosed,
   othersUnitsUnderWay,
   planEndNow,
+  unitTakeOfBuild,
   planNotSharedHere,
   main as unitMain,
 } from "./aidlc-unit.ts";
@@ -10522,6 +10525,8 @@ interface DeleteLook {
   plan: { closed: boolean; reason: string | null; kind: string; repo: string | null; team: boolean };
   // A team's Units of it under way with someone else, as last read here.
   underWay: Array<{ unit: string; by: string }>;
+  // Their build's Unit, still taken by it or out of reach, which the delete hands back first.
+  unit: { name: string; repo: string; build: NonNullable<ReturnType<typeof unitBuildOf>> } | null;
   // The reasons to ask, each its clause and tail, in the question's order.
   reasons: { code: string; clause: string; tail: string | null; facts: string }[];
   digest: string;
@@ -10604,20 +10609,34 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget): Delete
       facts: lostCode.map((bolt) => `${bolt.repo ?? "."}/${bolt.slug}/${bolt.stamp ?? "live"}`).join(","),
     });
   }
+  // A build's Unit, read on its record through the build's own work: only one
+  // still taken by it is asked about, and the delete hands it back first.
   const build = state ? unitBuildOf(state) : null;
-  if (build !== null && !unitHandedBack(pd, target.dirName, space)) {
+  const take = build !== null && !unitHandedBack(pd, target.dirName, space)
+    ? withWorkPinned({ space, intent: target.dirName }, () => unitTakeOfBuild(pd, build))
+    : null;
+  const unit = build !== null && take !== null && take.kind !== "not-taken" ? { name: build.unit, repo: take.repo, build } : null;
+  if (unit !== null && take?.kind === "taken") {
     reasons.push({
       code: "R9",
-      clause: `\`${build.unit}\` is still marked as taken by you in the team's plan at \`${keptPlanClosed(pd, idSuffix(build.homeWork))?.repo ?? (basename(build.homeLocation).replace(/\.git$/, "") || "its repository")}\`, and deleting your build of it does not hand it back`,
-      tail: "You can hand it back afterwards; I will say how.",
-      facts: build.unit,
+      clause: `\`${unit.name}\` is still marked as taken by you in the team's plan at \`${unit.repo}\`, and deleting your build of it hands it back to the team, so someone else can take it`,
+      tail: null,
+      facts: "taken",
+    });
+  } else if (unit !== null && take?.kind === "unreached") {
+    // Its own code, so a yes shown one of the two R9s is told which way it changed.
+    reasons.push({
+      code: "R9u",
+      clause: `\`${unit.name}\` is still marked as taken by you in the team's plan at \`${unit.repo}\`, which could not be reached just now (${take.why.trim().replace(/[.!?]+$/, "")}), so deleting your build now would leave it taken, and only the lead could open it again`,
+      tail: "Delete it again once it can be reached, and I will hand it back first.",
+      facts: "unreached",
     });
   }
   const digest = createHash("sha256")
     .update(JSON.stringify(reasons.map((reason) => [reason.code, reason.facts])))
     .digest("hex")
     .slice(0, 16);
-  return { target, state, stage, git, bolts, documents, plan, underWay, reasons, digest };
+  return { target, state, stage, git, bolts, documents, plan, underWay, unit, reasons, digest };
 }
 
 // A file's size and change time: what the question showed of it.
@@ -10659,6 +10678,11 @@ function whatChanged(before: string, look: DeleteLook): string {
   const was = new Set(before.split("-")[0].split(".").filter(Boolean));
   const now = new Set(look.reasons.map((reason) => reason.code));
   if (was.has("R5") && !now.has("R5")) return "the team's plan is now closed";
+  const built = unitBuildOf(look.state);
+  const asked = was.has("R9") || was.has("R9u");
+  if (asked && !now.has("R9") && !now.has("R9u") && built !== null) return `\`${built.unit}\` is no longer taken by you`;
+  if (was.has("R9") && now.has("R9u")) return `the team's plan at \`${look.unit?.repo}\` could not be reached just now`;
+  if (was.has("R9u") && now.has("R9")) return `the team's plan at \`${look.unit?.repo}\` can be reached again`;
   const r7 = look.reasons.find((reason) => reason.code === "R7");
   if (r7) return `the code it was building for \`${(look.bolts.find((bolt) => !bolt.onTheirBranch)?.slug) ?? "it"}\` changed`;
   if (was.has("R5") && now.has("R5")) return "the team's plan can be reached again";
@@ -10779,6 +10803,17 @@ function handleIntentDelete(
   const takenCode = look.bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
   const slugs = [...new Set(look.bolts.filter((bolt) => bolt.restored === undefined).map((bolt) => bolt.slug))].sort();
   const row = found.row ?? deletionRecords(pd, space).reverse().find((d) => d.dirName === found.dirName)?.row ?? null;
+  // Their build's Unit goes back to the team before anything of the build goes,
+  // as the question said (and as a typed --yes asks too).
+  const unit = look.unit;
+  let handedBack: HandBack | null = null;
+  if (unit !== null) {
+    try {
+      handedBack = withWorkPinned({ space, intent: found.dirName }, () => handBackUnit(pd, unit.build));
+    } catch (cause) {
+      handedBack = { kind: "refused", repo: unit.repo, why: errorMessage(cause) };
+    }
+  }
   // The record first, under the workspace lock, so a run cut at any later step
   // is found and finished from it, and the row rides with it for the way back.
   if (found.kind !== "leftovers") {
@@ -10891,6 +10926,14 @@ function handleIntentDelete(
     } else {
       lines.push(`It is gone from your copy of the project only. The team's plan in \`${look.plan.repo ?? "its repository"}\` could not be marked closed (${look.plan.reason}), so your teammates still see \`${name}\` as open there, and they keep their copies until you commit and push this deletion.`);
     }
+  }
+  if (unit !== null && handedBack?.kind === "given-back") {
+    lines.push(`\`${unit.name}\` is handed back: it is open in the team's plan at \`${handedBack.repo}\` for anyone to take.`);
+  } else if (unit !== null && (handedBack?.kind === "unreached" || handedBack?.kind === "refused")) {
+    lines.push(
+      `\`${unit.name}\` could not be handed back (${handedBack.why.trim().replace(/[.!?]+$/, "")}), so it still shows as taken by you in the team's plan at \`${handedBack.repo}\`. ` +
+        `Only the lead can open it again now, with \`${entrySkillInvocation()} --release ${unit.name}\` in their project.`,
+    );
   }
   process.stdout.write(`${lines.join("\n")}\n`);
 }
