@@ -1382,11 +1382,7 @@ function handleSetConstructionVerificationCommand(args: string[]): void {
     : verificationCommandDetails(args[0]);
   withAuditLock(pd, () => {
     const content = readStateFile(pd);
-    // setOrInsertField uses a replacement string when the field exists. Quote
-    // dollar signs there so shell expansions remain exact command bytes.
-    const value = getField(content, VERIFICATION_COMMAND_CHECKPOINT) === null
-      ? command.command : command.command.replaceAll("$", "$$$$");
-    const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, value);
+    const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, command.command);
     if (!authorizedVerificationCommand(pd, updated)) {
       error("No current VERIFICATION_COMMAND_RECORDED with matching Command SHA-256 and User Input: Approve authorizes this command. " + verificationCommandRecovery());
     }
