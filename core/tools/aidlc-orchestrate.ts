@@ -9119,21 +9119,23 @@ function workflowFinished(stateContent: string, scope: string): boolean {
 function composedPlanChangeStep(
   flags: ParsedFlags,
   scope: string,
-  kept: PlanChanges,
+  kept: ApprovedComposerPlan,
+  projectDir: string,
   described = false,
 ): PrintDirective | null {
   const typed = flags.planChanges;
   if (!typed || flags.storedPlanChanges || !flags.request) return null;
-  if (sameStageChanges(typed, kept)) return null;
-  const approval = composedApprovalCommand(flags, scope, kept, described);
+  if (sameStageChanges(typed, kept.changes)) return null;
+  const approval = composedApprovalCommand(flags, scope, kept, projectDir, described);
   return printDirective(
     `Nothing is created yet: the stage changes typed here (${stageChangesListed(typed)}) are not those of the plan ` +
-      `the composer proposed for this request, which its gate showed (${scope} with ${stageChangesListed(kept)}). ` +
+      `the composer proposed for this request, which its gate showed (${scope} with ${stageChangesListed(kept.changes)}). ` +
       "Read the person's reply at the gate. If they asked for these changes, they edited the plan: dispatch the " +
       "composer again to apply them, as composer.md says for an edit, and show them the revised plan; its approval " +
       "creates it. If they approved the plan " +
-      `as shown, run \`${approval}\`${described ? ", with the same creationDescription as one shell-safe argument," : ""} ` +
-      "and follow what it returns: it creates that plan.",
+      `as shown, run \`${approval}\`${described ? ", with the same creationDescription as one shell-safe argument" : ""}, ` +
+      "adding the flag for any setting their reply asked for in their own words, and follow what it returns: it " +
+      "creates that plan.",
   );
 }
 
@@ -9168,14 +9170,9 @@ function unseenComposedPlanStep(
   const typed = flags.planChanges ?? { skip: [], add: [] };
   const isTyped = (plan: KeptComposerPlan): boolean => plan.scope === scope && sameStageChanges(typed, plan.changes);
   const typedPlan = `${scope} with ${stageChangesListed(typed)}`;
-  // The shown plan's own values, from the record, never one typed here: which
-  // typed value is the person's is the agent's reading of their reply. A
-  // setting they asked for earlier in this chat still comes from their words.
   const approvalOf = (shown: KeptComposerPlan): string => {
-    const asShown: ParsedFlags = { ...flags, depth: undefined, review: undefined, changeControl: undefined, ceremony: undefined };
-    fillApprovedPlanSettings(asShown, shown, projectDir);
     markComposerPlanNamed(projectDir, requests);
-    return `\`${composedApprovalCommand(asShown, shown.scope, shown.changes, described)}\`` +
+    return `\`${composedApprovalCommand(flags, shown.scope, shown, projectDir, described)}\`` +
       (described ? ", with the same creationDescription as one shell-safe argument" : "");
   };
   const planOf = (plan: KeptComposerPlan): string => `${plan.scope} with ${stageChangesListed(plan.changes)}`;
@@ -9247,10 +9244,21 @@ const stageChangesListed = (changes: PlanChanges): string =>
     ...(changes.add.length > 0 ? [`add ${changes.add.join(", ")}`] : []),
   ].join("; ") || "no stage changes";
 
-// The command that creates a composed plan as its gate showed it: its scope and
-// lists, the flags typed with this creation, the same request.
-function composedApprovalCommand(flags: ParsedFlags, scope: string, changes: PlanChanges, described: boolean): string {
-  const carried = carriedRoutingFlags({ ...flags, planChanges: changes });
+// The command that creates a composed plan as its gate showed it: its scope,
+// lists, depth, review level, ceremonies and Guard Policy from the record, never
+// those typed here (which typed value is the person's is the agent's reading of
+// their reply; a setting they asked for earlier in this chat still comes from
+// their words), and the other flags typed with this creation, the same request.
+function composedApprovalCommand(
+  flags: ParsedFlags,
+  scope: string,
+  shown: ApprovedComposerPlan,
+  projectDir: string,
+  described: boolean,
+): string {
+  const asShown: ParsedFlags = { ...flags, depth: undefined, review: undefined, changeControl: undefined, ceremony: undefined };
+  fillApprovedPlanSettings(asShown, shown, projectDir);
+  const carried = carriedRoutingFlags({ ...asShown, planChanges: shown.changes });
   return `${aidlcToolInvocation("orchestrate")} next --scope ${scopeArg(scope)}` +
     `${flags.newIntent ? " --new-intent" : ""}${carried.newWork}${carried.planChanges} --request ${flags.request}` +
     (described ? " -- <creationDescription>" : "");
@@ -9324,7 +9332,7 @@ function createPrintDirective(
     ? approvedComposerPlan(projectDir, requests, scope, composerPlanSeen(projectDir))
     : null;
   if (approved) {
-    const step = composedPlanChangeStep(flags, scope, approved.changes);
+    const step = composedPlanChangeStep(flags, scope, approved, projectDir);
     if (step) return step;
     const changed = approved.changes.skip.length > 0 || approved.changes.add.length > 0;
     const asApproved = flags.planChanges !== undefined || !changed;
@@ -15350,7 +15358,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       : null;
     const step = composedScope
       ? unseenComposedPlanStep(flags, composedScope, questionDir, [composition.id], true) ??
-        (kept ? composedPlanChangeStep(flags, composedScope, kept.changes, true) : null)
+        (kept ? composedPlanChangeStep(flags, composedScope, kept, questionDir, true) : null)
       : null;
     if (step) {
       emit(step);
