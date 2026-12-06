@@ -2530,12 +2530,11 @@ and an offer to turn it back on, for example:
 
 Right after you turn a check off yourself, that line states the way back instead
 of asking about what you just decided: "You can turn it back on any time." When
-a wider place would change something, it then offers that place, once: "Do you
-want it off for the whole project instead?" after this piece of work, "Do you
-want it off for this whole machine instead?" after this project. Asking for a
-check that is already off there says so, with the same offer. This machine, a
-check with no project switch, and the Guard Policy have nowhere wider to go, so
-nothing is asked, and nothing is asked of a command you run at your own
+a wider place would change something after this piece of work, it then offers
+that place, once: "Do you want it off for the whole project instead?" Asking for
+a check that is already off there says so, with the same offer. Nothing is asked
+after this project or this machine, for a check with no project switch, or for
+the Guard Policy, and nothing is asked of a command you run at your own
 terminal. Nothing is asked after a switch for this piece of work either while
 you keep its summary confirmation and its learnings step off yourself, which is
 how the agent records "do not ask me anything"; turn either back on and the

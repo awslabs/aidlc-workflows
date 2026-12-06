@@ -95,7 +95,7 @@ const DECLINE = {
   },
 } satisfies AnswerScript;
 
-// The question the engine no longer asks after a switch for this project: the
+// The question the engine does not ask after a switch for this project: the
 // person already said where, and this machine reaches every project on it.
 const MACHINE_QUESTION = "whole machine";
 // Nothing is put to the person around their own request: no picker, and no
