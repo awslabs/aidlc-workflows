@@ -164,8 +164,7 @@ function runUtility(
   );
 }
 
-// The refusal's own words, as the agent reads them: the error line's text,
-// so a backslash in a path reads as typed.
+// The refusal's own words, as the agent reads them: the error line's text.
 function refusalWords(result: { stdout: string; stderr: string }): string {
   const out = `${result.stdout}${result.stderr}`;
   for (const line of out.split("\n")) {
@@ -374,8 +373,10 @@ describe("t304 source and store generation interleavings", () => {
         const refused = runUtility(project, ["codekb-snapshot", "--paths", paths.join(",")]);
         const said = refusalWords(refused);
         expect(refused.status, said).not.toBe(0);
+        // Named with forward slashes on Windows, the form the snapshot reads them in.
+        const named = paths.map((path) => (process.platform === "win32" ? path.replaceAll("\\", "/") : path));
         expect(said).toContain(
-          `${paths.join(", ")} ${paths.length === 1 ? "is" : "are"} outside the project folder: ` +
+          `${named.join(", ")} ${paths.length === 1 ? "is" : "are"} outside the project folder: ` +
             "run it again with --paths naming folders inside it.",
         );
         expect(said).not.toContain("To scan code kept outside the project");

@@ -4991,7 +4991,7 @@ export function codekbStoreIsCurrent(
 // One spelling of a scope path for comparing: a leading "./" and a trailing "/" go, and
 // the repo root ("." or "./") becomes "". `a`, `a/` and `./a/` name the same entry. A
 // backslash is left alone: the source fingerprint turns a backslash into / before it calls
-// this; nothing else does.
+// this.
 export function normalizeScopePath(path: string): string {
   const normalized = path.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
   return normalized === "." ? "" : normalized;
