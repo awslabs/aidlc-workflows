@@ -139,6 +139,7 @@ import {
   cursorTrustedShell,
 } from "./aidlc-command.ts";
 import {
+  assertRegularFile,
   capInlineContextPaths,
   markdownFilesUnder,
   readBoundedRegularFile,
@@ -3662,13 +3663,9 @@ function defaultGlobalExcludesId(env: NodeJS.ProcessEnv): string {
 function kiroIdeFrameworkReads(projectDir: string, harness: string): string[] {
   const root = join(projectDir, harness);
   const reads = new Set<string>();
-  // Doctor only needs paths: a stat-only preflight admits regular files (a
-  // symlink counts when its target is one) and never reads a checkout's bytes.
-  const regularFileOnly = (path: string): void => {
-    if (!statSync(path).isFile()) throw new Error("not a regular file");
-  };
+  // Doctor only needs paths: a stat-only preflight never reads a checkout's bytes.
   const markdownUnder = (rel: string): string[] =>
-    markdownFilesUnder(join(root, rel), join(harness, rel), [], regularFileOnly).map((file) => file.rel);
+    markdownFilesUnder(join(root, rel), join(harness, rel), [], assertRegularFile).map((file) => file.rel);
   for (const path of markdownUnder("aidlc-common/protocols")) {
     if (/\/stage-protocol(-[a-z0-9-]+)?\.md$/.test(path)) reads.add(path);
   }
@@ -3717,7 +3714,7 @@ function kiroIdeFrameworkReads(projectDir: string, harness: string): string[] {
       } as unknown as GraphStage;
       // Minimal prunes before the cap, so it can reach a file Standard cuts off.
       for (const depth of [null, "minimal"]) {
-        const roster = shippedInlineContextEntries(stage, root, harness, [], depth, regularFileOnly).map((entry) => entry.rel);
+        const roster = shippedInlineContextEntries(stage, root, harness, [], depth, assertRegularFile).map((entry) => entry.rel);
         for (const path of capInlineContextPaths(roster).paths) reads.add(path);
       }
     }
