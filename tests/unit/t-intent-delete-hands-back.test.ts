@@ -120,6 +120,28 @@ describe("deleting a build of a team's Unit", () => {
     expect(recordAt(home, "refunds")?.json.status).toBe("claimed");
   });
 
+  test("the plan's repository going out of reach, or coming back, between the question and the yes is said", () => {
+    const { hosts, alice, record } = refundsTaken();
+    const dir = basename(record);
+    expect(run(UTILITY, ["intent", "archive", dir], alice, CHAT).status).toBe(0);
+    const host = hosts["checkout-api"];
+    const reached = lookAt(alice, dir);
+    renameSync(host, `${host}-away`);
+    try {
+      const away = run(UTILITY, ["intent", "delete", dir, "--expect-shown", reached.shown], alice, CHAT);
+      expect(away.status).not.toBe(0);
+      expect(away.out).toContain("changed since you were asked (the team's plan at `checkout-api` could not be reached just now), so I checked it again.");
+      const unreached = lookAt(alice, dir);
+      renameSync(`${host}-away`, host);
+      const back = run(UTILITY, ["intent", "delete", dir, "--expect-shown", unreached.shown], alice, CHAT);
+      expect(back.status).not.toBe(0);
+      expect(back.out).toContain("changed since you were asked (the team's plan at `checkout-api` can be reached again), so I checked it again.");
+    } finally {
+      if (existsSync(`${host}-away`)) renameSync(`${host}-away`, host);
+    }
+    expect(existsSync(join(alice, "aidlc", "spaces", "payments", "intents", dir))).toBe(true);
+  });
+
   test("opened again by the lead between the question and the yes: nothing is deleted, and the change is said", () => {
     const { home, alice, record } = refundsTaken();
     const dir = basename(record);
