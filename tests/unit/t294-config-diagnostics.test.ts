@@ -1980,6 +1980,98 @@ describe("t294 trust diagnostics", () => {
     }
   });
 
+  // The person's own Bun hook beside AI-DLC's: a refresh keeps it, so the fix
+  // names the settings file it is in rather than a refresh alone.
+  test("claude: native trust names the file of a Bun entry a refresh keeps", async () => {
+    const project = install("claude");
+    const settingsPath = join(project, ".claude", "settings.json");
+    const own = "bun .claude/hooks/aidlc-my-own.ts";
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as { hooks: Record<string, unknown[]> };
+    settings.hooks.Stop = [...(settings.hooks.Stop ?? []), { hooks: [{ type: "command", command: own }] }];
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    const refreshed = run([
+      "config", "--project-dir", project, "--from", join(DIST_RELEASE, "claude"), "--harness", "claude",
+      "--mcp", "defaults", "--yes",
+    ], project);
+    expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+    expect(readFileSync(settingsPath, "utf-8")).toContain(own);
+    const machine = temp("aidlc-t294-trust-claude-own-machine-");
+    const overrides = {
+      AIDLC_HARNESS_DIR: ".claude",
+      AIDLC_HARNESS_NAME: "claude",
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, ".claude"),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    try {
+      Object.assign(process.env, overrides);
+      const report = await collectDoctorReport(project);
+      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].label).toBe(
+        "Native command trust is incomplete: 1 Bun-shaped entry, native hooks present, native permission/trust present",
+      );
+      expect(rows[0].fix).toContain(" config --harness claude`; ");
+      expect(rows[0].fix).toContain("the Bun-shaped entry is in .claude/settings.json, and if it is still there after the refresh, ");
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  // Copilot and opencode share .aidlc: the refresh names the row config reads
+  // from the project's stamp, so a Copilot project missing harness.json is still
+  // refreshed as Copilot.
+  test("copilot: native trust names the file of a Bun entry, and the stamp's harness without harness.json", async () => {
+    const project = install("copilot");
+    const hooksPath = join(project, ".github", "hooks", "aidlc.json");
+    const hooks = JSON.parse(readFileSync(hooksPath, "utf-8")) as { hooks: Record<string, unknown[]> };
+    hooks.hooks.Stop = [...(hooks.hooks.Stop ?? []), { type: "command", bash: "bun .aidlc/hooks/aidlc-my-own.ts" }];
+    writeFileSync(hooksPath, `${JSON.stringify(hooks, null, 2)}\n`);
+    const machine = temp("aidlc-t294-trust-copilot-own-machine-");
+    const overrides = {
+      AIDLC_HARNESS_DIR: ".aidlc",
+      AIDLC_HARNESS_NAME: "copilot",
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, ".aidlc"),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    const trustFix = async () => {
+      const report = await collectDoctorReport(project);
+      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].label).toStartWith("Native command trust is incomplete: 1 Bun-shaped entry,");
+      return rows[0].fix ?? "";
+    };
+    try {
+      Object.assign(process.env, overrides);
+      const named = await trustFix();
+      expect(named).toContain(" config --harness copilot`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
+      rmSync(join(project, ".aidlc", "tools", "data", "harness.json"));
+      const stamped = await trustFix();
+      expect(stamped).toContain(" config --harness copilot`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   for (const harness of ["kiro-ide", "kiro"] as const) {
     test(`${harness}: Kiro native trust passes with a dropped plugin's compose hook, and still counts a leftover Bun entry`, async () => {
       const project = temp(`aidlc-t294-trust-kiro-plugin-${harness}-`);
@@ -1995,6 +2087,44 @@ describe("t294 trust diagnostics", () => {
       const leftover = await kiroNativeTrust(project, harness);
       expect(leftover.pass, leftover.label).toBe(false);
       expect(leftover.label).toBe(KIRO_TRUST_INCOMPLETE);
+    });
+
+    // A refresh keeps a hook file it did not write, so the fix names the file
+    // the Bun-shaped entry is in and what to do when the refresh leaves it.
+    test(`${harness}: Kiro native trust names the file of a Bun entry a refresh keeps`, async () => {
+      const project = install(harness);
+      const leftoverPath = join(project, ".kiro", "hooks", "aidlc-left-over.kiro.hook");
+      writeFileSync(leftoverPath, LEFT_OVER_KIRO_HOOK);
+      const refreshed = run([
+        "config", "--project-dir", project, "--from", join(DIST_RELEASE, harness), "--harness", typedHarnessName(harness),
+        "--mcp", "defaults", "--yes",
+      ], project);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(readFileSync(leftoverPath, "utf-8")).toBe(LEFT_OVER_KIRO_HOOK);
+      const kept = await kiroNativeTrust(project, harness);
+      expect(kept.label).toBe(KIRO_TRUST_INCOMPLETE);
+      expect(kept.fix).toContain(` config --harness ${typedHarnessName(harness)}\`; `);
+      expect(kept.fix).toContain(
+        "the Bun-shaped entry is in .kiro/hooks/aidlc-left-over.kiro.hook, and if it is still there after the refresh, " +
+          "keep it if you added it on purpose (this row then stays incomplete), or change or remove it there",
+      );
+      // The harness named is the one config reads the project as: its stamp
+      // without harness.json, and none when it can read neither.
+      const harnessJson = join(project, ".kiro", "tools", "data", "harness.json");
+      const stamp = join(project, ".kiro", "tools", "data", "aidlc-stamp.json");
+      const harnessText = readFileSync(harnessJson);
+      const stampText = readFileSync(stamp);
+      rmSync(harnessJson);
+      const stamped = await kiroNativeTrust(project, harness);
+      expect(stamped.fix).toContain(` config --harness ${typedHarnessName(harness)}\`; `);
+      rmSync(stamp);
+      const unread = await kiroNativeTrust(project, harness);
+      expect(unread.fix).toContain(" config`; the Bun-shaped entry is in .kiro/hooks/aidlc-left-over.kiro.hook, ");
+      writeFileSync(harnessJson, harnessText);
+      writeFileSync(stamp, stampText);
+      rmSync(leftoverPath);
+      const removed = await kiroNativeTrust(project, harness);
+      expect(removed.pass, removed.label).toBe(true);
     });
 
     test(`${harness}: Kiro native trust counts a compose hook beside a plugin folder no build names`, async () => {
@@ -2072,6 +2202,45 @@ describe("t294 trust diagnostics", () => {
       }
       const readable = await kiroDoctorChecks(project, harness);
       expect(readable.filter((check) => check.label.startsWith("Dropped plugins:"))).toEqual([]);
+    });
+
+    // While the plugins folder cannot be read, the plugin's own registration in
+    // the hooks folder counts as a Bun-shaped entry: the fix says to read the
+    // folder first. A Bun-shaped entry outside the hooks folder is no plugin's,
+    // so its fix is the one it would get with the folder readable.
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(`${harness}: Kiro native trust says to make an unreadable plugins folder readable before naming hook files`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-unreadable-fix-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      chmodSync(plugins, 0o000);
+      try {
+        const row = await kiroNativeTrust(project, harness);
+        expect(row.label).toBe(KIRO_TRUST_INCOMPLETE);
+        expect(row.fix).toStartWith(
+          "make .kiro/aidlc-plugins readable for your user first and run doctor again; if this row still fails, " +
+            `refresh the project with \``,
+        );
+        expect(row.fix).toContain("the Bun-shaped entry is in .kiro/hooks/aidlc-test-pro-compose.json, ");
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
+      const readable = await kiroNativeTrust(project, harness);
+      expect(readable.pass, readable.label).toBe(true);
+      rmSync(join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+      writeFileSync(
+        join(project, ".kiro", "agents", "my-own.json"),
+        '{"hooks":{"agentSpawn":[{"command":"bun .kiro/tools/aidlc-my-own.ts"}]}}\n',
+      );
+      chmodSync(plugins, 0o000);
+      try {
+        const outside = await kiroNativeTrust(project, harness);
+        expect(outside.label).toBe(KIRO_TRUST_INCOMPLETE);
+        expect(outside.fix).toStartWith("refresh the project with `");
+        expect(outside.fix).toContain("the Bun-shaped entry is in .kiro/agents/my-own.json, ");
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
     });
 
     for (const earlier of EARLIER_KIRO_IDE_DROPS) {
