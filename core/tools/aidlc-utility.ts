@@ -12088,10 +12088,14 @@ function resolveCodekbRepo(
   };
 }
 
+// The --paths of codekb-snapshot, codekb-publish and codekb-scope-diff --mint.
+// On Windows a backslash separates folders, as git reads it there, so `.\` and
+// `src\a\` are read as `./` and `src/a/`, the form a scope block records; on
+// Linux and macOS a backslash is part of a name and is kept.
 function codekbPaths(flags: Record<string, string>, command: string): string[] {
   const paths = (flags.paths ?? "")
     .split(",")
-    .map((path) => path.trim())
+    .map((path) => toPosix(path.trim()))
     .filter((path) => path !== "");
   if (paths.length === 0) {
     die(`${command}: pass --paths <comma-separated repo-relative paths>`);
@@ -12460,7 +12464,7 @@ function handleCodekbPublish(
   const sourcePaths = codekbPaths(flags, "codekb-publish");
   const candidate = readCodekbCandidate(projectDir, flags.staged);
   for (const path of candidate.scope.analyzedPaths) {
-    if (!sourcePaths.includes("./") && !scopePathCovered(sourcePaths, path)) {
+    if (!sourcePaths.includes("./") && !scopePathCovered(sourcePaths, toPosix(path))) {
       die(
         `codekb-publish: snapshot paths do not cover candidate analyzed path "${path}"; ` +
           `take a fresh codekb-snapshot over the complete candidate scope`,
@@ -12655,13 +12659,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   const fingerprintExcludes = codekbFingerprintExcludes(projectDir, repoDir);
 
   if (flags.mint === "true") {
-    const paths = (flags.paths ?? "")
-      .split(",")
-      .map((p) => p.trim())
-      .filter((p) => p !== "");
-    if (paths.length === 0) {
-      die("codekb-scope-diff --mint: pass --paths <comma-separated repo-relative paths>");
-    }
+    const paths = codekbPaths(flags, "codekb-scope-diff --mint");
     const fp = codekbScopeFingerprint(repoDir, paths, fingerprintExcludes) ?? "unknown";
     if (asJson) process.stdout.write(`${JSON.stringify({ repo, fingerprint: fp, paths })}\n`);
     else process.stdout.write(`${fp}\n`);
