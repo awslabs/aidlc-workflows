@@ -93,6 +93,21 @@ describe("deleting a build of a team's Unit", () => {
     expect(deleted.stdout).not.toContain("taken by you");
   });
 
+  test("a Unit the lead counted merged by word, with nothing pushed, asks nothing about the Unit and writes nothing on its record", () => {
+    const { home, alice, record } = refundsTaken();
+    for (const repo of ["checkout-api", "billing"]) {
+      const said = run(UNIT, ["merged", "refunds", "--repo", repo, "--person-words", "merged by hand"], home.dir);
+      expect(said.status, said.out).toBe(0);
+    }
+    const dir = basename(record);
+    expect(run(UTILITY, ["intent", "archive", dir], alice, CHAT).status).toBe(0);
+    expect(lookAt(alice, dir).reasons).not.toContain("R9");
+    const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(deleted.stdout).not.toContain("handed back");
+    expect(recordAt(home, "refunds")?.json.status).toBe("claimed");
+  });
+
   test("the plan's repository out of reach: the question says so, and a yes leaves the Unit taken with the lead's step said", () => {
     const { home, hosts, alice, record } = refundsTaken();
     const dir = basename(record);
