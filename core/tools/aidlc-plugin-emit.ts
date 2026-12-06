@@ -94,7 +94,7 @@ const CATALOGUE_DESCRIPTION = "AIDLC plugin catalogue.";
 // Kiro has no plugin store, so a plugin is dropped into the project: each one
 // in its own folder in AI-DLC's part of .kiro, so a second plugin never lands
 // on the first.
-const DROPPED_PLUGINS_FOLDER = "aidlc-plugins";
+export const DROPPED_PLUGINS_FOLDER = "aidlc-plugins";
 
 export const PLUGIN_PROJECTION_MARKER = ".aidlc-plugin-projection.json";
 const PLUGIN_PROJECTION_MARKER_SCHEMA = 1;
