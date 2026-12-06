@@ -791,7 +791,11 @@ dynamic per workflow position.
    path-loaded; a step that carries no `lead_persona` lists the lead's persona
    file first instead. Show any
    `context_warnings` verbatim and continue with the readable roster. Agent
-   names alone are not loaded context.
+   names alone are not loaded context. On their first start, Deployment
+   Pipeline, Deployment Execution and Observability Setup check whether they
+   have anything to deploy or observe before the shipped methodology at the
+   end of the list is read: the step's reading instruction says so, and a
+   stage that then skips never reads it.
 3. Apply every loaded perspective during execution. Do not omit support-agent
    perspectives on `inline` or the lead's on `mob`.
 

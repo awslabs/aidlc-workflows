@@ -308,6 +308,10 @@ export interface RunStageDirective {
   // Absent on a dispatched stage, on a step whose body does not run, and when
   // it would not fit beside the step (the file is then listed first instead).
   lead_persona?: { path: string; text: string };
+  // How many of the last inline_context_paths entries (the shipped methodology)
+  // wait until the stage has checked that it applies; the files before them
+  // come first. Absent when the whole list comes first.
+  inline_context_after_check?: number;
   // Non-fatal problems discovered while building the path-loaded persona /
   // knowledge roster. The conductor shows these actionable warnings and
   // continues with the readable context; rule-delivery failures are blocking
@@ -1212,6 +1216,7 @@ const RUN_STAGE_FIELDS = [
   "test_strategy",
   "inline_context_paths",
   "lead_persona",
+  "inline_context_after_check",
   "context_warnings",
   "kept_replies",
   "parked_reply",
@@ -1746,8 +1751,14 @@ export function answerModeNote(mode: StageAnswerMode, stage: string, logInvocati
 // itself, so there is nothing to read before it. The note points at the step's
 // own lists by meaning, not by field name and not by repeating them: a large
 // step sits close to the transport cap, and a repeated list is what would push
-// it over.
-export function contextNote(paths: readonly string[], consumes: readonly string[], leadCarried = false): string {
+// it over. `afterCheck` is how many files at the end of the list wait until
+// the stage has checked that it applies: a stage that then skips never reads them.
+export function contextNote(
+  paths: readonly string[],
+  consumes: readonly string[],
+  leadCarried = false,
+  afterCheck = 0,
+): string {
   const inputs = consumes.length > 0 ? " and the inputs it names" : "";
   const lead = leadCarried ? "Work this stage as the lead whose persona this step carries. " : "";
   if (paths.length === 0) {
@@ -1756,6 +1767,24 @@ export function contextNote(paths: readonly string[], consumes: readonly string[
       : `Read the stage file this step names${inputs}; the agents you dispatch load their own persona and knowledge.`;
   }
   const files = leadCarried ? "files" : "persona and knowledge files";
+  if (afterCheck > 0 && afterCheck <= paths.length) {
+    const first = paths.length - afterCheck;
+    const head = first === 0
+      ? `Before anything else, read the stage file this step names${inputs}`
+      : first === 1
+      ? "Before anything else, read the first file this step lists with your file tool and wait for the result. " +
+        `Then read the stage file it names${inputs}`
+      : `Before anything else, read the first ${first} ${files} this step lists, one at a time and in the order ` +
+        `listed, with your file tool, and wait for each result. Then read the stage file it names${inputs}`;
+    const rest = first === 0
+      ? "the files this step lists"
+      : afterCheck === 1 ? "the last file this step lists" : `the last ${afterCheck} files this step lists`;
+    return `${lead}${head}, and check whether the work has anything for this stage to deploy or observe at all. If ` +
+      "it plainly has nothing, report the stage skipped with the reason, as its steps say, and read none of the " +
+      "files left on this step's list. " +
+      `Otherwise read ${rest}, one at a time and in the order listed, with your file tool, and wait for each ` +
+      "result before you go on with the stage, including any call on whether what is already there is enough.";
+  }
   return `${lead}Before anything else, read the ${files} this step lists, one at a time and in the order ` +
     `listed, with your file tool, and wait for each result. Then read the stage file it names${inputs}.`;
 }
@@ -2105,7 +2134,8 @@ export function withAgentNotes<T extends object>(
     if (bodyRuns(d)) {
       const paths = Array.isArray(d.inline_context_paths) ? d.inline_context_paths.filter((p): p is string => typeof p === "string") : [];
       const consumes = Array.isArray(d.consumes) ? d.consumes.filter((p): p is string => typeof p === "string") : [];
-      notes.context_note = contextNote(paths, consumes, isPlainObject(d.lead_persona));
+      const afterCheck = typeof d.inline_context_after_check === "number" ? d.inline_context_after_check : 0;
+      notes.context_note = contextNote(paths, consumes, isPlainObject(d.lead_persona), afterCheck);
       if (isPlainObject(d.ceremony) && (d.ceremony.summary_confirmation === "on" || d.ceremony.summary_confirmation === "off")) {
         notes.ceremony_note = ceremonyNote(d.ceremony.summary_confirmation, d.questions_only === true);
       }
@@ -2655,6 +2685,13 @@ function checkRunStageShared(
     const persona = o.lead_persona;
     if (!isPlainObject(persona) || typeof persona.path !== "string" || typeof persona.text !== "string") {
       errors.push(`${kind}: lead_persona must be an object with string path and text`);
+    }
+  }
+  if (o.inline_context_after_check !== undefined) {
+    const after = o.inline_context_after_check;
+    const listed = Array.isArray(o.inline_context_paths) ? o.inline_context_paths.length : 0;
+    if (typeof after !== "number" || !Number.isInteger(after) || after < 1 || after > listed) {
+      errors.push(`${kind}: inline_context_after_check must be a whole number from 1 to the inline_context_paths count`);
     }
   }
   checkOptionalStringArray(o, "context_warnings", kind, errors);

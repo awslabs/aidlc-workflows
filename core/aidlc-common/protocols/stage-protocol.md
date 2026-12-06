@@ -858,8 +858,15 @@ Read it in the order listed.
    with the harness file-read tool and wait for the result. Do not read the
    stage file or consumes, initialize the diary, run the body, dispatch mob
    supports, or write artifacts until every required inline-context read has
-   completed.
-4. Do not silently omit any listed path. Apply each loaded inline perspective
+   completed. One exception, said by the step's reading instruction: a stage
+   that checks first whether it has anything to deploy or observe leaves the
+   last files of the list (the shipped methodology) until that check. Read the
+   files before them, then the stage file and its inputs for the check alone. A
+   stage that plainly has nothing reports its conditional skip and reads none of
+   the rest of the list; otherwise it reads the rest of the list, as above,
+   before anything else here.
+4. Do not silently omit any listed path (a stage that skipped under item 3's
+   exception leaves the rest unread, as the step said). Apply each loaded inline perspective
    when executing the stage.
 
 ### For subagent stages:
