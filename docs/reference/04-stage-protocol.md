@@ -458,7 +458,8 @@ from it: `answer_mode_note` (`answerModeNote` in `aidlc-directive.ts`).
 it read its fields aloud ("answer_mode.ask: true"). The first stage with questions in a piece of work asks;
 the engine then reuses the latest recorded answer to the mode question
 (`latestRecordedAnswerMode`, the same DECISION_RECORDED / QUESTION_ANSWERED
-pairing the Stop hook reads). The note makes the branch the protocol used to
+pairing the Stop hook reads), or the exact `Choose for me` label the agent
+recorded on instruction with no question open. The note makes the branch the protocol used to
 make on the mode: with `ask: true` it carries the question ("I've created [N]
 questions at [the questions file]. How would you like to answer them?"), the
 three choices with their descriptions (Guide me, I'll edit the file, Chat), the

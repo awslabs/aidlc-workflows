@@ -2467,6 +2467,9 @@ function handleAnswer(args: string[]): void {
   // later stages reuse; the person's own words are kept beside it.
   let choseForThem = false;
   let modeAnswer = false;
+  // The exact Choose for me label on instruction with no question open: a way
+  // of answering, never an approval, so the gate's check below leaves it alone.
+  let wayUnasked = false;
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
     if (asked !== null && isAnswerModeDecision(asked)) {
@@ -2492,6 +2495,7 @@ function handleAnswer(args: string[]): void {
       modeAnswer = true;
       flags.details = ANSWER_MODE_LABELS.recommended;
       choseForThem = true;
+      wayUnasked = true;
     }
   }
   let summaryFeedback: string | null = null;
@@ -3042,7 +3046,7 @@ function handleAnswer(args: string[]): void {
       );
     const pendingDecision =
       targetAtApprovalGate && hasPendingDecisionAtGate(pd, flags.stage);
-    if (targetAtApprovalGate && !pendingDecision) {
+    if (targetAtApprovalGate && !pendingDecision && !wayUnasked) {
       if (instruction !== undefined) {
         error("An approval is the person's own each time, so --on-instruction cannot record it. Ask them.");
       }

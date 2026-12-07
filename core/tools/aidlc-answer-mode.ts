@@ -106,7 +106,9 @@ export interface RecordedAnswerMode {
  * The person's latest answer to the mode question in this piece of work's
  * main workflow: a QUESTION_ANSWERED that closes an open DECISION_RECORDED
  * whose Decision is the mode question (the same pairing hasPendingDecision
- * reads). Isolated `--single` rows never count. Null when none names a mode.
+ * reads), or the exact Choose for me label recorded on instruction with no
+ * question open. Isolated `--single` rows never count. Null when none names a
+ * mode.
  */
 export function latestRecordedAnswerMode(
   projectDir: string,
