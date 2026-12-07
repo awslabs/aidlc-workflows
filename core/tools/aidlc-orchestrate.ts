@@ -28161,6 +28161,12 @@ function handlePark(args: string[], projectDir: string | undefined): void {
   emit(parkedAfterPark(pd, res.stdout));
 }
 
+// The board asked for in a Unit's build: one line saying where it is, in place of an error.
+function unitBuildBoardLine(unit: string): string {
+  return `There is no team board here: this is the build of ${unit}, and the board is at the lead's project. ` +
+    "Ask in the chat which Units you can take.";
+}
+
 function handleTeamBoard(
   args: string[],
   projectDir: string | undefined,
@@ -28225,7 +28231,10 @@ function handleTeamBoard(
     const intentUuid = intent.uuid;
     stateContent = readStateFile(pd, intentDir, selectedSpace);
     if (!isTeamUnitOwnership(stateContent)) {
-      throw new Error("Team Construction board requires Unit Ownership: team.");
+      const build = unitBuildOf(stateContent);
+      if (build === null) throw new Error("Team Construction board requires Unit Ownership: team.");
+      process.stdout.write(`${unitBuildBoardLine(build.unit)}\n`);
+      return;
     }
     if (homeLocation(stateContent) !== null && selectedSpace === defaultSelection.space && intentDir === defaultSelection.intent) {
       process.stdout.write(`${teamHomeBoardText(pd, stateContent)}\n`);
@@ -28247,7 +28256,10 @@ function handleTeamBoard(
   } else {
     stateContent = readStateFile(pd);
     if (!isTeamUnitOwnership(stateContent)) {
-      throw new Error("Team Construction board requires Unit Ownership: team.");
+      const build = unitBuildOf(stateContent);
+      if (build === null) throw new Error("Team Construction board requires Unit Ownership: team.");
+      process.stdout.write(`${unitBuildBoardLine(build.unit)}\n`);
+      return;
     }
     // The plan's share waiting for its pull request: its one line, in place of the board.
     const waits = planWait(pd);

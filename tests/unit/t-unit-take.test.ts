@@ -1018,6 +1018,30 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     const none = run(ORCH, ["team-board", "--space", "web"], bare);
     expect(String(none.json?.error ?? none.out)).toBe("This project has no space named \"web\". No active AI-DLC workflow found.");
   });
+
+  // A live run (Claude Code and Codex CLI, Linux): asked for the board from their
+  // own build, a teammate met the engine's error, on Codex as raw JSON.
+  test("the board asked for from a Unit's build says where the board is, in one line, and ends well", () => {
+    const { alice, record } = refundsTakenHere();
+    const LINE = "There is no team board here: this is the build of refunds, and the board is at the lead's project. " +
+      "Ask in the chat which Units you can take.";
+    const looks = (): void => {
+      for (const args of [[], ["--snapshot"], ["--space", "payments", "--intent", basename(record)]]) {
+        const shown = run(ORCH, ["team-board", ...args], alice);
+        expect(shown.status, shown.out).toBe(0);
+        expect(shown.stdout.trim()).toBe(LINE);
+        expect(shown.out).not.toContain("error");
+      }
+      const typed = run(join(AIDLC_SRC, "tools", "aidlc.ts"), ["team-board"], alice);
+      expect(typed.status, typed.out).toBe(0);
+      expect(typed.stdout.trim()).toBe(LINE);
+    };
+    looks();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    looks();
+  });
 });
 
 describe("a person's own worktree of the checkout that leads the work", () => {
