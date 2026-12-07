@@ -425,8 +425,7 @@ describe("Choose for me", () => {
     expect(next.status, next.out).toBe(0);
     const note = String((next.directive as Record<string, unknown>).answer_mode_note ?? "");
     expect(note).toContain("ask the person once how they want to answer them");
-    expect(note).toContain("when they leave you only this stage's, one of the three, with the same flags, then this " +
-      "stage's answers on that message, and record nothing more");
+    expect(note).toContain("and for only this stage one of the three, each with --on-instruction --message <id>");
   });
 
   test("their own Choose for me holds when a teammate's clone records another way after it", () => {

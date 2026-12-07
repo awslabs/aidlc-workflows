@@ -1745,10 +1745,8 @@ export function answerModeNote(mode: StageAnswerMode, stage: string, logInvocati
       "--question-kind answer-mode` " +
       `before showing it, and their choice with \`${logInvocation} answer --stage ${stage} --details '<the option ` +
       "label>'` after (the one they picked, or the one you understood from their words; when their own words leave " +
-      `the questions to you for the later stages too, that is "${ANSWER_MODE_LABELS.recommended}", with ` +
-      "--on-instruction --message <id> naming that message, and its output says what follows; when they leave you " +
-      "only this stage's, one of the three, with the same flags, then this stage's answers on that message, and " +
-      "record nothing more). Then say: " + mode.notice;
+      `the questions to you for the later stages too, "${ANSWER_MODE_LABELS.recommended}", and for only this ` +
+      "stage one of the three, each with --on-instruction --message <id>). Then say: " + mode.notice;
   }
   if (mode.mode === "recommended") {
     return `${ONLY_WITH_QUESTIONS}, take them the way they asked earlier, choosing for them: pick the answer you ` +
