@@ -15990,6 +15990,9 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
   if (paths.length === 0) return true;
   const target = shareTarget(pd);
   if (target === null) return false;
+  // Its files changed here and in no commit are not in main as they are here. Once the plan says it done, a
+  // change to them is later work.
+  if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
   quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
   const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
   // A file it wrote that a later commit here removed or renamed holds nothing back.
@@ -16031,11 +16034,11 @@ export function leadsOwnDoneNow(projectDir: string): void {
   }
 }
 
-// The files of the Units built here that a commit here would take now, and
-// those of them that are new.
-export function builtHereCodeChanges(projectDir: string): { paths: string[]; added: string[] } {
+// The files of the Units built here (or `unitPaths`, one Unit's) that a commit
+// here would take now, and those of them that are new.
+export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly string[]): { paths: string[]; added: string[] } {
   const pd = resolveProjectDir(projectDir);
-  const code = builtHereCode(pd).paths;
+  const code = unitPaths ?? builtHereCode(pd).paths;
   const ofCode = (path: string): boolean => code.some((own) => path === own || (own.endsWith("/") && path.startsWith(own)));
   const work = workToCommit(pd);
   return { paths: work.paths.filter(ofCode), added: work.untracked.filter(ofCode) };
