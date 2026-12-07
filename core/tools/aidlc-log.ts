@@ -2473,8 +2473,7 @@ function handleAnswer(args: string[]): void {
         error(
           `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
             `"${labels[0]}", "${labels[1]}" or "${labels[2]}", as you read it from their reply; their own ` +
-            `words are kept beside it. When their words leave the questions to you for the later stages too, pass ` +
-            `"${ANSWER_MODE_LABELS.recommended}" with --on-instruction --message <id>, naming the message that said it.`,
+            "words are kept beside it.",
         );
       }
       flags.details = ANSWER_MODE_LABELS[mode];
