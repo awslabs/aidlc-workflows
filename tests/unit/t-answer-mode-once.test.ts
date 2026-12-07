@@ -417,6 +417,18 @@ describe("Choose for me", () => {
     expect(modeQuestionCount(proj)).toBe(1);
   });
 
+  // A live run: words that leave only this stage to the agent had no place in
+  // the note at the mode question, and the agent passed Choose for me.
+  test("at the mode question the step gives words that leave only this stage a place: one of the three, nothing more", () => {
+    const { proj } = project();
+    const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
+    expect(next.status, next.out).toBe(0);
+    const note = String((next.directive as Record<string, unknown>).answer_mode_note ?? "");
+    expect(note).toContain("ask the person once how they want to answer them");
+    expect(note).toContain("when they leave you only this stage's, one of the three, with the same flags, then this " +
+      "stage's answers on that message, and record nothing more");
+  });
+
   test("their own Choose for me holds when a teammate's clone records another way after it", () => {
     const { proj, state } = project();
     const first = currentStage(state);
