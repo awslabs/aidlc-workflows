@@ -3083,7 +3083,7 @@ function handleAnswer(args: string[]): void {
     const theirOwn = instruction === undefined || autonomousDecision || flags.single === "true"
       ? []
       : openDecisionMenu(pd, flags.stage).filter((block) =>
-        isAnswerModeDecision(block) || isLearningsNoteDecision(block) || isAssumptionConfirmationDecision(block) ||
+        isLearningsNoteDecision(block) || isAssumptionConfirmationDecision(block) ||
         auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
     const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
       ? null
@@ -3091,19 +3091,20 @@ function handleAnswer(args: string[]): void {
     // With Choose for me recorded, the engine's own questions stay the
     // person's (a live run had the agent accept Intent Capture's assumptions
     // on their approval of the stage before): an answer recorded on no
-    // message, on the one Choose for me stands on, or, but for the mode
-    // question, on one that already backed a decision is refused, and the
-    // refusal names no earlier message. Their own new words still answer it;
-    // a switch to another way may ride the approval it was typed beside.
-    if (chosen !== null && theirOwn.length > 0) {
-      const modeOnly = theirOwn.every((block) => isAnswerModeDecision(block));
+    // message, on the one Choose for me stands on, or on one that already
+    // backed a decision is refused, and the refusal names no earlier message.
+    // Their own new words still answer it. The presence switch stands it
+    // aside, as it does every presence check. The mode question is not one of
+    // them: its answer meets the floor every answer has, which names the
+    // person's messages to choose from.
+    if (chosen !== null && theirOwn.length > 0 && !humanPresenceGuardDisabled()) {
       // A reply of theirs since that question, with none named, is theirs: the floor below takes it.
       const { mine: shard } = ownShardRows(pd);
       const asked = decisionRowsInScope(shard, flags.stage, flags.unit).at(-1);
       const repliedSince = asked !== undefined && shard.some((row) => row.pos > asked.pos && isReplyTurn(row));
       if ((flags.message === undefined && !repliedSince) || flags.message === chosen.message ||
-        (!modeOnly && readAuditShardEvents(pd).some((row) => MESSAGE_SPENDING_EVENTS.has(row.event) &&
-          auditBlockField(row.block, "Message Id") === flags.message))) {
+        readAuditShardEvents(pd).some((row) => MESSAGE_SPENDING_EVENTS.has(row.event) &&
+          auditBlockField(row.block, "Message Id") === flags.message)) {
         error(QUESTION_STAYS_THEIRS);
       }
     }
