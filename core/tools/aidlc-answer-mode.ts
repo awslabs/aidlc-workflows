@@ -194,9 +194,13 @@ function stageAnswerMode(
   // their Git Name.
   if (projectDir !== null && found.some((answer) => answer.mode === "recommended")) {
     let me: string | null | undefined;
+    const myName = (): string | null => {
+      if (me === undefined) me = gitUserName(projectDir);
+      return me;
+    };
     const theirs = (answer: RecordedAnswerMode): boolean =>
       (answer.shard !== undefined && basename(answer.shard) === auditShardName(projectDir)) ||
-      (answer.by !== undefined && answer.by === (me ??= gitUserName(projectDir)));
+      (answer.by !== undefined && answer.by === myName());
     const own = found.filter(theirs).at(-1) ?? null;
     if (own?.mode === "recommended") recorded = own;
     else if (recorded?.mode === "recommended" && !theirs(recorded)) recorded = own;
