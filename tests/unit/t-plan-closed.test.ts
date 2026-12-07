@@ -535,6 +535,53 @@ describe("the plan's end, written at the lead's own steps", () => {
   });
 });
 
+describe("deleting the lead's work once it is set aside", () => {
+  test("a plan the archive could not mark closed is asked about first, and the result says it is still open", () => {
+    const home = makePlanHome();
+    const host = home.hosts["checkout-api"];
+    refusePlans(host);
+    expect(ARCHIVE(home.dir).status).toBe(0);
+    expect(planAt(host, home.id8).closed).toBeUndefined();
+    const asked = run(UTILITY, ["intent", "delete", HOME_RECORD], home.dir);
+    expect(asked.status, asked.out).not.toBe(0);
+    expect(asked.out).toContain("could not be marked closed just now");
+    const deleted = run(UTILITY, ["intent", "delete", HOME_RECORD, "--yes"], home.dir);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(deleted.out).toContain("could not be marked closed (");
+    expect(deleted.out).not.toContain("The team's plan keeps it, marked closed");
+  });
+
+  test("a yes to the plan question goes through when the host's refusal words differ on each try", () => {
+    const home = makePlanHome();
+    const host = home.hosts["checkout-api"];
+    // Like a connection that names how long it waited: other words every time.
+    const hook = join(host, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nn=$(cat tries 2>/dev/null || echo 0); n=$((n+1)); echo $n > tries\n" +
+      "while read old new ref; do case \"$ref\" in refs/aidlc/plans/*) echo \"plans are closed after try $n\" >&2; exit 1;; esac; done\nexit 0\n");
+    chmodSync(hook, 0o755);
+    expect(ARCHIVE(home.dir).status).toBe(0);
+    const look = run(UTILITY, ["intent", "delete", HOME_RECORD, "--dry-run"], home.dir);
+    expect(look.status, look.out).toBe(0);
+    const shown = String(JSON.parse(look.out.trim().split("\n").at(-1) ?? "{}").shown);
+    expect(shown).toContain("R5");
+    const deleted = run(UTILITY, ["intent", "delete", HOME_RECORD, "--expect-shown", shown], home.dir);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(deleted.out).not.toContain("changed since you were asked");
+    expect(deleted.out).toContain("could not be marked closed (");
+  });
+
+  test("a plan the archive marked closed asks nothing of the plan, and the result says it keeps the work, marked closed", () => {
+    const home = makePlanHome();
+    const host = home.hosts["checkout-api"];
+    expect(ARCHIVE(home.dir).status).toBe(0);
+    expect(planAt(host, home.id8).closed).toBeDefined();
+    const deleted = run(UTILITY, ["intent", "delete", HOME_RECORD, "--yes"], home.dir);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(deleted.out).toContain("The team's plan keeps it, marked closed");
+    expect(deleted.out).not.toContain("could not be marked closed");
+  });
+});
+
 describe("the archive while teams have Units under way", () => {
   const NO_NOTICE = "AI-DLC sends no notice of the close.";
   test("it goes through, the plan says closed, and one line names each Unit and who has it", () => {

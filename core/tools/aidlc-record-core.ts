@@ -538,7 +538,7 @@ export const SESSION_BINDING_SOURCES = [
   "observed-create", // PostToolUse saw a creation response (trusted only with the cursor)
   "migration", // flat-layout migration moved this session's workflow
   "switch", // `intent <slug>` named the record
-  "archive", // the bound record was archived (intent null)
+  "archive", // the bound record was archived or deleted (intent null)
   "space-switch-cursor", // `space <name>`; the target space's cursor named the record
   "space-switch-lone", // `space <name>`; only the lone-record rule named it
   "space-switch-none", // `space <name>`; no record resolved

@@ -6239,36 +6239,88 @@ function releasedClaim(current: UnitClaimView): UnitClaimPayload {
   } as UnitClaimPayload;
 }
 
-function giveBack(pd: string, build: UnitBuild): void {
-  const unit = build.unit;
+// Where a build's Unit stands on its record, read by its address: taken by this
+// build (its take, at its attempt, nothing pushed, not opened again), not, or
+// the record out of reach. The give-back and the look before a deletion read it
+// the same way.
+type BuildsUnit =
+  | { kind: "taken"; repo: string; place: RecordPlace; ref: string; current: UnitClaimView }
+  | { kind: "not-taken"; repo: string }
+  | { kind: "unreached"; repo: string; why: string; place: RecordPlace; work: { uuid: string; space: string } };
+
+// The record holds this build's own take still: claimed by it, at its attempt, nothing pushed.
+function takenByBuild(pd: string, view: UnitClaimView | null, build: UnitBuild): view is UnitClaimView {
+  return view?.status === "claimed" && view.payload.taken_by !== undefined && view.generation === build.attempt &&
+    view.payload.result === undefined && takeStanding(pd, build).state === "recorded";
+}
+
+function buildsUnit(pd: string, build: UnitBuild): BuildsUnit {
   const home = buildsHome(pd, build);
-  const ref = claimRef(home.id8, unit);
-  const place = recordPlaceOf(pd, home, unit);
+  const place = recordPlaceOf(pd, home, build.unit);
+  const work = recordWork(home);
   let current: UnitClaimView | null;
   try {
-    current = readUnitRecord(pd, place, recordWork(home), unit, { typed: true });
+    current = readUnitRecord(pd, place, work, build.unit, { typed: true });
   } catch (error) {
     if (!(error instanceof RecordUnread)) throw error;
-    fail(`${place.repo} could not be reached (${error.said ?? "it did not answer in time"}), so ${unit} is not given back yet and its build ` +
+    return { kind: "unreached", repo: place.repo, why: error.said ?? "it did not answer in time", place, work };
+  }
+  if (takenByBuild(pd, current, build)) {
+    return { kind: "taken", repo: place.repo, place, ref: claimRef(home.id8, build.unit), current };
+  }
+  return { kind: "not-taken", repo: place.repo };
+}
+
+// The look before a deletion: where the build's Unit stands, nothing written.
+// The lead's word rides the plan, read fresh first, so a Unit the lead opened
+// again, or counted done by word, reads as not taken. With the record out of
+// reach, this clone's own copy of it says whether the take still stood when it
+// was last read here: a Unit pushed, merged or done is not asked about.
+export function unitTakeOfBuild(
+  pd: string,
+  build: UnitBuild,
+): { kind: "taken" | "not-taken"; repo: string } | { kind: "unreached"; repo: string; why: string } {
+  if (isGitAddress(build.homeLocation)) lookAt(pd, build.homeLocation, [planRecordRef(idSuffix(build.homeWork))]);
+  const plan = planOfWork(pd, idSuffix(build.homeWork), build.homeLocation);
+  const doneOnPlan = plan !== null && unitWordIn(plan, build.unit).done === true;
+  const now = buildsUnit(pd, build);
+  if (now.kind === "not-taken" || doneOnPlan) return { kind: "not-taken", repo: now.repo };
+  if (now.kind === "taken") return { kind: "taken", repo: now.repo };
+  if (!takenByBuild(pd, recordCopied(pd, now.place, now.work, build.unit), build)) return { kind: "not-taken", repo: now.repo };
+  return { kind: "unreached", repo: now.repo, why: now.why };
+}
+
+// The give-back's record part: the builder's own record written as given back,
+// while the Unit is still theirs to give.
+export type HandBack =
+  | { kind: "given-back"; repo: string; branchLine: string | null }
+  | { kind: "not-taken"; repo: string }
+  | { kind: "unreached"; repo: string; why: string }
+  | { kind: "refused"; repo: string; why: string };
+
+export function handBackUnit(pd: string, build: UnitBuild): HandBack {
+  const now = buildsUnit(pd, build);
+  if (now.kind !== "taken") return now;
+  const { place, ref, current } = now;
+  const pushed = writeUnitRecord(pd, place, ref, createRecordCommit(pd, current.oid, releasedClaim(current), "given back"), current.oid, { firstBranch: true });
+  if (!pushed.ok) {
+    return { kind: "refused", repo: place.repo, why: "refused" in pushed ? pushed.refused : `its record in ${place.repo} changed while I was writing it` };
+  }
+  invalidateLiveClaimPayloadCache(pd, build.unit);
+  return { kind: "given-back", repo: place.repo, branchLine: pushed.branch === undefined ? null : recordOnBranchLine(place.repo, build.unit, pushed.branch) };
+}
+
+function giveBack(pd: string, build: UnitBuild): void {
+  const unit = build.unit;
+  const back = handBackUnit(pd, build);
+  if (back.kind === "unreached") {
+    fail(`${back.repo} could not be reached (${back.why}), so ${unit} is not given back yet and its build ` +
       "here stays as it is. Say when to try again.");
   }
-  let said: string;
-  const standing = takeStanding(pd, build).state;
-  const taken = current;
-  if (taken?.status === "claimed" && taken.payload.taken_by !== undefined && taken.generation === build.attempt &&
-    taken.payload.result === undefined && standing === "recorded") {
-    const pushed = writeUnitRecord(pd, place, ref, createRecordCommit(pd, taken.oid, releasedClaim(taken), "given back"), taken.oid, { firstBranch: true });
-    if (!pushed.ok) {
-      fail(`${unit} could not be given back: ${"refused" in pushed ? pushed.refused : `its record in ${place.repo} changed while I was writing it`}. ` +
-        "Say when to try again.");
-    } else {
-      invalidateLiveClaimPayloadCache(pd, unit);
-      said = `${unit} is given back. Written on its record in ${place.repo}.` +
-        (pushed.branch === undefined ? "" : ` ${recordOnBranchLine(place.repo, unit, pushed.branch)}`);
-    }
-  } else {
-    said = `Nothing changed for ${unit}: its record in ${place.repo} is as it was.`;
-  }
+  if (back.kind === "refused") fail(`${unit} could not be given back: ${back.why}. Say when to try again.`);
+  const said = back.kind === "given-back"
+    ? `${unit} is given back. Written on its record in ${back.repo}.${back.branchLine === null ? "" : ` ${back.branchLine}`}`
+    : `Nothing changed for ${unit}: its record in ${back.repo} is as it was.`;
   const dirName = resolveWorkflowSelection(pd).intent;
   const archived = dirName ? runEngineUtility(pd, ["intent", "archive", dirName, "--reason", "given back"]) : null;
   if (archived !== null && !archived.ok) fail(`${said} Its build here could not be set aside: ${(archived.stderr || archived.stdout).trim()}`);
@@ -11489,6 +11541,57 @@ export function archivesWithSharedPlan(projectDir: string, work: { space: string
   return withWorkPinned({ space: work.space, intent: work.dirName }, () => ledSharedPlan(pd, work) !== null);
 }
 
+// A team's Units of that work as this computer last read them under way, which
+// of them are the lead's own builds here, and why none could be read. Called
+// with the work pinned (stateHere reads it).
+function unitsUnderWayHere(
+  pd: string,
+  work: { space: string; dirName: string; uuid: string },
+  dependencyBody: string,
+): { underWay: UnitClaimView[]; own: Set<string>; unread: string | null } {
+  const state = stateHere(pd) ?? "";
+  const identity = { space: work.space, intentUuid: work.uuid, intentId8: idSuffix(work.uuid) };
+  let underWay: UnitClaimView[] = [];
+  let unread: string | null = null;
+  try {
+    const overview = localUnitClaimOverviewForIntent(pd, { space: work.space, intentUuid: work.uuid, stateContent: state, dependencyBody });
+    underWay = overview.claimed.flatMap((entry) => overview.claims.get(entry.unit) ?? []);
+  } catch (cause) {
+    // What this computer read of them before, where it has it.
+    try {
+      underWay = [...cachedClaimsForIdentity(pd, identity, true).values()].filter((claim) => claim.status === "claimed" && claim.payload.done !== true);
+    } catch {
+      // None read before either.
+    }
+    if (underWay.length === 0) unread = errorMessage(cause).trim().replace(/[.!?]+$/, "");
+  }
+  // The lead's own: a Unit its walk builds here, or one this person took and builds in this workspace.
+  const own = leadsOwnClaims(pd, state, new Map(underWay.map((claim) => [claim.unit, claim])));
+  for (const claim of underWay) if (claimIsMine(pd, claim) && findUnitBuild(pd, work.uuid, claim.unit) !== null) own.add(claim.unit);
+  return { underWay, own, unread };
+}
+
+// For a deletion's line: the Units of the work under way with someone else, and
+// who has each, as this computer last read them.
+export function othersUnitsUnderWay(
+  projectDir: string,
+  work: { space: string; dirName: string; uuid: string },
+  dependencyBody: string,
+): Array<{ unit: string; by: string }> {
+  const pd = resolveProjectDir(projectDir);
+  return withWorkPinned({ space: work.space, intent: work.dirName }, () => {
+    const { underWay, own } = unitsUnderWayHere(pd, work, dependencyBody);
+    return underWay.filter((claim) => !own.has(claim.unit)).map((claim) => ({ unit: claim.unit, by: builderOf(claim) }));
+  });
+}
+
+// Whether this checkout's copy of a team's plan says closed, and its repository;
+// null when it keeps no copy.
+export function keptPlanClosed(projectDir: string, id8: string): { closed: boolean; repo: string } | null {
+  const kept = keptPlan(resolveProjectDir(projectDir), id8);
+  return kept === null ? null : { closed: kept.plan.closed !== undefined, repo: kept.plan.plan_repo.name };
+}
+
 // The archive's lines for that work, after its own: what the end write wrote,
 // then, where this computer last read a team's Unit of it as under way, each
 // Unit and who has it, and whether the plan says closed yet. Nothing is asked.
@@ -11497,25 +11600,8 @@ export function archiveEndLines(projectDir: string, work: { space: string; dirNa
   const end = planEndNow(pd, work, true);
   return withWorkPinned({ space: work.space, intent: work.dirName }, () => {
     const lines = end !== null && "line" in end ? [end.line] : [];
-    const state = stateHere(pd) ?? "";
     const identity = { space: work.space, intentUuid: work.uuid, intentId8: idSuffix(work.uuid) };
-    let underWay: UnitClaimView[] = [];
-    let unread: string | null = null;
-    try {
-      const overview = localUnitClaimOverviewForIntent(pd, { space: work.space, intentUuid: work.uuid, stateContent: state, dependencyBody });
-      underWay = overview.claimed.flatMap((entry) => overview.claims.get(entry.unit) ?? []);
-    } catch (cause) {
-      // What this computer read of them before, where it has it.
-      try {
-        underWay = [...cachedClaimsForIdentity(pd, identity, true).values()].filter((claim) => claim.status === "claimed" && claim.payload.done !== true);
-      } catch {
-        // None read before either.
-      }
-      if (underWay.length === 0) unread = errorMessage(cause).trim().replace(/[.!?]+$/, "");
-    }
-    // The lead's own: a Unit its walk builds here, or one this person took and builds in this workspace.
-    const own = leadsOwnClaims(pd, state, new Map(underWay.map((claim) => [claim.unit, claim])));
-    for (const claim of underWay) if (claimIsMine(pd, claim) && findUnitBuild(pd, work.uuid, claim.unit) !== null) own.add(claim.unit);
+    const { underWay, own, unread } = unitsUnderWayHere(pd, work, dependencyBody);
     if (unread === null && underWay.every((claim) => own.has(claim.unit))) return lines;
     const waits = end !== null && "change" in end ? end.change.changes.length : null;
     const why = end !== null && "unsent" in end && end.unsent !== null ? ` (${end.unsent.trim().replace(/[.!?]+$/, "")})` : "";

@@ -111,6 +111,8 @@ const VALID_EVENT_TYPES = new Set([
   "STATE_UPGRADED",
   "INTENT_REPOS_CHANGED",
   "INTENT_CHECKOUTS_CHANGED",
+  // Written to the space's own shard, since the work's own goes with it.
+  "INTENT_DELETED",
   // Session events (hook-owned)
   "SESSION_STARTED",
   "SESSION_RESUMED",
@@ -395,6 +397,7 @@ const EVENT_HEADINGS: Record<string, string> = {
   STATE_UPGRADED: "State Upgraded",
   INTENT_REPOS_CHANGED: "Intent Repos Changed",
   INTENT_CHECKOUTS_CHANGED: "Intent Checkouts Changed",
+  INTENT_DELETED: "Intent Deleted",
   SESSION_STARTED: "Session Start",
   SESSION_RESUMED: "Session Resume",
   SESSION_COMPACTED: "Session Compacted",
@@ -613,6 +616,8 @@ export interface AuditEntryInput {
 // idiom as AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS in aidlc-state.ts).
 export const CLI_PROTECTED_EVENT_TYPES = new Set([
   "STAGE_COMPLETED",
+  // unarchive puts a deleted work's row back from it.
+  "INTENT_DELETED",
   // Its Stages added sends `next` back to a stage the work just passed over.
   "STATE_UPGRADED",
   "STAGE_DEFINITION_CHANGED",
@@ -742,6 +747,8 @@ export const CLI_PROTECTED_EVENT_TYPES = new Set([
 //   - DOCUMENT_* (prefix, future-proof): DocumentKB rows live in the
 //     space-level shard by design; one in an intent delta is a forgery.
 const MERGE_PROTECTED_EVENT_TYPES = new Set([
+  // Space-level, like DOCUMENT_*: one in an intent delta is a forgery.
+  "INTENT_DELETED",
   // Human authority (GATE_RESOLUTION_EVENTS + presence + autonomy).
   "HUMAN_TURN",
   "QUESTION_UNANSWERED",

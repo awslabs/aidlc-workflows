@@ -15707,6 +15707,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       emit(printDirective(unknownWorkspaceWordStep(resolveProjectDir(projectDir), command)));
       return;
     }
+    if (command.kind === "delete") {
+      emit(deleteStep(resolveProjectDir(projectDir), command.name, command.rest));
+      return;
+    }
     const argv = workspaceCommandUtilityArgv(command);
     if (argv === null) {
       emit(errorDirective("Invalid workspace command."));
@@ -26215,6 +26219,58 @@ function namesNoChoiceStep(
     );
 }
 
+// `intent delete <name>`: the delete handler's own look (`--dry-run`) says
+// whether deleting would lose something for good or leave the team's plan open.
+// Nothing to say, or the person's typed `--yes`: the agent runs the delete. Else
+// the one question, whose yes comes back here bound to what it showed
+// (`--expect-shown`); a changed fact is said, and the question asked again. Any
+// other word after the name is the agent's to read: nothing runs.
+function deleteStep(pd: string, name: string, rest: readonly string[]): Directive {
+  const at = rest.indexOf("--expect-shown");
+  const shown = at >= 0 ? rest[at + 1] : undefined;
+  const yes = rest.includes("--yes");
+  const theirs = rest.filter((token, i) => token !== "--yes" && !(at >= 0 && (i === at || i === at + 1)));
+  const word = (value: string): string => quoteCommandArgument(value);
+  const runIt = (tail: string): Directive => printDirective(
+    `Run \`${aidlcDispatcherInvocation(`intent delete ${word(name)}`)}${tail}\`, print its output verbatim, then stop. ` +
+      "Do not call `next` or `report`, run a stage, or offer to resume a workflow after this command.",
+  );
+  if (theirs.length > 0) {
+    return printDirective(
+      `\`intent delete ${name}\` came with more words, so nothing ran and nothing changed. The person typed: ` +
+        `"intent delete ${[name, ...rest].join(" ")}". Read what they meant: one piece of work is deleted per command, ` +
+        `through \`${aidlcToolInvocation("orchestrate")} next intent delete <name>\` so its question is asked, and act on ` +
+        "what it returns; if you cannot tell what they meant, ask them once in plain words.",
+    );
+  }
+  if (yes) return runIt(" --yes");
+  const look = runTool("aidlc.ts", [
+    "engine", "intent", "delete", name, "--dry-run", ...(shown === undefined ? [] : ["--expect-shown", shown]), "--project-dir", pd,
+  ]);
+  let read: { name?: string; label?: string; question?: string | null; shown?: string; changed?: string } = {};
+  try {
+    read = look.ok ? JSON.parse(look.stdout.trim()) : {};
+  } catch {
+    read = {};
+  }
+  // A refusal, or a look that could not be read: the run says it in its own words.
+  if (!look.ok || typeof read.shown !== "string") return runIt("");
+  if (!read.question) return runIt("");
+  if (shown !== undefined && shown === read.shown) return runIt(` --expect-shown ${read.shown}`);
+  const label = read.label ?? name;
+  const again = `${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)} --expect-shown ${read.shown}`;
+  return {
+    kind: "ask",
+    ask_type: "intent-delete",
+    response_route: "command",
+    question: read.changed ? `${read.changed}\n\n${read.question}` : read.question,
+    choices: [
+      { label: "Delete it", detail: `Deletes \`${label}\` now, with what is said above.`, command: again },
+      { label: "Not now", detail: `Nothing is deleted; \`${label}\` stays set aside.` },
+    ],
+  } as Directive;
+}
+
 // The agent's step for a word after `intent` or `space` that is neither a verb
 // nor a record's exact name: the noun's verbs, the records there, and what the
 // person typed, whole. The agent reads it (a mistyped verb or name, a request
@@ -26226,7 +26282,7 @@ function unknownWorkspaceWordStep(
 ): string {
   const { noun, name } = command;
   const verbs = noun === "intent"
-    ? "list, switch <name>, create, archive <name>, unarchive <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>"
+    ? "list, switch <name>, create, archive <name>, unarchive <name>, delete <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>"
     : "list, switch <name>, create <name>";
   const recent = recentWorkspaceRecordNames(pd, noun);
   const records = recent.names.length === 0

@@ -208,8 +208,6 @@ HostTurnTemplate
 HumanTurnState
 INSTRUCTION_KINDS
 INTENT_SELECTOR_REGEX
-INTENT_VERBS
-IntentLifecycleVerb
 IntentRepoVerb
 KEPT_OUTPUTS_FIELD
 KIRO_CLI_HOST_TEMPLATES
@@ -966,7 +964,6 @@ isGitRepoDir
 isGuardRemedyOp
 isHarnessDirName
 isHarnessShellManifest
-isIntentLifecycleVerb
 isIntentRepoVerb
 isKillSwitchSource
 isKiroConductorAgentFile

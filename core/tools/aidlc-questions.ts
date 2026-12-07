@@ -8,7 +8,7 @@
 // this module (a load-time cycle): callers import it directly, and the audit
 // writer reaches the ledger by a lazy require.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import {
   auditBlockField,
@@ -58,6 +58,7 @@ export const ENGINE_ASK_TYPES: ReadonlySet<string> = new Set([
   "legacy-plan-approval-recovery", "team-handover",
   "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff",
   "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change",
+  "intent-delete",
 ]);
 
 // The questions a stage asks of its own (logged by the agent); they stay listed
@@ -417,6 +418,18 @@ function ledgerPath(projectDir: string, auditPath: string): string {
 // question was asked or shown again from, from the project: its own file, no lock.
 function questionsFilePath(projectDir: string, auditPath = auditFilePath(projectDir)): string {
   return recordFile(projectDir, auditPath, "stage-questions");
+}
+
+// The two question files kept for one record, which only that record reads. A
+// deleted record's go with it, so new work given its folder name starts clean.
+export function forgetRecordQuestions(projectDir: string, auditPath: string): void {
+  for (const path of [ledgerPath(projectDir, auditPath), questionsFilePath(projectDir, auditPath)]) {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Not there: nothing kept for it.
+    }
+  }
 }
 
 function writeQuestionsFile(projectDir: string, path: string, file: string): void {

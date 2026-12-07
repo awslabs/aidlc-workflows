@@ -90,7 +90,15 @@ import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
 import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
-import { NEXT_VALUELESS_FLAGS, nextFlagTakesFollowing, unitCommandArgv } from "./aidlc-command.ts";
+import {
+  INTENT_VERBS,
+  type IntentLifecycleVerb,
+  isIntentLifecycleVerb,
+  NEXT_VALUELESS_FLAGS,
+  nextFlagTakesFollowing,
+  unitCommandArgv,
+} from "./aidlc-command.ts";
+export { INTENT_VERBS, type IntentLifecycleVerb } from "./aidlc-command.ts";
 import { pluginCommandOnLine, projectPluginCommands } from "./aidlc-plugin-commands.ts";
 import {
   type EngineInvocation,
@@ -1798,29 +1806,11 @@ export const UTILITY_COMMANDS = [
   "resolve-env-scope", "scope-table", "stage-table", "skill-text", "upgrade",
 ] as const;
 
-export const INTENT_VERBS: ReadonlySet<string> = new Set([
-  "list",
-  "switch",
-  "create",
-  "archive",
-  "unarchive",
-  "add-repo",
-  "remove-repo",
-  "set-repos",
-  "add-checkout",
-  "remove-checkout",
-]);
-
 export const SPACE_VERBS: ReadonlySet<string> = new Set([
   "list",
   "switch",
   "create",
 ]);
-
-// The two intent lifecycle verbs that retire and revive a record without
-// touching its files: `archive` moves an in-flight or completed intent to the
-// `archived` status, `unarchive` brings it back to the status it had.
-export type IntentLifecycleVerb = "archive" | "unarchive";
 
 // The verbs that change where a piece of work's code is, by name: `add-repo`
 // and `remove-repo` one of its sibling repos, `set-repos` the whole set (an
@@ -1841,21 +1831,21 @@ export type WorkspaceCommand =
   | { kind: "create-intent"; noun: "intent"; rest: string[] }
   // `rest` carries the verb's trailing flags (`--reason <text>`) through to the
   // utility argv verbatim, the same way `create-intent` forwards its args.
-  | { kind: IntentLifecycleVerb; noun: "intent"; name: string; rest: string[] }
+  | { kind: IntentLifecycleVerb | "delete"; noun: "intent"; name: string; rest: string[] }
   | { kind: IntentRepoVerb; noun: "intent"; name: string; rest: string[] }
   | { kind: "help"; noun: WorkspaceNoun }
   | {
       kind: "error";
       noun: WorkspaceNoun;
       code: "missing-name" | "unexpected-arguments";
-      verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | IntentRepoVerb;
+      verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | IntentRepoVerb;
       message: string;
     }
   | { kind: "not-workspace" };
 
 function missingWorkspaceName(
   noun: WorkspaceNoun,
-  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | IntentRepoVerb,
+  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | IntentRepoVerb,
 ): WorkspaceCommand {
   const usage = verb === "space-create"
     ? "space-create <name>"
@@ -1889,10 +1879,6 @@ function unexpectedWorkspaceArguments(
 
 export function isWorkspaceNoun(token: string | undefined): token is WorkspaceNoun {
   return (WORKSPACE_NOUNS as readonly (string | undefined)[]).includes(token);
-}
-
-function isIntentLifecycleVerb(token: string | undefined): token is IntentLifecycleVerb {
-  return token === "archive" || token === "unarchive";
 }
 
 function isIntentRepoVerb(token: string | undefined): token is IntentRepoVerb {
@@ -1953,7 +1939,7 @@ export function parseWorkspaceCommand(tokens: readonly string[]): WorkspaceComma
     if (verbOrName === "create") {
       return { kind: "create-intent", noun, rest: tokens.slice(2) };
     }
-    if (isIntentLifecycleVerb(verbOrName) || isIntentRepoVerb(verbOrName)) {
+    if (isIntentLifecycleVerb(verbOrName) || verbOrName === "delete" || isIntentRepoVerb(verbOrName)) {
       const name = tokens[2];
       if (name === undefined || (name.startsWith("--") && !(verbOrName === "set-repos" && name === "--all"))) {
         return missingWorkspaceName(noun, verbOrName);
@@ -2005,6 +1991,7 @@ export function workspaceCommandUtilityArgv(
     }
     case "archive":
     case "unarchive":
+    case "delete":
     case "add-repo":
     case "remove-repo":
     case "set-repos":
@@ -2491,8 +2478,9 @@ export function classifyTerminalCommand(argv: string[], projectDir?: string, ses
     // Intent creation mutates workflow state and must remain on the normal
     // engine/conductor/shell path. In particular, Kiro's prompt interceptor has
     // no session_id, while the shell PostToolUse event does; executing creation
-    // off-band would make exact session ownership impossible.
-    if (workspaceCommand.kind === "create-intent") return null;
+    // off-band would make exact session ownership impossible. A delete waits
+    // for the engine's one question, which no seam can ask.
+    if (workspaceCommand.kind === "create-intent" || workspaceCommand.kind === "delete") return null;
     // A switch is terminal only when it is exactly a record's name: words after
     // the name are the agent's to read (the engine hands them over with the
     // switch), and a name that is no record goes to the agent with the noun's
@@ -12062,7 +12050,7 @@ export function blockingSensorOverrideReport(slug: string, result: "awaiting-app
     `--override-blocking-sensors --user-input "${BLOCKING_SENSOR_OVERRIDE_CHOICE}"`;
 }
 
-const GATE_RESOLUTION_EVENTS = new Set([
+export const GATE_RESOLUTION_EVENTS = new Set([
   "GATE_APPROVED",
   "GATE_REJECTED",
   "QUESTION_ANSWERED",

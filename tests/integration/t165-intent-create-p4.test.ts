@@ -17,6 +17,7 @@
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -28,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import {
   seededRecordDir,
   cleanupTestProject,
@@ -56,6 +57,7 @@ import {
   boltName,
   idSuffix,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 
 const BUN = process.execPath;
 // Every case here spawns several dist tools in sequence; under a parallel tier
@@ -1441,6 +1443,483 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(direct.exitCode).not.toBe(0);
     expect(`${direct.stdout}${direct.stderr}`).toContain("Workflow is Archived");
     expect(stateStatus(only)).toBe("Archived");
+  });
+});
+
+// ============================================================
+// intent delete: archived work taken out of the project, in one step. These
+// cases pin what is on disk, in the list, in git and in the audit; the words a
+// person reads are pinned where they are decided.
+// ============================================================
+describe("t165 intent delete", () => {
+  const recordPath = (dir: string): string => join(intentsDir(proj), dir);
+  const rowOf = (dir: string) => readIntentRegistry(proj).find((e) => e.dirName === dir);
+  const git = (...args: string[]): { status: number; stdout: string } => {
+    const r = Bun.spawnSync({ cmd: ["git", "-C", proj, ...args], stdout: "pipe", stderr: "pipe" });
+    return { status: r.exitCode, stdout: r.stdout.toString() };
+  };
+  // The project's own repository, with every record committed: the way back is git.
+  // Only aidlc/ once a Bolt checkout sits in the project, which git must not take in.
+  function commitAll(message: string, paths: string[] = ["-A"]): void {
+    if (!existsSync(join(proj, ".git"))) {
+      expect(git("init", "-q", "-b", "main").status).toBe(0);
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "t");
+    }
+    git("add", ...paths);
+    expect(git("commit", "-q", "--allow-empty", "-m", message).status).toBe(0);
+  }
+  function createTwo(): { a: string; b: string } {
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
+    const a = activeIntent(proj) as string;
+    expect(util(["intent-create", "--scope", "feature", "--label", "second feature"]).status).toBe(0);
+    const b = activeIntent(proj) as string;
+    return { a, b };
+  }
+  // Every file under a folder with its bytes, so "nothing changed" is exact; the
+  // audit trail, where a refusal is recorded, is left out.
+  function snapshot(dir: string): Record<string, string> {
+    const files: Record<string, string> = {};
+    for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+      if (name === "audit" || name.startsWith(`audit${sep}`) || name.startsWith("audit/")) continue;
+      const path = join(dir, name);
+      try {
+        files[name] = readFileSync(path, "utf-8");
+      } catch {
+        files[name] = "<dir>";
+      }
+    }
+    return files;
+  }
+  const listedDirs = (): string[] =>
+    JSON.parse(util(["intent", "--json"]).stdout.trim()).intents.map((i: { dirName: string | null }) => i.dirName);
+
+  test("archived work git holds goes in one step: its folder, its row and its place in every list; other work stays", () => {
+    const { a, b } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    const otherRow = rowOf(b);
+    const otherFiles = snapshot(recordPath(b));
+    const deleted = util(["intent", "delete", a]);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+    expect(rowOf(a)).toBeUndefined();
+    expect(listedDirs()).not.toContain(a);
+    expect(util(["intent", "list", "--all"]).stdout).not.toContain(a);
+    expect(rowOf(b)).toEqual(otherRow);
+    expect(snapshot(recordPath(b))).toEqual(otherFiles);
+    expect(activeIntent(proj)).toBe(b);
+    // Git still has it: the deletion is the person's to commit.
+    expect(git("ls-tree", "-r", "--name-only", "HEAD", "--", `aidlc/spaces/default/intents/${a}`).stdout).not.toBe("");
+  });
+
+  test("the deletion is recorded in the space's own audit, never in the folder it deletes", () => {
+    const { a, b } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    const uuid = rowOf(a)?.uuid ?? "";
+    const spaceAudit = join(intentsDir(proj), "audit");
+    const spaceRows = (): string =>
+      existsSync(spaceAudit)
+        ? readdirSync(spaceAudit).filter((n) => n.endsWith(".md")).map((n) => readFileSync(join(spaceAudit, n), "utf-8")).join("\n")
+        : "";
+    const before = spaceRows();
+    expect(before).not.toContain(uuid);
+    const otherBefore = readIntentAudit(proj, b);
+    expect(util(["intent", "delete", a]).status).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+    // One new INTENT_DELETED block in the space's own shard naming the work and
+    // its id; the other work's trail is untouched.
+    const after = spaceRows();
+    expect(after.startsWith(before)).toBe(true);
+    const added = after.slice(before.length);
+    expect(added).toContain("INTENT_DELETED");
+    expect(added).toContain(a);
+    expect(added).toContain(uuid);
+    expect(readIntentAudit(proj, b)).toBe(otherBefore);
+  });
+
+  test("work not archived is refused, even with a yes, and nothing changes", () => {
+    const { a, b } = createTwo();
+    const statePath = join(recordPath(a), "aidlc-state.md");
+    writeFileSync(statePath, setField(readFileSync(statePath, "utf-8"), "Status", "Completed"), "utf-8");
+    expect(updateIntentStatus(proj, a, "complete")).toBe(true);
+    commitAll("work so far");
+    for (const dir of [a, b]) {
+      const row = rowOf(dir);
+      const files = snapshot(recordPath(dir));
+      for (const argv of [["intent", "delete", dir], ["intent", "delete", dir, "--yes"]]) {
+        const refused = util(argv);
+        expect(refused.status).not.toBe(0);
+        // Refused as work that is not archived, not as an unknown name.
+        expect(refused.out).not.toContain("Unknown intent");
+        expect(rowOf(dir)).toEqual(row);
+        expect(snapshot(recordPath(dir))).toEqual(files);
+      }
+    }
+  });
+
+  test("a row whose folder is already gone is finished: the row goes", () => {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    // Taken out of the list's folder by hand, kept inside the test project.
+    mkdirSync(join(proj, "taken-out"));
+    renameSync(recordPath(a), join(proj, "taken-out", a));
+    expect(rowOf(a)?.status).toBe("archived");
+    const finished = util(["intent", "delete", a]);
+    expect(finished.status, finished.out).toBe(0);
+    expect(rowOf(a)).toBeUndefined();
+    expect(util(["intent"]).stdout).not.toContain("hidden");
+  });
+
+  test("a folder no list row and no deletion names is left where it is", () => {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    const rows = readIntentRegistry(proj).filter((e) => e.dirName !== a);
+    writeFileSync(join(intentsDir(proj), "intents.json"), `${JSON.stringify(rows, null, 2)}\n`);
+    const files = snapshot(recordPath(a));
+    util(["intent", "delete", a]);
+    util(["intent", "delete", a, "--yes"]);
+    // Only a folder a deletion row names is ever taken; this one is someone's own.
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  // POSIX only: a folder without write permission is how a stop part way is made
+  // here (Windows has no such bit; its held-file stop is the windows= run's own).
+  const canMakeAStop = process.platform !== "win32" && process.getuid?.() !== 0;
+  test.skipIf(!canMakeAStop)("a deletion stopped part way is finished by deleting again", () => {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    const held = join(recordPath(a), "held");
+    mkdirSync(held);
+    writeFileSync(join(held, "notes.md"), "kept until the folder can be written again\n");
+    commitAll("work so far");
+    chmodSync(held, 0o555);
+    try {
+      expect(util(["intent", "delete", a]).status).not.toBe(0);
+      expect(existsSync(join(held, "notes.md"))).toBe(true);
+    } finally {
+      chmodSync(held, 0o755);
+    }
+    const finished = util(["intent", "delete", a]);
+    expect(finished.status, finished.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+    expect(rowOf(a)).toBeUndefined();
+    expect(listedDirs()).not.toContain(a);
+  });
+
+  test("a link or junction inside the work is taken away and never followed", () => {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    const outside = join(proj, "kept-outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "theirs.txt"), "the person's own file\n");
+    symlinkSync(outside, join(recordPath(a), "linked"), process.platform === "win32" ? "junction" : "dir");
+    commitAll("work so far");
+    const deleted = util(["intent", "delete", a, "--yes"]);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+    expect(readFileSync(join(outside, "theirs.txt"), "utf-8")).toBe("the person's own file\n");
+  });
+
+  // The engine's entry step for the typed line: what it hands the agent.
+  const entryStep = (line: string[]): { kind: string; message?: string } => JSON.parse(next(line).stdout.trim());
+  const runStep = (dir: string, tail = ""): RegExp =>
+    new RegExp(`Run \`[^\`]*intent delete ${dir}${tail}\``);
+
+  test("a typed --yes asks nothing, even when deleting loses work git does not have", () => {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+    const step = entryStep(["intent", "delete", a, "--yes"]);
+    expect(step.kind).toBe("print");
+    expect(step.message ?? "").toMatch(runStep(a, " --yes"));
+    const deleted = util(["intent", "delete", a, "--yes"]);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("archive then delete with no commit between asks nothing when its documents are committed", () => {
+    const { a } = createTwo();
+    commitAll("work so far");
+    // The archive's own writes (its state and its audit) are what is uncommitted.
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    const step = entryStep(["intent", "delete", a]);
+    expect(step.kind).toBe("print");
+    expect(step.message ?? "").toMatch(runStep(a));
+    const deleted = util(["intent", "delete", a]);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("words after the name reach the agent, and nothing is deleted", () => {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    const row = rowOf(a);
+    const files = snapshot(recordPath(a));
+    const step = entryStep(["intent", "delete", a, "and", "the", "old", "one", "too"]);
+    expect(step.kind).not.toBe("ask");
+    expect(step.message ?? "").toContain("and the old one too");
+    expect(step.message ?? "").not.toMatch(runStep(a));
+    expect(rowOf(a)).toEqual(row);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  describe("what the person reads", () => {
+    const question = (dir: string): { kind: string; question?: string; ask_type?: string; choices?: { label: string; detail?: string; command?: string }[] } =>
+      JSON.parse(next(["intent", "delete", dir]).stdout.trim());
+
+    test("the result says what went and which commit still has it", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      const head = git("rev-parse", "--short=7", "HEAD").stdout.trim();
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(
+        "Deleted `first-spike`: its files and its place in your list of work are gone from this project.\n" +
+          `The commit \`${head}\` still has it, as it was when that commit was made.\n`,
+      );
+    });
+
+    test("approvals or answers since the commit are said to be missing from it", () => {
+      const { a } = createTwo();
+      commitAll("work so far");
+      appendAuditEntry("GATE_APPROVED", { Stage: "requirements-analysis" }, proj, a);
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("as it was when that commit was made, without what you approved or answered after.");
+    });
+
+    test("setting it aside after the commit is no approval or answer the commit lacks", () => {
+      const { a } = createTwo();
+      commitAll("work so far");
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("as it was when that commit was made.");
+      expect(deleted.stdout).not.toContain("without what you approved or answered after");
+    });
+
+    test("work not set aside is refused with the archive step", () => {
+      const { b } = createTwo();
+      const refused = util(["intent", "delete", b]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).toContain(
+        "`second-feature` is still in your list of work (in progress), so nothing was deleted. Only work you have set aside can be deleted: set it aside first (`/aidlc intent archive second-feature`), then delete it again.",
+      );
+    });
+
+    test("the question shows what would be lost, and its yes comes back bound to it", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "requirements.md"), "never committed\n");
+      writeFileSync(join(recordPath(a), "notes.md"), "never committed either\n");
+      const ask = question(a);
+      expect(ask.kind).toBe("ask");
+      expect(ask.ask_type).toBe("intent-delete");
+      expect(ask.question).toBe(
+        "Nothing is deleted yet: `first-spike` has work that is not saved in git (`notes.md` and 1 more file), and deleting it loses that work for good. " +
+          "To keep a way back, commit it first (or ask me to), then delete it again.",
+      );
+      expect(ask.choices?.map((c) => [c.label, c.detail])).toEqual([
+        ["Delete it", "Deletes `first-spike` now, with what is said above."],
+        ["Not now", "Nothing is deleted; `first-spike` stays set aside."],
+      ]);
+      expect(ask.choices?.[1].command).toBeUndefined();
+      const yes = ask.choices?.[0].command ?? "";
+      expect(yes).toMatch(/--expect-shown \S+$/);
+      const shown = yes.split(" ").at(-1) as string;
+      const step = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown]).stdout.trim());
+      expect(step.kind).toBe("print");
+      expect(step.message).toMatch(runStep(a, ` --expect-shown ${shown}`));
+      const deleted = util(["intent", "delete", a, "--expect-shown", shown]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("That commit does not have your latest `notes.md` and 1 more file, so those are gone.");
+    });
+
+    test("one file the commit lacks is said to be gone in the singular", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "notes.md"), "never committed\n");
+      const deleted = util(["intent", "delete", a, "--yes"]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("That commit does not have your latest `notes.md`, so it is gone.\n");
+    });
+
+    test("a changed fact is said before the question is asked again", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "requirements.md"), "first words\n");
+      const shown = (question(a).choices?.[0].command ?? "").split(" ").at(-1) as string;
+      writeFileSync(join(recordPath(a), "requirements.md"), "other words, longer than before\n");
+      const refused = util(["intent", "delete", a, "--expect-shown", shown]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).toContain("Nothing was deleted: `first-spike` changed since you were asked (`requirements.md` changed), so I checked it again.");
+      const again = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown]).stdout.trim());
+      expect(again.kind).toBe("ask");
+      expect(again.question).toStartWith("Nothing was deleted: `first-spike` changed since you were asked (`requirements.md` changed), so I checked it again.\n\nNothing is deleted yet: ");
+      expect(existsSync(recordPath(a))).toBe(true);
+    });
+
+    test("run directly, it shows the question and deletes nothing", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      writeFileSync(join(recordPath(a), "requirements.md"), "never committed\n");
+      const asked = util(["intent", "delete", a]);
+      expect(asked.status).not.toBe(0);
+      expect(asked.out).toContain("Nothing is deleted yet: `first-spike` has work that is not saved in git (`requirements.md`)");
+      expect(asked.out).not.toContain("--yes");
+      expect(existsSync(recordPath(a))).toBe(true);
+    });
+
+    test("work never in git is said to be gone for good", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const ask = question(a);
+      expect(ask.question).toBe("Nothing is deleted yet: this project is not in git, so deleting `first-spike` loses it for good.");
+      const deleted = util(["intent", "delete", a, "--yes"]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toContain("It was not in git, so it cannot be brought back.");
+    });
+
+    test("only its place in the list was left: that is said", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      mkdirSync(join(proj, "taken-out"));
+      renameSync(recordPath(a), join(proj, "taken-out", a));
+      const finished = util(["intent", "delete", a]);
+      expect(finished.status, finished.out).toBe(0);
+      expect(finished.stdout).toStartWith("`first-spike` was already gone from this project, so only its place in your list was left; that is gone now too.\n");
+    });
+  });
+
+  describe("Bolts", () => {
+    const WT = (args: string[]): Run => {
+      const r = Bun.spawnSync({ cmd: [BUN, WORKTREE, ...args, "--project-dir", proj], cwd: proj, stdout: "pipe", stderr: "pipe" });
+      const stdout = r.stdout.toString();
+      return { status: r.exitCode, stdout, out: `${stdout}${r.stderr.toString()}` };
+    };
+    // One piece of work at Construction with a live Bolt, in the project's own repository.
+    function workWithBolt(slug: string): { dir: string; id8: string; worktree: string } {
+      expect(util(["intent-create", "--scope", "feature", "--label", "bolt work"]).status).toBe(0);
+      const dir = activeIntent(proj) as string;
+      writeFileSync(join(recordPath(dir), "aidlc-state.md"), readFileSync(join(FIXTURES_DIR, "state-construction.md"), "utf-8"));
+      commitAll("work so far");
+      expect(git("branch", "their-own").status).toBe(0);
+      const created = WT(["create", "--slug", slug, "--base", "main"]);
+      expect(created.status, created.out).toBe(0);
+      const id8 = idSuffix(rowOf(dir)?.uuid ?? "");
+      const worktree = join(proj, ".aidlc", "worktrees", boltName(id8, slug));
+      expect(existsSync(worktree)).toBe(true);
+      return { dir, id8, worktree };
+    }
+    const parkedRefs = (id8: string): string =>
+      git("for-each-ref", "--format=%(refname)", `refs/aidlc/parked/${id8}/`).stdout.trim();
+
+    test("code a Bolt holds in no branch of theirs waits for their yes; with it the Bolt's folder, branch and code go, and their branch stays", () => {
+      const { dir, id8, worktree } = workWithBolt("api");
+      writeFileSync(join(worktree, "api.txt"), "the Bolt's own code\n");
+      const add = Bun.spawnSync({ cmd: ["git", "-C", worktree, "add", "api.txt"] });
+      expect(add.exitCode).toBe(0);
+      const commit = Bun.spawnSync({ cmd: ["git", "-C", worktree, "commit", "-q", "-m", "bolt code"] });
+      expect(commit.exitCode).toBe(0);
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      // Without their yes nothing goes, and the command says it did not run.
+      const asked = util(["intent", "delete", dir]);
+      expect(asked.status).not.toBe(0);
+      expect(existsSync(worktree)).toBe(true);
+      expect(existsSync(recordPath(dir))).toBe(true);
+      expect(parkedRefs(id8)).toBe("");
+      const deleted = util(["intent", "delete", dir, "--yes"]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(existsSync(worktree)).toBe(false);
+      expect(existsSync(recordPath(dir))).toBe(false);
+      expect(git("branch", "--list", boltName(id8, "api")).stdout.trim()).toBe("");
+      expect(parkedRefs(id8)).toBe("");
+      expect(git("branch", "--list", "their-own").stdout.trim()).not.toBe("");
+      expect(deleted.stdout).toContain("The code it was building for `api` is gone too; bringing `bolt-work` back does not bring that code back.");
+    });
+
+    test("a Bolt in the work's own repository whose code they saved on a branch there is not asked about", () => {
+      const app = join(proj, "app");
+      const inApp = (...args: string[]): { status: number; stdout: string } => {
+        const r = Bun.spawnSync({ cmd: ["git", "-C", app, ...args], stdout: "pipe", stderr: "pipe" });
+        return { status: r.exitCode, stdout: r.stdout.toString() };
+      };
+      mkdirSync(app);
+      expect(inApp("init", "-q", "-b", "main").status).toBe(0);
+      inApp("config", "user.email", "t@t");
+      inApp("config", "user.name", "t");
+      expect(inApp("commit", "-q", "--allow-empty", "-m", "start").status).toBe(0);
+      expect(util(["intent-create", "--scope", "feature", "--label", "app work", "--repos", "app"]).status).toBe(0);
+      const dir = activeIntent(proj) as string;
+      writeFileSync(join(recordPath(dir), "aidlc-state.md"), readFileSync(join(FIXTURES_DIR, "state-construction.md"), "utf-8"));
+      commitAll("work so far", ["-A", "aidlc"]);
+      const created = WT(["create", "--slug", "api", "--base", "main", "--repo", "app"]);
+      expect(created.status, created.out).toBe(0);
+      const id8 = idSuffix(rowOf(dir)?.uuid ?? "");
+      const worktree = join(proj, ".aidlc", "worktrees", boltName(id8, "api"));
+      writeFileSync(join(worktree, "api.txt"), "the Bolt's own code\n");
+      expect(Bun.spawnSync({ cmd: ["git", "-C", worktree, "add", "api.txt"] }).exitCode).toBe(0);
+      expect(Bun.spawnSync({ cmd: ["git", "-C", worktree, "commit", "-q", "-m", "bolt code"] }).exitCode).toBe(0);
+      // Saved on a branch of theirs, as the question would advise.
+      expect(inApp("branch", "their-own", boltName(id8, "api")).status).toBe(0);
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      const deleted = util(["intent", "delete", dir]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).not.toContain("is gone too");
+      expect(existsSync(worktree)).toBe(false);
+      expect(inApp("branch", "--list", "their-own").stdout.trim()).not.toBe("");
+    });
+
+    test("code on no branch for two or three Bolts: the question names every one of them", () => {
+      const { dir, worktree } = workWithBolt("api");
+      const withCode = (path: string): void => {
+        writeFileSync(join(path, "code.txt"), "the Bolt's own code\n");
+        expect(Bun.spawnSync({ cmd: ["git", "-C", path, "add", "code.txt"] }).exitCode).toBe(0);
+        expect(Bun.spawnSync({ cmd: ["git", "-C", path, "commit", "-q", "-m", "bolt code"] }).exitCode).toBe(0);
+      };
+      withCode(worktree);
+      const id8 = idSuffix(rowOf(dir)?.uuid ?? "");
+      expect(WT(["create", "--slug", "web", "--base", "main"]).status).toBe(0);
+      withCode(join(proj, ".aidlc", "worktrees", boltName(id8, "web")));
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      const two = util(["intent", "delete", dir]);
+      expect(two.status).not.toBe(0);
+      expect(two.out).toContain("the code `bolt-work` was building for `api` and `web` is on no branch of yours, so deleting it loses that code for good.");
+      expect(util(["intent", "unarchive", dir]).status).toBe(0);
+      expect(WT(["create", "--slug", "jobs", "--base", "main"]).status).toBe(0);
+      withCode(join(proj, ".aidlc", "worktrees", boltName(id8, "jobs")));
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      const three = util(["intent", "delete", dir]);
+      expect(three.status).not.toBe(0);
+      expect(three.out).toContain("the code `bolt-work` was building for `api`, `jobs` and `web` is on no branch of yours, so deleting it loses that code for good.");
+    });
+
+    test("a try whose code a branch of theirs already has leaves no parked ref", () => {
+      const { dir, id8, worktree } = workWithBolt("web");
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      const deleted = util(["intent", "delete", dir]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(existsSync(worktree)).toBe(false);
+      expect(git("branch", "--list", boltName(id8, "web")).stdout.trim()).toBe("");
+      expect(parkedRefs(id8)).toBe("");
+    });
   });
 });
 

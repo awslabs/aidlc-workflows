@@ -135,6 +135,11 @@ describe("classifyTerminalCommand() — workspace verbs (leading token only)", (
     });
   });
 
+  test("intent delete is never run at the prompt seam, with or without its yes: the engine asks first", () => {
+    expect(classifyTerminalCommand(["intent", "delete", "x"])).toBeNull();
+    expect(classifyTerminalCommand(["intent", "delete", "x", "--yes"])).toBeNull();
+  });
+
   test("a --json following a leading verb is preserved as workspace list argv", () => {
     // --json is meaningful on list forms, so the classifier carries it as the
     // utility tail rather than dropping it or treating it as a switch target.

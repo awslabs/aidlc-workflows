@@ -331,6 +331,15 @@ describe("t242 state-transition ownership guard", () => {
       ],
       ["aidlc intent archive other-intent", "aidlc intent archive"],
       [
+        "bun .claude/tools/aidlc-utility.ts intent delete other-intent",
+        "aidlc-utility.ts intent delete",
+      ],
+      [
+        "bun .claude/tools/aidlc.ts intent delete other-intent --yes",
+        "aidlc.ts intent delete",
+      ],
+      ["aidlc intent delete other-intent", "aidlc intent delete"],
+      [
         "bun .claude/tools/aidlc.ts space create other-space",
         "aidlc.ts space create",
       ],

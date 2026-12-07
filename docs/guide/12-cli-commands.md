@@ -36,6 +36,7 @@ diagnostic and lifecycle routes.
 | `/aidlc team-board [--snapshot] [--space <name>] [--intent <name>]` | Read-only Team Construction board (Unit progress, claims, merge readiness) |
 | `/aidlc intent [name]` | List intents in the active space (`--all` includes archived), or switch to an existing intent |
 | `/aidlc intent archive <name>` | Retire an in-flight or completed intent without deleting its record; `unarchive <name>` brings it back |
+| `/aidlc intent delete <name>` | Delete archived work: its files and its place in your list go, and it says whether git can bring it back |
 | `/aidlc intent add-repo <name> [--path <folder>] [--url <address>]` | Add a repo to the active piece of work at any stage, from where `repos.json` puts it or the folder you name, cloning it first when it is not here yet; `remove-repo <name>` takes one out (the last one only when the work goes back to the workspace folder: a git submodule of the project at any stage, any other repo before Construction) |
 | `/aidlc intent set-repos <name,...>` | Set exactly which sibling repos the active piece of work covers; `--all` keeps every recorded repo |
 | `/aidlc intent add-checkout <path>` | Have the review cover code kept in a worktree in the harness folder or outside the project; `remove-checkout <path>` takes it out |
@@ -421,6 +422,27 @@ recorded. Only `archive` records a reason; a `--reason` given to `unarchive` is
 not recorded, and the output says so. It does not move the cursor; switch to
 the revived intent with `/aidlc intent <name>` when you want to continue it.
 
+
+### `/aidlc intent delete <name>`: take archived work out of your project
+
+- Only work you have set aside can be deleted. Set finished work, or work in
+  progress, aside first (`/aidlc intent archive <name>`), then delete it.
+- Work in another space: switch to that space first (`/aidlc space <name>`).
+- Its files and its place in your list go, with the code its Bolts were
+  building. A restored copy of that code stays. Documents you added for that
+  work alone stay in your project.
+- It asks one question first when deleting it would lose work you could still
+  save in git, when git has none of it or cannot be checked, when a Bolt holds
+  code no branch of yours has, when the team's plan cannot be marked closed, or
+  when your build of a team's Unit still has the Unit taken. Typing `--yes`
+  after the name skips the question.
+- It tells you which commit still has it and what that commit lacks.
+- Team work goes from your copy only, until you commit and push. When your
+  build of a team's Unit still has the Unit taken, deleting it hands the Unit
+  back to the team.
+- If it stops part way, delete it again.
+- `delete` is a reserved name: no new piece of work or space can be named that.
+- The deletion is written in the space's own audit as `INTENT_DELETED`.
 
 ### `/aidlc intent add-repo <name>`: add a sibling repo to work already under way
 
