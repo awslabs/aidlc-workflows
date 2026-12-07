@@ -550,7 +550,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(first.status, first.out).toBe(0);
     const note = said(first.out).agent_note ?? "";
     expect(note).toContain(`If their message ${id} also leaves the later stages' questions to you`);
-    expect(note).toContain("--question-kind answer-mode");
+    expect(note).not.toContain("--question-kind answer-mode");
     expect(note).toContain(`--details 'Choose for me' --on-instruction --message ${id}`);
     const recorded = chooseForMe(p, id);
     expect(recorded.status, recorded.out).toBe(0);
@@ -560,6 +560,33 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     const again = leftToAgent(p, ["--message", latestId(p)]);
     expect(again.status, again.out).toBe(0);
     expect(said(again.out).agent_note ?? "").not.toContain("Choose for me");
+  });
+
+  // A live opencode run: the agent recorded Guide me on the person's words for
+  // the later stages too, then of the two commands the hand-off gave it ran
+  // only the answer, with no mode question open, and no way was recorded. The
+  // hand-off gives that one command, and it records the way by itself.
+  test("recorded as Guide me on their words, the one command the hand-off gives records Choose for me", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    const guide = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", id]);
+    expect(guide.status, guide.out).toBe(0);
+    askQuestions(p);
+    const left = leftToAgent(p, ["--message", id]);
+    expect(left.status, left.out).toBe(0);
+    expect(said(left.out).agent_note ?? "").not.toContain("--question-kind answer-mode");
+    const only = log(p, ["answer", "--stage", STAGE, "--details", "Choose for me", "--on-instruction", "--message", id]);
+    expect(only.status, only.out).toBe(0);
+    expect(said(only.out).agent_note ?? "").toContain("Recorded: Choose for me");
+    twoDecisionsLater(p);
+    askQuestions(p);
+    const later = leftToAgent(p, []);
+    expect(later.status, later.out).toBe(0);
+    const row = answers(p).at(-1)!;
+    expect(fieldOf(row, "Message Id")).toBe(id);
+    expect(fieldOf(row, "Person Reply")).toBe(STANDING);
   });
 
   test("a one-stage wording records no way: two decisions later its message is spent, as before", () => {
