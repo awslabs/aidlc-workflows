@@ -413,6 +413,20 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(answers(p)).toHaveLength(before);
   });
 
+  // The engine's own questions are known by their owners, which also read a
+  // row logged without its Question Kind by the choices it offers.
+  test("an engine question logged without its kind is known by its choices: still not reached", () => {
+    for (const options of ["Accept assumptions,Convert to follow-up questions", "Nothing to add,Add a note"]) {
+      const p = project();
+      standingRun(p);
+      const before = answers(p).length;
+      expect(log(p, ["decision", "--stage", STAGE, "--decision", "One more question", "--options", options]).status).toBe(0);
+      const r = leftToAgent(p, []);
+      expect(r.status, r.out).not.toBe(0);
+      expect(answers(p)).toHaveLength(before);
+    }
+  });
+
   test("switching back is recorded on the words that asked for it, never on the earlier Choose for me", () => {
     const p = project();
     const id = standingRun(p);
