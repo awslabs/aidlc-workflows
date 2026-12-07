@@ -51,6 +51,7 @@ import {
   auditBlockField,
   findStageBySlug,
   latestMainWorkflowStageRunFloorForProject,
+  noteEngineAskMark,
   personsGateReply,
   readAuditShardEvents,
   readProtectedResponse,
@@ -910,6 +911,101 @@ describe("an answer to the routing question is no answer to the stage's own ques
     const later = next(proj) as Emitted & { kept_replies?: { replies: string[] } };
     expect(later.kind, JSON.stringify(later)).toBe("run-stage");
     expect(later.kept_replies?.replies ?? []).not.toContain("2");
+  });
+});
+
+// After an update the chat's start puts AI-DLC's own question to the chat, whether to commit its updated files, and
+// notes it there (the update-commit-asked mark); the agent asks it in its answer to the chat's first message. Live
+// on Claude Code, opencode and Copilot the person's "yes, commit them" was then joined into their answer to the
+// stage's questions. Through every harness's hook the reply is that question's: no question beneath takes it unless
+// the agent names it, and the refusal that leaves it out names it.
+describe("a reply to the update's question is that question's", () => {
+  const updateAsked = (proj: string) => noteEngineAskMark(proj, `update-commit-asked-${SESSION}.json`);
+  const latestTurn = (proj: string): string =>
+    readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1)?.block ?? "";
+  const stageAnswers = (proj: string) => readAuditShardEvents(proj).filter((row) => row.event === "QUESTION_ANSWERED");
+
+  // Requirements Analysis under way with its questions written, Guard Policy off.
+  function questionsProject(): string {
+    const proj = createOrchestrationTestProject();
+    created.push(proj);
+    writeFileSync(seededStateFile(proj), readFileSync(join(FIXTURES_DIR, "state-mid-inception.md"), "utf-8")
+      .replace("- **Change Control**: strict (from scope bugfix)", "- **Guard Policy**: off (from scope bugfix)"), "utf-8");
+    const dir = join(seededRecordDir(proj), "inception", "requirements-analysis");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "requirements-analysis-questions.md"),
+      "# Requirements Questions\n\n## Question 1\n\nShould done tasks show a tick?\n\n[Answer]:\n", "utf-8");
+    expect(next(proj).kind).toBe("run-stage");
+    return proj;
+  }
+
+  function stageLog(proj: string, args: string[]): { code: number; out: string } {
+    const ran = spawnSync(BUN, [LOG, ...args, "--stage", "requirements-analysis", "--project-dir", proj], {
+      cwd: proj,
+      env: { ...env(proj), AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    return { code: ran.status ?? -1, out: `${ran.stdout ?? ""}${ran.stderr ?? ""}` };
+  }
+  const askAnswerMode = (proj: string) =>
+    expect(stageLog(proj, ["decision", "--decision", "How would you like to answer the questions?", "--options",
+      "Guide me,I'll edit the file,Chat"]).code).toBe(0);
+
+  for (const harness of ["claude", "kiro", "kiro-ide", "codex"] as const) {
+    test(`${harness}: the yes to the update's question is not joined into the stage's next answer row`, () => {
+      const proj = questionsProject();
+      updateAsked(proj);
+      say(proj, harness === "codex" ? "$aidlc" : "/aidlc", harness, SESSION, "t1");
+      askAnswerMode(proj);
+      say(proj, "yes, commit them", harness, SESSION, "t2");
+      expect(latestTurn(proj)).toContain("**Open Question**: update-commit");
+      say(proj, "Guide me", harness, SESSION, "t3");
+      const answered = stageLog(proj, ["answer", "--details", "Guide me"]);
+      expect(answered.code, answered.out).toBe(0);
+      expect(auditBlockField(stageAnswers(proj).at(-1)?.block ?? "", "Person Reply")).toBe("Guide me");
+    });
+  }
+
+  test("nor into the gate's approval", () => {
+    const proj = gateProject("off");
+    updateAsked(proj);
+    say(proj, "/aidlc");
+    say(proj, "yes, commit them");
+    say(proj, "Approve");
+    const approved = report(proj, "approved", ["--user-input", "Approve"]);
+    expect(approved.code, approved.out).toBe(0);
+    const rows = readAuditShardEvents(proj).filter((row) => row.event === "GATE_APPROVED");
+    expect(rows).toHaveLength(1);
+    expect(auditBlockField(rows[0].block, "Person Reply")).toBe("Approve");
+  });
+
+  test("a second /aidlc before the reply does not take the question's place", () => {
+    const proj = questionsProject();
+    updateAsked(proj);
+    say(proj, "/aidlc");
+    say(proj, "/aidlc");
+    say(proj, "yes");
+    expect(latestTurn(proj)).toContain("**Open Question**: update-commit");
+  });
+
+  // The person answered the stage's question instead: by default it is the update's reply, so the agent names it.
+  test("a stage answer sent as the reply to the update's question is recorded once the agent names it, and the refusal names it", () => {
+    const proj = questionsProject();
+    updateAsked(proj);
+    say(proj, "/aidlc");
+    askAnswerMode(proj);
+    say(proj, "Guide me");
+    const id = latestTurnMessage(proj);
+    const refused = stageLog(proj, ["answer", "--details", "Guide me"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain(`If their message ${id}`);
+    expect(refused.out).not.toContain("was a command to AIDLC");
+    expect(stageAnswers(proj)).toEqual([]);
+    const named = stageLog(proj, ["answer", "--details", "Guide me", "--message", id]);
+    expect(named.code, named.out).toBe(0);
+    expect(auditBlockField(stageAnswers(proj).at(-1)?.block ?? "", "Person Reply")).toBe("Guide me");
+    expect(auditBlockField(stageAnswers(proj).at(-1)?.block ?? "", "Message Id")).toBe(id);
   });
 });
 

@@ -23,8 +23,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
+import { keptRepliesSinceStageStart, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { readWorkspaceRepos, reposManifestPath } from "../../dist/claude/.claude/tools/aidlc-workspace-manifest.ts";
-import { FIXTURES_DIR, REPO_ROOT, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
+import { FIXTURES_DIR, REPO_ROOT, seededRecordDir, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
 import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
 import { serveReleaseFixture, writeReleaseFixture } from "../harness/release-fixture.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
@@ -387,6 +388,31 @@ describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it 
     expect(yes.status, yes.stdout + yes.stderr).toBe(0);
     expect(git(dir, ["show", "--name-only", "--format=", "HEAD"]).split("\n")).toContain(".gitattributes");
     expect(git(dir, ["status", "--porcelain", "--", ".gitattributes"])).toBe("");
+  });
+
+  // With work open at a stage's question, the reply to the update's question is that question's on the record, so
+  // the next chat is handed none of it as a reply to the stage: live, the agent read the person's yes back to them
+  // as their answer to the stage.
+  test("with work open, the reply to the update's question is on record as that question's, and the next chat is handed no word of it", () => {
+    const dir = project(earlierTree);
+    seedWorkspaceShell(dir);
+    writeFileSync(seededStateFile(dir), readFileSync(join(FIXTURES_DIR, "state-mid-inception.md"), "utf-8"));
+    const stage = join(seededRecordDir(dir), "inception", "requirements-analysis");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "requirements-analysis-questions.md"),
+      "# Requirements Questions\n\n## Question 1\n\nShould done tasks show a tick?\n\n[Answer]:\n");
+    const first = sessionStart(dir, "catch-up, work open at a question");
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    expect(first.stdout).toContain(catchUpAsked(dir));
+    for (const prompt of ["/aidlc", "yes"]) {
+      const payload = { session_id: SESSION, transcript_path: join(dir, "t.jsonl"), cwd: dir, hook_event_name: "UserPromptSubmit", prompt };
+      const said = sh(dir, hookCommand(dir, "UserPromptSubmit"), JSON.stringify(payload));
+      expect(said.status, said.stdout + said.stderr).toBe(0);
+    }
+    const reply = readAuditShardEvents(dir).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    expect(reply?.block ?? "").toContain("**Open Question**: update-commit");
+    expect(existsSync(join(seededRecordDir(dir), ".aidlc-engine", `update-commit-asked-${SESSION}.json`))).toBe(false);
+    expect(keptRepliesSinceStageStart(dir, { stage: "requirements-analysis" })).toBeNull();
   });
 
   test("unattended or on no branch, today's line and no offer; a settings file that held their words is left and named", () => {
