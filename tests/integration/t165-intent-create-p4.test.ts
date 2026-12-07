@@ -1929,6 +1929,47 @@ describe("t165 intent delete", () => {
       expect(asked.out).toMatch(/`first-spike` was deleted on \d{1,2} [A-Z][a-z]{2}\. It was not in git, so it cannot be brought back\./);
     });
 
+    test("in a clone whose history no longer has the commit the deletion recorded, the way back names one it has", () => {
+      const { a } = createTwo();
+      commitAll("work so far");
+      const base = git("rev-parse", "HEAD").stdout.trim();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("set aside");
+      const recorded = git("rev-parse", "HEAD").stdout.trim();
+      expect(util(["intent", "delete", a]).status).toBe(0);
+      commitAll("deleted");
+      // The two commits after the base squashed into one, as a squash merge leaves them.
+      expect(git("reset", "-q", "--soft", base).status).toBe(0);
+      expect(git("commit", "-q", "-m", "set aside and deleted").status).toBe(0);
+      const clone = mkdtempSync(join(tmpdir(), "t165-squashed-"));
+      expect(Bun.spawnSync({ cmd: ["git", "clone", "-q", "--no-local", proj, join(clone, "p")] }).exitCode).toBe(0);
+      const there = join(clone, "p");
+      expect(Bun.spawnSync({ cmd: ["git", "-C", there, "cat-file", "-e", `${recorded}^{commit}`] }).exitCode).not.toBe(0);
+      const asked = util(["intent", "unarchive", "first-spike"], there);
+      expect(asked.status).not.toBe(0);
+      expect(asked.out).not.toContain(recorded.slice(0, 7));
+      expect(asked.out).toContain(`The commit \`${base.slice(0, 7)}\` still has it`);
+      cleanupTestProject(clone);
+    });
+
+    test("a build of a team's Unit asked back before its folder is back is told git alone brings it back", () => {
+      const { a } = createTwo();
+      const row = rowOf(a);
+      if (!row) throw new Error("no row");
+      keepIntentEntryInRecord(proj, row);
+      writeIntentRegistry(proj, readIntentRegistry(proj));
+      commitAll("work so far");
+      const full = git("rev-parse", "HEAD").stdout.trim();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      expect(util(["intent", "delete", a, "--yes"]).status).toBe(0);
+      const asked = util(["intent", "unarchive", "first-spike"], proj, TERMINAL);
+      expect(asked.status).not.toBe(0);
+      expect(asked.out).toContain(
+        `to bring it back, run \`git checkout ${full} -- ${folderOf(a)}\` in a terminal in your project folder; it is then back in your list as that commit had it.`,
+      );
+      expect(asked.out).not.toContain("intent unarchive first-spike");
+    });
+
     test("a folder no deletion names stays out of the list, as before", () => {
       const { a } = createTwo();
       expect(util(["intent", "archive", a]).status).toBe(0);
