@@ -200,6 +200,7 @@ import {
   CONFIG_KEYS,
   latestReplyAfter,
   repliesAfter,
+  messageRetryStep,
   personsGateReply,
   settingsBesideDecision,
   personRepliedSinceGateShown,
@@ -3171,6 +3172,8 @@ function handleAnswer(args: string[]): void {
         }
       }
     }
+    // Messages sent while another engine question was on screen, which no answer here takes unless named.
+    let held: Array<{ id: string; at: string }> = [];
     // The person's own words go on the record beside the choice the agent read
     // in them, as they do at a gate: the message named, or every reply of
     // theirs in this chat that no decision has used yet (personsGateReply).
@@ -3193,6 +3196,7 @@ function handleAnswer(args: string[]): void {
       if (reply.words) fields["Person Reply"] = reply.words;
       if (reply.messageId) fields["Message Id"] = reply.messageId;
       Object.assign(fields, windowMessageIds(reply));
+      held = reply.elsewhere;
     }
     // A choice left to the agent stands on the message named, or on a reply of
     // theirs since its question opened (that question's row, on this clone's
@@ -3222,8 +3226,15 @@ function handleAnswer(args: string[]): void {
       // answer: an answer spends no reply. The command step says the turn since
       // the last decision was a command, so it is for no reply since then.
       const tail = (humanActedSinceLastAnswer(pd) ? "" : commandTurnHint(pd)) + unattendedHumanPresenceHint(pd);
+      // A message of theirs held for another question may be this answer: the agent names it, as at a gate.
+      const heldStep = instruction === undefined && held.length > 0
+        ? messageRetryStep(held, {
+          question: "this question", shown: "the question", command: "log answer",
+          why: "no new human reply has arrived for the question.",
+        }, ", sent while another question was on screen,")
+        : null;
       error(
-        keptMessageRefusal(pd) ??
+        keptMessageRefusal(pd) ?? heldStep ??
           (instruction === undefined
             ? "Cannot record this answer because no new human reply has arrived for the question. " +
               "Wait for the human to type an answer, then try again." + tail

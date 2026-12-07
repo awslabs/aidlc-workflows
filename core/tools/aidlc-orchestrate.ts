@@ -873,6 +873,7 @@ import { noteReposManifestOffered, reposManifestListsOnlyAddedWorkspace, reposMa
 import {
   builtFromAnotherMachine,
   catchUpAsk,
+  updateCommitAskedMark,
   levelDue,
   lastCommittedByThisPerson,
   findUnitBuild,
@@ -11246,6 +11247,12 @@ function updateCommitStep(projectDir: string, stateContent: string): PrintDirect
   const asked = catchUpChangedLine(AIDLC_VERSION, files, moved, true, { branch, left: own.left });
   if (asked === null) return null;
   const said = catchUpAsk({ asked, messageFile: file, update: updateCommitAbout(files.length > 0, moved), leave: own.held }, "your reply");
+  // Put to this chat: its reply is the question's own (handedEngineQuestion).
+  const handed = updateCommitAskedMark(resolveInvokingSessionId(projectDir));
+  if (handed !== null) {
+    clearEngineAskMark(projectDir, handed);
+    noteEngineAskMark(projectDir, handed);
+  }
   return turnEndingPrint(`${said.charAt(0).toUpperCase()}${said.slice(1)}`);
 }
 
