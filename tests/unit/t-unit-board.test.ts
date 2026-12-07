@@ -804,6 +804,8 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
   const STAGE_OPEN = "Current Stage:  none here: the Units left are taken or open to take (below)\n";
   const rows = (...lines: string[]): string => ["Units of fixture:", ...lines].join("\n");
   const every = (state: string): string => rows(...["refunds", "checkout-ui", "reporting"].map((unit) => `- ${unit}, ${state}`));
+  // Shared: reporting waits on refunds, which is not done yet; the others are open.
+  const sharedRows = (): string => rows(`- refunds, ${OPEN}`, `- checkout-ui, ${OPEN}`, "- reporting, waiting: waits on refunds, which is not done yet");
   const codeRepos = () => ({ "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") });
   // Teams chosen, committed and pushed, the plan not shared.
   function teamsPushed(home: ReturnType<typeof makeHome>, before?: (dir: string) => void): ReturnType<typeof makeHome> {
@@ -839,12 +841,12 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
       expect(status.out, where).toContain(STAGE_WAITS);
       const shared = run(UNIT, ["share", "--plan"], home.dir, chat);
       expect(shared.status, shared.out).toBe(0);
-      expect(String(next(home.dir, chat).narration), where).toBe(every(OPEN));
-      expect(teamBoard(home.dir), where).toContain(every(OPEN));
+      expect(String(next(home.dir, chat).narration), where).toBe(sharedRows());
+      expect(teamBoard(home.dir), where).toContain(sharedRows());
       expect(run(UTILITY, ["status"], home.dir).out, where).toContain(STAGE_OPEN);
       if (where === "the plan in a code repository") {
         expect(run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir, chat).status).toBe(0);
-        expect(teamBoard(home.dir), where).toContain(every(OPEN));
+        expect(teamBoard(home.dir), where).toContain(sharedRows());
       }
     }
   });
