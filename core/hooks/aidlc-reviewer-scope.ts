@@ -1311,7 +1311,6 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
     observe(true);
     return 0;
   }
-  // protocol: only Claude Code applies updatedInput, other hosts must keep the refusal
   const rewritten = verdict.defaulted && runtimeHarnessName(projectDir) === "claude"
     ? searchFromUnitFolder(toolName, toolInput, dispatch, scopeContext)
     : null;
