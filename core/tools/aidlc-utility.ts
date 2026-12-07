@@ -10200,10 +10200,11 @@ interface DeletionRecord {
 }
 
 // The deletions this space's own audit records, oldest first. A row arrives by
-// merge from other clones, so a carried row is read only in a row's shape.
+// merge from other clones, so a carried row is read only in a row's shape, and
+// the rows are read in the shared audit order, never by their files' names.
 function deletionRecords(pd: string, space: string): DeletionRecord[] {
   const found: DeletionRecord[] = [];
-  for (const event of readAuditShardEvents(pd, undefined, space)) {
+  for (const event of sortAttemptEvents(readAuditShardEvents(pd, undefined, space))) {
     if (event.event !== DELETION_EVENT) continue;
     if ((auditBlockField(event.block, "Space") ?? "").trim() !== space) continue;
     let row: Record<string, unknown> | null = null;
