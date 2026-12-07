@@ -113,10 +113,10 @@ function runStageAnswerMode(proj: string): AnswerMode {
   return mode;
 }
 
-function askModeQuestion(proj: string, stage: string, reply: string, extra: string[] = []): void {
+function askModeQuestion(proj: string, stage: string, reply: string, extra: string[] = [], answerOnly: string[] = []): void {
   const asked = run(LOG, ["decision", "--stage", stage, "--decision", MODE_QUESTION, "--options", MODE_OPTIONS, ...extra], proj);
   expect(asked.status, asked.stderr).toBe(0);
-  const answered = run(LOG, ["answer", "--stage", stage, "--details", reply, ...extra], proj);
+  const answered = run(LOG, ["answer", "--stage", stage, "--details", reply, ...extra, ...answerOnly], proj);
   expect(answered.status, answered.stderr).toBe(0);
 }
 
@@ -403,7 +403,7 @@ describe("Use your recommendations", () => {
   test("recorded once, later stages choose for them: the step says so, with both lines, and the start row records it", () => {
     const { proj, state } = project();
     const first = currentStage(state);
-    askModeQuestion(proj, first, "Use your recommendations");
+    askModeQuestion(proj, first, "Use your recommendations", [], ["--later-stages"]);
     const second = advance(proj, state);
     const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
     expect(next.status, next.out).toBe(0);
@@ -427,6 +427,7 @@ describe("Use your recommendations", () => {
     expect(next.status, next.out).toBe(0);
     const note = String((next.directive as Record<string, unknown>).answer_mode_note ?? "");
     expect(note).toContain("ask the person once how they want to answer them");
+    expect(note).toContain('"Use your recommendations" with --later-stages');
     expect(note).toContain("and for only this stage one of the three, each with --on-instruction --message <id>");
   });
 
@@ -435,7 +436,7 @@ describe("Use your recommendations", () => {
     const first = currentStage(state);
     Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
     Bun.spawnSync({ cmd: ["git", "config", "user.name", "Bea Web"], cwd: proj });
-    askModeQuestion(proj, first, "Use your recommendations");
+    askModeQuestion(proj, first, "Use your recommendations", [], ["--later-stages"]);
     const own = shardOf(state);
     const held = join(dirname(own), "aidlc-beahold-0123456789ab.md");
     renameSync(own, held);
@@ -455,7 +456,7 @@ describe("Use your recommendations", () => {
     Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
     Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wes Web"], cwd: proj });
     appendAuditEntry("GATE_APPROVED", { Stage: first, "Git Name": "Wes Web" }, proj);
-    askModeQuestion(proj, first, "Use your recommendations");
+    askModeQuestion(proj, first, "Use your recommendations", [], ["--later-stages"]);
     renameSync(shardOf(state), join(dirname(shardOf(state)), "aidlc-weshost-0123456789ab.md"));
     Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wren Web"], cwd: proj });
     expect(resolveStageAnswerMode(proj)).toMatchObject({ mode: null, ask: true });
