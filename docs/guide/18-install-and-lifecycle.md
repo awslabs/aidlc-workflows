@@ -1606,6 +1606,11 @@ root. When the list is in `aidlc/repos.json`, `aidlc use` and `aidlc config --pi
 to such a release say so in one line, with the way to keep the list on it:
 `git mv aidlc/repos.json repos.json` (`mv` for a list git does not track).
 
+If you pin a project to a release that can't carry on work already in it,
+because that work was set up with a newer AI-DLC, the pin still goes through,
+and `aidlc config --pin` tells you so and how to take the pin off again
+(`aidlc config --unpin`).
+
 Releases before 2.8.0 have no native release, so `aidlc use` and
 `aidlc config --pin` cannot select them; they stop with `No published native
 release is available yet`. A copied project goes back with the earlier

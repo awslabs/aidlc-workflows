@@ -69,7 +69,7 @@ import { _resetSettingsCacheForTests } from "../../core/tools/aidlc-settings.ts"
 import { transactionState } from "../../core/tools/aidlc-transaction.ts";
 import { releaseSupportsRootLifecycle, ROOT_LIFECYCLE_CAPABILITY } from "../../core/tools/aidlc-release.ts";
 import { assertSafeUninstallRoot } from "../../core/tools/aidlc-uninstall-plan.ts";
-import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import {
   scanWindowsUninstallJournals,
@@ -1514,6 +1514,43 @@ describe("t244 management lifecycle", () => {
       expect(existsSync(join(machine, "versions", version))).toBe(true);
     }
     expect(existsSync(join(machine, "versions", REMOVABLE_VERSION))).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a pin to an earlier stable release says the work here needs a newer one, after the pin's own sentence", () => {
+    // A release from before the State Version 9 this work is in.
+    const EARLIER = "2.10.0";
+    const release = fixture(AIDLC_VERSION, { binary: "executable" });
+    const earlierRelease = fixture(EARLIER, { binary: "bytes" });
+    const machine = temp("aidlc-t244-work-pin-");
+    const env = envFor(machine);
+    const record = "work-0123456789abcdef";
+    const projectWith = (stateVersion: string): string => {
+      const project = temp(`aidlc-t244-work-pin-${stateVersion}-`);
+      mkdirSync(join(project, ".git"));
+      const dir = join(project, "aidlc", "spaces", "default", "intents", record);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "aidlc-state.md"), [
+        "# AI-DLC State Tracking", "", "## Project Information", `- **State Version**: ${stateVersion}`, "",
+        "## Current Status", "- **Current Stage**: domain-design", "- **Status**: Running", "",
+      ].join("\n"));
+      return project;
+    };
+    const newer = projectWith("9");
+    expect(run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], newer, env).status).toBe(0);
+    expect(run(LIFECYCLE, ["versions", "install", EARLIER, "--from", earlierRelease], newer, env).status).toBe(0);
+    const pinned = run(INIT, ["config", "--pin", EARLIER, "--project-dir", newer], newer, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    expect(pinned.stdout.trim()).toBe(
+      `Pinned this project to aidlc ${EARLIER}. Commit .aidlc-version to share the pin. But AI-DLC ${EARLIER} can't ` +
+        `carry on the work already in this project (default/${record}), because that work was set up with AI-DLC 2.12 ` +
+        `or newer. To take the pin off, run \`${aidlcInvocation()} config --unpin\`; if the pin was already committed, ` +
+        "commit that change too and it comes off for everyone on the project.",
+    );
+    // Work that release reads: the pin's sentence as it is.
+    const current = projectWith("8");
+    const plain = run(INIT, ["config", "--pin", EARLIER, "--project-dir", current], current, env);
+    expect(plain.status, plain.stdout + plain.stderr).toBe(0);
+    expect(plain.stdout.trim()).toBe(`Pinned this project to aidlc ${EARLIER}. Commit .aidlc-version to share the pin.`);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // install.sh runs the first install under `umask 077`; a later `aidlc update`

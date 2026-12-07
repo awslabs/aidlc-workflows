@@ -142,6 +142,7 @@ import {
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { releaseBeforeLayout, reposListGoingBackLine } from "./aidlc-workspace-manifest.ts";
+import { newerWorkGoingBackLine } from "./aidlc-state-upgrade.ts";
 import {
   nearestSessionProcess,
   recordReleaseCheck,
@@ -3157,10 +3158,11 @@ export async function configureProjectPin(
       retryWhileMachineLockBusy(() => commitProjectPin(projectDir, version), options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
       const reposLine = reposListGoingBackLine(projectDir, version);
       const engineLine = await engineFolderGoingBackLine(projectDir, version, "aidlc config --unpin");
+      const workLine = newerWorkGoingBackLine(projectDir, version);
       return success(
         `Pinned this project to aidlc ${version}. Commit .aidlc-version to share the pin.${finish}${
           reposLine ? ` ${reposLine}` : ""
-        }${engineLine ? ` ${engineLine}` : ""}${repaired ? `\n${repairedReleaseLine(version)}` : ""}`,
+        }${engineLine ? ` ${engineLine}` : ""}${workLine ? ` ${workLine}` : ""}${repaired ? `\n${repairedReleaseLine(version)}` : ""}`,
         { projectDir: responseProjectDir, version, pinned: true },
       );
     } finally {
