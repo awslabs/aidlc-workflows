@@ -427,6 +427,38 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     }
   });
 
+  // A switch back whose message the agent did not name meets the floor every
+  // answer has, which names the person's messages to choose from; nobody is
+  // asked the mode question again.
+  test("a switch back with no message named is pointed to the person's words, not refused as theirs", () => {
+    const p = project();
+    standingRun(p);
+    typed(p, "let me answer them myself from now on");
+    const back = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction"]);
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).not.toContain("stays the person's");
+    expect(r.out).toContain(`If their message`);
+    expect(r.out).toContain(back);
+    const named = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", back]);
+    expect(named.status, named.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(back);
+  });
+
+  // The person's presence switch (AIDLC_SKIP_HUMAN_PRESENCE_GUARD, or
+  // `config flags --bypass`) stands every presence check aside, this one too.
+  test("with the presence switch off, the engine's own question is recorded as before", () => {
+    const p = project();
+    standingRun(p);
+    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
+      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
+    const r = run(p, [LOG, "answer", "--stage", STAGE, "--details", "Accept assumptions", "--on-instruction",
+      "--project-dir", p], undefined, CHAT, { AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" });
+    expect(r.status, r.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Accept assumptions");
+  });
+
   test("switching back is recorded on the words that asked for it, never on the earlier Choose for me", () => {
     const p = project();
     const id = standingRun(p);
