@@ -423,6 +423,23 @@ describe("a pin to a release that cannot carry on the work here says so, once", 
     );
   });
 
+  test("finished, archived and unreadable work this clone has not selected is not named", () => {
+    const proj = project("9");
+    const records = dirname(seededRecordDir(proj));
+    const add = (dir: string, state: string | null): void => {
+      mkdirSync(join(records, dir), { recursive: true });
+      if (state !== null) writeFileSync(join(records, dir, "aidlc-state.md"), state, "utf-8");
+    };
+    add("finished-0123456789abcdef", stateWithVersion("9").replace("- **Status**: Running", "- **Status**: Completed"));
+    add("archived-0123456789abcdef", stateWithVersion("9").replace("- **Status**: Running", "- **Status**: Archived"));
+    add("unreadable-0123456789abcdef", stateWithVersion("nine"));
+    add("nostate-0123456789abcdef", null);
+    expect(workLine(proj, "2.10.0")).toBe(
+      `But AI-DLC 2.10.0 can't carry on the work already in this project (${name(proj)}), because that work was set ` +
+        `up with AI-DLC 2.12 or newer. ${TAKE_OFF}`,
+    );
+  });
+
   test("a pin to the release running names work a newer AI-DLC set up", () => {
     const proj = project("10");
     expect(workLine(proj, String(VERSION))).toBe(

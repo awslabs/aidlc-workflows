@@ -142,6 +142,7 @@ import {
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { releaseBeforeLayout, reposListGoingBackLine } from "./aidlc-workspace-manifest.ts";
+import { newerWorkGoingBackLine } from "./aidlc-state-upgrade.ts";
 import {
   nearestSessionProcess,
   recordReleaseCheck,
@@ -3133,9 +3134,7 @@ export async function configureProjectPin(
       commitProjectPin(projectDir, version);
       const reposLine = reposListGoingBackLine(projectDir, version);
       const engineLine = await engineFolderGoingBackLine(projectDir, version, "aidlc config --unpin");
-      // Imported here, not at the top: it loads the engine library, which every
-      // pinned hook's dispatch through this module would otherwise load too.
-      const workLine = (await import("./aidlc-state-upgrade.ts")).newerWorkGoingBackLine(projectDir, version);
+      const workLine = newerWorkGoingBackLine(projectDir, version);
       return success(
         `Pinned this project to aidlc ${version}. Commit .aidlc-version to share the pin.${finish}${
           reposLine ? ` ${reposLine}` : ""

@@ -409,7 +409,8 @@ function stableBefore(release: string, firstWriter: string): boolean {
  * counts when this build does not read its number and the pin is this release
  * or an earlier one, or when this build reads it and the pin is a stable
  * release from before the one that first wrote it (STATE_VERSION_RELEASES).
- * Null when no record counts, and on any read that fails.
+ * A record whose state cannot be read is left out; null when no record counts
+ * or the work cannot be listed.
  */
 export function newerWorkGoingBackLine(projectDir: string, release: string): string | null {
   try {
