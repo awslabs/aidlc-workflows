@@ -541,4 +541,19 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(error.endsWith("their own words are kept beside it.")).toBe(true);
     expect(error).not.toContain("Choose for me");
   });
+
+  // The way the agent records for them is the exact label only: words that
+  // start with it but keep it to this stage are no label at all.
+  test("words that start with the label but keep it to this stage record no way", () => {
+    for (const words of ["Choose for me, just this stage", "Choose for me here"]) {
+      const p = project();
+      typed(p, words);
+      expect(modeQuestion(p).status).toBe(0);
+      const r = log(p, ["answer", "--stage", STAGE, "--details", words, "--on-instruction", "--message", latestId(p)]);
+      expect(r.status, r.out).not.toBe(0);
+      const error = String((JSON.parse(r.out.split("\n").find((entry) => entry.startsWith("{")) ?? "{}") as { error?: string }).error ?? "");
+      expect(error).toContain('"Guide me", "I\'ll edit the file" or "Chat"');
+      expect(answers(p).filter((row) => fieldOf(row, "Details") === "Choose for me")).toHaveLength(0);
+    }
+  });
 });
