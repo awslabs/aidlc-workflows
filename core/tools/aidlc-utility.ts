@@ -4821,7 +4821,7 @@ export async function collectDoctorReport(
       });
       const targetState = inspectProjectPinTarget(projectDir, pinned);
       // A pin naming the release running here runs with no target marker
-      // (resolvePinnedDispatch), so a missing one is nothing to fix.
+      // (resolvePinnedDispatch), so a missing or stale one is nothing to fix.
       if (targetState.valid || pinned !== AIDLC_VERSION) {
         results.push({
           pass: targetState.valid,

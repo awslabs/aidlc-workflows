@@ -948,7 +948,8 @@ export function resolvePinnedDispatch(
   // The registry entry and the target marker are there so that a committed
   // file alone never picks which installed release runs. A pin naming the
   // release running here picks nothing, so the dispatcher's own call runs it
-  // with neither; config's probe still finds it unregistered and registers it.
+  // with neither. Config's probe still finds it unregistered, so a config run
+  // that sets up or refreshes the project registers it.
   const pinsRunningRelease = options.reserve === true && version === AIDLC_VERSION;
   // Only the dispatcher's own call registers a worktree: config makes this
   // call as a read-only probe before it asks, without `reserve`.
