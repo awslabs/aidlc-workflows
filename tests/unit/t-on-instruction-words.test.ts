@@ -776,4 +776,33 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(r.status, r.out).not.toBe(0);
     expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
   });
+  // The mode question open in the answer's own scope, with another scope's row
+  // after it (a teammate's Unit question, or an isolated --single question):
+  // the label alone meets the refusal with the three ways there too, and no
+  // row the reader counts as lasting is written.
+  test("the label alone at a mode question with another Unit's question after it meets the three ways", () => {
+    const p = project();
+    typed(p, "Go with your recommendations here.");
+    const id = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    expect(log(p, ["decision", "--stage", STAGE, "--unit", "unit-a", "--decision", "Which layout?", "--options",
+      "Table,Cards"]).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--on-instruction", "--message", id]);
+    expect(r.status, r.out).not.toBe(0);
+    expect(errorOf(r.out)).toBe(modeRefusal("Use your recommendations"));
+    expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
+  });
+
+  test("the label alone at a mode question with a --single question after it meets the three ways", () => {
+    const p = project();
+    typed(p, "Go with your recommendations here.");
+    const id = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    expect(log(p, ["decision", "--stage", STAGE, "--single", "--decision", "Which layout?", "--options",
+      "Table,Cards"]).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--on-instruction", "--message", id]);
+    expect(r.status, r.out).not.toBe(0);
+    expect(errorOf(r.out)).toBe(modeRefusal("Use your recommendations"));
+    expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
+  });
 });
