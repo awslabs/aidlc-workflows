@@ -436,9 +436,10 @@ function machineLockBusy(error: unknown): boolean {
 }
 
 // Runs a write to the machine's records again while another AI-DLC command
-// holds the machine lock, until it lands or the wait is over: each pinned hook
-// and status line run takes that lock for a moment, so a person's own command
-// meeting one is never refused for it.
+// holds a lock it needs (the machine lock, or the project's that the same
+// commit takes), until it lands or the wait is over: each pinned hook and
+// status line run takes the machine lock for a moment, so a person's own
+// command meeting one is never refused for it.
 function retryWhileMachineLockBusy<T>(write: () => T, waitMs: number): T {
   const deadline = Date.now() + waitMs;
   for (;;) {
@@ -3155,7 +3156,7 @@ export async function configureProjectPin(
       releaseReservation?.();
     }
   } catch (error) {
-    // The wait is over and another command still holds the lock: its own next step.
+    // Another command still holds a lock this command needs: its own next step.
     const result = lifecycleFailureResult(error, argv);
     return error instanceof TransactionBusyError ? { ...result, remediation: error.remediation } : result;
   }

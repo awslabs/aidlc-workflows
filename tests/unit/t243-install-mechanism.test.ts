@@ -8451,7 +8451,8 @@ describe("t243 release lifecycle", () => {
 
   test("an unpin waits for the machine lock a pinned hook holds, then goes through", async () => {
     const { machine, project, env } = pinnedToNext("unpin-wait");
-    // A live process that lets go after a moment stands in for a hook's hold.
+    // A lock with a live holder, which the test takes away after a moment,
+    // stands in for a hook's hold.
     const holder = Bun.spawn([BUN, "-e", "setInterval(() => {}, 1000)"], {
       stdout: "ignore",
       stderr: "ignore",
@@ -8460,7 +8461,7 @@ describe("t243 release lifecycle", () => {
     try {
       writeFileSync(lockPath, `${JSON.stringify({ pid: holder.pid, staging: ".aidlc-txn-held" })}\n`);
       const unpin = runAsync(INIT, ["config", "--unpin", "--project-dir", project], project, env);
-      await Bun.sleep(600);
+      await Bun.sleep(3_000);
       rmSync(lockPath, { force: true });
       const result = await unpin;
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -8487,7 +8488,7 @@ describe("t243 release lifecycle", () => {
       Object.assign(process.env, env);
       const result = await configureProjectPin(
         ["config", "--unpin", "--project-dir", project],
-        { waitMs: 300 } as Parameters<typeof configureProjectPin>[1],
+        { waitMs: 300 },
       );
       expect(result.ok).toBe(false);
       expect(result.message).toBe(`another AI-DLC command is still working in ${machine}.`);
