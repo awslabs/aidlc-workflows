@@ -363,6 +363,26 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     expect(missing).toEqual([]);
   });
 
+  test("every shipped conductor SKILL sends an ask of which Units they can take, with no address, to next --units, in the same words", () => {
+    // A teammate who asks, inside their own build, which Units they can take (as the board line in a Unit's build
+    // tells them to) reaches the Units only by this sentence; without it a stage of the build reads their words as
+    // part of that work or new work. One sentence in every skill, ending the paragraph that holds the address route.
+    const route = "When they ask in their own words what they can take, or to take a Unit, and give no address, run step 1 as " +
+      "`{{INVOKE}} engine orchestrate next --units`, with nothing else of their words.";
+    const wrong: string[] = [];
+    for (const rel of skills) {
+      const body = readConductorSurface(rel);
+      const lines = body.split("\n").filter((line) => line.includes("next --units"));
+      const times = body.split(route).length - 1;
+      if (times !== 1 || lines.length !== 1) {
+        wrong.push(`${rel}  carries the sentence ${times} times and next --units on ${lines.length} lines`);
+      } else if (!lines[0].endsWith(route) || !lines[0].includes("next --lead-address '<that address>'")) {
+        wrong.push(`${rel}  the sentence does not end the address paragraph`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
   test("every shipped conductor SKILL sends --help through the loop's first step, not the command-line help", () => {
     // A live agent sometimes answered /aidlc --help with `aidlc --help`, the
     // terminal tool's help. The clause sits on step 1 itself, so a harness's
