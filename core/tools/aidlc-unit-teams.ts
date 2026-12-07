@@ -1730,7 +1730,7 @@ export function writesByRepo(projectDir: string, writes: ReadonlyArray<{ path: s
 
 export interface UnitBoardRow {
   unit: string;
-  /** Where it is built: a take's space ("payments space"), "here", "" for no column (a take in a default space, a Unit waiting on another), null when open. */
+  /** Where it is built: a take's space ("payments space"), "here", "" for no column (a take in a default space, a build the lead named, a Unit nobody took that waits for one not done), null when open. */
   team: string | null;
   status: string;
 }

@@ -261,7 +261,7 @@ describe("while the plan is not shared yet, the lead's project waits on the team
       const held = write(home.dir, "notes/for-data.md");
       expect(held.status, held.out).toBe(2);
       expect(reason(held.out).trim(), what).toBe(plan.unshared);
-      // Shared, a Unit that builds on none is open to take, and the wait reads as before.
+      // Shared, the row reads as the plan has it (open, or waiting for the Unit it builds on), and the wait reads as before.
       const shared = run(UNIT, ["share", "--plan"], home.dir, LEAD);
       expect(shared.status, shared.out).toBe(0);
       expect(String(next(home.dir, LEAD).narration), what).toContain(plan.row);
