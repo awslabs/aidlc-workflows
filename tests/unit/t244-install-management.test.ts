@@ -2197,6 +2197,17 @@ describe("t244 a release whose files on this computer are missing or changed is 
     expect(complete(machine, project)).toBe(true);
   });
 
+  test("doctor has no failing pin target row for a pin that names the release running", () => {
+    // A teammate's pin to the release this computer runs, pulled into a clone
+    // that no command has registered: the project runs as it is.
+    const { project, env } = installed("running-pin");
+    writeFileSync(join(project, ".aidlc-version"), `${AIDLC_VERSION}\n`);
+    const doctor = run(DISPATCHER, ["doctor", "--json", "--project-dir", project], project, env);
+    const checks = (JSON.parse(doctor.stdout) as { data: { checks: Array<{ pass: boolean; label: string }> } }).data.checks;
+    expect(checks).toContainEqual(expect.objectContaining({ pass: true, label: `Project pin: ${AIDLC_VERSION} is installed` }));
+    expect(checks.filter((check) => check.label.startsWith("Project pin target") && !check.pass)).toEqual([]);
+  });
+
   test("doctor's fix for a damaged release is aidlc use, which puts it back", () => {
     const { machine, project, env, folder } = installed("repair-doctor");
     writeFileSync(join(folder, SETTINGS), "{}\n");

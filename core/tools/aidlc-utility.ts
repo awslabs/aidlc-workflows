@@ -4820,13 +4820,17 @@ export async function collectDoctorReport(
         fix: `run \`${aidlcInvocation()} config --pin ${pinned}\``,
       });
       const targetState = inspectProjectPinTarget(projectDir, pinned);
-      results.push({
-        pass: targetState.valid,
-        label: targetState.valid
-          ? `Project pin target: ${pinned} resolves before engine startup`
-          : `Project pin target: ${targetState.reason ?? "invalid"}`,
-        fix: `run \`${aidlcInvocation()} config --pin ${pinned}\``,
-      });
+      // A pin naming the release running here runs with no target marker
+      // (resolvePinnedDispatch), so a missing or stale one is nothing to fix.
+      if (targetState.valid || pinned !== AIDLC_VERSION) {
+        results.push({
+          pass: targetState.valid,
+          label: targetState.valid
+            ? `Project pin target: ${pinned} resolves before engine startup`
+            : `Project pin target: ${targetState.reason ?? "invalid"}`,
+          fix: `run \`${aidlcInvocation()} config --pin ${pinned}\``,
+        });
+      }
     }
   }
 

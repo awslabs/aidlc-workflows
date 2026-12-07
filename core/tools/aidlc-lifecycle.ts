@@ -956,11 +956,18 @@ export function resolvePinnedDispatch(
       remediation,
     };
   }
+  // The registry entry and the target marker are there so that a committed
+  // file alone never picks which installed release runs. A pin naming the
+  // release running here picks nothing, so the dispatcher's own call runs it
+  // with neither. Config's probe still finds it unregistered, so a config run
+  // that sets up or refreshes the project registers it.
+  const pinsRunningRelease = options.reserve === true && version === AIDLC_VERSION;
   // Only the dispatcher's own call registers a worktree: config makes this
   // call as a read-only probe before it asks, without `reserve`.
   if (
     registry.pins[project] !== version &&
-    !(options.reserve === true && inheritWorktreePin(projectDir, version, registry.pins))
+    !(options.reserve === true && inheritWorktreePin(projectDir, version, registry.pins)) &&
+    !pinsRunningRelease
   ) {
     return {
       kind: "failure",
@@ -970,7 +977,7 @@ export function resolvePinnedDispatch(
     };
   }
   const target = inspectProjectPinTarget(projectDir, version);
-  if (!target.valid) {
+  if (!target.valid && !pinsRunningRelease) {
     return {
       kind: "failure",
       code: EXIT.failure,
@@ -994,7 +1001,11 @@ export function resolvePinnedDispatch(
   // Only the dispatcher's own call checks once per session; config's probe and
   // every other caller of the check hash in full.
   const session = options.reserve === true ? dispatchSession(projectDir) : null;
-  const mark: ReleaseCheckMark = { version, distribution, executable: target.target };
+  const mark: ReleaseCheckMark = {
+    version,
+    distribution,
+    executable: target.valid ? target.target : installedExecutablePath(version),
+  };
   const checked = session !== null && releaseCheckHolds(projectDir, session, mark);
   const recordPass = () => {
     if (session !== null && !checked) recordReleaseCheck(projectDir, session, mark);
