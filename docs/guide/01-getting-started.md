@@ -443,9 +443,9 @@ lists the commands AI-DLC's settings let run without asking:
 
  Claude Code'll be able to read, edit, and execute files here.
 
- ! This folder pre-approves 45 tool permissions in .claude/settings.json:
+ ! This folder pre-approves 46 tool permissions in .claude/settings.json:
    WebSearch, Edit(/**), Bash(aidlc engine *), Bash(aidlc doctor), Bash(aidlc doctor --verbose),
- Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 37 more
+ Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 38 more
  These will apply without asking. Only proceed if you trust this configuration.
 
  > No, exit
