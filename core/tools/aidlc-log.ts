@@ -10,7 +10,12 @@ import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { CHANGE_NOTICES_NOTE, otherWorkNote, reviewRequestNote, reviewVerdictNote } from "./aidlc-directive.ts";
-import { CHOOSE_FOR_ME_FIRST_LINE, chooseForMeCommands, recommendedAnswerSetting } from "./aidlc-answer-mode.ts";
+import {
+  CHOOSE_FOR_ME_FIRST_LINE,
+  chooseForMeCommands,
+  OFFERED_ANSWER_MODES,
+  recommendedAnswerSetting,
+} from "./aidlc-answer-mode.ts";
 import { kiroLeadRulesBrief, leadRulesBriefLine } from "./aidlc-steering.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -2466,7 +2471,10 @@ function handleAnswer(args: string[]): void {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
     if (asked !== null && isAnswerModeDecision(asked)) {
       modeAnswer = true;
-      const labels = Object.values(ANSWER_MODE_LABELS);
+      // answerModeFromReply reads the exact label "Choose for me"; the prefix
+      // reading takes only the three offered ways, so a reply that only starts
+      // with that label keeps nothing for the later stages.
+      const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
       const mode = answerModeFromReply(reply) ??
         answerModeFromReply(offeredChoiceLabel(reply, labels)?.choice);
       if (mode === null) {

@@ -39,7 +39,7 @@ export const ANSWER_MODE_LABELS: Record<AnswerModeChoice, string> = {
   recommended: "Choose for me",
 };
 // The ways the mode question offers, in its order; a numbered reply names one of these.
-const OFFERED_ANSWER_MODES = ["guide", "file", "chat"] as const;
+export const OFFERED_ANSWER_MODES = ["guide", "file", "chat"] as const;
 
 /**
  * True when a DECISION_RECORDED block is the mode question: its Question Kind
