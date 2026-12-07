@@ -1,8 +1,7 @@
 /**
  * The work the t126 and t138 live legs start from, created the way a person's
  * own `/aidlc <plan> <words>` creates it: the creation command with their words,
- * so the work's description is theirs. Each leg types the same words to the
- * agent (`/aidlc ${seed.scope} ${seed.request}`).
+ * so the work's description is theirs. Each leg then types LIVE_LEG_LINE.
  *
  * The words ride as `--arguments`, not as the `--request <id>` a person's start
  * passes: only `next` writes the question copy a request id names, and `next`
@@ -16,7 +15,7 @@ import { join } from "node:path";
 
 export interface LiveWorkSeed {
   scope: string;
-  /** What the person asks for, typed after the plan's name. */
+  /** What the person asks for: the work's description, as their start gives it. */
   request: string;
   /** The short folder name the agent gives the work on a person's start. */
   label: string;
@@ -49,6 +48,14 @@ export const T138_SEED: LiveWorkSeed = {
   label: "html-escape-patch",
   settings: ["--review", "none"],
 };
+
+/**
+ * What each leg types over its seeded work: the entry word alone picks the work
+ * up at its first stage. The plan's name and the request typed again would be
+ * read as words over work in progress, asked about first in a question the SDK
+ * drive answers only from the question box.
+ */
+export const LIVE_LEG_LINE = "/aidlc";
 
 function utility(proj: string, args: readonly string[], timeoutMs: number) {
   const res = spawnSync(
