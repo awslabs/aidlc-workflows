@@ -426,14 +426,15 @@ describe("a pin to a release that cannot carry on the work here says so, once", 
   test("finished, archived and unreadable work this clone has not selected is not named", () => {
     const proj = project("9");
     const records = dirname(seededRecordDir(proj));
-    const add = (dir: string, state: string | null): void => {
+    const add = (dir: string, state: string): void => {
       mkdirSync(join(records, dir), { recursive: true });
-      if (state !== null) writeFileSync(join(records, dir, "aidlc-state.md"), state, "utf-8");
+      writeFileSync(join(records, dir, "aidlc-state.md"), state, "utf-8");
     };
     add("finished-0123456789abcdef", stateWithVersion("9").replace("- **Status**: Running", "- **Status**: Completed"));
     add("archived-0123456789abcdef", stateWithVersion("9").replace("- **Status**: Running", "- **Status**: Archived"));
-    add("unreadable-0123456789abcdef", stateWithVersion("nine"));
-    add("nostate-0123456789abcdef", null);
+    add("unparseable-0123456789abcdef", stateWithVersion("nine"));
+    // Listed as running work, but its state is a folder, so the read of it fails.
+    mkdirSync(join(records, "unreadable-0123456789abcdef", "aidlc-state.md"), { recursive: true });
     expect(workLine(proj, "2.10.0")).toBe(
       `But AI-DLC 2.10.0 can't carry on the work already in this project (${name(proj)}), because that work was set ` +
         `up with AI-DLC 2.12 or newer. ${TAKE_OFF}`,
