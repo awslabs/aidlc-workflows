@@ -27,6 +27,7 @@ import { teamHandoverMarkName } from "../../dist/claude/.claude/tools/aidlc-unit
 import { fixtureIntentId8, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript, type StandInOptions } from "../harness/scope-run.ts";
+import { builtHere } from "../harness/own-repo-teams.ts";
 import { asLeadsOwnCheckout } from "../harness/team-unit-merge.ts";
 import {
   bashLine,
@@ -36,6 +37,7 @@ import {
   codeGenerated,
   codeHost,
   ENV,
+  finishBuild,
   git,
   GIT_ENV,
   homeState,
@@ -674,8 +676,12 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
     "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
   const OFFER = "refunds is built on your computer but is not in main yet, so nobody can start reporting.";
-  function builtHereAfterShare(here = "refunds"): { home: ReturnType<typeof makeHome>; last: Directive } {
-    const home = makeHome({ repos: {}, dependencies: UNITS });
+  // `before` runs once the plan is shared, before the Unit is assigned here; `dependencies` replaces UNITS.
+  function builtHereAfterShare(
+    here = "refunds",
+    options: { dependencies?: string; before?: (home: ReturnType<typeof makeHome>) => void } = {},
+  ): { home: ReturnType<typeof makeHome>; last: Directive } {
+    const home = makeHome({ repos: {}, dependencies: options.dependencies ?? UNITS });
     expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
     const path = seededStateFile(home.dir);
     const state = readFileSync(path, "utf-8");
@@ -686,6 +692,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     git(home.dir, ["commit", "-q", "-m", "teams"]);
     git(home.dir, ["push", "-q", "origin", "main"]);
     expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    options.before?.(home);
     expect(run(UNIT, ["assign", "--here", here], home.dir).status).toBe(0);
     cpSync(join(REPO_ROOT, "dist", "claude"), home.dir, { recursive: true, force: false, errorOnExist: false });
     const host = hostFor("claude", home.dir, GIT_ENV);
@@ -697,7 +704,8 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
       until: (d: Directive) => {
         last = d;
         return (d.kind === "print" && d.board_note !== undefined) ||
-          (d.kind === "ask" && (String(d.question).startsWith(OFFER) || / built on your computer but /.test(String(d.question))));
+          (d.kind === "ask" && (String(d.question).startsWith(OFFER) || / built on your computer but /.test(String(d.question)) ||
+            / does not have .* yet\. Bring it up to date /.test(String(d.question))));
       },
     });
     host.sessionStart("startup");
@@ -734,6 +742,54 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     clearEngineAskMark(home.dir, teamHandoverMarkName("share", "code-refunds"));
     git(home.dir, ["switch", "-q", "-c", "lead-notes"]);
     expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
+  });
+
+  // A live run (Claude Code, Linux): with nothing waiting on the lead's own Unit,
+  // nothing offered its code, the work ended with it on the lead's computer, and
+  // the question before Build and Test said every Unit was merged.
+  const CHECKOUT_UI = "checkout-ui is built on your computer but is not in main yet. Do you want me to commit its ";
+  const labels = (d: Directive): string[] =>
+    (d.choices as Array<{ label: string }>).map((choice) => choice.label.replace(" (Recommended)", "")).sort();
+  // refunds taken, built and pushed by a teammate and merged at origin, and the lead's next step records it, before
+  // the lead builds checkout-ui here: the lead's main does not have refunds.
+  const refundsMergedFirst = (home: ReturnType<typeof makeHome>): void => {
+    const bea = cloneOf(home.remote, "bea");
+    finishBuild(builtHere(bea, "refunds", "refunds.ts"));
+    const pushed = run(UNIT, ["push"], bea);
+    expect(pushed.status, pushed.out).toBe(0);
+    mergeOnHost(home.remote, git(bea, ["branch", "--show-current"]), "merge");
+    next(home.dir);
+  };
+  const TWO = "# Unit dependencies\n\n```yaml\nunits:\n" +
+    "  - name: refunds\n    kind: service\n    depends_on: []\n" +
+    "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n```\n";
+
+  test("with nothing waiting on it, the lead is offered once to commit and push it, in the same words without what waits", () => {
+    const { home, last } = builtHereAfterShare("checkout-ui");
+    expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
+    expect(String(last.question)).toStartWith(CHECKOUT_UI);
+    expect(String(last.question)).toContain("and push them? I can push them to a branch of their own, so you can open a pull request, " +
+      "or straight to main.\n\n");
+    expect(String(last.question)).not.toContain("nobody can start");
+    expect(labels(last)).toEqual(["Not now", "Push checkout-ui straight to main", "Push checkout-ui to its own branch for a pull request"]);
+    expect(String(next(home.dir).question ?? "")).not.toStartWith(CHECKOUT_UI);
+  });
+
+  test("with a teammate's Unit merged at origin first, the question offers its own branch only", () => {
+    const { last } = builtHereAfterShare("checkout-ui", { before: refundsMergedFirst });
+    expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
+    expect(String(last.question)).toStartWith(CHECKOUT_UI);
+    expect(String(last.question)).toContain("and push them? I can push them to a branch of their own, so you can open a pull request.\n\n");
+    expect(labels(last)).toEqual(["Not now", "Push checkout-ui to its own branch for a pull request"]);
+  });
+
+  test("with a Unit built here that is not in main, the catch-up question does not say every Unit is merged", () => {
+    const { home, last } = builtHereAfterShare("checkout-ui", { dependencies: TWO, before: refundsMergedFirst });
+    expect(String(last.question), JSON.stringify(last).slice(0, 600)).toStartWith(CHECKOUT_UI);
+    // Not now: the next step is the question before Build and Test.
+    const asked = next(home.dir);
+    expect(asked.question, JSON.stringify(asked).slice(0, 600)).toBe(
+      "Your main does not have refunds yet. Bring it up to date with origin/main first, so Build and Test runs on the merged code?");
   });
 
   test("on its pull request's branch, before the merge, every look of the lead's shows the board, and a teammate's Unit is never said to wait on it", () => {
