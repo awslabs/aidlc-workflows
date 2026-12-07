@@ -312,6 +312,7 @@ import {
 } from "./aidlc-review-brief.js";
 import {
   approvedPlanChangeReviewLine,
+  approvedUnitBuildHasNotStarted,
   codeGenerationPlanApprovalQuestionEvidence,
   type CodeGenerationTarget,
   notePlanApprovalOverrideOffered,
@@ -4549,6 +4550,15 @@ function handleReview(args: string[]): void {
         workspaceStage = node.workspace_requires === true;
         if (flags.unit !== undefined && !autonomousCandidate) {
           refuseWithoutUnitStart(pd, flags.stage, flags.unit, flags.single === "true", "request a review", refuseReview);
+        }
+        if (
+          !retryPending && node.slug === "code-generation" && flags.unit &&
+          approvedUnitBuildHasNotStarted(pd, flags.unit, state)
+        ) {
+          refuseReview(
+            `Start the approved build for Unit "${flags.unit}" before requesting its review. ` +
+            `Run \`${aidlcToolInvocation("orchestrate")} next\` to pick up the build step.`,
+          );
         }
         const { pendingStatus, teamGate } = admitReviewSummary(context, "review-request", requestChangeNotices);
         const expected = attempt.requestCount + 1;

@@ -2574,6 +2574,37 @@ function stepHeadings(steps: PlanStep[]): string[] | null {
 }
 
 /**
+ * The routed solo Unit has a current approval, but the build has not begun.
+ * Starting that build can clear ticks left by a previous attempt, so a review
+ * must not bind the plan's bytes before that start.
+ */
+export function approvedUnitBuildHasNotStarted(
+  projectDir: string,
+  unit: string,
+  state: string,
+): boolean {
+  const marker = readActiveDirectiveMarker(projectDir, state);
+  if (
+    marker?.stage !== CODE_GENERATION_STAGE ||
+    (marker.kind !== "run-stage" && marker.kind !== "load-steering") ||
+    marker.unit !== unit
+  ) return false;
+
+  try {
+    const authority = resolveCodeGenerationAuthority(projectDir, { unit });
+    const questions = readFileSync(join(authority.stageDir, "code-generation-questions.md"), "utf-8");
+    const fingerprint = questionsFileApprovalFingerprint(questions);
+    if (fingerprint === null) return false;
+    const receipt = readPlanApprovalReceipt(projectDir, {
+      targetId: authority.targetId, runFloor: authority.runFloor, fingerprint,
+    });
+    return receipt?.status === "approved" && receipt.delegation === undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Where an interrupted build of this target stands, or null when there is
  * nothing to pick up: the build has not started on the plan and instructions as
  * they are now, the active directive is a swarm batch, or nothing is ticked.
