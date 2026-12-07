@@ -339,6 +339,8 @@ describe("t-on-instruction-words: a choice left to the agent names the message t
 // stage's answer was refused as spent.
 describe("t-on-instruction-words: Choose for me, said once for the later stages too", () => {
   const STANDING = "Use your recommended answers here, and for the later stages too.";
+  const ASSUMPTIONS = ["--decision", "Accept the assumptions?", "--options",
+    "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"];
   const modeQuestion = (p: string) => log(p, [
     "decision", "--stage", STAGE, "--decision", "How would you like to answer the questions?",
     "--options", "Guide me,I'll edit the file,Chat", "--question-kind", "answer-mode",
@@ -395,13 +397,17 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(fieldOf(answers(p).at(-1)!, "Person Reply")).toBe(STANDING);
   });
 
-  test("the engine's own questions are not reached: each still needs their reply", () => {
+  test("the assumption confirmation is answered on their way; the learnings and blocking-sensor questions are not", () => {
+    const q = project();
+    standingRun(q);
+    expect(log(q, ["decision", "--stage", STAGE, ...ASSUMPTIONS]).status).toBe(0);
+    const taken = leftToAgent(q, []);
+    expect(taken.status, taken.out).toBe(0);
+    expect(claimed(answers(q).at(-1)!)).toBe(true);
     const p = project();
     standingRun(p);
     const before = answers(p).length;
     for (const asked of [
-      ["--decision", "Accept the assumptions?", "--options", "Accept assumptions,Convert to follow-up questions",
-        "--question-kind", "assumption-confirmation"],
       ["--decision", "You asked me to rename it. Keep that for next time?", "--options",
         "Yes, for this project,Yes, for the team,No", "--question-kind", "learnings-note"],
       ["--decision", "Blocking gate sensor failure", "--options", "Fix findings,Override blocking sensors"],
@@ -416,7 +422,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
   // The engine's own questions are known by their owners, which also read a
   // row logged without its Question Kind by the choices it offers.
   test("an engine question logged without its kind is known by its choices: still not reached", () => {
-    for (const options of ["Accept assumptions,Convert to follow-up questions", "Nothing to add,Add a note"]) {
+    for (const options of ["Nothing to add,Add a note"]) {
       const p = project();
       standingRun(p);
       const before = answers(p).length;
@@ -451,12 +457,12 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
   test("with the presence switch off, the engine's own question is recorded as before", () => {
     const p = project();
     standingRun(p);
-    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
-      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
-    const r = run(p, [LOG, "answer", "--stage", STAGE, "--details", "Accept assumptions", "--on-instruction",
+    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Anything to add?", "--options",
+      "Nothing to add,Add a note", "--question-kind", "learnings-note"]).status).toBe(0);
+    const r = run(p, [LOG, "answer", "--stage", STAGE, "--details", "Nothing to add", "--on-instruction",
       "--project-dir", p], undefined, CHAT, { AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" });
     expect(r.status, r.out).toBe(0);
-    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Accept assumptions");
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Nothing to add");
   });
 
   test("switching back is recorded on the words that asked for it, never on the earlier Choose for me", () => {
@@ -481,40 +487,39 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
   // A live opencode run: with Choose for me recorded, the agent put Intent
   // Capture's assumption confirmation to itself at each later stage, and the
   // record said it accepted the assumptions reading the person's "1", their
-  // approval of the stage before.
-  test("its own questions stay theirs: no answer on an earlier message of theirs, and the refusal offers none", () => {
-    const p = project();
-    const id = standingRun(p);
-    const approve = readAuditShardEvents(p).filter((row) => row.event === "GATE_APPROVED").at(-1)!;
-    const approval = auditBlockField(approve.block, "Message Id")!;
-    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
-      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
-    const before = answers(p).length;
-    for (const pointer of [[], ["--message", approval], ["--message", id]]) {
-      const r = leftToAgent(p, pointer);
-      expect(r.status, r.out).not.toBe(0);
-      expect(r.out).toContain("stays the person's to answer");
-      expect(r.out).not.toContain(approval);
-      expect(r.out).not.toContain(`${id} (sent`);
+  // approval of the stage before. The agent takes it on their recorded way: the
+  // row says the agent chose, on the words that recorded it.
+  test("at a later stage the assumption confirmation stands on their recorded way, not on their last approval", () => {
+    for (const named of [false, true]) {
+      const p = project();
+      const id = standingRun(p);
+      const approve = readAuditShardEvents(p).filter((row) => row.event === "GATE_APPROVED").at(-1)!;
+      const approval = auditBlockField(approve.block, "Message Id")!;
+      expect(log(p, ["decision", "--stage", STAGE, ...ASSUMPTIONS]).status).toBe(0);
+      const r = leftToAgent(p, named ? ["--message", id] : []);
+      expect(r.status, r.out).toBe(0);
+      const row = answers(p).at(-1)!;
+      expect(fieldOf(row, "Message Id")).toBe(id);
+      expect(fieldOf(row, "Message Id")).not.toBe(approval);
+      expect(fieldOf(row, "Person Reply")).toBe(STANDING);
+      expect(claimed(row)).toBe(true);
     }
-    expect(answers(p)).toHaveLength(before);
   });
 
-  test("at the stage where they said it, too: once it is recorded, the assumption confirmation is asked", () => {
+  test("at the stage where they said it, too: the assumption confirmation is answered on their words", () => {
     const p = project();
     typed(p, STANDING);
     const id = latestId(p);
     askQuestions(p);
     expect(leftToAgent(p, ["--message", id]).status).toBe(0);
     expect(chooseForMe(p, id).status).toBe(0);
-    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
-      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
+    expect(log(p, ["decision", "--stage", STAGE, ...ASSUMPTIONS]).status).toBe(0);
     const r = leftToAgent(p, ["--message", id]);
-    expect(r.status, r.out).not.toBe(0);
-    expect(r.out).toContain("stays the person's to answer");
-    typed(p, "Accept them");
-    const reply = log(p, ["answer", "--stage", STAGE, "--details", "Accept assumptions"]);
-    expect(reply.status, reply.out).toBe(0);
+    expect(r.status, r.out).toBe(0);
+    const row = answers(p).at(-1)!;
+    expect(fieldOf(row, "Message Id")).toBe(id);
+    expect(fieldOf(row, "Person Reply")).toBe(STANDING);
+    expect(claimed(row)).toBe(true);
   });
 
   test("with no way recorded, a choice left on their message still answers it, as before", () => {
