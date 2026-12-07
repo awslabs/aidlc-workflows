@@ -750,4 +750,30 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     const later = leftToAgent(p, []);
     expect(later.status, later.out).not.toBe(0);
   });
+  // The refusal and the reader that counts a row as the lasting way look at the
+  // same scope: the stage and Unit, the isolated --single rows apart. So the
+  // label alone never slips past it beside a question open in another scope.
+  test("the label alone beside a question open for another Unit is refused and is never read as lasting", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    expect(log(p, ["decision", "--stage", STAGE, "--unit", "unit-a", "--decision", "Which layout?", "--options",
+      "Table,Cards"]).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--unit", "unit-b", "--details", "Use your recommendations",
+      "--on-instruction", "--message", id]);
+    expect(r.status, r.out).not.toBe(0);
+    expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
+  });
+
+  test("the label alone beside an open --single question, without --single, is refused and is never read as lasting", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    expect(log(p, ["decision", "--stage", STAGE, "--single", "--decision", "Which layout?", "--options",
+      "Table,Cards"]).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--on-instruction",
+      "--message", id]);
+    expect(r.status, r.out).not.toBe(0);
+    expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
+  });
 });
