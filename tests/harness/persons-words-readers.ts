@@ -1218,7 +1218,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${POSTURE}#recordPlanApprovalHumanResponse`]: { use: "decides", why: "the legacy Kiro IDE nonce match: the hash of their text against the hashed nonce labels, the only chat proof where no box exists", from: [`${HOOK}#respond`] },
   // The agent's own recorded answer (O4): the agent-argument checks over what the agent recorded, never a message.
   [`${ANSWER_MODE}#wayRows`]: { use: "decides", why: "O4: every answer mode the agent recorded (QUESTION_ANSWERED Details), with the message and Person Reply its row kept" },
-  [`${ANSWER_MODE}#recordedAnswerModes`]: { use: "keeps", why: "the recorded answer modes, each with the name of the clone that wrote it" },
+  [`${ANSWER_MODE}#recordedAnswerModes`]: { use: "keeps", why: "the recorded answer modes, each with the Git Name of who works in the clone that wrote it" },
   [`${ANSWER_MODE}#latestRecordedAnswerMode`]: { use: "keeps", why: "the latest of the recorded answer modes" },
   [`${ANSWER_MODE}#answerModeFromReply`]: { use: "decides", why: "O4: reads the agent's recorded answer mode", from: [`${ANSWER_MODE}#wayRows`] },
   [`${ANSWER_MODE}#stageAnswerMode`]: { use: "keeps", why: "the recorded way a stage runs with, its message and words kept for an answer that stands on Use your recommendations" },

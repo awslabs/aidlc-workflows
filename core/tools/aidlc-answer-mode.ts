@@ -118,8 +118,6 @@ export function latestRecordedAnswerMode(
   return recordedAnswerModes(projectDir, intent, space).at(-1) ?? null;
 }
 
-// Every answer to the mode question that names a mode, in the order the walk
-// meets them, the latest last, each with who works in its clone.
 // The key of a question's scope for the way of answering: its stage and Unit.
 const wayScope = (stage: string, unit: string | undefined): string => `${stage}\u0000${unit ?? ""}`;
 
@@ -172,6 +170,8 @@ function wayRows(projectDir: string, intent?: string, space?: string): {
   return { rows, found, open };
 }
 
+// Every answer to the mode question that names a mode, in the order the walk
+// meets them, the latest last, each with who works in its clone.
 function recordedAnswerModes(projectDir: string, intent?: string, space?: string): RecordedAnswerMode[] {
   const { rows, found } = wayRows(projectDir, intent, space);
   // An answer row carries no name: the clone's newest named row says who works there.
@@ -183,13 +183,13 @@ function recordedAnswerModes(projectDir: string, intent?: string, space?: string
 }
 
 /**
- * Whether a question is open for `stage` and `unit` in the scope the way of
- * answering is read in (the isolated --single rows apart). handleAnswer asks it
- * before it takes the "Use your recommendations" label with no question open,
- * so its check and recordedAnswerModes' `unasked` reading cannot disagree.
+ * The question open for `stage` and `unit` in the scope the way of answering is
+ * read in (the isolated --single rows apart), or null when none is. handleAnswer
+ * judges the "Use your recommendations" label on it, so its refusals and
+ * recordedAnswerModes' reading cannot disagree.
  */
-export function questionOpenForWay(projectDir: string, stage: string, unit?: string): boolean {
-  return (wayRows(projectDir).open.get(wayScope(stage, unit)) ?? null) !== null;
+export function questionOpenForWay(projectDir: string, stage: string, unit?: string): string | null {
+  return wayRows(projectDir).open.get(wayScope(stage, unit)) ?? null;
 }
 
 export interface StageAnswerMode {
@@ -337,9 +337,9 @@ export const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended an
 
 /**
  * The one command that records "Use your recommendations" for the work at
- * `stage`, on the message whose words asked for it: the label on instruction,
- * with no question open, records the way by itself. `invoke` builds a `log`
- * subcommand's line.
+ * `stage`, on the message whose words asked for it: the label on instruction
+ * with --later-stages, with no question open, records the way by itself.
+ * `invoke` builds a `log` subcommand's line.
  */
 export function chooseForMeCommands(
   invoke: (subcommand: string) => string,

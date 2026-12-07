@@ -2487,34 +2487,41 @@ function handleAnswer(args: string[]): void {
   const laterStages = flags["later-stages"] === "true";
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
+    const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
+    const namesNoWay: () => never = () => error(
+      `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
+        `"${labels[0]}", "${labels[1]}" or "${labels[2]}", as you read it from their reply; their own ` +
+        "words are kept beside it.",
+    );
+    // The "Use your recommendations" label is a way only with --later-stages.
+    // Alone, it is judged on the question open in the way's own scope, the one
+    // recordedAnswerModes reads, so it never reaches a row the reader counts as
+    // the lasting way: the mode question open there meets the three ways, and
+    // none open there, on instruction, meets LABEL_ALONE_UNASKED.
+    const label = flags.single !== "true" && answerModeFromReply(reply) === "recommended";
+    const wayOpen = label
+      ? questionOpenForWay(resolveActiveProjectDir(projectDir, flags.stage), flags.stage, flags.unit)
+      : null;
+    if (label && !laterStages) {
+      if (wayOpen !== null && isAnswerModeDecision(wayOpen)) namesNoWay();
+      if (wayOpen === null && instruction !== undefined) error(LABEL_ALONE_UNASKED);
+    }
     if (asked !== null && isAnswerModeDecision(asked)) {
       modeAnswer = true;
-      // answerModeFromReply reads the exact label "Use your recommendations",
-      // which is a way only with --later-stages; the prefix reading takes only
-      // the three offered ways, so a reply that only starts with that label
-      // keeps nothing for the later stages.
-      const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
+      // answerModeFromReply reads the exact label, a way only with
+      // --later-stages; the prefix reading takes only the three offered ways,
+      // so a reply that only starts with that label keeps nothing for the
+      // later stages.
       const read = answerModeFromReply(reply) ??
         answerModeFromReply(offeredChoiceLabel(reply, labels)?.choice);
       const mode = read === "recommended" && !laterStages ? null : read;
-      if (mode === null) {
-        error(
-          `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
-            `"${labels[0]}", "${labels[1]}" or "${labels[2]}", as you read it from their reply; their own ` +
-            "words are kept beside it.",
-        );
-      }
+      if (mode === null) namesNoWay();
       flags.details = ANSWER_MODE_LABELS[mode];
       choseForThem = mode === "recommended";
-    } else if (
-      instruction !== undefined && flags.single !== "true" && answerModeFromReply(reply) === "recommended" &&
-      !questionOpenForWay(resolveActiveProjectDir(projectDir, flags.stage), flags.stage, flags.unit)
-    ) {
+    } else if (label && instruction !== undefined && wayOpen === null) {
       // The one command the hand-off gives: with no question open in the way's
       // scope, the exact label on instruction with --later-stages records the
-      // way by itself. Alone it is refused here: recorded as a plain answer,
-      // recordedAnswerModes would read the row as the lasting way.
-      if (!laterStages) error(LABEL_ALONE_UNASKED);
+      // way by itself.
       modeAnswer = true;
       flags.details = ANSWER_MODE_LABELS.recommended;
       choseForThem = true;
