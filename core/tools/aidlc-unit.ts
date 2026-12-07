@@ -15990,6 +15990,9 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
   if (paths.length === 0) return true;
   const target = shareTarget(pd);
   if (target === null) return false;
+  // Its files changed here and in no commit are not in main as they are here. Once the plan says it done, a
+  // change to them is later work.
+  if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
   quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
   const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
   // A file it wrote that a later commit here removed or renamed holds nothing back.
@@ -15998,8 +16001,8 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
 }
 
 // The Units built here, in work on the workspace's own repository, that the
-// kept plan does not say done: their code is not in the branch the work merges
-// into yet (leadsOwnDone writes done once it is). The plan's own word, no fetch.
+// kept plan does not say done (leadsOwnDone writes done once their code is in
+// the branch the work merges into). The plan's own word, no fetch.
 export function builtHereNotDone(projectDir: string): string[] {
   const pd = resolveProjectDir(projectDir);
   const { units } = builtHereCode(pd);
@@ -16008,11 +16011,36 @@ export function builtHereNotDone(projectDir: string): string[] {
   return units.filter((unit) => (plan.units.find((entry) => entry.name === unit)?.word as UnitWord | undefined)?.done !== true);
 }
 
-// The files of the Units built here that a commit here would take now, and
-// those of them that are new.
-export function builtHereCodeChanges(projectDir: string): { paths: string[]; added: string[] } {
+// At any step of the lead's work, while a Unit built here is short of done on
+// the plan, the Units leadsOwnDone counts done that the plan does not say so
+// yet, written done on it quietly: the lead's look runs only while a Unit is
+// held elsewhere and not past the work's end, so with nothing held elsewhere,
+// or after the end (the plan stays closed), only this writes them. With no Unit
+// built here short of done, an own Unit with no code here is written only by
+// the look. Nothing is said, and a write that does not go is left for the next
+// step: it is never in the way of the step it runs at.
+export function leadsOwnDoneNow(projectDir: string): void {
+  if (isReadOnlyEngineProbe()) return;
+  try {
+    const pd = resolveProjectDir(projectDir);
+    if (builtHereNotDone(pd).length === 0 || planMadeElsewhere(pd)) return;
+    const own = leadsOwnDone(pd, readStateFile(pd), cachedClaims(pd));
+    if (own.size === 0) return;
+    leadsPlanWrite(pd, {
+      what: `${joinNames([...own])} merged`,
+      unasked: true,
+      words: (unit, word) => (own.has(unit) && word.done !== true ? { ...word, done: true } : null),
+    });
+  } catch {
+    // Not written: the next step tries again.
+  }
+}
+
+// The files of the Units built here (or `unitPaths`, one Unit's) that a commit
+// here would take now, and those of them that are new.
+export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly string[]): { paths: string[]; added: string[] } {
   const pd = resolveProjectDir(projectDir);
-  const code = builtHereCode(pd).paths;
+  const code = unitPaths ?? builtHereCode(pd).paths;
   const ofCode = (path: string): boolean => code.some((own) => path === own || (own.endsWith("/") && path.startsWith(own)));
   const work = workToCommit(pd);
   return { paths: work.paths.filter(ofCode), added: work.untracked.filter(ofCode) };

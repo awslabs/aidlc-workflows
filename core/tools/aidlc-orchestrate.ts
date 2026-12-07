@@ -777,6 +777,7 @@ import {
   builtHereCode,
   builtHereCodeChanges,
   builtHereNotDone,
+  leadsOwnDoneNow,
   skeletonCodeInMain,
   practicesBranchOffCheckout,
   leadsKeptPlan,
@@ -16108,6 +16109,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     emit(endAsk);
     return;
   }
+  // The lead's own Units whose code is in main now, written done on the plan, whichever look ran.
+  leadsOwnDoneNow(pd);
   // What the home said about a Unit's build reaches its team once, on any step.
   sayBuildNotes(pd, stateContent);
   // A lead's file the build follows that cannot be read now: the step goes on
@@ -20942,9 +20945,12 @@ function unitBoardRows(
     return standing.get(unit)?.done ?? mergedHere.has(unit);
   };
   // A Unit built here, in work on the workspace's own repository, that the plan
-  // does not say done yet: its code is not in the branch the work merges into.
+  // does not say done yet and whose code is not in the branch the work merges
+  // into (skeletonCodeInMain, the check its done is written by); a read-only
+  // probe reads the plan's word alone, with no read of the branch.
   const mainName = shareTarget(projectDir)?.branch ?? "";
-  const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir).filter((unit) => done(unit)));
+  const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir)
+    .filter((unit) => done(unit) && (isReadOnlyEngineProbe() || !skeletonCodeInMain(projectDir, unit))));
   const named = namedPullRequests(projectDir);
   // A Unit whose build is a pull request the lead named: where its merge stands, or that its repository is not here to read.
   const namedStatus = (unit: string): string | null => {
