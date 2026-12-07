@@ -69,7 +69,7 @@ import { _resetSettingsCacheForTests } from "../../core/tools/aidlc-settings.ts"
 import { transactionState } from "../../core/tools/aidlc-transaction.ts";
 import { releaseSupportsRootLifecycle, ROOT_LIFECYCLE_CAPABILITY } from "../../core/tools/aidlc-release.ts";
 import { assertSafeUninstallRoot } from "../../core/tools/aidlc-uninstall-plan.ts";
-import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import {
   scanWindowsUninstallJournals,
@@ -1543,8 +1543,8 @@ describe("t244 management lifecycle", () => {
     expect(pinned.stdout.trim()).toBe(
       `Pinned this project to aidlc ${EARLIER}. Commit .aidlc-version to share the pin. But AI-DLC ${EARLIER} can't ` +
         `carry on the work already in this project (default/${record}), because that work was set up with AI-DLC 2.12 ` +
-        "or newer. To take the pin off, run `aidlc config --unpin`; if the pin was already committed, commit that " +
-        "change too and it comes off for everyone on the project.",
+        `or newer. To take the pin off, run \`${aidlcInvocation()} config --unpin\`; if the pin was already committed, ` +
+        "commit that change too and it comes off for everyone on the project.",
     );
     // Work that release reads: the pin's sentence as it is.
     const current = projectWith("8");

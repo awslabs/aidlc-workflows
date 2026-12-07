@@ -441,8 +441,8 @@ export function newerWorkGoingBackLine(projectDir: string, release: string): str
     const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
     const writer = needs.size === 1 ? [...needs][0] : "a newer AI-DLC";
     return `But AI-DLC ${release} can't carry on the work already in this project (${list}), because that work was ` +
-      `set up with ${writer}. To take the pin off, run \`aidlc config --unpin\`; if the pin was already committed, ` +
-      "commit that change too and it comes off for everyone on the project.";
+      `set up with ${writer}. To take the pin off, run \`${aidlcInvocation()} config --unpin\`; if the pin was already ` +
+      "committed, commit that change too and it comes off for everyone on the project.";
   } catch {
     return null;
   }

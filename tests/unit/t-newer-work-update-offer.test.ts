@@ -375,7 +375,8 @@ describe("work a newer AI-DLC wrote, in a teammate's clone with nothing selected
 });
 
 describe("a pin to a release that cannot carry on the work here says so, once", () => {
-  const STATE_UPGRADE = join(REPO_ROOT, "core", "tools", "aidlc-state-upgrade.ts");
+  // The native install's own module, so the command it names is the one a person types.
+  const STATE_UPGRADE = join(NATIVE, "aidlc-state-upgrade.ts");
   const NEWER = (() => {
     const [major, minor, patch] = String(VERSION).split(".").map(Number);
     return `${major}.${minor}.${patch + 1}`;
