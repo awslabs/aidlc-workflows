@@ -1548,6 +1548,17 @@ export function copyChannelDispatcherCommands(): string[] {
   ];
 }
 
+// The dispatcher's public commands, outside its engine namespace, that a Claude
+// Code install also pre-approves bare and followed by any words, each as a step
+// hands it to the agent: the team board, which `/aidlc team-board` runs as
+// `team-board [--snapshot] [--space <name>] [--intent <name>]`. Each runs what
+// its engine spelling (`engine orchestrate team-board`) runs, which the engine
+// prefix already allows, so the person who asked for the board is not asked
+// again. Only Claude Code's settings carry this list.
+export function claudeDispatcherPrefixes(): string[] {
+  return ["team-board"];
+}
+
 export function renderHumanHelp(): string {
   const invoke = aidlcInvocation();
   const out = process.stdout;
