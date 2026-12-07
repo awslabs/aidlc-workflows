@@ -896,8 +896,8 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
   });
 
   // The plan's one Unit, built here: no Unit is held by a team, left for one to take or waiting on it, and the work
-  // ends at Build and Test. The lead's chat is driven to Build and Test's step, or to the end; `goOn` lets a drive
-  // stopped at Build and Test carry on to the end.
+  // ends at Build and Test. The lead's chat is driven past the push question after its gate (Not now) to Build and
+  // Test's step, or to the end; `goOn` lets a drive stopped at Build and Test carry on to the end.
   const ALONE = "# Unit dependencies\n\n```yaml\nunits:\n  - name: refunds\n    kind: service\n    depends_on: []\n```\n";
   const D = String.fromCharCode(0x2014);
   const OPERATION = ["deployment-pipeline", "environment-provisioning", "deployment-execution", "observability-setup", "incident-response",
@@ -934,7 +934,8 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     const agent = new AgentStandIn(host, person, {
       units: ["refunds"],
       codeRepo: () => undefined,
-      until: (d: Directive) => stop && d.kind === "run-stage" && d.stage === "build-and-test",
+      until: (d: Directive) => (d.kind === "ask" && d.ask_type === "team-handover") ||
+        (stop && d.kind === "run-stage" && d.stage === "build-and-test"),
       onCode: () => {
         if (tracked === "staged" || tracked === "committed") git(home.dir, ["add", "src/refunds.ts", "test/refunds.test.ts"]);
         if (tracked === "committed") git(home.dir, ["commit", "-q", "-m", "refunds"]);
@@ -943,7 +944,16 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     });
     host.sessionStart("startup");
     person.say("/aidlc");
-    return { home, agent, last: agent.drive(agent.next()), goOn: () => { stop = false; } };
+    let last = agent.drive(agent.next());
+    // Nothing waits on refunds, so right after its gate the lead is asked once to commit and push it; Not now keeps
+    // its code here, as each case has it.
+    if (last.kind === "ask" && last.ask_type === "team-handover") {
+      expect(String(last.question), JSON.stringify(last).slice(0, 600)).toStartWith("refunds is built on your computer but is not in main yet.");
+      const choices = (last.choices as Array<{ label: string }>).map((choice) => choice.label);
+      person.pick(String(last.question), choices, "Not now");
+      last = agent.drive(agent.next());
+    }
+    return { home, agent, last, goOn: () => { stop = false; } };
   }
   // The lead's yes to putting their work in main: everything here committed and pushed, as the agent does it by hand.
   function pushMain(home: ReturnType<typeof makeHome>): void {
