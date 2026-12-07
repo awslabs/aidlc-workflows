@@ -153,7 +153,31 @@ async function setup(root: string, parents: Record<string, string> = {}) {
     aidlcCommand: TEST_AIDLC_COMMAND,
   });
   if (stop) cleanups.push(stop);
-  return fake;
+  return { ...fake, stop: stop ?? (() => {}) };
+}
+
+// What OpenCode 2.3 and later answer for every subagent call (seen on 2.4.5):
+// the helper's own session, still running.
+function subagentCall(id: string, helper: string, agent = "aidlc-product-lead-agent", input: Record<string, unknown> = {}) {
+  const text = `The subagent is working in the background (sessionID: ${helper}).`;
+  return {
+    tool: "subagent",
+    sessionID: "ses_main",
+    agent: "build",
+    id,
+    input: { agent, description: "Advisory review", prompt: "Review the requirements", ...input },
+    status: "completed",
+    result: {
+      output: { sessionID: helper, status: "running", output: text },
+      content: [{ type: "text", text }],
+      metadata: { sessionID: helper, status: "running" },
+    },
+  };
+}
+
+/** Whether `call` is still open after `ms`. */
+async function stillPending(call: Promise<unknown>, ms = 1_500): Promise<boolean> {
+  return Promise.race([call.then(() => false), Bun.sleep(ms).then(() => true)]);
 }
 
 describe("t241b OpenCode 2 entry point", () => {
@@ -497,6 +521,99 @@ describe("t241b OpenCode 2 entry point", () => {
     await v2.emit("session.execution.succeeded", { sessionID: "ses_child" });
     expect(captured(stops)).toHaveLength(0);
     expect(v2.synthetic).toHaveLength(0);
+  });
+
+  // On OpenCode 2.3 and later a subagent call answers at once while its helper
+  // works on. The conductor gets the call back, and AI-DLC records the helper's
+  // finish, only when the helper's own session has ended.
+  test("a subagent call that comes back while its helper still works is held until the helper ends", async () => {
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    const v2 = await setup(root);
+    await v2.emit("session.created", { sessionID: "ses_helper", parentID: "ses_main" });
+    const call = v2.after(subagentCall("call_review", "ses_helper"));
+    expect(await stillPending(call)).toBe(true);
+    expect(captured(capture)).toHaveLength(0);
+    await v2.emit("session.execution.succeeded", { sessionID: "ses_helper" });
+    await call;
+    expect(captured(capture)).toEqual([
+      expect.objectContaining({
+        hook_event_name: "SubagentStop",
+        session_id: "ses_main",
+        agent_type: "aidlc-product-lead-agent",
+        agent_id: "call_review",
+      }),
+    ]);
+  });
+
+  test("the finish is recorded with what the helper left, not what was there at the dispatch", async () => {
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    const review = join(root, "review.md");
+    writeHook(
+      root,
+      "aidlc-log-subagent.ts",
+      `import { appendFileSync, existsSync } from "node:fs";
+const input = JSON.parse(await Bun.stdin.text());
+appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ ...input, review_on_disk: existsSync(${JSON.stringify(review)}) }) + "\\n");
+`,
+    );
+    const v2 = await setup(root);
+    const call = v2.after(subagentCall("call_review", "ses_helper"));
+    await stillPending(call);
+    // The reviewer writes its review while the conductor's call is out.
+    writeFileSync(review, "**Reviewer:** aidlc-product-lead-agent\n", "utf-8");
+    await v2.emit("session.execution.succeeded", { sessionID: "ses_helper" });
+    await call;
+    expect(captured(capture)).toEqual([expect.objectContaining({ hook_event_name: "SubagentStop", review_on_disk: true })]);
+  });
+
+  test("a helper that fails or is stopped ends the wait too", async () => {
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    const v2 = await setup(root);
+    const failed = v2.after(subagentCall("call_a", "ses_a"));
+    const stopped = v2.after(subagentCall("call_b", "ses_b", "aidlc-developer-agent"));
+    expect(await stillPending(Promise.race([failed, stopped]))).toBe(true);
+    await v2.emit("session.execution.failed", { sessionID: "ses_a" });
+    await failed;
+    expect(await stillPending(stopped, 300)).toBe(true);
+    await v2.emit("session.execution.interrupted", { sessionID: "ses_b" });
+    await stopped;
+    expect(captured(capture).map((stop) => stop.agent_id)).toEqual(["call_a", "call_b"]);
+  });
+
+  test("a follow-up to a helper that finished before waits for its new round", async () => {
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    writeHook(root, "aidlc-deliver-stage-rules.ts", "await Bun.stdin.text();\n");
+    const v2 = await setup(root);
+    const first = v2.after(subagentCall("call_1", "ses_helper"));
+    await v2.emit("session.execution.succeeded", { sessionID: "ses_helper" });
+    await first;
+    const followUp = subagentCall("call_2", "ses_helper", "aidlc-product-lead-agent", { sessionID: "ses_helper" });
+    await v2.before(followUp);
+    const second = v2.after(followUp);
+    expect(await stillPending(second)).toBe(true);
+    await v2.emit("session.execution.succeeded", { sessionID: "ses_helper" });
+    await second;
+    expect(captured(capture).map((stop) => stop.agent_id)).toEqual(["call_1", "call_2"]);
+  });
+
+  test("when the plugin unloads, a held call is let go and no finish is recorded", async () => {
+    // Nobody saw the helper end, so the record keeps it as sent and not back.
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    const v2 = await setup(root);
+    const call = v2.after(subagentCall("call_review", "ses_helper"));
+    expect(await stillPending(call)).toBe(true);
+    v2.stop();
+    await call;
+    expect(captured(capture)).toHaveLength(0);
   });
 });
 
