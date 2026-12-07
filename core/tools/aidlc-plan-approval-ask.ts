@@ -22,7 +22,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync 
 import { dirname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { earlyStartBrought } from "./aidlc-unit-teams.ts";
+import { earlyStartBrought, UPDATE_COMMIT_ASK, updateCommitAskedMark } from "./aidlc-unit-teams.ts";
+import { replyTurnsAfter } from "./aidlc-record-core.ts";
 import { remoteBranchCopies } from "./aidlc-brought-files.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -35,6 +36,7 @@ import {
   claimAttemptFields,
   collectStalePlanApprovalReceipts,
   conversationHasNotJoined,
+  engineAskMark,
   enterHookWorkflow,
   hookStandsOutside,
   errorMessage,
@@ -2581,6 +2583,33 @@ export function openEngineQuestion(projectDir: string): string | null {
     return askedAfter(projectDir, noted.askedAt) || engineAskAnsweredSince(projectDir, marker.ask_type, noted.askedAt)
       ? null
       : marker.ask_type;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The update's question when it was put to `chat` and the message being recorded is that chat's reply to it, else
+ * null: a message sent while it was on screen. Put at the chat's start, the agent asks it in its answer to the chat's
+ * first message after the mark; put by opencode's step, in the turn under way. Commands in between leave it on
+ * screen. Structure only, as openEngineQuestion; which question the message answers is the agent's to read.
+ */
+export function handedEngineQuestion(projectDir: string, chat: string | null | undefined): string | null {
+  const name = updateCommitAskedMark(chat);
+  if (name === null) return null;
+  try {
+    const mark = engineAskMark(projectDir, name);
+    if (mark === null) return null;
+    // No shard yet when this message is the first row this checkout writes.
+    const turns = existsSync(join(projectDir, ...mark.shard.split("/")))
+      ? replyTurnsAfter(projectDir, mark, (block) =>
+        auditBlockField(block, "Event") === "HUMAN_TURN" && auditBlockField(block, "Session") === chat)
+      : [];
+    const atStart = runtimeHarnessName(projectDir) !== "opencode";
+    if (atStart && turns.length === 0) return null;
+    return (atStart ? turns.slice(1) : turns).some((block) => isReplyTurn({ event: "HUMAN_TURN", block }))
+      ? null
+      : UPDATE_COMMIT_ASK;
   } catch {
     return null;
   }

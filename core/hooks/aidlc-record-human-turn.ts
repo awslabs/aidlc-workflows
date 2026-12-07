@@ -81,6 +81,7 @@ import {
   planApprovalChallengeRelativePath,
   COMMAND_TURN_REPLY,
   OPEN_QUESTION_FIELD,
+  clearEngineAskMark,
   consumeSharedDirectiveAsk,
   hookContextLine,
   hooksHealthDir,
@@ -113,7 +114,14 @@ import {
   recordPlanApprovalHumanResponse,
   recordProtectedHumanResponse,
 } from "../tools/aidlc-testing-posture.ts";
-import { gateNoticeBoxShown, notePlanApprovalAskReply, openEngineQuestion, planQuestionBoxAsAsked } from "../tools/aidlc-plan-approval-ask.ts";
+import {
+  gateNoticeBoxShown,
+  handedEngineQuestion,
+  notePlanApprovalAskReply,
+  openEngineQuestion,
+  planQuestionBoxAsAsked,
+} from "../tools/aidlc-plan-approval-ask.ts";
+import { updateCommitAskedMark } from "../tools/aidlc-unit-teams.ts";
 import { claudeTurnKey, noteClaudeTurnPending } from "../tools/aidlc-claude-turn-origin.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
 import { openPlanQuestion } from "../tools/aidlc-question-store.ts";
@@ -1040,11 +1048,13 @@ try {
         : null;
       const replyText = entryReply ?? humanResponseText;
       // Another engine question on top (where the work belongs, a new-work
-      // offer, which record) was on screen when this came: the row names it,
-      // and no question beneath keeps the message unless the agent names it
-      // for one with --message. Structure only: which question it answers is
-      // the agent's to read.
-      const openQuestion = replyText !== "" && !notAReply ? openEngineQuestion(projectDir) : null;
+      // offer, which record, the question after an update put to this chat)
+      // was on screen when this came: the row names it, and no question
+      // beneath keeps the message unless the agent names it for one with
+      // --message. Structure only: which question it answers is the agent's
+      // to read.
+      const handed = replyText !== "" && !notAReply ? handedEngineQuestion(projectDir, sessionId) : null;
+      const openQuestion = replyText !== "" && !notAReply ? openEngineQuestion(projectDir) ?? handed : null;
       try {
         withAuditLock(projectDir, () => {
           // A turn that is only a command to AIDLC is no reply to an open
@@ -1064,6 +1074,9 @@ try {
             // moment, read from one small file. Nothing decides on them here.
             ...turnQuestionFields(projectDir, sessionId),
           }, projectDir);
+          // That reply has come: the question put to this chat is no longer on screen.
+          const handedMark = handed === null ? null : updateCommitAskedMark(sessionId);
+          if (handedMark !== null) clearEngineAskMark(projectDir, handedMark);
           keepClaudeKey(messageId, true);
           // Keep what the person typed in this chat (recordGateWords in
           // aidlc-lib.ts). A command to AIDLC instructs the framework; the one

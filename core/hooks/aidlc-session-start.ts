@@ -85,6 +85,8 @@ import {
   writeCurrentSessionId,
   writeSessionBinding,
   classifyFirstContact,
+  clearEngineAskMark,
+  noteEngineAskMark,
   listIntents,
   type SessionBindingSource,
   writeSessionIntentUuid,
@@ -96,6 +98,7 @@ import {
   clearSessionRebindOffer,
   completeSubagentInflight,
 } from "../tools/aidlc-lib.ts";
+import { withWorkPinned } from "../tools/aidlc-locks.ts";
 import { leadsPlanNotHere } from "../tools/aidlc-unit-holders.ts";
 import { writeCurrentTranscriptPath } from "../tools/aidlc-usage.ts";
 import { recordRulesLoad } from "../tools/aidlc-rules-held.ts";
@@ -115,6 +118,7 @@ import {
   catchUpAsk,
   unitBuildOf,
   unitWordsFile,
+  updateCommitAskedMark,
   writeCommitDraft,
 } from "../tools/aidlc-unit-teams.ts";
 import { AIDLC_VERSION } from "../tools/aidlc-version.ts";
@@ -659,6 +663,14 @@ if (sessionId && !rebindCheckOnly) {
         if (caughtUp.update === null || caughtUp.messageFile === null) addPendingPersonLines(projectDir, sessionId, [caughtUp.told]);
       } else if (caughtUp.asked !== null) {
         asks.push(`ASK ONCE: ${catchUpAsk({ ...caughtUp, asked: caughtUp.asked }, "your first reply")}`);
+        // Put to this chat, on the work it reads: the chat's reply to it is its own (handedEngineQuestion).
+        const mark = updateCommitAskedMark(sessionId);
+        if (mark !== null && selection.intent !== null) {
+          withWorkPinned({ space: selection.space, intent: selection.intent }, () => {
+            clearEngineAskMark(projectDir, mark);
+            noteEngineAskMark(projectDir, mark);
+          });
+        }
       } else if (caughtUp.later !== null) {
         asks.push(`TELL ONCE: in your first reply, tell the person this, in their language: "${caughtUp.later.told}" When they ` +
           `ask for that commit, run \`${aidlcInvocation()} ${caughtUp.later.command}\` and tell them in plain words what it reports.`);

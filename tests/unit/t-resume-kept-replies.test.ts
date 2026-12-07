@@ -1,4 +1,4 @@
-// covers: function:keptRepliesSinceStageStart
+// covers: function:keptRepliesSinceStageStart, function:handedEngineQuestion
 //
 // The person's words are kept when they reply (the human-turn hook keeps every
 // typed reply). When a stage's questions were answered in a chat that ended

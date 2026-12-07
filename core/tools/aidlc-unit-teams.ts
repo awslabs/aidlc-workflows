@@ -55,6 +55,7 @@ import {
   stateDigest,
   UNIT_GATE_RHYTHM_FIELD,
   unitDependencyPath,
+  validSessionId,
   workspaceSourceState,
   writeEngineFileNoFollow,
 } from "./aidlc-lib.ts";
@@ -1370,6 +1371,16 @@ export function catchUpAsk(
   return `first, without telling the person: ${draft.charAt(0).toLowerCase()}${draft.slice(1)} Then in ${reply}, ask the person this in their language, with the message from that file ` +
     `after it: "${offer.asked}" ${OWN_MESSAGE_SENTENCE.charAt(0).toUpperCase()}${OWN_MESSAGE_SENTENCE.slice(1)}. On yes, run ` +
     `\`${command} --commit-message-file ${offer.messageFile}\` ${yes}`;
+}
+
+// The question after an update is an engine question of its own: the reply to it names it on its row (Open Question),
+// so no question beneath takes it. The mark under the work's .aidlc-engine/ says it was put to `chat` (the shape
+// noteEngineAskMark writes), from the chat's start or opencode's step until that chat's reply
+// (handedEngineQuestion); a chat id that is not already safe as a file name gets none.
+export const UPDATE_COMMIT_ASK = "update-commit";
+export function updateCommitAskedMark(chat: string | null | undefined): string | null {
+  const id = chat ? validSessionId(chat) : null;
+  return id === null ? null : `${UPDATE_COMMIT_ASK}-asked-${id}.json`;
 }
 
 // The clause of the line solo work's switch to teams says, while the lead's
