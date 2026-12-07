@@ -684,6 +684,114 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
   });
 
+  // --later-stages goes only with the label. A live opencode run met an agent
+  // that read the person's words as leaving the later stages to it too and
+  // passed Guide me with the flag at the mode question: Guide me was recorded
+  // and the flag did nothing. Beside one of the three ways at the mode question
+  // the flag is refused, nothing is recorded, and the refusal gives the
+  // this-stage branch first. Away from the mode question the flag is read only
+  // beside the label, as before.
+  const LATER_STAGES_ALONE = "--later-stages goes only with --details 'Use your recommendations', so nothing was " +
+    "recorded. If their words left only this stage's questions to you, run the same command without --later-stages; " +
+    "if they also leave the later stages' questions to you, keep --later-stages and pass --details 'Use your " +
+    "recommendations'.";
+
+  test("--later-stages beside one of the three ways at the mode question is refused; the label with it then records", () => {
+    for (const way of ["Guide me", "I'll edit the file", "Chat"]) {
+      const p = project();
+      typed(p, STANDING);
+      const id = latestId(p);
+      expect(modeQuestion(p).status).toBe(0);
+      const before = answers(p).length;
+      const r = log(p, ["answer", "--stage", STAGE, "--details", way, "--later-stages", "--on-instruction", "--message", id]);
+      expect(r.status, `${way}: ${r.out}`).not.toBe(0);
+      expect(errorOf(r.out)).toBe(LATER_STAGES_ALONE);
+      expect(answers(p)).toHaveLength(before);
+      const label = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--later-stages",
+        "--on-instruction", "--message", id]);
+      expect(label.status, label.out).toBe(0);
+      const row = answers(p).at(-1)!;
+      expect(fieldOf(row, "Details")).toBe("Use your recommendations");
+      expect(fieldOf(row, "Message Id")).toBe(id);
+    }
+  });
+
+  test("one-stage words: Guide me with --later-stages is refused, recorded without it, and the next stage asks them", () => {
+    const p = project();
+    typed(p, "Go with your recommendations here.");
+    const id = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    const flagged = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--later-stages", "--on-instruction",
+      "--message", id]);
+    expect(flagged.status, flagged.out).not.toBe(0);
+    expect(errorOf(flagged.out)).toBe(LATER_STAGES_ALONE);
+    const guide = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", id]);
+    expect(guide.status, guide.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Guide me");
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
+    twoDecisionsLater(p);
+    askQuestions(p);
+    const later = leftToAgent(p, []);
+    expect(later.status, later.out).not.toBe(0);
+  });
+
+  test("a stage's answers with --later-stages and no question open are recorded, the flag doing nothing; the hand-off is given", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    const before = answers(p).length;
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Q1: A; Q2: B", "--later-stages", "--on-instruction",
+      "--message", id]);
+    expect(r.status, r.out).toBe(0);
+    expect(answers(p)).toHaveLength(before + 1);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Q1: A; Q2: B");
+    expect(said(r.out).agent_note ?? "").toContain(`If their message ${id} also leaves the later stages' questions to you`);
+    twoDecisionsLater(p);
+    askQuestions(p);
+    expect(leftToAgent(p, []).status).not.toBe(0);
+  });
+
+  test("a near label with --later-stages and no question open is a plain row nothing reads; the hand-off gives the exact command", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    expect(log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", id]).status).toBe(0);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations.", "--later-stages",
+      "--on-instruction", "--message", id]);
+    expect(r.status, r.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Use your recommendations.");
+    expect(said(r.out).agent_note ?? "").toContain(
+      `--details 'Use your recommendations' --later-stages --on-instruction --message ${id}`);
+    twoDecisionsLater(p);
+    askQuestions(p);
+    expect(leftToAgent(p, []).status).not.toBe(0);
+  });
+
+  test("a stage's answers with --later-stages while its own question is open close it with them; the hand-off is given", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    expect(modeQuestion(p).status).toBe(0);
+    expect(log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", id]).status).toBe(0);
+    askQuestions(p);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "Q5: A; Q6: A; Q7: A", "--later-stages", "--on-instruction",
+      "--message", id]);
+    expect(r.status, r.out).toBe(0);
+    const row = answers(p).at(-1)!;
+    expect(fieldOf(row, "Details")).toBe("Q5: A; Q6: A; Q7: A");
+    expect(fieldOf(row, "Message Id")).toBe(id);
+    expect(said(r.out).agent_note ?? "").toContain(`If their message ${id} also leaves the later stages' questions to you`);
+    const way = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--later-stages",
+      "--on-instruction", "--message", id]);
+    expect(way.status, way.out).toBe(0);
+    expect(said(way.out).agent_note ?? "").toContain("Recorded: Use your recommendations");
+  });
+
   test("the label with --later-stages at the mode question records the lasting way", () => {
     const p = project();
     typed(p, STANDING);
