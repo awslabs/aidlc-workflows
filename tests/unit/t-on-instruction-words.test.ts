@@ -337,7 +337,7 @@ describe("t-on-instruction-words: a choice left to the agent names the message t
 // decision. A one-stage wording records nothing and reaches as far as it does
 // today. A live run met the opposite: from two decisions on, every later
 // stage's answer was refused as spent.
-describe("t-on-instruction-words: Choose for me, said once for the later stages too", () => {
+describe("t-on-instruction-words: Use your recommendations, said once for the later stages too", () => {
   const STANDING = "Use your recommended answers here, and for the later stages too.";
   const ASSUMPTIONS = ["--decision", "Accept the assumptions?", "--options",
     "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"];
@@ -347,7 +347,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
   ]);
   const chooseForMe = (p: string, id: string) => {
     expect(modeQuestion(p).status).toBe(0);
-    return log(p, ["answer", "--stage", STAGE, "--details", "Choose for me", "--on-instruction", "--message", id]);
+    return log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--on-instruction", "--message", id]);
   };
   // Two approvals of the person's, each on a later message of theirs.
   const twoDecisionsLater = (p: string) => {
@@ -465,7 +465,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Nothing to add");
   });
 
-  test("switching back is recorded on the words that asked for it, never on the earlier Choose for me", () => {
+  test("switching back is recorded on the words that asked for it, never on the earlier Use your recommendations", () => {
     const p = project();
     const id = standingRun(p);
     expect(modeQuestion(p).status).toBe(0);
@@ -484,7 +484,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(later.status, later.out).not.toBe(0);
   });
 
-  // A live opencode run: with Choose for me recorded, the agent put Intent
+  // A live opencode run: with "Use your recommendations" recorded, the agent put Intent
   // Capture's assumption confirmation to itself at each later stage, and the
   // record said it accepted the assumptions reading the person's "1", their
   // approval of the stage before. The agent takes it on their recorded way: the
@@ -551,7 +551,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     const note = said(first.out).agent_note ?? "";
     expect(note).toContain(`If their message ${id} also leaves the later stages' questions to you`);
     expect(note).not.toContain("--question-kind answer-mode");
-    expect(note).toContain(`--details 'Choose for me' --on-instruction --message ${id}`);
+    expect(note).toContain(`--details 'Use your recommendations' --on-instruction --message ${id}`);
     const recorded = chooseForMe(p, id);
     expect(recorded.status, recorded.out).toBe(0);
     expect(said(recorded.out).agent_note ?? "").toContain("I'll do the same at the later stages");
@@ -559,14 +559,14 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     typed(p, "pick for me again");
     const again = leftToAgent(p, ["--message", latestId(p)]);
     expect(again.status, again.out).toBe(0);
-    expect(said(again.out).agent_note ?? "").not.toContain("Choose for me");
+    expect(said(again.out).agent_note ?? "").not.toContain("Use your recommendations");
   });
 
   // A live opencode run: the agent recorded Guide me on the person's words for
   // the later stages too, then of the two commands the hand-off gave it ran
   // only the answer, with no mode question open, and no way was recorded. The
   // hand-off gives that one command, and it records the way by itself.
-  test("recorded as Guide me on their words, the one command the hand-off gives records Choose for me", () => {
+  test("recorded as Guide me on their words, the one command the hand-off gives records Use your recommendations", () => {
     const p = project();
     typed(p, STANDING);
     const id = latestId(p);
@@ -577,9 +577,9 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     const left = leftToAgent(p, ["--message", id]);
     expect(left.status, left.out).toBe(0);
     expect(said(left.out).agent_note ?? "").not.toContain("--question-kind answer-mode");
-    const only = log(p, ["answer", "--stage", STAGE, "--details", "Choose for me", "--on-instruction", "--message", id]);
+    const only = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--on-instruction", "--message", id]);
     expect(only.status, only.out).toBe(0);
-    expect(said(only.out).agent_note ?? "").toContain("Recorded: Choose for me");
+    expect(said(only.out).agent_note ?? "").toContain("Recorded: Use your recommendations");
     twoDecisionsLater(p);
     askQuestions(p);
     const later = leftToAgent(p, []);
@@ -605,11 +605,11 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
       const other = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", id]);
       expect(other.status, other.out).not.toBe(0);
       expect(other.out).toContain("An approval is the person's own each time");
-      const r = log(p, ["answer", "--stage", STAGE, "--details", "Choose for me", "--on-instruction", "--message", id]);
+      const r = log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations", "--on-instruction", "--message", id]);
       expect(r.status, r.out).toBe(0);
-      expect(said(r.out).agent_note ?? "").toContain("Recorded: Choose for me");
+      expect(said(r.out).agent_note ?? "").toContain("Recorded: Use your recommendations");
       const row = answers(p).at(-1)!;
-      expect(fieldOf(row, "Details")).toBe("Choose for me");
+      expect(fieldOf(row, "Details")).toBe("Use your recommendations");
       expect(fieldOf(row, "Message Id")).toBe(id);
       expect(claimed(row)).toBe(true);
     }
@@ -631,9 +631,9 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
   });
 
   // A live run: the person typed a one-stage wording at the mode question, and
-  // a refusal that named Choose for me as the way out led the agent to record
+  // a refusal that named "Use your recommendations" as the way out led the agent to record
   // it, so the later stages would have been answered for them.
-  test("a one-stage wording typed at the mode question: the refusal names the three ways, never Choose for me", () => {
+  test("a one-stage wording typed at the mode question: the refusal names the three ways, never Use your recommendations", () => {
     const p = project();
     typed(p, "go with your recommendations here");
     expect(modeQuestion(p).status).toBe(0);
@@ -643,13 +643,13 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     const error = String((JSON.parse(r.out.split("\n").find((entry) => entry.startsWith("{")) ?? "{}") as { error?: string }).error ?? "");
     expect(error).toContain('"Guide me", "I\'ll edit the file" or "Chat"');
     expect(error.endsWith("their own words are kept beside it.")).toBe(true);
-    expect(error).not.toContain("Choose for me");
+    expect(error).not.toContain("Use your recommendations");
   });
 
   // The way the agent records for them is the exact label only: words that
   // start with it but keep it to this stage are no label at all.
   test("words that start with the label but keep it to this stage record no way", () => {
-    for (const words of ["Choose for me, just this stage", "Choose for me here"]) {
+    for (const words of ["Use your recommendations, just this stage", "Use your recommendations here"]) {
       const p = project();
       typed(p, words);
       expect(modeQuestion(p).status).toBe(0);
@@ -657,7 +657,7 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
       expect(r.status, r.out).not.toBe(0);
       const error = String((JSON.parse(r.out.split("\n").find((entry) => entry.startsWith("{")) ?? "{}") as { error?: string }).error ?? "");
       expect(error).toContain('"Guide me", "I\'ll edit the file" or "Chat"');
-      expect(answers(p).filter((row) => fieldOf(row, "Details") === "Choose for me")).toHaveLength(0);
+      expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
     }
   });
 });

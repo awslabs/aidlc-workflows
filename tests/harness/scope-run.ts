@@ -1483,7 +1483,7 @@ export class AgentStandIn {
         const theirs = messageStore().listMessages(this.host.proj)
           .filter((message) => lib().personsWordsText(message.words ?? message.text) === words).at(-1);
         if (!theirs) this.fail(`no message record holds the person's words: ${words}`, d);
-        this.must("log", "answer", "--stage", stage, "--details", "Choose for me", "--on-instruction",
+        this.must("log", "answer", "--stage", stage, "--details", "Use your recommendations", "--on-instruction",
           "--message", theirs.id, ...unit);
         answer = "A";
         this.host.write(questions, questionsText(stage, answer));

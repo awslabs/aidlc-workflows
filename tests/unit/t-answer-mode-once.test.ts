@@ -374,7 +374,7 @@ describe("answer mode across a piece of work", () => {
   });
 });
 
-// Choose for me: never offered, recorded only when the person's own words leave
+// "Use your recommendations": never offered, recorded only when the person's own words leave
 // the questions to the agent for the later stages too. Later stages read it and
 // the step tells the agent to choose for them; it is the person's own, so a
 // teammate's never answers for them and a teammate's later choice never ends it.
@@ -390,19 +390,19 @@ function shardOf(state: string): string {
   return join(audit, shard);
 }
 
-describe("Choose for me", () => {
+describe("Use your recommendations", () => {
   test("the label reads as its way; its number does not, and a numbered reply names only the three offered", () => {
-    expect(answerModeFromReply("Choose for me")).toBe("recommended");
-    expect(answerModeFromReply("choose for me")).toBe("recommended");
+    expect(answerModeFromReply("Use your recommendations")).toBe("recommended");
+    expect(answerModeFromReply("use your recommendations")).toBe("recommended");
     expect(answerModeFromReply("4")).toBeNull();
-    expect(answerModeFromReply("1. Choose for me")).toBeNull();
+    expect(answerModeFromReply("1. Use your recommendations")).toBeNull();
     expect(answerModeFromReply("3")).toBe("chat");
   });
 
   test("recorded once, later stages choose for them: the step says so, with both lines, and the start row records it", () => {
     const { proj, state } = project();
     const first = currentStage(state);
-    askModeQuestion(proj, first, "Choose for me");
+    askModeQuestion(proj, first, "Use your recommendations");
     const second = advance(proj, state);
     const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
     expect(next.status, next.out).toBe(0);
@@ -418,7 +418,7 @@ describe("Choose for me", () => {
   });
 
   // A live run: words that leave only this stage to the agent had no place in
-  // the note at the mode question, and the agent passed Choose for me.
+  // the note at the mode question, and the agent passed "Use your recommendations".
   test("at the mode question the step gives words that leave only this stage a place: one of the three, nothing more", () => {
     const { proj } = project();
     const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
@@ -428,12 +428,12 @@ describe("Choose for me", () => {
     expect(note).toContain("and for only this stage one of the three, each with --on-instruction --message <id>");
   });
 
-  test("their own Choose for me holds when a teammate's clone records another way after it", () => {
+  test("their own Use your recommendations holds when a teammate's clone records another way after it", () => {
     const { proj, state } = project();
     const first = currentStage(state);
     Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
     Bun.spawnSync({ cmd: ["git", "config", "user.name", "Bea Web"], cwd: proj });
-    askModeQuestion(proj, first, "Choose for me");
+    askModeQuestion(proj, first, "Use your recommendations");
     const own = shardOf(state);
     const held = join(dirname(own), "aidlc-beahold-0123456789ab.md");
     renameSync(own, held);
@@ -447,13 +447,13 @@ describe("Choose for me", () => {
     expect(resolveStageAnswerMode(proj)).toMatchObject({ mode: "recommended", ask: false });
   });
 
-  test("a teammate's Choose for me never answers for this person: the stage asks them", () => {
+  test("a teammate's Use your recommendations never answers for this person: the stage asks them", () => {
     const { proj, state } = project();
     const first = currentStage(state);
     Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
     Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wes Web"], cwd: proj });
     appendAuditEntry("GATE_APPROVED", { Stage: first, "Git Name": "Wes Web" }, proj);
-    askModeQuestion(proj, first, "Choose for me");
+    askModeQuestion(proj, first, "Use your recommendations");
     renameSync(shardOf(state), join(dirname(shardOf(state)), "aidlc-weshost-0123456789ab.md"));
     Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wren Web"], cwd: proj });
     expect(resolveStageAnswerMode(proj)).toMatchObject({ mode: null, ask: true });

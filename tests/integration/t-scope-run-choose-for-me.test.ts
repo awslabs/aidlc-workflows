@@ -42,7 +42,7 @@ function chooseForMeRun(flags: string[]) {
     until: (d: Directive) => d.kind === "run-stage" && answeredStages() >= 3,
   });
   const rows = auditEvents(run.proj);
-  const mode = rows.find((row) => row.event === "QUESTION_ANSWERED" && field(row.block, "Details") === "Choose for me");
+  const mode = rows.find((row) => row.event === "QUESTION_ANSWERED" && field(row.block, "Details") === "Use your recommendations");
   expect(mode, "the way they asked for is recorded").toBeDefined();
   const message = field(mode!.block, "Message Id");
   expect(message).not.toBeNull();
