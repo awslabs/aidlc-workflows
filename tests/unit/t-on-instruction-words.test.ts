@@ -13,10 +13,10 @@
 // message of theirs it names.
 // covers: cli:aidlc-log(answer), function:handleAnswer, function:proveMessage
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, formatGuardPolicy, readAuditShardEvents, setGuardPolicyLine } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { listMessages, readMessage, saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { cleanupTestProject, createTestProject, seededRecordDir, seedStateFile } from "../harness/fixtures.ts";
@@ -587,6 +587,32 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     const row = answers(p).at(-1)!;
     expect(fieldOf(row, "Message Id")).toBe(id);
     expect(fieldOf(row, "Person Reply")).toBe(STANDING);
+  });
+
+  // The stage at its approval gate: the one command still records the way (a
+  // way of answering, never an approval), with Guard Policy on and off; any
+  // other answer on instruction with no question open is refused there, as
+  // before.
+  test("at the stage's approval gate the one hand-off command records the way; other answers are refused as before", () => {
+    for (const policy of ["strict", "off"] as const) {
+      const p = project();
+      const statePath = join(seededRecordDir(p), "aidlc-state.md");
+      const atGate = readFileSync(statePath, "utf-8").replace(`- [-] ${STAGE}`, `- [?] ${STAGE}`);
+      writeFileSync(statePath, setGuardPolicyLine(atGate, formatGuardPolicy(policy, "you")));
+      appendAuditEntry("STAGE_AWAITING_APPROVAL", { Stage: STAGE }, p);
+      typed(p, STANDING);
+      const id = latestId(p);
+      const other = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", id]);
+      expect(other.status, other.out).not.toBe(0);
+      expect(other.out).toContain("An approval is the person's own each time");
+      const r = log(p, ["answer", "--stage", STAGE, "--details", "Choose for me", "--on-instruction", "--message", id]);
+      expect(r.status, r.out).toBe(0);
+      expect(said(r.out).agent_note ?? "").toContain("Recorded: Choose for me");
+      const row = answers(p).at(-1)!;
+      expect(fieldOf(row, "Details")).toBe("Choose for me");
+      expect(fieldOf(row, "Message Id")).toBe(id);
+      expect(claimed(row)).toBe(true);
+    }
   });
 
   test("a one-stage wording records no way: two decisions later its message is spent, as before", () => {
