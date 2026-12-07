@@ -50,6 +50,11 @@ export const T138_SEED: LiveWorkSeed = {
   settings: ["--review", "none"],
 };
 
+/** The line the leg types to start its run over the seeded work. */
+export function liveLegLine(seed: LiveWorkSeed): string {
+  return `/aidlc ${seed.scope} ${seed.request}`;
+}
+
 function utility(proj: string, args: readonly string[], timeoutMs: number) {
   const res = spawnSync(
     process.execPath,

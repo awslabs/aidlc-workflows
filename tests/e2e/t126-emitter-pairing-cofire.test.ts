@@ -61,7 +61,7 @@ import {
   cleanupTestProject,
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
-import { T126_SEED, seedLiveWork } from "../harness/live-work-seed.ts";
+import { T126_SEED, liveLegLine, seedLiveWork } from "../harness/live-work-seed.ts";
 import { driveAidlc, readAuditText } from "../harness/sdk-drive.ts";
 
 // AIDLC_TEST_TIMEOUT bounds the entire case, including setup and cleanup.
@@ -145,7 +145,7 @@ describe("t126 emitter-pairing co-fire (metamorphic invariant, sdk)", () => {
         // answer: the drive's person-turn check fails any gate resolution with
         // no reply from the person after its gate opened (sdk-drive.ts).
         const r = await driveAidlc(
-          `/aidlc ${T126_SEED.scope} ${T126_SEED.request}`,
+          liveLegLine(T126_SEED),
           { projectDir: proj, timeoutMs: remainingWorkMs() },
         );
 

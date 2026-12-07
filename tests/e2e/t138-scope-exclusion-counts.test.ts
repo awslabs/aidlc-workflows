@@ -56,7 +56,7 @@ import {
   cleanupTestProject,
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
-import { T138_SEED, seedLiveWork } from "../harness/live-work-seed.ts";
+import { T138_SEED, liveLegLine, seedLiveWork } from "../harness/live-work-seed.ts";
 import {
   driveAidlc,
   readAuditText,
@@ -153,7 +153,7 @@ describe("t138 scope-exclusion counts (metamorphic invariant, sdk)", () => {
         // The questions and gates are answered by the driver's menus, as a
         // person answers them: answers chosen up front would be the agent's.
         const r = await driveAidlc(
-          `/aidlc ${T138_SEED.scope} ${T138_SEED.request}`,
+          liveLegLine(T138_SEED),
           {
             projectDir: proj,
             timeoutMs: remainingWorkMs(),
