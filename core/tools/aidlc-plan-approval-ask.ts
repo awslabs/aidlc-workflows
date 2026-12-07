@@ -2285,6 +2285,25 @@ function pickerReplyToThisQuestion(
   return own.length === 1 ? own[0].reply : null;
 }
 
+// Once every plan is answered, the question keeps the person's replies only
+// while a Request Changes is on record (until next closes it): a correction
+// they make is recorded with their words.
+function keepsReplies(record: PlanApprovalAskRecord): boolean {
+  const answeredAll = record.mode === "ask" &&
+    record.targets.every((target) => record.results?.some((result) => result.unit === target.unit));
+  return !answeredAll || record.results?.some((result) => result.choice === "request-changes") === true;
+}
+
+/** The code plan question is the open step and takes the person's next message as its reply (notePlanApprovalAskReply). */
+export function planApprovalTakesReplies(projectDir: string): boolean {
+  try {
+    const open = currentPlanApprovalAsk(projectDir, "all");
+    return open !== null && keepsReplies(open.record);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The human-turn hook's part while the engine's Plan Approval question is
  * open: keep the person's message, for the conductor to read and record the
@@ -2302,14 +2321,8 @@ export function notePlanApprovalAskReply(
 ): boolean {
   return withAuditLock(projectDir, () => {
     const open = currentPlanApprovalAsk(projectDir, "all");
-    if (open === null) return false;
+    if (open === null || !keepsReplies(open.record)) return false;
     const { record } = open;
-    // Once every plan is answered, the question keeps the person's replies
-    // only while a Request Changes is on record (until next closes it): a
-    // correction they make is recorded with their words.
-    const answeredAll = record.mode === "ask" &&
-      record.targets.every((target) => record.results?.some((result) => result.unit === target.unit));
-    if (answeredAll && !record.results?.some((result) => result.choice === "request-changes")) return false;
     const asked = picker === undefined ? text : pickerReplyToThisQuestion(picker, record, text);
     if (asked === null) return false;
     const reply = asked.trim();

@@ -119,6 +119,7 @@ import {
   handedEngineQuestion,
   notePlanApprovalAskReply,
   openEngineQuestion,
+  planApprovalTakesReplies,
   planQuestionBoxAsAsked,
 } from "../tools/aidlc-plan-approval-ask.ts";
 import { updateCommitAskedMark } from "../tools/aidlc-unit-teams.ts";
@@ -1053,8 +1054,11 @@ try {
       // beneath keeps the message unless the agent names it for one with
       // --message. Structure only: which question it answers is the agent's
       // to read.
+      // While the code plan question is the open step it takes this message as its reply, as it always has: the row
+      // names no question, and the one put to this chat still comes off screen below.
       const handed = replyText !== "" && !notAReply ? handedEngineQuestion(projectDir, sessionId) : null;
-      const openQuestion = replyText !== "" && !notAReply ? openEngineQuestion(projectDir) ?? handed : null;
+      const marked = handed !== null && !planApprovalTakesReplies(projectDir) ? handed : null;
+      const openQuestion = replyText !== "" && !notAReply ? openEngineQuestion(projectDir) ?? marked : null;
       try {
         withAuditLock(projectDir, () => {
           // A turn that is only a command to AIDLC is no reply to an open
