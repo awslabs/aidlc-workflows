@@ -16576,9 +16576,18 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     }
     const over = planSharedOverLine(projectDir, stateContent);
     if (over !== null) lines.push(over);
-    // The plan closed while this build is under way: said once for that close.
+    // The plan closed while this build is under way: said once for that close. A Unit the lead's word says done is
+    // not under way, so nothing is said and the close stays unheard, for a build that is under way again after it.
     const closed = isGitAddress(build.homeLocation) ? planClosedBy(projectDir, copyOf(build.homeLocation, planRecordRef(idSuffix(build.homeWork)))) : null;
-    if (closed !== null && engineAskMark(projectDir, planClosedHeardMark(closed.at)) === null) {
+    const doneByLeadsWord = (): boolean => {
+      try {
+        return cachedClaimsForIdentity(projectDir, { space, intentUuid: build.homeWork, intentId8: idSuffix(build.homeWork) }, false)
+          .get(build.unit)?.payload.done === true;
+      } catch {
+        return false;
+      }
+    };
+    if (closed !== null && engineAskMark(projectDir, planClosedHeardMark(closed.at)) === null && !doneByLeadsWord()) {
       noteEngineAskMark(projectDir, planClosedHeardMark(closed.at));
       lines.push({ line: `The plan of ${closed.label} in ${closed.repo} was closed by ${closed.name}, ${closed.day}. Your build of ${build.unit} is ` +
         "still here: carry it on, or tell me and I will hand it back.", reply: true });

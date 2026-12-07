@@ -18,8 +18,9 @@
 // close another computer wrote is never undone by a state this one has not caught
 // up with. The archive of such work goes through with teams' Units under way and
 // names them; main's own team flow keeps its refusal. A team building a Unit
-// hears once who closed the plan and when, and a take of a closed plan's Unit
-// goes ahead and says so first.
+// hears once who closed the plan and when, one whose Unit is done on the plan
+// hears nothing of it, and a take of a closed plan's Unit goes ahead and says
+// so first.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -31,6 +32,7 @@ import { planJsonOf } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts"
 import {
   cleanupTeamBuild,
   cloneOf,
+  codeGenerated,
   ENV,
   git,
   HOME_RECORD,
@@ -38,10 +40,12 @@ import {
   hook,
   makeHome,
   makePlanHome,
+  mergeOnHost,
   next,
   personsChat,
   personsNext,
   planRefOf,
+  planWordAt,
   refundsTaken,
   run,
   teamWorkspace,
@@ -664,6 +668,33 @@ describe("a team whose Unit is under way when the plan closes", () => {
     const line = said(step).find((entry) => entry.startsWith("The plan of fixture in checkout-api was closed by lead, "));
     expect(line, JSON.stringify(step).slice(0, 900)).toMatch(/^The plan of fixture in checkout-api was closed by lead, \d{1,2} [A-Z][a-z]{2}\. Your build of refunds is still here: carry it on, or tell me and I will hand it back\.$/);
     expect(existsSync(join(record, "aidlc-state.md"))).toBe(true);
+    expect(JSON.stringify(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-next-chat" }))).not.toContain("was closed by");
+  });
+
+  test("a team whose Unit is merged and done on the plan hears nothing of the close, at its next step or in a later chat", () => {
+    const { hosts, home, alice, record } = refundsTaken();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    expect(ARCHIVE(home.dir).status).toBe(0);
+    for (const session of ["alice-later", "alice-next-chat"]) {
+      const step = JSON.stringify(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: session }));
+      expect(step, `${session}: ${step.slice(0, 900)}`).not.toContain("was closed by");
+      expect(step, session).not.toContain("carry it on");
+    }
+  });
+
+  test("a Unit pushed and not merged when the plan closes still hears it", () => {
+    const { home, alice, record } = refundsTaken();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    expect(ARCHIVE(home.dir).status).toBe(0);
+    const step = next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-later" });
+    const line = said(step).find((entry) => entry.startsWith("The plan of fixture in checkout-api was closed by lead, "));
+    expect(line, JSON.stringify(step).slice(0, 900)).toEndWith("Your build of refunds is still here: carry it on, or tell me and I will hand it back.");
     expect(JSON.stringify(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-next-chat" }))).not.toContain("was closed by");
   });
 
