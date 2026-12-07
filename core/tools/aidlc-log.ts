@@ -14,6 +14,7 @@ import {
   CHOOSE_FOR_ME_FIRST_LINE,
   chooseForMeCommands,
   OFFERED_ANSWER_MODES,
+  questionOpenForWay,
   recommendedAnswerSetting,
 } from "./aidlc-answer-mode.ts";
 import { kiroLeadRulesBrief, leadRulesBriefLine } from "./aidlc-steering.ts";
@@ -474,7 +475,7 @@ function parseFlags(
     const a = args[i];
     if (a.startsWith("--")) {
       if (a === "--single" || a === "--retry-pending" || a === "--stage-level" || a === "--park" || a === "--person-asked" ||
-        a === "--ends-turn") {
+        a === "--ends-turn" || a === "--later-stages") {
         flags[a.slice(2)] = "true";
         continue;
       }
@@ -553,7 +554,7 @@ function refuseSplitValues(subcommand: "decision" | "answer", rawArgs: string[])
       if (first === null && open !== null && open.words.length > 0) first = open;
       open = null;
       const valueless = a === "--single" || a === "--retry-pending" || a === "--stage-level" || a === "--park" ||
-        a === "--ends-turn";
+        a === "--ends-turn" || a === "--later-stages";
       const next = rawArgs[i + 1];
       if (valueless || next === undefined || (next.startsWith("--") && a !== "--project-dir")) continue;
       open = { flag: a, value: next, words: [] };
@@ -645,12 +646,15 @@ const DECISION_OPTIONS: ReadonlySet<string> = new Set([
 // --on-instruction: a stage question the person left to the agent, with
 // --message naming the message that left it.
 // --ends-turn: their reply also asked something, which the agent answers.
+// --later-stages: their words leave the later stages' questions to the agent
+// too, so the "Use your recommendations" label records the lasting way.
 // --request-file: the answer's words in the file `next --request-file` reads.
 // The `config set` keys: a setting the same reply asked for, beside an Approve
 // Plan (settingsBesideDecision).
 const ANSWER_OPTIONS: ReadonlySet<string> = new Set([
   ...LOG_INTERACTION_OPTIONS, "--details", "--units", "--reason", "--park", "--on-instruction",
-  "--details-file", "--on-instruction-file", "--request-file", "--ends-turn", ...CONFIG_KEYS.map((key) => `--${key}`),
+  "--details-file", "--on-instruction-file", "--request-file", "--ends-turn", "--later-stages",
+  ...CONFIG_KEYS.map((key) => `--${key}`),
 ]);
 
 function verificationCommandFromFlags(pd: string, flags: Record<string, string>) {
@@ -2317,6 +2321,14 @@ function overRequestCap(path: string): boolean {
 const QUESTION_STAYS_THEIRS = "This question stays the person's to answer, also with \"Use your recommendations\" " +
   "recorded: show it to them, end the turn, and record the reply they give.";
 
+// The "Use your recommendations" label on instruction without --later-stages,
+// where no question is open in the way's scope: recorded as a plain answer, the
+// reader would count the row as the lasting way. Aimed at the agent's command;
+// its this-stage branch comes first.
+const LABEL_ALONE_UNASKED = "\"Use your recommendations\" is for the later stages too, so on its own it was not " +
+  "recorded. If their words left only this stage's questions to you, leave it unrecorded; if they also leave the " +
+  "later stages' questions to you, run the same command with --later-stages.";
+
 function handleAnswer(args: string[]): void {
   const { flags } = parseFlags(args);
   if (!flags.stage) error("Missing --stage <slug>");
@@ -2472,16 +2484,19 @@ function handleAnswer(args: string[]): void {
   // open: a way of answering, never an approval, so the gate's check below
   // leaves it alone.
   let wayUnasked = false;
+  const laterStages = flags["later-stages"] === "true";
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
     if (asked !== null && isAnswerModeDecision(asked)) {
       modeAnswer = true;
-      // answerModeFromReply reads the exact label "Use your recommendations";
-      // the prefix reading takes only the three offered ways, so a reply that
-      // only starts with that label keeps nothing for the later stages.
+      // answerModeFromReply reads the exact label "Use your recommendations",
+      // which is a way only with --later-stages; the prefix reading takes only
+      // the three offered ways, so a reply that only starts with that label
+      // keeps nothing for the later stages.
       const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
-      const mode = answerModeFromReply(reply) ??
+      const read = answerModeFromReply(reply) ??
         answerModeFromReply(offeredChoiceLabel(reply, labels)?.choice);
+      const mode = read === "recommended" && !laterStages ? null : read;
       if (mode === null) {
         error(
           `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
@@ -2491,9 +2506,15 @@ function handleAnswer(args: string[]): void {
       }
       flags.details = ANSWER_MODE_LABELS[mode];
       choseForThem = mode === "recommended";
-    } else if (asked === null && instruction !== undefined && answerModeFromReply(reply) === "recommended") {
-      // The one command the hand-off gives: with no question open, the exact
-      // label on instruction records the way by itself.
+    } else if (
+      instruction !== undefined && flags.single !== "true" && answerModeFromReply(reply) === "recommended" &&
+      !questionOpenForWay(resolveActiveProjectDir(projectDir, flags.stage), flags.stage, flags.unit)
+    ) {
+      // The one command the hand-off gives: with no question open in the way's
+      // scope, the exact label on instruction with --later-stages records the
+      // way by itself. Alone it is refused here: recorded as a plain answer,
+      // recordedAnswerModes would read the row as the lasting way.
+      if (!laterStages) error(LABEL_ALONE_UNASKED);
       modeAnswer = true;
       flags.details = ANSWER_MODE_LABELS.recommended;
       choseForThem = true;

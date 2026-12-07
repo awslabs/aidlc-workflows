@@ -459,7 +459,7 @@ it read its fields aloud ("answer_mode.ask: true"). The first stage with questio
 the engine then reuses the latest recorded answer to the mode question
 (`latestRecordedAnswerMode`, the same DECISION_RECORDED / QUESTION_ANSWERED
 pairing the Stop hook reads), or the exact `Use your recommendations` label the agent
-recorded on instruction with no question open. The note makes the branch the protocol used to
+recorded on instruction with `--later-stages` and no question open. The note makes the branch the protocol used to
 make on the mode: with `ask: true` it carries the question ("I've created [N]
 questions at [the questions file]. How would you like to answer them?"), the
 three choices with their descriptions (Guide me, I'll edit the file, Chat), the
@@ -638,11 +638,12 @@ ask targeted follow-up. Do NOT proceed until resolved.
   work's own switch lines ask nothing either (no "whole project instead?"
   offer). An isolated run reads only its own scope's summary setting, so it
   still asks when its scope asks.
-  When their words leave the questions to the agent for the later stages too,
-  the agent records that once as the way they answer (`Use your recommendations`, never
-  offered, on that message); each later stage then records its answers with
-  `log answer --on-instruction` and no message, standing on that record however
-  many decisions came since, and a one-stage wording records nothing more.
+  When their words leave the questions to the agent for the later stages too, the
+  agent records that once as the way they answer (`Use your recommendations` with
+  `--later-stages`, never offered, on that message; the label alone records no
+  way); each later stage then records its answers with `log answer
+  --on-instruction` and no message, standing on that record however many decisions
+  came since, and a one-stage wording records nothing more.
 
 ### Plan and Question File Location
 

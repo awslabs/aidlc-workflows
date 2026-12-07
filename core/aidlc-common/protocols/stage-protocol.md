@@ -579,8 +579,9 @@ When the person asks for a different way at any stage ("let me just edit the
 file"), switch for this stage (see "Users can switch modes mid-stage" below) and
 record the new choice the same way, with `--on-instruction --message <id>`, so
 the later stages use it too. `Use your recommendations` is never offered: it is the way
-you record only when their own words leave the questions to you for the later
-stages too, and at those stages the step says how you choose for them.
+you record, with `--later-stages`, only when their own words leave the questions
+to you for the later stages too, and at those stages the step says how you choose
+for them.
 
 **Step 3a: If "Guide me" (interactive mode):**
 - Present questions as structured questions in batches, each with the trade its heading names in front of its text (Step 1; none when the heading has none; batching limits are harness-specific — see the question-rendering annex)

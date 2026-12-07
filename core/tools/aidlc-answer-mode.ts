@@ -120,12 +120,21 @@ export function latestRecordedAnswerMode(
 
 // Every answer to the mode question that names a mode, in the order the walk
 // meets them, the latest last, each with who works in its clone.
-function recordedAnswerModes(projectDir: string, intent?: string, space?: string): RecordedAnswerMode[] {
+// The key of a question's scope for the way of answering: its stage and Unit.
+const wayScope = (stage: string, unit: string | undefined): string => `${stage}\u0000${unit ?? ""}`;
+
+// The rows the way of answering is read from, in order, the isolated --single
+// ones apart, with the question left open in each stage and Unit after them.
+function wayRows(projectDir: string, intent?: string, space?: string): {
+  rows: AuditShardEvent[];
+  found: RecordedAnswerMode[];
+  open: Map<string, string | null>;
+} {
   let rows: AuditShardEvent[];
   try {
     rows = readAuditShardEvents(projectDir, intent, space);
   } catch {
-    return [];
+    return { rows: [], found: [], open: new Map() };
   }
   const events = rows
     .filter((row) => DECISION_PAIRING_EVENTS.has(row.event))
@@ -140,7 +149,7 @@ function recordedAnswerModes(projectDir: string, intent?: string, space?: string
   for (const row of events) {
     const stage = auditBlockField(row.block, "Stage");
     if (stage === null) continue;
-    const key = `${stage}\u0000${auditBlockField(row.block, "Unit") ?? ""}`;
+    const key = wayScope(stage, auditBlockField(row.block, "Unit") ?? undefined);
     const before = open.get(key) ?? null;
     const after = nextOpenDecision(before, row.event, row.block);
     // The mode question's answer, or the exact "Use your recommendations" label
@@ -160,12 +169,27 @@ function recordedAnswerModes(projectDir: string, intent?: string, space?: string
     }
     open.set(key, after);
   }
+  return { rows, found, open };
+}
+
+function recordedAnswerModes(projectDir: string, intent?: string, space?: string): RecordedAnswerMode[] {
+  const { rows, found } = wayRows(projectDir, intent, space);
   // An answer row carries no name: the clone's newest named row says who works there.
   return found.map((answer) => {
     const named = rows.findLast((row) => row.shard === answer.shard && auditBlockField(row.block, "Git Name"));
     const by = named === undefined ? null : auditBlockField(named.block, "Git Name");
     return by === null ? answer : { ...answer, by };
   });
+}
+
+/**
+ * Whether a question is open for `stage` and `unit` in the scope the way of
+ * answering is read in (the isolated --single rows apart). handleAnswer asks it
+ * before it takes the "Use your recommendations" label with no question open,
+ * so its check and recordedAnswerModes' `unasked` reading cannot disagree.
+ */
+export function questionOpenForWay(projectDir: string, stage: string, unit?: string): boolean {
+  return (wayRows(projectDir).open.get(wayScope(stage, unit)) ?? null) !== null;
 }
 
 export interface StageAnswerMode {
@@ -325,8 +349,8 @@ export function chooseForMeCommands(
 ): { answer: string } {
   const scope = unit === undefined ? "" : ` --unit ${unit}`;
   return {
-    answer: `${invoke("answer")} --stage ${stage} --details '${ANSWER_MODE_LABELS.recommended}' --on-instruction ` +
-      `--message ${message}${scope}`,
+    answer: `${invoke("answer")} --stage ${stage} --details '${ANSWER_MODE_LABELS.recommended}' --later-stages ` +
+      `--on-instruction --message ${message}${scope}`,
   };
 }
 
