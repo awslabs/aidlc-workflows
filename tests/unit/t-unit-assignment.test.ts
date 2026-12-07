@@ -63,7 +63,9 @@ import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
 
-const UNITS = ["refunds", "checkout-ui", "reporting"];
+// The board's rows once the plan is shared: reporting builds on refunds, which nobody has finished.
+const SHARED_ROWS = ["- refunds, open: waiting for someone to take it", "- checkout-ui, open: waiting for someone to take it",
+  "- reporting: waiting for refunds"];
 const RHYTHM_OFFER = "Whoever builds a Unit will approve it after every stage. Do you want them to approve once at the end of " +
   "each Unit instead? I'd keep after every stage, so a wrong turn is caught at the stage where it happens.";
 
@@ -1245,14 +1247,14 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
 });
 
 describe("after the share nothing is built at the lead's project until the lead asks", () => {
-  test("the step is the board, each Unit open and waiting for someone to take it", () => {
+  test("the step is the board, each Unit open to take or waiting for the one it builds on", () => {
     const home = makeHome();
     chooseTeams(home.dir);
     share(home.dir);
     const step = next(home.dir);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(String(step.narration)).toStartWith("Units of fixture:");
-    for (const unit of UNITS) expect(String(step.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    for (const row of SHARED_ROWS) expect(String(step.narration)).toContain(row);
     expect(tellsWhatToType(step.message, step.offers)).toBe(false);
     expect(next(home.dir).kind).toBe("print");
     expect(readAuditShardEvents(home.dir).some((row) => row.event === "UNIT_STARTED")).toBe(false);
@@ -1460,7 +1462,7 @@ describe("the lead's word builds a Unit here: assign --here", () => {
 describe("the walking skeleton is built at the lead's project first, and every other Unit is open", () => {
   const stance = (dir: string) => field(readFileSync(join(dir, "aidlc", "spaces", "default", "intents", "fixture-8000000000000001", "aidlc-state.md"), "utf-8"), "Skeleton Stance");
 
-  test("the lead's own answer on it is read first: settled off, no question names a part as built first and every Unit is open", () => {
+  test("the lead's own answer on it is read first: settled off, no question names a part as built first and no Unit waits on one", () => {
     const home = makeHome({ state: homeState().replace("- **Skeleton Stance**: off\n", "") });
     // Their team's practices answer it (Practices Discovery writes this section).
     const memory = join(home.dir, "aidlc", "spaces", "default", "memory");
@@ -1477,7 +1479,7 @@ describe("the walking skeleton is built at the lead's project first, and every o
     share(home.dir);
     const board = next(home.dir);
     expect(board.kind, JSON.stringify(board)).toBe("print");
-    for (const unit of UNITS) expect(String(board.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    for (const row of SHARED_ROWS) expect(String(board.narration)).toContain(row);
   });
 
   // A live run (Claude Code, Linux): the share question said every Unit was

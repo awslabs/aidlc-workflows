@@ -13,7 +13,8 @@
 // teammate's take offer never names a Unit done on its claim as being built.
 // A look at the board (`team-board`) records nothing: a merge it sees that the
 // record does not have yet says so, and the next step records it. Going back
-// to change the Unit plan names the Units still with teams as they stand.
+// to change the Unit plan names the Units still with teams as they stand. A
+// Unit nobody took that builds on one not done says it waits for that one.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -348,6 +349,38 @@ describe("a Unit the lead's project builds reads where its Unit Progress has it"
     // The lead's next step builds none of them here.
     const step = next(home.dir);
     expect(step.kind === "run-stage" && step.unit !== built, JSON.stringify(step).slice(0, 600)).toBe(false);
+  });
+});
+
+// A live run (Claude Code, Linux): after the share the lead's board and status
+// called a Unit that builds on another, not built yet, open for anyone to take,
+// while the teammate's offer said it waits.
+describe("a Unit nobody has taken that builds on one not done", () => {
+  const WAITS = "- reporting: waiting for refunds";
+  test("says what it waits for on the board, in status and at the step, while that Unit is open or taken", () => {
+    const home = makeHome({ repos: {} });
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    git(home.dir, ["add", "-A"]);
+    git(home.dir, ["commit", "-q", "-m", "teams"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    const status = (): string => {
+      const looked = run(UTILITY, ["status"], home.dir);
+      expect(looked.status, looked.out).toBe(0);
+      return looked.out;
+    };
+    for (const text of [teamBoard(home.dir), status(), String(next(home.dir).narration)]) {
+      expect(text).toContain(WAITS);
+      expect(text).toContain("- refunds, open: waiting for someone to take it");
+    }
+    // The teammate's own offer says the same.
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" };
+    const bea = cloneOf(home.remote, "bea");
+    expect(String(next(bea, chat).question)).toContain("reporting is waiting for refunds.");
+    expect(takeIn("payments", ["refunds", "--plan", fixtureIntentId8(home.dir), "--from", home.remote], bea, chat).status).toBe(0);
+    const board = teamBoard(home.dir);
+    expect(board).toMatch(/- refunds, payments space: building since [^\n]*, taken by bea\n/);
+    expect(board).toContain(WAITS);
   });
 });
 
@@ -930,7 +963,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
 
 // Until the lead shares the plan nobody can take a Unit: the board says so on
 // each row a team could otherwise take, wherever the lead reads it, and once
-// the plan is shared the row is open again.
+// the plan is shared the row is open again, or says the Unit it waits for.
 describe("while the plan is not shared yet, each Unit nobody has taken says so", () => {
   const WAITS = "waiting: the plan is not shared yet";
   const OPEN = "open: waiting for someone to take it";
@@ -939,6 +972,8 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
   const STAGE_OPEN = "Current Stage:  none here: the Units left are taken or open to take (below)\n";
   const rows = (...lines: string[]): string => ["Units of fixture:", ...lines].join("\n");
   const every = (state: string): string => rows(...["refunds", "checkout-ui", "reporting"].map((unit) => `- ${unit}, ${state}`));
+  // Once shared: reporting builds on refunds, which nobody has finished.
+  const SHARED = rows(`- refunds, ${OPEN}`, `- checkout-ui, ${OPEN}`, "- reporting: waiting for refunds");
   const codeRepos = () => ({ "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") });
   // Teams chosen, committed and pushed, the plan not shared.
   function teamsPushed(home: ReturnType<typeof makeHome>, before?: (dir: string) => void): ReturnType<typeof makeHome> {
@@ -952,7 +987,7 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
   }
   const chatOf = (name: string): NodeJS.ProcessEnv => ({ ...ENV, AIDLC_SESSION_OVERRIDE: name });
 
-  test("after Not now to sharing the plan: every look, a new chat, the board look and status; shared, or moved, the Units are open", () => {
+  test("after Not now to sharing the plan: every look, a new chat, the board look and status; shared, or moved, each Unit is open or waits for the one it builds on", () => {
     const layouts: Record<string, () => ReturnType<typeof makeHome>> = {
       "the plan in a code repository": () => makeHome({ repos: codeRepos() }),
       "the plan in the workspace's own repository": () => makeHome({ repos: {} }),
@@ -974,12 +1009,12 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
       expect(status.out, where).toContain(STAGE_WAITS);
       const shared = run(UNIT, ["share", "--plan"], home.dir, chat);
       expect(shared.status, shared.out).toBe(0);
-      expect(String(next(home.dir, chat).narration), where).toBe(every(OPEN));
-      expect(teamBoard(home.dir), where).toContain(every(OPEN));
+      expect(String(next(home.dir, chat).narration), where).toBe(SHARED);
+      expect(teamBoard(home.dir), where).toContain(SHARED);
       expect(run(UTILITY, ["status"], home.dir).out, where).toContain(STAGE_OPEN);
       if (where === "the plan in a code repository") {
         expect(run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir, chat).status).toBe(0);
-        expect(teamBoard(home.dir), where).toContain(every(OPEN));
+        expect(teamBoard(home.dir), where).toContain(SHARED);
       }
     }
   });

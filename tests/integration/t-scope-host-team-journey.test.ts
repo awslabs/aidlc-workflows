@@ -334,7 +334,7 @@ describe("one piece of work, a team on every tool", () => {
     const board = lead.agent.next();
     expect(board.kind, JSON.stringify(board)).toBe("print");
     expect(String(board.narration)).toContain("- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)");
-    expect(String(board.narration)).toContain("- reporting, open: waiting for someone to take it");
+    expect(String(board.narration)).toContain("- reporting: waiting for refunds");
 
     // Each repo merges its own way.
     for (const p of FIRST) for (const { repo, merge } of p.repos) mergeOnHost(hosts[repo], p.unit, merge);

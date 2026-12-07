@@ -953,7 +953,7 @@ remote cannot be reached, one line says the board may be behind):
 Units of checkout-revamp:
 - refunds, payments space: built by bea, checkout-api merged, billing not merged yet (1 of 2 merged)
 - checkout-ui, web space: building since 14 Nov, taken by sam
-- reporting, open: waiting for someone to take it
+- reporting: waiting for refunds
 ```
 
 Each take's row names the space its build is in (a take in a default space has
