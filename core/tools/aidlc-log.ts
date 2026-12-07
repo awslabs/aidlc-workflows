@@ -174,7 +174,6 @@ import {
   isAnswerModeDecision,
   offeredChoiceLabel,
   ASSUMPTION_CONFIRMATION_QUESTION_KIND,
-  isAssumptionConfirmationDecision,
   openDecisionBlock,
   openDecisionMenu,
   isoTimestamp,
@@ -3075,24 +3074,23 @@ function handleAnswer(args: string[]): void {
     // too (their recorded Choose for me) stand on the message it was recorded
     // on, however many decisions came since: that way of answering is theirs
     // until they change it, and the reach rule for a message is untouched. It
-    // reaches only an ordinary question: none of the engine's own the menu holds
-    // (the learnings question and the assumption confirmation, as their owners
-    // read them, or the blocking-sensor check), and never the mode question,
-    // whose new answer stands on the words that changed it. Read from the mode
-    // answer's row, so a message record the store has dropped still stands.
+    // reaches a stage's own questions and the assumption confirmation, which
+    // the agent takes on their way like those; never the engine's own the menu
+    // holds (the learnings question, as its owner reads it, or the
+    // blocking-sensor check), and never the mode question, whose new answer
+    // stands on the words that changed it. Read from the mode answer's row, so
+    // a message record the store has dropped still stands.
     const theirOwn = instruction === undefined || autonomousDecision || flags.single === "true"
       ? []
       : openDecisionMenu(pd, flags.stage).filter((block) =>
-        isLearningsNoteDecision(block) || isAssumptionConfirmationDecision(block) ||
-        auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
+        isLearningsNoteDecision(block) || auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
     const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
       ? null
       : recommendedAnswerSetting(pd);
     // With Choose for me recorded, the engine's own questions stay the
-    // person's (a live run had the agent accept Intent Capture's assumptions
-    // on their approval of the stage before): an answer recorded on no
-    // message, on the one Choose for me stands on, or on one that already
-    // backed a decision is refused, and the refusal names no earlier message.
+    // person's: an answer recorded on no message, on the one Choose for me
+    // stands on, or on one that already backed a decision is refused, and the
+    // refusal names no earlier message.
     // Their own new words still answer it. The presence switch stands it
     // aside, as it does every presence check. The mode question is not one of
     // them: its answer meets the floor every answer has, which names the
