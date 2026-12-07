@@ -141,8 +141,15 @@ function recordedAnswerModes(projectDir: string, intent?: string, space?: string
     const key = `${stage}\u0000${auditBlockField(row.block, "Unit") ?? ""}`;
     const before = open.get(key) ?? null;
     const after = nextOpenDecision(before, row.event, row.block);
+    // The mode question's answer, or the exact Choose for me label recorded on
+    // instruction with no question open (the one command the hand-off gives;
+    // only that path writes an Answer Source).
+    const unasked = before === null && row.event === "QUESTION_ANSWERED" &&
+      auditBlockField(row.block, "Answer Source") !== null &&
+      answerModeFromReply(auditBlockField(row.block, "Details")) === "recommended";
     if (
-      before !== null && after === null && row.event === "QUESTION_ANSWERED" && isAnswerModeDecision(before)
+      unasked ||
+      (before !== null && after === null && row.event === "QUESTION_ANSWERED" && isAnswerModeDecision(before))
     ) {
       const mode = answerModeFromReply(auditBlockField(row.block, "Details"));
       const message = auditBlockField(row.block, "Message Id") ?? undefined;
@@ -301,20 +308,18 @@ export const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended an
   "questions: <question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
 
 /**
- * The two commands that record Choose for me for the work at `stage`, on the
- * message whose words asked for it: the mode question as the step names it,
- * then the label with that message. `invoke` builds a `log` subcommand's line.
+ * The one command that records Choose for me for the work at `stage`, on the
+ * message whose words asked for it: the label on instruction, with no question
+ * open, records the way by itself. `invoke` builds a `log` subcommand's line.
  */
 export function chooseForMeCommands(
   invoke: (subcommand: string) => string,
   stage: string,
   message: string,
   unit?: string,
-): { decision: string; answer: string } {
+): { answer: string } {
   const scope = unit === undefined ? "" : ` --unit ${unit}`;
   return {
-    decision: `${invoke("decision")} --stage ${stage} --decision "How would you like to answer the questions?" ` +
-      `--options "Guide me,I'll edit the file,Chat" --question-kind ${ANSWER_MODE_QUESTION_KIND}${scope}`,
     answer: `${invoke("answer")} --stage ${stage} --details '${ANSWER_MODE_LABELS.recommended}' --on-instruction ` +
       `--message ${message}${scope}`,
   };

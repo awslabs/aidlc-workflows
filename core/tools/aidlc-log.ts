@@ -2486,6 +2486,12 @@ function handleAnswer(args: string[]): void {
       }
       flags.details = ANSWER_MODE_LABELS[mode];
       choseForThem = mode === "recommended";
+    } else if (asked === null && instruction !== undefined && answerModeFromReply(reply) === "recommended") {
+      // The one command the hand-off gives: with no question open, the exact
+      // label on instruction records the way by itself.
+      modeAnswer = true;
+      flags.details = ANSWER_MODE_LABELS.recommended;
+      choseForThem = true;
     }
   }
   let summaryFeedback: string | null = null;
@@ -3206,7 +3212,7 @@ function handleAnswer(args: string[]): void {
     // run, and the question's own row has them.
     // Choose for me, just recorded: the first line to say, and this stage's
     // answers recorded the same way. A choice left to the agent on a message,
-    // while no Choose for me is recorded: the two commands that record it,
+    // while no Choose for me is recorded: the one command that records it,
     // which the agent runs only when that message also left the later stages
     // to it (its reading, never the tool's).
     const invoke = (subcommand: string) => aidlcDispatcherInvocation(`log ${subcommand}`);
@@ -3222,8 +3228,8 @@ function handleAnswer(args: string[]): void {
           const commands = chooseForMeCommands(invoke, quoteCommandArgument(flags.stage), fields["Message Id"],
             flags.unit === undefined ? undefined : quoteCommandArgument(flags.unit));
           return `If their message ${fields["Message Id"]} also leaves the later stages' questions to you, record ` +
-            `that now, once, so the later stages are answered the same way: run \`${commands.decision}\`, then ` +
-            `\`${commands.answer}\`. If it left only this stage's questions to you, record nothing more.`;
+            `that now, once, so the later stages are answered the same way: run \`${commands.answer}\`. If it ` +
+            "left only this stage's questions to you, record nothing more.";
         })()
         : null;
     const revised = asksForNote ? null : revisedSummaryNote(pd, stageNode, content,
