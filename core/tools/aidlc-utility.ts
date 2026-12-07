@@ -10253,11 +10253,18 @@ function sayWayBackIfDeleted(pd: string, space: string, intents: readonly Intent
   const when = dayOf(gone.at);
   const deleted = `\`${intentDisplayLabel({ slug, dirName: gone.dirName })}\` was deleted${when ? ` on ${when}` : ""}.`;
   const folderRel = toPosix(relative(pd, folder));
-  const commit = gone.commit ?? commitHolding(pd, folderRel);
+  // The commit the deletion recorded arrives by merge, and a squash or a rebase
+  // elsewhere can leave it out of this clone: then the last one here that had it.
+  const commit = gone.commit !== null && commitHasFolder(pd, gone.commit, folderRel) ? gone.commit : commitHolding(pd, folderRel);
   if (commit === null) die(`${deleted} It was not in git, so it cannot be brought back.`);
+  // A Unit's build keeps its row in its own folder, so git alone brings both back.
+  const build = gitIn(pd, ["cat-file", "-e", `${commit}:./${folderRel}/${RECORD_ENTRY_FILE}`]).ok;
+  const then = build
+    ? "; it is then back in your list as that commit had it."
+    : `, and \`${entrySkillInvocation()} intent unarchive ${target}\` again puts it back in your list.`;
   die(
     `${deleted} The commit \`${commit.slice(0, 7)}\` still has it: to bring it back, ${askMe("ask me; or ", chat)}run ` +
-      `\`git checkout ${commit} -- ${folderRel}\` in a terminal in your project folder, and \`${entrySkillInvocation()} intent unarchive ${target}\` again puts it back in your list.`,
+      `\`git checkout ${commit} -- ${folderRel}\` in a terminal in your project folder${then}`,
   );
 }
 
@@ -10310,13 +10317,17 @@ function gitIn(cwd: string, args: string[]): GitRun {
   return { ok: r.status === 0, out: r.stdout ?? "", err: (r.stderr ?? "").trim(), ran: !r.error };
 }
 
+// Whether git here has the work's files at `rev`: a commit a merge or a rebase
+// left behind elsewhere is not here.
+function commitHasFolder(pd: string, rev: string, folderRel: string): boolean {
+  const listed = gitIn(pd, ["ls-tree", "-r", "--name-only", rev, "--", folderRel]);
+  return listed.ok && listed.out.trim() !== "";
+}
+
 // The commit that has the work's files: the current one, else the last one that
 // had them (a deletion by hand that was committed). Null when none ever had them.
 function commitHolding(pd: string, folderRel: string): string | null {
-  const has = (rev: string): boolean => {
-    const listed = gitIn(pd, ["ls-tree", "-r", "--name-only", rev, "--", folderRel]);
-    return listed.ok && listed.out.trim() !== "";
-  };
+  const has = (rev: string): boolean => commitHasFolder(pd, rev, folderRel);
   const full = (rev: string): string | null => {
     const parsed = gitIn(pd, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
     return parsed.ok ? parsed.out.trim() : null;
