@@ -91,6 +91,53 @@ function stampedTree(version: string): string {
   return dir;
 }
 
+// The Kiro tree (Kiro IDE, and Kiro CLI on v3) one release back, with a work open in its project, all committed.
+function kiroProjectBehind(): string {
+  const tree = realpathSync(mkdtempSync(join(root, "kiro-tree-")));
+  cpSync(join(REPO_ROOT, "dist-release", "kiro-ide"), tree, { recursive: true });
+  const stamp = join(tree, ".kiro", "tools", "data", "aidlc-stamp.json");
+  const value = JSON.parse(readFileSync(stamp, "utf-8")) as Record<string, unknown>;
+  writeFileSync(stamp, `${JSON.stringify({ ...value, frameworkVersion: shifted(AIDLC_VERSION, -1) }, null, 2)}\n`);
+  const skill = join(tree, ".kiro", "skills", "aidlc", "SKILL.md");
+  writeFileSync(skill, `${readFileSync(skill, "utf-8")}\n<!-- ${shifted(AIDLC_VERSION, -1)} -->\n`);
+  const dir = realpathSync(mkdtempSync(join(root, "kiro-project-")));
+  git(dir, ["init", "-q", "-b", "main"]);
+  git(dir, ["config", "user.name", "lee"]);
+  git(dir, ["config", "user.email", "lee@example.test"]);
+  const configured = sh(dir, `aidlc config --project-dir "${dir.replaceAll("\\", "/")}" --harness kiro-ide --quiet --from "${tree.replaceAll("\\", "/")}"`);
+  expect(configured.status, configured.stdout + configured.stderr).toBe(0);
+  seedWorkspaceShell(dir);
+  writeFileSync(seededStateFile(dir), readFileSync(join(FIXTURES_DIR, "state-brownfield-feature.md"), "utf-8"));
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "setup"]);
+  return dir;
+}
+
+// A chat's first message as Kiro hands it to the project's prompt hook, with the real Kiro kept out whoever starts
+// this file (the test marker, and Kiro's home inside the scratch root); `ide`, as Kiro IDE runs it.
+function kiroFirstMessage(dir: string, prompt: string, ide: boolean): { status: number | null; stdout: string; stderr: string } {
+  const registered = JSON.parse(readFileSync(join(dir, ".kiro", "hooks", "aidlc-record-human-turn.json"), "utf-8")) as {
+    hooks: Array<{ action: { command: string } }>;
+  };
+  const saved = env;
+  try {
+    env = {
+      ...env,
+      AIDLC_TEST_NAME: env.AIDLC_TEST_NAME ?? "t-native-catch-up",
+      KIRO_HOME: join(root, "kiro-home"),
+      ...(ide ? { VSCODE_CODE_CACHE_PATH: join(root, "kiro-ide-user-data", "CachedData", "0") } : {}),
+    };
+    const payload = { hook_event_name: "UserPromptSubmit", session_id: `sess_${SESSION}`, cwd: dir, prompt };
+    return sh(dir, registered.hooks[0].action.command, JSON.stringify(payload));
+  } finally {
+    env = saved;
+  }
+}
+
+// Kiro IDE and Kiro CLI on v3 hand the agent 3,000 characters of a hook's output, their own note on the rest
+// included (456 characters at the longest measured), so only the first 2,544 of what AI-DLC prints reach it.
+const KIRO_KEEPS = 2544;
+
 // A Claude Code project set up from `tree`, with a repo list, all committed
 // (with `harnessCommitted: false`, all but .claude; with `git: false`, no git).
 function project(
@@ -179,8 +226,14 @@ beforeAll(async () => {
   expect(built.status, built.stdout + built.stderr).toBe(0);
   const release = join(root, "release");
   mkdirSync(release);
-  // opencode beside claude: its session start, run as its adapter runs it.
-  writeReleaseFixture({ root: release, repoRoot: REPO_ROOT, version: AIDLC_VERSION, binaryFrom: engine, distributions: ["claude", "opencode"] });
+  // opencode and Kiro beside claude: each session start run as its own hook runs it.
+  writeReleaseFixture({
+    root: release,
+    repoRoot: REPO_ROOT,
+    version: AIDLC_VERSION,
+    binaryFrom: engine,
+    distributions: ["claude", "opencode", "kiro-ide"],
+  });
   const machine = join(root, "machine");
   const bin = join(machine, "bin");
   env = testGuardEnvironment(process.env, "production");
@@ -381,6 +434,10 @@ describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it 
     expect(first.status, first.stdout + first.stderr).toBe(0);
     expect(first.stdout).toContain(catchUpAsked(dir));
     expect(first.stdout).toContain("unit commit-record --update");
+    // Said once, so it comes ahead of what every chat with work open hears.
+    expect(first.stdout).toContain("ASK ONCE");
+    expect(first.stdout).toContain("A BARE /aidlc re-entry");
+    expect(first.stdout.indexOf("ASK ONCE")).toBeLessThan(first.stdout.indexOf("A BARE /aidlc re-entry"));
   });
 
   test("in a checkout that builds a Unit, the move alone is offered as one commit of its own", () => {
@@ -424,6 +481,24 @@ describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it 
       expect(waiting(quiet)).toContain("AI-DLC updated its own files");
     } finally {
       env = saved;
+    }
+  });
+
+  // Kiro runs the chat's start inside the hook of its first message and keeps only the start of what that hook
+  // prints, so with work open the question has to sit inside that part, in Kiro CLI and in Kiro IDE alike.
+  test("on Kiro, the first message of the first chat after an update, with work open, carries the update's question inside what Kiro keeps", () => {
+    for (const [prompt, ide] of [["/aidlc", false], ["continue my AI-DLC workflow", true]] as const) {
+      const dir = kiroProjectBehind();
+      const first = kiroFirstMessage(dir, prompt, ide);
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      expect(first.stdout).toContain("AIDLC WORKFLOW ACTIVE");
+      const ask = first.stdout.indexOf("ASK ONCE: first, without telling the person: draft the commit message for AI-DLC's update");
+      expect(ask, first.stdout).toBeGreaterThan(-1);
+      const asked = first.stdout.slice(ask).split("\n")[0];
+      expect(asked).toContain(`AI-DLC updated its own files in this project to ${AIDLC_VERSION}: `);
+      expect(asked).toContain("Want me to commit them on main, as one commit of their own? Nothing is pushed.");
+      expect(asked).toEndWith("Do not ask again.");
+      expect(ask + asked.length, `${ide ? "Kiro IDE" : "Kiro CLI"}: the question ends past what Kiro keeps`).toBeLessThanOrEqual(KIRO_KEEPS);
     }
   });
 
