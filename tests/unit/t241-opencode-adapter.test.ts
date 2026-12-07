@@ -168,6 +168,7 @@ function copyCore(root: string, relativePath: string): void {
       "aidlc-runtime-budget.ts",
       "aidlc-lock-line.ts",
       "aidlc-review-manifest.ts",
+      "aidlc-review-reads.ts",
       "aidlc-command.ts",
       // aidlc-lib.ts reads a plugin command leading a line with this.
       "aidlc-plugin-commands.ts",
