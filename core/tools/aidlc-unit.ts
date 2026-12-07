@@ -6246,21 +6246,26 @@ function releasedClaim(current: UnitClaimView): UnitClaimPayload {
 type BuildsUnit =
   | { kind: "taken"; repo: string; place: RecordPlace; ref: string; current: UnitClaimView }
   | { kind: "not-taken"; repo: string }
-  | { kind: "unreached"; repo: string; why: string };
+  | { kind: "unreached"; repo: string; why: string; place: RecordPlace; work: { uuid: string; space: string } };
+
+// The record holds this build's own take still: claimed by it, at its attempt, nothing pushed.
+function takenByBuild(pd: string, view: UnitClaimView | null, build: UnitBuild): view is UnitClaimView {
+  return view?.status === "claimed" && view.payload.taken_by !== undefined && view.generation === build.attempt &&
+    view.payload.result === undefined && takeStanding(pd, build).state === "recorded";
+}
 
 function buildsUnit(pd: string, build: UnitBuild): BuildsUnit {
   const home = buildsHome(pd, build);
   const place = recordPlaceOf(pd, home, build.unit);
+  const work = recordWork(home);
   let current: UnitClaimView | null;
   try {
-    current = readUnitRecord(pd, place, recordWork(home), build.unit, { typed: true });
+    current = readUnitRecord(pd, place, work, build.unit, { typed: true });
   } catch (error) {
     if (!(error instanceof RecordUnread)) throw error;
-    return { kind: "unreached", repo: place.repo, why: error.said ?? "it did not answer in time" };
+    return { kind: "unreached", repo: place.repo, why: error.said ?? "it did not answer in time", place, work };
   }
-  const standing = takeStanding(pd, build).state;
-  if (current?.status === "claimed" && current.payload.taken_by !== undefined && current.generation === build.attempt &&
-    current.payload.result === undefined && standing === "recorded") {
+  if (takenByBuild(pd, current, build)) {
     return { kind: "taken", repo: place.repo, place, ref: claimRef(home.id8, build.unit), current };
   }
   return { kind: "not-taken", repo: place.repo };
@@ -6268,14 +6273,21 @@ function buildsUnit(pd: string, build: UnitBuild): BuildsUnit {
 
 // The look before a deletion: where the build's Unit stands, nothing written.
 // The lead's word rides the plan, read fresh first, so a Unit the lead opened
-// again reads as not taken.
+// again, or counted done by word, reads as not taken. With the record out of
+// reach, this clone's own copy of it says whether the take still stood when it
+// was last read here: a Unit pushed, merged or done is not asked about.
 export function unitTakeOfBuild(
   pd: string,
   build: UnitBuild,
 ): { kind: "taken" | "not-taken"; repo: string } | { kind: "unreached"; repo: string; why: string } {
   if (isGitAddress(build.homeLocation)) lookAt(pd, build.homeLocation, [planRecordRef(idSuffix(build.homeWork))]);
+  const plan = planOfWork(pd, idSuffix(build.homeWork), build.homeLocation);
+  const doneOnPlan = plan !== null && unitWordIn(plan, build.unit).done === true;
   const now = buildsUnit(pd, build);
-  return now.kind === "taken" ? { kind: "taken", repo: now.repo } : now;
+  if (now.kind === "not-taken" || doneOnPlan) return { kind: "not-taken", repo: now.repo };
+  if (now.kind === "taken") return { kind: "taken", repo: now.repo };
+  if (!takenByBuild(pd, recordCopied(pd, now.place, now.work, build.unit), build)) return { kind: "not-taken", repo: now.repo };
+  return { kind: "unreached", repo: now.repo, why: now.why };
 }
 
 // The give-back's record part: the builder's own record written as given back,
