@@ -11,8 +11,8 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import {
   cleanupTestProject,
   createOrchestrationTestProject,
@@ -371,5 +371,72 @@ describe("work a newer AI-DLC wrote, in a teammate's clone with nothing selected
     expect(claim.out).toContain(`${OFFER}${VERSION}. To carry on: \`aidlc update\`, then \`aidlc config --harness claude --yes\` in this project.`);
     expect(readdirSync(join(clone, "aidlc", "spaces")).some((space) => existsSync(join(clone, "aidlc", "spaces", space, "intents")) &&
       readdirSync(join(clone, "aidlc", "spaces", space, "intents")).some((name) => name.endsWith("-refunds")))).toBe(false);
+  });
+});
+
+describe("a pin to a release that cannot carry on the work here says so, once", () => {
+  const STATE_UPGRADE = join(REPO_ROOT, "core", "tools", "aidlc-state-upgrade.ts");
+  const NEWER = (() => {
+    const [major, minor, patch] = String(VERSION).split(".").map(Number);
+    return `${major}.${minor}.${patch + 1}`;
+  })();
+  const TAKE_OFF = "To take the pin off, run `aidlc config --unpin`; if the pin was already committed, commit that " +
+    "change too and it comes off for everyone on the project.";
+
+  // The sentence the pin command adds after its own, or "none".
+  function workLine(proj: string, release: string): string {
+    const r = spawnSync(process.execPath, ["-e", `const m = await import(${JSON.stringify(STATE_UPGRADE)}); ` +
+      `console.log((await m.newerWorkGoingBackLine(${JSON.stringify(proj)}, ${JSON.stringify(release)})) ?? "none");`], {
+      cwd: proj,
+      encoding: "utf-8",
+      env: childEnv(),
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    return (r.stdout ?? "").trim() || `no line: ${r.stderr ?? ""}`;
+  }
+
+  const name = (proj: string): string => `default/${basename(seededRecordDir(proj))}`;
+
+  test("a pin to an earlier stable release names the open work it cannot carry on, once", () => {
+    const proj = project("9");
+    expect(workLine(proj, "2.10.0")).toBe(
+      `But AI-DLC 2.10.0 can't carry on the work already in this project (${name(proj)}), because that work was set ` +
+        `up with AI-DLC 2.12 or newer. ${TAKE_OFF}`,
+    );
+    // A second piece of work set up the same way is named in the same sentence.
+    const second = join(dirname(seededRecordDir(proj)), "second-0123456789abcdef");
+    mkdirSync(second, { recursive: true });
+    writeFileSync(join(second, "aidlc-state.md"), stateWithVersion("9"), "utf-8");
+    expect(workLine(proj, "2.10.0")).toBe(
+      `But AI-DLC 2.10.0 can't carry on the work already in this project (${name(proj)} and ` +
+        `default/second-0123456789abcdef), because that work was set up with AI-DLC 2.12 or newer. ${TAKE_OFF}`,
+    );
+  });
+
+  test("work finished and selected in this clone is named too", () => {
+    const proj = project("9");
+    writeFileSync(seededStateFile(proj), stateWithVersion("9").replace("- **Status**: Running", "- **Status**: Completed"), "utf-8");
+    expect(workLine(proj, "2.10.0")).toBe(
+      `But AI-DLC 2.10.0 can't carry on the work already in this project (${name(proj)}), because that work was set ` +
+        `up with AI-DLC 2.12 or newer. ${TAKE_OFF}`,
+    );
+  });
+
+  test("a pin to the release running names work a newer AI-DLC set up", () => {
+    const proj = project("10");
+    expect(workLine(proj, String(VERSION))).toBe(
+      `But AI-DLC ${VERSION} can't carry on the work already in this project (${name(proj)}), because that work was ` +
+        `set up with a newer AI-DLC. ${TAKE_OFF}`,
+    );
+  });
+
+  test("work the pinned release reads, an earlier preview, and a release newer than this one say nothing", () => {
+    expect(workLine(project("8"), "2.10.0")).toBe("none");
+    const proj = project("9");
+    // A preview's number cannot say what it reads: previews of a release are numbered below it.
+    expect(workLine(proj, "2.11.4-preview.20261001.1")).toBe("none");
+    expect(workLine(proj, String(VERSION))).toBe("none");
+    expect(workLine(proj, NEWER)).toBe("none");
+    expect(workLine(project("10"), NEWER)).toBe("none");
   });
 });
