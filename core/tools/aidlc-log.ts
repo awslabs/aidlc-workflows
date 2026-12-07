@@ -2312,9 +2312,10 @@ function overRequestCap(path: string): boolean {
 }
 
 // The refusal of an answer the agent chose for the person to one of the
-// engine's own questions while Choose for me is recorded: it names no message.
-const QUESTION_STAYS_THEIRS = "This question stays the person's to answer, also with Choose for me recorded: " +
-  "show it to them, end the turn, and record the reply they give.";
+// engine's own questions while "Use your recommendations" is recorded: it names
+// no message.
+const QUESTION_STAYS_THEIRS = "This question stays the person's to answer, also with \"Use your recommendations\" " +
+  "recorded: show it to them, end the turn, and record the reply they give.";
 
 function handleAnswer(args: string[]): void {
   const { flags } = parseFlags(args);
@@ -2467,16 +2468,17 @@ function handleAnswer(args: string[]): void {
   // later stages reuse; the person's own words are kept beside it.
   let choseForThem = false;
   let modeAnswer = false;
-  // The exact Choose for me label on instruction with no question open: a way
-  // of answering, never an approval, so the gate's check below leaves it alone.
+  // The exact "Use your recommendations" label on instruction with no question
+  // open: a way of answering, never an approval, so the gate's check below
+  // leaves it alone.
   let wayUnasked = false;
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
     if (asked !== null && isAnswerModeDecision(asked)) {
       modeAnswer = true;
-      // answerModeFromReply reads the exact label "Choose for me"; the prefix
-      // reading takes only the three offered ways, so a reply that only starts
-      // with that label keeps nothing for the later stages.
+      // answerModeFromReply reads the exact label "Use your recommendations";
+      // the prefix reading takes only the three offered ways, so a reply that
+      // only starts with that label keeps nothing for the later stages.
       const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
       const mode = answerModeFromReply(reply) ??
         answerModeFromReply(offeredChoiceLabel(reply, labels)?.choice);
@@ -3080,16 +3082,16 @@ function handleAnswer(args: string[]): void {
     // same way, which may also have given an approval ("approve, the rest is up
     // to you").
     let named: StoredMessage | null = null;
-    // A stage's questions the person left to the agent for the later stages
-    // too (their recorded Choose for me) stand on the message it was recorded
-    // on, however many decisions came since: that way of answering is theirs
-    // until they change it, and the reach rule for a message is untouched. It
-    // reaches a stage's own questions and the assumption confirmation, which
-    // the agent takes on their way like those; never the engine's own the menu
-    // holds (the learnings question, as its owner reads it, or the
-    // blocking-sensor check), and never the mode question, whose new answer
-    // stands on the words that changed it. Read from the mode answer's row, so
-    // a message record the store has dropped still stands.
+    // A stage's questions the person left to the agent for the later stages too
+    // (their recorded "Use your recommendations") stand on the message it was
+    // recorded on, however many decisions came since: that way of answering is
+    // theirs until they change it, and the reach rule for a message is
+    // untouched. It reaches a stage's own questions and the assumption
+    // confirmation, which the agent takes on their way like those; never the
+    // engine's own the menu holds (the learnings question, as its owner reads
+    // it, or the blocking-sensor check), and never the mode question, whose new
+    // answer stands on the words that changed it. Read from the mode answer's
+    // row, so a message record the store has dropped still stands.
     const theirOwn = instruction === undefined || autonomousDecision || flags.single === "true"
       ? []
       : openDecisionMenu(pd, flags.stage).filter((block) =>
@@ -3097,14 +3099,14 @@ function handleAnswer(args: string[]): void {
     const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
       ? null
       : recommendedAnswerSetting(pd);
-    // With Choose for me recorded, the engine's own questions stay the
-    // person's: an answer recorded on no message, on the one Choose for me
-    // stands on, or on one that already backed a decision is refused, and the
-    // refusal names no earlier message.
-    // Their own new words still answer it. The presence switch stands it
-    // aside, as it does every presence check. The mode question is not one of
-    // them: its answer meets the floor every answer has, which names the
-    // person's messages to choose from.
+    // With "Use your recommendations" recorded, the engine's own questions stay
+    // the person's: an answer recorded on no message, on the one "Use your
+    // recommendations" stands on, or on one that already backed a decision is
+    // refused, and the refusal names no earlier message. Their own new words
+    // still answer it. The presence switch stands it aside, as it does every
+    // presence check. The mode question is not one of them: its answer meets
+    // the floor every answer has, which names the person's messages to choose
+    // from.
     if (chosen !== null && theirOwn.length > 0 && !humanPresenceGuardDisabled()) {
       // A reply of theirs since that question, with none named, is theirs: the floor below takes it.
       const { mine: shard } = ownShardRows(pd);
@@ -3211,19 +3213,20 @@ function handleAnswer(args: string[]): void {
     const asksForNote = fromBox ?? (picksAddANote(flags.details) && question !== undefined &&
       isLearningsNoteDecision(question.block));
     if (asksForNote) rowEndsTurn = true;
-    // What should change, or a follow-up, after a Request changes at the summary.
-    // A new chat's step for "What should change?" names no Unit or single-stage
-    // run, and the question's own row has them.
-    // Choose for me, just recorded: the first line to say, and this stage's
+    // What should change, or a follow-up, after a Request changes at the
+    // summary. A new chat's step for "What should change?" names no Unit or
+    // single-stage run, and the question's own row has them. "Use your
+    // recommendations", just recorded: the first line to say, and this stage's
     // answers recorded the same way. A choice left to the agent on a message,
-    // while no Choose for me is recorded: the one command that records it,
-    // which the agent runs only when that message also left the later stages
-    // to it (its reading, never the tool's).
+    // while no "Use your recommendations" is recorded: the one command that
+    // records it, which the agent runs only when that message also left the
+    // later stages to it (its reading, never the tool's).
     const invoke = (subcommand: string) => aidlcDispatcherInvocation(`log ${subcommand}`);
     const scope = flags.unit === undefined ? "" : ` --unit ${quoteCommandArgument(flags.unit)}`;
     const standingNote = choseForThem
-      ? "Recorded: Choose for me. From now on you choose the recommended answers for each stage's questions, " +
-        `this stage's included; if this stage's are not recorded yet, record them with \`${invoke("answer")} ` +
+      ? `Recorded: ${ANSWER_MODE_LABELS.recommended}. From now on you choose the recommended answers for each ` +
+        `stage's questions, this stage's included; if this stage's are not recorded yet, record them with ` +
+        `\`${invoke("answer")} ` +
         `--stage ${quoteCommandArgument(flags.stage)} --details '<Q1: choice; Q2: choice>' --on-instruction${scope}\`. ` +
         `Then say, in one line: "${CHOOSE_FOR_ME_FIRST_LINE}"`
       : instruction !== undefined && !onStanding && !modeAnswer && fields["Answer Source"] !== undefined &&

@@ -331,12 +331,12 @@ describe("t-on-instruction-words: a choice left to the agent names the message t
 });
 
 // The person's own words leave the questions to the agent for the later stages
-// too, said once. The agent records that as the way they answer (Choose for
-// me) on their message, and every later stage's answers stand on that record
-// however many decisions came since; the message itself still backs no other
-// decision. A one-stage wording records nothing and reaches as far as it does
-// today. A live run met the opposite: from two decisions on, every later
-// stage's answer was refused as spent.
+// too, said once. The agent records that as the way they answer ("Use your
+// recommendations") on their message, and every later stage's answers stand on
+// that record however many decisions came since; the message itself still backs
+// no other decision. A one-stage wording records nothing and reaches as far as
+// it does today. A live run met the opposite: from two decisions on, every
+// later stage's answer was refused as spent.
 describe("t-on-instruction-words: Use your recommendations, said once for the later stages too", () => {
   const STANDING = "Use your recommended answers here, and for the later stages too.";
   const ASSUMPTIONS = ["--decision", "Accept the assumptions?", "--options",
@@ -484,11 +484,11 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(later.status, later.out).not.toBe(0);
   });
 
-  // A live opencode run: with "Use your recommendations" recorded, the agent put Intent
-  // Capture's assumption confirmation to itself at each later stage, and the
-  // record said it accepted the assumptions reading the person's "1", their
-  // approval of the stage before. The agent takes it on their recorded way: the
-  // row says the agent chose, on the words that recorded it.
+  // A live opencode run: with "Use your recommendations" recorded, the agent
+  // put Intent Capture's assumption confirmation to itself at each later stage,
+  // and the record said it accepted the assumptions reading the person's "1",
+  // their approval of the stage before. The agent takes it on their recorded
+  // way: the row says the agent chose, on the words that recorded it.
   test("at a later stage the assumption confirmation stands on their recorded way, not on their last approval", () => {
     for (const named of [false, true]) {
       const p = project();
@@ -631,8 +631,8 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
   });
 
   // A live run: the person typed a one-stage wording at the mode question, and
-  // a refusal that named "Use your recommendations" as the way out led the agent to record
-  // it, so the later stages would have been answered for them.
+  // a refusal that named "Use your recommendations" as the way out led the
+  // agent to record it, so the later stages would have been answered for them.
   test("a one-stage wording typed at the mode question: the refusal names the three ways, never Use your recommendations", () => {
     const p = project();
     typed(p, "go with your recommendations here");

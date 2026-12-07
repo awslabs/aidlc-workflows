@@ -578,7 +578,7 @@ Never write the audit shard yourself.
 When the person asks for a different way at any stage ("let me just edit the
 file"), switch for this stage (see "Users can switch modes mid-stage" below) and
 record the new choice the same way, with `--on-instruction --message <id>`, so
-the later stages use it too. `Choose for me` is never offered: it is the way
+the later stages use it too. `Use your recommendations` is never offered: it is the way
 you record only when their own words leave the questions to you for the later
 stages too, and at those stages the step says how you choose for them.
 

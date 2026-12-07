@@ -24,9 +24,9 @@ import { optionsList } from "./aidlc-reply-reader.ts";
 // Chat. The first stage with questions asks; later stages in the same piece of
 // work reuse the person's choice and say so in one line. The person changes it
 // by saying so, and the agent records the new choice the same way. A fourth
-// way, Choose for me, is never offered: the agent records it when the person's
-// own words leave the questions to it for the later stages too, and from then on
-// it chooses the recommended answers until they say otherwise.
+// way, "Use your recommendations", is never offered: the agent records it when
+// the person's own words leave the questions to it for the later stages too,
+// and from then on it chooses the recommended answers until they say otherwise.
 export type AnswerModeChoice = "guide" | "file" | "chat" | "recommended";
 /** The STAGE_STARTED field recording the mode a stage starts with. */
 export const ANSWER_MODE_FIELD = "Answer Mode";
@@ -36,7 +36,7 @@ export const ANSWER_MODE_LABELS: Record<AnswerModeChoice, string> = {
   guide: "Guide me",
   file: "I'll edit the file",
   chat: "Chat",
-  recommended: "Choose for me",
+  recommended: "Use your recommendations",
 };
 // The ways the mode question offers, in its order; a numbered reply names one of these.
 export const OFFERED_ANSWER_MODES = ["guide", "file", "chat"] as const;
@@ -103,10 +103,10 @@ export interface RecordedAnswerMode {
 }
 
 /**
- * The person's latest answer to the mode question in this piece of work's
- * main workflow: a QUESTION_ANSWERED that closes an open DECISION_RECORDED
- * whose Decision is the mode question (the same pairing hasPendingDecision
- * reads), or the exact Choose for me label recorded on instruction with no
+ * The person's latest answer to the mode question in this piece of work's main
+ * workflow: a QUESTION_ANSWERED that closes an open DECISION_RECORDED whose
+ * Decision is the mode question (the same pairing hasPendingDecision reads), or
+ * the exact "Use your recommendations" label recorded on instruction with no
  * question open. Isolated `--single` rows never count. Null when none names a
  * mode.
  */
@@ -143,9 +143,9 @@ function recordedAnswerModes(projectDir: string, intent?: string, space?: string
     const key = `${stage}\u0000${auditBlockField(row.block, "Unit") ?? ""}`;
     const before = open.get(key) ?? null;
     const after = nextOpenDecision(before, row.event, row.block);
-    // The mode question's answer, or the exact Choose for me label recorded on
-    // instruction with no question open (the one command the hand-off gives;
-    // only that path writes an Answer Source).
+    // The mode question's answer, or the exact "Use your recommendations" label
+    // recorded on instruction with no question open (the one command the
+    // hand-off gives; only that path writes an Answer Source).
     const unasked = before === null && row.event === "QUESTION_ANSWERED" &&
       auditBlockField(row.block, "Answer Source") !== null &&
       answerModeFromReply(auditBlockField(row.block, "Details")) === "recommended";
@@ -196,11 +196,11 @@ function stageAnswerMode(
 ): { mode: StageAnswerMode; recorded: RecordedAnswerMode | null } {
   const found = projectDir === null ? [] : recordedAnswerModes(projectDir, options.intent, options.space);
   let recorded = found.at(-1) ?? null;
-  // Choose for me answers a person's questions on their own words only: their
-  // own newest choice of it holds whatever a teammate recorded since, and a
-  // teammate's never answers for them (their own choice is reused instead, or
-  // the stage asks). Their own is their clone's record, or one whose rows carry
-  // their Git Name.
+  // "Use your recommendations" answers a person's questions on their own words
+  // only: their own newest choice of it holds whatever a teammate recorded
+  // since, and a teammate's never answers for them (their own choice is reused
+  // instead, or the stage asks). Their own is their clone's record, or one
+  // whose rows carry their Git Name.
   if (projectDir !== null && found.some((answer) => answer.mode === "recommended")) {
     let me: string | null | undefined;
     const myName = (): string | null => {
@@ -282,11 +282,12 @@ function stageAnswerMode(
 }
 
 /**
- * The person's Choose for me, when this stage runs with it: the message it was
- * recorded on and the words that message kept, read from the mode answer's own
- * row, so it stands whether or not the message record is still kept and
- * however many decisions came since. Null for any other way, for a Choose for
- * me that names no message, and for an isolated run (`projectDir` null).
+ * The person's "Use your recommendations", when this stage runs with it: the
+ * message it was recorded on and the words that message kept, read from the
+ * mode answer's own row, so it stands whether or not the message record is
+ * still kept and however many decisions came since. Null for any other way, for
+ * a "Use your recommendations" that names no message, and for an isolated run
+ * (`projectDir` null).
  */
 export function recommendedAnswerSetting(
   projectDir: string | null,
@@ -298,9 +299,10 @@ export function recommendedAnswerSetting(
     : null;
 }
 
-// What the agent says when it chooses for the person: where Choose for me is
-// recorded (the first line), and at each later stage (when it asked none of the
-// questions itself, or some). The parts in angle brackets are the agent's.
+// What the agent says when it chooses for the person: where "Use your
+// recommendations" is recorded (the first line), and at each later stage (when
+// it asked none of the questions itself, or some). The parts in angle brackets
+// are the agent's.
 export const CHOOSE_FOR_ME_FIRST_LINE = "You left <Stage>'s <N> questions to me, so I chose the recommended answers: " +
   "<question: choice; ...>. I'll do the same at the later stages and tell you what I picked each time. Say if you " +
   "want any of them changed, or if you'd rather answer the later ones yourself.";
@@ -310,9 +312,10 @@ export const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended an
   "questions: <question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
 
 /**
- * The one command that records Choose for me for the work at `stage`, on the
- * message whose words asked for it: the label on instruction, with no question
- * open, records the way by itself. `invoke` builds a `log` subcommand's line.
+ * The one command that records "Use your recommendations" for the work at
+ * `stage`, on the message whose words asked for it: the label on instruction,
+ * with no question open, records the way by itself. `invoke` builds a `log`
+ * subcommand's line.
  */
 export function chooseForMeCommands(
   invoke: (subcommand: string) => string,

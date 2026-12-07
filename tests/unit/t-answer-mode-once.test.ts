@@ -374,10 +374,11 @@ describe("answer mode across a piece of work", () => {
   });
 });
 
-// "Use your recommendations": never offered, recorded only when the person's own words leave
-// the questions to the agent for the later stages too. Later stages read it and
-// the step tells the agent to choose for them; it is the person's own, so a
-// teammate's never answers for them and a teammate's later choice never ends it.
+// "Use your recommendations": never offered, recorded only when the person's
+// own words leave the questions to the agent for the later stages too. Later
+// stages read it and the step tells the agent to choose for them; it is the
+// person's own, so a teammate's never answers for them and a teammate's later
+// choice never ends it.
 const CHOOSE_FOR_ME_STAGE_LINE = "As you asked, I chose the recommended answers for <Stage>'s <N> questions: " +
   "<question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
 const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended answers for <N> of <Stage>'s questions: " +
@@ -418,7 +419,8 @@ describe("Use your recommendations", () => {
   });
 
   // A live run: words that leave only this stage to the agent had no place in
-  // the note at the mode question, and the agent passed "Use your recommendations".
+  // the note at the mode question, and the agent passed "Use your
+  // recommendations".
   test("at the mode question the step gives words that leave only this stage a place: one of the three, nothing more", () => {
     const { proj } = project();
     const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
