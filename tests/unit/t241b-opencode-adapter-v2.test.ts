@@ -70,7 +70,7 @@ async function waitFor(condition: () => boolean, ms = 5_000): Promise<void> {
 type Callback = (event: unknown) => Promise<void> | void;
 
 /** A fake OpenCode 2 plugin context with the domains the adapter uses. */
-function fakeContext(directory: string, parentBySession: Record<string, string> = {}) {
+function fakeContext(directory: string, parentBySession: Record<string, string> = {}, version?: string) {
   const sessionHooks = new Map<string, Callback>();
   const toolHooks = new Map<string, Callback>();
   const shellHooks = new Map<string, Callback>();
@@ -79,6 +79,7 @@ function fakeContext(directory: string, parentBySession: Record<string, string> 
   let wake: (() => void) | null = null;
   let processed = 0;
   const ctx: V2PluginContext = {
+    ...(version ? { app: { version } } : {}),
     location: { directory },
     session: {
       get: async ({ sessionID }) => ({ id: sessionID, ...(parentBySession[sessionID] ? { parentID: parentBySession[sessionID] } : {}) }),
@@ -128,7 +129,9 @@ function fakeContext(directory: string, parentBySession: Record<string, string> 
     prompt: (sessionID: string, text: string) =>
       sessionHooks.get("prompt")!({ sessionID, messageID: "msg_1", prompt: { text, files: [] }, delivery: "steer" }),
     before: (event: Record<string, unknown>) => toolHooks.get("execute.before")!(event),
-    after: (event: Record<string, unknown>) => toolHooks.get("execute.after")!(event),
+    after: async (event: Record<string, unknown>) => {
+      await toolHooks.get("execute.after")!(event);
+    },
     compaction: (sessionID: string) => sessionHooks.get("compaction")!({ sessionID, messages: [] }),
     /** opencode 2 creating a shell; returns the env the command will run with. */
     shell: async (command: string, cwd = directory) => {
@@ -146,8 +149,8 @@ function fakeContext(directory: string, parentBySession: Record<string, string> 
   };
 }
 
-async function setup(root: string, parents: Record<string, string> = {}) {
-  const fake = fakeContext(root, parents);
+async function setup(root: string, parents: Record<string, string> = {}, version?: string) {
+  const fake = fakeContext(root, parents, version);
   const stop = await adapterPlugin.setup(fake.ctx, {
     aidlcEntrypoints: TEST_ENTRYPOINTS,
     aidlcCommand: TEST_AIDLC_COMMAND,
@@ -614,6 +617,81 @@ appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ ...input, review_on_
     v2.stop();
     await call;
     expect(captured(capture)).toHaveLength(0);
+  });
+
+  // Each of these answers at once, with the finish recorded then. The window is
+  // the hook subprocess's own run, slower on a loaded runner; a call that
+  // returns ends the race at once, so a longer window costs a passing case nothing.
+  const AT_ONCE_MS = 5_000;
+  async function finishedAtOnce(call: Record<string, unknown>, parents: Record<string, string> = {}, version?: string) {
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    const v2 = await setup(root, parents, version);
+    return { v2, capture, returned: !(await stillPending(v2.after(call), AT_ONCE_MS)) };
+  }
+
+  test("a subagent call that returns completed records the finish at once", async () => {
+    // OpenCode 2.0 to 2.2 run a helper in the foreground: the call returns when it ends.
+    const text = '<subagent sessionID="ses_helper" state="completed">\nDone.\n</subagent>';
+    const { capture, returned } = await finishedAtOnce({
+      ...subagentCall("call_review", "ses_helper"),
+      result: {
+        output: { sessionID: "ses_helper", status: "completed", output: "Done." },
+        content: [{ type: "text", text }],
+        metadata: { sessionID: "ses_helper", status: "completed" },
+      },
+    });
+    expect(returned).toBe(true);
+    expect(captured(capture)).toEqual([expect.objectContaining({ hook_event_name: "SubagentStop", agent_id: "call_review" })]);
+  });
+
+  test("a failed subagent call still records the finish", async () => {
+    const { capture, returned } = await finishedAtOnce({
+      ...subagentCall("call_review", "ses_helper"),
+      status: "error",
+      result: undefined,
+      error: { message: "Unknown agent" },
+    });
+    expect(returned).toBe(true);
+    expect(captured(capture)).toEqual([expect.objectContaining({ hook_event_name: "SubagentStop", agent_id: "call_review" })]);
+  });
+
+  test("on OpenCode 2.0 to 2.2 a call that returns running is not held", async () => {
+    // There a running helper is one sent to the background on purpose.
+    const { capture, returned } = await finishedAtOnce(subagentCall("call_review", "ses_helper"), {}, "2.2.7");
+    expect(returned).toBe(true);
+    expect(captured(capture)).toHaveLength(1);
+  });
+
+  test("on OpenCode 2.10 a call that returns running is held", async () => {
+    // The 2.0 to 2.2 rule must not read 2.10 as 2.1.
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    const v2 = await setup(root, {}, "2.10.0");
+    const call = v2.after(subagentCall("call_review", "ses_helper"));
+    expect(await stillPending(call)).toBe(true);
+    await v2.emit("session.execution.succeeded", { sessionID: "ses_helper" });
+    await call;
+    expect(captured(capture)).toHaveLength(1);
+  });
+
+  test("a helper that is not AI-DLC's is not held", async () => {
+    const { capture, returned } = await finishedAtOnce(subagentCall("call_explore", "ses_helper", "general"));
+    expect(returned).toBe(true);
+    expect(captured(capture)).toEqual([expect.objectContaining({ agent_type: "general" })]);
+  });
+
+  test("a helper that has already ended when its call returns is not waited for", async () => {
+    const root = freshProject();
+    const capture = join(root, "subagent.jsonl");
+    recordingHook(root, "aidlc-log-subagent.ts", capture);
+    const v2 = await setup(root);
+    await v2.emit("session.created", { sessionID: "ses_helper", parentID: "ses_main" });
+    await v2.emit("session.execution.succeeded", { sessionID: "ses_helper" });
+    expect(await stillPending(v2.after(subagentCall("call_review", "ses_helper")), AT_ONCE_MS)).toBe(false);
+    expect(captured(capture)).toHaveLength(1);
   });
 });
 
