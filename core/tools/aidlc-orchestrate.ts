@@ -20978,15 +20978,15 @@ function unitBoardRows(
     if (team === null && left.has(unit) && waitsHere.length > 0) {
       return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
     }
+    // The Units it waits on that are not done: one reading for a Unit left for takes and for one built here.
+    const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
     if (team === null && left.has(unit)) {
-      return planNotShared
-        ? { unit, team: "waiting", status: "the plan is not shared yet" }
+      if (planNotShared) return { unit, team: "waiting", status: "the plan is not shared yet" };
+      return waits.length > 0
+        ? { unit, team: "", status: `waiting for ${namesInProse(waits)}` }
         : { unit, team: null, status: "waiting for someone to take it" };
     }
-    if (team === null) {
-      const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
-      return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
-    }
+    if (team === null) return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
     const payload = claim!.payload;
     if (payload.turned_down) return { unit, team, status: turnedDownStatus(payload.turned_down, builderOf(claim!)) };
     const reading = signOffReading(claim, signOffOn, results);
