@@ -1952,6 +1952,36 @@ describe("t165 intent delete", () => {
       cleanupTestProject(clone);
     });
 
+    test("work deleted in a teammate's clone, then brought back, changed and deleted again here, is asked back from the later deletion", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      const first = git("rev-parse", "HEAD").stdout.trim();
+      expect(util(["intent", "delete", a]).status).toBe(0);
+      // That first deletion as a pull brings it from a teammate's clone: in the
+      // space's audit under that clone's own file, which here sorts last.
+      const spaceAudit = join(intentsDir(proj), "audit");
+      const shards = readdirSync(spaceAudit).filter((name) => name.endsWith(".md"));
+      expect(shards).toHaveLength(1);
+      renameSync(join(spaceAudit, shards[0]), join(spaceAudit, "zz-teammate.md"));
+      expect(git("checkout", first, "--", folderOf(a)).status).toBe(0);
+      const back = util(["intent", "unarchive", a]);
+      expect(back.status, back.out).toBe(0);
+      writeFileSync(join(recordPath(a), "notes.md"), "what changed after it came back\n");
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("changed after it came back");
+      const second = git("rev-parse", "HEAD").stdout.trim();
+      // Audit times are to the second: the second deletion is a second later.
+      Bun.sleepSync(1100);
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(readdirSync(spaceAudit).filter((name) => name.endsWith(".md")).sort()[0]).not.toBe("zz-teammate.md");
+      const asked = util(["intent", "unarchive", "first-spike"], proj, TERMINAL);
+      expect(asked.status).not.toBe(0);
+      expect(asked.out).toContain(`The commit \`${second.slice(0, 7)}\` still has it: to bring it back, run \`git checkout ${second} -- ${folderOf(a)}\``);
+      expect(asked.out).not.toContain(first.slice(0, 7));
+    });
+
     test("a build of a team's Unit asked back before its folder is back is told git alone brings it back", () => {
       const { a } = createTwo();
       const row = rowOf(a);
