@@ -174,6 +174,7 @@ import {
   isAnswerModeDecision,
   offeredChoiceLabel,
   ASSUMPTION_CONFIRMATION_QUESTION_KIND,
+  isAssumptionConfirmationDecision,
   openDecisionBlock,
   openDecisionMenu,
   isoTimestamp,
@@ -3075,13 +3076,14 @@ function handleAnswer(args: string[]): void {
     // on, however many decisions came since: that way of answering is theirs
     // until they change it, and the reach rule for a message is untouched. It
     // reaches only an ordinary question: none of the engine's own the menu holds
-    // (a Question Kind, the blocking-sensor check), and never the mode question,
+    // (the learnings question and the assumption confirmation, as their owners
+    // read them, or the blocking-sensor check), and never the mode question,
     // whose new answer stands on the words that changed it. Read from the mode
     // answer's row, so a message record the store has dropped still stands.
     const theirOwn = instruction === undefined || autonomousDecision || flags.single === "true"
       ? []
       : openDecisionMenu(pd, flags.stage).filter((block) =>
-        auditBlockField(block, QUESTION_KIND_FIELD) !== null ||
+        isAnswerModeDecision(block) || isLearningsNoteDecision(block) || isAssumptionConfirmationDecision(block) ||
         auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
     const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
       ? null
