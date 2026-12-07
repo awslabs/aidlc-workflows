@@ -11,12 +11,13 @@
 // build reads (classifyStateVersion) and the two writes that raise a record to
 // 9: team work's Home Location (recordHomeLocation) and the approval of a Unit
 // plan with a `repos:` line under a Unit, an empty list too (unitPlanApproved).
-import { existsSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { findStageBySlug, nextInScopeStage, setOrInsertField } from "./aidlc-lib.ts";
-import { isReadOnlyEngineProbe, withAuditLock, writeFileAtomic } from "./aidlc-locks.ts";
-import { auditBlockField, getField, readAuditShardEvents, setField, writeStateFile } from "./aidlc-record-core.ts";
+import { compareVersions, parseVersion } from "./aidlc-channel.ts";
+import { findStageBySlug, nextInScopeStage, runningWorkflows, setOrInsertField, workflowDisplayName } from "./aidlc-lib.ts";
+import { activeSpace, isReadOnlyEngineProbe, withAuditLock, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeIntent, auditBlockField, getField, readAuditShardEvents, setField, stateFilePath, writeStateFile } from "./aidlc-record-core.ts";
 import { packageManagerForExecutable } from "./aidlc-install-paths.ts";
 import { releaseHostLabel } from "./aidlc-release.ts";
 import { aidlcInvocation, compiledExecutable, entrySkillInvocation, runtimeHarnessName, typedHarnessName } from "./aidlc-runtime-paths.ts";
@@ -386,4 +387,63 @@ function newerWorkStep(projectDir: string, lead: string, needs: string): string 
 /** The one step to a newer AI-DLC: `update` natively, a package manager's own update, then `refresh`. */
 export function carryOnStep(install: NewerWorkInstall, update: string, refresh: string, how = ""): string {
   return `To carry on${how}: ${install.kind === "managed" ? install.remediation : update}, then ${refresh} in this project.`;
+}
+
+// --- A pin to a release that cannot carry on the work here ---
+
+// Whether a pinned release can be judged by its number against the release
+// that first writes a State Version: a stable release older than the one
+// running, below that release's major.minor. A preview's number cannot say what
+// it reads (previews of a release are numbered below it), so it is never judged.
+function stableBefore(release: string, firstWriter: string): boolean {
+  const pinned = parseVersion(release);
+  const [major, minor] = firstWriter.split(".").map(Number);
+  return pinned.channel === "stable" && compareVersions(release, AIDLC_VERSION) < 0 &&
+    (pinned.major < major || (pinned.major === major && pinned.minor < minor));
+}
+
+/**
+ * The one line `aidlc config --pin` adds when the release it pinned cannot
+ * carry on work in this project: the open work and the work selected in this
+ * clone, by the State Version each record says (classifyStateVersion). A record
+ * counts when this build does not read its number and the pin is this release
+ * or an earlier one, or when this build reads it and the pin is a stable
+ * release from before the one that first wrote it (STATE_VERSION_RELEASES).
+ * Null when no record counts, and on any read that fails.
+ */
+export function newerWorkGoingBackLine(projectDir: string, release: string): string | null {
+  try {
+    const space = activeSpace(projectDir);
+    const selected = activeIntent(projectDir, space);
+    const records = runningWorkflows(projectDir);
+    if (selected !== null && !records.some((record) => record.space === space && record.dirName === selected)) {
+      records.push({ space, dirName: selected, slug: "" });
+    }
+    const named: string[] = [];
+    const needs = new Set<string>();
+    for (const record of records) {
+      let verdict: StateVersionClassification;
+      try {
+        verdict = classifyStateVersion(readFileSync(stateFilePath(projectDir, record.dirName, record.space), "utf-8"));
+      } catch {
+        continue;
+      }
+      if (verdict.kind !== "future" && verdict.kind !== "ok") continue;
+      const cannot = verdict.kind === "future"
+        ? compareVersions(release, AIDLC_VERSION) <= 0
+        : Object.hasOwn(STATE_VERSION_RELEASES, verdict.version) &&
+          stableBefore(release, STATE_VERSION_RELEASES[verdict.version]);
+      if (!cannot) continue;
+      named.push(workflowDisplayName(record.space, record));
+      needs.add(newerStateRelease(verdict.version));
+    }
+    if (named.length === 0) return null;
+    const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+    const writer = needs.size === 1 ? [...needs][0] : "a newer AI-DLC";
+    return `But AI-DLC ${release} can't carry on the work already in this project (${list}), because that work was ` +
+      `set up with ${writer}. To take the pin off, run \`aidlc config --unpin\`; if the pin was already committed, ` +
+      "commit that change too and it comes off for everyone on the project.";
+  } catch {
+    return null;
+  }
 }

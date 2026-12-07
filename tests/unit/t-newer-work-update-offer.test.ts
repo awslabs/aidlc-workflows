@@ -1,4 +1,4 @@
-// covers: function:newerWorkOffer, function:takeUpdateAnswer, function:updateAnswerStep, function:newerStateStep, function:newerStateRelease, function:newerWorkInstall, function:refuseNewerWork
+// covers: function:newerWorkOffer, function:takeUpdateAnswer, function:updateAnswerStep, function:newerStateStep, function:newerStateRelease, function:newerWorkInstall, function:refuseNewerWork, function:newerWorkGoingBackLine
 //
 // Work a newer AI-DLC wrote (a State Version above the one this build reads):
 // on a native install the person meets one question, never a dead end. Yes
