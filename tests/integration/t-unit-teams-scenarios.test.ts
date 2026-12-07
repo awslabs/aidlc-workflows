@@ -163,6 +163,8 @@ describe("scenario 1: one shared workspace repo, the repos side by side", () => 
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(plan, "refunds")).toMatchObject({ done: true });
+    // reporting waited on refunds: its row opens once refunds is done.
+    expect(boardAt(home)).toContain("- reporting, open: waiting for someone to take it");
     // reporting waited on refunds and is open now; the lead asks to build it
     // at their own project, where their repos.local.json puts billing: the
     // lead's chat builds it through every stage, and the board shows it done.
