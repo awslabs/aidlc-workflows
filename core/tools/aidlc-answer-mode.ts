@@ -23,8 +23,11 @@ import { optionsList } from "./aidlc-reply-reader.ts";
 // How the person answers a stage's questions: Guide me, I'll edit the file, or
 // Chat. The first stage with questions asks; later stages in the same piece of
 // work reuse the person's choice and say so in one line. The person changes it
-// by saying so, and the agent records the new choice the same way.
-export type AnswerModeChoice = "guide" | "file" | "chat";
+// by saying so, and the agent records the new choice the same way. A fourth
+// way, Choose for me, is never offered: the agent records it when the person's
+// own words leave the questions to it for the later stages too, and from then on
+// it chooses the recommended answers until they say otherwise.
+export type AnswerModeChoice = "guide" | "file" | "chat" | "recommended";
 /** The STAGE_STARTED field recording the mode a stage starts with. */
 export const ANSWER_MODE_FIELD = "Answer Mode";
 /** Its value for the mode question, written by the command the step note hands the agent. */
@@ -33,7 +36,10 @@ export const ANSWER_MODE_LABELS: Record<AnswerModeChoice, string> = {
   guide: "Guide me",
   file: "I'll edit the file",
   chat: "Chat",
+  recommended: "Choose for me",
 };
+// The ways the mode question offers, in its order; a numbered reply names one of these.
+const OFFERED_ANSWER_MODES = ["guide", "file", "chat"] as const;
 
 /**
  * True when a DECISION_RECORDED block is the mode question: its Question Kind
@@ -48,13 +54,14 @@ export function isAnswerModeDecision(block: string): boolean {
   if (kind !== null) return kind === ANSWER_MODE_QUESTION_KIND;
   const plain = (text: string) => text.trim().replace(/\u2019/g, "'").toLowerCase();
   const offered = optionsList(auditBlockField(block, "Options")).map(plain).filter((option) => option !== "");
-  const labels = Object.values(ANSWER_MODE_LABELS).map(plain);
+  const labels = OFFERED_ANSWER_MODES.map((mode) => plain(ANSWER_MODE_LABELS[mode]));
   return offered.length === labels.length && labels.every((label) => offered.includes(label));
 }
 const ANSWER_MODE_OTHERS: Record<AnswerModeChoice, string> = {
   guide: "edit the file or chat",
   file: "be guided through them here or chat",
   chat: "be guided through them here or edit the file",
+  recommended: "answer them yourself",
 };
 
 /**
@@ -76,7 +83,7 @@ export function answerModeFromReply(details: string | null | undefined): AnswerM
   const byLabel = (Object.keys(ANSWER_MODE_LABELS) as AnswerModeChoice[])
     .find((mode) => ANSWER_MODE_LABELS[mode].toLowerCase() === label);
   if (numbered) {
-    const byNumber = (["guide", "file", "chat"] as const)[Number(numbered[1]) - 1];
+    const byNumber = OFFERED_ANSWER_MODES[Number(numbered[1]) - 1];
     return label === "" || byLabel === byNumber ? byNumber : null;
   }
   return byLabel ?? null;
@@ -90,6 +97,9 @@ export interface RecordedAnswerMode {
   shard?: string;
   /** Who works in that clone, by the newest Git Name its rows recorded, when one did. */
   by?: string;
+  /** The message the answer was recorded on, and the person's words it kept, when it has them. */
+  message?: string;
+  reply?: string;
 }
 
 /**
@@ -103,11 +113,17 @@ export function latestRecordedAnswerMode(
   intent?: string,
   space?: string,
 ): RecordedAnswerMode | null {
+  return recordedAnswerModes(projectDir, intent, space).at(-1) ?? null;
+}
+
+// Every answer to the mode question that names a mode, in the order the walk
+// meets them, the latest last, each with who works in its clone.
+function recordedAnswerModes(projectDir: string, intent?: string, space?: string): RecordedAnswerMode[] {
   let rows: AuditShardEvent[];
   try {
     rows = readAuditShardEvents(projectDir, intent, space);
   } catch {
-    return null;
+    return [];
   }
   const events = rows
     .filter((row) => DECISION_PAIRING_EVENTS.has(row.event))
@@ -118,7 +134,7 @@ export function latestRecordedAnswerMode(
       return a.pos - b.pos;
     });
   const open = new Map<string, string | null>();
-  let latest: RecordedAnswerMode | null = null;
+  const found: RecordedAnswerMode[] = [];
   for (const row of events) {
     const stage = auditBlockField(row.block, "Stage");
     if (stage === null) continue;
@@ -129,15 +145,18 @@ export function latestRecordedAnswerMode(
       before !== null && after === null && row.event === "QUESTION_ANSWERED" && isAnswerModeDecision(before)
     ) {
       const mode = answerModeFromReply(auditBlockField(row.block, "Details"));
-      if (mode !== null) latest = { mode, stage, timestamp: row.timestamp, shard: row.shard };
+      const message = auditBlockField(row.block, "Message Id") ?? undefined;
+      const reply = auditBlockField(row.block, "Person Reply") ?? undefined;
+      if (mode !== null) found.push({ mode, stage, timestamp: row.timestamp, shard: row.shard, message, reply });
     }
     open.set(key, after);
   }
   // An answer row carries no name: the clone's newest named row says who works there.
-  const named = latest === null ? undefined
-    : rows.findLast((row) => row.shard === latest?.shard && auditBlockField(row.block, "Git Name"));
-  const by = named === undefined ? null : auditBlockField(named.block, "Git Name");
-  return latest === null || by === null ? latest : { ...latest, by };
+  return found.map((answer) => {
+    const named = rows.findLast((row) => row.shard === answer.shard && auditBlockField(row.block, "Git Name"));
+    const by = named === undefined ? null : auditBlockField(named.block, "Git Name");
+    return by === null ? answer : { ...answer, by };
+  });
 }
 
 export interface StageAnswerMode {
@@ -159,7 +178,29 @@ export function resolveStageAnswerMode(
   projectDir: string | null,
   options: { intent?: string; space?: string } = {},
 ): StageAnswerMode {
-  let recorded = projectDir === null ? null : latestRecordedAnswerMode(projectDir, options.intent, options.space);
+  return stageAnswerMode(projectDir, options).mode;
+}
+
+function stageAnswerMode(
+  projectDir: string | null,
+  options: { intent?: string; space?: string },
+): { mode: StageAnswerMode; recorded: RecordedAnswerMode | null } {
+  const found = projectDir === null ? [] : recordedAnswerModes(projectDir, options.intent, options.space);
+  let recorded = found.at(-1) ?? null;
+  // Choose for me answers a person's questions on their own words only: their
+  // own newest choice of it holds whatever a teammate recorded since, and a
+  // teammate's never answers for them (their own choice is reused instead, or
+  // the stage asks). Their own is their clone's record, or one whose rows carry
+  // their Git Name.
+  if (projectDir !== null && found.some((answer) => answer.mode === "recommended")) {
+    let me: string | null | undefined;
+    const theirs = (answer: RecordedAnswerMode): boolean =>
+      (answer.shard !== undefined && basename(answer.shard) === auditShardName(projectDir)) ||
+      (answer.by !== undefined && answer.by === (me ??= gitUserName(projectDir)));
+    const own = found.filter(theirs).at(-1) ?? null;
+    if (own?.mode === "recommended") recorded = own;
+    else if (recorded?.mode === "recommended" && !theirs(recorded)) recorded = own;
+  }
   // A Unit's build with no answer yet takes this person's newest answer on
   // their other builds of the same lead's work (answered in this clone, its own
   // audit shard), since they were told later stages keep it; a teammate's
@@ -199,22 +240,79 @@ export function resolveStageAnswerMode(
       const me = gitUserName(projectDir);
       return me !== null && me !== recorded.by;
     };
+    if (recorded.mode === "recommended") {
+      return { mode: { mode: recorded.mode, ask: false, reused_from: recorded.stage, notice: CHOOSE_FOR_ME_STAGE_LINE }, recorded };
+    }
     const chose = recorded.by !== undefined && carriedOn()
       ? `Answering the way ${recorded.by} chose for this build`
       : "Answering the way you chose earlier";
     return {
-      mode: recorded.mode,
-      ask: false,
-      reused_from: recorded.stage,
-      notice: `${chose}: ${ANSWER_MODE_LABELS[recorded.mode]}. ` +
-        `Say if you'd rather ${ANSWER_MODE_OTHERS[recorded.mode]}.`,
+      mode: {
+        mode: recorded.mode,
+        ask: false,
+        reused_from: recorded.stage,
+        notice: `${chose}: ${ANSWER_MODE_LABELS[recorded.mode]}. ` +
+          `Say if you'd rather ${ANSWER_MODE_OTHERS[recorded.mode]}.`,
+      },
+      recorded,
     };
   }
   return {
-    mode: null,
-    ask: true,
-    reused_from: null,
-    notice: "Later stages will use this way too. Say any time if you'd rather switch.",
+    mode: {
+      mode: null,
+      ask: true,
+      reused_from: null,
+      notice: "Later stages will use this way too. Say any time if you'd rather switch.",
+    },
+    recorded: null,
+  };
+}
+
+/**
+ * The person's Choose for me, when this stage runs with it: the message it was
+ * recorded on and the words that message kept, read from the mode answer's own
+ * row, so it stands whether or not the message record is still kept and
+ * however many decisions came since. Null for any other way, for a Choose for
+ * me that names no message, and for an isolated run (`projectDir` null).
+ */
+export function recommendedAnswerSetting(
+  projectDir: string | null,
+  options: { intent?: string; space?: string } = {},
+): { message: string; reply: string | null } | null {
+  const { recorded } = stageAnswerMode(projectDir, options);
+  return recorded?.mode === "recommended" && recorded.message !== undefined
+    ? { message: recorded.message, reply: recorded.reply ?? null }
+    : null;
+}
+
+// What the agent says when it chooses for the person: where Choose for me is
+// recorded (the first line), and at each later stage (when it asked none of the
+// questions itself, or some). The parts in angle brackets are the agent's.
+export const CHOOSE_FOR_ME_FIRST_LINE = "You left <Stage>'s <N> questions to me, so I chose the recommended answers: " +
+  "<question: choice; ...>. I'll do the same at the later stages and tell you what I picked each time. Say if you " +
+  "want any of them changed, or if you'd rather answer the later ones yourself.";
+export const CHOOSE_FOR_ME_STAGE_LINE = "As you asked, I chose the recommended answers for <Stage>'s <N> questions: " +
+  "<question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
+export const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended answers for <N> of <Stage>'s " +
+  "questions: <question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
+
+/**
+ * The two commands that record Choose for me for the work at `stage`, on the
+ * message whose words asked for it: the mode question as the step names it,
+ * then the label with that message. `invoke` builds a `log` subcommand's line.
+ */
+export function chooseForMeCommands(
+  invoke: (subcommand: string) => string,
+  stage: string,
+  message: string,
+  unit?: string,
+): { decision: string; answer: string } {
+  const scope = unit === undefined ? "" : ` --unit ${unit}`;
+  return {
+    decision: `${invoke("decision")} --stage ${stage} --decision "How would you like to answer the questions?" ` +
+      `--options "Guide me,I'll edit the file,Chat" --question-kind ${ANSWER_MODE_QUESTION_KIND}${scope}`,
+    answer: `${invoke("answer")} --stage ${stage} --details '${ANSWER_MODE_LABELS.recommended}' --on-instruction ` +
+      `--message ${message}${scope}`,
   };
 }
 

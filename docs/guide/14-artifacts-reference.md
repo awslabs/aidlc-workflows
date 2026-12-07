@@ -302,6 +302,8 @@ You choose how to answer at each stage:
 | **I'll edit the file** | Edit the question file directly, then tell the agent you are done |
 | **Chat** | Freeform conversation; decisions are extracted and written to the file |
 
+You can also leave the questions to the agent: say so in your own words, and it chooses the recommended answers at each later stage and tells you what it chose.
+
 Later stages reuse the way you chose, and you can switch mid-stage. The question file is always the source of truth. See [Interaction Modes](07-interaction-modes.md).
 
 ---

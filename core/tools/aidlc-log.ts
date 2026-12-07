@@ -10,6 +10,7 @@ import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { CHANGE_NOTICES_NOTE, otherWorkNote, reviewRequestNote, reviewVerdictNote } from "./aidlc-directive.ts";
+import { CHOOSE_FOR_ME_FIRST_LINE, chooseForMeCommands, recommendedAnswerSetting } from "./aidlc-answer-mode.ts";
 import { kiroLeadRulesBrief, leadRulesBriefLine } from "./aidlc-steering.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -163,11 +164,13 @@ import {
   ANSWER_MODE_QUESTION_KIND,
   LEARNINGS_NOTE_QUESTION_KIND,
   QUESTION_KIND_FIELD,
+  BLOCKING_SENSOR_OVERRIDE_DECISION,
   answerModeFromReply,
   isAnswerModeDecision,
   offeredChoiceLabel,
   ASSUMPTION_CONFIRMATION_QUESTION_KIND,
   openDecisionBlock,
+  openDecisionMenu,
   isoTimestamp,
   latestPipelineLinkArtifactMtime,
   parseCheckboxes,
@@ -2452,9 +2455,12 @@ function handleAnswer(args: string[]): void {
   // The mode question ("How would you like to answer them?"): the agent reads
   // the way the person chose from their reply and records its option, which
   // later stages reuse; the person's own words are kept beside it.
+  let choseForThem = false;
+  let modeAnswer = false;
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
     if (asked !== null && isAnswerModeDecision(asked)) {
+      modeAnswer = true;
       const labels = Object.values(ANSWER_MODE_LABELS);
       const mode = answerModeFromReply(reply) ??
         answerModeFromReply(offeredChoiceLabel(reply, labels)?.choice);
@@ -2462,10 +2468,12 @@ function handleAnswer(args: string[]): void {
         error(
           `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
             `"${labels[0]}", "${labels[1]}" or "${labels[2]}", as you read it from their reply; their own ` +
-            "words are kept beside it.",
+            `words are kept beside it. When their words leave the questions to you for the later stages too, pass ` +
+            `"${ANSWER_MODE_LABELS.recommended}" with --on-instruction --message <id>, naming the message that said it.`,
         );
       }
       flags.details = ANSWER_MODE_LABELS[mode];
+      choseForThem = mode === "recommended";
     }
   }
   let summaryFeedback: string | null = null;
@@ -3050,7 +3058,22 @@ function handleAnswer(args: string[]): void {
     // same way, which may also have given an approval ("approve, the rest is up
     // to you").
     let named: StoredMessage | null = null;
-    if (!autonomousDecision) {
+    // A stage's questions the person left to the agent for the later stages
+    // too (their recorded Choose for me) stand on the message it was recorded
+    // on, however many decisions came since: that way of answering is theirs
+    // until they change it, and the reach rule for a message is untouched. It
+    // reaches only an ordinary question: none of the engine's own the menu holds
+    // (a Question Kind, the blocking-sensor check), and never the mode question,
+    // whose new answer stands on the words that changed it. Read from the mode
+    // answer's row, so a message record the store has dropped still stands.
+    const standing = instruction === undefined || autonomousDecision || flags.single === "true" || modeAnswer ||
+        openDecisionMenu(pd, flags.stage).some((block) =>
+          auditBlockField(block, QUESTION_KIND_FIELD) !== null ||
+          auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION)
+      ? null
+      : recommendedAnswerSetting(pd);
+    const onStanding = standing !== null && (flags.message === undefined || flags.message === standing.message);
+    if (!autonomousDecision && !onStanding) {
       const request = { request: instruction !== undefined };
       if (flags.message !== undefined) {
         const proof = proveMessage(pd, flags.message, "answer", request);
@@ -3074,7 +3097,10 @@ function handleAnswer(args: string[]): void {
     // teammate's shard can sort after it and hold an older one).
     const { mine } = ownShardRows(pd);
     const ownQuestion = decisionRowsInScope(mine, flags.stage, flags.unit).at(-1);
-    if (named !== null) {
+    if (onStanding) {
+      fields["Message Id"] = standing.message;
+      if (standing.reply) fields["Person Reply"] = standing.reply;
+    } else if (named !== null) {
       fields["Message Id"] = named.id;
       const namedWords = named.words === null ? null : personsWordsText(named.words);
       if (namedWords && !isNonAnswer(namedWords)) fields["Person Reply"] = namedWords;
@@ -3095,7 +3121,7 @@ function handleAnswer(args: string[]): void {
     const sinceItsQuestion = instruction === undefined ||
       (ownQuestion !== undefined && mine.some((row) => row.pos > ownQuestion.pos && isReplyTurn(row)));
     if (instruction !== undefined) {
-      if (fields["Message Id"] !== undefined && (named !== null || sinceItsQuestion)) {
+      if (fields["Message Id"] !== undefined && (onStanding || named !== null || sinceItsQuestion)) {
         fields["Answer Source"] = ANSWER_SOURCE_ON_INSTRUCTION;
       }
       if (instruction !== "") fields[CONDUCTOR_SUMMARY_FIELD] = instruction;
@@ -3104,8 +3130,9 @@ function handleAnswer(args: string[]): void {
       // autonomous Construction: no human presence required
     } else if (humanPresenceGuardDisabled()) {
       // scoped test off-switch
-    } else if (named !== null) {
-      // The proved message is the person's reply to this question.
+    } else if (named !== null || onStanding) {
+      // The proved message is the person's reply to this question, or their
+      // recorded way of answering stands behind it.
     } else if (!humanActedSinceLastAnswer(pd) || !sinceItsQuestion) {
       // One reply answers every question the agent asked, each as its own
       // answer: an answer spends no reply. The command step says the turn since
@@ -3142,6 +3169,28 @@ function handleAnswer(args: string[]): void {
     // What should change, or a follow-up, after a Request changes at the summary.
     // A new chat's step for "What should change?" names no Unit or single-stage
     // run, and the question's own row has them.
+    // Choose for me, just recorded: the first line to say, and this stage's
+    // answers recorded the same way. A choice left to the agent on a message,
+    // while no Choose for me is recorded: the two commands that record it,
+    // which the agent runs only when that message also left the later stages
+    // to it (its reading, never the tool's).
+    const invoke = (subcommand: string) => aidlcDispatcherInvocation(`log ${subcommand}`);
+    const scope = flags.unit === undefined ? "" : ` --unit ${quoteCommandArgument(flags.unit)}`;
+    const standingNote = choseForThem
+      ? "Recorded: Choose for me. From now on you choose the recommended answers for each stage's questions, " +
+        `this stage's included; if this stage's are not recorded yet, record them with \`${invoke("answer")} ` +
+        `--stage ${quoteCommandArgument(flags.stage)} --details '<Q1: choice; Q2: choice>' --on-instruction${scope}\`. ` +
+        `Then say, in one line: "${CHOOSE_FOR_ME_FIRST_LINE}"`
+      : instruction !== undefined && !onStanding && !modeAnswer && fields["Answer Source"] !== undefined &&
+          recommendedAnswerSetting(pd) === null
+        ? (() => {
+          const commands = chooseForMeCommands(invoke, quoteCommandArgument(flags.stage), fields["Message Id"],
+            flags.unit === undefined ? undefined : quoteCommandArgument(flags.unit));
+          return `If their message ${fields["Message Id"]} also leaves the later stages' questions to you, record ` +
+            `that now, once, so the later stages are answered the same way: run \`${commands.decision}\`, then ` +
+            `\`${commands.answer}\`. If it left only this stage's questions to you, record nothing more.`;
+        })()
+        : null;
     const revised = asksForNote ? null : revisedSummaryNote(pd, stageNode, content,
       flags.unit ?? (question === undefined ? undefined : auditBlockField(question.block, "Unit") ?? undefined),
       workflow ?? (question === undefined ? undefined : auditBlockField(question.block, "Workflow") ?? undefined));
@@ -3155,7 +3204,7 @@ function handleAnswer(args: string[]): void {
               "not ask for it again. Otherwise ask what the note should say. End the turn at the question you ask " +
               "next; their next reply answers it.",
           }
-          : revised !== null ? { agent_note: revised } : {}),
+          : revised !== null ? { agent_note: revised } : standingNote !== null ? { agent_note: standingNote } : {}),
       })
     );
   });

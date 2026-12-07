@@ -413,6 +413,25 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(answers(p)).toHaveLength(before);
   });
 
+  test("switching back is recorded on the words that asked for it, never on the earlier Choose for me", () => {
+    const p = project();
+    const id = standingRun(p);
+    expect(modeQuestion(p).status).toBe(0);
+    const unnamed = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction"]);
+    expect(unnamed.status, unnamed.out).not.toBe(0);
+    typed(p, "let me answer them myself");
+    const back = latestId(p);
+    const named = log(p, ["answer", "--stage", STAGE, "--details", "Guide me", "--on-instruction", "--message", back]);
+    expect(named.status, named.out).toBe(0);
+    const row = answers(p).at(-1)!;
+    expect(fieldOf(row, "Details")).toBe("Guide me");
+    expect(fieldOf(row, "Message Id")).toBe(back);
+    expect(fieldOf(row, "Message Id")).not.toBe(id);
+    askQuestions(p);
+    const later = leftToAgent(p, []);
+    expect(later.status, later.out).not.toBe(0);
+  });
+
   test("an unattended run is still refused", () => {
     const p = project();
     standingRun(p);

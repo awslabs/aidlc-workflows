@@ -637,6 +637,11 @@ ask targeted follow-up. Do NOT proceed until resolved.
   work's own switch lines ask nothing either (no "whole project instead?"
   offer). An isolated run reads only its own scope's summary setting, so it
   still asks when its scope asks.
+  When their words leave the questions to the agent for the later stages too,
+  the agent records that once as the way they answer (`Choose for me`, never
+  offered, on that message); each later stage then records its answers with
+  `log answer --on-instruction` and no message, standing on that record however
+  many decisions came since, and a one-stage wording records nothing more.
 
 ### Plan and Question File Location
 

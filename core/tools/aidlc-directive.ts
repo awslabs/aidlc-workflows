@@ -41,6 +41,7 @@ import {
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
 import { briefHandedByTool } from "./aidlc-testing-posture.ts";
+import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE } from "./aidlc-answer-mode.ts";
 
 // --- Public types ---
 
@@ -1743,7 +1744,18 @@ export function answerModeNote(mode: StageAnswerMode, stage: string, logInvocati
       `--decision "How would you like to answer the questions?" --options "Guide me,I'll edit the file,Chat" ` +
       "--question-kind answer-mode` " +
       `before showing it, and their choice with \`${logInvocation} answer --stage ${stage} --details '<the option ` +
-      "label>'` after (the one they picked, or the one you understood from their words). Then say: " + mode.notice;
+      "label>'` after (the one they picked, or the one you understood from their words; when their own words leave " +
+      `the questions to you for the later stages too, that is "${ANSWER_MODE_LABELS.recommended}", with ` +
+      "--on-instruction --message <id> naming that message, and its output says what follows). Then say: " + mode.notice;
+  }
+  if (mode.mode === "recommended") {
+    return `${ONLY_WITH_QUESTIONS}, take them the way they asked earlier, choosing for them: pick the answer you ` +
+      "recommend for each from what they have said so far, write it into the questions file, and record them in one " +
+      `\`${logInvocation} answer --stage ${stage} --details '<Q1: choice; Q2: choice>' --on-instruction\`, with no ` +
+      "--message: the way they asked for stands behind it. Ask them the usual way only a question you cannot answer " +
+      "from what they have said. Then, unless this stage asks for the summary confirmation (its summary shows them " +
+      `your answers), say in one line: "${CHOOSE_FOR_ME_STAGE_LINE}" (when you asked some of them the usual way: ` +
+      `"${CHOOSE_FOR_ME_SOME_LINE}").`;
   }
   return `${ONLY_WITH_QUESTIONS}, say: ${mode.notice} Then take them the way they chose earlier, ` +
     `${ANSWER_MODE_WAYS[mode.mode]}, with no mode question and nothing recorded for the mode.`;
@@ -3575,8 +3587,8 @@ function checkOptionalAnswerMode(
       errors.push(`${kind}: answer_mode unknown key: ${key}`);
     }
   }
-  if (value.mode !== null && !(["guide", "file", "chat"] as const as readonly unknown[]).includes(value.mode)) {
-    errors.push(`${kind}: answer_mode.mode must be guide | file | chat | null, got ${describe(value.mode)}`);
+  if (value.mode !== null && !(["guide", "file", "chat", "recommended"] as const as readonly unknown[]).includes(value.mode)) {
+    errors.push(`${kind}: answer_mode.mode must be guide | file | chat | recommended | null, got ${describe(value.mode)}`);
   }
   if (typeof value.ask !== "boolean") {
     errors.push(`${kind}: answer_mode.ask must be boolean, got ${describe(value.ask)}`);
