@@ -16011,12 +16011,14 @@ export function builtHereNotDone(projectDir: string): string[] {
   return units.filter((unit) => (plan.units.find((entry) => entry.name === unit)?.word as UnitWord | undefined)?.done !== true);
 }
 
-// At any step of the lead's work, the Units leadsOwnDone counts done that the
-// plan does not say so yet, written done on it quietly: the lead's look runs
-// only while a Unit is held elsewhere and not past the work's end, so with
-// nothing held elsewhere, or after the end (the plan stays closed), only this
-// writes them. Nothing is said, and a write that does not go is left for the
-// next step: it is never in the way of the step it runs at.
+// At any step of the lead's work, while a Unit built here is short of done on
+// the plan, the Units leadsOwnDone counts done that the plan does not say so
+// yet, written done on it quietly: the lead's look runs only while a Unit is
+// held elsewhere and not past the work's end, so with nothing held elsewhere,
+// or after the end (the plan stays closed), only this writes them. With no Unit
+// built here short of done, an own Unit with no code here is written only by
+// the look. Nothing is said, and a write that does not go is left for the next
+// step: it is never in the way of the step it runs at.
 export function leadsOwnDoneNow(projectDir: string): void {
   if (isReadOnlyEngineProbe()) return;
   try {
