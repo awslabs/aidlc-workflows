@@ -108,6 +108,29 @@ describe("deleting a build of a team's Unit", () => {
     expect(recordAt(home, "refunds")?.json.status).toBe("claimed");
   });
 
+  test("the plan's repository out of reach, a build already pushed: this clone's copy says it is not taken, so nothing is asked or said of the Unit", () => {
+    const { hosts, alice, record } = refundsTaken();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    const pushed = run(UNIT, ["push"], alice, CHAT);
+    expect(pushed.status, pushed.out).toBe(0);
+    const dir = basename(record);
+    expect(run(UTILITY, ["intent", "archive", dir], alice, CHAT).status).toBe(0);
+    const host = hosts["checkout-api"];
+    renameSync(host, `${host}-away`);
+    try {
+      const look = lookAt(alice, dir);
+      expect(look.reasons).not.toContain("R9");
+      expect(look.reasons).not.toContain("R9u");
+      const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).not.toContain("could not be handed back");
+      expect(deleted.stdout).not.toContain("taken by you");
+    } finally {
+      renameSync(`${host}-away`, host);
+    }
+  });
+
   test("the plan's repository out of reach: the question says so, and a yes leaves the Unit taken with the lead's step said", () => {
     const { home, hosts, alice, record } = refundsTaken();
     const dir = basename(record);
