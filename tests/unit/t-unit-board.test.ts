@@ -775,6 +775,16 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(String(next(home.dir).question ?? "")).not.toStartWith(CHECKOUT_UI);
   });
 
+  test("with two Units the lead keeps here and nothing waiting on either, the question comes once, after the second", () => {
+    const { home, last } = builtHereAfterShare("refunds,checkout-ui", { dependencies: TWO });
+    expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
+    expect(String(last.question)).toStartWith("refunds and checkout-ui are built on your computer but are not in main yet. Do you want me to commit their ");
+    expect(labels(last)).toEqual(["Not now", "Push refunds and checkout-ui straight to main", "Push refunds and checkout-ui to their own branch for a pull request"]);
+    const board = run(ORCH, ["team-board"], home.dir).out;
+    expect(board).toContain("- refunds, here: built, but not in main yet");
+    expect(board).toContain("- checkout-ui, here: built, but not in main yet");
+  });
+
   test("with a teammate's Unit merged at origin first, the question offers its own branch only", () => {
     const { last } = builtHereAfterShare("checkout-ui", { before: refundsMergedFirst });
     expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
