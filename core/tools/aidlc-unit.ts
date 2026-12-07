@@ -15998,14 +15998,37 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
 }
 
 // The Units built here, in work on the workspace's own repository, that the
-// kept plan does not say done: their code is not in the branch the work merges
-// into yet (leadsOwnDone writes done once it is). The plan's own word, no fetch.
+// kept plan does not say done (leadsOwnDone writes done once their code is in
+// the branch the work merges into). The plan's own word, no fetch.
 export function builtHereNotDone(projectDir: string): string[] {
   const pd = resolveProjectDir(projectDir);
   const { units } = builtHereCode(pd);
   const plan = units.length === 0 ? null : keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
   if (plan === null) return [];
   return units.filter((unit) => (plan.units.find((entry) => entry.name === unit)?.word as UnitWord | undefined)?.done !== true);
+}
+
+// At any step of the lead's work, the Units leadsOwnDone counts done that the
+// plan does not say so yet, written done on it quietly: the lead's look runs
+// only while a Unit is held elsewhere and not past the work's end, so with
+// nothing held elsewhere, or after the end (the plan stays closed), only this
+// writes them. Nothing is said, and a write that does not go is left for the
+// next step: it is never in the way of the step it runs at.
+export function leadsOwnDoneNow(projectDir: string): void {
+  if (isReadOnlyEngineProbe()) return;
+  try {
+    const pd = resolveProjectDir(projectDir);
+    if (builtHereNotDone(pd).length === 0 || planMadeElsewhere(pd)) return;
+    const own = leadsOwnDone(pd, readStateFile(pd), cachedClaims(pd));
+    if (own.size === 0) return;
+    leadsPlanWrite(pd, {
+      what: `${joinNames([...own])} merged`,
+      unasked: true,
+      words: (unit, word) => (own.has(unit) && word.done !== true ? { ...word, done: true } : null),
+    });
+  } catch {
+    // Not written: the next step tries again.
+  }
 }
 
 // The files of the Units built here that a commit here would take now, and
