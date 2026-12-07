@@ -19,7 +19,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { next, say } from "../harness/aidlc-input-corpus.ts";
 import { cleanupTestProject, setupIntegrationProject } from "../harness/fixtures.ts";
-import { T126_SEED, T138_SEED, liveLegLine, seedLiveWork } from "../harness/live-work-seed.ts";
+import { LIVE_LEG_LINE, T126_SEED, T138_SEED, seedLiveWork } from "../harness/live-work-seed.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -33,7 +33,7 @@ const LEGS = [["t126", T126_SEED, "intent-capture"], ["t138", T138_SEED, "requir
 
 describe("live leg seeds carry the person's request", () => {
   for (const [leg, seed] of LEGS) {
-    test(`${leg}: the seeded work's description is the request the leg types`, () => {
+    test(`${leg}: the seeded work's description is the person's request`, () => {
       const proj = setupIntegrationProject({ noAidlcDocs: true });
       projects.push(proj);
       seedLiveWork(proj, seed, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -52,7 +52,7 @@ describe("the line each live leg types picks its seeded work up", () => {
       const proj = setupIntegrationProject({ noAidlcDocs: true });
       projects.push(proj);
       seedLiveWork(proj, seed, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
-      const said = await say(proj, liveLegLine(seed), "claude");
+      const said = await say(proj, LIVE_LEG_LINE, "claude");
       expect(said.status, `${said.stdout}${said.stderr}`).toBe(0);
 
       const { directive, out } = await next(proj, ["--entry"]);
