@@ -226,8 +226,10 @@ describe("while the lead's project waits on the teams at Code Generation", () =>
 // once the plan is shared it reads as before.
 describe("while the plan is not shared yet, the lead's project waits on the teams at Code Generation", () => {
   const ONE = "# Unit dependencies\n\n```yaml\nunits:\n  - name: reporting\n    repos: [billing]\n    depends_on: []\n```\n";
-  const plans: Record<string, { dependencies?: string; unshared: string; shared: string }> = {
+  const plans: Record<string, { dependencies?: string; unshared: string; shared: string; row: string }> = {
     "three Units": {
+      // reporting builds on refunds, which nobody has finished.
+      row: "- reporting: waiting for refunds",
       unshared: "The plan is not shared yet, so nobody can take refunds, checkout-ui or reporting, and nothing is built here " +
         "meanwhile: the files here change only when you ask for a change.",
       shared: "refunds waits for someone to take it, checkout-ui for someone to take it and reporting for someone to take it, " +
@@ -235,6 +237,7 @@ describe("while the plan is not shared yet, the lead's project waits on the team
     },
     "one Unit": {
       dependencies: ONE,
+      row: "- reporting, open: waiting for someone to take it",
       unshared: "The plan is not shared yet, so nobody can take reporting, and nothing is built here meanwhile: the files here " +
         "change only when you ask for a change.",
       shared: "reporting waits for someone to take it, so nothing is built here meanwhile: the files here change only when you " +
@@ -258,10 +261,10 @@ describe("while the plan is not shared yet, the lead's project waits on the team
       const held = write(home.dir, "notes/for-data.md");
       expect(held.status, held.out).toBe(2);
       expect(reason(held.out).trim(), what).toBe(plan.unshared);
-      // Shared, the Units are open to take and the wait reads as before.
+      // Shared, a Unit that builds on none is open to take, and the wait reads as before.
       const shared = run(UNIT, ["share", "--plan"], home.dir, LEAD);
       expect(shared.status, shared.out).toBe(0);
-      expect(String(next(home.dir, LEAD).narration), what).toContain("- reporting, open: waiting for someone to take it");
+      expect(String(next(home.dir, LEAD).narration), what).toContain(plan.row);
       const after = write(home.dir, "notes/for-data.md");
       expect(after.status, after.out).toBe(2);
       expect(reason(after.out).trim(), what).toBe(plan.shared);
