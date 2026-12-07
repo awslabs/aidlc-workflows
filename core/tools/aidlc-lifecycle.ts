@@ -435,6 +435,23 @@ function machineLockBusy(error: unknown): boolean {
   return error instanceof TransactionBusyError;
 }
 
+// Runs a write to the machine's records again while another AI-DLC command
+// holds a lock it needs (the machine lock, or the project's that the same
+// commit takes), until it lands or the wait is over: each pinned hook and
+// status line run takes the machine lock for a moment, so a person's own
+// command meeting one is never refused for it.
+function retryWhileMachineLockBusy<T>(write: () => T, waitMs: number): T {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return write();
+    } catch (error) {
+      if (!machineLockBusy(error) || Date.now() >= deadline) throw error;
+      Bun.sleepSync(RESERVATION_RETRY_MS + Math.floor(Math.random() * RESERVATION_RETRY_MS));
+    }
+  }
+}
+
 function reserveVersion(
   version: string,
   options: { validateLocked?: () => void; waitMs?: number } = {},
@@ -454,16 +471,10 @@ function reserveVersion(
       0o600,
     )],
   };
-  const deadline = Date.now() + (options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
-  for (;;) {
-    try {
-      executePlan(plan, { validateLocked: options.validateLocked });
-      break;
-    } catch (error) {
-      if (!machineLockBusy(error) || Date.now() >= deadline) throw error;
-      Bun.sleepSync(RESERVATION_RETRY_MS + Math.floor(Math.random() * RESERVATION_RETRY_MS));
-    }
-  }
+  retryWhileMachineLockBusy(
+    () => executePlan(plan, { validateLocked: options.validateLocked }),
+    options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS,
+  );
   // Release outside the lock leaves the directory: removing it here could land
   // between another reservation's mkdir and rename. Uninstall removes it.
   return () => {
@@ -3041,6 +3052,8 @@ export function holdPinnedRelease(version: string): () => void {
 export interface ProjectPinOptions {
   /** The `config` commands that refresh the project, as the person types them (one per harness). */
   refreshCommands?: (projectDir: string) => string[];
+  /** How long the pin's commit waits for a busy machine lock (tests shorten it). */
+  waitMs?: number;
 }
 
 // A pin changes which engine serves the project at once, while the project's
@@ -3091,7 +3104,7 @@ export async function configureProjectPin(
           },
         );
       }
-      commitProjectPin(projectDir, null);
+      retryWhileMachineLockBusy(() => commitProjectPin(projectDir, null), options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
       return success(
         `Removed this project's AI-DLC version pin; it now follows the active machine version.${finish}`,
         { projectDir: responseProjectDir, version: activeVersion(), pinned: false },
@@ -3130,7 +3143,7 @@ export async function configureProjectPin(
           { projectDir: responseProjectDir, version, pinned: true, dryRun: true },
         );
       }
-      commitProjectPin(projectDir, version);
+      retryWhileMachineLockBusy(() => commitProjectPin(projectDir, version), options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
       const reposLine = reposListGoingBackLine(projectDir, version);
       const engineLine = await engineFolderGoingBackLine(projectDir, version, "aidlc config --unpin");
       return success(
@@ -3143,7 +3156,9 @@ export async function configureProjectPin(
       releaseReservation?.();
     }
   } catch (error) {
-    return lifecycleFailureResult(error, argv);
+    // Another command still holds a lock this command needs: its own next step.
+    const result = lifecycleFailureResult(error, argv);
+    return error instanceof TransactionBusyError ? { ...result, remediation: error.remediation } : result;
   }
 }
 
