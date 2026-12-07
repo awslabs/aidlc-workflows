@@ -2329,6 +2329,14 @@ const LABEL_ALONE_UNASKED = "\"Use your recommendations\" is for the later stage
   "recorded. If their words left only this stage's questions to you, leave it unrecorded; if they also leave the " +
   "later stages' questions to you, run the same command with --later-stages.";
 
+// --later-stages beside one of the three ways at the mode question: the flag
+// would be dropped and that way recorded. Aimed at the agent's command; its
+// this-stage branch comes first.
+const LATER_STAGES_ALONE = `--later-stages goes only with --details '${ANSWER_MODE_LABELS.recommended}', so nothing ` +
+  "was recorded. If their words left only this stage's questions to you, run the same command without " +
+  "--later-stages; if they also leave the later stages' questions to you, keep --later-stages and pass --details " +
+  `'${ANSWER_MODE_LABELS.recommended}'.`;
+
 function handleAnswer(args: string[]): void {
   const { flags } = parseFlags(args);
   if (!flags.stage) error("Missing --stage <slug>");
@@ -2516,6 +2524,7 @@ function handleAnswer(args: string[]): void {
         answerModeFromReply(offeredChoiceLabel(reply, labels)?.choice);
       const mode = read === "recommended" && !laterStages ? null : read;
       if (mode === null) namesNoWay();
+      if (laterStages && mode !== "recommended") error(LATER_STAGES_ALONE);
       flags.details = ANSWER_MODE_LABELS[mode];
       choseForThem = mode === "recommended";
     } else if (label && instruction !== undefined && wayOpen === null) {
