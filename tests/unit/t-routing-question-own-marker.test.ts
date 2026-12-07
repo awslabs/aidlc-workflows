@@ -1007,6 +1007,32 @@ describe("a reply to the update's question is that question's", () => {
     expect(auditBlockField(stageAnswers(proj).at(-1)?.block ?? "", "Person Reply")).toBe("Guide me");
     expect(auditBlockField(stageAnswers(proj).at(-1)?.block ?? "", "Message Id")).toBe(id);
   });
+
+  // The code plan question open when the update's question is put, and one message answering both: the plan's
+  // approval is recorded on that message at once, and the person is not asked to approve the plan again.
+  for (const policy of ["off", "strict"] as const) {
+    test(`${policy}: one message that answers the update's question and approves the code plan approves it, with no second question`, () => {
+      const proj = project(policy);
+      expect(next(proj).ask_type).toBe("plan-approval");
+      updateAsked(proj);
+      say(proj, "/aidlc");
+      say(proj, "yes, commit them, and approve the plan");
+      answer(proj, "Approve Plan");
+      expect(planAnswers(proj)).toEqual(["PLAN_APPROVAL_RECORDED: Approve Plan"]);
+    });
+  }
+
+  // A bare yes to the update's question while the code plan question is the open step stays that question's reply as
+  // it always was (its row left as it was), and the question put to the chat is taken off screen all the same.
+  test("with the code plan question open, a bare yes to the update's question is left as it was, and the note is cleared", () => {
+    const proj = project("strict");
+    expect(next(proj).ask_type).toBe("plan-approval");
+    updateAsked(proj);
+    say(proj, "/aidlc");
+    say(proj, "yes, commit them");
+    expect(latestTurn(proj)).not.toContain("**Open Question**");
+    expect(existsSync(join(seededRecordDir(proj), ".aidlc-engine", `update-commit-asked-${SESSION}.json`))).toBe(false);
+  });
 });
 
 // On Kiro CLI a reply typed while the agent works runs no prompt hook (measured
