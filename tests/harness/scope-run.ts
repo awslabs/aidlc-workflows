@@ -38,6 +38,7 @@ export type Directive = Record<string, unknown> & { kind?: string };
 type AuditReader = Pick<
   typeof import("../../dist/claude/.claude/tools/aidlc-lib.ts"),
   "auditBlockField" | "readAuditShardEvents" | "classifyRuntimeCompileCommand" | "findStageBySlug" | "summaryConfirmationOwed"
+  | "personsWordsText"
 >;
 let reader: AuditReader | undefined;
 function lib(): AuditReader {
@@ -1480,7 +1481,7 @@ export class AgentStandIn {
       // them: words that name the later stages leave the questions to it.
       if (/later stages/i.test(words)) {
         const theirs = messageStore().listMessages(this.host.proj)
-          .filter((message) => (message.words ?? message.text) === words).at(-1);
+          .filter((message) => lib().personsWordsText(message.words ?? message.text) === words).at(-1);
         if (!theirs) this.fail(`no message record holds the person's words: ${words}`, d);
         this.must("log", "answer", "--stage", stage, "--details", "Choose for me", "--on-instruction",
           "--message", theirs.id, ...unit);
