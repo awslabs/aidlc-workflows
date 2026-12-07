@@ -1252,7 +1252,8 @@ describe("after the share nothing is built at the lead's project until the lead 
     const step = next(home.dir);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(String(step.narration)).toStartWith("Units of fixture:");
-    for (const unit of UNITS) expect(String(step.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    for (const unit of UNITS.filter((unit) => unit !== "reporting")) expect(String(step.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    expect(String(step.narration)).toContain("- reporting, waiting: waits on refunds, which is not done yet");
     expect(tellsWhatToType(step.message, step.offers)).toBe(false);
     expect(next(home.dir).kind).toBe("print");
     expect(readAuditShardEvents(home.dir).some((row) => row.event === "UNIT_STARTED")).toBe(false);
@@ -1477,7 +1478,8 @@ describe("the walking skeleton is built at the lead's project first, and every o
     share(home.dir);
     const board = next(home.dir);
     expect(board.kind, JSON.stringify(board)).toBe("print");
-    for (const unit of UNITS) expect(String(board.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    for (const unit of UNITS.filter((unit) => unit !== "reporting")) expect(String(board.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    expect(String(board.narration)).toContain("- reporting, waiting: waits on refunds, which is not done yet");
   });
 
   // A live run (Claude Code, Linux): the share question said every Unit was

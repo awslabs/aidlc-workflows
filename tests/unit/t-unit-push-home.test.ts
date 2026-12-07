@@ -565,7 +565,7 @@ describe("at the home", () => {
       "Units of fixture:",
       "- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)",
       "- checkout-ui, open: waiting for someone to take it",
-      "- reporting, open: waiting for someone to take it",
+      "- reporting, waiting: waits on refunds, which is not done yet",
     ].join("\n"));
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     expect(String(next(home.dir).narration)).toContain(

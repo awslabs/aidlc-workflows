@@ -261,7 +261,7 @@ describe("while the plan is not shared yet, the lead's project waits on the team
       // Shared, the Units are open to take and the wait reads as before.
       const shared = run(UNIT, ["share", "--plan"], home.dir, LEAD);
       expect(shared.status, shared.out).toBe(0);
-      expect(String(next(home.dir, LEAD).narration), what).toContain("- reporting, open: waiting for someone to take it");
+      expect(String(next(home.dir, LEAD).narration), what).toContain(plan.dependencies ? "- reporting, open: waiting for someone to take it" : "- reporting, waiting: waits on refunds, which is not done yet");
       const after = write(home.dir, "notes/for-data.md");
       expect(after.status, after.out).toBe(2);
       expect(reason(after.out).trim(), what).toBe(plan.shared);

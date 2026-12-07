@@ -20975,8 +20975,11 @@ function unitBoardRows(
       return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
     }
     if (team === null && left.has(unit)) {
-      return planNotShared
-        ? { unit, team: "waiting", status: "the plan is not shared yet" }
+      // A Unit whose prerequisites are not done is refused at take: the board says so rather than that it is open.
+      const waitsOn = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
+      if (planNotShared) return { unit, team: "waiting", status: "the plan is not shared yet" };
+      return waitsOn.length > 0
+        ? { unit, team: "waiting", status: `waits on ${waitsOn.join(", ")}, which ${waitsOn.length === 1 ? "is" : "are"} not done yet` }
         : { unit, team: null, status: "waiting for someone to take it" };
     }
     if (team === null) {

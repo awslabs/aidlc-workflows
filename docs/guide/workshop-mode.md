@@ -956,6 +956,10 @@ Units of checkout-revamp:
 - reporting, open: waiting for someone to take it
 ```
 
+A Unit nobody has taken that waits on a Unit not done yet reads
+`waiting: waits on <unit>, which is not done yet` instead of open, and opens when
+that Unit is done.
+
 Each take's row names the space its build is in (a take in a default space has
 no space named), and a pushed or done one says who built it. A take not pushed
 yet says the day it was taken, from its record's own commit, so a take that has

@@ -155,7 +155,7 @@ describe("scenario 1: one shared workspace repo, the repos side by side", () => 
       "Units of fixture:",
       "- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)",
       "- checkout-ui, open: waiting for someone to take it",
-      "- reporting, open: waiting for someone to take it",
+      "- reporting, waiting: waits on refunds, which is not done yet",
     ].join("\n"));
     mergeOnHost(hosts["checkout-api"], "refunds", "merge");
     expect(boardAt(home)).toContain("- refunds, payments space: built by alice, checkout-api merged, billing not merged yet (1 of 2 merged)");
