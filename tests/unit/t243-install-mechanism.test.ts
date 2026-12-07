@@ -70,6 +70,7 @@ import {
 } from "../../core/tools/aidlc-install-paths.ts";
 import {
   activate,
+  configureProjectPin,
   reserveDispatchedVersion,
   resolvePinnedDispatch,
   windowsShimHelperFor,
@@ -8425,6 +8426,79 @@ describe("t243 release lifecycle", () => {
       expect(existsSync(lockPath)).toBe(true);
       expect(readdirSync(join(machine, "reservations"))).toEqual([]);
     } finally {
+      holder.kill();
+      await holder.exited;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A project pinned to another release than the one running: every hook and
+  // status line run takes the machine lock for a moment to reserve that
+  // release, so the person's own pin change can meet it.
+  function pinnedToNext(prefix: string): { machine: string; project: string; env: NodeJS.ProcessEnv } {
+    const machine = temp(`aidlc-t243-${prefix}-machine-`);
+    const project = temp(`aidlc-t243-${prefix}-project-`);
+    mkdirSync(join(project, ".git"));
+    const env = { AIDLC_INSTALL_ROOT: machine, AIDLC_BIN_DIR: join(machine, "bin") };
+    expect(run(LIFECYCLE, [
+      "update", "--version", AIDLC_VERSION, "--from", fixtureRelease(),
+    ], project, env).status).toBe(0);
+    const pinned = run(INIT, [
+      "config", "--pin", NEXT_VERSION, "--from", fixtureRelease(NEXT_VERSION), "--project-dir", project,
+    ], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    return { machine, project, env };
+  }
+
+  test("an unpin waits for the machine lock a pinned hook holds, then goes through", async () => {
+    const { machine, project, env } = pinnedToNext("unpin-wait");
+    // A live process that lets go after a moment stands in for a hook's hold.
+    const holder = Bun.spawn([BUN, "-e", "setInterval(() => {}, 1000)"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const lockPath = join(machine, ".aidlc-transaction.lock");
+    try {
+      writeFileSync(lockPath, `${JSON.stringify({ pid: holder.pid, staging: ".aidlc-txn-held" })}\n`);
+      const unpin = runAsync(INIT, ["config", "--unpin", "--project-dir", project], project, env);
+      await Bun.sleep(600);
+      rmSync(lockPath, { force: true });
+      const result = await unpin;
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("Removed this project's AI-DLC version pin");
+      expect(result.stdout + result.stderr).not.toContain("is still working in");
+      expect(existsSync(join(project, ".aidlc-version"))).toBe(false);
+    } finally {
+      holder.kill();
+      await holder.exited;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("an unpin that a busy machine lock still refuses says how to carry on", async () => {
+    const { machine, project, env } = pinnedToNext("unpin-busy");
+    // A live process that never lets go stands in for a long holder.
+    const holder = Bun.spawn([BUN, "-e", "setInterval(() => {}, 1000)"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const lockPath = join(machine, ".aidlc-transaction.lock");
+    const saved = { root: process.env.AIDLC_INSTALL_ROOT, bin: process.env.AIDLC_BIN_DIR };
+    try {
+      writeFileSync(lockPath, `${JSON.stringify({ pid: holder.pid, staging: ".aidlc-txn-held" })}\n`);
+      Object.assign(process.env, env);
+      const result = await configureProjectPin(
+        ["config", "--unpin", "--project-dir", project],
+        { waitMs: 300 } as Parameters<typeof configureProjectPin>[1],
+      );
+      expect(result.ok).toBe(false);
+      expect(result.message).toBe(`another AI-DLC command is still working in ${machine}.`);
+      expect(result.remediation).toBe("wait for it to finish, then run this command again.");
+      expect(readFileSync(join(project, ".aidlc-version"), "utf-8")).toBe(`${NEXT_VERSION}\n`);
+    } finally {
+      if (saved.root === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+      else process.env.AIDLC_INSTALL_ROOT = saved.root;
+      if (saved.bin === undefined) delete process.env.AIDLC_BIN_DIR;
+      else process.env.AIDLC_BIN_DIR = saved.bin;
+      rmSync(lockPath, { force: true });
       holder.kill();
       await holder.exited;
     }
