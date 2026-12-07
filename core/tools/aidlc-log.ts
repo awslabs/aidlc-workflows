@@ -2306,6 +2306,11 @@ function overRequestCap(path: string): boolean {
   }
 }
 
+// The refusal of an answer the agent chose for the person to one of the
+// engine's own questions while Choose for me is recorded: it names no message.
+const QUESTION_STAYS_THEIRS = "This question stays the person's to answer, also with Choose for me recorded: " +
+  "show it to them, end the turn, and record the reply they give.";
+
 function handleAnswer(args: string[]): void {
   const { flags } = parseFlags(args);
   if (!flags.stage) error("Missing --stage <slug>");
@@ -3066,12 +3071,34 @@ function handleAnswer(args: string[]): void {
     // (a Question Kind, the blocking-sensor check), and never the mode question,
     // whose new answer stands on the words that changed it. Read from the mode
     // answer's row, so a message record the store has dropped still stands.
-    const standing = instruction === undefined || autonomousDecision || flags.single === "true" || modeAnswer ||
-        openDecisionMenu(pd, flags.stage).some((block) =>
-          auditBlockField(block, QUESTION_KIND_FIELD) !== null ||
-          auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION)
+    const theirOwn = instruction === undefined || autonomousDecision || flags.single === "true"
+      ? []
+      : openDecisionMenu(pd, flags.stage).filter((block) =>
+        auditBlockField(block, QUESTION_KIND_FIELD) !== null ||
+        auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
+    const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
       ? null
       : recommendedAnswerSetting(pd);
+    // With Choose for me recorded, the engine's own questions stay the
+    // person's (a live run had the agent accept Intent Capture's assumptions
+    // on their approval of the stage before): an answer recorded on no
+    // message, on the one Choose for me stands on, or, but for the mode
+    // question, on one that already backed a decision is refused, and the
+    // refusal names no earlier message. Their own new words still answer it;
+    // a switch to another way may ride the approval it was typed beside.
+    if (chosen !== null && theirOwn.length > 0) {
+      const modeOnly = theirOwn.every((block) => isAnswerModeDecision(block));
+      // A reply of theirs since that question, with none named, is theirs: the floor below takes it.
+      const { mine: shard } = ownShardRows(pd);
+      const asked = decisionRowsInScope(shard, flags.stage, flags.unit).at(-1);
+      const repliedSince = asked !== undefined && shard.some((row) => row.pos > asked.pos && isReplyTurn(row));
+      if ((flags.message === undefined && !repliedSince) || flags.message === chosen.message ||
+        (!modeOnly && readAuditShardEvents(pd).some((row) => MESSAGE_SPENDING_EVENTS.has(row.event) &&
+          auditBlockField(row.block, "Message Id") === flags.message))) {
+        error(QUESTION_STAYS_THEIRS);
+      }
+    }
+    const standing = chosen === null || modeAnswer || theirOwn.length > 0 ? null : chosen;
     const onStanding = standing !== null && (flags.message === undefined || flags.message === standing.message);
     if (!autonomousDecision && !onStanding) {
       const request = { request: instruction !== undefined };

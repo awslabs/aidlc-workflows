@@ -30,7 +30,7 @@ import { optionsList } from "./aidlc-reply-reader.ts";
 export type AnswerModeChoice = "guide" | "file" | "chat" | "recommended";
 /** The STAGE_STARTED field recording the mode a stage starts with. */
 export const ANSWER_MODE_FIELD = "Answer Mode";
-/** Its value for the mode question, written by the command the step note hands the agent. */
+/** The Question Kind value for the mode question, written by the command the step note hands the agent. */
 export const ANSWER_MODE_QUESTION_KIND = "answer-mode";
 export const ANSWER_MODE_LABELS: Record<AnswerModeChoice, string> = {
   guide: "Guide me",
