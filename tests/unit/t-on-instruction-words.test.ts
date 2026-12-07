@@ -13,12 +13,12 @@
 // message of theirs it names.
 // covers: cli:aidlc-log(answer), function:handleAnswer, function:proveMessage
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { listMessages, saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { listMessages, readMessage, saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { cleanupTestProject, createTestProject, seededRecordDir, seedStateFile } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
@@ -327,5 +327,144 @@ describe("t-on-instruction-words: a choice left to the agent names the message t
     const r = leftToAgent(p, []);
     expect(r.status, r.out).toBe(0);
     expect(fieldOf(answers(p)[0], "Person Reply")).toBeNull();
+  });
+});
+
+// The person's own words leave the questions to the agent for the later stages
+// too, said once. The agent records that as the way they answer (Choose for
+// me) on their message, and every later stage's answers stand on that record
+// however many decisions came since; the message itself still backs no other
+// decision. A one-stage wording records nothing and reaches as far as it does
+// today. A live run met the opposite: from two decisions on, every later
+// stage's answer was refused as spent.
+describe("t-on-instruction-words: Choose for me, said once for the later stages too", () => {
+  const STANDING = "Use your recommended answers here, and for the later stages too.";
+  const modeQuestion = (p: string) => log(p, [
+    "decision", "--stage", STAGE, "--decision", "How would you like to answer the questions?",
+    "--options", "Guide me,I'll edit the file,Chat", "--question-kind", "answer-mode",
+  ]);
+  const chooseForMe = (p: string, id: string) => {
+    expect(modeQuestion(p).status).toBe(0);
+    return log(p, ["answer", "--stage", STAGE, "--details", "Choose for me", "--on-instruction", "--message", id]);
+  };
+  // Two approvals of the person's, each on a later message of theirs.
+  const twoDecisionsLater = (p: string) => {
+    for (const stage of ["intent-capture", "market-research"]) {
+      typed(p, "Approve");
+      appendAuditEntry("GATE_APPROVED", { Stage: stage, "User Input": "Approve", "Message Id": latestId(p) }, p);
+    }
+  };
+  const said = (out: string): { agent_note?: string } => {
+    const line = out.split("\n").find((entry) => entry.startsWith("{\"emitted\""));
+    return JSON.parse(line ?? "{}") as { agent_note?: string };
+  };
+  const standingRun = (p: string): string => {
+    typed(p, STANDING);
+    const id = latestId(p);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    const recorded = chooseForMe(p, id);
+    expect(recorded.status, recorded.out).toBe(0);
+    twoDecisionsLater(p);
+    askQuestions(p);
+    return id;
+  };
+
+  test("two decisions later the answer stands on their recorded way: their message and words on the row", () => {
+    const p = project();
+    const id = standingRun(p);
+    const bare = leftToAgent(p, []);
+    expect(bare.status, bare.out).toBe(0);
+    const row = answers(p).at(-1)!;
+    expect(claimed(row)).toBe(true);
+    expect(fieldOf(row, "Message Id")).toBe(id);
+    expect(fieldOf(row, "Person Reply")).toBe(STANDING);
+    const named = leftToAgent(p, ["--message", id]);
+    expect(named.status, named.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(id);
+  });
+
+  test("it stands after the store has dropped their message record: the words come from the recorded way", () => {
+    const p = project();
+    const id = standingRun(p);
+    for (const path of new Bun.Glob(`**/messages/${id}.json`).scanSync({ cwd: p, dot: true })) unlinkSync(join(p, path));
+    expect(readMessage(p, id)).toBeNull();
+    const r = leftToAgent(p, []);
+    expect(r.status, r.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(id);
+    expect(fieldOf(answers(p).at(-1)!, "Person Reply")).toBe(STANDING);
+  });
+
+  test("the engine's own questions are not reached: each still needs their reply", () => {
+    const p = project();
+    standingRun(p);
+    const before = answers(p).length;
+    for (const asked of [
+      ["--decision", "Accept the assumptions?", "--options", "Accept assumptions,Convert to follow-up questions",
+        "--question-kind", "assumption-confirmation"],
+      ["--decision", "You asked me to rename it. Keep that for next time?", "--options",
+        "Yes, for this project,Yes, for the team,No", "--question-kind", "learnings-note"],
+      ["--decision", "Blocking gate sensor failure", "--options", "Fix findings,Override blocking sensors"],
+    ]) {
+      expect(log(p, ["decision", "--stage", STAGE, ...asked]).status).toBe(0);
+      const r = leftToAgent(p, []);
+      expect(r.status, r.out).not.toBe(0);
+    }
+    expect(answers(p)).toHaveLength(before);
+  });
+
+  test("an unattended run is still refused", () => {
+    const p = project();
+    standingRun(p);
+    const r = run(p, [LOG, "answer", "--stage", STAGE, "--details", "Q5: A", "--on-instruction", "--project-dir", p],
+      undefined, CHAT, { AIDLC_UNATTENDED: "1" });
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toContain("--on-instruction needs a person in the session");
+  });
+
+  test("the commands to record it come with a choice left on a message, only while none is recorded", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    askQuestions(p);
+    const first = leftToAgent(p, ["--message", id]);
+    expect(first.status, first.out).toBe(0);
+    const note = said(first.out).agent_note ?? "";
+    expect(note).toContain(`If their message ${id} also leaves the later stages' questions to you`);
+    expect(note).toContain("--question-kind answer-mode");
+    expect(note).toContain(`--details 'Choose for me' --on-instruction --message ${id}`);
+    const recorded = chooseForMe(p, id);
+    expect(recorded.status, recorded.out).toBe(0);
+    expect(said(recorded.out).agent_note ?? "").toContain("I'll do the same at the later stages");
+    askQuestions(p);
+    typed(p, "pick for me again");
+    const again = leftToAgent(p, ["--message", latestId(p)]);
+    expect(again.status, again.out).toBe(0);
+    expect(said(again.out).agent_note ?? "").not.toContain("Choose for me");
+  });
+
+  test("a one-stage wording records no way: two decisions later its message is spent, as before", () => {
+    const p = project();
+    typed(p, "go with your recommendations here");
+    const id = latestId(p);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    twoDecisionsLater(p);
+    askQuestions(p);
+    const bare = leftToAgent(p, []);
+    expect(bare.status, bare.out).not.toBe(0);
+    const named = leftToAgent(p, ["--message", id]);
+    expect(named.status, named.out).not.toBe(0);
+    expect(named.out).toContain("so it is spent");
+  });
+
+  test("their own words typed at the mode question: the refusal names the label that records them", () => {
+    const p = project();
+    typed(p, STANDING);
+    expect(modeQuestion(p).status).toBe(0);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", `Other: ${STANDING}`, "--on-instruction", "--message", latestId(p)]);
+    expect(r.status, r.out).not.toBe(0);
+    const error = String((JSON.parse(r.out.split("\n").find((entry) => entry.startsWith("{")) ?? "{}") as { error?: string }).error ?? "");
+    expect(error).toContain('pass "Choose for me" with --on-instruction --message <id>');
   });
 });
