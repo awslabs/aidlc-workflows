@@ -6529,6 +6529,17 @@ function builtHereCodeOffer(projectDir: string, target: { remote: string; branch
   if (units.length === 0) return null;
   const waiting = [...unitDependencies(projectDir)].filter(([unit, deps]) => !units.includes(unit) && deps.some((dep) => units.includes(dep)))
     .map(([unit]) => unit);
+  // With nothing waiting on them, asked once no Unit the lead keeps here is left to build: the branch way would hold
+  // the lead's next Unit until that branch merges.
+  if (waiting.length === 0) {
+    let left: string[] = [];
+    try {
+      left = (cachedUnitClaimOverview(projectDir, { writeCache: false }).walked ?? []).filter((unit) => !done.has(unit));
+    } catch {
+      // Claims that cannot be read here leave nothing to wait for: the question is put.
+    }
+    if (left.length > 0) return null;
+  }
   const files = builtHereCodeChanges(projectDir);
   if (files.paths.length === 0) return null;
   const key = `code-${units.join("-")}`;
