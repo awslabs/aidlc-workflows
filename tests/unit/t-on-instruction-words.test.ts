@@ -432,6 +432,55 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(later.status, later.out).not.toBe(0);
   });
 
+  // A live opencode run: with Choose for me recorded, the agent put Intent
+  // Capture's assumption confirmation to itself at each later stage, and the
+  // record said it accepted the assumptions reading the person's "1", their
+  // approval of the stage before.
+  test("its own questions stay theirs: no answer on an earlier message of theirs, and the refusal offers none", () => {
+    const p = project();
+    const id = standingRun(p);
+    const approve = readAuditShardEvents(p).filter((row) => row.event === "GATE_APPROVED").at(-1)!;
+    const approval = auditBlockField(approve.block, "Message Id")!;
+    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
+      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
+    const before = answers(p).length;
+    for (const pointer of [[], ["--message", approval], ["--message", id]]) {
+      const r = leftToAgent(p, pointer);
+      expect(r.status, r.out).not.toBe(0);
+      expect(r.out).toContain("stays the person's to answer");
+      expect(r.out).not.toContain(approval);
+      expect(r.out).not.toContain(`${id} (sent`);
+    }
+    expect(answers(p)).toHaveLength(before);
+  });
+
+  test("at the stage where they said it, too: once it is recorded, the assumption confirmation is asked", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    expect(chooseForMe(p, id).status).toBe(0);
+    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
+      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
+    const r = leftToAgent(p, ["--message", id]);
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toContain("stays the person's to answer");
+    typed(p, "Accept them");
+    const reply = log(p, ["answer", "--stage", STAGE, "--details", "Accept assumptions"]);
+    expect(reply.status, reply.out).toBe(0);
+  });
+
+  test("with no way recorded, a choice left on their message still answers it, as before", () => {
+    const p = project();
+    typed(p, "go with your recommendations here");
+    const id = latestId(p);
+    expect(log(p, ["decision", "--stage", STAGE, "--decision", "Accept the assumptions?", "--options",
+      "Accept assumptions,Convert to follow-up questions", "--question-kind", "assumption-confirmation"]).status).toBe(0);
+    const r = leftToAgent(p, ["--message", id]);
+    expect(r.status, r.out).toBe(0);
+  });
+
   test("an unattended run is still refused", () => {
     const p = project();
     standingRun(p);
