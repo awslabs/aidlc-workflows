@@ -1721,7 +1721,9 @@ on later calls of that chat every check but the hashing, so damage made during a
 session is caught in the next one. `aidlc update`, `aidlc use`,
 `aidlc config --pin` and `aidlc doctor` always check in full. A missing, malformed, tampered, or
 unavailable target fails closed with `aidlc config --pin <version>` remediation, and
-`aidlc doctor` reports the same condition. Machine lifecycle commands use the
+`aidlc doctor` reports the same condition. If the project is pinned to the AI-DLC
+version this computer already runs, there is nothing to set up first: the project
+runs as it is. Machine lifecycle commands use the
 active binary; `doctor`, `config`, and `use` are never trapped behind a broken
 pin. When a teammate commits a pin to a release this machine lacks, a config
 command on the project names it, and `--download` (or a yes at the terminal)
