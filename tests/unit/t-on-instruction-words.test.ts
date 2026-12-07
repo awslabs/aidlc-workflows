@@ -526,13 +526,19 @@ describe("t-on-instruction-words: Choose for me, said once for the later stages 
     expect(named.out).toContain("so it is spent");
   });
 
-  test("their own words typed at the mode question: the refusal names the label that records them", () => {
+  // A live run: the person typed a one-stage wording at the mode question, and
+  // a refusal that named Choose for me as the way out led the agent to record
+  // it, so the later stages would have been answered for them.
+  test("a one-stage wording typed at the mode question: the refusal names the three ways, never Choose for me", () => {
     const p = project();
-    typed(p, STANDING);
+    typed(p, "go with your recommendations here");
     expect(modeQuestion(p).status).toBe(0);
-    const r = log(p, ["answer", "--stage", STAGE, "--details", `Other: ${STANDING}`, "--on-instruction", "--message", latestId(p)]);
+    const r = log(p, ["answer", "--stage", STAGE, "--details", "go with your recommendations here", "--on-instruction",
+      "--message", latestId(p)]);
     expect(r.status, r.out).not.toBe(0);
     const error = String((JSON.parse(r.out.split("\n").find((entry) => entry.startsWith("{")) ?? "{}") as { error?: string }).error ?? "");
-    expect(error).toContain('pass "Choose for me" with --on-instruction --message <id>');
+    expect(error).toContain('"Guide me", "I\'ll edit the file" or "Chat"');
+    expect(error.endsWith("their own words are kept beside it.")).toBe(true);
+    expect(error).not.toContain("Choose for me");
   });
 });
