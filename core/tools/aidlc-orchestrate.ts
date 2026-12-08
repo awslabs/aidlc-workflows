@@ -10223,7 +10223,7 @@ function unitTakeAsk(
     if (!theirAsk) return null;
     // Their own ask, where the plans here offer nothing: every plan this
     // workspace's repositories hold, read as their ask with --units reads them.
-    const all = unitTakeLook(projectDir, false, {});
+    const all = unitTakeLook(projectDir, now, {});
     if (all.choices.length > 0 || all.sentences.length > 0) return takeOfferOf(all);
     const nothing = nothingToTakeOf(all);
     if (nothing === null) return null;
