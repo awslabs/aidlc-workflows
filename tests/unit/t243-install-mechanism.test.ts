@@ -9703,11 +9703,17 @@ describe("t243 projection channel", () => {
     expect(claudeSettings.permissions.allow).not.toContain("Bash");
     expect(claudeSettings.permissions.allow.some((entry) => entry.startsWith("Bash(bun "))).toBe(false);
     // The engine prefix, then each read-only and turn-back-on command exactly
-    // as the installed aidlc command runs it.
+    // as the installed aidlc command runs it, then the team board, bare and
+    // with its words.
     const exactNative = copyChannelDispatcherCommands().map((command) => `aidlc ${command}`);
     expect(
       claudeSettings.permissions.allow.filter((entry) => entry.includes("aidlc")),
-    ).toEqual([`Bash(${trustedCommand("*")})`, ...exactNative.map((command) => `Bash(${command})`)]);
+    ).toEqual([
+      `Bash(${trustedCommand("*")})`,
+      ...exactNative.map((command) => `Bash(${command})`),
+      "Bash(aidlc team-board)",
+      "Bash(aidlc team-board *)",
+    ]);
     for (const namespace of UNTRUSTED_ROUTE_NAMESPACES) {
       expect(
         claudeSettings.permissions.allow.some((entry) =>

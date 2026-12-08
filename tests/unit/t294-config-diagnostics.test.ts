@@ -5655,6 +5655,33 @@ process.exit(0);
     expect(retired.stdout).not.toContain("Note: re-added");
   }, 90_000);
 
+  // A project set up by a release before the team board was pre-approved has
+  // the list without it; the refresh adds the board after AI-DLC's other
+  // entries and keeps the person's own allow, deny and ask rules as they were.
+  test("Claude refresh adds the team board entries to a project set up before them and keeps the person's own rules", () => {
+    const project = install("claude");
+    const env = runtimeEnv();
+    const settingsPath = join(project, ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+    const board = ["Bash(aidlc team-board)", "Bash(aidlc team-board *)"];
+    const shippedAllow: string[] = [...settings.permissions.allow];
+    expect(shippedAllow).toEqual(expect.arrayContaining(board));
+    settings.permissions.allow = [...shippedAllow.filter((entry) => !board.includes(entry)), "Bash(team-tool:*)"];
+    settings.permissions.deny = ["Bash(aidlc team-board --space secret *)"];
+    settings.permissions.ask = ["Bash(aidlc team-board --snapshot)"];
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    const refreshed = run([
+      "config", "--project-dir", project,
+      "--from", join(DIST_RELEASE, "claude"), "--harness", typedHarnessName("claude"), "--yes",
+    ], project, env);
+    expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+    expect(refreshed.stdout).toContain("Note: added the AI-DLC command allow entries that were missing");
+    const after = JSON.parse(readFileSync(settingsPath, "utf-8")).permissions;
+    expect(after.allow).toEqual([...shippedAllow, "Bash(team-tool:*)"]);
+    expect(after.deny).toEqual(["Bash(aidlc team-board --space secret *)"]);
+    expect(after.ask).toEqual(["Bash(aidlc team-board --snapshot)"]);
+  }, 90_000);
+
   test("Claude refresh keeps the team's own statusLine and puts none back when it is absent", () => {
     const project = install("claude");
     const env = runtimeEnv();
