@@ -15125,16 +15125,14 @@ export function forkOfferOf(pd: string, build: UnitBuild, branch: string):
 }
 
 // The push destinations of a clone's fork remote (git's own, pushurl and
-// pushInsteadOf applied) that reach the plan's repository, by its address or
-// a push URL of the remote at that address. Any one means a push to the fork
-// publishes there too, so neither the offer nor the push goes ahead.
+// pushInsteadOf applied) that reach the plan's repository by its address. Any
+// one means a push to the fork publishes there too, so neither the offer nor
+// the push goes ahead. Other remotes' push addresses are not read: the plan
+// remote's is often the person's own fork, kept there so a stray push to it
+// lands somewhere safe.
 export function forkPushesToPlan(dir: string, fork: string, planAddress: string): string[] {
-  const pushUrls = (remote: string): string[] =>
-    git(dir, ["remote", "get-url", "--push", "--all", remote]).stdout.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
-  const planRemotes = git(dir, ["remote"]).stdout.split(/\r?\n/).map((remote) => remote.trim()).filter(Boolean)
-    .filter((remote) => sameGitAddress(git(dir, ["remote", "get-url", remote]).stdout.trim(), planAddress));
-  const planUrls = [planAddress, ...planRemotes.flatMap(pushUrls)];
-  return pushUrls(fork).filter((url) => planUrls.some((at) => sameGitAddress(url, at)));
+  return git(dir, ["remote", "get-url", "--push", "--all", fork]).stdout.split(/\r?\n/).map((url) => url.trim())
+    .filter((url) => url !== "" && sameGitAddress(url, planAddress));
 }
 
 // The empty commit's message where the person gives none.

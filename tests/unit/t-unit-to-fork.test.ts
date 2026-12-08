@@ -20,7 +20,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { auditBlockField, noteEngineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, noteEngineAskMark, readAuditShardEvents, shellArg } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
@@ -221,7 +221,7 @@ describe("the push of a Unit's branch early to the person's fork", () => {
     const refused = run(UNIT, ["push", "--to-fork"], alice);
     expect(refused.status).not.toBe(0);
     expect(String(refused.json?.error), refused.out).toBe(`origin in checkout-api pushes to ${hosts["checkout-api"]}, the plan's ` +
-      `repository for it, so nothing was pushed. Point origin's push address at your fork alone; \`git -C ${api} remote get-url ` +
+      `repository for it, so nothing was pushed. Point origin's push address at your fork alone; \`git -C ${shellArg(api)} remote get-url ` +
       "--push --all origin` shows where it pushes now.");
     expect(onFork(hosts["checkout-api"])).not.toBe(0);
     expect(onFork(fork)).not.toBe(0);
@@ -239,18 +239,14 @@ describe("the push of a Unit's branch early to the person's fork", () => {
     expect(onFork(fork)).not.toBe(0);
   });
 
-  test("a fork whose push URL is the plan remote's own push URL: refused", () => {
+  test("the plan's remote pushing to the person's fork does not stop the push to the fork", () => {
     const { alice, api, fork, hosts } = forked();
-    const mirror = join(tempDir("mirror"), "checkout-api.git");
-    git(join(mirror, ".."), ["clone", "-q", "--bare", hosts["checkout-api"], mirror]);
-    git(api, ["remote", "set-url", "--push", "upstream", mirror]);
-    git(api, ["remote", "set-url", "--push", "origin", mirror]);
+    git(api, ["remote", "set-url", "--push", "upstream", fork]);
     offered(alice);
-    const refused = run(UNIT, ["push", "--to-fork"], alice);
-    expect(refused.status).not.toBe(0);
-    expect(String(refused.json?.error), refused.out).toStartWith(`origin in checkout-api pushes to ${mirror}, the plan's repository`);
-    expect(onFork(mirror)).not.toBe(0);
-    expect(onFork(fork)).not.toBe(0);
+    const yes = run(UNIT, ["push", "--to-fork"], alice);
+    expect(yes.status, yes.out).toBe(0);
+    expect(onFork(fork)).toBe(0);
+    expect(onFork(hosts["checkout-api"])).not.toBe(0);
   });
 
   test("an agent with no offer behind the switch pushes nothing", () => {
