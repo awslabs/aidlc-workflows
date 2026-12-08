@@ -1205,7 +1205,9 @@ When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
 take hears "Nothing to take: the plan of <work> in <repository> is closed."
 A teammate whose Unit is merged hears the same at the end of their build each
-time they type `/aidlc`.
+time they type `/aidlc`. The lead hears, at the end of their work each time, which
+of the Units they built are in the branch they are on, once their checkout has
+them.
 A team with a Unit under way hears once who closed it and when, and its build
 stays: carry it on, or hand it back. An unarchive, or a step back at the lead's
 project, opens the plan again.

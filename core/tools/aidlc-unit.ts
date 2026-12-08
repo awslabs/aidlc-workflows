@@ -15992,7 +15992,9 @@ function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, Uni
 // own repository here (no code of it waits to go there), or every file it
 // wrote there is on the share's branch as it is here, read after a quiet
 // fetch of that branch. A pull request still open has it on its own branch only.
-export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
+// `asRead`: the share's branch as this clone last fetched it, with no fetch, and
+// true only where at least one of its files is here to compare.
+export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false): boolean {
   const manifest = readUnitSourceManifest(pd, "code-generation", skeleton);
   const paths = manifest.ok ? unitWriteTargets(pd, manifest.manifest.writes).get(".")?.paths ?? [] : [];
   if (paths.length === 0) return true;
@@ -16001,11 +16003,12 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
   // Its files changed here and in no commit are not in main as they are here. Once the plan says it done, a
   // change to them is later work.
   if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
-  quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
+  if (!asRead) quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
   const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
   // A file it wrote that a later commit here removed or renamed holds nothing back.
-  return paths.filter((path) => blob("HEAD", path) !== "" || existsSync(join(pd, path)))
-    .every((path) => blob("HEAD", path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === blob("HEAD", path));
+  const here = paths.filter((path) => blob("HEAD", path) !== "" || existsSync(join(pd, path)));
+  return (!asRead || here.length > 0) &&
+    here.every((path) => blob("HEAD", path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === blob("HEAD", path));
 }
 
 // The Units built here, in work on the workspace's own repository, that the
@@ -16041,6 +16044,26 @@ export function leadsOwnDoneNow(projectDir: string): void {
     });
   } catch {
     // Not written: the next step tries again.
+  }
+}
+
+// The lead's end-step line for the Units built at the lead's project with code in
+// this repository, once the plan is closed, every one of them is done on it, and
+// this checkout is on the branch the work merges into with their files as this
+// clone last read that branch: "<units> is|are in <branch>, the branch you're
+// on." Null otherwise, in a teammate's clone, or where a fact does not read.
+export function builtHereInBranchLine(projectDir: string): string | null {
+  try {
+    const pd = resolveProjectDir(projectDir);
+    const { units } = builtHereCode(pd);
+    if (units.length === 0 || planMadeElsewhere(pd)) return null;
+    if (keptPlanClosed(pd, activeIdentity(pd).intentId8)?.closed !== true || builtHereNotDone(pd).length > 0) return null;
+    const target = shareTarget(pd);
+    const on = git(pd, ["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout.trim();
+    if (target === null || on !== target.branch || !units.every((unit) => skeletonCodeInMain(pd, unit, true))) return null;
+    return `${joinNames(units)} ${units.length === 1 ? "is" : "are"} in ${target.branch}, the branch you're on.`;
+  } catch {
+    return null;
   }
 }
 

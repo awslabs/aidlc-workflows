@@ -779,6 +779,7 @@ import {
   builtHereCodeChanges,
   builtHereNotDone,
   leadsOwnDoneNow,
+  builtHereInBranchLine,
   ownBuildMergedLine,
   skeletonCodeInMain,
   practicesBranchOffCheckout,
@@ -18147,6 +18148,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // No stage left to run — the workflow is complete.
     const notPushed = build !== null && (getField(stateContent ?? "", UNIT_PUSH_FIELD)?.trim() !== "pushed" || redone);
     const nothingLeft = build !== null ? nothingLeftAfterMerge(pd, endLook.looked) : null;
+    // The lead's own Units in the branch they are on, said after the end's line.
+    const inBranch = build === null ? builtHereInBranchLine(pd) : null;
     emit({
       kind: "done",
       reason: `Workflow complete - no in-scope stage remains after ${currentSlug} (scope: ${scope}).${NEW_WORK_HINT}`,
@@ -18155,8 +18158,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       // stay silent: the user did not ask about the round-trip. A Unit's build
       // ends only the Unit: the plan is the lead's, its other Units maybe open.
       narration: build !== null ? `Your work is finished and written up.${nothingLeft === null ? "" : ` ${nothingLeft}`}`
-        : (stateContent && unitStagesKeptPast(pd, stateContent) ? unitsStillOpenLine(pd, { takenOnly: true }) : null) ??
-          "That is everything on the plan. Your work is finished and written up.",
+        : `${(stateContent && unitStagesKeptPast(pd, stateContent) ? unitsStillOpenLine(pd, { takenOnly: true }) : null) ??
+          "That is everything on the plan. Your work is finished and written up."}${inBranch === null ? "" : ` ${inBranch}`}`,
       ...(notPushed ? { done_note: unitPushDoneNote(pd) } : {}),
     });
     return;
