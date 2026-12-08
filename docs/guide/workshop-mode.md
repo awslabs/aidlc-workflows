@@ -1205,9 +1205,10 @@ When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
 take hears "Nothing to take: the plan of <work> in <repository> is closed."
 A teammate whose Unit is merged hears the same at the end of their build each
-time they type `/aidlc`. The lead hears, at the end of their work each time, which
-of the Units they built are in the branch they are on, once their checkout has
-them.
+time they type `/aidlc`. While the plan is closed, every Unit the lead built with
+code in this repository is merged, and the lead is on the branch the work merges
+into, which holds those Units' files as last fetched from its remote, the end of
+their work names those Units and the branch each time they type `/aidlc`.
 A team with a Unit under way hears once who closed it and when, and its build
 stays: carry it on, or hand it back. An unarchive, or a step back at the lead's
 project, opens the plan again.
