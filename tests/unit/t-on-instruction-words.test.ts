@@ -13,10 +13,13 @@
 // message of theirs it names.
 // covers: cli:aidlc-log(answer), function:handleAnswer, function:proveMessage
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { auditBlockField, formatGuardPolicy, readAuditShardEvents, setGuardPolicyLine } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  auditBlockField, formatGuardPolicy, readAuditShardEvents, resolveStageAnswerMode, setGuardPolicyLine,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { answerModeNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { listMessages, readMessage, saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { cleanupTestProject, createTestProject, seededRecordDir, seedStateFile } from "../harness/fixtures.ts";
@@ -912,5 +915,206 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(r.status, r.out).not.toBe(0);
     expect(errorOf(r.out)).toBe(modeRefusal("Use your recommendations"));
     expect(answers(p).filter((row) => fieldOf(row, "Details") === "Use your recommendations")).toHaveLength(0);
+  });
+
+  // Taken back with the one command stage-protocol.md section 3 names for a new
+  // way: one of the three ways by its label, on instruction, naming the message
+  // that said so. A live run on Claude Code met it at a later stage's approval
+  // gate after its summary was confirmed: the answer was refused as the
+  // summary's, and the record kept "Use your recommendations", which the next
+  // stage reads to choose for them. The summary guard stays on in these cases
+  // (the runner's fixture profile switches it off).
+  const SUMMARY_ON = { AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "0" };
+  const SUMMARY_OFF = { AIDLC_DISABLE_SUMMARY_CONFIRMATION: "1" };
+  const TAKE_BACK = "from now on I'd rather answer the questions myself again";
+  const logWith = (p: string, args: string[], extra: Record<string, string>) =>
+    run(p, [LOG, ...args, "--project-dir", p], undefined, CHAT, extra);
+  const takeBack = (p: string, id: string | null, extra: Record<string, string>, details = "Guide me") =>
+    logWith(p, ["answer", "--stage", STAGE, "--details", details, "--on-instruction", ...(id === null ? [] : ["--message", id])],
+      extra);
+  // Their way in effect and this stage's questions answered on it: none open.
+  const answeredOnTheirWay = (p: string, extra: Record<string, string>) => {
+    standingRun(p);
+    const r = logWith(p, ["answer", "--stage", STAGE, "--details", "Q5: A; Q6: A; Q7: A", "--on-instruction"], extra);
+    expect(r.status, r.out).toBe(0);
+  };
+  // The summary shown with their chosen answers, and their "Looks correct" recorded with its checkpoint.
+  const confirmSummary = (p: string) => {
+    const dir = join(seededRecordDir(p), "ideation", STAGE);
+    mkdirSync(dir, { recursive: true });
+    const questions = join(dir, `${STAGE}-questions.md`);
+    writeFileSync(questions, [
+      "# Feasibility Questions", "", "## Q5", "", "- A", "- B", "", "[Answer]: A", "",
+      "## Consolidated Summary Confirmation", "", "- Looks correct", "- Request changes", "", "[Answer]:", "",
+    ].join("\n"));
+    const asked = logWith(p, ["decision", "--stage", STAGE, "--checkpoint", "summary-confirmation", "--questions-file",
+      questions, "--decision", "Does this all look correct?", "--options", "Looks correct,Request changes"], SUMMARY_ON);
+    expect(asked.status, asked.out).toBe(0);
+    typed(p, "Looks correct");
+    writeFileSync(questions, readFileSync(questions, "utf-8").replace(/\[Answer\]:\n$/, "[Answer]: Looks correct\n"));
+    const confirmed = logWith(p, ["answer", "--checkpoint", "summary-confirmation", "--stage", STAGE, "--questions-file",
+      questions, "--details", "Looks correct"], SUMMARY_ON);
+    expect(confirmed.status, confirmed.out).toBe(0);
+  };
+  const atGate = (p: string, policy: "strict" | "off") => {
+    const statePath = join(seededRecordDir(p), "aidlc-state.md");
+    const state = readFileSync(statePath, "utf-8").replace(`- [-] ${STAGE}`, `- [?] ${STAGE}`);
+    writeFileSync(statePath, setGuardPolicyLine(state, formatGuardPolicy(policy, "you")));
+    appendAuditEntry("STAGE_AWAITING_APPROVAL", { Stage: STAGE }, p);
+  };
+  const modeQuestions = (p: string) => readAuditShardEvents(p).filter((row) =>
+    row.event === "DECISION_RECORDED" && auditBlockField(row.block, "Question Kind") === "answer-mode");
+  const takenBackRecorded = (p: string, id: string) => {
+    const row = answers(p).at(-1)!;
+    expect(fieldOf(row, "Details")).toBe("Guide me");
+    expect(fieldOf(row, "Message Id")).toBe(id);
+    expect(fieldOf(row, "Person Reply")).toBe(TAKE_BACK);
+    expect(claimed(row)).toBe(true);
+    expect(resolveStageAnswerMode(p)).toMatchObject({ mode: "guide", ask: false, reused_from: STAGE });
+  };
+
+  test("taken back at a later stage's approval gate, after its summary was confirmed: the one command records the way on their words, and the next stage reads it", () => {
+    for (const policy of ["strict", "off"] as const) {
+      const p = project();
+      answeredOnTheirWay(p, SUMMARY_ON);
+      confirmSummary(p);
+      atGate(p, policy);
+      expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+      typed(p, TAKE_BACK);
+      const back = latestId(p);
+      const asked = modeQuestions(p).length;
+      const r = takeBack(p, back, SUMMARY_ON);
+      expect(r.status, r.out).toBe(0);
+      takenBackRecorded(p, back);
+      expect(modeQuestions(p)).toHaveLength(asked + 1);
+      expect(readAuditShardEvents(p).filter((row) => row.event === "ERROR_LOGGED")).toHaveLength(0);
+      // Their questions are theirs again: an answer on no message of theirs is refused.
+      askQuestions(p);
+      expect(leftToAgent(p, []).status).not.toBe(0);
+    }
+  });
+
+  test("taken back at the approval gate of a stage that owes no summary: the one command records the way, and the next stage reads it", () => {
+    const p = project();
+    answeredOnTheirWay(p, SUMMARY_OFF);
+    atGate(p, "off");
+    typed(p, TAKE_BACK);
+    const back = latestId(p);
+    const r = takeBack(p, back, SUMMARY_OFF);
+    expect(r.status, r.out).toBe(0);
+    takenBackRecorded(p, back);
+  });
+
+  // The mode question it answers goes on the record with it, the row the two
+  // commands of the first stage's step write (answerModeNote), so the reader of
+  // a recorded way reads the one command as it reads the two.
+  test("taken back before the gate with the one command: recorded with the rows the two commands write, and the next stage reads it", () => {
+    const note = answerModeNote({ mode: null, ask: true, reused_from: null, notice: "" }, STAGE, "aidlc engine log");
+    const decision = /--decision "([^"]+)"/.exec(note)![1];
+    const options = /--options "([^"]+)"/.exec(note)![1];
+    const recorded: string[][] = [];
+    for (const oneCommand of [false, true]) {
+      const p = project();
+      answeredOnTheirWay(p, SUMMARY_ON);
+      typed(p, TAKE_BACK);
+      const back = latestId(p);
+      if (!oneCommand) {
+        const asked = logWith(p, ["decision", "--stage", STAGE, "--decision", decision, "--options", options,
+          "--question-kind", "answer-mode"], SUMMARY_ON);
+        expect(asked.status, asked.out).toBe(0);
+      }
+      const r = takeBack(p, back, SUMMARY_ON);
+      expect(r.status, r.out).toBe(0);
+      takenBackRecorded(p, back);
+      const rows = readAuditShardEvents(p);
+      const answered = rows.findLastIndex((row) => row.event === "QUESTION_ANSWERED" &&
+        auditBlockField(row.block, "Message Id") === back);
+      // Each row as written, less its own time, question id and message id.
+      const plain = (block: string) => block.replace(/^\*\*(Timestamp|Question Id|Message Id)\*\*: .*$/gm, "");
+      recorded.push([plain(rows[answered - 1].block), plain(rows[answered].block)]);
+      expect(auditBlockField(rows[answered - 1].block, "Question Kind")).toBe("answer-mode");
+    }
+    expect(recorded[1]).toEqual(recorded[0]);
+  });
+
+  test("a stage's answer that is a way's label, recorded on their way with no message named, changes nothing", () => {
+    const p = project();
+    answeredOnTheirWay(p, SUMMARY_ON);
+    const asked = modeQuestions(p).length;
+    const r = takeBack(p, null, SUMMARY_ON, "Chat");
+    expect(r.status, r.out).toBe(0);
+    expect(modeQuestions(p)).toHaveLength(asked);
+    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+  });
+
+  test("with a stage question open, a way's label on their message answers that question, as before", () => {
+    const p = project();
+    standingRun(p);
+    typed(p, "Chat is fine for that one");
+    const id = latestId(p);
+    const asked = modeQuestions(p).length;
+    const r = takeBack(p, id, SUMMARY_ON, "Chat");
+    expect(r.status, r.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Chat");
+    expect(modeQuestions(p)).toHaveLength(asked);
+    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+  });
+
+  // What keeps an approval off the record: the way is taken back only from
+  // their own "Use your recommendations". With another way of theirs recorded,
+  // or with only a teammate's "Use your recommendations", a way's label on
+  // their message at the gate is refused as an approval, as it is with none
+  // recorded (the gate case above).
+  test("at the approval gate, a way's label on their message is still refused as an approval when their own Use your recommendations is not in effect", () => {
+    // Another way of theirs: Chat, recorded at the mode question on their words.
+    const own = project();
+    typed(own, "let us chat about them");
+    const chat = latestId(own);
+    expect(modeQuestion(own).status).toBe(0);
+    expect(log(own, ["answer", "--stage", STAGE, "--details", "Chat", "--on-instruction", "--message", chat]).status).toBe(0);
+    // A teammate's: recorded in a clone of theirs, under their name.
+    const team = project();
+    spawnSync("git", ["init", "-q"], { cwd: team });
+    spawnSync("git", ["config", "user.name", "Wes Web"], { cwd: team });
+    appendAuditEntry("GATE_APPROVED", { Stage: "intent-capture", "Git Name": "Wes Web" }, team);
+    typed(team, STANDING);
+    expect(chooseForMe(team, latestId(team)).status).toBe(0);
+    const audit = join(seededRecordDir(team), "audit");
+    const [shard] = readdirSync(audit).filter((name) => name.endsWith(".md"));
+    renameSync(join(audit, shard), join(audit, "aidlc-weshost-0123456789ab.md"));
+    spawnSync("git", ["config", "user.name", "Wren Web"], { cwd: team });
+    for (const [p, mode] of [[own, "chat"], [team, null]] as const) {
+      atGate(p, "off");
+      typed(p, TAKE_BACK);
+      const before = answers(p).length;
+      const asked = modeQuestions(p).length;
+      const r = takeBack(p, latestId(p), SUMMARY_OFF);
+      expect(r.status, r.out).not.toBe(0);
+      expect(errorOf(r.out)).toBe("An approval is the person's own each time, so --on-instruction cannot record it. Ask them.");
+      expect(answers(p)).toHaveLength(before);
+      expect(modeQuestions(p)).toHaveLength(asked);
+      expect(resolveStageAnswerMode(p).mode).toBe(mode);
+    }
+  });
+
+  // No approval is ever recorded on instruction: at the gate only one of the
+  // three ways by its exact label, on their named message, is taken as a way;
+  // anything else on instruction there is refused as an approval, as before.
+  test("at the approval gate with their way in effect, an approval, a near label, a number or no message named is still refused", () => {
+    const p = project();
+    answeredOnTheirWay(p, SUMMARY_OFF);
+    atGate(p, "off");
+    typed(p, "approve");
+    const id = latestId(p);
+    const before = answers(p).length;
+    const asked = modeQuestions(p).length;
+    for (const [details, named] of [["Approve", true], ["Guide me please", true], ["1", true], ["Guide me", false]] as const) {
+      const r = takeBack(p, named ? id : null, SUMMARY_OFF, details);
+      expect(r.status, r.out).not.toBe(0);
+      expect(errorOf(r.out)).toBe("An approval is the person's own each time, so --on-instruction cannot record it. Ask them.");
+    }
+    expect(answers(p)).toHaveLength(before);
+    expect(modeQuestions(p)).toHaveLength(asked);
+    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
   });
 });
