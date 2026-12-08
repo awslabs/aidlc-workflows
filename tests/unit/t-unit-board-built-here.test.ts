@@ -441,6 +441,16 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(endHere()).not.toContain(IN_MAIN);
     git(home.dir, ["push", "-q", "origin", "main"]);
     expect(next(home.dir).narration).toBe(`${END} ${IN_MAIN}`);
+    // A file of refunds that the remote's main lacks: one more in its Code Generation record, committed here only.
+    const record = join(seededRecordDir(home.dir), "construction", "refunds", "code-generation", "source-manifest.json");
+    const written = JSON.parse(readFileSync(record, "utf-8")) as { writes: Array<{ path: string }> };
+    writeFileSync(join(home.dir, "src", "refunds-more.ts"), "export const more = 1;\n");
+    writeFileSync(record, `${JSON.stringify({ ...written, writes: [...written.writes, { path: "src/refunds-more.ts" }] }, null, 2)}\n`);
+    git(home.dir, ["add", "-A"]);
+    git(home.dir, ["commit", "-q", "-m", "refunds, one more file"]);
+    expect(endHere()).not.toContain(IN_MAIN);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(next(home.dir).narration).toBe(`${END} ${IN_MAIN}`);
     const cara = cloneOf(home.remote, "cara");
     const asCara = { ...ENV, AIDLC_SESSION_OVERRIDE: "cara" };
     expect(JSON.stringify(next(cara, asCara))).not.toContain("the branch you're on");

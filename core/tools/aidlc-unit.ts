@@ -16005,12 +16005,46 @@ export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false)
   // change to them is later work.
   if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
   if (!asRead) quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
-  const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
-  const atHead = new Map(paths.map((path) => [path, blob("HEAD", path)]));
+  const head = objectsAt(pd, "HEAD", paths);
+  const there = objectsAt(pd, `refs/remotes/${target.remote}/${target.branch}`, paths);
   // A file it wrote that a later commit here removed or renamed holds nothing back.
-  const here = paths.filter((path) => atHead.get(path) !== "" || existsSync(join(pd, path)));
-  return (!asRead || here.length > 0) &&
-    here.every((path) => atHead.get(path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === atHead.get(path));
+  const here = paths.filter((path) => head.has(path) || existsSync(join(pd, path)));
+  return (!asRead || here.length > 0) && here.every((path) => head.has(path) && there.get(path) === head.get(path));
+}
+
+// The object each of `paths` names at `at` (a commit or ref), as `git rev-parse <at>:<path>` gives it, read in one
+// git ls-tree (-z, each path as typed) for up to 8,000 characters of paths, so a command line stays inside what
+// Windows takes (about 32,000) and a step makes two git calls for a Unit of any usual size, where on Windows each call
+// costs tens of milliseconds. A path `at` lacks, or an `at` that does not read, has none.
+function objectsAt(pd: string, at: string, paths: readonly string[]): Map<string, string> {
+  // A folder claim ("lib/") is the folder itself, as rev-parse reads it: named without its slash, and -t lists a
+  // folder's own entry also where another path goes inside it.
+  const asListed = (path: string): string => path.replace(/\/+$/, "");
+  const batches: string[][] = [];
+  let size = Number.POSITIVE_INFINITY;
+  for (const path of paths.map(asListed)) {
+    if (size + path.length > 8000) {
+      batches.push([]);
+      size = 0;
+    }
+    batches[batches.length - 1].push(path);
+    size += path.length + 1;
+  }
+  const found = new Map<string, string>();
+  for (const batch of batches) {
+    const listed = git(pd, ["--literal-pathspecs", "ls-tree", "-z", "-t", "--full-tree", at, "--", ...batch]);
+    for (const entry of listed.ok ? listed.stdout.split("\0") : []) {
+      const tab = entry.indexOf("\t");
+      const oid = tab < 0 ? undefined : entry.slice(0, tab).split(" ")[2];
+      if (oid) found.set(entry.slice(tab + 1), oid);
+    }
+  }
+  const objects = new Map<string, string>();
+  for (const path of paths) {
+    const oid = found.get(asListed(path));
+    if (oid !== undefined) objects.set(path, oid);
+  }
+  return objects;
 }
 
 // The Units built here, in work on the workspace's own repository, that the
