@@ -565,7 +565,7 @@ describe("at the home", () => {
       "Units of fixture:",
       "- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)",
       "- checkout-ui, open: waiting for someone to take it",
-      "- reporting, open: waiting for someone to take it",
+      "- reporting: waiting for refunds",
     ].join("\n"));
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     expect(String(next(home.dir).narration)).toContain(
@@ -580,6 +580,7 @@ describe("at the home", () => {
     expect(readFileSync(join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, "construction", "refunds", "code-generation", "code-summary.md"), "utf-8"))
       .toBe("# Code summary\n\nRefunds.\n");
     expect(String(after.narration), JSON.stringify(after).slice(0, 600)).toContain("- refunds, payments space: built by alice, done");
+    expect(String(after.narration)).toContain("- reporting, open: waiting for someone to take it");
     // reporting waited on refunds: on the lead's word to build it here, it starts now, as the home's own work.
     expect(run(UNIT, ["assign", "--here", "reporting", "--person-words", "we build reporting here"], home.dir).status).toBe(0);
     const building = next(home.dir);

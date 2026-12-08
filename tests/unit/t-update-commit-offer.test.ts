@@ -24,7 +24,8 @@ import { join } from "node:path";
 import { ownFilesToCommit } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
 import { catchUpChangedLine } from "../../dist/claude/.claude/tools/aidlc-workspace-manifest.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
-import { FIXTURES_DIR, REPO_ROOT, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
+import { readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { AIDLC_SRC, FIXTURES_DIR, REPO_ROOT, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
 import { cleanupTeamBuild, ENV, git, ORCH, run, tempDir, UNIT } from "../harness/team-build.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
@@ -797,6 +798,24 @@ describe("on opencode, the engine's next step puts the update's question", () =>
     const dir = updatedWithWork();
     unlinkSync(join(dir, ...draft.split("/")));
     expect(JSON.stringify(step(dir))).not.toContain("AI-DLC updated its own files");
+  });
+
+  // The person's reply in the chat the step ran in is that question's on the record, so no question of the stage
+  // takes it: live on opencode their "yes please" was joined into their answer to the stage's questions.
+  test("the reply to the step's question is on record as that question's", () => {
+    const dir = updatedWithWork();
+    const chat = "01995000-7a11-7000-8000-0000000000c1";
+    expect(String(step(dir, { ...opencode, AIDLC_SESSION_OVERRIDE: chat, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" }).message))
+      .toContain("AI-DLC updated its own files");
+    const said = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: dir,
+      encoding: "utf-8",
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: chat, cwd: dir, prompt: "yes" }),
+      env: { ...opencode, AIDLC_UNATTENDED: "0", AIDLC_PROJECT_DIR: dir },
+    });
+    expect(said.status, said.stderr).toBe(0);
+    const turn = readAuditShardEvents(dir).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    expect(turn?.block ?? "").toContain("**Open Question**: update-commit");
   });
 });
 

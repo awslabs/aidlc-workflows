@@ -55,6 +55,7 @@ import {
   stateDigest,
   UNIT_GATE_RHYTHM_FIELD,
   unitDependencyPath,
+  validSessionId,
   workspaceSourceState,
   writeEngineFileNoFollow,
 } from "./aidlc-lib.ts";
@@ -1372,6 +1373,16 @@ export function catchUpAsk(
     `\`${command} --commit-message-file ${offer.messageFile}\` ${yes}`;
 }
 
+// The question after an update is an engine question of its own: the reply to it names it on its row (Open Question),
+// so no question beneath takes it. The mark under the work's .aidlc-engine/ says it was put to `chat` (the shape
+// noteEngineAskMark writes), from the chat's start or opencode's step until that chat's reply
+// (handedEngineQuestion); a chat id that is not already safe as a file name gets none.
+export const UPDATE_COMMIT_ASK = "update-commit";
+export function updateCommitAskedMark(chat: string | null | undefined): string | null {
+  const id = chat ? validSessionId(chat) : null;
+  return id === null ? null : `${UPDATE_COMMIT_ASK}-asked-${id}.json`;
+}
+
 // The clause of the line solo work's switch to teams says, while the lead's
 // sign-off is off: the step carrying it carries the setter too.
 export const SIGN_OFF_CLAUSE = "and you can ask to sign off each taken Unit's result yourself before it counts as done";
@@ -1730,7 +1741,7 @@ export function writesByRepo(projectDir: string, writes: ReadonlyArray<{ path: s
 
 export interface UnitBoardRow {
   unit: string;
-  /** Where it is built: a take's space ("payments space"), "here", "" for a take in a default space (no column), null when open. */
+  /** Where it is built: a take's space ("payments space"), "here", "" for no column (a take in a default space, a build the lead named, a Unit nobody took that waits for one not done), null when open. */
   team: string | null;
   status: string;
 }

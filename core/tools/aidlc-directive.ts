@@ -41,6 +41,7 @@ import {
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
 import { briefHandedByTool } from "./aidlc-testing-posture.ts";
+import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE } from "./aidlc-answer-mode.ts";
 
 // --- Public types ---
 
@@ -798,6 +799,15 @@ export interface LeadPlanChangeAskDirective extends AskDirectiveBase {
   choices: AskChoice[];
 }
 
+// Deleting archived work would lose something for good, or leave the team's
+// plan open: Delete it, whose command comes back to the engine bound to what was
+// shown, or Not now, which runs nothing.
+export interface IntentDeleteAskDirective extends AskDirectiveBase {
+  ask_type: "intent-delete";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
 // In team-owned Construction on the workspace's own repository, a hand-over
 // between people put as one question at the moment it is due: share the plan
 // with the teams, take a Unit in another clone, publish a finished Unit, review
@@ -1033,6 +1043,7 @@ export type AskDirective =
   | UnitsReposAskDirective
   | UnitPlanChangeAskDirective
   | LeadPlanChangeAskDirective
+  | IntentDeleteAskDirective
   | TeamHandoverAskDirective
   | ReposManifestAskDirective
   | UnitTakeAskDirective
@@ -1738,7 +1749,18 @@ export function answerModeNote(mode: StageAnswerMode, stage: string, logInvocati
       `--decision "How would you like to answer the questions?" --options "Guide me,I'll edit the file,Chat" ` +
       "--question-kind answer-mode` " +
       `before showing it, and their choice with \`${logInvocation} answer --stage ${stage} --details '<the option ` +
-      "label>'` after (the one they picked, or the one you understood from their words). Then say: " + mode.notice;
+      "label>'` after (the one they picked, or the one you understood from their words; when their own words leave " +
+      `the questions to you for the later stages too, "${ANSWER_MODE_LABELS.recommended}" with --later-stages, and ` +
+      "for only this stage one of the three, each with --on-instruction --message <id>). Then say: " + mode.notice;
+  }
+  if (mode.mode === "recommended") {
+    return `${ONLY_WITH_QUESTIONS}, take them the way they asked earlier, choosing for them: pick the answer you ` +
+      "recommend for each from what they have said so far, write it into the questions file, and record them in one " +
+      `\`${logInvocation} answer --stage ${stage} --details '<Q1: choice; Q2: choice>' --on-instruction\`, with no ` +
+      "--message: the way they asked for stands behind it. Ask them the usual way only a question you cannot answer " +
+      "from what they have said. Then, unless this stage asks for the summary confirmation (its summary shows them " +
+      `your answers), say in one line: "${CHOOSE_FOR_ME_STAGE_LINE}" (when you asked some of them the usual way: ` +
+      `"${CHOOSE_FOR_ME_SOME_LINE}").`;
   }
   return `${ONLY_WITH_QUESTIONS}, say: ${mode.notice} Then take them the way they chose earlier, ` +
     `${ANSWER_MODE_WAYS[mode.mode]}, with no mode question and nothing recorded for the mode.`;
@@ -1938,7 +1960,7 @@ export function ceremonyNote(state: "on" | "off", questionsOnly = false): string
 // the numbers: a reply of "2" is read against this order, and the agent
 // renders nothing of its own. One builder, so every question has one shape.
 // Engine questions answered by running the picked choice's command.
-const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change"]);
+const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
 
 export interface AskChoice {
   label: string;
@@ -2113,6 +2135,9 @@ export function withAgentNotes<T extends object>(
       ? `${questionNote(invocation, choices?.length === 1)} ${TAKE_SPACE_NOTE}${carryOnNote(d.carry_on as CarryOnCommand[] | undefined)}`
       : typeof d.commit_message_file === "string"
       ? `${questionNote(invocation, choices?.length === 1)} ${commitMessageNote(d.ask_type === "unit-push" ? "push choice" : "choice")}`
+      : d.ask_type === "intent-delete"
+      ? "When their reply picks Delete it (its number, its words, or their own words for it), run its command and act on the step it returns. " +
+        "When it picks Not now, say that nothing was deleted, and stop: run nothing, and do not run `next`."
       : d.ask_type === "unit-signoff"
       ? questionNote(invocation, choices?.length === 1) + " Their words sign it off: when they do, write them, as they typed them, to the file signoff_command names with your file tool, never a shell, and run it; anything else leaves it waiting."
       : questionNote(invocation, choices?.length === 1);
@@ -3599,8 +3624,8 @@ function checkOptionalAnswerMode(
       errors.push(`${kind}: answer_mode unknown key: ${key}`);
     }
   }
-  if (value.mode !== null && !(["guide", "file", "chat"] as const as readonly unknown[]).includes(value.mode)) {
-    errors.push(`${kind}: answer_mode.mode must be guide | file | chat | null, got ${describe(value.mode)}`);
+  if (value.mode !== null && !(["guide", "file", "chat", "recommended"] as const as readonly unknown[]).includes(value.mode)) {
+    errors.push(`${kind}: answer_mode.mode must be guide | file | chat | recommended | null, got ${describe(value.mode)}`);
   }
   if (typeof value.ask !== "boolean") {
     errors.push(`${kind}: answer_mode.ask must be boolean, got ${describe(value.ask)}`);

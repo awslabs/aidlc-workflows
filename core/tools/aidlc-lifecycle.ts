@@ -142,6 +142,7 @@ import {
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { releaseBeforeLayout, reposListGoingBackLine } from "./aidlc-workspace-manifest.ts";
+import { newerWorkGoingBackLine } from "./aidlc-state-upgrade.ts";
 import {
   nearestSessionProcess,
   recordReleaseCheck,
@@ -435,6 +436,23 @@ function machineLockBusy(error: unknown): boolean {
   return error instanceof TransactionBusyError;
 }
 
+// Runs a write to the machine's records again while another AI-DLC command
+// holds a lock it needs (the machine lock, or the project's that the same
+// commit takes), until it lands or the wait is over: each pinned hook and
+// status line run takes the machine lock for a moment, so a person's own
+// command meeting one is never refused for it.
+function retryWhileMachineLockBusy<T>(write: () => T, waitMs: number): T {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return write();
+    } catch (error) {
+      if (!machineLockBusy(error) || Date.now() >= deadline) throw error;
+      Bun.sleepSync(RESERVATION_RETRY_MS + Math.floor(Math.random() * RESERVATION_RETRY_MS));
+    }
+  }
+}
+
 function reserveVersion(
   version: string,
   options: { validateLocked?: () => void; waitMs?: number } = {},
@@ -454,16 +472,10 @@ function reserveVersion(
       0o600,
     )],
   };
-  const deadline = Date.now() + (options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
-  for (;;) {
-    try {
-      executePlan(plan, { validateLocked: options.validateLocked });
-      break;
-    } catch (error) {
-      if (!machineLockBusy(error) || Date.now() >= deadline) throw error;
-      Bun.sleepSync(RESERVATION_RETRY_MS + Math.floor(Math.random() * RESERVATION_RETRY_MS));
-    }
-  }
+  retryWhileMachineLockBusy(
+    () => executePlan(plan, { validateLocked: options.validateLocked }),
+    options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS,
+  );
   // Release outside the lock leaves the directory: removing it here could land
   // between another reservation's mkdir and rename. Uninstall removes it.
   return () => {
@@ -945,11 +957,18 @@ export function resolvePinnedDispatch(
       remediation,
     };
   }
+  // The registry entry and the target marker are there so that a committed
+  // file alone never picks which installed release runs. A pin naming the
+  // release running here picks nothing, so the dispatcher's own call runs it
+  // with neither. Config's probe still finds it unregistered, so a config run
+  // that sets up or refreshes the project registers it.
+  const pinsRunningRelease = options.reserve === true && version === AIDLC_VERSION;
   // Only the dispatcher's own call registers a worktree: config makes this
   // call as a read-only probe before it asks, without `reserve`.
   if (
     registry.pins[project] !== version &&
-    !(options.reserve === true && inheritWorktreePin(projectDir, version, registry.pins))
+    !(options.reserve === true && inheritWorktreePin(projectDir, version, registry.pins)) &&
+    !pinsRunningRelease
   ) {
     return {
       kind: "failure",
@@ -959,7 +978,7 @@ export function resolvePinnedDispatch(
     };
   }
   const target = inspectProjectPinTarget(projectDir, version);
-  if (!target.valid) {
+  if (!target.valid && !pinsRunningRelease) {
     return {
       kind: "failure",
       code: EXIT.failure,
@@ -983,7 +1002,11 @@ export function resolvePinnedDispatch(
   // Only the dispatcher's own call checks once per session; config's probe and
   // every other caller of the check hash in full.
   const session = options.reserve === true ? dispatchSession(projectDir) : null;
-  const mark: ReleaseCheckMark = { version, distribution, executable: target.target };
+  const mark: ReleaseCheckMark = {
+    version,
+    distribution,
+    executable: target.valid ? target.target : installedExecutablePath(version),
+  };
   const checked = session !== null && releaseCheckHolds(projectDir, session, mark);
   const recordPass = () => {
     if (session !== null && !checked) recordReleaseCheck(projectDir, session, mark);
@@ -3041,6 +3064,8 @@ export function holdPinnedRelease(version: string): () => void {
 export interface ProjectPinOptions {
   /** The `config` commands that refresh the project, as the person types them (one per harness). */
   refreshCommands?: (projectDir: string) => string[];
+  /** How long the pin's commit waits for a busy machine lock (tests shorten it). */
+  waitMs?: number;
 }
 
 // A pin changes which engine serves the project at once, while the project's
@@ -3091,7 +3116,7 @@ export async function configureProjectPin(
           },
         );
       }
-      commitProjectPin(projectDir, null);
+      retryWhileMachineLockBusy(() => commitProjectPin(projectDir, null), options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
       return success(
         `Removed this project's AI-DLC version pin; it now follows the active machine version.${finish}`,
         { projectDir: responseProjectDir, version: activeVersion(), pinned: false },
@@ -3130,20 +3155,23 @@ export async function configureProjectPin(
           { projectDir: responseProjectDir, version, pinned: true, dryRun: true },
         );
       }
-      commitProjectPin(projectDir, version);
+      retryWhileMachineLockBusy(() => commitProjectPin(projectDir, version), options.waitMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS);
       const reposLine = reposListGoingBackLine(projectDir, version);
       const engineLine = await engineFolderGoingBackLine(projectDir, version, "aidlc config --unpin");
+      const workLine = newerWorkGoingBackLine(projectDir, version);
       return success(
         `Pinned this project to aidlc ${version}. Commit .aidlc-version to share the pin.${finish}${
           reposLine ? ` ${reposLine}` : ""
-        }${engineLine ? ` ${engineLine}` : ""}${repaired ? `\n${repairedReleaseLine(version)}` : ""}`,
+        }${engineLine ? ` ${engineLine}` : ""}${workLine ? ` ${workLine}` : ""}${repaired ? `\n${repairedReleaseLine(version)}` : ""}`,
         { projectDir: responseProjectDir, version, pinned: true },
       );
     } finally {
       releaseReservation?.();
     }
   } catch (error) {
-    return lifecycleFailureResult(error, argv);
+    // Another command still holds a lock this command needs: its own next step.
+    const result = lifecycleFailureResult(error, argv);
+    return error instanceof TransactionBusyError ? { ...result, remediation: error.remediation } : result;
   }
 }
 

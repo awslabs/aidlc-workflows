@@ -38,6 +38,7 @@ export type Directive = Record<string, unknown> & { kind?: string };
 type AuditReader = Pick<
   typeof import("../../dist/claude/.claude/tools/aidlc-lib.ts"),
   "auditBlockField" | "readAuditShardEvents" | "classifyRuntimeCompileCommand" | "findStageBySlug" | "summaryConfirmationOwed"
+  | "personsWordsText"
 >;
 let reader: AuditReader | undefined;
 function lib(): AuditReader {
@@ -45,6 +46,13 @@ function lib(): AuditReader {
   return reader;
 }
 export const field = (block: string, name: string): string | null => lib().auditBlockField(block, name);
+
+type MessageStore = Pick<typeof import("../../dist/claude/.claude/tools/aidlc-message-store.ts"), "listMessages">;
+let store: MessageStore | undefined;
+function messageStore(): MessageStore {
+  store ??= require("../../dist/claude/.claude/tools/aidlc-message-store.ts") as MessageStore;
+  return store;
+}
 
 // ---------------------------------------------------------------------------
 // Expectations, read from the source
@@ -1456,15 +1464,38 @@ export class AgentStandIn {
     const path = join(this.host.proj, questions);
     if (existsSync(path) && /^\[Answer\]:[ \t]*\S/m.test(readFileSync(path, "utf-8"))) return;
     this.host.write(questions, questionsText(stage, ""));
-    this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
-      "--options", "Guide me,I'll edit the file,Chat", ...unit);
-    const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
-      ["Guide me", "I'll edit the file", "Chat"], this.answers.questionMode(stage));
-    this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
-    this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
-    const answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
-    this.host.write(questions, questionsText(stage, answer));
-    this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+    let answer: string;
+    if (String(d.answer_mode_note ?? "").includes("choosing for them")) {
+      // The person left the questions to the agent for the later stages too:
+      // the step says to choose for them, and the answer stands on that.
+      answer = "A";
+      this.host.write(questions, questionsText(stage, answer));
+      this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+    } else {
+      this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
+        "--options", "Guide me,I'll edit the file,Chat", ...unit);
+      const words = this.answers.questionMode(stage);
+      const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
+        ["Guide me", "I'll edit the file", "Chat"], words);
+      // The stand-in's reading of their own words, where a live agent reads
+      // them: words that name the later stages leave the questions to it.
+      if (/later stages/i.test(words)) {
+        const theirs = messageStore().listMessages(this.host.proj)
+          .filter((message) => lib().personsWordsText(message.words ?? message.text) === words).at(-1);
+        if (!theirs) this.fail(`no message record holds the person's words: ${words}`, d);
+        this.must("log", "answer", "--stage", stage, "--details", "Use your recommendations", "--later-stages",
+          "--on-instruction", "--message", theirs.id, ...unit);
+        answer = "A";
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+      } else {
+        this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
+        this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
+        answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+      }
+    }
     const ceremony = d.ceremony as Record<string, string> | undefined;
     if (ceremony?.summary_confirmation === "on" && sourceStage(stage)?.summaryConfirmation) {
       this.host.write(questions, questionsText(stage, answer, ""));

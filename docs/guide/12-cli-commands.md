@@ -36,6 +36,7 @@ diagnostic and lifecycle routes.
 | `/aidlc team-board [--snapshot] [--space <name>] [--intent <name>]` | Read-only Team Construction board (Unit progress, claims, merge readiness) |
 | `/aidlc intent [name]` | List intents in the active space (`--all` includes archived), or switch to an existing intent |
 | `/aidlc intent archive <name>` | Retire an in-flight or completed intent without deleting its record; `unarchive <name>` brings it back |
+| `/aidlc intent delete <name>` | Delete archived work: its files and its place in your list go, and it says whether git can bring it back |
 | `/aidlc intent add-repo <name> [--path <folder>] [--url <address>]` | Add a repo to the active piece of work at any stage, from where `repos.json` puts it or the folder you name, cloning it first when it is not here yet; `remove-repo <name>` takes one out (the last one only when the work goes back to the workspace folder: a git submodule of the project at any stage, any other repo before Construction) |
 | `/aidlc intent set-repos <name,...>` | Set exactly which sibling repos the active piece of work covers; `--all` keeps every recorded repo |
 | `/aidlc intent add-checkout <path>` | Have the review cover code kept in a worktree in the harness folder or outside the project; `remove-checkout <path>` takes it out |
@@ -421,6 +422,30 @@ recorded. Only `archive` records a reason; a `--reason` given to `unarchive` is
 not recorded, and the output says so. It does not move the cursor; switch to
 the revived intent with `/aidlc intent <name>` when you want to continue it.
 
+
+### `/aidlc intent delete <name>`: take archived work out of your project
+
+- Only work you have set aside can be deleted. Set finished work, or work in
+  progress, aside first (`/aidlc intent archive <name>`), then delete it.
+- Work in another space: switch to that space first (`/aidlc space <name>`).
+- Its files and its place in your list go, with the code its Bolts were
+  building. A restored copy of that code stays. Documents you added for that
+  work alone stay in your project.
+- It asks one question first when deleting it would lose work you could still
+  save in git, when git has none of it or cannot be checked, when a Bolt holds
+  code no branch of yours has, when the team's plan cannot be marked closed, or
+  when your build of a team's Unit still has the Unit taken. Typing `--yes`
+  after the name skips the question.
+- It tells you which commit still has it and what that commit lacks. To bring
+  it back, git brings back the folder and `/aidlc intent unarchive <name>` puts
+  it back in your list.
+- Team work goes from your copy only, until you commit and push. When your
+  build of a team's Unit still has the Unit taken, deleting it hands the Unit
+  back to the team.
+- If it stops part way, delete it again.
+- `delete` is a reserved name: no new piece of work or space can be named that.
+- The deletion is written in the space's own audit as `INTENT_DELETED`, which
+  is how unarchive puts it back.
 
 ### `/aidlc intent add-repo <name>`: add a sibling repo to work already under way
 
@@ -2530,12 +2555,11 @@ and an offer to turn it back on, for example:
 
 Right after you turn a check off yourself, that line states the way back instead
 of asking about what you just decided: "You can turn it back on any time." When
-a wider place would change something, it then offers that place, once: "Do you
-want it off for the whole project instead?" after this piece of work, "Do you
-want it off for this whole machine instead?" after this project. Asking for a
-check that is already off there says so, with the same offer. This machine, a
-check with no project switch, and the Guard Policy have nowhere wider to go, so
-nothing is asked, and nothing is asked of a command you run at your own
+a wider place would change something after this piece of work, it then offers
+that place, once: "Do you want it off for the whole project instead?" Asking for
+a check that is already off there says so, with the same offer. Nothing is asked
+after this project or this machine, for a check with no project switch, or for
+the Guard Policy, and nothing is asked of a command you run at your own
 terminal. Nothing is asked after a switch for this piece of work either while
 you keep its summary confirmation and its learnings step off yourself, which is
 how the agent records "do not ask me anything"; turn either back on and the

@@ -461,6 +461,21 @@ describe("t230 dispatcher route parity", () => {
       fixture: true,
     },
     {
+      name: "intent delete maps through workspace parser",
+      routerArgs: ["engine", "intent", "delete", "no-such-intent"],
+      tool: "aidlc-utility.ts",
+      toolArgs: ["intent", "delete", "no-such-intent"],
+      fixture: true,
+    },
+    {
+      // The yes is a global flag the dispatcher hands back to the utility.
+      name: "intent delete maps through workspace parser with its yes",
+      routerArgs: ["engine", "intent", "delete", "no-such-intent", "--yes"],
+      tool: "aidlc-utility.ts",
+      toolArgs: ["intent", "delete", "no-such-intent", "--yes"],
+      fixture: true,
+    },
+    {
       name: "intent add-repo maps through workspace parser with its name",
       routerArgs: ["engine", "intent", "add-repo", "no-such-repo"],
       tool: "aidlc-utility.ts",

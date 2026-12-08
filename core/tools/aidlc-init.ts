@@ -4432,7 +4432,7 @@ function prepareChoiceSection(
     );
     if (canonical(targetCurrentSettings) === canonical(nextSettings)) {
       // A check the person asked to turn off that is already off there: they
-      // hear that, with the one wider place, instead of a note about the file.
+      // hear that instead of a note about the file.
       // One they asked back on that another file keeps off: that file.
       const already = [
         ...alreadyOffLines(projectDir, target, valuesAfter(argv, "--bypass")),

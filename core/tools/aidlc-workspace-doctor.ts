@@ -405,7 +405,7 @@ const AUDIT_LOG_PATH = /\/audit\/[^/]+\.md$/;
 
 // One entry per changed path; a rename or copy carries its old path in the
 // next field, which is not a change of its own.
-function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: string }> {
+export function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: string }> {
   const fields = new TextDecoder().decode(bytes).split("\0");
   const changes: Array<{ status: string; path: string }> = [];
   for (let i = 0; i < fields.length; i++) {

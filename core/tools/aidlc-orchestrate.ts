@@ -777,6 +777,7 @@ import {
   builtHereCode,
   builtHereCodeChanges,
   builtHereNotDone,
+  leadsOwnDoneNow,
   skeletonCodeInMain,
   practicesBranchOffCheckout,
   leadsKeptPlan,
@@ -873,6 +874,7 @@ import { noteReposManifestOffered, reposManifestListsOnlyAddedWorkspace, reposMa
 import {
   builtFromAnotherMachine,
   catchUpAsk,
+  updateCommitAskedMark,
   levelDue,
   lastCommittedByThisPerson,
   findUnitBuild,
@@ -11247,6 +11249,12 @@ function updateCommitStep(projectDir: string, stateContent: string): PrintDirect
   const asked = catchUpChangedLine(AIDLC_VERSION, files, moved, true, { branch, left: own.left });
   if (asked === null) return null;
   const said = catchUpAsk({ asked, messageFile: file, update: updateCommitAbout(files.length > 0, moved), leave: own.held }, "your reply");
+  // Put to this chat: its reply is the question's own (handedEngineQuestion).
+  const handed = updateCommitAskedMark(resolveInvokingSessionId(projectDir));
+  if (handed !== null) {
+    clearEngineAskMark(projectDir, handed);
+    noteEngineAskMark(projectDir, handed);
+  }
   return turnEndingPrint(`${said.charAt(0).toUpperCase()}${said.slice(1)}`);
 }
 
@@ -15740,6 +15748,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       emit(printDirective(unknownWorkspaceWordStep(resolveProjectDir(projectDir), command)));
       return;
     }
+    if (command.kind === "delete") {
+      emit(deleteStep(resolveProjectDir(projectDir), command.name, command.rest));
+      return;
+    }
     const argv = workspaceCommandUtilityArgv(command);
     if (argv === null) {
       emit(errorDirective("Invalid workspace command."));
@@ -16137,6 +16149,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     emit(endAsk);
     return;
   }
+  // The lead's own Units whose code is in main now, written done on the plan, whichever look ran.
+  leadsOwnDoneNow(pd);
   // What the home said about a Unit's build reaches its team once, on any step.
   sayBuildNotes(pd, stateContent);
   // A lead's file the build follows that cannot be read now: the step goes on
@@ -20971,9 +20985,12 @@ function unitBoardRows(
     return standing.get(unit)?.done ?? mergedHere.has(unit);
   };
   // A Unit built here, in work on the workspace's own repository, that the plan
-  // does not say done yet: its code is not in the branch the work merges into.
+  // does not say done yet and whose code is not in the branch the work merges
+  // into (skeletonCodeInMain, the check its done is written by); a read-only
+  // probe reads the plan's word alone, with no read of the branch.
   const mainName = shareTarget(projectDir)?.branch ?? "";
-  const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir).filter((unit) => done(unit)));
+  const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir)
+    .filter((unit) => done(unit) && (isReadOnlyEngineProbe() || !skeletonCodeInMain(projectDir, unit))));
   const named = namedPullRequests(projectDir);
   // A Unit whose build is a pull request the lead named: where its merge stands, or that its repository is not here to read.
   const namedStatus = (unit: string): string | null => {
@@ -21007,15 +21024,15 @@ function unitBoardRows(
     if (team === null && left.has(unit) && waitsHere.length > 0) {
       return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
     }
+    // The Units it waits on that are not done: one reading for a Unit left for takes and for one built here.
+    const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
     if (team === null && left.has(unit)) {
-      return planNotShared
-        ? { unit, team: "waiting", status: "the plan is not shared yet" }
+      if (planNotShared) return { unit, team: "waiting", status: "the plan is not shared yet" };
+      return waits.length > 0
+        ? { unit, team: "", status: `waiting for ${namesInProse(waits)}` }
         : { unit, team: null, status: "waiting for someone to take it" };
     }
-    if (team === null) {
-      const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
-      return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
-    }
+    if (team === null) return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
     const payload = claim!.payload;
     if (payload.turned_down) return { unit, team, status: turnedDownStatus(payload.turned_down, builderOf(claim!)) };
     const reading = signOffReading(claim, signOffOn, results);
@@ -26248,6 +26265,58 @@ function namesNoChoiceStep(
     );
 }
 
+// `intent delete <name>`: the delete handler's own look (`--dry-run`) says
+// whether deleting would lose something for good or leave the team's plan open.
+// Nothing to say, or the person's typed `--yes`: the agent runs the delete. Else
+// the one question, whose yes comes back here bound to what it showed
+// (`--expect-shown`); a changed fact is said, and the question asked again. Any
+// other word after the name is the agent's to read: nothing runs.
+function deleteStep(pd: string, name: string, rest: readonly string[]): Directive {
+  const at = rest.indexOf("--expect-shown");
+  const shown = at >= 0 ? rest[at + 1] : undefined;
+  const yes = rest.includes("--yes");
+  const theirs = rest.filter((token, i) => token !== "--yes" && !(at >= 0 && (i === at || i === at + 1)));
+  const word = (value: string): string => quoteCommandArgument(value);
+  const runIt = (tail: string): Directive => printDirective(
+    `Run \`${aidlcDispatcherInvocation(`intent delete ${word(name)}`)}${tail}\`, print its output verbatim, then stop. ` +
+      "Do not call `next` or `report`, run a stage, or offer to resume a workflow after this command.",
+  );
+  if (theirs.length > 0) {
+    return printDirective(
+      `\`intent delete ${name}\` came with more words, so nothing ran and nothing changed. The person typed: ` +
+        `"intent delete ${[name, ...rest].join(" ")}". Read what they meant: one piece of work is deleted per command, ` +
+        `through \`${aidlcToolInvocation("orchestrate")} next intent delete <name>\` so its question is asked, and act on ` +
+        "what it returns; if you cannot tell what they meant, ask them once in plain words.",
+    );
+  }
+  if (yes) return runIt(" --yes");
+  const look = runTool("aidlc.ts", [
+    "engine", "intent", "delete", name, "--dry-run", ...(shown === undefined ? [] : ["--expect-shown", shown]), "--project-dir", pd,
+  ]);
+  let read: { name?: string; label?: string; question?: string | null; shown?: string; changed?: string } = {};
+  try {
+    read = look.ok ? JSON.parse(look.stdout.trim()) : {};
+  } catch {
+    read = {};
+  }
+  // A refusal, or a look that could not be read: the run says it in its own words.
+  if (!look.ok || typeof read.shown !== "string") return runIt("");
+  if (!read.question) return runIt("");
+  if (shown !== undefined && shown === read.shown) return runIt(` --expect-shown ${read.shown}`);
+  const label = read.label ?? name;
+  const again = `${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)} --expect-shown ${read.shown}`;
+  return {
+    kind: "ask",
+    ask_type: "intent-delete",
+    response_route: "command",
+    question: read.changed ? `${read.changed}\n\n${read.question}` : read.question,
+    choices: [
+      { label: "Delete it", detail: `Deletes \`${label}\` now, with what is said above.`, command: again },
+      { label: "Not now", detail: `Nothing is deleted; \`${label}\` stays set aside.` },
+    ],
+  } as Directive;
+}
+
 // The agent's step for a word after `intent` or `space` that is neither a verb
 // nor a record's exact name: the noun's verbs, the records there, and what the
 // person typed, whole. The agent reads it (a mistyped verb or name, a request
@@ -26259,7 +26328,7 @@ function unknownWorkspaceWordStep(
 ): string {
   const { noun, name } = command;
   const verbs = noun === "intent"
-    ? "list, switch <name>, create, archive <name>, unarchive <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>"
+    ? "list, switch <name>, create, archive <name>, unarchive <name>, delete <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>"
     : "list, switch <name>, create <name>";
   const recent = recentWorkspaceRecordNames(pd, noun);
   const records = recent.names.length === 0
@@ -28132,6 +28201,12 @@ function handlePark(args: string[], projectDir: string | undefined): void {
   emit(parkedAfterPark(pd, res.stdout));
 }
 
+// The board asked for in a Unit's build: one line saying where it is, in place of an error.
+function unitBuildBoardLine(unit: string): string {
+  return `There is no team board here: this is the build of ${unit}, and the board is at the lead's project. ` +
+    "Ask in the chat which Units you can take.";
+}
+
 function handleTeamBoard(
   args: string[],
   projectDir: string | undefined,
@@ -28196,7 +28271,10 @@ function handleTeamBoard(
     const intentUuid = intent.uuid;
     stateContent = readStateFile(pd, intentDir, selectedSpace);
     if (!isTeamUnitOwnership(stateContent)) {
-      throw new Error("Team Construction board requires Unit Ownership: team.");
+      const build = unitBuildOf(stateContent);
+      if (build === null) throw new Error("Team Construction board requires Unit Ownership: team.");
+      process.stdout.write(`${unitBuildBoardLine(build.unit)}\n`);
+      return;
     }
     if (homeLocation(stateContent) !== null && selectedSpace === defaultSelection.space && intentDir === defaultSelection.intent) {
       process.stdout.write(`${teamHomeBoardText(pd, stateContent)}\n`);
@@ -28218,7 +28296,10 @@ function handleTeamBoard(
   } else {
     stateContent = readStateFile(pd);
     if (!isTeamUnitOwnership(stateContent)) {
-      throw new Error("Team Construction board requires Unit Ownership: team.");
+      const build = unitBuildOf(stateContent);
+      if (build === null) throw new Error("Team Construction board requires Unit Ownership: team.");
+      process.stdout.write(`${unitBuildBoardLine(build.unit)}\n`);
+      return;
     }
     // The plan's share waiting for its pull request: its one line, in place of the board.
     const waits = planWait(pd);

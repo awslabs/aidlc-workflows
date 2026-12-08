@@ -935,7 +935,7 @@ function workspaceMutation(prefix: string, args: string[]): string | null {
     return `${prefix} ${workspace.noun} ${workspace.explicit ? "switch" : workspace.name}`;
   }
   if (workspace.kind === "create-intent") return `${prefix} intent create`;
-  if (workspace.kind === "archive" || workspace.kind === "unarchive") {
+  if (workspace.kind === "archive" || workspace.kind === "unarchive" || workspace.kind === "delete") {
     return `${prefix} intent ${workspace.kind}`;
   }
   if (workspace.kind === "create") {

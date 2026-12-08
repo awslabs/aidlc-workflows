@@ -85,6 +85,8 @@ import {
   writeCurrentSessionId,
   writeSessionBinding,
   classifyFirstContact,
+  clearEngineAskMark,
+  noteEngineAskMark,
   listIntents,
   type SessionBindingSource,
   writeSessionIntentUuid,
@@ -96,6 +98,7 @@ import {
   clearSessionRebindOffer,
   completeSubagentInflight,
 } from "../tools/aidlc-lib.ts";
+import { withWorkPinned } from "../tools/aidlc-locks.ts";
 import { leadsPlanNotHere } from "../tools/aidlc-unit-holders.ts";
 import { writeCurrentTranscriptPath } from "../tools/aidlc-usage.ts";
 import { recordRulesLoad } from "../tools/aidlc-rules-held.ts";
@@ -115,6 +118,7 @@ import {
   catchUpAsk,
   unitBuildOf,
   unitWordsFile,
+  updateCommitAskedMark,
   writeCommitDraft,
 } from "../tools/aidlc-unit-teams.ts";
 import { AIDLC_VERSION } from "../tools/aidlc-version.ts";
@@ -659,6 +663,14 @@ if (sessionId && !rebindCheckOnly) {
         if (caughtUp.update === null || caughtUp.messageFile === null) addPendingPersonLines(projectDir, sessionId, [caughtUp.told]);
       } else if (caughtUp.asked !== null) {
         asks.push(`ASK ONCE: ${catchUpAsk({ ...caughtUp, asked: caughtUp.asked }, "your first reply")}`);
+        // Put to this chat, on the work it reads: the chat's reply to it is its own (handedEngineQuestion).
+        const mark = updateCommitAskedMark(sessionId);
+        if (mark !== null && selection.intent !== null) {
+          withWorkPinned({ space: selection.space, intent: selection.intent }, () => {
+            clearEngineAskMark(projectDir, mark);
+            noteEngineAskMark(projectDir, mark);
+          });
+        }
       } else if (caughtUp.later !== null) {
         asks.push(`TELL ONCE: in your first reply, tell the person this, in their language: "${caughtUp.later.told}" When they ` +
           `ask for that commit, run \`${aidlcInvocation()} ${caughtUp.later.command}\` and tell them in plain words what it reports.`);
@@ -951,6 +963,8 @@ const firstCommandLine = ["claude", "codex", "kiro-ide", "kiro"].includes(runtim
   : `- First: take everything the user typed after \`/aidlc\` and append it to the first \`next\` call UNCHANGED. The flags ARE the user's intent; dropping them sends the workflow to the wrong place. \`/aidlc --phase ideation\` -> you MUST run \`next --phase ideation\`, never bare \`next\`. \`/aidlc --stage X\` -> \`next --stage X\`. Before running that first \`next\`, verify: if the user's message contained \`--phase\`/\`--stage\`/\`--scope\`/\`--depth\`/freeform text, it MUST appear on your \`next\` command; a bare \`next\` when the user gave arguments is a bug.\n`;
 
 // Where the tool hides the Stop note from the person, the agent says its line.
+// The lines said once come right after where the work stands, ahead of what every chat hears: a host may keep
+// only the start of a hook's context, and a line said once is never said again.
 const context = `AIDLC WORKFLOW ACTIVE
 ${rebindOffer}Scope: ${scope}
 Runtime Session: ${sessionId || "(unavailable)"}
@@ -960,12 +974,12 @@ Status: ${status}
 Active Agent: ${agent}
 Last Completed: ${last}
 Next Action: ${next}
-${unitLine}${driftNote}${switchOffContext(projectDir).trimStart()}A BARE /aidlc re-entry carries on with this work, with no resume menu. Then follow the recovery protocol's Session resume, including its one SAY line. When the person asks to redo, jump, or start fresh (at an approval gate too, where it is that request and not the gate's answer), report it with \`report --result resumed --choice <redo|jump|fresh>\` (add \`--target <stage slug>\` for the stage they named, and \`--unit <unit>\` or \`--every-unit\` when they named a Unit or said every Unit) and follow the print it returns. Check the active intent's aidlc-state.md for full context.
+${unitLine}${driftNote}${switchOffContext(projectDir).trimStart()}${trackedSteeringAsk ? `${trackedSteeringAsk}\n\n` : ""}A BARE /aidlc re-entry carries on with this work, with no resume menu. Then follow the recovery protocol's Session resume, including its one SAY line. When the person asks to redo, jump, or start fresh (at an approval gate too, where it is that request and not the gate's answer), report it with \`report --result resumed --choice <redo|jump|fresh>\` (add \`--target <stage slug>\` for the stage they named, and \`--unit <unit>\` or \`--every-unit\` when they named a Unit or said every Unit) and follow the print it returns. Check the active intent's aidlc-state.md for full context.
 
 - The engine route (\`aidlc engine orchestrate\`) is the ONLY authority on the next move. You run it, you do EXACTLY what its one directive says, and you report stage-work outcomes. Repeat only when the directive calls for continuation; a terminal directive or required human wait ends the turn. You never re-derive routing yourself.
 ${firstCommandLine}- When the reply names a command to run (e.g. \`aidlc engine jump execute ...\`, a scope/config change, or \`init\`): that named command is your IMMEDIATE next tool call. Run THAT EXACT command FIRST. Do NOT run \`next\` again, do NOT read more files, do NOT plan a stage until the named command has run.
 - After the named command, obey the message's ending. If it says "then stop", print the command's output and END THE TURN: no \`next\`, \`report\`, or stage work. In particular, \`/aidlc space default\` and other terminal workspace navigation stop even when the destination has an unfinished intent. Selecting it does not request resuming it. Continue only when the directive explicitly says to continue.
-- Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, AI-DLC answers with one line, "AI-DLC is carrying on with <stage>." It is from AI-DLC, not the person: never record it as their answer, and say nothing about it. If you just asked the person a question you have not recorded, record it with \`log decision\` and end the turn without asking it again or saying anything else; if the person asked to stop or pause, run \`${aidlcToolInvocation("orchestrate")} park --person-asked\` and end the turn; if you were doing the work of a \`run-stage\` you still hold, finish its steps and run the \`report\` built from it (its stage, plus \`--unit\` in team-owned Unit work); otherwise \`continue\` with the rules receipt you hold, or run \`next\`, and follow the step it returns.${trackedSteeringAsk ? `\n\n${trackedSteeringAsk}` : ""}`;
+- Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, AI-DLC answers with one line, "AI-DLC is carrying on with <stage>." It is from AI-DLC, not the person: never record it as their answer, and say nothing about it. If you just asked the person a question you have not recorded, record it with \`log decision\` and end the turn without asking it again or saying anything else; if the person asked to stop or pause, run \`${aidlcToolInvocation("orchestrate")} park --person-asked\` and end the turn; if you were doing the work of a \`run-stage\` you still hold, finish its steps and run the \`report\` built from it (its stage, plus \`--unit\` in team-owned Unit work); otherwise \`continue\` with the rules receipt you hold, or run \`next\`, and follow the step it returns.`;
 
 process.stdout.write(hookContextLine("SessionStart", `${context}${memoryHandoff}`));
 return 0;

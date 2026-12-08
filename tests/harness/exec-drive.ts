@@ -485,6 +485,20 @@ export function opencodeRunCommand(line: string, sessionId?: string): { argv: st
   };
 }
 
+/**
+ * The environment an opencode start of the live tests runs with: the one given,
+ * with npm's audit off. A first start installs opencode's own plugin package
+ * with npm into each config folder, and npm runs its audit as part of that
+ * install: the live tests do not test the audit, and it can outlast them. It is
+ * set for the started process only, never in the scratch home, the project or
+ * an npmrc. npm reads an npm_config_ name in any case, and Windows matches
+ * environment names in any case, so every other spelling is dropped first.
+ */
+export function opencodeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const kept = Object.entries(env).filter(([name]) => name.toLowerCase() !== "npm_config_audit");
+  return { ...Object.fromEntries(kept), npm_config_audit: "false" };
+}
+
 /** The session and tool calls of one `opencode run --format json` turn, in the shape the SDK drive captures tool calls. */
 export function opencodeToolResults(stdout: string): { sessionId?: string; results: CapturedToolResult[] } {
   let sessionId: string | undefined;
@@ -533,7 +547,7 @@ export function opencodeTurn(proj: string, line: string, options: { sessionId?: 
     cwd: proj,
     encoding: "utf-8",
     ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] as const } : { input, stdio: ["pipe", "pipe", "pipe"] as const }),
-    env: { ...process.env, PWD: proj },
+    env: { ...opencodeEnv(process.env), PWD: proj },
     timeout: remainingOperationTimeoutMs(options.timeoutMs ?? TEST_TIMEOUT_MS, { phase: "opencode turn" }),
     // An opencode that does not act on SIGTERM would otherwise hold this call,
     // and with it the test's only thread, past its limit.
@@ -566,7 +580,7 @@ export function runOpencode(proj: string, args: string[]): ExecResult {
       cwd: proj,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, PWD: proj },
+      env: { ...opencodeEnv(process.env), PWD: proj },
       timeout: remainingOperationTimeoutMs(TEST_TIMEOUT_MS, { phase: "opencode exec" }),
       // Why: see opencodeTurn.
       killSignal: "SIGKILL",

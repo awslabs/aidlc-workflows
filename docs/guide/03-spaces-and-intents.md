@@ -121,7 +121,9 @@ work you will not finish or hide work you finished (`/aidlc intent archive
 <name>`). Archiving never deletes anything: the record dir, audit trail, and
 any Bolt worktrees stay put, the default listing just stops showing the row
 (`/aidlc intent list --all` still does), and `/aidlc intent unarchive <name>`
-puts it back the way it was, in flight or complete.
+puts it back the way it was, in flight or complete. When you no
+longer want archived work at all, `/aidlc intent delete <name>` takes it out of
+your project and tells you whether git can still bring it back.
 
 You never create an intent with a special command. The first time you describe
 work, the agent proposes a plan for it:

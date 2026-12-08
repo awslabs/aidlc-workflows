@@ -1606,6 +1606,11 @@ root. When the list is in `aidlc/repos.json`, `aidlc use` and `aidlc config --pi
 to such a release say so in one line, with the way to keep the list on it:
 `git mv aidlc/repos.json repos.json` (`mv` for a list git does not track).
 
+If you pin a project to a release that can't carry on work already in it,
+because that work was set up with a newer AI-DLC, the pin still goes through,
+and `aidlc config --pin` tells you so and how to take the pin off again
+(`aidlc config --unpin`).
+
 Releases before 2.8.0 have no native release, so `aidlc use` and
 `aidlc config --pin` cannot select them; they stop with `No published native
 release is available yet`. A copied project goes back with the earlier
@@ -1721,7 +1726,9 @@ on later calls of that chat every check but the hashing, so damage made during a
 session is caught in the next one. `aidlc update`, `aidlc use`,
 `aidlc config --pin` and `aidlc doctor` always check in full. A missing, malformed, tampered, or
 unavailable target fails closed with `aidlc config --pin <version>` remediation, and
-`aidlc doctor` reports the same condition. Machine lifecycle commands use the
+`aidlc doctor` reports the same condition. If the project is pinned to the AI-DLC
+version this computer already runs, there is nothing to set up first: the project
+runs as it is. Machine lifecycle commands use the
 active binary; `doctor`, `config`, and `use` are never trapped behind a broken
 pin. When a teammate commits a pin to a release this machine lacks, a config
 command on the project names it, and `--download` (or a yes at the terminal)

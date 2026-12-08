@@ -22,7 +22,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync 
 import { dirname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { earlyStartBrought } from "./aidlc-unit-teams.ts";
+import { earlyStartBrought, UPDATE_COMMIT_ASK, updateCommitAskedMark } from "./aidlc-unit-teams.ts";
+import { replyTurnsAfter } from "./aidlc-record-core.ts";
 import { remoteBranchCopies } from "./aidlc-brought-files.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -35,6 +36,7 @@ import {
   claimAttemptFields,
   collectStalePlanApprovalReceipts,
   conversationHasNotJoined,
+  engineAskMark,
   enterHookWorkflow,
   hookStandsOutside,
   errorMessage,
@@ -2283,6 +2285,25 @@ function pickerReplyToThisQuestion(
   return own.length === 1 ? own[0].reply : null;
 }
 
+// Once every plan is answered, the question keeps the person's replies only
+// while a Request Changes is on record (until next closes it): a correction
+// they make is recorded with their words.
+function keepsReplies(record: PlanApprovalAskRecord): boolean {
+  const answeredAll = record.mode === "ask" &&
+    record.targets.every((target) => record.results?.some((result) => result.unit === target.unit));
+  return !answeredAll || record.results?.some((result) => result.choice === "request-changes") === true;
+}
+
+/** The code plan question is the open step and takes the person's next message as its reply (notePlanApprovalAskReply). */
+export function planApprovalTakesReplies(projectDir: string): boolean {
+  try {
+    const open = currentPlanApprovalAsk(projectDir, "all");
+    return open !== null && keepsReplies(open.record);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The human-turn hook's part while the engine's Plan Approval question is
  * open: keep the person's message, for the conductor to read and record the
@@ -2300,14 +2321,8 @@ export function notePlanApprovalAskReply(
 ): boolean {
   return withAuditLock(projectDir, () => {
     const open = currentPlanApprovalAsk(projectDir, "all");
-    if (open === null) return false;
+    if (open === null || !keepsReplies(open.record)) return false;
     const { record } = open;
-    // Once every plan is answered, the question keeps the person's replies
-    // only while a Request Changes is on record (until next closes it): a
-    // correction they make is recorded with their words.
-    const answeredAll = record.mode === "ask" &&
-      record.targets.every((target) => record.results?.some((result) => result.unit === target.unit));
-    if (answeredAll && !record.results?.some((result) => result.choice === "request-changes")) return false;
     const asked = picker === undefined ? text : pickerReplyToThisQuestion(picker, record, text);
     if (asked === null) return false;
     const reply = asked.trim();
@@ -2581,6 +2596,33 @@ export function openEngineQuestion(projectDir: string): string | null {
     return askedAfter(projectDir, noted.askedAt) || engineAskAnsweredSince(projectDir, marker.ask_type, noted.askedAt)
       ? null
       : marker.ask_type;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The update's question when it was put to `chat` and the message being recorded is that chat's reply to it, else
+ * null: a message sent while it was on screen. Put at the chat's start, the agent asks it in its answer to the chat's
+ * first message after the mark; put by opencode's step, in the turn under way. Commands in between leave it on
+ * screen. Structure only, as openEngineQuestion; which question the message answers is the agent's to read.
+ */
+export function handedEngineQuestion(projectDir: string, chat: string | null | undefined): string | null {
+  const name = updateCommitAskedMark(chat);
+  if (name === null) return null;
+  try {
+    const mark = engineAskMark(projectDir, name);
+    if (mark === null) return null;
+    // No shard yet when this message is the first row this checkout writes.
+    const turns = existsSync(join(projectDir, ...mark.shard.split("/")))
+      ? replyTurnsAfter(projectDir, mark, (block) =>
+        auditBlockField(block, "Event") === "HUMAN_TURN" && auditBlockField(block, "Session") === chat)
+      : [];
+    const atStart = runtimeHarnessName(projectDir) !== "opencode";
+    if (atStart && turns.length === 0) return null;
+    return (atStart ? turns.slice(1) : turns).some((block) => isReplyTurn({ event: "HUMAN_TURN", block }))
+      ? null
+      : UPDATE_COMMIT_ASK;
   } catch {
     return null;
   }

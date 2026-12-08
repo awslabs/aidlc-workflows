@@ -70,6 +70,7 @@ import {
 } from "../../core/tools/aidlc-install-paths.ts";
 import {
   activate,
+  configureProjectPin,
   reserveDispatchedVersion,
   resolvePinnedDispatch,
   windowsShimHelperFor,
@@ -8430,6 +8431,80 @@ describe("t243 release lifecycle", () => {
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // A project pinned to another release than the one running: every hook and
+  // status line run takes the machine lock for a moment to reserve that
+  // release, so the person's own pin change can meet it.
+  function pinnedToNext(prefix: string): { machine: string; project: string; env: NodeJS.ProcessEnv } {
+    const machine = temp(`aidlc-t243-${prefix}-machine-`);
+    const project = temp(`aidlc-t243-${prefix}-project-`);
+    mkdirSync(join(project, ".git"));
+    const env = { AIDLC_INSTALL_ROOT: machine, AIDLC_BIN_DIR: join(machine, "bin") };
+    expect(run(LIFECYCLE, [
+      "update", "--version", AIDLC_VERSION, "--from", fixtureRelease(),
+    ], project, env).status).toBe(0);
+    const pinned = run(INIT, [
+      "config", "--pin", NEXT_VERSION, "--from", fixtureRelease(NEXT_VERSION), "--project-dir", project,
+    ], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    return { machine, project, env };
+  }
+
+  test("an unpin waits for the machine lock a pinned hook holds, then goes through", async () => {
+    const { machine, project, env } = pinnedToNext("unpin-wait");
+    // A lock with a live holder, which the test takes away after a moment,
+    // stands in for a hook's hold.
+    const holder = Bun.spawn([BUN, "-e", "setInterval(() => {}, 1000)"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const lockPath = join(machine, ".aidlc-transaction.lock");
+    try {
+      writeFileSync(lockPath, `${JSON.stringify({ pid: holder.pid, staging: ".aidlc-txn-held" })}\n`);
+      const unpin = runAsync(INIT, ["config", "--unpin", "--project-dir", project], project, env);
+      await Bun.sleep(3_000);
+      rmSync(lockPath, { force: true });
+      const result = await unpin;
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("Removed this project's AI-DLC version pin");
+      expect(result.stdout + result.stderr).not.toContain("is still working in");
+      expect(existsSync(join(project, ".aidlc-version"))).toBe(false);
+    } finally {
+      holder.kill();
+      await holder.exited;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("an unpin that a busy machine lock still refuses says how to carry on", async () => {
+    const { machine, project, env } = pinnedToNext("unpin-busy");
+    // A live process that never lets go stands in for a long holder.
+    const holder = Bun.spawn([BUN, "-e", "setInterval(() => {}, 1000)"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const lockPath = join(machine, ".aidlc-transaction.lock");
+    const saved = { root: process.env.AIDLC_INSTALL_ROOT, bin: process.env.AIDLC_BIN_DIR };
+    try {
+      writeFileSync(lockPath, `${JSON.stringify({ pid: holder.pid, staging: ".aidlc-txn-held" })}\n`);
+      Object.assign(process.env, env);
+      const result = await configureProjectPin(
+        ["config", "--unpin", "--project-dir", project],
+        { waitMs: 300 },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.message).toBe(`another AI-DLC command is still working in ${machine}.`);
+      expect(result.remediation).toBe("wait for it to finish, then run this command again.");
+      expect(readFileSync(join(project, ".aidlc-version"), "utf-8")).toBe(`${NEXT_VERSION}\n`);
+    } finally {
+      if (saved.root === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+      else process.env.AIDLC_INSTALL_ROOT = saved.root;
+      if (saved.bin === undefined) delete process.env.AIDLC_BIN_DIR;
+      else process.env.AIDLC_BIN_DIR = saved.bin;
+      rmSync(lockPath, { force: true });
+      holder.kill();
+      await holder.exited;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a pinned hook checks its release once, after the lock wait or before running unreserved", async () => {
     const release = fixtureRelease();
     const pinnedRelease = fixtureRelease(NEXT_VERSION);
@@ -9149,7 +9224,7 @@ describe("t243 release lifecycle", () => {
     expect(integrity.status).toBe(4);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("a moved project pin fails read-only until its machine records are reconciled", () => {
+  test("a moved project pinned to the release running runs where it is, and only config changes its machine records", () => {
     const release = fixtureRelease();
     const machine = temp("aidlc-t240-moved-machine-");
     const bin = join(machine, "bin");
@@ -9175,15 +9250,15 @@ describe("t243 release lifecycle", () => {
       readFileSync(join(machine, "pins.json"), "utf-8"),
     ) as Record<string, string>;
     expect(oldPins[oldProject]).toBe(AIDLC_VERSION);
+    const registry = readFileSync(join(machine, "pins.json"), "utf-8");
+    const marker = readFileSync(projectPinTargetPath(newProject), "utf-8");
+    // The pin names the release running here, so it chooses nothing: the
+    // moved project runs as it is, and nothing of the machine's is written.
     const status = run(DISPATCHER, ["--status", "--project-dir", newProject], newProject, env);
-    expect(status.status).toBe(1);
-    expect(status.stderr).toContain(
-      `this project's ${AIDLC_VERSION} pin is not registered on this machine`,
-    );
-    expect(status.stderr).toContain(`aidlc config --pin ${AIDLC_VERSION}`);
-    expect(
-      JSON.parse(readFileSync(join(machine, "pins.json"), "utf-8")),
-    ).toEqual(oldPins);
+    expect(status.status, status.stdout + status.stderr).toBe(0);
+    expect(status.stderr).not.toContain("pin is not registered");
+    expect(readFileSync(join(machine, "pins.json"), "utf-8")).toBe(registry);
+    expect(readFileSync(projectPinTargetPath(newProject), "utf-8")).toBe(marker);
 
     const reconciled = run(INIT, [
       "config", "--pin", AIDLC_VERSION, "--project-dir", newProject,
@@ -9197,6 +9272,43 @@ describe("t243 release lifecycle", () => {
     ) as Record<string, string>;
     expect(pins[newProject]).toBe(AIDLC_VERSION);
     expect(pins[oldProject]).toBe(AIDLC_VERSION);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a fresh clone pinned to the release running runs its hooks, and nothing is registered", () => {
+    const release = fixtureRelease();
+    const machine = temp("aidlc-t243-running-pin-machine-");
+    const project = temp("aidlc-t243-running-pin-project-");
+    mkdirSync(join(project, ".git"));
+    const env = { AIDLC_INSTALL_ROOT: machine, AIDLC_BIN_DIR: join(machine, "bin") };
+    expect(run(LIFECYCLE, [
+      "update", "--version", AIDLC_VERSION, "--from", release,
+    ], project, env).status).toBe(0);
+    expect(run(LIFECYCLE, [
+      "versions", "install", NEXT_VERSION, "--from", fixtureReleaseBytes(NEXT_VERSION),
+    ], project, env).status).toBe(0);
+    const registryPath = join(machine, "pins.json");
+    const registry = (): string | null => existsSync(registryPath) ? readFileSync(registryPath, "utf-8") : null;
+    const before = registry();
+    const hookEnv = { ...env, AIDLC_PROJECT_DIR: project };
+
+    // A teammate's pin to the release this computer already runs: a pull
+    // brings it, and the hooks run with no command of the person's.
+    writeFileSync(join(project, ".aidlc-version"), `${AIDLC_VERSION}\n`);
+    const running = run(DISPATCHER, ["engine", "hook", "fold-usage"], project, hookEnv);
+    expect(running.status, running.stdout + running.stderr).toBe(0);
+    expect(running.stderr).not.toContain("pin is not registered");
+    expect(running.stderr).not.toContain("pin target is invalid");
+    expect(registry()).toBe(before);
+    expect(existsSync(projectPinTargetPath(project))).toBe(false);
+
+    // A pin to any other release, installed here or not, still waits for the
+    // person's own `config --pin`.
+    writeFileSync(join(project, ".aidlc-version"), `${NEXT_VERSION}\n`);
+    const other = run(DISPATCHER, ["engine", "hook", "fold-usage"], project, hookEnv);
+    expect(other.status, other.stdout + other.stderr).toBe(1);
+    expect(other.stderr).toContain(`this project's ${NEXT_VERSION} pin is not registered on this machine`);
+    expect(other.stderr).toContain(`aidlc config --pin ${NEXT_VERSION}`);
+    expect(registry()).toBe(before);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
