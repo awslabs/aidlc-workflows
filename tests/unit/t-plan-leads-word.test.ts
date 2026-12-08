@@ -983,6 +983,48 @@ describe("the walking skeleton's code", () => {
     expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
     git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
     expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // Each side is read in one git call for every 8,000 characters of paths: a folder claimed with its slash and a
+    // file in it claimed too, names a shell or a pattern would read as more than text, and a second call's paths give
+    // the answer they give read one file at a time.
+    // The accented name is built from its code points, so this file keeps to keyboard characters.
+    const accented = `src/unicod${String.fromCharCode(0xe9)}-na${String.fromCharCode(0xef)}ve.ts`;
+    const odd = ["src/with space [id] {brace} #hash +plus 'quote'.ts", accented, "src/-leading-dash.ts"];
+    const many = Array.from({ length: 130 }, (_, n) => `lib/batch/a-long-file-name-to-fill-the-command-line-of-the-call-${String(n).padStart(3, "0")}.ts`);
+    mkdirSync(join(home.dir, "lib", "batch"), { recursive: true });
+    for (const path of [...odd, ...many]) writeFileSync(join(home.dir, path), `export const at = ${JSON.stringify(path)};\n`);
+    const writes = [{ path: "src/" }, { path: "src/skeleton.ts" }, ...[...odd, ...many].map((path) => ({ path }))];
+    writeFileSync(manifest, `${JSON.stringify({ stage: "code-generation", unit: "skeleton", version: 1, writes }, null, 2)}\n`);
+    const commit = (message: string): void => {
+      git(home.dir, ["add", "-A"]);
+      git(home.dir, ["commit", "-q", "-m", message]);
+    };
+    commit("more of the skeleton");
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // The folder is compared whole: a file in it that no claim names, committed here and not on main, holds it back.
+    writeFileSync(join(home.dir, "src", "unnamed.ts"), "export const unnamed = 1;\n");
+    commit("a file in the skeleton's folder");
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // The second call's last file, changed here and not on main, holds it back.
+    writeFileSync(join(home.dir, many[many.length - 1]), "export const at = 2;\n");
+    commit("the last file changed");
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // A path the one call does not list (as a name spelled other than the tree spells it, or every path of a call
+    // that fails) is read the old way, one git rev-parse each, and answers as it did: a git that reads a name ending
+    // in -g and a commit's short id as that commit, where no committed file has the name, finds it, and git ls-tree
+    // lists nothing.
+    const named = `docs/notes-g${git(home.dir, ["rev-parse", "--short=7", "HEAD"])}`;
+    mkdirSync(join(home.dir, "docs"), { recursive: true });
+    writeFileSync(join(home.dir, named), "notes\n");
+    writeFileSync(manifest, `${JSON.stringify({ stage: "code-generation", unit: "skeleton", version: 1, writes: [...writes, { path: named }] }, null, 2)}\n`);
+    const oldRead = (at: string): string => spawnSync("git", ["rev-parse", "--verify", "--quiet", `${at}:${named}`], { cwd: home.dir, encoding: "utf-8", env: GIT_ENV }).stdout.trim();
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(oldRead("HEAD") !== "" && oldRead("refs/remotes/origin/main") === oldRead("HEAD"));
   });
 });
 

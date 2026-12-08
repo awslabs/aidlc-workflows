@@ -15992,7 +15992,10 @@ function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, Uni
 // own repository here (no code of it waits to go there), or every file it
 // wrote there is on the share's branch as it is here, read after a quiet
 // fetch of that branch. A pull request still open has it on its own branch only.
-export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
+// `asRead`: the share's branch as this clone last fetched it, with no fetch; for
+// a Unit that wrote files here, true only where at least one of them is here
+// to compare.
+export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false): boolean {
   const manifest = readUnitSourceManifest(pd, "code-generation", skeleton);
   const paths = manifest.ok ? unitWriteTargets(pd, manifest.manifest.writes).get(".")?.paths ?? [] : [];
   if (paths.length === 0) return true;
@@ -16001,11 +16004,52 @@ export function skeletonCodeInMain(pd: string, skeleton: string): boolean {
   // Its files changed here and in no commit are not in main as they are here. Once the plan says it done, a
   // change to them is later work.
   if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
-  quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
-  const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
+  if (!asRead) quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
+  const head = objectsAt(pd, "HEAD", paths);
+  const there = objectsAt(pd, `refs/remotes/${target.remote}/${target.branch}`, paths);
   // A file it wrote that a later commit here removed or renamed holds nothing back.
-  return paths.filter((path) => blob("HEAD", path) !== "" || existsSync(join(pd, path)))
-    .every((path) => blob("HEAD", path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === blob("HEAD", path));
+  const here = paths.filter((path) => existsSync(join(pd, path)) || head(path) !== "");
+  return (!asRead || here.length > 0) && here.every((path) => head(path) !== "" && there(path) === head(path));
+}
+
+// The object each of `paths` names at `at` (a commit or ref), "" for none: the same answer on every stock case as
+// `git rev-parse <at>:<path>`, read in one git ls-tree (-z, each path as typed) for up to 8,000 characters of paths,
+// so a command line stays inside what Windows takes (about 32,000) and a step whose files are all on both sides makes
+// two git calls for a Unit of any usual size, where on Windows each call costs tens of milliseconds. A path that call
+// does not list (a file not on that side yet, or one a later commit removed), or every path of a call that fails, is
+// read the old way, file by file and only when asked, so what the one call cannot read (a pathspec setting in the
+// person's environment, a name spelled other than the tree spells it, a name Windows reads as a drive) answers as it
+// did.
+function objectsAt(pd: string, at: string, paths: readonly string[]): (path: string) => string {
+  // A folder claim ("lib/") is the folder itself, as rev-parse reads it: named without its slash, and -t lists a
+  // folder's own entry also where another path goes inside it.
+  const asListed = (path: string): string => path.replace(/\/+$/, "");
+  const batches: string[][] = [];
+  let size = Number.POSITIVE_INFINITY;
+  for (const path of paths.map(asListed)) {
+    if (size + path.length > 8000) {
+      batches.push([]);
+      size = 0;
+    }
+    batches[batches.length - 1].push(path);
+    size += path.length + 1;
+  }
+  const found = new Map<string, string>();
+  for (const batch of batches) {
+    const listed = git(pd, ["--literal-pathspecs", "ls-tree", "-z", "-t", "--full-tree", at, "--", ...batch]);
+    for (const entry of listed.ok ? listed.stdout.split("\0") : []) {
+      const tab = entry.indexOf("\t");
+      const oid = tab < 0 ? undefined : entry.slice(0, tab).split(" ")[2];
+      if (oid) found.set(entry.slice(tab + 1), oid);
+    }
+  }
+  const askedOldWay = new Map<string, string>();
+  return (path) => {
+    const oid = found.get(asListed(path));
+    if (oid !== undefined) return oid;
+    if (!askedOldWay.has(path)) askedOldWay.set(path, git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim());
+    return askedOldWay.get(path) ?? "";
+  };
 }
 
 // The Units built here, in work on the workspace's own repository, that the
@@ -16041,6 +16085,28 @@ export function leadsOwnDoneNow(projectDir: string): void {
     });
   } catch {
     // Not written: the next step tries again.
+  }
+}
+
+// The lead's end-step line for the Units built at the lead's project with code in
+// this repository, once the plan is closed, every one of them is done on it, and
+// this checkout is on the branch the work merges into with their files as this
+// clone last read that branch: "<units> is|are in <branch>, the branch you're
+// on." Null otherwise, in a teammate's clone, or where a fact does not read.
+export function builtHereInBranchLine(projectDir: string): string | null {
+  // A read-only probe drops the step's narration: nothing to read for it.
+  if (isReadOnlyEngineProbe()) return null;
+  try {
+    const pd = resolveProjectDir(projectDir);
+    const { units } = builtHereCode(pd);
+    if (units.length === 0 || planMadeElsewhere(pd)) return null;
+    if (keptPlanClosed(pd, activeIdentity(pd).intentId8)?.closed !== true || builtHereNotDone(pd).length > 0) return null;
+    const target = shareTarget(pd);
+    const on = git(pd, ["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout.trim();
+    if (target === null || on !== target.branch || !units.every((unit) => skeletonCodeInMain(pd, unit, true))) return null;
+    return `${joinNames(units)} ${units.length === 1 ? "is" : "are"} in ${target.branch}, the branch you're on.`;
+  } catch {
+    return null;
   }
 }
 
