@@ -1048,6 +1048,7 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
       const asked = modeQuestions(p).length;
       const r = takeBack(p, named ? standing : null, SUMMARY_ON, "Chat");
       expect(r.status, r.out).toBe(0);
+      expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Chat");
       expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(standing);
       expect(modeQuestions(p)).toHaveLength(asked);
       expect(resolveStageAnswerMode(p).mode).toBe("recommended");
@@ -1070,7 +1071,8 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
   // The way is taken back only from their own "Use your recommendations". With
   // another way of theirs recorded, or with only a teammate's "Use your
   // recommendations", a way's label on their message at the gate is refused as
-  // an approval, as it is with none recorded (the gate case above).
+  // an approval, as it is with none recorded ("at the stage's approval gate the one
+  // hand-off command records the way; other answers are refused as before").
   test("at the approval gate, a way's label on their message is still refused as an approval when their own Use your recommendations is not in effect", () => {
     // Another way of theirs: Chat, recorded at the mode question on their words.
     const own = project();

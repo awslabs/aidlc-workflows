@@ -22,10 +22,12 @@ import { quoteCommandArgument } from "../../dist/claude/.claude/tools/aidlc-runt
 import {
   auditBlockField,
   checkSummaryConfirmationEvidence,
+  formatGuardPolicy,
   isSummaryConfirmationChoice,
   isSummaryConfirmationOptions,
   loadStageGraphAll,
   readAuditShardEvents,
+  setGuardPolicyLine,
   summaryConfirmationCommands,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
@@ -329,13 +331,13 @@ describe("t-summary-confirmation-plain-form: the plain form is refused where it 
     expect(rows(proj, "QUESTION_ANSWERED")).toHaveLength(0);
   });
 
-  // Under Change Control relaxed the gate carries on over questions changed
-  // since their confirmation, with a notice; an answer then is still led to the
+  // Under Guard Policy relaxed the gate carries on over questions changed since
+  // their confirmation, with a notice; an answer then is still led to the
   // checkpoint form.
   test("after the summary is confirmed, an answer is still led to the checkpoint form once the questions changed", () => {
     const { proj, questions } = project();
     const state = seededStateFile(proj);
-    writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \*\*Change Control\*\*: .*$/m, "- **Change Control**: relaxed"));
+    writeFileSync(state, setGuardPolicyLine(readFileSync(state, "utf-8"), formatGuardPolicy("relaxed", "you")));
     confirmedSummary(proj, questions);
     writeFileSync(questions, readFileSync(questions, "utf-8").replace("- Keep the login flow.", "- Keep the login and logout flow."));
     const result = run(["answer", "--stage", STAGE, "--details", "Keep the login flow as it is"], proj);
