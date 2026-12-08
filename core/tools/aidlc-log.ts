@@ -1141,7 +1141,8 @@ function refusePlainSummaryConfirmation(flags: Record<string, string>, verb: "de
   // The summary's question stays the stage's latest one after it is answered.
   // Once the gate's own check holds the person's confirmation for the questions
   // file as it stands, an answer that names neither summary choice is another
-  // question's; one that names a choice is led on as before.
+  // question's; one that names a choice is led on as before, and so is any
+  // answer in an isolated run, whose check binds its own run.
   if (verb === "answer" && flags.single === undefined && summaryReply === null &&
     !isSummaryConfirmationChoice(flags.details)) {
     const held = checkSummaryConfirmationEvidence(pd, stage, { stateContent: content, unit: flags.unit, confirmationOnly: true });
@@ -2550,13 +2551,14 @@ function handleAnswer(args: string[]): void {
     } else if (flags.single !== "true" && instruction !== undefined && flags.message !== undefined && !laterStages) {
       // Their own "Use your recommendations" taken back with the one command
       // stage-protocol.md names for a new way: one of the three ways by its
-      // label, on instruction, naming the message that said so, with no
+      // label, on instruction, naming the new message that said so, with no
       // question open in the way's scope. A stage's own answers on that way
-      // name no message, so they never come here.
+      // name no message, or the one it was recorded on, so they never come here.
       const way = OFFERED_ANSWER_MODES.find((mode) => ANSWER_MODE_LABELS[mode].toLowerCase() === reply.trim().toLowerCase());
       const wayPd = resolveActiveProjectDir(projectDir, flags.stage);
-      if (way !== undefined && questionOpenForWay(wayPd, flags.stage, flags.unit) === null &&
-        recommendedAnswerSetting(wayPd) !== null) {
+      const setting = way === undefined ? null : recommendedAnswerSetting(wayPd);
+      if (way !== undefined && setting !== null && setting.message !== flags.message &&
+        questionOpenForWay(wayPd, flags.stage, flags.unit) === null) {
         modeAnswer = true;
         flags.details = ANSWER_MODE_LABELS[way];
         wayUnasked = true;
