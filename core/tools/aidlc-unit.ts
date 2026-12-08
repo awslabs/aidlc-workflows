@@ -15992,8 +15992,9 @@ function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, Uni
 // own repository here (no code of it waits to go there), or every file it
 // wrote there is on the share's branch as it is here, read after a quiet
 // fetch of that branch. A pull request still open has it on its own branch only.
-// `asRead`: the share's branch as this clone last fetched it, with no fetch, and
-// true only where at least one of its files is here to compare.
+// `asRead`: the share's branch as this clone last fetched it, with no fetch; for
+// a Unit that wrote files here, true only where at least one of them is here
+// to compare.
 export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false): boolean {
   const manifest = readUnitSourceManifest(pd, "code-generation", skeleton);
   const paths = manifest.ok ? unitWriteTargets(pd, manifest.manifest.writes).get(".")?.paths ?? [] : [];
@@ -16005,10 +16006,11 @@ export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false)
   if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
   if (!asRead) quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
   const blob = (at: string, path: string): string => git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim();
+  const atHead = new Map(paths.map((path) => [path, blob("HEAD", path)]));
   // A file it wrote that a later commit here removed or renamed holds nothing back.
-  const here = paths.filter((path) => blob("HEAD", path) !== "" || existsSync(join(pd, path)));
+  const here = paths.filter((path) => atHead.get(path) !== "" || existsSync(join(pd, path)));
   return (!asRead || here.length > 0) &&
-    here.every((path) => blob("HEAD", path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === blob("HEAD", path));
+    here.every((path) => atHead.get(path) !== "" && blob(`refs/remotes/${target.remote}/${target.branch}`, path) === atHead.get(path));
 }
 
 // The Units built here, in work on the workspace's own repository, that the
@@ -16053,6 +16055,8 @@ export function leadsOwnDoneNow(projectDir: string): void {
 // clone last read that branch: "<units> is|are in <branch>, the branch you're
 // on." Null otherwise, in a teammate's clone, or where a fact does not read.
 export function builtHereInBranchLine(projectDir: string): string | null {
+  // A read-only probe drops the step's narration: nothing to read for it.
+  if (isReadOnlyEngineProbe()) return null;
   try {
     const pd = resolveProjectDir(projectDir);
     const { units } = builtHereCode(pd);

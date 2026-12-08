@@ -5,6 +5,8 @@
 // file of it changed here and in no commit holds it back until the plan says it
 // done), and the lead's next step says it done on the plan, after the work's
 // end too, whatever else is held. The lead is asked once to commit and push it.
+// Once the plan is closed and the Unit is in the branch the work merges into, as
+// the lead's checkout has it, the end of the work says so after its own line.
 // These cases are a file of their own, apart from t-unit-board.test.ts: on
 // Windows they take about an hour, and the two together ran past the CI's
 // per-file ceiling.
@@ -296,12 +298,12 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
   const D = String.fromCharCode(0x2014);
   const OPERATION = ["deployment-pipeline", "environment-provisioning", "deployment-execution", "observability-setup", "incident-response",
     "performance-validation", "feedback-optimization"];
-  // `tracked`: refunds's two files are in main before it is built, so its build edits files git tracks, and the
-  // edit is left on disk, staged, or committed here and not pushed.
   // The work's record with the stages after Build and Test skipped, so a walk reaches the work's end.
   const endsAfterBuildAndTest = (): string => homeState()
     .replace(/^- \[ \] (nfr-requirements|nfr-design|infrastructure-design) (\S+) EXECUTE$/gm, "- [ ] $1 $2 SKIP")
     .replace(/^(- \[ \] build-and-test .*)$/m, `$1\n- [ ] ci-pipeline ${D} SKIP\n\n### OPERATION PHASE\n${OPERATION.map((stage) => `- [ ] ${stage} ${D} SKIP`).join("\n")}`);
+  // `tracked`: refunds's two files are in main before it is built, so its build edits files git tracks, and the
+  // edit is left on disk, staged, or committed here and not pushed.
   function builtHereAlone(to: "build-and-test" | "end", tracked?: "edited" | "staged" | "committed"):
     { home: ReturnType<typeof makeHome>; agent: AgentStandIn; last: Directive; goOn: () => void } {
     const home = makeHome({ repos: {}, dependencies: ALONE, state: endsAfterBuildAndTest() });
@@ -380,7 +382,10 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
   test("pushed before Build and Test with nothing held elsewhere: the plan closes with it done, and the end says it is in main, the branch they are on, only once the plan says closed", () => {
     const { home, agent, last, goOn } = builtHereAlone("build-and-test");
     pushMain(home);
-    // The plan's repository takes no plan write at first: the work ends with the plan not closed yet.
+    // The lead's next step writes refunds done; then the plan's repository takes no plan write: the work ends with
+    // it done and the plan not closed yet.
+    next(home.dir);
+    expect(planWord(home)?.done).toBe(true);
     const refuse = join(home.remote, "hooks", "pre-receive");
     writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/aidlc/plans/*) echo 'plans are closed today' >&2; exit 1;; esac; done\nexit 0\n");
     chmodSync(refuse, 0o755);
@@ -409,6 +414,14 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     const before = next(home.dir);
     expect(before.narration).toBe(END);
     pushMain(home);
+    // The plan's repository takes no plan write at first: refunds is in main, and not done on the plan yet.
+    const refuse = join(home.remote, "hooks", "pre-receive");
+    writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/aidlc/plans/*) echo 'plans are closed today' >&2; exit 1;; esac; done\nexit 0\n");
+    chmodSync(refuse, 0o755);
+    const held = next(home.dir);
+    expect(planWord(home)?.done).toBeUndefined();
+    expect(JSON.stringify(held), JSON.stringify(held).slice(0, 900)).not.toContain(IN_MAIN);
+    writeFileSync(refuse, "#!/bin/sh\nexit 0\n");
     const after = next(home.dir);
     expect(planWord(home)?.done).toBe(true);
     expect(planClosed(home)).toEqual(closed);
