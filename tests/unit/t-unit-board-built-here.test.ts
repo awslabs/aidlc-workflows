@@ -16,7 +16,7 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { clearEngineAskMark } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { teamHandoverMarkName } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
-import { fixtureIntentId8, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
+import { fixtureIntentId8, REPO_ROOT, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript } from "../harness/scope-run.ts";
 import { builtHere } from "../harness/own-repo-teams.ts";
@@ -58,12 +58,13 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
     "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
   const OFFER = "refunds is built on your computer but is not in main yet, so nobody can start reporting.";
-  // `before` runs once the plan is shared, before the Unit is assigned here; `dependencies` replaces UNITS.
+  // `before` runs once the plan is shared, before the Unit is assigned here; `dependencies` replaces UNITS and
+  // `state` the work's record. `toEnd` lets the walk go on to the work's end.
   function builtHereAfterShare(
     here = "refunds",
-    options: { dependencies?: string; before?: (home: ReturnType<typeof makeHome>) => void } = {},
-  ): { home: ReturnType<typeof makeHome>; last: Directive } {
-    const home = makeHome({ repos: {}, dependencies: options.dependencies ?? UNITS });
+    options: { dependencies?: string; state?: string; before?: (home: ReturnType<typeof makeHome>) => void } = {},
+  ): { home: ReturnType<typeof makeHome>; last: Directive; agent: AgentStandIn; person: PersonScript; toEnd: () => void } {
+    const home = makeHome({ repos: {}, dependencies: options.dependencies ?? UNITS, ...(options.state === undefined ? {} : { state: options.state }) });
     expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
     const path = seededStateFile(home.dir);
     const state = readFileSync(path, "utf-8");
@@ -80,11 +81,13 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     const host = hostFor("claude", home.dir, GIT_ENV);
     const person = new PersonScript(host);
     let last: Directive | undefined;
+    let toEnd = false;
     const agent = new AgentStandIn(host, person, {
       units: ["refunds", "checkout-ui", "reporting"],
       codeRepo: () => undefined,
       until: (d: Directive) => {
         last = d;
+        if (toEnd) return d.kind === "done";
         return (d.kind === "print" && d.board_note !== undefined) ||
           (d.kind === "ask" && (String(d.question).startsWith(OFFER) || / built on your computer but /.test(String(d.question)) ||
             / does not have .* yet\. Bring it up to date /.test(String(d.question))));
@@ -93,7 +96,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     host.sessionStart("startup");
     person.say("/aidlc");
     agent.drive(agent.next());
-    return { home, last: last! };
+    return { home, last: last!, agent, person, toEnd: () => { toEnd = true; } };
   }
   const planWord = (home: ReturnType<typeof makeHome>): Record<string, unknown> | undefined =>
     (JSON.parse(git(home.remote, ["show", `refs/aidlc/plans/${fixtureIntentId8(home.dir)}:plan.json`])) as {
@@ -157,14 +160,23 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(String(next(home.dir).question ?? "")).not.toStartWith(CHECKOUT_UI);
   });
 
-  test("with two Units the lead keeps here and nothing waiting on either, the question comes once, after the second", () => {
-    const { home, last } = builtHereAfterShare("refunds,checkout-ui", { dependencies: TWO });
+  test("with two Units the lead keeps here and nothing waiting on either, the question comes once, after the second, and once both are pushed straight to main the work's end names both in the branch they are on", () => {
+    const { home, last, agent, toEnd } = builtHereAfterShare("refunds,checkout-ui", { dependencies: TWO, state: endsAfterBuildAndTest() });
     expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
     expect(String(last.question)).toStartWith("refunds and checkout-ui are built on your computer but are not in main yet. Do you want me to commit their ");
     expect(labels(last)).toEqual(["Not now", "Push refunds and checkout-ui straight to main", "Push refunds and checkout-ui to their own branch for a pull request"]);
     const board = run(ORCH, ["team-board"], home.dir).out;
     expect(board).toContain("- refunds, here: built, but not in main yet");
     expect(board).toContain("- checkout-ui, here: built, but not in main yet");
+    // The lead's pick, "Push refunds and checkout-ui straight to main": its command, as the agent runs it, then on to the end.
+    toEnd();
+    const straight = (last.choices as Array<{ label: string; command?: string }>)
+      .find((choice) => choice.label.startsWith("Push refunds and checkout-ui straight to main"));
+    const pushed = spawnSync("bash", ["-c", bashLine(straight!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(pushed.status, `${pushed.stdout}${pushed.stderr}`).toBe(0);
+    const end = agent.drive(agent.next());
+    expect([end.kind, end.narration], JSON.stringify(end).slice(0, 900))
+      .toEqual(["done", `${END} refunds and checkout-ui are in main, the branch you're on.`]);
   });
 
   test("with a teammate's Unit merged at origin first, the question offers its own branch only", () => {
@@ -286,12 +298,13 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     "performance-validation", "feedback-optimization"];
   // `tracked`: refunds's two files are in main before it is built, so its build edits files git tracks, and the
   // edit is left on disk, staged, or committed here and not pushed.
+  // The work's record with the stages after Build and Test skipped, so a walk reaches the work's end.
+  const endsAfterBuildAndTest = (): string => homeState()
+    .replace(/^- \[ \] (nfr-requirements|nfr-design|infrastructure-design) (\S+) EXECUTE$/gm, "- [ ] $1 $2 SKIP")
+    .replace(/^(- \[ \] build-and-test .*)$/m, `$1\n- [ ] ci-pipeline ${D} SKIP\n\n### OPERATION PHASE\n${OPERATION.map((stage) => `- [ ] ${stage} ${D} SKIP`).join("\n")}`);
   function builtHereAlone(to: "build-and-test" | "end", tracked?: "edited" | "staged" | "committed"):
     { home: ReturnType<typeof makeHome>; agent: AgentStandIn; last: Directive; goOn: () => void } {
-    const state = homeState()
-      .replace(/^- \[ \] (nfr-requirements|nfr-design|infrastructure-design) (\S+) EXECUTE$/gm, "- [ ] $1 $2 SKIP")
-      .replace(/^(- \[ \] build-and-test .*)$/m, `$1\n- [ ] ci-pipeline ${D} SKIP\n\n### OPERATION PHASE\n${OPERATION.map((stage) => `- [ ] ${stage} ${D} SKIP`).join("\n")}`);
-    const home = makeHome({ repos: {}, dependencies: ALONE, state });
+    const home = makeHome({ repos: {}, dependencies: ALONE, state: endsAfterBuildAndTest() });
     expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
     const path = seededStateFile(home.dir);
     const seeded = readFileSync(path, "utf-8");
@@ -344,6 +357,8 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     git(home.dir, ["push", "-q", "origin", "main"]);
     expect(git(home.remote, ["show", "refs/heads/main:src/refunds.ts"])).toBe(readFileSync(join(home.dir, "src", "refunds.ts"), "utf-8").trim());
   }
+  const END = "That is everything on the plan. Your work is finished and written up.";
+  const IN_MAIN = "refunds is in main, the branch you're on.";
   const planClosed = (home: ReturnType<typeof makeHome>): unknown =>
     (JSON.parse(git(home.remote, ["show", `refs/aidlc/plans/${fixtureIntentId8(home.dir)}:plan.json`])) as { closed?: unknown }).closed;
   const noticesOf = (step: Directive): unknown => step.change_notices ?? [];
@@ -362,31 +377,70 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     expect(planWord(home)?.done).toBeUndefined();
   });
 
-  test("pushed before Build and Test with nothing held elsewhere: the plan closes with it done", () => {
+  test("pushed before Build and Test with nothing held elsewhere: the plan closes with it done, and the end says it is in main, the branch they are on, only once the plan says closed", () => {
     const { home, agent, last, goOn } = builtHereAlone("build-and-test");
     pushMain(home);
+    // The plan's repository takes no plan write at first: the work ends with the plan not closed yet.
+    const refuse = join(home.remote, "hooks", "pre-receive");
+    writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/aidlc/plans/*) echo 'plans are closed today' >&2; exit 1;; esac; done\nexit 0\n");
+    chmodSync(refuse, 0o755);
     goOn();
-    const end = agent.drive(last);
-    expect(end.kind, JSON.stringify(end).slice(0, 600)).toBe("done");
+    const ended = agent.drive(last);
+    expect(ended.kind, JSON.stringify(ended).slice(0, 600)).toBe("done");
+    expect(planClosed(home)).toBeUndefined();
+    expect(JSON.stringify(ended)).not.toContain(IN_MAIN);
+    writeFileSync(refuse, "#!/bin/sh\nexit 0\n");
+    const end = next(home.dir);
+    expect([end.kind, end.narration], JSON.stringify(end).slice(0, 900)).toEqual(["done", `${END} ${IN_MAIN}`]);
     expect(planClosed(home)).toBeDefined();
     expect(planWord(home)?.done).toBe(true);
     expect(teamBoard(home.dir)).toContain("- refunds, here: done\n");
   });
 
-  test("pushed after the work finished and the plan closed: the lead's next step says it done on the plan, the plan stays closed, and the step's words are as before", () => {
+  // On this one walk the end says the Unit is in the branch only while every part of that is so: not before its code
+  // reaches main, not on another branch or a detached checkout, not while main here has a commit of it the remote
+  // lacks, not once its files are gone from here; never to a teammate, nor on the board or in status.
+  test("pushed after the work finished and the plan closed: the lead's next step says it done on the plan, the plan stays closed, and the end says it is in main, the branch they are on, only while their checkout has it there", () => {
     const { home, last } = builtHereAlone("end");
     expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("done");
     const closed = planClosed(home);
     expect(closed).toBeDefined();
     expect(planWord(home)?.done).toBeUndefined();
     const before = next(home.dir);
+    expect(before.narration).toBe(END);
     pushMain(home);
     const after = next(home.dir);
     expect(planWord(home)?.done).toBe(true);
     expect(planClosed(home)).toEqual(closed);
-    expect(after.narration).toBe(before.narration);
+    expect(after.narration).toBe(`${END} ${IN_MAIN}`);
     expect(noticesOf(after as Directive)).toEqual(noticesOf(before as Directive));
+    expect(next(home.dir).narration).toBe(`${END} ${IN_MAIN}`);
     expect(teamBoard(home.dir)).toContain("- refunds, here: done\n");
+    const endHere = (): string => JSON.stringify(next(home.dir));
+    git(home.dir, ["switch", "-q", "-c", "lead-notes"]);
+    expect(endHere()).not.toContain(IN_MAIN);
+    git(home.dir, ["switch", "-q", "--detach", "main"]);
+    expect(endHere()).not.toContain(IN_MAIN);
+    git(home.dir, ["switch", "-q", "main"]);
+    expect(next(home.dir).narration).toBe(`${END} ${IN_MAIN}`);
+    writeFileSync(join(home.dir, "src", "refunds.ts"), "export const refunds = (): number => 1;\n");
+    git(home.dir, ["commit", "-q", "-am", "refunds, later"]);
+    expect(endHere()).not.toContain(IN_MAIN);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(next(home.dir).narration).toBe(`${END} ${IN_MAIN}`);
+    const cara = cloneOf(home.remote, "cara");
+    const asCara = { ...ENV, AIDLC_SESSION_OVERRIDE: "cara" };
+    expect(JSON.stringify(next(cara, asCara))).not.toContain("the branch you're on");
+    expect(JSON.stringify(next(cara, asCara, ["--units"]))).not.toContain("the branch you're on");
+    const status = run(join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc.ts"), ["engine", "status"], home.dir);
+    expect(`${teamBoard(home.dir)}${status.out}`).not.toContain("the branch you're on");
+    // Every file refunds wrote, as its Code Generation record lists them, removed here.
+    const manifest = JSON.parse(readFileSync(join(seededRecordDir(home.dir), "construction", "refunds", "code-generation", "source-manifest.json"), "utf-8")) as
+      { writes: Array<{ path: string }> };
+    git(home.dir, ["rm", "-q", "--", ...manifest.writes.map((write) => write.path)]);
+    git(home.dir, ["commit", "-q", "-m", "refunds removed"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(endHere()).not.toContain(IN_MAIN);
   });
 
   for (const tracked of ["edited", "staged", "committed"] as const) {
