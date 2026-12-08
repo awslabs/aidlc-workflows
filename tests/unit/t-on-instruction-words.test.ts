@@ -17,10 +17,11 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFile
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
-  auditBlockField, formatGuardPolicy, readAuditShardEvents, resolveStageAnswerMode, setGuardPolicyLine,
+  auditBlockField, formatGuardPolicy, pendingPersonLines, readAuditShardEvents, resolveStageAnswerMode, setGuardPolicyLine,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { answerModeNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { addPendingPersonLines, pendingPersonLinesPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { listMessages, readMessage, saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { cleanupTestProject, createTestProject, seededRecordDir, seedStateFile } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
@@ -558,7 +559,7 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(note).toContain(`--details 'Use your recommendations' --later-stages --on-instruction --message ${id}`);
     const recorded = chooseForMe(p, id);
     expect(recorded.status, recorded.out).toBe(0);
-    expect(said(recorded.out).agent_note ?? "").toContain("I'll do the same at the later stages");
+    expect(said(recorded.out).agent_note ?? "").toContain('Then say, in one line: "I picked: <question: choice; ...>."');
     askQuestions(p);
     typed(p, "pick for me again");
     const again = leftToAgent(p, ["--message", latestId(p)]);
@@ -1124,5 +1125,157 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(answers(p)).toHaveLength(before);
     expect(modeQuestions(p)).toHaveLength(asked);
     expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+  });
+
+  // The line the agent owes the person once it has chosen their answers on
+  // their way, recorded at the mode question, rides the reply of the command
+  // that records those answers, where its count and picks are there to fill. A
+  // live run on opencode met it handed ahead of that command, and the person
+  // never read it. A way recorded with the one command keeps it on its own
+  // receipt: no answers command need follow it there.
+  const FIRST_LINE = "You left <Stage>'s <N> questions to me, so I chose the recommended answers: " +
+    "<question: choice; ...>. I'll do the same at the later stages and tell you what I picked each time. Say if you " +
+    "want any of them changed, or if you'd rather answer the later ones yourself.";
+  // Where AI-DLC's own line is kept for the person, the agent says only its picks.
+  const PICKS_LINE = "I picked: <question: choice; ...>.";
+  const chosenOnTheirWay = (p: string) => leftToAgent(p, []);
+  const theWay = (p: string, id: string) => log(p, ["answer", "--stage", STAGE, "--details", "Use your recommendations",
+    "--later-stages", "--on-instruction", "--message", id]);
+
+  test("recorded at the mode question, the line to say comes with this stage's answers, not before them", () => {
+    const p = project();
+    typed(p, STANDING);
+    const way = chooseForMe(p, latestId(p));
+    expect(way.status, way.out).toBe(0);
+    const first = said(way.out).agent_note ?? "";
+    expect(first).toContain("Recorded: Use your recommendations");
+    expect(first).toContain("--on-instruction`: its reply gives you the line to say.");
+    expect(first).not.toContain("I'll do the same at the later stages");
+    const chosen = chosenOnTheirWay(p);
+    expect(chosen.status, chosen.out).toBe(0);
+    expect(said(chosen.out).agent_note).toBe(`Say, in one line: "${PICKS_LINE}"`);
+    const again = chosenOnTheirWay(p);
+    expect(again.status, again.out).toBe(0);
+    expect(said(again.out).agent_note).toBeUndefined();
+  });
+
+  test("the hand-off's own order: the line comes with the way, and the answers after it carry none", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    const way = theWay(p, id);
+    expect(way.status, way.out).toBe(0);
+    expect(said(way.out).agent_note ?? "").toContain(`Then say, in one line: "${PICKS_LINE}"`);
+    const after = chosenOnTheirWay(p);
+    expect(after.status, after.out).toBe(0);
+    expect(said(after.out).agent_note).toBeUndefined();
+  });
+
+  // AI-DLC's own line, with no picks, waits for the next step the agent speaks
+  // from in this chat (on Claude Code's CLI the shell hook shows it at once),
+  // once, where the agent has chosen this stage's answers on their way.
+  const OWN_LINE = "You left the Feasibility & Constraints questions to me, so I chose the recommended answers, and " +
+    "I'll do the same at the later stages. Say if you'd rather answer them yourself.";
+  const waiting = (p: string) => pendingPersonLines(p, CHAT).lines.filter((line) => line === OWN_LINE).length;
+
+  test("recorded at the mode question, AI-DLC's own line waits once the answers are chosen on it, and only once", () => {
+    const p = project();
+    typed(p, STANDING);
+    expect(chooseForMe(p, latestId(p)).status).toBe(0);
+    expect(waiting(p)).toBe(0);
+    expect(chosenOnTheirWay(p).status).toBe(0);
+    expect(waiting(p)).toBe(1);
+    expect(chosenOnTheirWay(p).status).toBe(0);
+    expect(waiting(p)).toBe(1);
+  });
+
+  test("recorded with the one command after the answers chosen on its message, AI-DLC's own line waits once", () => {
+    const p = project();
+    typed(p, STANDING);
+    const id = latestId(p);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", id]).status).toBe(0);
+    expect(waiting(p)).toBe(0);
+    expect(theWay(p, id).status).toBe(0);
+    expect(waiting(p)).toBe(1);
+  });
+
+  test("taken back before a step said it, AI-DLC's own line comes off; the chat's other waiting lines stay", () => {
+    const p = project();
+    typed(p, STANDING);
+    expect(chooseForMe(p, latestId(p)).status).toBe(0);
+    expect(chosenOnTheirWay(p).status).toBe(0);
+    expect(addPendingPersonLines(p, CHAT, ["Moved to the next stage."], { tool: true })).toBe(true);
+    expect(waiting(p)).toBe(1);
+    typed(p, TAKE_BACK);
+    const r = takeBack(p, latestId(p), {});
+    expect(r.status, r.out).toBe(0);
+    expect(waiting(p)).toBe(0);
+    expect(pendingPersonLines(p, CHAT).lines).toContain("Moved to the next stage.");
+  });
+
+  test("where no chat can hold AI-DLC's own line, the agent is handed its whole line", () => {
+    const p = project();
+    typed(p, STANDING);
+    expect(chooseForMe(p, latestId(p)).status).toBe(0);
+    // The chat's waiting lines cannot be written: a folder where their file goes.
+    mkdirSync(pendingPersonLinesPath(p, CHAT), { recursive: true });
+    const chosen = chosenOnTheirWay(p);
+    expect(chosen.status, chosen.out).toBe(0);
+    expect(said(chosen.out).agent_note).toBe(`Say, in one line: "${FIRST_LINE}"`);
+  });
+
+  test("after the person answered the stage themselves, the way for the later stages carries no line of AI-DLC's", () => {
+    const p = project();
+    askQuestions(p);
+    typed(p, "Q5 A, Q6 A, Q7 A");
+    expect(log(p, ["answer", "--stage", STAGE, "--details", "Q5: A; Q6: A; Q7: A"]).status).toBe(0);
+    typed(p, "From the next stage on, use your recommended answers.");
+    expect(theWay(p, latestId(p)).status).toBe(0);
+    expect(waiting(p)).toBe(0);
+  });
+
+  test("at a later stage, the first answers chosen on the way carry no first-stage line", () => {
+    const p = project();
+    typed(p, STANDING);
+    expect(chooseForMe(p, latestId(p)).status).toBe(0);
+    twoDecisionsLater(p);
+    const later = log(p, ["answer", "--stage", "scope-definition", "--details", "Q1: A; Q2: B", "--on-instruction"]);
+    expect(later.status, later.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Answer Source")).toBe("chosen by the agent, reading their message");
+    expect(said(later.out).agent_note).toBeUndefined();
+    expect(pendingPersonLines(p, CHAT).lines.filter((line) => line.startsWith("You left "))).toHaveLength(0);
+  });
+
+  test("set at the stage's approval gate with the one command, the way's own reply keeps the line", () => {
+    const p = project();
+    atGate(p, "off");
+    typed(p, "Approve, and use your recommendations for the questions from now on");
+    const way = theWay(p, latestId(p));
+    expect(way.status, way.out).toBe(0);
+    expect(said(way.out).agent_note ?? "").toContain(`Then say, in one line: "${FIRST_LINE}"`);
+  });
+
+  test("set at the stage's approval gate at the mode question, the way's own reply keeps the line", () => {
+    const p = project();
+    atGate(p, "off");
+    typed(p, "Approve, and use your recommendations for the questions from now on");
+    const way = chooseForMe(p, latestId(p));
+    expect(way.status, way.out).toBe(0);
+    expect(said(way.out).agent_note ?? "").toContain(`Then say, in one line: "${FIRST_LINE}"`);
+  });
+
+  test("set in a second message after this stage's answers were left on a first, the way's own reply keeps the line", () => {
+    const p = project();
+    typed(p, "Up to you for these.");
+    const first = latestId(p);
+    askQuestions(p);
+    expect(leftToAgent(p, ["--message", first]).status).toBe(0);
+    typed(p, "Do that for the later stages too.");
+    const way = theWay(p, latestId(p));
+    expect(way.status, way.out).toBe(0);
+    expect(said(way.out).agent_note ?? "").toContain(`Then say, in one line: "${FIRST_LINE}"`);
   });
 });

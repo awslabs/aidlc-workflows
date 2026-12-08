@@ -12,12 +12,17 @@ import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pend
 import { CHANGE_NOTICES_NOTE, otherWorkNote, reviewRequestNote, reviewVerdictNote } from "./aidlc-directive.ts";
 import {
   CHOOSE_FOR_ME_FIRST_LINE,
+  CHOOSE_FOR_ME_PICKS_LINE,
   chooseForMeCommands,
+  choicesOnTheWay,
+  chosenForYouLine,
+  isChosenForYouLine,
   OFFERED_ANSWER_MODES,
   questionOpenForWay,
   recommendedAnswerSetting,
 } from "./aidlc-answer-mode.ts";
 import { kiroLeadRulesBrief, leadRulesBriefLine } from "./aidlc-steering.ts";
+import { stageLabel } from "./aidlc-validity.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -101,6 +106,7 @@ import {
   requireProtectedResponse,
   consumeProtectedQuestion,
   withdrawProtectedQuestions,
+  addPendingPersonLines,
   pendingPersonLines,
   resolveInvokingSessionId,
   resolveSessionIdFromAncestry,
@@ -3308,19 +3314,68 @@ function handleAnswer(args: string[]): void {
     // What should change, or a follow-up, after a Request changes at the
     // summary. A new chat's step for "What should change?" names no Unit or
     // single-stage run, and the question's own row has them. "Use your
-    // recommendations", just recorded: the first line to say, and this stage's
-    // answers recorded the same way. A choice left to the agent on a message,
+    // recommendations", just recorded: this stage's answers recorded the same
+    // way, and the first line to say. Recorded at the mode question, outside the
+    // approval gate and with no answer chosen on that message yet, the stage's
+    // answers are still to come (the step asks that question right before
+    // them), and the line has its count and picks only once they are on record:
+    // the reply of the first answer chosen on the way hands it. Recorded any
+    // other way (the one command, or at the gate, where no answer may follow),
+    // it stays on this reply. A choice left to the agent on a message,
     // while no "Use your recommendations" is recorded: the one command that
     // records it, which the agent runs only when that message also left the
     // later stages to it (its reading, never the tool's).
     const invoke = (subcommand: string) => aidlcDispatcherInvocation(`log ${subcommand}`);
     const scope = flags.unit === undefined ? "" : ` --unit ${quoteCommandArgument(flags.unit)}`;
+    const way = choseForThem && flags.single !== "true" && !autonomousDecision ? recommendedAnswerSetting(pd) : null;
+    const chosenOnWay = way !== null && way.message === fields["Message Id"]
+      ? choicesOnTheWay(pd, flags.stage, flags.unit, way.message).chosen
+      : null;
+    const lineWaits = chosenOnWay === 0 && !wayUnasked && !targetAtApprovalGate;
+    const choices = onStanding ? choicesOnTheWay(pd, flags.stage, flags.unit, standing.message) : null;
+    // AI-DLC's own line goes at the same moments as the agent's, and only where
+    // the agent has chosen this stage's answers on the way (never where the
+    // person answered them), kept for the next step the agent speaks from; the
+    // shell hook shows it at once where the host draws a hook's line. Where it
+    // is kept, the agent says only its picks; where no chat holds it, the
+    // agent's whole line in this reply is the one said.
+    const ownLine = (chosenOnWay !== null && chosenOnWay > 0) || (choices !== null && choices.chosen === 1 && choices.wayHere)
+      ? stageLabel(stageNode, flags.stage)
+      : null;
+    let carried = false;
+    if (ownLine !== null) {
+      try {
+        const session = resolveWorkflowSelection(pd).sessionId;
+        if (session) carried = addPendingPersonLines(pd, session, [chosenForYouLine(ownLine)], { tool: true });
+      } catch {
+        // No chat to keep it for.
+      }
+    }
+    const firstLine = carried ? CHOOSE_FOR_ME_PICKS_LINE : CHOOSE_FOR_ME_FIRST_LINE;
+    // Another way just recorded (taken back, or picked at the mode question):
+    // that line, if it still waits for a step, would say the agent chooses at
+    // the later stages after the person said otherwise, so it comes off; the
+    // chat's other waiting lines stay.
+    if (modeAnswer && !choseForThem) {
+      try {
+        const session = resolveWorkflowSelection(pd).sessionId;
+        const marked = session ? pendingPersonLines(pd, session, { ordinaryOnly: true, tool: "only" }) : null;
+        if (session && marked?.lines.some(isChosenForYouLine)) {
+          const others = marked.take().filter((line) => !isChosenForYouLine(line));
+          if (others.length > 0) addPendingPersonLines(pd, session, others, { tool: true });
+        }
+      } catch {
+        // The line may still be said.
+      }
+    }
     const standingNote = choseForThem
       ? `Recorded: ${ANSWER_MODE_LABELS.recommended}. From now on you choose the recommended answers for each ` +
         `stage's questions, this stage's included; if this stage's are not recorded yet, record them with ` +
         `\`${invoke("answer")} ` +
-        `--stage ${quoteCommandArgument(flags.stage)} --details '<Q1: choice; Q2: choice>' --on-instruction${scope}\`. ` +
-        `Then say, in one line: "${CHOOSE_FOR_ME_FIRST_LINE}"`
+        `--stage ${quoteCommandArgument(flags.stage)} --details '<Q1: choice; Q2: choice>' --on-instruction${scope}\`` +
+        (lineWaits ? ": its reply gives you the line to say." : `. Then say, in one line: "${firstLine}"`)
+      : choices !== null && choices.chosen === 1 && choices.wayHere
+        ? `Say, in one line: "${firstLine}"`
       : instruction !== undefined && !onStanding && !modeAnswer && fields["Answer Source"] !== undefined &&
           recommendedAnswerSetting(pd) === null
         ? (() => {
