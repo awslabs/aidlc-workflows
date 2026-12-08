@@ -1379,6 +1379,12 @@ function switchBackOnFollowUps(directive: Directive): string[] {
       ? [`When the person asks to sign off each taken Unit's result themselves, run \`${aidlcToolInvocation("unit")} lead-sign-off on ` +
         `${unitWordsArg("lead-sign-off")}\` and tell them in plain words what it reports. ${UNIT_WORDS_NOTE}`]
       : []),
+    // The approval offer said as a line carries its answers' commands, as the board's choices do.
+    ...(carried.includes(TEAM_RHYTHM_OFFER)
+      ? [`When the person asks for one approval at the end of each Unit, run \`${aidlcToolInvocation("state")} ` +
+        "set-unit-gate-rhythm unit-end` (`per-stage` when they ask to keep approvals after every stage); then tell them " +
+        "in plain words what it reports."]
+      : []),
     ...(engineProjectDir && carried.some((line) => line.includes(SWITCH_WHEN_TOLD_CLAUSE)) ? switchWhenToldNote(engineProjectDir) : []),
   ];
 }
@@ -6288,7 +6294,7 @@ function constructionStaffingAsk(
   if (constructionHasStarted(stateContent, recordDir(projectDir))) return null;
   if (!isReadOnlyEngineProbe()) noteConstructionStaffingAsked(projectDir);
   const state = aidlcToolInvocation("state");
-  return {
+  const ask: AskDirective = {
     kind: "ask",
     ask_type: "construction-staffing",
     response_route: "command",
@@ -6304,6 +6310,13 @@ function constructionStaffingAsk(
       },
     ],
   };
+  // The second choice's detail invites "once at the end of the Unit" in the same reply: its command is here for those
+  // words, so they are recorded with the pick and the offer is not put to them after it.
+  return Object.assign(ask, {
+    board_note: "When the person picks Several teams or people and asks in the same reply for one approval at the end " +
+      `of each Unit, run \`${state} set-unit-gate-rhythm unit-end\` after that choice's command, and tell them in plain ` +
+      "words what it reports.",
+  });
 }
 
 // A plan whose builders are still the person's to say: its DAG while it holds

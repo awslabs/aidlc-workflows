@@ -1859,9 +1859,9 @@ function handleSetUnitOwnership(given: string[]): void {
     emitAudit(pd, "UNIT_OWNERSHIP_SET", { Mode: value, ...(home !== null ? { [HOME_LOCATION_FIELD]: home } : {}) });
     writeStateFile(pd, content);
     if (switches.length > 0) keepPlanQuestionOver(pd, before, content);
-    // Each switch's own line, as the two setters print it. The first team step
-    // the agent speaks from offers approving once at the end of each Unit; the
-    // command that takes the offer is here for the agent.
+    // Each switch's own line, as the two setters print it. No approval-rhythm
+    // command here: run before anyone was asked, it records a choice nobody made;
+    // it goes out with the offer (switchBackOnFollowUps) and the staffing question.
     // With no remote, the lead's own record of the work has no copy anywhere else.
     const onlyHere = home !== null && workspaceHomeLocation(pd) === "local"
       ? "This workspace has no remote, so AI-DLC's record of this work and your approvals are only on this computer."
@@ -1873,9 +1873,6 @@ function handleSetUnitOwnership(given: string[]): void {
       updated: true,
       unit_ownership: value,
       ...(notice !== "" ? { notice } : {}),
-      ...(value === "team" && current !== "team"
-        ? { unit_end_gates_command: `${aidlcToolInvocation("state")} set-unit-gate-rhythm unit-end` }
-        : {}),
     }));
   });
 }
