@@ -12077,8 +12077,8 @@ export const MESSAGE_SPENDING_EVENTS: ReadonlySet<string> = new Set([
   // A routing answer sends the words before it to the work they named.
   "REQUEST_ROUTED",
 ]);
-// A question box that came back with nothing picked: Codex returns exactly
-// {"answers":{}} when its box runs out unattended. Nobody answered.
+// A box that ran out, nobody answering: Codex's {"answers":{}}, or Claude
+// Code's with afkTimeoutMs; a person's empty Submit has none.
 export function emptyPickerResult(toolResponse: unknown): boolean {
   let response = toolResponse;
   if (typeof response === "string") {
@@ -12086,7 +12086,7 @@ export function emptyPickerResult(toolResponse: unknown): boolean {
   }
   if (response === null || typeof response !== "object" || Array.isArray(response)) return false;
   const keys = Object.keys(response);
-  if (keys.length !== 1 || keys[0] !== "answers") return false;
+  if (keys.length > 1 && !keys.includes("afkTimeoutMs")) return false;
   const answers = (response as Record<string, unknown>).answers;
   return answers !== null && typeof answers === "object" && !Array.isArray(answers) &&
     Object.keys(answers).length === 0;
