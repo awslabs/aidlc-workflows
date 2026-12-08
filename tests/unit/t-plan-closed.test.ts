@@ -716,7 +716,8 @@ describe("a team whose Unit is under way when the plan closes", () => {
 // engine as their own words over their finished build, whichever command each skill runs first, and is answered with
 // the closed plan's line and their merge; their /aidlc at the end of the build says that line each time, and their
 // merge once in each chat. Before the close the ask gets the open plan's Units; a next plan the lead shares in the
-// same repository is offered, never passed by as nothing to take; a build not merged hears neither line.
+// same repository is offered, never passed by as nothing to take; a build not merged hears the closed plan's line
+// when its person asks, never its merge, and neither line at the end of the build.
 describe("a teammate whose Unit is merged, once the plan is closed", () => {
   const TWO = "# Unit dependencies\n\n```yaml\nunits:\n" +
     "  - name: refunds\n    kind: service\n    depends_on: []\n" +
@@ -762,15 +763,15 @@ describe("a teammate whose Unit is merged, once the plan is closed", () => {
     expect(plan.closed).toBeDefined();
   }
 
-  test("asked what they can take, as each skill's first command runs it, they hear their Unit is merged and that nothing is left to take, in the build's chat and in a new one", () => {
+  test("asked what they can take, as each skill's first command runs it, they hear their Unit is merged and that nothing is left to take, in the build's chat and in a new one, and a next plan in the same repository is offered", () => {
     const { home, sam, repo, id8 } = mergedTeammate();
     const ask = "/aidlc Which Units can I take?";
     const reading = (step: Record<string, unknown>): string => String(step.message ?? "");
     closed(home, id8);
     const nothing = `Nothing to take: the plan of fixture in ${repo} is closed.`;
-    // As the first run went: a status look in the chat is the first look since the merge, and keeps the merged line;
-    // then the ask there. Claude Code and Codex run `next --entry --units`: their line on record is read as their
-    // words. The kept line and the ask's are one line on the step.
+    // A status look in the chat is the first look since the merge, and keeps the merged line; then the ask there, as
+    // `next --entry --units`: their line on record is read as their words. The kept line and the ask's are one line on
+    // the step.
     says(sam, "sam-chat", "/aidlc --status");
     expect(run(UTILITY, ["status"], sam, chatOf("sam-chat")).out).toContain("refunds (merged)");
     says(sam, "sam-chat", ask);
@@ -785,7 +786,7 @@ describe("a teammate whose Unit is merged, once the plan is closed", () => {
     const onCommand = next(sam, chatOf("sam-chat"), ["Which Units can I take?"]);
     expect(reading(onCommand), JSON.stringify(onCommand).slice(0, 900)).toContain(`The Units offer says: ${nothing} `);
     expect(notices(onCommand)).not.toContain(MERGED);
-    // Kiro CLI and Kiro IDE run `next --entry` alone; here in a new chat.
+    // The ask as `next --entry` alone, here in a new chat.
     says(sam, "sam-new", ask);
     const fresh = next(sam, chatOf("sam-new"), ["--entry"]);
     expect(reading(fresh), JSON.stringify(fresh).slice(0, 900)).toContain(`The Units offer says: ${nothing} `);
@@ -800,9 +801,17 @@ describe("a teammate whose Unit is merged, once the plan is closed", () => {
     const offered = next(sam, chatOf("sam-next"), ["--entry", "--units"]);
     expect(reading(offered), JSON.stringify(offered).slice(0, 900)).toContain("The Units offer says: The lead's plan for next-work is in ");
     expect(JSON.stringify(offered)).not.toContain("Nothing to take");
+    // Someone else takes one of its Units on the host; the same ask again in that chat says so, read as it is now.
+    const wen = cloneOf(home.remote, "wen");
+    const took = run(UNIT, ["take", "refunds", "--plan", "000000b2", "--from", home.remote], wen);
+    expect(took.status, took.out).toBe(0);
+    says(sam, "sam-next", ask);
+    const again = next(sam, chatOf("sam-next"), ["--entry", "--units"]);
+    expect(reading(again), JSON.stringify(again).slice(0, 900)).toContain("wen is building refunds");
+    expect(reading(again)).not.toContain("Start refunds");
     says(sam, "sam-next", "/aidlc");
     const after = next(sam, chatOf("sam-next"), ["--entry"]);
-    expect(JSON.stringify(after), JSON.stringify(after).slice(0, 900)).not.toContain("Nothing to take");
+    expect([after.kind, after.narration], JSON.stringify(after).slice(0, 900)).toEqual(["done", "Your work is finished and written up."]);
   });
 
   test("/aidlc at the end of their build says their Unit is merged once in each chat and that nothing is left to take, after a status look or none", () => {
