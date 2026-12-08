@@ -792,7 +792,9 @@ work does: after every stage, or once at its end.
   address) answers, one line says so and nothing is taken or sent. Once the
   lead's project records your Unit merged, the look that first brings that news
   says once "Your <unit> is merged."; status lists it as merged among your own
-  builds.
+  builds. Once the plan is closed, a bare `/aidlc` in your Unit's build says each
+  time that there is nothing to take, and the first one in each chat says "Your
+  <unit> is merged." too, heard before or not.
 - A lead's project you can read but not push to, with nowhere else to push: the
   take goes on and the build starts, and one line, said once, gives git's reason
   and says your take is not written there, so someone else could still take the
@@ -1202,6 +1204,8 @@ words.
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
 take hears "Nothing to take: the plan of <work> in <repository> is closed."
+A teammate whose Unit is merged hears the same at the end of their build each
+time they type `/aidlc`.
 A team with a Unit under way hears once who closed it and when, and its build
 stays: carry it on, or hand it back. An unarchive, or a step back at the lead's
 project, opens the plan again.

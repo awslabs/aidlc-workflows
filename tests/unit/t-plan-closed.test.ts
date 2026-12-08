@@ -19,8 +19,8 @@
 // up with. The archive of such work goes through with teams' Units under way and
 // names them; main's own team flow keeps its refusal. A team building a Unit
 // hears once who closed the plan and when, one whose Unit is done on the plan
-// hears nothing of it, and a take of a closed plan's Unit goes ahead and says
-// so first.
+// hears nothing of who closed it, and a take of a closed plan's Unit goes ahead
+// and says so first.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -674,7 +674,7 @@ describe("a team whose Unit is under way when the plan closes", () => {
     expect(JSON.stringify(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-next-chat" }))).not.toContain("was closed by");
   });
 
-  test("a team whose Unit is merged and done on the plan hears nothing of the close, at its next step or in a later chat", () => {
+  test("a team whose Unit is merged and done on the plan hears nothing of who closed it, at its next step or in a later chat", () => {
     const { hosts, home, alice, record } = refundsTaken();
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
