@@ -933,10 +933,12 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     logWith(p, ["answer", "--stage", STAGE, "--details", details, "--on-instruction", ...(id === null ? [] : ["--message", id])],
       extra);
   // Their way in effect and this stage's questions answered on it: none open.
-  const answeredOnTheirWay = (p: string, extra: Record<string, string>) => {
-    standingRun(p);
+  // Returns the message their way was recorded on.
+  const answeredOnTheirWay = (p: string, extra: Record<string, string>): string => {
+    const standing = standingRun(p);
     const r = logWith(p, ["answer", "--stage", STAGE, "--details", "Q5: A; Q6: A; Q7: A", "--on-instruction"], extra);
     expect(r.status, r.out).toBe(0);
+    return standing;
   };
   // The summary shown with their chosen answers, and their "Looks correct" recorded with its checkpoint.
   const confirmSummary = (p: string) => {
@@ -1037,14 +1039,19 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(recorded[1]).toEqual(recorded[0]);
   });
 
-  test("a stage's answer that is a way's label, recorded on their way with no message named, changes nothing", () => {
-    const p = project();
-    answeredOnTheirWay(p, SUMMARY_ON);
-    const asked = modeQuestions(p).length;
-    const r = takeBack(p, null, SUMMARY_ON, "Chat");
-    expect(r.status, r.out).toBe(0);
-    expect(modeQuestions(p)).toHaveLength(asked);
-    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+  // A way taken back stands on new words: an answer on their way names no
+  // message, or the one their way was recorded on.
+  test("a stage's answer that is a way's label, recorded on their way with no message or that one named, changes nothing", () => {
+    for (const named of [false, true]) {
+      const p = project();
+      const standing = answeredOnTheirWay(p, SUMMARY_ON);
+      const asked = modeQuestions(p).length;
+      const r = takeBack(p, named ? standing : null, SUMMARY_ON, "Chat");
+      expect(r.status, r.out).toBe(0);
+      expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(standing);
+      expect(modeQuestions(p)).toHaveLength(asked);
+      expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+    }
   });
 
   test("with a stage question open, a way's label on their message answers that question, as before", () => {
@@ -1060,11 +1067,10 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(resolveStageAnswerMode(p).mode).toBe("recommended");
   });
 
-  // What keeps an approval off the record: the way is taken back only from
-  // their own "Use your recommendations". With another way of theirs recorded,
-  // or with only a teammate's "Use your recommendations", a way's label on
-  // their message at the gate is refused as an approval, as it is with none
-  // recorded (the gate case above).
+  // The way is taken back only from their own "Use your recommendations". With
+  // another way of theirs recorded, or with only a teammate's "Use your
+  // recommendations", a way's label on their message at the gate is refused as
+  // an approval, as it is with none recorded (the gate case above).
   test("at the approval gate, a way's label on their message is still refused as an approval when their own Use your recommendations is not in effect", () => {
     // Another way of theirs: Chat, recorded at the mode question on their words.
     const own = project();

@@ -329,6 +329,21 @@ describe("t-summary-confirmation-plain-form: the plain form is refused where it 
     expect(rows(proj, "QUESTION_ANSWERED")).toHaveLength(0);
   });
 
+  // Under Change Control relaxed the gate carries on over questions changed
+  // since their confirmation, with a notice; an answer then is still led to the
+  // checkpoint form.
+  test("after the summary is confirmed, an answer is still led to the checkpoint form once the questions changed", () => {
+    const { proj, questions } = project();
+    const state = seededStateFile(proj);
+    writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \*\*Change Control\*\*: .*$/m, "- **Change Control**: relaxed"));
+    confirmedSummary(proj, questions);
+    writeFileSync(questions, readFileSync(questions, "utf-8").replace("- Keep the login flow.", "- Keep the login and logout flow."));
+    const result = run(["answer", "--stage", STAGE, "--details", "Keep the login flow as it is"], proj);
+    expect(result.status).toBe(1);
+    expect(result.error).toContain("The summary question is already recorded and answered");
+    expect(rows(proj, "QUESTION_ANSWERED")).toHaveLength(0);
+  });
+
   test("a summary choice named after the confirmation is still led to the checkpoint form", () => {
     const { proj, questions } = project();
     confirmedSummary(proj, questions);
