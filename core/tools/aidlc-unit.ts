@@ -13675,8 +13675,14 @@ function sayOwnBuildsMerged(pd: string, id8: string, before: PlanJson | null, at
     if (view?.payload.done !== true) continue;
     if (!takeIsBy(pd, oid, view.payload, gitUserName(pd), git(pd, ["config", "user.email"]).stdout.trim())) continue;
     if (findUnitBuild(pd, after.work.id, entry.name) === null && !branchWithBuild(pd, after.work.id, entry.name)) continue;
-    saidWithNextStep(pd, `Your ${entry.name} is merged.`);
+    saidWithNextStep(pd, ownBuildMergedLine(entry.name));
   }
+}
+
+// What a person hears once their Unit's build is merged; the end of that build
+// says it too once the plan offers nothing more.
+export function ownBuildMergedLine(unit: string): string {
+  return `Your ${unit} is merged.`;
 }
 
 // Status at a team's build: its claims as the lead's project has them now,

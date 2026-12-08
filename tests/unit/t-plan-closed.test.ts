@@ -19,8 +19,8 @@
 // up with. The archive of such work goes through with teams' Units under way and
 // names them; main's own team flow keeps its refusal. A team building a Unit
 // hears once who closed the plan and when, one whose Unit is done on the plan
-// hears nothing of it, and a take of a closed plan's Unit goes ahead and says
-// so first.
+// hears nothing of who closed it, and a take of a closed plan's Unit goes ahead
+// and says so first.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -29,11 +29,14 @@ import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, statSync, unl
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { planJsonOf } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
+import { fixtureIntentId8 } from "../harness/fixtures.ts";
+import { builtHere, oneRepoTeams } from "../harness/own-repo-teams.ts";
 import {
   cleanupTeamBuild,
   cloneOf,
   codeGenerated,
   ENV,
+  finishBuild,
   git,
   HOME_RECORD,
   homeState,
@@ -671,7 +674,7 @@ describe("a team whose Unit is under way when the plan closes", () => {
     expect(JSON.stringify(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-next-chat" }))).not.toContain("was closed by");
   });
 
-  test("a team whose Unit is merged and done on the plan hears nothing of the close, at its next step or in a later chat", () => {
+  test("a team whose Unit is merged and done on the plan hears nothing of who closed it, at its next step or in a later chat", () => {
     const { hosts, home, alice, record } = refundsTaken();
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
@@ -706,5 +709,159 @@ describe("a team whose Unit is under way when the plan closes", () => {
     expect(took.status, took.out).toBe(0);
     expect(String(took.json?.notice ?? took.out)).toMatch(/^The plan of fixture in checkout-api was closed by lead, \d{1,2} [A-Z][a-z]{2}, so its Units are no longer offered\. checkout-ui is yours\./);
     expect(JSON.stringify(next(sam, later))).not.toContain("was closed by");
+  });
+});
+
+// A teammate whose Unit is merged once the lead has closed the plan: their ask what they can take comes to the
+// engine as their own words over their finished build, whichever command each skill runs first, and is answered with
+// the closed plan's line and their merge; their /aidlc at the end of the build says that line each time, and their
+// merge once in each chat. Before the close the ask gets the open plan's Units; a next plan the lead shares in the
+// same repository is offered, never passed by as nothing to take; a build not merged hears the closed plan's line
+// when its person asks, never its merge, and neither line at the end of the build.
+describe("a teammate whose Unit is merged, once the plan is closed", () => {
+  const TWO = "# Unit dependencies\n\n```yaml\nunits:\n" +
+    "  - name: refunds\n    kind: service\n    depends_on: []\n" +
+    "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n```\n";
+  const MERGED = "Your refunds is merged.";
+  const chatOf = (session: string): NodeJS.ProcessEnv => ({ ...ENV, AIDLC_SESSION_OVERRIDE: session });
+  // The person types a line in their chat: its prompt hook records it, each in a second of its own, as the store
+  // keeps whole seconds.
+  const says = (dir: string, session: string, prompt: string): void => {
+    Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+    expect(hook(dir, chatOf(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt }).status).toBe(0);
+  };
+  const notices = (step: Record<string, unknown>): string[] => (step.change_notices ?? []) as string[];
+  // On the workspace's own repository: sam takes refunds in space web, builds and pushes it, the host merges it and
+  // the lead's next step writes it done; the lead takes checkout-ui at the lead's project; sam is back on main with
+  // the merge. With `merged` false the host merges nothing and sam stays on the branch the push left them on.
+  function mergedTeammate(merged = true): { home: ReturnType<typeof makeHome>; sam: string; repo: string; id8: string } {
+    const home = oneRepoTeams(TWO);
+    // Read before the lead's take selects the lead's own build of checkout-ui.
+    const id8 = fixtureIntentId8(home.dir);
+    const sam = cloneOf(home.remote, "sam");
+    finishBuild(builtHere(sam, "refunds", "refunds.ts", "web"));
+    const pushed = run(UNIT, ["push"], sam);
+    expect(pushed.status, pushed.out).toBe(0);
+    if (merged) mergeOnHost(home.remote, git(sam, ["branch", "--show-current"]), "merge");
+    next(home.dir);
+    const took = run(UNIT, ["take", "checkout-ui", "--plan", id8, "--from", home.remote], home.dir);
+    expect(took.status, took.out).toBe(0);
+    if (merged) {
+      git(sam, ["switch", "-q", "main"]);
+      git(sam, ["pull", "-q", "--no-rebase", "origin", "main"]);
+    }
+    const plan = JSON.parse(git(home.remote, ["show", `${planRefOf(id8)}:plan.json`])) as
+      { plan_repo: { name: string }; units: Array<{ name: string; word: { done?: boolean } }> };
+    expect(plan.units.find((unit) => unit.name === "refunds")?.word.done).toBe(merged ? true : undefined);
+    return { home, sam, repo: plan.plan_repo.name, id8 };
+  }
+  // The lead's work finishes, and the lead's next step closes the plan.
+  function closed(home: ReturnType<typeof makeHome>, id8: string): void {
+    finishes(home.dir);
+    next(home.dir);
+    const plan = JSON.parse(git(home.remote, ["show", `${planRefOf(id8)}:plan.json`])) as { closed?: unknown };
+    expect(plan.closed).toBeDefined();
+  }
+
+  test("asked what they can take, as each skill's first command runs it, they hear their Unit is merged and that nothing is left to take, in the build's chat and in a new one, and a next plan in the same repository is offered", () => {
+    const { home, sam, repo, id8 } = mergedTeammate();
+    const ask = "/aidlc Which Units can I take?";
+    const reading = (step: Record<string, unknown>): string => String(step.message ?? "");
+    closed(home, id8);
+    const nothing = `Nothing to take: the plan of fixture in ${repo} is closed.`;
+    // A status look in the chat is the first look since the merge, and keeps the merged line; then the ask there, as
+    // `next --entry --units`: their line on record is read as their words. The kept line and the ask's are one line on
+    // the step.
+    says(sam, "sam-chat", "/aidlc --status");
+    expect(run(UTILITY, ["status"], sam, chatOf("sam-chat")).out).toContain("refunds (merged)");
+    says(sam, "sam-chat", ask);
+    const asked = next(sam, chatOf("sam-chat"), ["--entry", "--units"]);
+    expect(reading(asked), JSON.stringify(asked).slice(0, 900)).toContain(`The Units offer says: ${nothing} `);
+    expect(reading(asked)).toContain(" next --units` with nothing after it.");
+    expect(notices(asked).filter((line) => line === MERGED)).toHaveLength(1);
+    // The command the reading names for an ask of what is here says the line.
+    expect(next(sam, chatOf("sam-chat"), ["--units"]).narration).toBe(nothing);
+    // An agent that passes their words on the command; the merge is not said twice in a chat.
+    says(sam, "sam-chat", "Which Units can I take?");
+    const onCommand = next(sam, chatOf("sam-chat"), ["Which Units can I take?"]);
+    expect(reading(onCommand), JSON.stringify(onCommand).slice(0, 900)).toContain(`The Units offer says: ${nothing} `);
+    expect(notices(onCommand)).not.toContain(MERGED);
+    // The ask as `next --entry` alone, here in a new chat.
+    says(sam, "sam-new", ask);
+    const fresh = next(sam, chatOf("sam-new"), ["--entry"]);
+    expect(reading(fresh), JSON.stringify(fresh).slice(0, 900)).toContain(`The Units offer says: ${nothing} `);
+    expect(notices(fresh)).toContain(MERGED);
+    // The lead shares the plan of a next piece of work in the same repository: its Units are offered, at the ask and
+    // at the end of the build, never passed by as nothing to take.
+    anotherPlanOnHost(home.remote, id8, "000000b2", "next-work", (plan) => {
+      delete plan.closed;
+      for (const unit of plan.units) unit.word = {};
+    });
+    says(sam, "sam-next", ask);
+    const offered = next(sam, chatOf("sam-next"), ["--entry", "--units"]);
+    expect(reading(offered), JSON.stringify(offered).slice(0, 900)).toContain("The Units offer says: The lead's plan for next-work is in ");
+    expect(JSON.stringify(offered)).not.toContain("Nothing to take");
+    // Someone else takes one of its Units on the host; the same ask again in that chat says so, read as it is now.
+    const wen = cloneOf(home.remote, "wen");
+    const took = run(UNIT, ["take", "refunds", "--plan", "000000b2", "--from", home.remote], wen);
+    expect(took.status, took.out).toBe(0);
+    says(sam, "sam-next", ask);
+    const again = next(sam, chatOf("sam-next"), ["--entry", "--units"]);
+    expect(reading(again), JSON.stringify(again).slice(0, 900)).toContain("wen is building refunds");
+    expect(reading(again)).not.toContain("Start refunds");
+    says(sam, "sam-next", "/aidlc");
+    const after = next(sam, chatOf("sam-next"), ["--entry"]);
+    expect([after.kind, after.narration], JSON.stringify(after).slice(0, 900)).toEqual(["done", "Your work is finished and written up."]);
+  });
+
+  test("/aidlc at the end of their build says their Unit is merged once in each chat and that nothing is left to take, after a status look or none", () => {
+    const { home, sam, repo, id8 } = mergedTeammate();
+    // No look of sam's ran since the merge: the status look below is the first, and keeps the merged line.
+    closed(home, id8);
+    const end = `Your work is finished and written up. Nothing to take: the plan of fixture in ${repo} is closed.`;
+    // A status look first, then /aidlc, in one chat (the kept line and the end's are one line); then /aidlc again.
+    says(sam, "sam-chat", "/aidlc --status");
+    expect(run(UTILITY, ["status"], sam, chatOf("sam-chat")).out).toContain("refunds (merged)");
+    says(sam, "sam-chat", "/aidlc");
+    const first = next(sam, chatOf("sam-chat"), ["--entry"]);
+    expect([first.kind, first.narration], JSON.stringify(first).slice(0, 900)).toEqual(["done", end]);
+    expect(notices(first).filter((line) => line === MERGED)).toHaveLength(1);
+    says(sam, "sam-chat", "/aidlc");
+    const again = next(sam, chatOf("sam-chat"), ["--entry"]);
+    expect([again.kind, again.narration]).toEqual(["done", end]);
+    expect(notices(again)).not.toContain(MERGED);
+    // A new chat, nothing asked first.
+    says(sam, "sam-new", "/aidlc");
+    const fresh = next(sam, chatOf("sam-new"), ["--entry"]);
+    expect([fresh.kind, fresh.narration], JSON.stringify(fresh).slice(0, 900)).toEqual(["done", end]);
+    expect(notices(fresh)).toContain(MERGED);
+  });
+
+  test("where every Unit of the plan is done before the lead closes it, the end of the build says so, and their Unit is merged", () => {
+    const { home, sam, id8 } = mergedTeammate();
+    planOnHost(home.remote, id8, "every Unit done", FINISHED);
+    says(sam, "sam-done", "/aidlc");
+    const end = next(sam, chatOf("sam-done"), ["--entry"]);
+    expect([end.kind, end.narration], JSON.stringify(end).slice(0, 900))
+      .toEqual(["done", "Your work is finished and written up. Nothing to take: every Unit of fixture is done."]);
+    expect(notices(end)).toContain(MERGED);
+  });
+
+  test("a teammate whose own Unit is pushed and not merged when the plan closes hears neither that it is merged nor, at the end of their build, that nothing is left to take", () => {
+    const { home, sam, repo, id8 } = mergedTeammate(false);
+    // Before the close: the ask gets the open plan's sentences, and nothing of an end.
+    says(sam, "sam-open", "/aidlc Which Units can I take?");
+    const open = next(sam, chatOf("sam-open"), ["--entry", "--units"]);
+    expect(String(open.message), JSON.stringify(open).slice(0, 900)).toContain("The Units offer says: The lead's plan for fixture is in ");
+    expect(JSON.stringify(open)).not.toContain("Nothing to take");
+    closed(home, id8);
+    says(sam, "sam-chat", "/aidlc");
+    const end = next(sam, chatOf("sam-chat"), ["--entry"]);
+    expect(JSON.stringify(end), JSON.stringify(end).slice(0, 900)).not.toContain("Nothing to take");
+    expect(JSON.stringify(end)).not.toContain(MERGED);
+    says(sam, "sam-chat", "/aidlc Which Units can I take?");
+    const asked = next(sam, chatOf("sam-chat"), ["--entry", "--units"]);
+    expect(String(asked.message), JSON.stringify(asked).slice(0, 900)).toContain(`The Units offer says: Nothing to take: the plan of fixture in ${repo} is closed. `);
+    expect(notices(asked)).not.toContain(MERGED);
   });
 });
