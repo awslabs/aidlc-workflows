@@ -10193,9 +10193,7 @@ function unselectedRecordsDigest(selectable: UnselectedRecords["selectable"]): s
 // here). Taking one checks the home itself. When every Unit only waits, the
 // line says so and offers nothing, so no step of the home's own work runs in
 // this clone. Null when there is nothing to take, carry on or wait for, or the
-// person has other work here to pick up; with `theirAsk` (their own words over
-// a finished build), where the plans read offer nothing, what each is, as the
-// person's ask with --units hears it.
+// person has other work here to pick up.
 // The State Version of the lead's work on disk here that a newer AI-DLC wrote,
 // for the two looks with nothing selected: they give its update offer
 // (newerWorkOffer), never its Units. Here, not in unitTakeAsk, whose other
@@ -10208,16 +10206,29 @@ function newerTeamWorkHere(projectDir: string): string | null {
   return null;
 }
 
-function unitTakeAsk(projectDir: string, now = false, theirAsk = false): AskDirective | PrintDirective | null {
+// `theirAsk`: the person's own words over their finished build, answered where
+// the plans here offer nothing as their ask with --units is answered. `seen`
+// keeps the look for a later part of the same step.
+function unitTakeAsk(
+  projectDir: string, now = false, theirAsk = false, seen?: { looked?: ReturnType<typeof unitTakeLook> },
+): AskDirective | PrintDirective | null {
   // Each home's claims once per chat unless `now`; while nothing is ready the
   // person waits, so each look fetches them again.
   let looked = unitTakeLook(projectDir, now);
   if (looked.choices.length === 0 && looked.sentences.length > 0 && looked.stale) looked = unitTakeLook(projectDir, true);
+  if (seen !== undefined) seen.looked = looked;
   const { sentences, choices, carryOn, homeHere } = looked;
   const active = engineSelection(projectDir).space;
   if (choices.length === 0 && sentences.length === 0) {
-    const nothing = theirAsk ? nothingToTakeOf(looked) : null;
-    return nothing === null ? null : lineEndingTurn(nothing);
+    if (!theirAsk) return null;
+    // Their own ask, where the plans here offer nothing: every plan this
+    // workspace's repositories hold, read as their ask with --units reads them.
+    const all = unitTakeLook(projectDir, false, {});
+    if (all.choices.length > 0 || all.sentences.length > 0) return takeOfferOf(all);
+    const nothing = nothingToTakeOf(all);
+    if (nothing === null) return null;
+    sayOwnMergeOnce(projectDir);
+    return lineEndingTurn(nothing);
   }
   // Other work of the person's own here is theirs to pick up first.
   const ownWork = workToPickUp(projectDir, active, null)?.filter(({ intent, state }) =>
@@ -10399,30 +10410,55 @@ function nothingToTakeLine(passed: readonly PassedPlan[]): string | null {
   return facts.length === 0 ? null : `Nothing to take: ${facts.join("; ")}.`;
 }
 
-// That line for a look whose plans offer nothing: no choice, no sentence, and no
-// plan gone from where it was shared (said with the step on its own). Null otherwise.
+// nothingToTakeLine for a look whose plans offer nothing: no choice, no
+// sentence, and no plan gone from where it was shared (said with the step on its
+// own). Null otherwise.
 function nothingToTakeOf(looked: ReturnType<typeof unitTakeLook>): string | null {
   return looked.choices.length === 0 && looked.sentences.length === 0 && looked.gone.length === 0
     ? nothingToTakeLine(looked.passed) : null;
 }
 
-// The person's own finished build here, merged, once the plans read offer
-// nothing more (closed, or every Unit done): the line that nothing is left to
-// take, for its step to say, and their merge said once in the chat, since the
-// first look on this computer said it only in its own chat. Null otherwise.
-function nothingLeftAfterMerge(pd: string, stateContent: string): string | null {
-  const build = unitBuildOf(stateContent);
+// The Unit of the person's own finished build selected here, once it is merged;
+// null otherwise, on a read-only probe, or with no chat.
+function ownMergedBuild(pd: string): string | null {
   const { space, intent } = engineSelection(pd);
-  if (build === null || intent === null || engineSessionId === undefined || isReadOnlyEngineProbe()) return null;
+  if (intent === null || engineSessionId === undefined || isReadOnlyEngineProbe()) return null;
   const built = { space, dirName: intent };
-  if (buildIsMine(pd, built, buildClaimHere(pd, built)) !== true || pulledBuildStanding(pd, built) !== "merged") return null;
-  const nothing = nothingToTakeOf(unitTakeLook(pd, false));
-  if (nothing !== null) sayWithStepOnce(pd, ownBuildMergedLine(build.unit));
+  const build = unitBuildOf(stateFileAsItIs(pd) ?? "");
+  if (build === null || buildIsMine(pd, built, buildClaimHere(pd, built)) !== true || pulledBuildStanding(pd, built) !== "merged") return null;
+  return build.unit;
+}
+
+// Their merge said once in the chat, since the first look on this computer said
+// it only in that look's own chat.
+function sayOwnMergeOnce(pd: string): void {
+  const unit = ownMergedBuild(pd);
+  if (unit !== null) sayWithStepOnce(pd, ownBuildMergedLine(unit));
+}
+
+// The end of the person's own finished build, merged, once the plans offer
+// nothing more (closed, or every Unit done), read first from the look this step
+// already made of the plans here (`looked`) and then, as their ask with --units
+// reads them, from every plan this workspace's repositories hold:
+// nothingToTakeLine for the step to say, with their merge said once in the chat.
+// Null otherwise; while the plans here still offer something, nothing more is read.
+function nothingLeftAfterMerge(pd: string, looked: ReturnType<typeof unitTakeLook> | undefined): string | null {
+  if (looked === undefined || nothingToTakeOf(looked) === null) return null;
+  const unit = ownMergedBuild(pd);
+  if (unit === null) return null;
+  let nothing: string | null;
+  try {
+    nothing = nothingToTakeOf(unitTakeLook(pd, false, {}));
+  } catch {
+    // A sweep that cannot read or write here says nothing more on this step.
+    return null;
+  }
+  if (nothing !== null) sayWithStepOnce(pd, ownBuildMergedLine(unit));
   return nothing;
 }
 
 // The one take offer a look's Units make, or the line that nothing is ready.
-function takeOfferOf(looked: ReturnType<typeof unitTakeLook>): Directive {
+function takeOfferOf(looked: ReturnType<typeof unitTakeLook>): AskDirective | PrintDirective {
   if (looked.choices.length === 0) return withCarryOn(lineEndingTurn(`${looked.sentences.join(" ")} ${looked.nothingYet}`), looked.carryOn);
   return {
     kind: "ask",
@@ -16015,6 +16051,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       return;
     }
   }
+  // The Units look this step made over a finished build, for its end (nothingLeftAfterMerge).
+  const endLook: { looked?: ReturnType<typeof unitTakeLook> } = {};
   // A Unit's build whose own work is done (finished or pushed): a teammate's
   // /aidlc there gets the Units their team can take first, never "everything
   // is done" or a new piece of work that would run Inception again; their own
@@ -16031,7 +16069,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // A build with a stage still to run, reopened since or pushed before it ended, is not done, whatever its push says.
     const buildDone = (getField(stateContent, "Status")?.trim() === "Completed" || getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed") &&
       workflowFinished(stateContent, getField(stateContent, "Scope") ?? "") && !pushFirst && !buildTurnedDownNow(pd, stateContent, engineSessionId);
-    const take = buildDone ? unitTakeAsk(pd) : null;
+    const take = buildDone ? unitTakeAsk(pd, false, false, endLook) : null;
     // Only when there is a Unit to start: a build that is the team's only one says its own end.
     if (take !== null && take.kind === "ask" && (take.choices ?? []).some((choice) => choice.label.startsWith("Start ")) &&
       offersOnce(pd, [{ question: take.question, choices: take.choices ?? [] }]).length > 0) {
@@ -16784,7 +16822,6 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // step.
     const units = wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent) ? unitTakeAsk(pd, true, true) : null;
     if (units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
-      if (units.kind === "print") nothingLeftAfterMerge(pd, stateContent);
       const words = saveReadingQuestion(pd, finishedWorkDescription, "", "routing", { space: engineSelection(pd).space, targets: [] });
       emit(unitsWordsReplyDirective(words.id, units, [], "", "next --units", finishedSelectedWork(pd)));
       return;
@@ -18109,7 +18146,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     }
     // No stage left to run — the workflow is complete.
     const notPushed = build !== null && (getField(stateContent ?? "", UNIT_PUSH_FIELD)?.trim() !== "pushed" || redone);
-    const nothingLeft = build !== null && stateContent ? nothingLeftAfterMerge(pd, stateContent) : null;
+    const nothingLeft = build !== null ? nothingLeftAfterMerge(pd, endLook.looked) : null;
     emit({
       kind: "done",
       reason: `Workflow complete - no in-scope stage remains after ${currentSlug} (scope: ${scope}).${NEW_WORK_HINT}`,

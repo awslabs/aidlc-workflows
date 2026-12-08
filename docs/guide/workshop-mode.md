@@ -793,8 +793,8 @@ work does: after every stage, or once at its end.
   lead's project records your Unit merged, the look that first brings that news
   says once "Your <unit> is merged."; status lists it as merged among your own
   builds. Once the plan is closed, a bare `/aidlc` in your Unit's build says each
-  time that there is nothing to take, and the first one in each chat says "Your
-  <unit> is merged." too, heard before or not.
+  time that there is nothing to take, and "Your <unit> is merged." is said once in
+  each chat.
 - A lead's project you can read but not push to, with nowhere else to push: the
   take goes on and the build starts, and one line, said once, gives git's reason
   and says your take is not written there, so someone else could still take the
