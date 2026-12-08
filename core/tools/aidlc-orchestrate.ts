@@ -820,6 +820,7 @@ import {
 // utility loads this module only from status, with an awaited import once both
 // are loaded - no load-time cycle).
 import {
+  APPLIES_BEFORE_METHODOLOGY,
   capInlineContextPaths,
   type InlineContextEntry,
   inlineAgentsFor,
@@ -2353,9 +2354,10 @@ function prepareEmission(directive: Directive): PreparedEmission {
   }
   // The lead's persona rides only where the chat works the stage's body; a gate
   // shown again, a checkpoint or a wave is set after the step is built, and
-  // lists the file as before.
+  // lists the file as before, with no file left until a check.
   if (directive.kind === "run-stage" && !bodyRuns(directive as unknown as Record<string, unknown>)) {
     listLeadPersona(directive);
+    delete directive.inline_context_after_check;
   }
   // A Code Generation build cut off part way and picked up again: the person
   // hears where it picks up instead of the stage starting over. Otherwise an
@@ -12710,6 +12712,26 @@ function resolveConsumes(
   return resolved;
 }
 
+// The main workflow's audit rows since its latest start, in shard order: an
+// isolated run's rows and an earlier workflow's are not this workflow's.
+function currentWorkflowRows(projectDir: string): AuditShardEvent[] {
+  const mainRows = readAuditShardEvents(projectDir).filter(
+    (row) => !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
+  );
+  const floor = mainRows
+    .filter((row) => row.event === "WORKFLOW_STARTED")
+    .reduce((latest, row) => row.timestamp > latest ? row.timestamp : latest, "");
+  return floor ? mainRows.filter((row) => row.timestamp >= floor) : mainRows;
+}
+
+// Whether this workflow skipped the stage before: work sent back to it after a
+// skip is the person's call that it has something to do.
+function skippedBefore(projectDir: string, slug: string): boolean {
+  return currentWorkflowRows(projectDir).some((row) =>
+    row.event === "STAGE_SKIPPED" && auditBlockField(row.block, "Stage") === slug
+  );
+}
+
 // Split resolved consumes into PRESENT (file exists on disk) and ABSENT
 // (it does not), so the directive never points the conductor at a path that
 // cannot be read. Only REQUIRED absent consumes are reported: an optional
@@ -12732,23 +12754,9 @@ function resolveConsumes(
 //   - a path still carrying the {unit-name} placeholder → existence is
 //     unknowable pre-Bolt; it stays in `consumes`.
 function conditionalRuntimeSkipStages(projectDir: string): Set<string> {
-  const mainRows = readAuditShardEvents(projectDir).filter(
-    (row) =>
-      !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
-  );
-  const workflowFloor = mainRows
-    .filter((row) => row.event === "WORKFLOW_STARTED")
-    .reduce(
-      (latest, row) => row.timestamp > latest ? row.timestamp : latest,
-      "",
-    );
-  const latestByStage = new Map<
-    string,
-    Map<string, (typeof mainRows)[number]>
-  >();
+  const latestByStage = new Map<string, Map<string, AuditShardEvent>>();
 
-  for (const row of mainRows) {
-    if (workflowFloor && row.timestamp < workflowFloor) continue;
+  for (const row of currentWorkflowRows(projectDir)) {
     if (row.event !== "STAGE_STARTED" && row.event !== "STAGE_SKIPPED") {
       continue;
     }
@@ -12957,7 +12965,7 @@ function inlineContextEntries(
     const card = node.phase === "inception" ? documentsCardEntry(codekbCtx) : null;
     if (card !== null) entries.push(card);
   }
-  entries.push(...shipped.slice(personas));
+  entries.push(...shipped.slice(personas).map((e) => ({ ...e, methodology: true as const })));
 
   // De-duplicate on rel (first wins), matching the old Set-of-paths shape.
   const seen = new Set<string>();
@@ -12998,17 +13006,25 @@ function inlineContextRoster(
   node: GraphStage,
   codekbCtx?: CodekbCtx,
   depth: string | null = null,
-): { paths: string[]; warnings: string[]; lead: InlineContextEntry | null } {
+): { paths: string[]; warnings: string[]; lead: InlineContextEntry | null; methodology: number } {
   const warnings: string[] = [];
   const entries = inlineContextEntries(node, codekbCtx, warnings, depth);
   const { paths, omitted } = capInlineContextPaths(entries.map((e) => e.rel));
+  // The cap keeps a prefix, so the kept methodology is the end of the list.
+  const kept = new Set(paths);
+  const methodology = entries.filter((e) => e.methodology === true && kept.has(e.rel)).length;
   // The person reads this line (the skill shows context warnings as written),
   // so it is about their work: no field name, no byte cap.
   if (omitted > 0) warnings.push(omittedContextWarning(omitted));
   // The lead's persona, first on the list, which the step carries itself
   // when it can (lead_persona).
   const lead = entries.find((e) => e.persona === true && e.agent === node.lead_agent) ?? null;
-  return { paths, warnings: boundedContextWarnings(warnings), lead: lead !== null && paths[0] === lead.rel ? lead : null };
+  return {
+    paths,
+    warnings: boundedContextWarnings(warnings),
+    lead: lead !== null && paths[0] === lead.rel ? lead : null,
+    methodology,
+  };
 }
 
 // A step that does not carry the lead's persona lists its file first again,
@@ -13244,6 +13260,23 @@ function buildRunStageDirective(
     } catch {
       // Listed as before.
     }
+  }
+  // A stage that skips when it has nothing to deploy or observe checks that
+  // before its methodology is read, on its first start in a live workflow only.
+  // A revision, a stage that has already written any of its files (its
+  // questions file among them), one taken up again after it skipped, one
+  // missing an input it should have (its recovery comes first), a stage that
+  // must run and an isolated run keep the usual order: the stage went on, the
+  // person sent the work back to it, or it cannot report a skip.
+  const projectDir = codekbCtx?.projectDir;
+  if (
+    inlineContext.methodology > 0 && APPLIES_BEFORE_METHODOLOGY.has(node.slug) &&
+    node.execution === "CONDITIONAL" && !singleRun && stateContent !== null && projectDir !== undefined &&
+    absent.every((row) => row.expected) &&
+    !directive.produces.some((path) => existsSync(join(projectDir, path))) && !skippedBefore(projectDir, node.slug) &&
+    parseCheckboxes(stateContent).find((row) => row.slug === node.slug)?.state !== "revising"
+  ) {
+    directive.inline_context_after_check = inlineContext.methodology;
   }
   if (absent.length > 0) directive.consumes_absent = absent;
   if (
