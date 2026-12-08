@@ -1545,6 +1545,38 @@ describe("t165 intent delete", () => {
     expect(readIntentAudit(proj, b)).toBe(otherBefore);
   });
 
+  // Whether doctor's report has the missing-graph row, read from --json as a
+  // script reads it. With no work in hand doctor reads the space's own audit,
+  // where the deletion's record names the stage the deleted work stood at.
+  function graphWarned(env: Record<string, string>): boolean {
+    const doctor = util(["doctor", "--json"], proj, env);
+    const checks = (JSON.parse(doctor.stdout.trim().split("\n").at(-1) ?? "{}") as { data?: { checks?: { label: string }[] } })
+      .data?.checks;
+    expect(checks, doctor.out).toBeDefined();
+    return (checks ?? []).some((check) => check.label.startsWith("[runtime-graph-missing] "));
+  }
+
+  test("doctor after the delete, with no work in flight, does not warn of a missing graph", () => {
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"], proj, TERMINAL).status).toBe(0);
+    const a = activeIntent(proj) as string;
+    expect(util(["intent", "archive", a], proj, TERMINAL).status).toBe(0);
+    commitAll("work so far");
+    expect(activeIntent(proj)).toBeNull();
+    expect(graphWarned(TERMINAL)).toBe(false);
+    expect(util(["intent", "delete", a], proj, TERMINAL).status).toBe(0);
+    expect(graphWarned(TERMINAL)).toBe(false);
+  });
+
+  test("doctor after the delete still warns of a missing graph for the work in flight", () => {
+    const { a, b } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    expect(util(["intent", "delete", a]).status).toBe(0);
+    // Nothing here compiles a graph, so the work in flight has a state and none.
+    expect(activeIntent(proj)).toBe(b);
+    expect(graphWarned(TERMINAL)).toBe(true);
+  });
+
   test("work not archived is refused, even with a yes, and nothing changes", () => {
     const { a, b } = createTwo();
     const statePath = join(recordPath(a), "aidlc-state.md");
@@ -1870,6 +1902,21 @@ describe("t165 intent delete", () => {
         "`first-spike` is back in your list of work.\n" +
           `Unarchived intent → ${a} (space: default); it is in-flight again at "${stage}". Switch to it with /aidlc intent ${a}.\n`,
       );
+    });
+
+    test("in the chat that deleted it, doctor after the way back does not warn of a missing graph", () => {
+      expect(util(["intent-create", "--scope", "poc", "--label", "first spike"], proj, CHAT).status).toBe(0);
+      const a = activeIntent(proj) as string;
+      const statePath = join(recordPath(a), "aidlc-state.md");
+      writeFileSync(statePath, setField(readFileSync(statePath, "utf-8"), "Status", "Completed"), "utf-8");
+      expect(updateIntentStatus(proj, a, "complete")).toBe(true);
+      expect(util(["intent", "archive", a], proj, CHAT).status).toBe(0);
+      commitAll("work so far");
+      expect(util(["intent", "delete", a], proj, CHAT).status).toBe(0);
+      expect(git("checkout", "HEAD", "--", folderOf(a)).status).toBe(0);
+      expect(util(["intent", "unarchive", a], proj, CHAT).status).toBe(0);
+      // The archive made this chat let go of the work, so doctor here reads none.
+      expect(graphWarned(CHAT)).toBe(false);
     });
 
     test("a commit from before it was set aside brings it back as that commit had it", () => {
