@@ -7297,10 +7297,12 @@ export function catchUpOffer(projectDir: string, stageName: string): {
   if (behind.every((repo) => repo.branch === null)) return { said, ask: null };
   const one = behind.length === 1 && behind[0].repo === "." ? behind[0] : null;
   const names = behind.map((repo) => (repo.repo === "." ? "the repo" : repo.repo));
+  // "Every Unit is merged" only where the plan says so: a Unit built here that it does not say done is not in the branch yet.
+  const all = builtHereNotDone(projectDir).length === 0 ? "Every Unit is merged, and your" : "Your";
   return { said, ask: {
     mark: units.join("-"),
     question: one !== null
-      ? `Every Unit is merged, and your ${one.into} does not have ${joinNames(units)} yet. Bring it up to date with ` +
+      ? `${all} ${one.into} does not have ${joinNames(units)} yet. Bring it up to date with ` +
         `${one.remote}/${one.into} first, so ${stageName} runs on the merged code?`
       : `Every Unit is merged, and ${joinNames(names)} here ${names.length === 1 ? "does" : "do"} not have ${joinNames(units)} yet. ` +
         `Bring ${names.length === 1 ? "it" : "them"} up to date first, so ${stageName} runs on the merged code?`,

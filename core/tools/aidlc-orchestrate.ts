@@ -698,6 +698,7 @@ import {
   planByPullRequestDetail,
   planShareWords,
   catchUpOffer,
+  reposBehindMergedUnits,
   changesNotInMain,
   planWait,
   planWaitLine,
@@ -6512,9 +6513,8 @@ function sliceBuiltFirst(projectDir: string, stateContent: string): string | nul
 }
 
 // After the share, the Units built and done here whose code is not in the branch
-// the work merges into yet, while a Unit waits on them: the offer to commit their
-// code with AI-DLC's notes on the work and push it, with the share's own
-// commands, once for those Units.
+// the work merges into yet: the offer to commit their code with AI-DLC's notes on
+// the work and push it, with the share's own commands, once for those Units.
 function builtHereCodeOffer(projectDir: string, target: { remote: string; branch: string }): AskDirective | PrintDirective | null {
   const built = builtHereCode(projectDir).units;
   if (built.length === 0) return null;
@@ -6531,8 +6531,19 @@ function builtHereCodeOffer(projectDir: string, target: { remote: string; branch
   if (units.length === 0) return null;
   const waiting = [...unitDependencies(projectDir)].filter(([unit, deps]) => !units.includes(unit) && deps.some((dep) => units.includes(dep)))
     .map(([unit]) => unit);
+  // With nothing waiting on them, asked once no Unit the lead keeps here is left to build: the branch way would hold
+  // the lead's next Unit until that branch merges.
+  if (waiting.length === 0) {
+    let left: string[] = [];
+    try {
+      left = (cachedUnitClaimOverview(projectDir, { writeCache: false }).walked ?? []).filter((unit) => !done.has(unit));
+    } catch {
+      // Claims that cannot be read here leave nothing to wait for: the question is put.
+    }
+    if (left.length > 0) return null;
+  }
   const files = builtHereCodeChanges(projectDir);
-  if (waiting.length === 0 || files.paths.length === 0) return null;
+  if (files.paths.length === 0) return null;
   const key = `code-${units.join("-")}`;
   const mark = teamHandoverMarkName("share", key);
   if (handoverOffered(projectDir, mark)) return null;
@@ -6545,20 +6556,21 @@ function builtHereCodeOffer(projectDir: string, target: { remote: string; branch
   const one = units.length === 1;
   const count = `${files.paths.length} changed ${files.paths.length === 1 ? "file" : "files"}`;
   const fresh = files.added.length === 0 ? "" : ` (including the new ${namesInProse(files.added)})`;
+  // This checkout lacks a Unit merged on its remote: a plain push of the branch cannot go, so its own branch is the one way offered.
+  const behind = reposBehindMergedUnits(projectDir).some((repo) => repo.repo === ".");
+  const straight = { label: `Push ${names} straight to ${target.branch}`, command: `${aidlcInvocation()} unit share --plan${message.flag}` };
+  const byPullRequest = {
+    label: `Push ${names} to ${one ? "its" : "their"} own branch for a pull request`,
+    command: `${aidlcInvocation()} unit share --branch --plan${message.flag}`,
+  };
   return teamHandoverAsk(projectDir, {
     handovers: ["share"],
     marks: [mark],
-    question: `${names} ${one ? "is" : "are"} built on your computer but ${one ? "is" : "are"} not in ${target.branch} yet, so nobody can ` +
-      `start ${namesInProse(waiting)}. Do you want me to commit ${one ? "its" : "their"} ${count}${fresh} and AI-DLC's notes on the work, ` +
-      `with the commit message below, and push them? I can push them to a branch of their own, so you can open a pull request, or ` +
-      `straight to ${target.branch}.\n\n${message.text}`,
-    choices: shareWays(changesReachMain(projectDir), {
-      label: `Push ${names} straight to ${target.branch}`,
-      command: `${aidlcInvocation()} unit share --plan${message.flag}`,
-    }, {
-      label: `Push ${names} to ${one ? "its" : "their"} own branch for a pull request`,
-      command: `${aidlcInvocation()} unit share --branch --plan${message.flag}`,
-    }),
+    question: `${names} ${one ? "is" : "are"} built on your computer but ${one ? "is" : "are"} not in ${target.branch} yet` +
+      `${waiting.length === 0 ? "" : `, so nobody can start ${namesInProse(waiting)}`}. Do you want me to commit ${one ? "its" : "their"} ${count}${fresh} and AI-DLC's notes on the work, ` +
+      `with the commit message below, and push them? I can push them to a branch of their own, so you can open a pull request` +
+      `${behind ? "" : `, or straight to ${target.branch}`}.\n\n${message.text}`,
+    choices: behind ? [byPullRequest] : shareWays(changesReachMain(projectDir), straight, byPullRequest),
     notNow: { label: "Not now", detail: `Nothing is pushed; ${names} ${one ? "stays" : "stay"} on your computer until you say.` },
     ...(message.file === undefined ? {} : { messageFile: message.file }),
   });
