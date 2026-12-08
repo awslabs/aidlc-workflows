@@ -1138,6 +1138,16 @@ function refusePlainSummaryConfirmation(flags: Record<string, string>, verb: "de
   const content = existsSync(stateFilePath(pd)) ? readFileSync(stateFilePath(pd), "utf-8") : null;
   if (!summaryConfirmationOwed(stage, { stateContent: content })) return;
   if (verb === "answer" && asked === null) return;
+  // The summary's question stays the stage's latest one after it is answered.
+  // Once the gate's own check holds the person's confirmation for the questions
+  // file as it stands, an answer that names neither summary choice is another
+  // question's; one that names a choice is led on as before, and so is any
+  // answer in an isolated run, whose check binds its own run.
+  if (verb === "answer" && flags.single === undefined && summaryReply === null &&
+    !isSummaryConfirmationChoice(flags.details)) {
+    const held = checkSummaryConfirmationEvidence(pd, stage, { stateContent: content, unit: flags.unit, confirmationOnly: true });
+    if (held.ok && held.required && held.acceptedChanges === undefined) return;
+  }
   // A change request that says what to change keeps what they asked for, so
   // nobody asks "What should change?" again. The command renderer quotes it for
   // the shell; line breaks become spaces. A summary asked in the plain form is
@@ -2490,9 +2500,11 @@ function handleAnswer(args: string[]): void {
   let choseForThem = false;
   let modeAnswer = false;
   // The exact "Use your recommendations" label on instruction with no question
-  // open: a way of answering, never an approval, so the gate's check below
-  // leaves it alone.
+  // open, or that way taken back with one of the three in its place: a way of
+  // answering, never an approval, so the gate's check below leaves it alone.
   let wayUnasked = false;
+  // The way taken back: the mode question its answer closes goes on the record with it.
+  let takenBack = false;
   const laterStages = flags["later-stages"] === "true";
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
@@ -2536,6 +2548,22 @@ function handleAnswer(args: string[]): void {
       flags.details = ANSWER_MODE_LABELS.recommended;
       choseForThem = true;
       wayUnasked = true;
+    } else if (flags.single !== "true" && instruction !== undefined && flags.message !== undefined && !laterStages) {
+      // Their own "Use your recommendations" taken back with the one command
+      // stage-protocol.md names for a new way: one of the three ways by its
+      // label, on instruction, naming the new message that said so, with no
+      // question open in the way's scope. A stage's own answers on that way
+      // name no message, or the one it was recorded on, so they never come here.
+      const way = OFFERED_ANSWER_MODES.find((mode) => ANSWER_MODE_LABELS[mode].toLowerCase() === reply.trim().toLowerCase());
+      const wayPd = resolveActiveProjectDir(projectDir, flags.stage);
+      const setting = way === undefined ? null : recommendedAnswerSetting(wayPd);
+      if (way !== undefined && setting !== null && setting.message !== flags.message &&
+        questionOpenForWay(wayPd, flags.stage, flags.unit) === null) {
+        modeAnswer = true;
+        flags.details = ANSWER_MODE_LABELS[way];
+        wayUnasked = true;
+        takenBack = true;
+      }
     }
   }
   let summaryFeedback: string | null = null;
@@ -3245,6 +3273,22 @@ function handleAnswer(args: string[]): void {
     }
 
     try {
+      // The way taken back: first the mode question its answer closes, the row
+      // `log decision` writes for the command answerModeNote (aidlc-directive.ts)
+      // gives the first stage, so the reader of a recorded way reads the two as
+      // it reads that pair.
+      if (takenBack) {
+        const decision = "How would you like to answer the questions?";
+        const options = optionsText(OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]));
+        emitAudit(pd, "DECISION_RECORDED", {
+          Stage: flags.stage,
+          Decision: decision,
+          Options: options,
+          [QUESTION_KIND_FIELD]: ANSWER_MODE_QUESTION_KIND,
+          ...(flags.unit ? { Unit: flags.unit, ...claimAttemptFields(pd, flags.unit) } : {}),
+          ...askedQuestionFields(pd, { type: ANSWER_MODE_QUESTION_KIND, shows: questionShows([decision, options]) }),
+        });
+      }
       emitAudit(pd, "QUESTION_ANSWERED", fields);
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
