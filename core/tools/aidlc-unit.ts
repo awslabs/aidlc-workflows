@@ -16008,15 +16008,19 @@ export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false)
   const head = objectsAt(pd, "HEAD", paths);
   const there = objectsAt(pd, `refs/remotes/${target.remote}/${target.branch}`, paths);
   // A file it wrote that a later commit here removed or renamed holds nothing back.
-  const here = paths.filter((path) => head.has(path) || existsSync(join(pd, path)));
-  return (!asRead || here.length > 0) && here.every((path) => head.has(path) && there.get(path) === head.get(path));
+  const here = paths.filter((path) => existsSync(join(pd, path)) || head(path) !== "");
+  return (!asRead || here.length > 0) && here.every((path) => head(path) !== "" && there(path) === head(path));
 }
 
-// The object each of `paths` names at `at` (a commit or ref), as `git rev-parse <at>:<path>` gives it, read in one
-// git ls-tree (-z, each path as typed) for up to 8,000 characters of paths, so a command line stays inside what
-// Windows takes (about 32,000) and a step makes two git calls for a Unit of any usual size, where on Windows each call
-// costs tens of milliseconds. A path `at` lacks, or an `at` that does not read, has none.
-function objectsAt(pd: string, at: string, paths: readonly string[]): Map<string, string> {
+// The object each of `paths` names at `at` (a commit or ref), "" for none: the same answer on every stock case as
+// `git rev-parse <at>:<path>`, read in one git ls-tree (-z, each path as typed) for up to 8,000 characters of paths,
+// so a command line stays inside what Windows takes (about 32,000) and a step whose files are all on both sides makes
+// two git calls for a Unit of any usual size, where on Windows each call costs tens of milliseconds. A path that call
+// does not list (a file not on that side yet, or one a later commit removed), or every path of a call that fails, is
+// read the old way, file by file and only when asked, so what the one call cannot read (a pathspec setting in the
+// person's environment, a name spelled other than the tree spells it, a name Windows reads as a drive) answers as it
+// did.
+function objectsAt(pd: string, at: string, paths: readonly string[]): (path: string) => string {
   // A folder claim ("lib/") is the folder itself, as rev-parse reads it: named without its slash, and -t lists a
   // folder's own entry also where another path goes inside it.
   const asListed = (path: string): string => path.replace(/\/+$/, "");
@@ -16039,12 +16043,13 @@ function objectsAt(pd: string, at: string, paths: readonly string[]): Map<string
       if (oid) found.set(entry.slice(tab + 1), oid);
     }
   }
-  const objects = new Map<string, string>();
-  for (const path of paths) {
+  const askedOldWay = new Map<string, string>();
+  return (path) => {
     const oid = found.get(asListed(path));
-    if (oid !== undefined) objects.set(path, oid);
-  }
-  return objects;
+    if (oid !== undefined) return oid;
+    if (!askedOldWay.has(path)) askedOldWay.set(path, git(pd, ["rev-parse", "--verify", "--quiet", `${at}:${path}`]).stdout.trim());
+    return askedOldWay.get(path) ?? "";
+  };
 }
 
 // The Units built here, in work on the workspace's own repository, that the
