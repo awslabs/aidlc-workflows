@@ -245,8 +245,6 @@ describe("sensor", () => {
   });
 });
 
-// The same agent's next try was `engine sensors`, answered with the public
-// help, which lists no engine noun.
 describe("orchestrate park", () => {
   for (const help of [["--help"], ["-h"], ["help"], ["--person-asked", "--help"], ["--person-asked", "-h"]]) {
     test(`park ${help.join(" ")} prints its usage, exits 0 and parks nothing`, () => {
@@ -269,6 +267,8 @@ describe("orchestrate park", () => {
   }
 });
 
+// The same agent's next try was `engine sensors`, answered with the public
+// help, which lists no engine noun.
 describe("an engine noun the route table does not hold", () => {
   for (const args of [["engine", "sensors", "--help"], ["engine", "sensors"]]) {
     test(`${args.join(" ")} names engine sensor`, () => {
