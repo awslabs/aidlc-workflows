@@ -68,6 +68,10 @@ const SHARED_ROWS = ["- refunds, open: waiting for someone to take it", "- check
   "- reporting: waiting for refunds"];
 const RHYTHM_OFFER = "Whoever builds a Unit will approve it after every stage. Do you want them to approve once at the end of " +
   "each Unit instead? I'd keep after every stage, so a wrong turn is caught at the stage where it happens.";
+// The agent's commands for the offer's two answers, beside the offer said as a line.
+const RHYTHM_NOTE = "When the person asks for one approval at the end of each Unit, run " +
+  `\`${withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts set-unit-gate-rhythm")} unit-end\` (\`per-stage\` when they ask ` +
+  "to keep approvals after every stage); then tell them in plain words what it reports.";
 
 // Said once, last, on the lead's first share of team work that an older
 // AI-DLC stops at (State Version 9).
@@ -1536,6 +1540,27 @@ describe("the approval rhythm is offered only while it can still change", () => 
     expect(board.kind, JSON.stringify(board)).toBe("print");
     expect(JSON.stringify(board.offers ?? [])).not.toContain("Whoever builds a Unit will approve it");
     expect(run(STATE, ["set-unit-gate-rhythm", "unit-end"], home.dir).status).not.toBe(0);
+  });
+
+  // Said as a line with the step of a Unit the lead builds, the offer carries
+  // the commands for its two answers there, as the board's choices carry
+  // theirs; recording teams hands none, so nothing runs before anyone is asked.
+  test("the lead's own Unit step that says the approval offer hands the agent both answers' commands, and the board's offer has none in a note", () => {
+    const home = makeHome();
+    const teams = run(STATE, ["set-unit-ownership", "team"], home.dir);
+    expect(teams.status, teams.out).toBe(0);
+    expect(teams.out).not.toContain("set-unit-gate-rhythm");
+    share(home.dir);
+    const board = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-assignment-rhythm-board" });
+    expect(board.kind, JSON.stringify(board).slice(0, 600)).toBe("print");
+    expect(((board.offers ?? []) as Offer[]).some((offer) => offer.question === RHYTHM_OFFER), JSON.stringify(board.offers)).toBe(true);
+    expect(String(board.change_notices_note ?? "")).not.toContain(RHYTHM_NOTE);
+    const here = run(UNIT, ["assign", "--here", "refunds", "--person-words", "build refunds here"], home.dir);
+    expect(here.status, here.out).toBe(0);
+    const step = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-assignment-rhythm-walk" });
+    expect(step, JSON.stringify(step).slice(0, 600)).toMatchObject({ kind: "run-stage", unit: "refunds" });
+    expect((step.change_notices ?? []) as string[], JSON.stringify(step).slice(0, 800)).toContain(RHYTHM_OFFER);
+    expect(String(step.change_notices_note), JSON.stringify(step).slice(0, 800)).toContain(RHYTHM_NOTE);
   });
 });
 

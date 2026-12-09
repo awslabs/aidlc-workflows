@@ -86,6 +86,20 @@ const WHO_BUILDS_NOTE = "When the person has said who builds the Units before AI
   `message, and where it is not clear which, leave it for AI-DLC's own question: ${SETTERS}`;
 const WHO_BUILDS_CHANGE_NOTE = "When the person says who builds the Units, record it from their message, and where it is " +
   `not clear which, leave the record as it is: ${SETTERS}`;
+// The commands for how the Units are approved go out only with what asks about
+// it: beside the offer line, and on the question whose second choice invites
+// the answer with the pick. Recording teams hands none.
+const RHYTHM = withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts set-unit-gate-rhythm");
+const RHYTHM_NOTE = `When the person asks for one approval at the end of each Unit, run \`${RHYTHM} unit-end\` ` +
+  "(`per-stage` when they ask to keep approvals after every stage); then tell them in plain words what it reports.";
+const STAFFING_RHYTHM_NOTE = "When the person picks Several teams or people and asks in the same reply for one approval " +
+  `at the end of each Unit, run \`${RHYTHM} unit-end\` after that choice's command, and tell them in plain words what ` +
+  "it reports.";
+const unitEndCommand = (note: unknown): string[] => {
+  const m = /`[^`]*aidlc-state\.ts (set-unit-gate-rhythm unit-end)`/.exec(String(note ?? ""));
+  expect(m, String(note)).not.toBeNull();
+  return m![1].split(" ");
+};
 const saysHandout = (d: Directive) =>
   (d.change_notices ?? []).some((line) => line === HANDOUT_LINE || line === SKELETON_HANDOUT_LINE);
 
@@ -320,6 +334,7 @@ describe("who builds the Units is asked once as Inception ends", () => {
     expect(String(ask.choices?.[0].command)).toEndWith("aidlc-state.ts set-unit-ownership solo");
     expect(String(ask.choices?.[1].command)).toEndWith("aidlc-state.ts set-unit-ownership team");
     expect(String(ask.choices?.[1].detail)).toContain("approve it after every stage, or once at the end of the Unit");
+    expect(String(ask.board_note), JSON.stringify(ask)).toContain(STAFFING_RHYTHM_NOTE);
     expect(ask.numbered_prose_question).toContain("1. **Just me**");
     expect(ask.numbered_prose_question).toContain("2. **Several teams or people**");
     expect(field(state(proj), "Unit Ownership")).toBeUndefined();
@@ -386,12 +401,36 @@ describe("who builds the Units is asked once as Inception ends", () => {
     expect(ran.rc, ran.out).toBe(0);
     expect(field(state(proj), "Unit Ownership")).toBe("team");
     expect(field(state(proj), "Unit Gate Rhythm")).toBeUndefined();
-    expect(ran.out).toContain("set-unit-gate-rhythm unit-end");
+    expect(ran.out).not.toContain("set-unit-gate-rhythm");
     const step = next(proj, [], CHAT);
     expect(isStaffingAsk(step)).toBe(false);
     expect(step.kind, JSON.stringify(step)).not.toBe("ask");
     expect(step.change_notices ?? [], JSON.stringify(step)).toContain(APPROVALS_LINE);
+    expect(String(step.change_notices_note), JSON.stringify(step)).toContain(RHYTHM_NOTE);
     expect(next(proj, [], CHAT).change_notices ?? []).not.toContain(APPROVALS_LINE);
+  });
+
+  // The offer is said as a line here, once in each chat it reaches, and the
+  // commands for its two answers ride the same step, on its last part too.
+  test("the step that says how approvals go hands the agent both answers' commands, in a second chat too, and the answer through it is recorded once", () => {
+    const proj = project();
+    const ran = pick(proj, next(proj, [], CHAT), "Several teams or people", CHAT);
+    expect(ran.rc, ran.out).toBe(0);
+    const other = chat("01995000-7a11-7000-8000-000000001396");
+    const steps = [CHAT, other].map((env) => next(proj, [], env));
+    for (const step of steps) {
+      expect(step.change_notices ?? [], JSON.stringify(step)).toContain(APPROVALS_LINE);
+      expect(String(step.change_notices_note), JSON.stringify(step)).toContain(RHYTHM_NOTE);
+    }
+    const set = runState(proj, unitEndCommand(steps[1].change_notices_note), other);
+    expect(set.rc, set.out).toBe(0);
+    expect(field(state(proj), "Unit Gate Rhythm")).toBe("unit-end");
+    expect(events(proj, "UNIT_GATE_RHYTHM_SET")).toHaveLength(1);
+    for (const env of [CHAT, other, chat("01995000-7a11-7000-8000-000000001397")]) {
+      const after = next(proj, [], env);
+      expect(after.change_notices ?? [], JSON.stringify(after)).not.toContain(APPROVALS_LINE);
+      expect(String(after.change_notices_note ?? "")).not.toContain("set-unit-gate-rhythm");
+    }
   });
 
   // #3363: nothing said how Units reach the teams, and this checkout went on
@@ -420,9 +459,12 @@ describe("who builds the Units is asked once as Inception ends", () => {
 
   test("the approvals picked with Several teams or people in one turn still hear how a team takes a Unit", () => {
     const proj = project();
-    const ran = pick(proj, next(proj, [], CHAT), "Several teams or people", CHAT);
+    // The second choice invites the answer with the pick: the question's own
+    // note hands its command, run after the choice's.
+    const ask = next(proj, [], CHAT);
+    const ran = pick(proj, ask, "Several teams or people", CHAT);
     expect(ran.rc, ran.out).toBe(0);
-    const rhythm = runState(proj, ["set-unit-gate-rhythm", "unit-end"], CHAT);
+    const rhythm = runState(proj, unitEndCommand(ask.board_note), CHAT);
     expect(rhythm.rc, rhythm.out).toBe(0);
     const step = next(proj, [], CHAT);
     expect(step.change_notices ?? [], JSON.stringify(step)).toContain(HANDOUT_LINE);
