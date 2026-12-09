@@ -550,6 +550,9 @@ function scratchProject(): string {
     // aidlc-log.ts imports the note builders from here.
     "aidlc-directive.ts",
     "aidlc-log.ts",
+    // aidlc-log.ts names a stage as the person hears it through this, and what it imports.
+    "aidlc-validity.ts",
+    "aidlc-artifact-resolution.ts",
     // aidlc-log.ts writes and removes the Kiro reviewer copy through this.
     "aidlc-kiro-review-copy.ts",
     // aidlc-log.ts reads the lead's rules for a Kiro reviewer's brief from

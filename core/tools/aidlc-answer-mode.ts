@@ -122,17 +122,20 @@ export function latestRecordedAnswerMode(
 const wayScope = (stage: string, unit: string | undefined): string => `${stage}\u0000${unit ?? ""}`;
 
 // The rows the way of answering is read from, in order, the isolated --single
-// ones apart, with the question left open in each stage and Unit after them.
+// ones apart (`walked`), with the question left open in each stage and Unit
+// after them, and each row read as an answer of the way, with the way it names.
 function wayRows(projectDir: string, intent?: string, space?: string): {
   rows: AuditShardEvent[];
+  walked: AuditShardEvent[];
   found: RecordedAnswerMode[];
   open: Map<string, string | null>;
+  ways: Map<AuditShardEvent, AnswerModeChoice>;
 } {
   let rows: AuditShardEvent[];
   try {
     rows = readAuditShardEvents(projectDir, intent, space);
   } catch {
-    return { rows: [], found: [], open: new Map() };
+    return { rows: [], walked: [], found: [], open: new Map(), ways: new Map() };
   }
   const events = rows
     .filter((row) => DECISION_PAIRING_EVENTS.has(row.event))
@@ -144,6 +147,7 @@ function wayRows(projectDir: string, intent?: string, space?: string): {
     });
   const open = new Map<string, string | null>();
   const found: RecordedAnswerMode[] = [];
+  const ways = new Map<AuditShardEvent, AnswerModeChoice>();
   for (const row of events) {
     const stage = auditBlockField(row.block, "Stage");
     if (stage === null) continue;
@@ -163,11 +167,14 @@ function wayRows(projectDir: string, intent?: string, space?: string): {
       const mode = answerModeFromReply(auditBlockField(row.block, "Details"));
       const message = auditBlockField(row.block, "Message Id") ?? undefined;
       const reply = auditBlockField(row.block, "Person Reply") ?? undefined;
-      if (mode !== null) found.push({ mode, stage, timestamp: row.timestamp, shard: row.shard, message, reply });
+      if (mode !== null) {
+        found.push({ mode, stage, timestamp: row.timestamp, shard: row.shard, message, reply });
+        ways.set(row, mode);
+      }
     }
     open.set(key, after);
   }
-  return { rows, found, open };
+  return { rows, walked: events, found, open, ways };
 }
 
 // Every answer to the mode question that names a mode, in the order the walk
@@ -323,6 +330,30 @@ export function recommendedAnswerSetting(
     : null;
 }
 
+/**
+ * The answers of `stage` (its Unit's) recorded on `message`, read from the walk
+ * of the way: how many the agent chose (an Answer Source, no checkpoint, an
+ * answer of the way apart), and whether "Use your recommendations" itself is
+ * among them. The first answer it chooses on a way recorded at the mode
+ * question is where the line it owes the person has its count and picks.
+ */
+export function choicesOnTheWay(
+  projectDir: string,
+  stage: string,
+  unit: string | undefined,
+  message: string,
+): { chosen: number; wayHere: boolean } {
+  const { walked, ways } = wayRows(projectDir);
+  const here = walked.filter((row) => row.event === "QUESTION_ANSWERED" &&
+    auditBlockField(row.block, "Stage") === stage && (auditBlockField(row.block, "Unit") ?? undefined) === unit &&
+    auditBlockField(row.block, "Message Id") === message);
+  return {
+    chosen: here.filter((row) => !ways.has(row) && auditBlockField(row.block, "Answer Source") !== null &&
+      auditBlockField(row.block, "Checkpoint") === null).length,
+    wayHere: here.some((row) => ways.get(row) === "recommended"),
+  };
+}
+
 // What the agent says when it chooses for the person: where "Use your
 // recommendations" is recorded (the first line), and at each later stage (when
 // it asked none of the questions itself, or some). The parts in angle brackets
@@ -334,6 +365,17 @@ export const CHOOSE_FOR_ME_STAGE_LINE = "As you asked, I chose the recommended a
   "<question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
 export const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended answers for <N> of <Stage>'s " +
   "questions: <question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
+// AI-DLC's own line where the agent chose a stage's answers on "Use your
+// recommendations": said with the next step, with no picks and only the stage's
+// name filled, so the person hears it whether or not the agent says its own.
+// Where it is carried, the agent says only its picks (CHOOSE_FOR_ME_PICKS_LINE),
+// so the person does not read the same sentence twice.
+export const CHOOSE_FOR_ME_PICKS_LINE = "I picked: <question: choice; ...>.";
+const CHOSEN_FOR_YOU_TAIL = " questions to me, so I chose the recommended answers, and I'll do the same at the " +
+  "later stages. Say if you'd rather answer them yourself.";
+export const chosenForYouLine = (stage: string): string => `You left the ${stage}${CHOSEN_FOR_YOU_TAIL}`;
+export const isChosenForYouLine = (line: string): boolean =>
+  line.startsWith("You left the ") && line.endsWith(CHOSEN_FOR_YOU_TAIL);
 
 /**
  * The one command that records "Use your recommendations" for the work at
