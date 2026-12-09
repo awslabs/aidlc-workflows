@@ -90,6 +90,9 @@ describe("a side-by-side Unit's reviewer writes the review the verdict reads", (
       kind: "run-stage", stage: STAGE, unit: "alpha",
       state_sha256: stateDigest(readFileSync(seededStateFile(pd), "utf-8")),
     });
+    // The build starts on the approved plan before its review is requested.
+    const begun = runCheckpointTool(pd, "tools/aidlc-testing-posture.ts", ["begin", "--unit", "alpha"]);
+    expect(begun.code, `${begun.out}\n${begun.err}`).toBe(0);
     built(pd);
     const request = review(pd, pd);
     expect(request.code, `${request.out}\n${request.err}`).toBe(0);

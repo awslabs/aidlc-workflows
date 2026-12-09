@@ -195,6 +195,9 @@ function approvePlan(p: string): void {
 }
 
 function build(p: string): void {
+  // The build starts on the approved plan before its review is requested.
+  const begun = tool(p, "testing-posture", ["begin", "--unit", UNIT]);
+  expect(begun.status, begun.out).toBe(0);
   const stage = findStageBySlug(CG)!;
   const output = stageDir(p);
   mkdirSync(output, { recursive: true });

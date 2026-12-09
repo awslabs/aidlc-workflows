@@ -2574,15 +2574,35 @@ function stepHeadings(steps: PlanStep[]): string[] | null {
 }
 
 /**
- * The routed solo Unit has a current approval, but the build has not begun.
- * Starting that build can clear ticks left by a previous attempt, so a review
- * must not bind the plan's bytes before that start.
+ * Whether starting this build clears the plan's ticks: a fresh approval, or an
+ * approval the person's change request carried into this attempt and not yet
+ * started in it. A worktree delegation and a swarm batch keep their own
+ * continuation rule. The one rule `beginCodeGenerationBatch` applies and
+ * `log review` checks before it binds the plan.
+ */
+function startClearsPlanTicks(
+  receipt: PlanApprovalRuntimeReceipt,
+  authority: CodeGenerationAuthority,
+  carried: boolean,
+  swarm: boolean,
+): boolean {
+  if (receipt.delegation !== undefined || swarm) return false;
+  return receipt.status !== "generation" || (carried && receipt.carriedInto !== authority.runFloor);
+}
+
+/**
+ * The routed solo Code Generation Unit has an approval its build has not
+ * started on yet. That start clears the plan's ticks, so a review must not
+ * bind the plan's bytes beforehand.
  */
 export function approvedUnitBuildHasNotStarted(
   projectDir: string,
   unit: string,
   state: string,
 ): boolean {
+  // A team Unit is built in its teammate's own checkout; this record does not
+  // see that start, so the check is for the target this chat builds itself.
+  if ((getField(state, "Unit Ownership")?.trim() || "solo") === "team") return false;
   const marker = readActiveDirectiveMarker(projectDir, state);
   if (
     marker?.stage !== CODE_GENERATION_STAGE ||
@@ -2591,14 +2611,9 @@ export function approvedUnitBuildHasNotStarted(
   ) return false;
 
   try {
-    const authority = resolveCodeGenerationAuthority(projectDir, { unit });
-    const questions = readFileSync(join(authority.stageDir, "code-generation-questions.md"), "utf-8");
-    const fingerprint = questionsFileApprovalFingerprint(questions);
-    if (fingerprint === null) return false;
-    const receipt = readPlanApprovalReceipt(projectDir, {
-      targetId: authority.targetId, runFloor: authority.runFloor, fingerprint,
-    });
-    return receipt?.status === "approved" && receipt.delegation === undefined;
+    const earlier = earlierPlanApproval(projectDir, { unit });
+    return earlier !== null &&
+      startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, underSwarmDirective(projectDir));
   } catch {
     return false;
   }
@@ -6683,8 +6698,7 @@ export function beginCodeGenerationBatch(
           // steps unticked, so the ticks a later resume reads are this build's
           // own (see "Picking up an interrupted build"). They are cleared before
           // the start is published. A swarm batch and a worktree delegation keep
-          // their own continuation rule.
-          const pickUp = started.receipt.delegation === undefined && !swarm;
+          // their own continuation rule (startClearsPlanTicks).
           // An approval the person's change request carried into this attempt
           // was already spent by the build their rejection closed, so its
           // receipt stands at `generation` with that build's ticks on the plan.
@@ -6696,7 +6710,7 @@ export function beginCodeGenerationBatch(
           // build has made since.
           const carriedFresh = started.continuation?.carried === true &&
             started.receipt.carriedInto !== started.authority.runFloor;
-          if ((started.receipt.status !== "generation" || carriedFresh) && pickUp) {
+          if (startClearsPlanTicks(started.receipt, started.authority, started.continuation?.carried === true, swarm)) {
             clearPlanFileTicks(projectDir, started.authority.stageDir);
           }
           if (carriedFresh) {
