@@ -447,6 +447,8 @@ import {
   readNextLine,
   readNextTokens,
   readOrchestratorLauncherOptions,
+  asksForHelp,
+  printUsageAndExit,
   REQUEST_TEXT_DIR,
   readKiroIdeLegacyPlanApprovalHost,
   readAllAuditShards,
@@ -28994,6 +28996,14 @@ function nextArgsWithRequestFile(
 // --- CLI entry point ---
 
 export function main(argv: string[]): void {
+  const [verb, ...verbArgs] = readOrchestratorLauncherOptions(argv).args;
+  if (verb === "park" && (asksForHelp(verbArgs) || verbArgs.includes("--help") || verbArgs.includes("-h"))) {
+    printUsageAndExit(
+      `Usage: ${aidlcDispatcherInvocation("orchestrate park")} [--person-asked]\n` +
+        `  Parks the active workflow; ${entrySkillInvocation()} --resume picks it back up.\n` +
+        "  --person-asked: the person asked to stop, so the park is recorded as theirs.",
+    );
+  }
   // A turn Claude Code started itself is settled before this command reads a turn.
   settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(argv)));
   const rawArgs = argv;

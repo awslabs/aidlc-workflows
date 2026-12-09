@@ -2574,6 +2574,10 @@ the first argument after the verb: a later `--help` can be part of the person's
 words that a bare double quote split, and the tool's split-value refusal keeps
 them.
 
+`aidlc engine orchestrate park --help` (or `-h`) prints park's usage and parks
+nothing. Park takes no value, so a `--help` or `-h` anywhere after it asks for
+help.
+
 ### Implemented Subcommands
 
 | Subcommand | Purpose | Emits |
