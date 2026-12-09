@@ -6,10 +6,11 @@
 // covers: function:asksForHelp, function:sensorFireUsage
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readAllAuditShards } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { ROUTES } from "../../core/tools/aidlc.ts";
-import { cleanupTestProject, createTestProject, seedStateFile } from "../harness/fixtures.ts";
+import { cleanupTestProject, createTestProject, seededStateFile, seedStateFile } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -246,6 +247,28 @@ describe("sensor", () => {
 
 // The same agent's next try was `engine sensors`, answered with the public
 // help, which lists no engine noun.
+describe("orchestrate park", () => {
+  for (const help of [["--help"], ["-h"], ["help"], ["--person-asked", "--help"], ["--person-asked", "-h"]]) {
+    test(`park ${help.join(" ")} prints its usage, exits 0 and parks nothing`, () => {
+      const p = project();
+      const state = readFileSync(seededStateFile(p), "utf-8");
+      const audit = readAllAuditShards(p);
+      for (const [file, args] of [
+        ["aidlc-orchestrate.ts", ["park", ...help]],
+        ["aidlc.ts", ["engine", "orchestrate", "park", ...help]],
+        ["aidlc.ts", ["park", ...help]],
+      ] as const) {
+        const r = run(p, file, [...args]);
+        expect(r.status, r.out).toBe(0);
+        expect(r.stdout).toContain("engine orchestrate park [--person-asked]");
+        expect(r.stdout).not.toContain('"kind":"parked"');
+      }
+      expect(readFileSync(seededStateFile(p), "utf-8")).toBe(state);
+      expect(readAllAuditShards(p)).toBe(audit);
+    });
+  }
+});
+
 describe("an engine noun the route table does not hold", () => {
   for (const args of [["engine", "sensors", "--help"], ["engine", "sensors"]]) {
     test(`${args.join(" ")} names engine sensor`, () => {
