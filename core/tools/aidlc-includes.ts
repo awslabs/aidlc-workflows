@@ -45,7 +45,7 @@ import {
   unionBlocks,
 } from "./aidlc-distribution.ts";
 import { activeSpace, isAidlcAgentFile, sessionsDir, writeFileAtomic } from "./aidlc-lib.ts";
-import { discoverProjectHarnesses, ensureWorkspaceEngineFolder, kiroTreeLayout, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
+import { discoverProjectHarnesses, kiroTreeLayout, runtimeHarnessName, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 
 /** Workspace-relative POSIX memory path for a space: `aidlc/spaces/<space>/memory`.
  *  POSIX separators — these strings live in include files read identically on
@@ -374,7 +374,9 @@ export function refreshActiveMemoryCopy(projectDir: string, space: string): bool
   const dirs = activeMemoryCopyDirs(projectDir);
   let changed = dirs.includes(EARLIER_ACTIVE_MEMORY_DIR) ? false : removeEarlierActiveMemoryCopy(projectDir);
   for (const dir of dirs) {
-    if (dir === ACTIVE_MEMORY_DIR) ensureWorkspaceEngineFolder(projectDir);
+    // The engine folder and its .gitignore come first, and only where aidlc/ is:
+    // a folder with no project in it (the doctor runs anywhere) gets nothing.
+    if (dir === ACTIVE_MEMORY_DIR) workspaceEnginePath(projectDir);
     if (writeActiveMemoryCopy(projectDir, space, dir)) changed = true;
   }
   return changed;
