@@ -2554,17 +2554,30 @@ function handleAnswer(args: string[]): void {
       flags.details = ANSWER_MODE_LABELS.recommended;
       choseForThem = true;
       wayUnasked = true;
-    } else if (flags.single !== "true" && instruction !== undefined && flags.message !== undefined && !laterStages) {
+    } else if (flags.single !== "true" && instruction !== undefined && !laterStages) {
       // Their own "Use your recommendations" taken back with the one command
       // stage-protocol.md names for a new way: one of the three ways by its
       // label, on instruction, naming the new message that said so, with no
       // question open in the way's scope. A stage's own answers on that way
-      // name no message, or the one it was recorded on, so they never come here.
+      // name their questions (the Q form every step hands) or the message the
+      // way was recorded on. A bare label with no message reads both ways, and
+      // an agent whose host hands it no message id names none: refused, offering
+      // only their messages after the way's own, the only ones that can change it.
       const way = OFFERED_ANSWER_MODES.find((mode) => ANSWER_MODE_LABELS[mode].toLowerCase() === reply.trim().toLowerCase());
       const wayPd = resolveActiveProjectDir(projectDir, flags.stage);
       const setting = way === undefined ? null : recommendedAnswerSetting(wayPd);
       if (way !== undefined && setting !== null && setting.message !== flags.message &&
         questionOpenForWay(wayPd, flags.stage, flags.unit) === null) {
+        if (flags.message === undefined) {
+          const { mine } = ownShardRows(wayPd);
+          const turn = mine.find((row) => row.event === "HUMAN_TURN" &&
+            auditBlockField(row.block, "Message Id") === setting.message);
+          const after = turn === undefined ? undefined : (row: AuditShardEvent) => row.shard === turn.shard && row.pos > turn.pos;
+          error(`"${ANSWER_MODE_LABELS[way]}" was not recorded as a new way of answering: that stands on the message ` +
+            "of theirs that asked for it. " + requestMessageStep(wayPd, `"${ANSWER_MODE_LABELS.recommended}" stays ` +
+            "their way, and this stage's answers name their questions, as in --details '<Q1: choice; Q2: choice>'.",
+            "any", "the same command", "", after));
+        }
         modeAnswer = true;
         flags.details = ANSWER_MODE_LABELS[way];
         wayUnasked = true;

@@ -1040,20 +1040,99 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(recorded[1]).toEqual(recorded[0]);
   });
 
-  // A way taken back stands on new words: an answer on their way names no
-  // message, or the one their way was recorded on.
-  test("a stage's answer that is a way's label, recorded on their way with no message or that one named, changes nothing", () => {
-    for (const named of [false, true]) {
-      const p = project();
-      const standing = answeredOnTheirWay(p, SUMMARY_ON);
-      const asked = modeQuestions(p).length;
-      const r = takeBack(p, named ? standing : null, SUMMARY_ON, "Chat");
-      expect(r.status, r.out).toBe(0);
-      expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Chat");
-      expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(standing);
-      expect(modeQuestions(p)).toHaveLength(asked);
-      expect(resolveStageAnswerMode(p).mode).toBe("recommended");
-    }
+  // A way taken back stands on new words: a stage's answer on their way names
+  // its question, or the message their way was recorded on.
+  test("a stage's answer that is a way's label, recorded on their way with that one named, changes nothing", () => {
+    const p = project();
+    const standing = answeredOnTheirWay(p, SUMMARY_ON);
+    const asked = modeQuestions(p).length;
+    const r = takeBack(p, standing, SUMMARY_ON, "Chat");
+    expect(r.status, r.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Chat");
+    expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(standing);
+    expect(modeQuestions(p)).toHaveLength(asked);
+    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+  });
+
+  // A way's label with no message named reads both as a new way and as a
+  // stage's answer on their way. An agent whose host hands it no message id
+  // (a live run on opencode) recorded the take-back that way, after the gate
+  // it was said at: it went on the record as an answer on the message their
+  // way stands on, and the record kept "Use your recommendations", which the
+  // next stage reads to choose for them. It is refused, and the step names
+  // their messages after the one their way stands on, which can ask for a new one.
+  const notAWay = (label: string) =>
+    `"${label}" was not recorded as a new way of answering: that stands on the message of theirs that asked for it.`;
+  const STAYS = "\"Use your recommendations\" stays their way, and this stage's answers name their questions, as in " +
+    "--details '<Q1: choice; Q2: choice>'.";
+  const sentAt = (p: string, id: string) => `${id} (sent ${readMessage(p, id)!.at})`;
+  const notRecorded = (label: string, offered: string) =>
+    `${notAWay(label)} If their message ${offered} asked for it, run the same command with --message <id>. Otherwise: ${STAYS}`;
+  // An earlier reply of theirs that still stands is offered too, and two sent
+  // in one second sort by their ids, so only the presence of this one is read.
+  const refusedOffering = (out: string, label: string, p: string, id: string) => {
+    expect(errorOf(out)).toStartWith(`${notAWay(label)} If their message `);
+    expect(errorOf(out)).toContain(sentAt(p, id));
+    expect(errorOf(out)).toEndWith(` asked for it, run the same command with --message <id>. Otherwise: ${STAYS}`);
+  };
+
+  test("taken back with no message named after the stage's approval was recorded: refused naming their message, and the same command naming it records the way", () => {
+    const p = project();
+    answeredOnTheirWay(p, SUMMARY_OFF);
+    typed(p, TAKE_BACK);
+    const back = latestId(p);
+    appendAuditEntry("GATE_APPROVED", { Stage: STAGE, "User Input": "Approve", "Message Id": back }, p);
+    const statePath = join(seededRecordDir(p), "aidlc-state.md");
+    writeFileSync(statePath, readFileSync(statePath, "utf-8").replace(`- [-] ${STAGE}`, `- [x] ${STAGE}`));
+    const before = answers(p).length;
+    const asked = modeQuestions(p).length;
+    const bare = takeBack(p, null, SUMMARY_OFF);
+    expect(bare.status, bare.out).not.toBe(0);
+    refusedOffering(bare.out, "Guide me", p, back);
+    expect(answers(p)).toHaveLength(before);
+    expect(modeQuestions(p)).toHaveLength(asked);
+    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+    const named = takeBack(p, back, SUMMARY_OFF);
+    expect(named.status, named.out).toBe(0);
+    takenBackRecorded(p, back);
+    expect(modeQuestions(p)).toHaveLength(asked + 1);
+  });
+
+  test("a way's label with no message named while their way stands, at a stage in progress: refused, and as that stage's answer it names its question", () => {
+    const p = project();
+    const standing = answeredOnTheirWay(p, SUMMARY_ON);
+    const before = answers(p).length;
+    const asked = modeQuestions(p).length;
+    const bare = takeBack(p, null, SUMMARY_ON, "Chat");
+    expect(bare.status, bare.out).not.toBe(0);
+    expect(errorOf(bare.out)).toStartWith(notAWay("Chat"));
+    expect(errorOf(bare.out)).toEndWith(STAYS);
+    expect(errorOf(bare.out)).not.toContain(standing);
+    expect(answers(p)).toHaveLength(before);
+    const asQuestion = takeBack(p, null, SUMMARY_ON, "Q1: Chat");
+    expect(asQuestion.status, asQuestion.out).toBe(0);
+    expect(fieldOf(answers(p).at(-1)!, "Details")).toBe("Q1: Chat");
+    expect(fieldOf(answers(p).at(-1)!, "Message Id")).toBe(standing);
+    expect(modeQuestions(p)).toHaveLength(asked);
+    expect(resolveStageAnswerMode(p).mode).toBe("recommended");
+  });
+
+  // An answer spends no message, so the one their way stands on still stands
+  // mid-stage; only a message after it can ask for a new way.
+  test("taken back mid-stage while the message their way stands on still stands: the refusal offers only the message after it", () => {
+    const p = project();
+    typed(p, STANDING);
+    const standing = latestId(p);
+    expect(chooseForMe(p, standing).status).toBe(0);
+    typed(p, TAKE_BACK);
+    const back = latestId(p);
+    const bare = takeBack(p, null, SUMMARY_OFF);
+    expect(bare.status, bare.out).not.toBe(0);
+    expect(errorOf(bare.out)).toBe(notRecorded("Guide me", sentAt(p, back)));
+    expect(errorOf(bare.out)).not.toContain(standing);
+    const named = takeBack(p, back, SUMMARY_OFF);
+    expect(named.status, named.out).toBe(0);
+    takenBackRecorded(p, back);
   });
 
   test("with a stage question open, a way's label on their message answers that question, as before", () => {
@@ -1108,7 +1187,8 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
 
   // No approval is ever recorded on instruction: at the gate only one of the
   // three ways by its exact label, on their named message, is taken as a way;
-  // anything else on instruction there is refused as an approval, as before.
+  // anything else on instruction there is refused as an approval, as before,
+  // and a way's label with no message named meets its own refusal first.
   test("at the approval gate with their way in effect, an approval, a near label, a number or no message named is still refused", () => {
     const p = project();
     answeredOnTheirWay(p, SUMMARY_OFF);
@@ -1117,11 +1197,16 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     const id = latestId(p);
     const before = answers(p).length;
     const asked = modeQuestions(p).length;
-    for (const [details, named] of [["Approve", true], ["Guide me please", true], ["1", true], ["Guide me", false]] as const) {
-      const r = takeBack(p, named ? id : null, SUMMARY_OFF, details);
+    for (const details of ["Approve", "Guide me please", "1"]) {
+      const r = takeBack(p, id, SUMMARY_OFF, details);
       expect(r.status, r.out).not.toBe(0);
       expect(errorOf(r.out)).toBe("An approval is the person's own each time, so --on-instruction cannot record it. Ask them.");
     }
+    // A way's label with no message named meets its own refusal before the
+    // gate's: the step names their message that can ask for a new way.
+    const bare = takeBack(p, null, SUMMARY_OFF);
+    expect(bare.status, bare.out).not.toBe(0);
+    refusedOffering(bare.out, "Guide me", p, id);
     expect(answers(p)).toHaveLength(before);
     expect(modeQuestions(p)).toHaveLength(asked);
     expect(resolveStageAnswerMode(p).mode).toBe("recommended");
