@@ -79,6 +79,7 @@ import {
   recordSessionPresenceBypass,
   resolveWorkflowSelection,
   resolveProjectDirFromHook,
+  selectedRecordIsFinished,
   stateFilePathForSelection,
   UNIT_NAME_REGEX,
   validSessionId,
@@ -749,11 +750,12 @@ if (!rebindCheckOnly) {
   else if (source === "malformed") eventType = "SESSION_STARTED"; // visible via Source field
 }
 // compact / unknown: no emission — compact is owned by PreCompact hook
+const auditEvent = eventType === null || selectedRecordIsFinished(projectDir, selection) ? null : eventType;
 
-if (eventType) {
+if (auditEvent) {
   try {
     appendAuditEntry(
-      eventType,
+      auditEvent,
       { Source: source, ...(sessionId ? { Session: sessionId } : {}) },
       projectDir,
       selection.intent ?? undefined,
@@ -780,9 +782,9 @@ if (eventType) {
 // exists; a team that wants the audit trail to name landed commits without
 // remembering a command can turn this on. Dedupe against prior anchors and
 // SWARM_SOURCE_MERGED receipts lives inside runAnchor, so re-running every
-// session is idempotent, and the eventType gate keeps it off compact resumes
+// session is idempotent, and the auditEvent gate keeps it off compact resumes
 // and rebind probes. See docs/reference/20-commit-provenance.md §7.
-if (eventType && process.env.AIDLC_SESSION_ANCHOR === "1") {
+if (auditEvent && process.env.AIDLC_SESSION_ANCHOR === "1") {
   try {
     runAnchor(projectDir, { reconcile: true, maxCommits: 25 });
   } catch {
