@@ -51,6 +51,7 @@ import {
   insertJsoncSetting,
   jsoncSettingValue,
   projectionFiles,
+  releaseBlocksCovering,
   releaseBlocksPath,
   removeJsoncSetting,
   sha256Bytes,
@@ -2589,6 +2590,28 @@ describe("t243 project initialization", () => {
     }
   });
 
+  test("only a part made of whole harness parts of the release is recognized", () => {
+    const release = {
+      alpha: "# AI-DLC: local working files\ncommon/\nalpha/\n",
+      beta: "# AI-DLC: local working files\ncommon/\nbeta/\n",
+      gamma: "# AI-DLC: local working files\ncommon/\n",
+    };
+    // Another harness's part, alone or combined, in any order and with notes.
+    expect(releaseBlocksCovering("# notes\nbeta/\ncommon/", release.alpha, release)).toEqual([
+      { distribution: "beta", text: release.beta },
+    ]);
+    expect(releaseBlocksCovering("common/\nalpha/\nbeta/", release.gamma, release)).toEqual([
+      { distribution: "alpha", text: release.alpha },
+      { distribution: "beta", text: release.beta },
+    ]);
+    // A part whose lines this harness ships already adds no harness.
+    expect(releaseBlocksCovering("common/", release.alpha, release)).toEqual([]);
+    // A line the person added, or one of a harness's lines removed, is not a
+    // release's part; neither is an empty one.
+    expect(releaseBlocksCovering("common/\nbeta/\nmine/", release.alpha, release)).toBeNull();
+    expect(releaseBlocksCovering("beta/", release.alpha, release)).toBeNull();
+    expect(releaseBlocksCovering("", release.alpha, release)).toBeNull();
+  });
 
   test("adding a harness is refused while an installed sibling has no readable projection descriptor, even with --force", () => {
     const project = temp("aidlc-t243-sibling-missing-descriptor-");
