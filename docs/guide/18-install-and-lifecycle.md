@@ -1542,8 +1542,19 @@ cannot finish, and add one line after the result:
 `Some of AI-DLC <version>'s files on this computer were missing or changed, so
 they were put back.` A changed file there is replaced and a file added inside
 its `runtime` folder goes; a file beside the program that the release does not
-have stays. The JSON result of `aidlc update`, `aidlc use` and the installers'
-apply step then carries `repaired: true`. A release whose files are whole is
+have stays. The JSON result of `aidlc update`, `aidlc use`, `aidlc config --pin`,
+`aidlc system versions install` and the installers' apply step then has
+`repaired: true` and `repairedFiles`, the list of files that were put back, each
+as its path inside that release's folder (for example `aidlc`, `aidlc.exe` on
+Windows, or `runtime/claude/.claude/settings.json`). A file that had been added
+inside the `runtime` folder and was removed is listed the same way. When a whole
+folder of the release, such as `runtime` or `plugins`, was missing, or was put
+back with none of its files different, the list has that folder's name in place
+of the files inside it. A release first installed another way can be put back
+with some of its own records and folders too, so the list can then also have
+`installed-files.json`, `runtime-integrity.json`, `version.json` or `plugins`
+(for example on Linux and macOS, where the installer keeps its files private to
+you and a later `aidlc update` does not). A release whose files are whole is
 left as it is, and nothing new is said.
 
 Update downloads and fully validates a candidate before changing the active
@@ -1954,6 +1965,17 @@ yes, and the file is kept beside it as `aidlc.bak-<time>`.
 | 3 | Required network result or retained runtime unavailable |
 | 4 | Integrity or ownership refusal |
 | 5 | Check completed and action is required, such as an available update |
+
+Missing or changed files of a release already on this computer are not, by
+themselves, a reason for exit code 4. When you install, update to, switch to or
+pin that release, the installers, `aidlc update`, `aidlc use`,
+`aidlc config --pin` and `aidlc system versions install` put those files back
+from the release they have just checked and carry on, and each of those `aidlc`
+commands lists what it put back in `repairedFiles` in its JSON result. A
+`--dry-run` puts nothing back. Nothing is put back either when that release
+cannot be checked (it does not verify, or `--offline` is given with no `--from`)
+or Windows will not let the files be replaced: the command then stops and says
+why, with its own exit code.
 
 ## Help and Completions
 
