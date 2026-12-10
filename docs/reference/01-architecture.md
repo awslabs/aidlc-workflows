@@ -1054,6 +1054,119 @@ first row are copies of one file (a sync tool's conflict copy, a hand copy);
 readers read the rows they share once (`copiedAuditBlocks` in
 `core/tools/aidlc-record-core.ts`).
 
+## Who can write the shared records
+
+A team shares its work through git. What AI-DLC keeps about the work (the
+approvals, the settings, the list of repositories, the plugins that are on) is
+committed in the workspace's repository, under `aidlc/` and in the harness
+folder, and the plan and each Unit's claim (who took it, and the work they
+sent) are pushed as refs of their own. AI-DLC believes what it reads there: it
+checks what it reads for the right shape (a name is a plain name, a path does
+not lead outside its folder) and, where it can, against the files it names,
+but never for who wrote it. It adds no signature of its own (the person's own
+git signing, where they set it up, applies to the commits it makes), and none
+of the checks below looks for one. So whoever can push to a shared repository
+can write the records it holds, and AI-DLC reads them as the team's: who may
+push is what protects them.
+
+The records the checks below read:
+
+| Record | Where it is | Written in a normal run by | Read and believed by |
+| --- | --- | --- | --- |
+| The plan | `refs/aidlc/plans/<id8>` in the plan's repository, or the branch `aidlc/plans/<id8>-<label>` | the lead's computer | AI-DLC when a teammate takes a Unit: it copies the plan's inputs (what the Unit is built from), the lead's approvals of them, the stages already done and the settings (among them Guard Policy, Plan Approval and the other ceremony switches, Depth, Test Strategy, Review Override); and AI-DLC each time it checks where a Unit stands: it reads from the plan what the lead decided about it (merged, signed off, done, turned down, an answer to a proposed change, a changed input) |
+| A Unit's claim | `refs/aidlc/claims/<id8>/<unit>` in the Unit's repository, or the branch `aidlc/claims/<id8>/<unit>`; the branch `claim/<id8>/<unit>` for work begun on the workspace's own repository before teams took Units their own way | the computer of whoever takes the Unit, when they take it and as their work goes on | the board (who holds the Unit) and the check that the Unit's work is merged (the pushed work the claim names) |
+| Audit shards | `aidlc/spaces/<space>/intents/<record>/audit/` and `aidlc/spaces/<space>/intents/audit/` | each clone of the repository, in a shard of its own | every check that looks for a gate approval or a Plan Approval, which counts from any shard, whichever computer wrote it |
+| State files | each piece of work's `aidlc-state.md`, the `intents.json` list of the work in a space, and a Unit build's `aidlc-intent.json` | AI-DLC on each computer | every step, which takes the settings it finds there (Guard Policy, the ceremony switches, Lead Sign-off) as they are |
+| The repo list | `aidlc/repos.json`, or `repos.json` at the root | `/aidlc intent add-repo`, `aidlc system workspace-sync --write-manifest`, or the team by hand | `aidlc system workspace-sync` and `/aidlc intent add-repo`, which clone each repository from the address it lists into the folder it names, but never into a folder whose name starts with a dot or at a place that is not on this computer (a person's own `aidlc/repos.local.json` can put their copy there) |
+| The plugin selection | `plugins` in `<harness-dir>/tools/data/harness.json`, and the `plugin-compose-<key>.json` and `plugin-held-<key>.json` files beside it, in the harness folder the team commits | `aidlc engine plugin select`, `aidlc config project --plugins`, and AI-DLC as it composes a plugin into the project (`aidlc engine plugin sync`, or at a session start) | AI-DLC, which runs the stages and scopes of the plugins they name; and `aidlc engine plugin list`, `sync` and doctor |
+| A plugin's rules and templates | `aidlc/plugin-rules/<key>.json` and `aidlc/plugin-templates/<key>.json` | AI-DLC, when it adds a plugin's rules and templates to each space's `memory/` | AI-DLC each time it adds or takes out a plugin's rules and templates: the rules file says which rule file holds the plugin's section, and the templates file says which template files are still the plugin's own, by their hash, so AI-DLC updates them, and removes them when the plugin is turned off ([Plugin Mechanism](18-plugin-mechanism.md#7-methodrules-agents-knowledge-scopes-and-activation)) |
+
+### What each check believes
+
+- **Gate and plan approvals.** A gate approval or a Plan Approval recorded in
+  any shard counts on every computer, for the same plan, the same files and the
+  same run of the stage, so a fresh clone does not ask again what was approved
+  on another; a changed plan or a redo still asks
+  ([Authority invariants](12-state-machine.md#authority-invariants)). An
+  approval that arrives in a commit counts the same as one given on this
+  computer.
+- **The lead's decisions on the plan.** A teammate's computer believes the
+  plan as it was pushed: its inputs, approvals and settings become the ones the
+  teammate builds with (except that a setting the teammate chose for their next
+  work goes over the plan's, a lead's autonomous Construction is taken as
+  gated, and a strict Guard Policy kept in the team's own memory wins), and
+  what it says the lead decided about each Unit counts as the lead's decision.
+  The lead's own computer sets aside a change to the plan that it did not make
+  until the lead answers **Keep it** or **Take it out**, and until then takes
+  the lead's decisions from the plan as it was before that change. A lead's
+  computer that has never written to the plan, such as a new clone, carries on
+  from the plan as it stands and says once who last changed it. Where AI-DLC
+  names who changed the plan, the name is the author on the git commit, which
+  whoever makes the commit chooses: it is the name on the change, not proof of
+  who made it.
+
+    When a teammate takes a Unit, AI-DLC also says who last changed the plan
+    and when, and which checks the plan turns off that the teammate's own
+    defaults would keep; when an input the Unit is built from changes later, it
+    says who changed it in the plan, where the plan's history in the workspace
+    shows who.
+- **The check command.** The command a Unit's checks run
+  (`Construction Verification Command` in `aidlc-state.md`, a shell command run
+  on the computer that runs the checks) runs only with the person's approval. A
+  command the person has not approved in this copy of the project (one approved
+  in a teammate's clone, on another of their computers or in another checkout,
+  or one that arrived in a commit) is shown and asked about once before it
+  first runs in this copy; after the person's yes it is not asked about again
+  here. An unattended run (`AIDLC_UNATTENDED=1`) has nobody to ask and uses the
+  approval that came with the project.
+- **When a Unit counts as done.** With Lead Sign-off off, the default, a Unit
+  counts as done as soon as AI-DLC takes it as merged: git finds the work its
+  claim names, or the pull request the lead named for it, in the branch the
+  team merges into (the integration branch), or the plan says the lead counted
+  it merged or done, and then git is not checked. With Lead Sign-off on, a
+  merge alone is not enough: the plan must also record the lead's sign-off, or
+  say the Unit is done.
+
+### What a team can do
+
+- **Limit push access.** Anyone who can push to a repository can write its
+  records: a Unit's claim, what the plan says the lead decided (a Unit merged
+  or signed off), an approval, a setting. A team that does not trust everyone
+  with push access should limit it.
+- **Review the records in pull requests.** The audit shards, the
+  `intents.json` list, each Unit build's `aidlc-intent.json` and each piece of
+  work's `aidlc-state.md` show open, not folded, in pull and merge requests
+  (AI-DLC's part of `.gitattributes` sets this), so a reviewer sees an approval
+  (`GATE_APPROVED`, `PLAN_APPROVAL_RECORDED`, `VERIFICATION_COMMAND_RECORDED`)
+  or a changed setting arrive. The documents the stages write (specs, plans)
+  stay folded. The shared plan and the claims are pushed as refs, not through a
+  pull request, so a review does not see them.
+- **Turn Lead Sign-off on.** With `/aidlc unit lead-sign-off on` at the lead's
+  project, a merge alone does not make a Unit done: it also needs the lead's
+  sign-off on the plan, so it is as safe as who can push the plan.
+- **Leave plan changes to the lead.** The lead's computer asks before a change
+  it did not make counts as the lead's decision there; there is nothing to set
+  up.
+- **Guard the plan where the host allows it.** Every look reads the plan both
+  as the ref `refs/aidlc/plans/<id8>` and as the branch
+  `aidlc/plans/<id8>-<label>`, so a rule holds only when it covers both: where
+  the git host lets you set one on `refs/aidlc/plans/*` and on the branches
+  `aidlc/plans/*`, let only the people who lead push either. Everyone who takes a Unit pushes their claim
+  (`refs/aidlc/claims/`, or the branch `aidlc/claims/`), so leave those open to
+  them: a take that cannot be pushed is not written, and someone else could
+  take the same Unit. Where the host cannot hold a rule on `refs/aidlc/*`
+  (GitHub's rulesets on branches and tags do not reach it), push access to the
+  repository is the control.
+
+Guards keep an honest agent on the plan the person approved. They do not stop
+an agent that works around them, and nothing that arrives by a pull or a fetch
+goes through them
+([Plan-Approval Guard Hook](06-hooks-and-tools.md#plan-approval-guard-hook): "a
+guardrail, not a sandbox"). The `aidlc attest` report has the same limit:
+[Commit Provenance](20-commit-provenance.md#2-threat-model) says so, and shows
+two ways to make the report prove more: read the review records from a branch
+the change's author cannot push to, or require signed commits for them.
+
 ## Key Design Decisions
 
 1. **Hybrid execution model (inline + dispatched topologies)** -- Stages requiring user interaction (questions, clarifications, approval iteration) run inline where the conductor has direct conversation access. Stages performing focused, autonomous work (code scanning, code generation) or genuine multi-agent collaboration (the mob) dispatch to subagents per the stage's `mode` topology. A pure-subagent model would prevent mid-stage user interaction; a pure-inline model would not benefit from focused agent specialization or independent perspectives.
