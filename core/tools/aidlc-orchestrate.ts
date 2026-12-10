@@ -634,7 +634,8 @@ import {
   amendAskName,
   buildClaimNotes,
   reopenTurnedDownBuild,
-  turnedDownLine,
+  quotedWhole,
+  turnedDownFeedback,
   buildTurnedDownNow,
   buildCloneOffer,
   submoduleOverOwnCode,
@@ -3235,7 +3236,7 @@ function withTurnDownForPlan(projectDir: string, routed: Directive, issued: Dire
   const down = state === null || unit === undefined ? null
     : build !== null ? turnedDownBuildWaits(projectDir, state) : takenBackToFixHere(projectDir, unit);
   if (unit === undefined || down === null) return routed;
-  const feedback = turnedDownLine(unit, down);
+  const feedback = turnedDownFeedback(unit, down);
   if (planStep && routed.kind === "run-stage") {
     routed.plan_approval = { ...routed.plan_approval!, feedback };
     return routed;
@@ -20788,10 +20789,12 @@ function proposalsWaiting(claim: UnitClaimView | undefined): NonNullable<UnitCla
 }
 
 // A team's proposed change asked of the plan's owner, the question's and the board's offer's one sentence: their words,
-// and where their version is (`at`), where there is one.
+// quoted whole on one line (quotedWhole: a record is written by anyone who can push to it), and where their version is
+// (`at`), where there is one.
 function amendQuestion(claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
+  const words = quotedWhole(entry.words);
   return `${builderOf(claim)} proposes a change to the ${inputName(entry.input)} for ${claim.unit}` +
-    `${entry.words ? ` ("${entry.words}")` : ""}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
+    `${words === null ? "" : ` (${words})`}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
     "Approve it for every Unit that uses it, or turn it down?";
 }
 

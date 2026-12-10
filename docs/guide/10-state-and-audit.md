@@ -253,8 +253,10 @@ its `options` and your answer. Entries written before this have no
 ### Keys and passwords you type
 
 The state file, `project-description.json` and the audit shards are committed
-with your work, so AI-DLC masks anything shaped like a key, token or password
-before it writes them: a vendor token (GitHub, GitLab, Slack, Stripe, OpenAI,
+with your work. When teams build the Units, the shared plan and each Unit's
+record (who took it, what they pushed, and any change they proposed) are shared
+with everyone on the work too. AI-DLC masks anything shaped like a key, token or
+password before it writes any of them: a vendor token (GitHub, GitLab, Slack, Stripe, OpenAI,
 Anthropic, Google, npm, Hugging Face, an AWS access key), a private key block,
 a JWT or `Bearer` token, the password in an address
 (`postgres://app:[masked]@db`), and a value set after a secret's name
@@ -268,7 +270,9 @@ message stays only in `aidlc/.aidlc-engine/sessions/`, which that folder's own
 the chat: the chat itself still received it, so change the key where it was
 issued if it is real. Masking goes by shape only, so a secret written another
 way (`my password is hunter2`) is kept as typed, and the doctor bundle masks
-the same shapes and more.
+the same shapes and more. The files you approve, and a change a team proposes
+to one, are not masked: they stay word for word as written, because your
+approval is for the text you read. Keep keys and passwords out of them.
 
 ### Who decided
 

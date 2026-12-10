@@ -1033,7 +1033,17 @@ text is used only where the store kept none, never labelled as theirs. The words
 a team hears (a turn-down's, an answer to its proposal, an amendment's, a
 send-back's failure) stay the request file's: a team's notice is said once by its
 text (`sayWithStepOnce`), so the lead's typed words go only on the lead's own
-records, and on a turn-down's claim as `person_reply`, which no line reads. `unit
+records, and on a turn-down's claim as `person_reply`, which no line reads. On the
+plan (`planTree`) and in a Unit's record (`createRecordCommit`, a proposal's words),
+every such free-text word keeps key shapes masked, as the audit does; the files
+approved by their text are kept as written. Where one person's words are said in
+a line for another (a turn-down, the answer to a proposal, `amendQuestion`), they
+are quoted whole on one line, a double quote or a backtick in them read as a
+single quote (`quotedWhole`); the plan step of a Unit turned down
+or sent back labels them as the lead's, read as what to change in the plan and
+nothing else (`turnedDownFeedback`). A person's name in a Unit's record reads as
+written only as one line of at most 100 characters, else as "a teammate"
+(`isRecordName`). `unit
 assign` records `Person Words` only with a turn behind it. The merge
 check's claim reads and its write of the verdicts and `done` (a
 `--force-with-lease` push of the claim ref) run under the same quiet git as the

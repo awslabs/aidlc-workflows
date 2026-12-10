@@ -27,6 +27,7 @@ import {
   codeGenerated,
   codeHost,
   DEPENDENCIES,
+  fetchRecords,
   git,
   GIT_ENV,
   HOME_RECORD,
@@ -232,6 +233,96 @@ describe("a record's integration_ref is read only as AI-DLC writes it", () => {
     const view = unitTools.buildClaimHere(web, { space: "default", dirName: build!.split(/[\\/]/).at(-1)! });
     expect(view?.payload.unit).toBe("checkout-ui");
     expect(view?.payload.integration_ref).toBe("");
+  });
+});
+
+// The names in a record are said in the lines the agent speaks from: each is
+// read as one line, as the plan's own names are, and a person's name at most
+// 100 characters long.
+describe("a record's names are read only as one short line", () => {
+  // checkout-ui's record at its host, made again by plain git with `change` applied to its unit.json.
+  function recordMadeByHand(home: ReturnType<typeof takeCheckoutUi>["home"], change: (json: Record<string, unknown>) => void): void {
+    const host = recordHostOf(home, "checkout-ui");
+    const ref = `refs/aidlc/claims/${home.id8}/checkout-ui`;
+    const scratch = tempDir("record-names");
+    git(scratch, ["init", "-q"]);
+    git(scratch, ["config", "user.name", "someone"]);
+    git(scratch, ["config", "user.email", "someone@example.test"]);
+    git(scratch, ["fetch", "-q", host, `${ref}:refs/tip`]);
+    git(scratch, ["read-tree", "refs/tip"]);
+    const json = JSON.parse(git(scratch, ["show", "refs/tip:unit.json"])) as Record<string, unknown>;
+    change(json);
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: scratch, input: `${JSON.stringify(json, null, 2)}\n`, encoding: "utf-8" });
+    git(scratch, ["update-index", "--cacheinfo", `100644,${blob.stdout.trim()},unit.json`]);
+    const commit = git(scratch, ["commit-tree", git(scratch, ["write-tree"]), "-p", "refs/tip", "-m", "names by hand"]);
+    git(scratch, ["push", "-q", host, `${commit}:${ref}`]);
+  }
+  const viewAt = (web: string) => {
+    const build = buildOf(web, "checkout-ui");
+    expect(build).not.toBeNull();
+    return unitTools.buildClaimHere(web, { space: "default", dirName: build!.split(/[\\/]/).at(-1)! });
+  };
+
+  test("a name with a line break, or longer than that: the view names a teammate", () => {
+    const { home, web, took } = takeCheckoutUi();
+    expect(took.status, took.out).toBe(0);
+    recordMadeByHand(home, (json) => {
+      json.taken_by = "someone\nsecond line";
+      json.result = { by: "s".repeat(101), repos: [], outputs: [] };
+      json.proposals = [{ input: REQUIREMENTS, by: "someone\r\nsecond line", words: "a change", at: "2026-12-10T00:00:00Z" }];
+    });
+    fetchRecords(web);
+    const view = viewAt(web);
+    expect(view?.payload.taken_by).toBe("a teammate");
+    expect(view?.payload.result?.by).toBe("a teammate");
+    expect(unitTeams.builderOf(view!)).toBe("a teammate");
+    expect(view?.payload.proposals?.map((entry) => entry.by)).toEqual(["a teammate"]);
+  });
+
+  test("a name that is not text: the view names a teammate", () => {
+    const { home, web, took } = takeCheckoutUi();
+    expect(took.status, took.out).toBe(0);
+    recordMadeByHand(home, (json) => {
+      json.result = { by: ["someone\nsecond line"], repos: [], outputs: [] };
+      json.proposals = [{ input: REQUIREMENTS, by: 7, words: "a change", at: "2026-12-10T00:00:00Z" }];
+    });
+    fetchRecords(web);
+    const view = viewAt(web);
+    expect(view?.payload.result?.by).toBe("a teammate");
+    expect(unitTeams.builderOf(view!)).toBe("a teammate");
+    expect(view?.payload.proposals?.map((entry) => entry.by)).toEqual(["a teammate"]);
+  });
+
+  test("a name of 100 characters is read as written", () => {
+    const { home, web, took } = takeCheckoutUi();
+    expect(took.status, took.out).toBe(0);
+    recordMadeByHand(home, (json) => {
+      json.taken_by = "s".repeat(100);
+    });
+    fetchRecords(web);
+    expect(viewAt(web)?.payload.taken_by).toBe("s".repeat(100));
+  });
+
+  test("a builder whose git name is longer than that: named a teammate, and the take still theirs by its email", () => {
+    const home = makePlanHome();
+    const web = teamWorkspace(home.hosts, "web", ["checkout-web"]);
+    git(web, ["config", "user.name", "s".repeat(101)]);
+    const took = run(UNIT, ["take", "checkout-ui", "--plan", home.id8, "--from", home.hosts["checkout-api"]], web);
+    expect(took.status, took.out).toBe(0);
+    fetchRecords(web);
+    const view = viewAt(web);
+    expect(view?.payload.taken_by).toBe("a teammate");
+    expect(unitTools.claimIsMine(web, view!)).toBe(true);
+  });
+
+  test("an owner with a line break: no record is read", () => {
+    const { home, web, took } = takeCheckoutUi();
+    expect(took.status, took.out).toBe(0);
+    recordMadeByHand(home, (json) => {
+      json.owner = "default\nsecond line";
+    });
+    fetchRecords(web);
+    expect(viewAt(web)).toBeNull();
   });
 });
 
