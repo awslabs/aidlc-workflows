@@ -1116,8 +1116,9 @@ build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
 writes the new version into the build's copy and appends `SHARED_INPUT_AMENDED`
 for the build's stages that used it, so its own validity check stays quiet and
-the line (`staleStageLine`, or the follow-up offer for a done Unit) comes from
-the amendment alone (a pushed build hears it as a fact, with no redo offer).
+the line (naming who put the change on the plan, `amendedBy`, and the stage that
+used it, or the follow-up offer for a done Unit) comes from the amendment alone
+(a pushed build hears it as a fact, with no redo offer).
 `completionReceiptsFromAudit` reads `SHARED_INPUT_AMENDED`
 as it reads `STAGE_DEFINITION_CHANGED`. A build whose claim was turned down (and is not done) reads as
 work under way again (`reopenTurnedDownBuild` sets `Status: Running`, so the

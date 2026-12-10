@@ -1990,8 +1990,9 @@ describe("a take of a plan with a file the lead changed after approving it", () 
     const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
     const took = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", plan], pay);
     expect(took.status, took.out).toBe(0);
-    expect(String(took.json?.notice)).toStartWith("refunds is yours. You build it under your team's rules, from what the lead " +
-      "approved, with the requirements as the lead changed them since. If it is not yours to build, tell me and I will hand it back.");
+    expect(String(took.json?.notice)).toMatch(new RegExp("^refunds is yours\\. You build it under your team's rules, from what the lead " +
+      "approved, with the requirements as the lead changed them since\\. lead last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. " +
+      "If it is not yours to build, tell me and I will hand it back\\."));
     const record = readFileSync(join(buildDir(pay, "refunds"), "approved-inputs.md"), "utf-8");
     expect(record).toContain("These files are the lead's: approved there, with the requirements as the lead changed them since, " +
       "read here. This lists them as they were when the Unit was taken. Change one and AI-DLC asks whether to put your " +
@@ -2027,8 +2028,8 @@ describe("a take of a plan with a file the lead changed after approving it", () 
     const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
     const took = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", home.hosts["checkout-api"]], pay);
     expect(took.status, took.out).toBe(0);
-    expect(String(took.json?.notice)).toStartWith("refunds is yours. You build it under your team's rules, from what the lead " +
-      "approved. If it is not yours to build, tell me and I will hand it back.");
+    expect(String(took.json?.notice)).toMatch(new RegExp("^refunds is yours\\. You build it under your team's rules, from what the lead " +
+      "approved\\. lead last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. If it is not yours to build, tell me and I will hand it back\\."));
     const record = readFileSync(join(buildDir(pay, "refunds"), "approved-inputs.md"), "utf-8");
     expect(record).toContain("These files are the lead's: approved there, read here.");
     expect(record).toContain(`- requirements-analysis approved by the lead ${gates["requirements-analysis"]}`);

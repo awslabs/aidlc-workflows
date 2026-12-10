@@ -1710,6 +1710,208 @@ describe("taking a Unit starts its build in the team's space", () => {
   });
 });
 
+// A change to the shared plan by someone else who can push to its repository: plan.json as `edit` leaves it, in a
+// commit by `who` on the plan's tip at the case's own host.
+function planChangedBy(home: PlanHome, who: string, what: string, edit: (plan: { settings: Record<string, string> }) => void): void {
+  const host = Object.values(home.hosts)[0];
+  const email = `${who.replace(/[^a-z]/gi, "") || "someone"}@example.test`;
+  const env = { ...GIT_ENV, GIT_AUTHOR_NAME: who, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: who, GIT_COMMITTER_EMAIL: email };
+  const out = (args: string[], input?: string): string => spawnSync("git", args, { cwd: host, encoding: "utf-8", env, input }).stdout.trim();
+  const tip = git(host, ["rev-parse", planRefOf(home.id8)]);
+  const plan = JSON.parse(git(host, ["show", `${tip}:plan.json`])) as { settings: Record<string, string> };
+  edit(plan);
+  const blob = out(["hash-object", "-w", "--stdin"], `${JSON.stringify(plan, null, 2)}\n`);
+  const entries = out(["ls-tree", tip]).split("\n").map((line) => (line.endsWith("\tplan.json") ? `100644 blob ${blob}\tplan.json` : line));
+  const tree = out(["mktree"], `${entries.join("\n")}\n`);
+  git(host, ["update-ref", planRefOf(home.id8), out(["commit-tree", tree, "-p", tip, "-m", what])]);
+}
+
+// A team's memory in its space holding a Guard Policy, as the team writes it in team.md.
+function guardPolicyInMemory(dir: string, space: string, mode: "strict" | "relaxed"): void {
+  const team = join(dir, "aidlc", "spaces", space, "memory", "team.md");
+  const text = readFileSync(team, "utf-8").replace(/\r\n/g, "\n");
+  writeFileSync(team, text.includes("## Guard Policy\n")
+    ? text.replace("## Guard Policy\n", `## Guard Policy\n\nMode: ${mode}\n`)
+    : `${text.trimEnd()}\n\n## Guard Policy\n\nMode: ${mode}\n`);
+}
+
+describe("a take of a shared plan says who last changed it and what it has off", () => {
+  // The day of the plan's last change as the lines say days ("9 Dec").
+  const lastDay = (home: PlanHome): string =>
+    unitTool.dayOf(git(Object.values(home.hosts)[0], ["log", "-1", "--format=%aI", planRefOf(home.id8)])) ?? "";
+  const OFF_BY_PLAN = "because the lead's plan has";
+
+  test("a plan last changed by someone other than the lead names them at the take", () => {
+    const home = makePlanHome();
+    planChangedBy(home, "dana", "deeper design", (plan) => {
+      plan.settings.Depth = "Comprehensive";
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(
+      `from what the lead approved. dana last changed the plan on ${lastDay(home)}. If it is not yours to build`,
+    );
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a plan that turns plan approval off says so once, with the way to turn it back on", () => {
+    const home = makePlanHome({ state: homeState(["- **Plan Approval**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "pay-chat" };
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    const said = [String(took.json?.notice ?? ""), ...((next(pay, chat).change_notices ?? []) as string[])].join(" ");
+    const off = "Plan approval (it shows you the plan before any code is written) is off for refunds, because the lead's plan " +
+      "has it off; you normally have it on. You can turn it back on any time.";
+    expect(said.split(off).length - 1, said).toBe(1);
+    expect(said).toContain(`lead last changed the plan on ${lastDay(home)}. ${off} If it is not yours to build`);
+    expect(JSON.stringify(next(pay, chat))).not.toContain(OFF_BY_PLAN);
+    // The build holds the plan's setting, and the way back the line names works there.
+    const state = join(buildDir(pay, "payments", "refunds"), "aidlc-state.md");
+    expect(field(readFileSync(state, "utf-8"), "Plan Approval")).toBe("off (from the lead's plan)");
+    const back = run(UTILITY, ["config-change", "--plan-approval", "on"], pay);
+    expect(back.status, back.out).toBe(0);
+    expect(field(readFileSync(state, "utf-8"), "Plan Approval")).toStartWith("on");
+  });
+
+  test("a plan on the person's own default scope that has nothing off says only who last changed it", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "feature" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toStartWith("refunds is yours. You build it in the payments space under your team's rules, " +
+      `from what the lead approved. lead last changed the plan on ${lastDay(home)}. ` +
+      "If it is not yours to build, tell me and I will hand it back.");
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a check a strict Guard Policy in the team's memory keeps on is not named, taken into that space from another", () => {
+    const home = makePlanHome({ state: homeState(["- **Plan Approval**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    expect(run(UTILITY, ["space-create", "payments"], pay).status).toBe(0);
+    expect(run(UTILITY, ["space", "default"], pay).status).toBe(0);
+    guardPolicyInMemory(pay, "payments", "strict");
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home), "--space", "payments"], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(took.json).toMatchObject({ space: "payments" });
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  // Off on the plan and off for new work of the person's too (Guard Policy off on classic, the stock default scope).
+  test("a Guard Policy the plan has off, as new work of the person's would have it, is not named", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: off (from scope feature)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a check the person's machine already has off is not named", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AIDLC_DISABLE_SENSORS: "1" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a Guard Policy below the team's own is said with the way back", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: off (from scope feature)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    guardPolicyInMemory(pay, "payments", "relaxed");
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Guard Policy (it sets how many ` +
+      "checks run) is off for refunds, because the lead's plan has it off; yours is relaxed. You can put it back to relaxed " +
+      "any time. If it is not yours to build");
+  });
+
+  test("a plan whose Guard Policy is relaxed where new work of the person's would be strict says so", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: relaxed (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "enterprise" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Guard Policy (it sets how many ` +
+      "checks run) is relaxed for refunds, because the lead's plan has it relaxed; yours is strict. You can put it back to " +
+      "strict any time. If it is not yours to build");
+  });
+
+  test("every check the plan has off is named in one sentence", () => {
+    const home = makePlanHome({
+      state: homeState(["- **Plan Approval**: off (set by you)", "- **Sensors**: off (set by you)", "- **Review Override**: none"]),
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Sensors, plan approval (it shows ` +
+      "you the plan before any code is written) and the reviews are off for refunds, because the lead's plan has them off; you " +
+      "normally have them on. You can turn them back on any time. If it is not yours to build");
+  });
+
+  test("a plan someone moved to a lighter scope names the checks it has off that new work of the person's has on", () => {
+    const home = makePlanHome();
+    planChangedBy(home, "dana", "lighter plan", (plan) => {
+      plan.settings.Scope = "express";
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`dana last changed the plan on ${lastDay(home)}. Sensors, plan approval (it shows ` +
+      "you the plan before any code is written) and the reviews are off for refunds, because the lead's plan has them off; you " +
+      "normally have them on. You can turn them back on any time. If it is not yours to build");
+  });
+
+  test("one check whose name is plural is said as them", () => {
+    const home = makePlanHome({ state: homeState(["- **Review Override**: none"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. The reviews are off for refunds, ` +
+      "because the lead's plan has them off; you normally have them on. You can turn them back on any time. If it is not yours to build");
+  });
+
+  test("a check and a lower Guard Policy are said in one take, each in its own sentence", () => {
+    const home = makePlanHome({
+      state: homeState(["- **Summary Confirmation**: off (set by you)", "- **Guard Policy**: off (from scope feature)"]),
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    guardPolicyInMemory(pay, "payments", "relaxed");
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "feature" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Summary confirmation (it reads your ` +
+      "words back to you before the work goes on) is off for refunds, because the lead's plan has it off; you normally have it on. " +
+      "You can turn it back on any time. Guard Policy (it sets how many checks run) is off for refunds, because the lead's plan has " +
+      "it off; yours is relaxed. You can put it back to relaxed any time. If it is not yours to build");
+  });
+
+  test("a default scope this install does not have names nothing of what new work gets", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: off (from scope feature)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "no-such-scope" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a name git holds with quotes and backticks is said without them", () => {
+    const home = makePlanHome();
+    planChangedBy(home, "dana \"dee\" `lee`", "deeper design", (plan) => {
+      plan.settings.Depth = "Comprehensive";
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`from what the lead approved. dana dee lee last changed the plan on ${lastDay(home)}. `);
+    expect(String(took.json?.notice)).not.toContain("\"dee\"");
+    expect(String(took.json?.notice)).not.toContain("`lee`");
+  });
+});
+
 describe("a Unit someone holds is not taken again", () => {
   test("taken by a teammate: the take says who has it and where, from any space", () => {
     const home = homeWithTeams();
