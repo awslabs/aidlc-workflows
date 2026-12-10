@@ -1322,10 +1322,12 @@ describe("t230 dispatcher route parity", () => {
 
   test("doctor in a fresh clone of a project still makes AI-DLC's own copy of the space's method, kept out of git", () => {
     // What a clone holds: the committed aidlc/ and harness files, and none of
-    // the engine folder, which git never carries.
+    // the engine folder, which git never carries. The seed is copied here
+    // without one, since an earlier test in the same checkout can leave one in it.
     const project = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-clone-"));
     tempProjects.add(project);
-    seedAidlcMemory(project);
+    const seed = join(REPO_ROOT, "dist", "claude", "aidlc");
+    cpSync(seed, join(project, "aidlc"), { recursive: true, filter: (src) => src !== join(seed, ".aidlc-engine") });
     const dataDir = join(project, ".claude", "tools", "data");
     mkdirSync(dataDir, { recursive: true });
     cpSync(join(REPO_ROOT, "dist", "claude", ".claude", "tools", "data", "aidlc-stamp.json"), join(dataDir, "aidlc-stamp.json"));
