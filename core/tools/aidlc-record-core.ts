@@ -1329,6 +1329,87 @@ export function hostNamesThisChat(projectDir: string): boolean {
 }
 
 /**
+ * This command is one the person typed at their own terminal: both ends of it are
+ * a terminal, nothing marks it as a chat's own command (no hook-injected session,
+ * no thread id a host gives the commands it runs), and no IDE or agent host marks
+ * the environment. The last part is load-bearing: Copilot in VS Code, Kiro IDE and
+ * Cursor run their agent's commands in real integrated terminals, so a terminal
+ * alone says nothing about who typed it.
+ *
+ * It is the one test for "the person's own command", used wherever that decides
+ * what a line says or whose act is recorded. An agent's tool call is never read
+ * as this.
+ */
+export function commandAtPersonsTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return atATerminal(env) && !carriesAgentHostSign(env);
+}
+
+// This command carries a sign that an agent's host may have run it: a chat's
+// own id on it, or a host's mark on its environment. With neither (cron, CI, a
+// script, a pipe, a terminal of the person's own), nothing says an agent did.
+export function carriesAgentHostSign(env: NodeJS.ProcessEnv = process.env): boolean {
+  return chatIdOnCommand(env) || agentHostMark(env) !== null;
+}
+
+// A chat's own id is on this command: the one a hook's child or a host's plugin
+// is handed, or the thread id Codex gives the commands it runs.
+export function chatIdOnCommand(env: NodeJS.ProcessEnv = process.env): boolean {
+  return validSessionId(env.AIDLC_SESSION_OVERRIDE) !== null || validSessionId(env.CODEX_THREAD_ID) !== null;
+}
+
+// Both ends of this command are a terminal. On its own this says nothing about
+// who typed it: an IDE runs its agent's commands in a terminal too.
+export function atATerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (process.stdin.isTTY === true && process.stdout.isTTY === true) || env.AIDLC_TEST_CONFIG_TTY === "1";
+}
+
+/**
+ * The host to name when this command came from a terminal that host runs: the
+ * person works in its chat rather than in a shell of their own, so a line can
+ * tell them where to ask. Null when this is no terminal, or carries no mark.
+ */
+export function agentTerminalHost(env: NodeJS.ProcessEnv = process.env): string | null {
+  return atATerminal(env) ? agentHostMark(env) : null;
+}
+
+/**
+ * The host whose mark is on this environment, as the person knows it, or null for
+ * none. A host marks the processes it starts; a person's own shell may still carry
+ * a tool's settings (where it keeps its config), which say nothing about who is
+ * typing.
+ */
+export function agentHostMark(env: NodeJS.ProcessEnv = process.env): string | null {
+  const terminal = (env.TERM_PROGRAM ?? "").toLowerCase();
+  const named = AGENT_HOST_TERMINALS[terminal];
+  if (named !== undefined) return named;
+  for (const key of Object.keys(env)) {
+    if (/^(?:CODEX_HOME|COPILOT_HOME|OPENCODE_CONFIG_DIR|OPENCODE_CONFIG)$/i.test(key)) continue;
+    const prefix = Object.keys(AGENT_HOST_PREFIXES).find((candidate) =>
+      key.toUpperCase().startsWith(candidate));
+    if (prefix !== undefined) return AGENT_HOST_PREFIXES[prefix];
+  }
+  return null;
+}
+
+// The hosts that run their agent's commands in a terminal of their own, named the
+// way the person knows them, so a line can tell them where to ask.
+const AGENT_HOST_TERMINALS: Readonly<Record<string, string>> = Object.freeze({
+  vscode: "VS Code",
+  cursor: "Cursor",
+  kiro: "Kiro",
+});
+const AGENT_HOST_PREFIXES: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDECODE: "Claude Code",
+  CLAUDE_CODE_: "Claude Code",
+  CODEX_: "Codex",
+  CURSOR_: "Cursor",
+  KIRO_: "Kiro",
+  OPENCODE: "opencode",
+  COPILOT_: "Copilot",
+  VSCODE_: "VS Code",
+});
+
+/**
  * Claude Code's own record of the running chat `pid` belongs to:
  * `sessions/<pid>.json` in its config folder, which names the chat a /clear
  * moves to and is removed when Claude Code exits (a process killed outright may

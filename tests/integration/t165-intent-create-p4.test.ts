@@ -16,6 +16,7 @@
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -64,7 +65,8 @@ import {
   writeIntentRegistry,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { keepIntentEntryInRecord } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { carriesAgentHostSign, keepIntentEntryInRecord } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { latestMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 
 const BUN = process.execPath;
 // Every case here spawns several dist tools in sequence; under a parallel tier
@@ -78,6 +80,7 @@ const STATE = join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc-state
 const WORKTREE = join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc-worktree.ts");
 const SESSION_START = join(REPO_ROOT, "dist", "claude", ".claude", "hooks", "aidlc-session-start.ts");
 const SESSION_END = join(REPO_ROOT, "dist", "claude", ".claude", "hooks", "aidlc-session-end.ts");
+const DISPATCHER = join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc.ts");
 const CONTINUE_WORKFLOW = join(
   REPO_ROOT,
   "dist",
@@ -114,8 +117,14 @@ interface Run {
   stdout: string;
   out: string;
 }
+// The runner's own environment without a chat id or an agent host's marks (it
+// may itself run inside an AI tool), each variable read alone by the engine's
+// own carriesAgentHostSign, so the signs a spawn carries are only its case's.
+function unmarked(): Record<string, string | undefined> {
+  return Object.fromEntries(Object.entries(process.env).filter(([key, value]) => !carriesAgentHostSign({ [key]: value })));
+}
 function util(args: string[], p = proj, extraEnv: Record<string, string> = {}): Run {
-  const env = { ...process.env, ...extraEnv };
+  const env = { ...unmarked(), ...extraEnv };
   delete env.AWS_AIDLC_DEFAULT_SCOPE;
   const r = Bun.spawnSync({
     cmd: [BUN, UTIL, ...args, "--project-dir", p],
@@ -128,7 +137,7 @@ function util(args: string[], p = proj, extraEnv: Record<string, string> = {}): 
 }
 
 function next(args: string[], p = proj, extraEnv: Record<string, string> = {}): Run {
-  const env = { ...process.env, ...extraEnv };
+  const env = { ...unmarked(), ...extraEnv };
   delete env.AWS_AIDLC_DEFAULT_SCOPE;
   const r = Bun.spawnSync({
     // Ahead of the person's words, as every caller of `next` builds it.
@@ -1503,6 +1512,63 @@ describe("t165 intent delete", () => {
   }
   const listedDirs = (): string[] =>
     JSON.parse(util(["intent", "--json"]).stdout.trim()).intents.map((i: { dirName: string | null }) => i.dirName);
+  // What every spawn of the yes cases carries: a home of its own inside the case's
+  // project, and the presence check on, which the runner turns off for every file.
+  function asThePerson(): Record<string, string> {
+    const home = join(proj, ".case-home");
+    mkdirSync(home, { recursive: true });
+    return { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0" };
+  }
+  // A chat its host names (chat id t165-delete-chat, no host mark), as a hook's
+  // own child or opencode's plugin hands the chat's id to each command. Not
+  // spread from CHAT: TERMINAL's empty CLAUDE_CODE_SESSION_ID is a key a Claude
+  // Code mark is read from.
+  const inChat = (): Record<string, string> =>
+    ({ AIDLC_SESSION_OVERRIDE: CHAT.AIDLC_SESSION_OVERRIDE, AIDLC_SESSION_OVERRIDE_SOURCE: "payload", ...asThePerson() });
+  // The person's own line in the test chat, kept as Claude Code's prompt hook
+  // keeps it: through the dispatcher, the one process that starts that hook,
+  // in the runner's environment, as the message record cases do.
+  function said(prompt: string, session: string = CHAT.AIDLC_SESSION_OVERRIDE): void {
+    hookSays({ hook_event_name: "UserPromptSubmit", session_id: session, cwd: proj, prompt });
+  }
+  // Their pick in Claude Code's question box, as its PostToolUse payload carries it.
+  function picked(question: string, options: string[], choice: string): void {
+    hookSays({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", session_id: CHAT.AIDLC_SESSION_OVERRIDE, cwd: proj,
+      tool_input: { questions: [{ question, options: options.map((label) => ({ label })) }] },
+      tool_response: { answers: { [question]: choice } },
+    });
+  }
+  function hookSays(payload: Record<string, unknown>): void {
+    const r = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify(payload),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0", AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0" },
+      encoding: "utf-8",
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+  }
+  // Their own typed `--yes`: the line in their chat, then the delete it names, run in that chat.
+  function typedYes(dir: string): Run {
+    said(`/aidlc intent delete ${dir} --yes`);
+    return util(["intent", "delete", dir, "--yes"], proj, inChat());
+  }
+  // Set-aside work with a file git does not have: deleting it loses that file for good.
+  function setAsideWithUnsaved(): { a: string; files: Record<string, string> } {
+    const { a } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+    return { a, files: snapshot(recordPath(a)) };
+  }
+  // The refusal when no yes of theirs stands, in its decided words: what would be lost (`lost`, with its own lead),
+  // why nothing was deleted, then what works: the terminal way (`way`) and a way back that takes the question away.
+  const OUTSIDE = "run the same command in a terminal outside that tool, ";
+  const refusalLine = (lost: string, keep = "", way = `${OUTSIDE}in a shell that carries none of its settings`): string =>
+    `${lost}I cannot tell from here whether you or an AI agent ran this command. To delete it, ask for it in your AI ` +
+    `tool's chat, or ${way}${keep}.`;
+  const UNSAVED_DRAFT = "Nothing was deleted: `first-spike` has work that is not saved in git (`draft.md`), and deleting it loses that work for good. ";
+  const COMMIT_FIRST = "; or commit its work first, and then `--yes` deletes it";
 
   test("archived work git holds goes in one step: its folder, its row and its place in every list; other work stays", () => {
     const { a, b } = createTwo();
@@ -1681,19 +1747,234 @@ describe("t165 intent delete", () => {
   });
 
   // The engine's entry step for the typed line: what it hands the agent.
-  const entryStep = (line: string[]): { kind: string; message?: string } => JSON.parse(next(line).stdout.trim());
+  const entryStep = (line: string[], env: Record<string, string> = {}): { kind: string; ask_type?: string; message?: string } =>
+    JSON.parse(next(line, proj, env).stdout.trim());
   const runStep = (dir: string, tail = ""): RegExp =>
     new RegExp(`Run \`[^\`]*intent delete ${dir}${tail}\``);
 
   test("a typed --yes asks nothing, even when deleting loses work git does not have", () => {
-    const { a } = createTwo();
+    const { a } = setAsideWithUnsaved();
+    said(`/aidlc intent delete ${a} --yes`);
+    const step = entryStep(["intent", "delete", a, "--yes"], inChat());
+    expect(step.kind).toBe("print");
+    expect(step.message ?? "").toMatch(runStep(a, " --yes"));
+    const deleted = util(["intent", "delete", a, "--yes"], proj, inChat());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("an agent's --yes on work that would be lost for good asks the person, and deletes nothing", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const row = rowOf(a);
+    const step = entryStep(["intent", "delete", a, "--yes"], inChat());
+    expect(step.kind).toBe("ask");
+    expect(step.ask_type).toBe("intent-delete");
+    const refused = util(["intent", "delete", a, "--yes"], proj, inChat());
+    expect(refused.status).not.toBe(0);
+    expect(refusalOf(refused)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+    expect(rowOf(a)).toEqual(row);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("with a message of theirs to name, the refusal gives the person's line first and the step for the agent after it", () => {
+    const { a, files } = setAsideWithUnsaved();
+    // Their own line in the chat t165-delete-chat, kept as the prompt hook keeps it: a message that can stand.
+    said("Could you tidy up the old spike work?");
+    const kept = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    expect(kept).not.toBeNull();
+    // The agent's own --yes in that chat (chat id t165-delete-chat, no host mark).
+    const refused = util(["intent", "delete", a, "--yes"], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(refusalOf(refused)).toBe(
+      `${refusalLine(UNSAVED_DRAFT, COMMIT_FIRST)} If their message ${kept?.id} (sent ${kept?.at}) asked for it, ` +
+        "run the same command with --message <id>.",
+    );
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("the Delete it command run with no pick of the person's asks again, and deletes nothing", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { question?: string; choices?: { command?: string }[] };
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    const again = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown], proj, inChat()).stdout.trim()) as { kind: string; question?: string };
+    expect(again.kind).toBe("ask");
+    // The same question, led by the line that says why it is asked again and what works.
+    expect(again.question ?? "").toStartWith(
+      "Nothing was deleted: I have no answer from you to this question, so I am asking it now. If you already answered " +
+        "and it keeps coming back, keep a way back first where the question gives one and delete it again, or type `",
+    );
+    expect(again.question ?? "").toEndWith(`engine intent delete first-spike --yes\` yourself in a terminal outside your AI tool.\n\n${ask.question}`);
+    const refused = util(["intent", "delete", a, "--expect-shown", shown], proj, inChat());
+    expect(refused.status).not.toBe(0);
+    expect(refusalOf(refused)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("a message that is not on record is no yes", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const refused = util(["intent", "delete", a, "--yes", "--message", "0badc0de"], proj, inChat());
+    expect(refused.status).not.toBe(0);
+    expect(refused.out).toContain("no message record 0badc0de exists in this project");
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("a typed --yes for other work, or one the person has said more after, is no yes for this work", () => {
+    const { a, b } = createTwo();
     expect(util(["intent", "archive", a]).status).toBe(0);
     commitAll("work so far");
     writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
-    const step = entryStep(["intent", "delete", a, "--yes"]);
+    const files = snapshot(recordPath(a));
+    said(`/aidlc intent delete ${b} --yes`);
+    expect(entryStep(["intent", "delete", a, "--yes"], inChat()).kind).toBe("ask");
+    expect(util(["intent", "delete", a, "--yes"], proj, inChat()).status).not.toBe(0);
+    said(`/aidlc intent delete ${a} --yes`);
+    said("wait, not yet");
+    expect(entryStep(["intent", "delete", a, "--yes"], inChat()).kind).toBe("ask");
+    expect(util(["intent", "delete", a, "--yes"], proj, inChat()).status).not.toBe(0);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  // No chat id and no host mark on the command: a script, cron or CI, through a pipe.
+  const unsigned = (): Record<string, string> => ({ AIDLC_SESSION_OVERRIDE: "", ...asThePerson() });
+  const refusalOf = (r: Run): unknown => (JSON.parse(r.out.trim().split("\n").at(-1) ?? "{}") as { error?: unknown }).error;
+
+  test("with no sign of an agent's host on the command, a --yes deletes, as documented", () => {
+    const { a } = setAsideWithUnsaved();
+    const step = entryStep(["intent", "delete", a, "--yes"], unsigned());
     expect(step.kind).toBe("print");
     expect(step.message ?? "").toMatch(runStep(a, " --yes"));
-    const deleted = util(["intent", "delete", a, "--yes"]);
+    const deleted = util(["intent", "delete", a, "--yes"], proj, unsigned());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("Delete it with no sign of an agent's host on the command deletes", () => {
+    const { a } = setAsideWithUnsaved();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, unsigned()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    expect(ask.kind).toBe("ask");
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    const step = entryStep(["intent", "delete", a, "--expect-shown", shown], unsigned());
+    expect(step.kind).toBe("print");
+    expect(step.message ?? "").toMatch(runStep(a, ` --expect-shown ${shown}`));
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown], proj, unsigned());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("a chat's id on the command, with no host naming it and no message, asks the person, and deletes nothing", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const row = rowOf(a);
+    // Chat id t165-delete-chat with no word of the host that put it there (no override source); no host mark.
+    const tree = { AIDLC_SESSION_OVERRIDE: CHAT.AIDLC_SESSION_OVERRIDE, ...asThePerson() };
+    expect(entryStep(["intent", "delete", a, "--yes"], tree).kind).toBe("ask");
+    const refused = util(["intent", "delete", a, "--yes"], proj, tree);
+    expect(refused.status).toBe(1);
+    expect(refusalOf(refused)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+    expect(rowOf(a)).toEqual(row);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("a host's mark, in a terminal VS Code runs or a shell carrying a tool's variable, deletes nothing; only their own terminal names the variable", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const row = rowOf(a);
+    // No chat id. The mark: VS Code's own terminal (TERM_PROGRAM=vscode, both ends a terminal): VS Code is named.
+    const inVsCode = atATerminal(["intent", "delete", a, "--yes"], { TERM_PROGRAM: "vscode" });
+    expect(inVsCode.status).toBe(1);
+    expect(refusalOf(inVsCode)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST, "run the same command in a terminal outside VS Code"));
+    // No chat id. The mark: their own terminal whose profile points Claude Code at Bedrock (CLAUDE_CODE_USE_BEDROCK=1,
+    // both ends a terminal): the variable is named.
+    const profile = atATerminal(["intent", "delete", a, "--yes"], { CLAUDE_CODE_USE_BEDROCK: "1" });
+    expect(profile.status).toBe(1);
+    expect(refusalOf(profile)).toBe(
+      refusalLine(UNSAVED_DRAFT, COMMIT_FIRST, `${OUTSIDE}with \`CLAUDE_CODE_USE_BEDROCK\` not set (your shell profile may set it)`),
+    );
+    // No chat id. The marks: their own terminal whose profile sets two Claude Code variables
+    // (CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096, CLAUDE_CODE_USE_BEDROCK=1, both ends a terminal): both are named.
+    const two = atATerminal(["intent", "delete", a, "--yes"], { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "4096", CLAUDE_CODE_USE_BEDROCK: "1" });
+    expect(two.status).toBe(1);
+    expect(refusalOf(two)).toBe(refusalLine(
+      UNSAVED_DRAFT,
+      COMMIT_FIRST,
+      `${OUTSIDE}with none of \`CLAUDE_CODE_MAX_OUTPUT_TOKENS\` or \`CLAUDE_CODE_USE_BEDROCK\` set (your shell profile may set them)`,
+    ));
+    // Chat id t165-delete-chat and the mark CLAUDE_CODE_USE_BEDROCK=1, both ends a terminal: the plain form.
+    const withChat = atATerminal(["intent", "delete", a, "--yes"], { AIDLC_SESSION_OVERRIDE: CHAT.AIDLC_SESSION_OVERRIDE, CLAUDE_CODE_USE_BEDROCK: "1" });
+    expect(withChat.status).toBe(1);
+    expect(refusalOf(withChat)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+    // No chat id. The marks: a shell that carries two Claude Code variables (CLAUDECODE=1, CLAUDE_CODE_USE_BEDROCK=1),
+    // through a pipe, as the tool's own shell: the plain form.
+    const marked = { ...unsigned(), CLAUDECODE: "1", CLAUDE_CODE_USE_BEDROCK: "1" };
+    expect(entryStep(["intent", "delete", a, "--yes"], marked).kind).toBe("ask");
+    const refused = util(["intent", "delete", a, "--yes"], proj, marked);
+    expect(refused.status).toBe(1);
+    expect(refusalOf(refused)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+    expect(rowOf(a)).toEqual(row);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("unsaved work beside a file the ignore rules keep out: the refusal offers no way back that would still lose it", () => {
+    const { a } = setAsideWithUnsaved();
+    // Kept out by the case project's own ignore rules; the key is a made-up one.
+    writeFileSync(join(proj, ".gitignore"), "secret.env\n");
+    writeFileSync(join(recordPath(a), "secret.env"), "KEY=made-up\n");
+    const refused = util(["intent", "delete", a, "--yes"], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(refusalOf(refused)).toBe(refusalLine(UNSAVED_DRAFT));
+    expect(existsSync(join(recordPath(a), "secret.env"))).toBe(true);
+  });
+
+  // A terminal: both ends of it one, with no chat and no agent host marking it unless `extra` does.
+  function atATerminal(args: string[], extra: Record<string, string> = {}): Run {
+    const own = unmarked();
+    delete own.AWS_AIDLC_DEFAULT_SCOPE;
+    const r = Bun.spawnSync({
+      cmd: [BUN, UTIL, ...args, "--project-dir", proj],
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...own, ...asThePerson(), AIDLC_TEST_CONFIG_TTY: "1", ...extra },
+    });
+    const stdout = r.stdout.toString();
+    return { status: r.exitCode, stdout, out: `${stdout}${r.stderr.toString()}` };
+  }
+
+  test("at the person's own terminal a --yes deletes", () => {
+    const { a } = setAsideWithUnsaved();
+    const deleted = atATerminal(["intent", "delete", a, "--yes"]);
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("a Delete it picked in the question box deletes it, on the message the box kept", () => {
+    const { a } = setAsideWithUnsaved();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as
+      { question: string; choices: { label: string; command?: string }[] };
+    const shown = (ask.choices[0].command ?? "").split(" ").at(-1) as string;
+    picked(ask.question, ask.choices.map((choice) => choice.label), "Delete it");
+    const named = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown], proj, inChat()).stdout.trim()) as { message?: string };
+    const id = /message ([0-9a-f]{8}) \(sent /.exec(named.message ?? "")?.[1] as string;
+    expect(id, named.message).toBeDefined();
+    const step = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown, "--message", id], proj, inChat()).stdout.trim()) as { message?: string };
+    expect(step.message ?? "").toMatch(runStep(a, ` --expect-shown ${shown} --message ${id}`));
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", id], proj, inChat());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("with no work open in the chat, the Delete it pick on record deletes", () => {
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
+    const a = activeIntent(proj) as string;
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+    expect(activeIntent(proj)).toBeNull();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    expect(ask.kind).toBe("ask");
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    said("Delete it");
+    const named = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown], proj, inChat()).stdout.trim()) as { message?: string };
+    const id = /message ([0-9a-f]{8}) \(sent /.exec(named.message ?? "")?.[1] as string;
+    expect(id, named.message).toBeDefined();
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", id], proj, inChat());
     expect(deleted.status, deleted.out).toBe(0);
     expect(existsSync(recordPath(a))).toBe(false);
   });
@@ -2041,10 +2322,17 @@ describe("t165 intent delete", () => {
       const yes = ask.choices?.[0].command ?? "";
       expect(yes).toMatch(/--expect-shown \S+$/);
       const shown = yes.split(" ").at(-1) as string;
-      const step = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown]).stdout.trim());
+      // Their pick, as a prose host takes it: their reply in the chat.
+      said("Delete it");
+      const named = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown], proj, inChat()).stdout.trim());
+      expect(named.kind).toBe("print");
+      expect(named.message).not.toMatch(runStep(a));
+      const id = /message ([0-9a-f]{8}) \(sent /.exec(named.message ?? "")?.[1] as string;
+      expect(id, named.message).toBeDefined();
+      const step = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown, "--message", id], proj, inChat()).stdout.trim());
       expect(step.kind).toBe("print");
-      expect(step.message).toMatch(runStep(a, ` --expect-shown ${shown}`));
-      const deleted = util(["intent", "delete", a, "--expect-shown", shown]);
+      expect(step.message).toMatch(runStep(a, ` --expect-shown ${shown} --message ${id}`));
+      const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", id], proj, inChat());
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).toContain("That commit does not have your latest `notes.md` and 1 more file, so those are gone.");
     });
@@ -2054,7 +2342,7 @@ describe("t165 intent delete", () => {
       expect(util(["intent", "archive", a]).status).toBe(0);
       commitAll("work so far");
       writeFileSync(join(recordPath(a), "notes.md"), "never committed\n");
-      const deleted = util(["intent", "delete", a, "--yes"]);
+      const deleted = typedYes(a);
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).toContain("That commit does not have your latest `notes.md`, so it is gone.\n");
     });
@@ -2095,7 +2383,11 @@ describe("t165 intent delete", () => {
       expect(util(["intent", "archive", a]).status).toBe(0);
       const ask = question(a);
       expect(ask.question).toBe("Nothing is deleted yet: this project is not in git, so deleting `first-spike` loses it for good.");
-      const deleted = util(["intent", "delete", a, "--yes"]);
+      // The agent's own --yes: no way back to offer with no git.
+      const refused = util(["intent", "delete", a, "--yes"], proj, inChat());
+      expect(refused.status).toBe(1);
+      expect(refusalOf(refused)).toBe(refusalLine("Nothing was deleted: this project is not in git, so deleting `first-spike` loses it for good. "));
+      const deleted = typedYes(a);
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).toContain("It was not in git, so it cannot be brought back.");
     });
@@ -2205,7 +2497,7 @@ describe("t165 intent delete", () => {
     test("work that was never in git is said to be gone for good when asked for back", () => {
       const { a } = createTwo();
       expect(util(["intent", "archive", a]).status).toBe(0);
-      expect(util(["intent", "delete", a, "--yes"]).status).toBe(0);
+      expect(typedYes(a).status).toBe(0);
       const asked = util(["intent", "unarchive", "first-spike"]);
       expect(asked.status).not.toBe(0);
       expect(asked.out).toMatch(/`first-spike` was deleted on \d{1,2} [A-Z][a-z]{2}\. It was not in git, so it cannot be brought back\./);
@@ -2385,10 +2677,17 @@ describe("t165 intent delete", () => {
       expect(asked.status).not.toBe(0);
       expect(asked.out).toContain("To keep that code, save it on a branch first.");
       expect(util(["intent", "delete", dir], proj, CHAT).out).toContain("To keep that code, ask me to save it on a branch first.");
+      // The agent's own --yes: what would be lost, and the branch as the way back.
+      const refused = util(["intent", "delete", dir, "--yes"], proj, inChat());
+      expect(refused.status).toBe(1);
+      expect(refusalOf(refused)).toBe(refusalLine(
+        "Nothing was deleted: the code `bolt-work` was building for `api` is on no branch of yours, so deleting it loses that code for good. ",
+        "; or save its code on a branch first, and then `--yes` deletes it",
+      ));
       expect(existsSync(worktree)).toBe(true);
       expect(existsSync(recordPath(dir))).toBe(true);
       expect(parkedRefs(id8)).toBe("");
-      const deleted = util(["intent", "delete", dir, "--yes"]);
+      const deleted = typedYes(dir);
       expect(deleted.status, deleted.out).toBe(0);
       expect(existsSync(worktree)).toBe(false);
       expect(existsSync(recordPath(dir))).toBe(false);
@@ -2396,6 +2695,26 @@ describe("t165 intent delete", () => {
       expect(parkedRefs(id8)).toBe("");
       expect(git("branch", "--list", "their-own").stdout.trim()).not.toBe("");
       expect(deleted.stdout).toContain("The code it was building for `api` is gone too; bringing `bolt-work` back does not bring that code back.");
+    });
+
+    test("work not saved in git and a Bolt's code on no branch: the refusal names both, and both ways back", () => {
+      const { dir, worktree } = workWithBolt("api");
+      writeFileSync(join(worktree, "api.txt"), "the Bolt's own code\n");
+      expect(Bun.spawnSync({ cmd: ["git", "-C", worktree, "add", "api.txt"] }).exitCode).toBe(0);
+      expect(Bun.spawnSync({ cmd: ["git", "-C", worktree, "commit", "-q", "-m", "bolt code"] }).exitCode).toBe(0);
+      expect(util(["intent", "archive", dir]).status).toBe(0);
+      commitAll("archived", ["-A", "aidlc"]);
+      writeFileSync(join(recordPath(dir), "draft.md"), "never committed\n");
+      const refused = util(["intent", "delete", dir, "--yes"], proj, inChat());
+      expect(refused.status).toBe(1);
+      expect(refusalOf(refused)).toBe(refusalLine(
+        "Nothing was deleted, for two reasons:\n" +
+          "- `bolt-work` has work that is not saved in git (`draft.md`), and deleting it loses that work for good.\n" +
+          "- The code `bolt-work` was building for `api` is on no branch of yours, so deleting it loses that code for good.\n",
+        "; or commit its work and save its code on a branch first, and then `--yes` deletes it",
+      ));
+      expect(existsSync(worktree)).toBe(true);
+      expect(existsSync(join(recordPath(dir), "draft.md"))).toBe(true);
     });
 
     test("a Bolt in the work's own repository whose code they saved on a branch there is not asked about", () => {

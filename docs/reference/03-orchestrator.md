@@ -1176,10 +1176,17 @@ same while a stage is left (`workflowFinished`), at a stage boundary rather than
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
 `intent delete <name>` (Branch 1b, `deleteStep`) runs the delete handler's read-only look (`aidlc-utility intent
-delete <name> --dry-run`): nothing that would be lost for good runs the delete; otherwise the step is `ask_type:
-intent-delete`, whose Delete it comes back through `next` bound to what was shown (`--expect-shown`), so a changed
-fact is said and asked again, and whose Not now runs nothing; a typed `--yes` skips it, and any other word after the
-name goes to the agent.
+delete <name> --dry-run`) with the yes the command carries (`--yes`, `--expect-shown`, `--message`): when the
+command as given would delete, the step runs it; otherwise the step is `ask_type: intent-delete`, whose Delete it
+comes back through `next` bound to what was shown (`--expect-shown`), so a changed fact is said and asked again,
+and whose Not now runs nothing. Where deleting would lose something for good and the command carries a sign of an
+agent's host (a chat's id on it, or a host's mark on its environment: `carriesAgentHostSign` in
+`aidlc-record-core.ts`), the yes is the person's own (`personsYesRefusal` in `aidlc-utility.ts`): a Delete it that
+comes back with no message of theirs named gets a step naming the messages of theirs the agent can name
+(`requestMessageStep`), to come back with `--message <id>`, and the question again when none can, led by a line
+saying no answer of theirs is on record; a typed `--yes` skips the question when it is the chat's latest line, and
+any other `--yes` is asked about. With neither sign (a terminal of their own, cron, CI, a script), `--yes` deletes.
+Any other word after the name goes to the agent.
 A change on the plan the lead's checkout did not write (`planChangeAt`) makes the home's step `ask_type:
 lead-plan-change` once per tip, with Not now, which runs nothing: its answer counts (`engineAskAnswered`), an
 unattended run puts none, and `planEndsOwed` asks it once at the plan's end, by its mark. While it waits, the

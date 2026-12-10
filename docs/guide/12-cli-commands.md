@@ -442,6 +442,13 @@ the revived intent with `/aidlc intent <name>` when you want to continue it.
   code no branch of yours has, when the team's plan cannot be marked closed, or
   when your build of a team's Unit still has the Unit taken. Typing `--yes`
   after the name skips the question.
+- When deleting it would lose work for good, only you can say yes: choose
+  "Delete it" when you are asked, send `/aidlc intent delete <name> --yes` as
+  your own chat message, or run `aidlc engine intent delete <name> --yes` in a
+  terminal outside your AI tool. For such work a `--yes` the agent adds, or one
+  run where your AI tool can run commands too (any terminal inside VS Code,
+  Cursor or Kiro, a shell line in its chat, or a shell that carries one of its
+  settings), deletes nothing: you are asked, or told what works.
 - It tells you which commit still has it and what that commit lacks. To bring
   it back, git brings back the folder and `/aidlc intent unarchive <name>` puts
   it back in your list.

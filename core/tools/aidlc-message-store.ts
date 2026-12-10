@@ -566,10 +566,20 @@ export function requestMessageStep(
   pd: string, otherwise: string, kind: RequestKind = "any", command = "the same command", then = "",
   after?: (row: AuditShardEvent) => boolean,
 ): string {
+  const lead = requestMessageLead(pd, kind, command, then, after);
+  return lead === null ? otherwise : `${lead} Otherwise: ${otherwise}`;
+}
+
+// That step's own sentence for the agent, alone, or null when no message of
+// theirs can stand: a line the person reads too puts it after their line.
+export function requestMessageLead(
+  pd: string, kind: RequestKind = "any", command = "the same command", then = "",
+  after?: (row: AuditShardEvent) => boolean,
+): string | null {
   const named = requestMessages(pd, kind, after);
-  if (named.length === 0) return otherwise;
+  if (named.length === 0) return null;
   return `If their message ${named.map((message) => `${message.id} (sent ${message.at})`).join(" or ")} asked for ` +
-    `it, run ${command} with --message <id>${then ? `, then ${then}` : ""}. Otherwise: ${otherwise}`;
+    `it, run ${command} with --message <id>${then ? `, then ${then}` : ""}.`;
 }
 
 // The step for a change in the main checkout that a strict Guard Policy holds

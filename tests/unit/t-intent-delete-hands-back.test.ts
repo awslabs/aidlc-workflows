@@ -8,8 +8,11 @@
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
+import { AIDLC_SRC } from "../harness/fixtures.ts";
+import { latestMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
   cleanupTeamBuild,
   cloneOf,
@@ -30,6 +33,30 @@ setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
 
 const CHAT: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "builder-chat" };
+const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
+// The builder's chat as its host names it to the commands its agent runs.
+const NAMED: NodeJS.ProcessEnv = { ...CHAT, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" };
+
+// The builder's own line in their chat, kept as Claude Code's prompt hook keeps
+// it (through the dispatcher, the one process that starts that hook): the
+// build's unsaved work is lost for good, so only their own yes deletes it.
+function said(dir: string, prompt: string): string {
+  const r = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+    cwd: dir,
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: CHAT.AIDLC_SESSION_OVERRIDE, cwd: dir, prompt }),
+    env: { ...CHAT, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir, AIDLC_UNATTENDED: "0" },
+    encoding: "utf-8",
+  });
+  expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+  const kept = latestMessage(dir, CHAT.AIDLC_SESSION_OVERRIDE as string);
+  expect(kept, `${r.stdout}${r.stderr}`).not.toBeNull();
+  return kept?.id as string;
+}
+// Their own typed `--yes`, then the delete it names, in their chat.
+function typedYes(dir: string, record: string): ReturnType<typeof run> {
+  said(dir, `/aidlc intent delete ${record} --yes`);
+  return run(UTILITY, ["intent", "delete", record, "--yes"], dir, NAMED);
+}
 
 function buildIn(dir: string, space: string, unit: string): string {
   const intents = join(dir, "aidlc", "spaces", space, "intents");
@@ -60,7 +87,9 @@ describe("deleting a build of a team's Unit", () => {
       "`refunds` is still marked as taken by you in the team's plan at `app`, and deleting your build of it hands it back to the team, so someone else can take it.",
     );
     expect(look.question).not.toContain("I will say how");
-    const deleted = run(UTILITY, ["intent", "delete", record, "--expect-shown", look.shown], sam, CHAT);
+    // Their pick of Delete it, as a prose host takes it: their reply in the chat.
+    const picked = said(sam, "Delete it");
+    const deleted = run(UTILITY, ["intent", "delete", record, "--expect-shown", look.shown, "--message", picked], sam, NAMED);
     expect(deleted.status, deleted.out).toBe(0);
     expect(deleted.stdout).toContain("`refunds` is handed back: it is open in the team's plan at `app` for anyone to take.\n");
     expect(recordAt(home, "refunds")?.json.status).toBe("released");
@@ -71,7 +100,7 @@ describe("deleting a build of a team's Unit", () => {
     const { home, alice, record } = refundsTaken();
     const dir = basename(record);
     expect(run(UTILITY, ["intent", "archive", dir], alice, CHAT).status).toBe(0);
-    const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+    const deleted = typedYes(alice, dir);
     expect(deleted.status, deleted.out).toBe(0);
     expect(deleted.stdout).toContain("`refunds` is handed back: it is open in the team's plan at `checkout-api` for anyone to take.\n");
     expect(recordAt(home, "refunds")?.json.status).toBe("released");
@@ -87,7 +116,7 @@ describe("deleting a build of a team's Unit", () => {
     const archived = run(UTILITY, ["intent", "archive", dir], alice, CHAT);
     expect(archived.status, archived.out).toBe(0);
     expect(lookAt(alice, dir).reasons).not.toContain("R9");
-    const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+    const deleted = typedYes(alice, dir);
     expect(deleted.status, deleted.out).toBe(0);
     expect(deleted.stdout).not.toContain("handed back");
     expect(deleted.stdout).not.toContain("taken by you");
@@ -102,7 +131,7 @@ describe("deleting a build of a team's Unit", () => {
     const dir = basename(record);
     expect(run(UTILITY, ["intent", "archive", dir], alice, CHAT).status).toBe(0);
     expect(lookAt(alice, dir).reasons).not.toContain("R9");
-    const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+    const deleted = typedYes(alice, dir);
     expect(deleted.status, deleted.out).toBe(0);
     expect(deleted.stdout).not.toContain("handed back");
     expect(recordAt(home, "refunds")?.json.status).toBe("claimed");
@@ -122,7 +151,7 @@ describe("deleting a build of a team's Unit", () => {
       const look = lookAt(alice, dir);
       expect(look.reasons).not.toContain("R9");
       expect(look.reasons).not.toContain("R9u");
-      const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+      const deleted = typedYes(alice, dir);
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).not.toContain("could not be handed back");
       expect(deleted.stdout).not.toContain("taken by you");
@@ -146,7 +175,7 @@ describe("deleting a build of a team's Unit", () => {
       expect(asked.out).toContain(
         "so deleting your build now would leave it taken, and only the lead could open it again. Delete it again once it can be reached, and I will hand it back first.",
       );
-      const deleted = run(UTILITY, ["intent", "delete", dir, "--yes"], alice, CHAT);
+      const deleted = typedYes(alice, dir);
       expect(deleted.status, deleted.out).toBe(0);
       expect(deleted.stdout).toContain("`refunds` could not be handed back (");
       expect(deleted.stdout).toContain(
