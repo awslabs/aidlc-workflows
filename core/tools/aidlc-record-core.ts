@@ -291,7 +291,7 @@ export function readIntentRegistry(projectDir: string, space?: string): IntentRe
   return [...listed, ...recordKeptEntries(projectDir, listed, space)];
 }
 
-function readListedIntents(projectDir: string, space?: string): IntentRegistryEntry[] {
+export function readListedIntents(projectDir: string, space?: string): IntentRegistryEntry[] {
   let text: string;
   try {
     text = readFileSync(intentsRegistryPath(projectDir, space), "utf-8");

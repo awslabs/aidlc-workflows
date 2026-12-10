@@ -573,6 +573,7 @@ import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc
 import {
   auditShardName,
   chatTookStep,
+  readListedIntents,
   RECORD_ENTRY_FILE,
   relativeRecordDirForSelection,
   UNIT_SCOPE_FILE,
@@ -636,6 +637,7 @@ import {
   type ProjectHarness,
   pinNamedHarness,
   quoteCommandArgument,
+  refuseLinkOnTheWay,
   resolveHarnessPath,
   resolveSkillsPath,
   runtimeHarnessDir,
@@ -10323,10 +10325,11 @@ function gitIn(cwd: string, args: string[]): GitRun {
 }
 
 // Whether git here has the work's files at `rev`: a commit a merge or a rebase
-// left behind elsewhere is not here.
+// left behind elsewhere is not here. A link committed in the folder's place is
+// no file of the work's, so a checkout of it would bring nothing back.
 function commitHasFolder(pd: string, rev: string, folderRel: string): boolean {
-  const listed = gitIn(pd, ["ls-tree", "-r", "--name-only", rev, "--", folderRel]);
-  return listed.ok && listed.out.trim() !== "";
+  const listed = gitIn(pd, ["ls-tree", "-r", "-z", "--name-only", rev, "--", folderRel]);
+  return listed.ok && listed.out.split("\0").some((path) => path.startsWith(`${folderRel}/`));
 }
 
 // The commit that has the work's files: the current one, else the last one that
@@ -10565,11 +10568,16 @@ interface DeleteTarget {
   commandName: string;
   row: IntentRegistryEntry | null;
   uuid: string;
+  // Its folder here is a link or junction: what that leads to is not the
+  // work's, so nothing is read through it and only the link is removed.
+  linked: boolean;
 }
 
 // Which work the name means, as delete reads it: a record and its row, a row
 // whose folder is gone, or what a deletion this space recorded left behind.
-// A folder no row and no deletion names is never taken.
+// A folder no row and no deletion names is never taken. A link in place of
+// a work's folder takes its row from intents.json alone, never from a row
+// file read through the link.
 function resolveDeleteTarget(pd: string, space: string, target: string, selected: string | null): DeleteTarget {
   const intents = listIntents(pd, space, selected);
   const rows = readIntentRegistry(pd, space);
@@ -10578,6 +10586,7 @@ function resolveDeleteTarget(pd: string, space: string, target: string, selected
     label: intentDisplayLabel({ slug, dirName }),
     commandName: typedName(intents, slug, dirName),
   });
+  const linkedHere = (dirName: string): boolean => isLinkEntry(join(intentsDir(pd, space), dirName));
   const record = intents.find((i) => i.dirName === target) ??
     (() => {
       const bySlug = intents.filter((i) => i.slug === target && i.dirName !== null);
@@ -10587,11 +10596,17 @@ function resolveDeleteTarget(pd: string, space: string, target: string, selected
       return bySlug[0];
     })();
   if (record?.dirName) {
-    const row = rows.find((entry) => recordDirMatches(entry, record.dirName as string)) ?? null;
-    if (row) return { kind: "record", dirName: record.dirName, ...named(row.slug, record.dirName), row, uuid: row.uuid };
-    const record0 = [...deleted].reverse().find((d) => d.dirName === record.dirName);
+    const dirName = record.dirName;
+    const linked = linkedHere(dirName);
+    const row = (linked ? readListedIntents(pd, space) : rows).find((entry) => recordDirMatches(entry, dirName)) ?? null;
+    if (row) return { kind: "record", dirName, ...named(row.slug, dirName), row, uuid: row.uuid, linked };
+    const record0 = [...deleted].reverse().find((d) => d.dirName === dirName);
     if (record0) {
-      return { kind: "leftovers", dirName: record.dirName, ...named(record.slug, record.dirName), row: null, uuid: record0.uuid };
+      return { kind: "leftovers", dirName, ...named(record.slug, dirName), row: null, uuid: record0.uuid, linked };
+    }
+    // Named only by a row read through the link: the link is all there is to take.
+    if (linked && rows.some((entry) => recordDirMatches(entry, dirName))) {
+      return { kind: "leftovers", dirName, ...named(displaySlugFromDirName(dirName), dirName), row: null, uuid: "", linked };
     }
   } else {
     const row = rows.find((entry) => entry.dirName === target) ??
@@ -10608,12 +10623,20 @@ function resolveDeleteTarget(pd: string, space: string, target: string, selected
         ...named(row.slug, row.dirName),
         row,
         uuid: row.uuid,
+        linked: linkedHere(row.dirName),
       };
     }
     const record0 = [...deleted].reverse().find((d) => d.dirName === target || d.row?.slug === target);
     if (record0 && existsSync(join(intentsDir(pd, space), record0.dirName))) {
       const slug = typeof record0.row?.slug === "string" ? record0.row.slug : record0.dirName;
-      return { kind: "leftovers", dirName: record0.dirName, ...named(slug, record0.dirName), row: null, uuid: record0.uuid };
+      return {
+        kind: "leftovers",
+        dirName: record0.dirName,
+        ...named(slug, record0.dirName),
+        row: null,
+        uuid: record0.uuid,
+        linked: linkedHere(record0.dirName),
+      };
     }
   }
   return die(
@@ -10648,7 +10671,9 @@ interface DeleteLook {
 
 function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: boolean): DeleteLook {
   const folderRel = toPosix(relative(pd, join(intentsDir(pd, space), target.dirName)));
-  const folderThere = existsSync(join(intentsDir(pd, space), target.dirName, "aidlc-state.md"));
+  // Nothing behind a link in place of the work's folder is read.
+  const own = target.kind === "record" && !target.linked;
+  const folderThere = !target.linked && existsSync(join(intentsDir(pd, space), target.dirName, "aidlc-state.md"));
   let state = "";
   try {
     state = folderThere ? readStateFile(pd, target.dirName, space) : "";
@@ -10656,14 +10681,14 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
     state = "";
   }
   const stage = (getField(state, "Current Stage") ?? "").trim() || "none";
-  const git = target.kind === "record" ? gitFacts(pd, folderRel, target.dirName, space) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
+  const git = own ? gitFacts(pd, folderRel, target.dirName, space) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
   const id8 = target.uuid ? idSuffix(target.uuid) : "";
-  const bolts = target.kind === "record" && id8 ? boltTries(pd, target.dirName, space, id8, state) : [];
+  const bolts = own && id8 ? boltTries(pd, target.dirName, space, id8, state) : [];
   const documents = target.kind === "record" ? documentsOfWork(pd, space, target.uuid) : [];
   const work = { space, dirName: target.dirName, uuid: target.uuid };
   let plan: DeleteLook["plan"] = { closed: true, reason: null, kind: "", repo: null, team: false };
   let underWay: DeleteLook["underWay"] = [];
-  if (target.kind === "record" && target.uuid && archivesWithSharedPlan(pd, work)) {
+  if (own && target.uuid && archivesWithSharedPlan(pd, work)) {
     // One more try of the archive's own close, as every step of the work makes it.
     const end = planEndNow(pd, work, true);
     // The plan's place is read from the work's own state, not the chat's work.
@@ -10825,7 +10850,8 @@ function printDeletionLook(pd: string, space: string, target: DeleteTarget, befo
 }
 
 function requireDeletable(pd: string, space: string, target: DeleteTarget): void {
-  if (target.kind !== "record" || target.row === null) return;
+  // A linked folder could never be set aside first: archiving writes into it, and that write refuses the link.
+  if (target.kind !== "record" || target.row === null || target.linked) return;
   let state = "";
   try {
     state = readStateFile(pd, target.dirName, space);
@@ -10841,33 +10867,39 @@ function requireDeletable(pd: string, space: string, target: DeleteTarget): void
   );
 }
 
+// Whether the entry itself is a link or a junction: lstat never follows it.
+function isLinkEntry(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 // Everything under the folder, the state file first (a folder without it is no
 // record, so a stopped run can never be unarchived half empty), then the rest,
-// deepest first. A link or junction is unlinked, never entered.
+// deepest first. The folder itself, or any entry in it, that is not a real
+// folder (a link, a junction or a file) is removed as an entry, never entered.
 function deleteRecordFolder(folder: string): void {
-  const state = join(folder, "aidlc-state.md");
-  if (existsSync(state)) unlinkSync(state);
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      const stat = lstatSync(path);
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {
-        walk(path);
-        rmdirSync(path);
-      } else if (stat.isSymbolicLink() && process.platform === "win32") {
-        // A junction or directory link on Windows is removed as a directory entry.
-        try {
-          unlinkSync(path);
-        } catch {
-          rmdirSync(path);
-        }
-      } else {
+  const remove = (path: string, stateFirst = false): void => {
+    const stat = lstatSync(path);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      const state = join(path, "aidlc-state.md");
+      if (stateFirst && existsSync(state)) unlinkSync(state);
+      for (const name of readdirSync(path)) remove(join(path, name));
+      rmdirSync(path);
+    } else if (stat.isSymbolicLink() && process.platform === "win32") {
+      // A junction or directory link on Windows is removed as a directory entry.
+      try {
         unlinkSync(path);
+      } catch {
+        rmdirSync(path);
       }
+    } else {
+      unlinkSync(path);
     }
   };
-  walk(folder);
-  rmdirSync(folder);
+  remove(folder, true);
 }
 
 // The per-user files kept for this work alone, which nothing reads once it is gone.
@@ -10895,6 +10927,9 @@ function handleIntentDelete(
   }
   const selection = resolveWorkflowSelection(projectDir);
   const space = selection.space;
+  // AI-DLC's own folders on the way to the work are never deleted through: a
+  // link there can lead out of the project. Its record writes refuse one too.
+  refuseLinkOnTheWay(projectDir, intentsDir(projectDir, space));
   const found = resolveDeleteTarget(projectDir, space, target, selection.intent);
   const chat = ranInChat(selection);
   if (flags["dry-run"] === "true") {
@@ -10919,7 +10954,7 @@ function handleIntentDelete(
   const slugs = [...new Set(look.bolts.filter((bolt) => bolt.restored === undefined).map((bolt) => bolt.slug))].sort();
   const row = found.row ?? deletionRecords(pd, space).reverse().find((d) => d.dirName === found.dirName)?.row ?? null;
   // A Unit's build keeps its row in its own folder, so git brings both back.
-  const rowInFolder = existsSync(join(folder, RECORD_ENTRY_FILE));
+  const rowInFolder = !found.linked && existsSync(join(folder, RECORD_ENTRY_FILE));
   // Their build's Unit goes back to the team before anything of the build goes,
   // as the question said (and as a typed --yes asks too).
   const unit = look.unit;
@@ -10963,7 +10998,7 @@ function handleIntentDelete(
       die(`None of \`${name}\`'s documents were deleted: the code it was building for \`${bolt.slug}\` could not be deleted (${done.said}). If a terminal or program is open in that code's folder, close it, then delete it again.`);
     }
   }
-  if (found.kind === "record" && found.uuid) {
+  if (found.kind === "record" && found.uuid && !found.linked) {
     const id8 = idSuffix(found.uuid);
     for (const bolt of boltTries(pd, found.dirName, space, id8, look.state)) {
       if (bolt.stamp === undefined || bolt.restored !== undefined) continue;
@@ -10983,7 +11018,7 @@ function handleIntentDelete(
     clearSessionIntentUuid(pd, sid);
   }
   forgetWorkRuntime(pd, space, found.dirName, found.uuid);
-  if (existsSync(folder)) {
+  if (found.linked || existsSync(folder)) {
     try {
       deleteRecordFolder(folder);
     } catch (cause) {
@@ -10999,7 +11034,9 @@ function handleIntentDelete(
     });
   }
   const lines: string[] = [];
-  if (found.kind === "row-only") {
+  if (found.linked) {
+    lines.push(`Deleted \`${name}\`. Its folder in this project was only a link to another folder, so I removed just the link and did not touch that other folder or anything in it.`);
+  } else if (found.kind === "row-only") {
     lines.push(`\`${name}\` was already gone from this project, so only its place in your list was left; that is gone now too.`);
   } else if (found.kind === "leftovers") {
     lines.push(`Deleted \`${name}\`: what was left of it is gone from this project now.`);
@@ -11009,7 +11046,7 @@ function handleIntentDelete(
   for (const slug of [...new Set(takenCode.map((bolt) => bolt.slug))]) {
     lines.push(`The code it was building for \`${slug}\` is gone too; bringing \`${name}\` back does not bring that code back.`);
   }
-  const rowOnlyCommit = found.kind === "row-only" ? commitHolding(pd, folderRel) : null;
+  const rowOnlyCommit = found.kind === "row-only" && !found.linked ? commitHolding(pd, folderRel) : null;
   const holding = commit ?? rowOnlyCommit;
   const git = look.git;
   if (holding) {
@@ -11027,7 +11064,7 @@ function handleIntentDelete(
     }
   } else if (git.kind === "git-failed") {
     lines.push("I could not check git, so I cannot tell whether it can be brought back.");
-  } else if (found.kind !== "leftovers") {
+  } else if (found.kind !== "leftovers" && !found.linked) {
     lines.push("It was not in git, so it cannot be brought back.");
   }
   for (const bolt of look.bolts) {
