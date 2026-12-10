@@ -1278,24 +1278,26 @@ function firstLinkInside(
   return null;
 }
 
+// `own` keeps the check, at the folder's top, to the entries that are AI-DLC's.
+function refuseLinkedFolder(projectDir: string, folder: string, own?: (name: string) => boolean): void {
+  refuseLinkOnTheWay(projectDir, folder);
+  const inside = firstLinkInside(folder, own);
+  if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
+}
+
 // A staged run reads AI-DLC's own folders and writes them back. A link on the
 // way to one, or anywhere inside one, would take what it reads or writes
 // outside this project, so the command stops before anything changes.
 function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
   const location = { mutable: true, projectDir, harnessDir };
-  const refuse = (folder: string, own?: (name: string) => boolean): void => {
-    refuseLinkOnTheWay(projectDir, folder);
-    const inside = firstLinkInside(folder, own);
-    if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
-  };
   for (const name of ["tools", "aidlc-common", "scopes", "sensors"]) {
-    refuse(resolveHarnessPath([name], location));
+    refuseLinkedFolder(projectDir, resolveHarnessPath([name], location));
   }
-  refuse(join(projectDir, "aidlc"));
+  refuseLinkedFolder(projectDir, join(projectDir, "aidlc"));
   // A person keeps their own agents and skills beside AI-DLC's.
   const aidlcNamed = (name: string): boolean => name.startsWith("aidlc");
-  refuse(resolveHarnessPath(["agents"], location), aidlcNamed);
-  refuse(resolveSkillsPath([], location), aidlcNamed);
+  refuseLinkedFolder(projectDir, resolveHarnessPath(["agents"], location), aidlcNamed);
+  refuseLinkedFolder(projectDir, resolveSkillsPath([], location), aidlcNamed);
 }
 
 type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
@@ -2397,14 +2399,17 @@ export function refreshRulesCopy(projectDir: string): void {
 }
 
 // The same merge for a plugin known only by its root (the utility's
-// plugin-sync front, which composes in the live project): its key is the
-// name in its own manifest.
+// plugin-sync front, which composes in the live project, and the rules
+// command a compose hook runs without sync): its key is the name in its own
+// manifest. Both write into the project itself, not a staged copy, so a link
+// in aidlc/ stops them first, as it stops sync, whatever there is to merge.
 export function mergePluginRulesFromRoot(
   projectDir: string,
   harnessDir: string,
   root: string,
   enabled?: (key: string) => boolean,
 ): string[] {
+  refuseLinkedFolder(projectDir, join(projectDir, "aidlc"));
   let key: unknown;
   try {
     key = (readJson(join(root, ".aidlc-plugin", "plugin.json")) as { name?: unknown }).name;

@@ -341,7 +341,12 @@ the way to or inside AI-DLC's own folders, or on the way to a file sync would
 write, stops sync before anything changes and names the link, or the AI-DLC
 folder that holds it when the link sits deeper inside. A supported host
 hook with an injected current root uses the same implementation for only that
-plugin. Plain sync never
+plugin. Two routes write a plugin's rules and templates straight into the
+project, not into a staged copy: the `rules --plugin-root` command a compose
+hook runs when sync did not start it, and the `plugin-sync` utility verb. Both
+exit 1 with the same line at a link on the way to or inside `aidlc/`, before
+any rule or template file is written; what `compose.ts` wrote before that
+stays. Plain sync never
 deletes content for a missing installed source. Explicit
 `aidlc engine plugin sync --prune-missing` requires a proved full inventory,
 `--yes` when non-interactive, and hash-proven ownership; it refuses locally
