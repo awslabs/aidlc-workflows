@@ -54,6 +54,7 @@ import {
   releaseBlocksCovering,
   releaseBlocksPath,
   removeJsoncSetting,
+  rootBlockPath,
   sha256Bytes,
   unionBlocks,
   walkFiles,
@@ -2572,6 +2573,40 @@ describe("t243 project initialization", () => {
     expect(initialized.status).toBe(4);
     expect(initialized.stdout).toContain("managed block has no ownership baseline");
     expect(existsSync(join(project, ".claude"))).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A team commits .gitignore but not .kiro/, so a fresh clone holds Kiro's
+  // part with no Kiro install to own it (#4352). Adding Claude Code combines
+  // the two parts, with or without --force, and a later refresh keeps Kiro's
+  // lines while Kiro is still not installed there.
+  test("a fresh clone's .gitignore part from a harness that is not installed is combined, not refused", () => {
+    const shippedPart = (root: string): string =>
+      readFileSync(rootBlockPath(join(root, projectionFiles(root).descriptor.harnessDir), {
+        path: ".gitignore",
+        marker: "gitignore",
+        policy: "managed-block",
+      }), "utf-8");
+    const kiroPart = shippedPart(KIRO_IDE_RELEASE);
+    const combined = unionBlocks([
+      { distribution: "claude", text: shippedPart(CLAUDE_RELEASE) },
+      { distribution: "kiro-ide", text: kiroPart },
+    ]);
+    for (const extra of [[], ["--force"]]) {
+      const project = temp("aidlc-t243-fresh-clone-part-");
+      mkdirSync(join(project, ".git"));
+      writeFileSync(join(project, ".gitignore"), `mine.env\n\n# BEGIN AI-DLC:gitignore\n${kiroPart.trim()}\n# END AI-DLC:gitignore\n`);
+      const args = ["config", "--project-dir", project, "--from", CLAUDE_RELEASE, "--harness", "claude", "--mcp", "none"];
+      const added = run(INIT, [...args, ...extra], project);
+      expect(added.status, added.stdout + added.stderr).toBe(0);
+      const gitignore = readFileSync(join(project, ".gitignore"), "utf-8");
+      expect(gitignore).toBe(`mine.env\n\n# BEGIN AI-DLC:gitignore\n${combined}\n# END AI-DLC:gitignore\n`);
+      const record = JSON.parse(readFileSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"), "utf-8"));
+      expect(record.rootContributions[".gitignore"].combined).toEqual(["kiro-ide"]);
+
+      const refreshed = run(INIT, args, project);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(readFileSync(join(project, ".gitignore"), "utf-8")).toBe(gitignore);
+    }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("every release tree lists each harness's shipped .gitignore part", () => {

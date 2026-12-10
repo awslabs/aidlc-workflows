@@ -65,6 +65,7 @@ import {
   kiroUpgradeIntact,
   legacyAidlcHookTarget,
   leftAsIsWhenUnmergeable,
+  markedPart,
   mergeBlock,
   mergeJsonEntries,
   newlineOf,
@@ -73,6 +74,8 @@ import {
   projectionFiles,
   readJsonFile,
   readRootIntegrations,
+  releaseBlocksCovering,
+  releaseBlocksPath,
   removeJsonEntries,
   removeJsoncSetting,
   replaceJsoncSetting,
@@ -446,7 +449,9 @@ import {
 } from "./aidlc-recorded-switches.ts";
 
 type RootContribution =
-  | { policy: "managed-block"; hash: string; marker?: string }
+  // combined: harnesses not installed here whose shipped lines a shared part
+  // keeps (a fresh clone's), so a later config keeps them too.
+  | { policy: "managed-block"; hash: string; marker?: string; combined?: string[] }
   | { policy: "json-map"; entries: Record<string, string>; key?: string }
   | { policy: "json-array"; entries: Record<string, string>; key: string }
   | { policy: "whole-file"; hash: string }
@@ -4748,7 +4753,9 @@ function contributionValid(entry: unknown): boolean {
   const optionalString = (field: unknown) => field === undefined || typeof field === "string";
   switch (entry.policy) {
     case "managed-block":
-      return typeof entry.hash === "string" && optionalString(entry.marker);
+      return typeof entry.hash === "string" && optionalString(entry.marker) &&
+        (entry.combined === undefined ||
+          (Array.isArray(entry.combined) && entry.combined.every((name) => typeof name === "string")));
     case "json-map":
       return isStringMap(entry.entries) && optionalString(entry.key);
     case "json-array":
@@ -4918,6 +4925,18 @@ function pathPresent(path: string): boolean {
 
 function regularFile(path: string): boolean {
   return pathPresent(path) && lstatSync(path).isFile();
+}
+
+// A release's parts of a shared root file by harness (releaseBlocksPath); none
+// from a release that ships no such list or a list that is not one.
+function readReleaseBlocks(harnessRoot: string, marker: string): Record<string, string> {
+  const path = releaseBlocksPath(harnessRoot, marker);
+  try {
+    const value: unknown = regularFile(path) ? JSON.parse(readFileSync(path, "utf-8")) : {};
+    return isStringMap(value) ? value as Record<string, string> : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -10895,12 +10914,15 @@ function planRootIntegrations(
       let legacyWholeFileHashes = integration.legacySignatures?.wholeFileHashes;
       let contributingSiblings: Set<ProjectHarness> | undefined;
       let missingCopy: ProjectHarness | undefined;
+      const contributors = [{ distribution: descriptor.distribution, text: shipped }];
+      // Harnesses not installed here whose shipped lines the part keeps.
+      const combined = new Set<string>();
+      let release: Record<string, string> = {};
       if (integration.shared === "union") {
         siblings ??= discoverProjectHarnesses(projectDir);
         siblingProjections ??= siblings
           .filter((sibling) => sibling.harnessDir !== descriptor.harnessDir)
           .map((sibling) => ({ sibling, descriptor: siblingDescriptor(sibling) }));
-        const contributors = [{ distribution: descriptor.distribution, text: shipped }];
         const legacyHashes = new Set(legacyWholeFileHashes);
         contributingSiblings = new Set();
         for (const { sibling, descriptor: siblingProjection } of siblingProjections) {
@@ -10923,22 +10945,61 @@ function planRootIntegrations(
             if (siblingIntegration?.shared === "union") missingCopy ??= sibling;
           }
         }
+        release = readReleaseBlocks(join(sourceRoot, descriptor.harnessDir), marker);
+        // Lines an earlier config combined into the part for a harness that is
+        // still not installed here stay, as this release ships them.
+        for (
+          const contribution of [
+            priorContribution,
+            ...siblings.map((sibling) => siblingBaseline(sibling)?.rootContributions?.[integration.path]),
+          ]
+        ) {
+          if (contribution?.policy !== "managed-block") continue;
+          for (const name of contribution.combined ?? []) {
+            if (release[name] === undefined || contributors.some((part) => part.distribution === name)) continue;
+            contributors.push({ distribution: name, text: release[name] });
+            combined.add(name);
+          }
+        }
         shipped = unionBlocks(contributors);
         legacyWholeFileHashes = [...legacyHashes];
       }
       siblings ??= discoverProjectHarnesses(projectDir);
-      const merged = mergeBlock(
-        integration.path,
-        current,
-        shipped,
-        marker,
-        legacyWholeFileHashes,
-        [priorContribution, ...siblings.map((sibling) => siblingBaseline(sibling)?.rootContributions?.[integration.path])]
-          .map((contribution) => contribution?.policy === "managed-block" ? contribution.hash : undefined),
-      );
+      const recordedHashes = [
+        priorContribution,
+        ...siblings.map((sibling) => siblingBaseline(sibling)?.rootContributions?.[integration.path]),
+      ].map((contribution) => contribution?.policy === "managed-block" ? contribution.hash : undefined);
+      let merged = mergeBlock(integration.path, current, shipped, marker, legacyWholeFileHashes, recordedHashes);
       if (merged.error) {
         conflict(integration.path, merged.error);
         continue;
+      }
+      let combinedWith: string | undefined;
+      // A part no install records that holds exactly the lines one or more
+      // harnesses of this release ship is AI-DLC's, as on a fresh clone of a
+      // project whose harness folders are not committed: those harnesses'
+      // lines are combined into it, not refused or dropped.
+      let recognized = false;
+      if (
+        integration.shared === "union" && merged.currentHash !== undefined &&
+        !recordedHashes.includes(merged.currentHash)
+      ) {
+        const { begin, end } = managedBlockMarkers(integration.path, marker);
+        const block = markedPart(integration.path, current, marker)?.block ?? "";
+        const found = releaseBlocksCovering(block.slice(begin.length, block.length - end.length), shipped, release)
+          ?.filter((part) => !contributors.some((contributor) => contributor.distribution === part.distribution));
+        if (found) {
+          recognized = true;
+          if (found.length > 0) {
+            for (const part of found) {
+              contributors.push(part);
+              combined.add(part.distribution);
+            }
+            combinedWith = found.map((part) => typedHarnessName(part.distribution)).join(", ");
+            shipped = unionBlocks(contributors);
+            merged = mergeBlock(integration.path, current, shipped, marker, legacyWholeFileHashes, recordedHashes);
+          }
+        }
       }
       if (missingCopy && !force && merged.value !== current) {
         conflict(
@@ -10951,7 +11012,6 @@ function planRootIntegrations(
       const priorHash = priorContribution?.policy === "managed-block"
         ? priorContribution.hash
         : undefined;
-      let combinedWith: string | undefined;
 
       // A line the person wrote in place of the title in AI-DLC's part stays
       // theirs, and the rest of the part refreshes around it (#2058).
@@ -11009,7 +11069,7 @@ function planRootIntegrations(
             actions.push({ path: integration.path, action: "preserve", detail: `owned by ${typedHarnessName(owner.distribution)}` });
             continue;
           }
-        } else if (priorHash || !merged.currentBlockShipped) {
+        } else if (priorHash || (!merged.currentBlockShipped && !recognized)) {
           // A part that is exactly what a release shipped (one a copy added
           // before config ran) is AI-DLC's own even without a record.
           conflict(integration.path, priorHash ? "managed block was locally modified" : "managed block has no ownership baseline");
@@ -11024,6 +11084,7 @@ function planRootIntegrations(
         policy: "managed-block",
         hash: merged.nextHash as string,
         marker: integration.marker,
+        ...(combined.size > 0 ? { combined: [...combined].sort() } : {}),
       };
       if (value === current) {
         actions.push({ path: integration.path, action: "preserve", detail: keptTitle ? KEPT_TITLE_LINE_DETAIL : undefined });
