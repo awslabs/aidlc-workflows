@@ -114,7 +114,7 @@ import {
   repairedReleaseLine,
   resolvePinnedDispatch,
 } from "./aidlc-lifecycle.ts";
-import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
+import { carryOnStep, KIRO_SWITCH_DIR, newerSetUpOf, newerWorkInstall, switchesInPlace } from "./aidlc-state-upgrade.ts";
 import {
   acquireCopyRuntime,
   copyRuntimeUrl,
@@ -4568,25 +4568,9 @@ function siblingDescriptor(sibling: ProjectHarness): Pick<ProjectionDescriptor, 
   }
 }
 
-// Kiro CLI's agent-v1 row and the KAS row project into the same .kiro
-// directory and own disjoint host files there, so either replaces the other in
-// place through its ownership baseline. OpenCode and Copilot also share .aidlc,
-// but they write host files outside it (.opencode/, .github/,
-// .vscode/settings.json) and Copilot's AGENTS.md block is exclusive, so they
-// are not switched.
-const IN_PLACE_SWITCHABLE: ReadonlySet<string> = new Set(["kiro", "kiro-ide"]);
-// The one directory both rows project into.
-const KIRO_SWITCH_DIR = ".kiro";
-
 // The one check that a baseline records the harness installed beside it.
 function baselineNamesHarness(baseline: Baseline, harness: { distribution: string; harnessDir: string }): boolean {
   return baseline.distribution === harness.distribution && baseline.harnessDir === harness.harnessDir;
-}
-
-function switchesInPlace(installed: string, requested: string): boolean {
-  return installed !== requested &&
-    IN_PLACE_SWITCHABLE.has(installed) &&
-    IN_PLACE_SWITCHABLE.has(requested);
 }
 
 // A repository-supplied name as a person reads it: whole and JSON-quoted (JSON
@@ -13380,29 +13364,6 @@ async function gatherConfigOutput(
   const code = typeof process.exitCode === "number" ? process.exitCode : EXIT.ok;
   process.exitCode = exitCode;
   return { stdout: stdout.join(""), output: output.join(""), code };
-}
-
-// The release a newer AI-DLC set up the tree a run refreshes with (the named
-// harness's, the one a named harness switches in place, or the only one), on a
-// native or package manager's install with no pin and no source named. A copied
-// project runs its tree's own tool, whose refresh fetches that release.
-function newerSetUpOf(
-  projectDir: string,
-  requested: string | undefined,
-  from: string | undefined,
-): { tree: ProjectHarness; version: string } | undefined {
-  if (aidlcInvocation() !== "aidlc" || from || pathPresent(join(projectDir, ".aidlc-version"))) return undefined;
-  const trees = discoverProjectHarnesses(projectDir);
-  const tree = requested
-    ? trees.find((candidate) => candidate.distribution === requested) ??
-      trees.find((candidate) => candidate.harnessDir === KIRO_SWITCH_DIR && switchesInPlace(candidate.distribution, requested))
-    : trees.length === 1
-    ? trees[0]
-    : undefined;
-  const version = tree?.frameworkVersion;
-  return tree && version !== undefined && VERSION_ID.test(version) && compareVersions(AIDLC_VERSION, version) < 0
-    ? { tree, version }
-    : undefined;
 }
 
 // This computer's AI-DLC is older than the one that set up the project's tree,

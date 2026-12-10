@@ -170,7 +170,11 @@ question is not put again; ask again when it can be reached. A Unit you add to
 the plan after sharing it is not in the shared plan until you share again, so
 the question comes back once, naming it. Until
 you answer it, the board asks whether whoever builds a Unit approves it after every
-stage, as it does by default, or once at the end of each Unit.
+stage, as it does by default, or once at the end of each Unit. Whoever takes a
+Unit needs AI-DLC 2.12 or newer on their computer. On an older one, asking which
+Units they can take is answered once with the question whether to update AI-DLC
+now and carry on; AI-DLC itself asks them to update only once your records under
+`aidlc/` are on main (commit and push them, as `aidlc doctor` says).
 
 Claims open by dependency batch. "Delivery planning is complete" does not mean
 every Unit is claimable; a Unit remains blocked until every `depends_on` row is
@@ -714,6 +718,8 @@ another, ask about one) act on it at once, and words that ask what is left get
 the Units it can start. At the lead's
 project, the learnings question's first choice
 reads **Yes, for this project, and offered to whoever takes a Unit**.
+Taking a Unit needs AI-DLC 2.12 or newer on your computer; with an older one,
+AI-DLC asks once whether to update it now and carry on.
 
 - **A clone of the lead's own workspace**: the lead's work is here too, and its
   Units are offered to take. **Carry on <work> here, as the lead** is offered

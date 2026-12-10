@@ -1160,6 +1160,13 @@ computer's, a refresh that would bring in this computer's older release files
 changes nothing and names the step instead: the update to that release, or the
 pin, which takes the project down to this computer's release.
 
+In that project, when the agent hands AI-DLC a request this computer's release
+does not know, on its own with none of your words, a native install asks once
+whether to update AI-DLC and carry on (`This project was set up with a newer
+AI-DLC, <its release>, and this computer has <yours>. Want me to update AI-DLC
+now and carry on?`), and a package manager's install says its own one step;
+everything else there runs as before.
+
 When the new release does a stage you already finished differently and nothing
 of yours changed, your work stands and nothing asks you to redo it. If the stage
 now needs a document it did not need before, your next step says so once, for

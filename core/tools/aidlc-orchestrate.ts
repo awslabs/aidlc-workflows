@@ -944,6 +944,9 @@ import { unitMemoryPath, unitStageMemoryPath } from "./aidlc-stage-diary.ts";
 import {
   bringStateUpToDate,
   classifyStateVersion,
+  newerSetUpLead,
+  newerSetUpOf,
+  newerSetUpWorkStep,
   newerStateRelease,
   newerStateStep,
   newerWorkInstall,
@@ -2532,7 +2535,8 @@ function prepareEmission(directive: Directive): PreparedEmission {
   // The bytes the host's tool panel shows first are the person's words.
   transported = withPersonsWordsFirst(transported);
   // A question for the person goes out with its id on the record (aidlc-questions.ts).
-  // The AI-DLC update question has none: the record it is about is one this build cannot read.
+  // The AI-DLC update question has none: the record it is about is one this build cannot read, or
+  // the project's files are a newer release's.
   if (
     transported.kind === "ask" && transported.question_id === undefined && askState !== null && engineProjectDir &&
     transported.ask_type !== AI_DLC_UPDATE_ASK_TYPE
@@ -7670,6 +7674,17 @@ function newerStateVersion(stateContent: string | null): string | null {
   return verdict.kind === "future" ? verdict.version : null;
 }
 
+// The release that set up this project's AI-DLC files for the harness this
+// runs in, when it is newer than this build; null for any other project, and
+// when the project's folders cannot be listed, so the step is the usual one.
+function newerProjectSetUp(projectDir: string): string | null {
+  try {
+    return newerSetUpOf(projectDir, runtimeHarnessName(projectDir), undefined)?.version ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export const AI_DLC_UPDATE_ASK_TYPE = "ai-dlc-update";
 const UPDATE_ANSWERS = ["now", "later", "done"] as const;
 type UpdateAnswer = (typeof UPDATE_ANSWERS)[number];
@@ -7687,20 +7702,30 @@ function tellAndStop(line: string): PrintDirective {
 // were typed, kept under an id for the command after the update. Every other
 // install, and an unattended run, where nobody is there to answer, hears its
 // own one step. The question writes nothing into the record, which this build
-// cannot read: no question row, and the kept request lives in this machine's
+// may not be able to read: no question row, and the kept request lives in this machine's
 // own folder. After an update that left this build in place (`done`), the
-// person hears that once, never the question again.
-function newerWorkOffer(projectDir: string, version: string, carried: readonly string[], newWork = false): Directive {
+// person hears that once, never the question again. With `setUp`, `version` is
+// the release that set up the project's AI-DLC files (newerProjectSetUp), not a
+// State Version, and the lines speak of the project: there may be no plan yet.
+function newerWorkOffer(
+  projectDir: string,
+  version: string,
+  carried: readonly string[],
+  newWork = false,
+  setUp = false,
+): Directive {
   if (updateAnswer === "done") {
     // Nothing carried on, so the carry-on line is not said.
     activeKeptRequestLine = null;
-    return tellAndStop(
-      `AI-DLC is still ${AIDLC_VERSION} on this computer, so this plan, set up with ${newerStateRelease(version)}, ` +
-        `cannot carry on here until \`aidlc update\` brings that release to this computer.`,
-    );
+    return tellAndStop(setUp
+      ? `AI-DLC is still ${AIDLC_VERSION} on this computer, and this project was set up with a newer one, ${version}, ` +
+        `so I can't carry on here yet. Once \`aidlc update\` brings that release to this computer, ask me again and ` +
+        "I'll carry on."
+      : `AI-DLC is still ${AIDLC_VERSION} on this computer, so this plan, set up with ${newerStateRelease(version)}, ` +
+        `cannot carry on here until \`aidlc update\` brings that release to this computer.`);
   }
   if (newerWorkInstall(projectDir).kind !== "native" || process.env.AIDLC_UNATTENDED === "1") {
-    return tellAndStop(newerStateStep(projectDir, version, newWork));
+    return tellAndStop(setUp ? newerSetUpWorkStep(projectDir, version) : newerStateStep(projectDir, version, newWork));
   }
   let id: string | null = null;
   if (!isReadOnlyEngineProbe()) {
@@ -7720,7 +7745,7 @@ function newerWorkOffer(projectDir: string, version: string, carried: readonly s
     kind: "ask",
     ask_type: AI_DLC_UPDATE_ASK_TYPE,
     response_route: "command",
-    question: `${newerWorkLead(version, newWork)}, and this computer has ${AIDLC_VERSION}. ` +
+    question: `${setUp ? newerSetUpLead(version) : newerWorkLead(version, newWork)}, and this computer has ${AIDLC_VERSION}. ` +
       "Want me to update AI-DLC now and carry on?",
     choices: [
       {
@@ -7749,18 +7774,28 @@ function takeUpdateAnswer(args: readonly string[]): { answer: UpdateAnswer; rest
 }
 
 // What an answer does before its kept request runs: Not now says its line;
-// yes, while this build still cannot read the record, hands the agent the
-// update, the project's refresh and the command that carries on. Null runs the
-// kept request (or a bare `next`): `done`, or a yes once the record reads here.
+// yes, while this build still cannot read the record or the project's files
+// are a newer release's, hands the agent the update, the project's refresh and
+// the command that carries on. Null runs the kept request (or a bare `next`):
+// `done`, or a yes once neither is so.
 function updateAnswerStep(projectDir: string, answer: UpdateAnswer, rest: readonly string[]): Directive | null {
   if (answer === "later") return tellAndStop(NOT_NOW_LINE);
   if (answer === "done") return null;
   // With nothing selected, the team work on disk the two looks met (#2783's doors).
   const selected = loadStateFileIfPresent(projectDir);
   const version = selected === null ? newerTeamWorkHere(projectDir) : newerStateVersion(selected);
-  if (version === null) return null;
+  // No newer record: the question came from a flag this build does not take,
+  // in a project a newer release set up, and its kept request run here would
+  // only ask it again.
+  const release = version === null ? newerProjectSetUp(projectDir) : null;
+  const step = version !== null
+    ? () => newerStateStep(projectDir, version)
+    : release !== null
+    ? () => newerSetUpWorkStep(projectDir, release)
+    : null;
+  if (step === null) return null;
   if (newerWorkInstall(projectDir).kind !== "native" || process.env.AIDLC_UNATTENDED === "1") {
-    return tellAndStop(newerStateStep(projectDir, version));
+    return tellAndStop(step());
   }
   const carryOn = `${aidlcToolInvocation("orchestrate")} next --update-ai-dlc done${rest.length > 0 ? ` ${rest.join(" ")}` : ""}`;
   return printDirective(
@@ -15235,7 +15270,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // agent just ran, which is its next action, not an error that ends the turn
   // and not a question put to the person about words they may never have typed.
   // No narration, so nothing here reaches them; the agent has their own line in
-  // the chat and reads what they meant, then runs `next` again.
+  // the chat and reads what they meant, then runs `next` again. The one
+  // exception is a lone flag in a project a newer release set up (in the branch
+  // itself, below): there the update question is the step.
   // The other two readings of a line this engine could not read whole: a value
   // its own table does not hold, a plan word at the start of their sentence, or
   // one of its nouns with their sentence after it. Same shape as the untaken
@@ -15302,6 +15339,16 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   }
 
   if (flags.untakenFlag !== undefined) {
+    // The flag on its own, with none of the person's words beside it, is how a
+    // newer release's skill meets this build: in a project that release set up,
+    // the way on is the update, not another reading of the line. A line with
+    // their words keeps every reading below, so a request this build can run is
+    // never put behind the question.
+    const release = flags.intent === undefined ? newerProjectSetUp(resolveProjectDir(projectDir)) : null;
+    if (release !== null) {
+      emit(newerWorkOffer(resolveProjectDir(projectDir), release, args, false, true));
+      return;
+    }
     const open = openPlanApprovalQuestion(resolveProjectDir(projectDir));
     const next = `${aidlcToolInvocation("orchestrate")} next`;
     const named = flags.untakenFlagValue === undefined
