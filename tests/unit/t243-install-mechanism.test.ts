@@ -51,6 +51,7 @@ import {
   insertJsoncSetting,
   jsoncSettingValue,
   projectionFiles,
+  releaseBlocksPath,
   removeJsoncSetting,
   sha256Bytes,
   unionBlocks,
@@ -2571,6 +2572,23 @@ describe("t243 project initialization", () => {
     expect(initialized.stdout).toContain("managed block has no ownership baseline");
     expect(existsSync(join(project, ".claude"))).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("every release tree lists each harness's shipped .gitignore part", () => {
+    const harnesses = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"];
+    const parts = Object.fromEntries(harnesses.map((name) => {
+      const root = join(REPO_ROOT, "dist-release", name);
+      const harnessRoot = join(root, projectionFiles(root).descriptor.harnessDir);
+      return [name, readFileSync(join(harnessRoot, "tools", "data", "root-blocks", "gitignore"), "utf-8")];
+    }));
+    for (const channel of ["dist", "dist-release"]) {
+      for (const name of harnesses) {
+        const root = join(REPO_ROOT, channel, name);
+        const harnessRoot = join(root, projectionFiles(root).descriptor.harnessDir);
+        expect(JSON.parse(readFileSync(releaseBlocksPath(harnessRoot, "gitignore"), "utf-8"))).toEqual(parts);
+      }
+    }
+  });
+
 
   test("adding a harness is refused while an installed sibling has no readable projection descriptor, even with --force", () => {
     const project = temp("aidlc-t243-sibling-missing-descriptor-");

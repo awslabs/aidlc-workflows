@@ -680,6 +680,12 @@ export function rootBlockPath(
   return join(harnessRoot, "tools", "data", "root-blocks", name);
 }
 
+// Beside a shared (union) part, the same part as every harness of the release
+// ships it, keyed by harness name.
+export function releaseBlocksPath(harnessRoot: string, marker: string): string {
+  return join(harnessRoot, "tools", "data", "root-blocks", `${marker}.release.json`);
+}
+
 /**
  * The team's file a root integration lands in, relative to the project: the
  * integration's own path, except that AI-DLC's opencode.json part goes into
