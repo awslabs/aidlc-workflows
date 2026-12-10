@@ -775,6 +775,33 @@ export function unionBlocks(contributors: Array<{ distribution: string; text: st
   return base;
 }
 
+// When the marked part's entries (`body`) are exactly those of one or more
+// harness parts of this release combined, as a harness that is not installed
+// (a fresh clone) left them, the parts that add entries `shipped` lacks, to be
+// combined instead of refused. Null for any other part, such as one with an
+// entry the person added or removed, or one an earlier release wrote.
+export function releaseBlocksCovering(
+  body: string,
+  shipped: string,
+  release: Record<string, string>,
+): Array<{ distribution: string; text: string }> | null {
+  const entries = (text: string): string[] => ignoreEntries(text).split("\n").filter(Boolean);
+  const wanted = new Set(entries(body));
+  const parts = Object.keys(release).sort()
+    .map((distribution) => ({ distribution, text: release[distribution], entries: entries(release[distribution]) }))
+    .filter((part) => part.entries.length > 0 && part.entries.every((entry) => wanted.has(entry)));
+  const combined = new Set(parts.flatMap((part) => part.entries));
+  if (wanted.size === 0 || combined.size !== wanted.size) return null;
+  const covered = new Set(entries(shipped));
+  const picked: Array<{ distribution: string; text: string }> = [];
+  for (const part of parts) {
+    if (part.entries.every((entry) => covered.has(entry))) continue;
+    for (const entry of part.entries) covered.add(entry);
+    picked.push({ distribution: part.distribution, text: part.text });
+  }
+  return picked;
+}
+
 function ignoreEntries(text: string): string {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).sort().join("\n");
 }
