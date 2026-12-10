@@ -25,6 +25,7 @@ import { basename, join, relative, sep } from "node:path";
 import { holdsRecordedWrite, markedPart, onlyMarkedPartChanged } from "./aidlc-distribution.ts";
 import { gitKeepsExecutableBit } from "./aidlc-git.ts";
 import { isReadOnlyEngineProbe, readRegularFileNoFollowOrThrow } from "./aidlc-locks.ts";
+import { runtimeRoot } from "./aidlc-install-paths.ts";
 import { discoverProjectHarnesses } from "./aidlc-runtime-paths.ts";
 import {
   type AuditShardEvent,
@@ -873,6 +874,26 @@ function changedTopKeys(text: string, before: string): string[] | null {
   return [...new Set([...Object.keys(now), ...Object.keys(was)])].filter((key) => hash(now[key]) !== hash(was[key]));
 }
 
+// The installed release's own harness.json for a harness folder of the
+// project, parsed: where a refresh in a native install copies the keys it
+// takes from the release (installedSources in aidlc-init.ts). Not
+// releasedHarnessData, which reads the running program's own copy. Null where
+// this computer has no installed copy of the project's release, or it cannot
+// be read.
+function installedHarnessData(projectDir: string, harnessDir: string): Record<string, unknown> | null {
+  try {
+    const harness = discoverProjectHarnesses(projectDir).find((one) => one.harnessDir === harnessDir);
+    if (!harness?.frameworkVersion) return null;
+    const value = jsoncDocumentValue(readFileSync(
+      join(runtimeRoot(harness.frameworkVersion), harness.distribution, harnessDir, "tools", "data", "harness.json"),
+      "utf-8",
+    ));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What a yes to the offer after an update commits: AI-DLC's own files that git
  * shows changed here (outside aidlc/, a new one only in a folder git already
@@ -880,8 +901,9 @@ function changedTopKeys(text: string, before: string): string[] | null {
  * exactly what AI-DLC wrote with nothing of the person's changed since HEAD,
  * and the repo list's move with them.
  * `left` is the rest of AI-DLC's changed files, for the person to commit. Worked
- * out from the install records and git each time, so nothing is kept and the
- * person's work since the refresh counts.
+ * out from the install records, the installed release's own harness.json and
+ * git each time, so nothing is kept and the person's work since the refresh
+ * counts.
  *
  * A settings file config merges with the project's own (the record's `entries`)
  * keeps the person's uncommitted words in what it records as its write, so its
@@ -944,8 +966,15 @@ export function ownFilesToCommit(
       ours = bytes !== null;
     } else if (dir !== undefined && path.endsWith("/tools/data/harness.json")) {
       // The keys a refresh takes from the release; the team's own (plugins, providers, trust) stay as HEAD has them.
-      // ponytail: no hash is kept of this file, so an identity key hand-edited after the refresh goes in with it.
-      ours = keysAsHead((key) => HARNESS_IDENTITY_KEYS.has(key));
+      // No hash is kept of this file, so each of those keys that changed must hold the installed release's own
+      // value: one the person changed after the refresh stays out with the file. With no installed copy of the
+      // release here, the keys alone decide.
+      const shipped = installedHarnessData(projectDir, dir);
+      const now = bytes === null ? null : jsoncDocumentValue(bytes.toString("utf-8")) as Record<string, unknown> | null;
+      const valueHash = (value: unknown): string => value === undefined ? "" : jsonEntryHash(value);
+      ours = keysAsHead((key) =>
+        HARNESS_IDENTITY_KEYS.has(key) && (shipped === null || valueHash(now?.[key]) === valueHash(shipped[key]))
+      );
     } else if (dir !== undefined && (path.endsWith("/stage-graph.json") || path.endsWith("/scope-grid.json") || path.endsWith("/tables.md"))) {
       derived.push(path);
       continue;

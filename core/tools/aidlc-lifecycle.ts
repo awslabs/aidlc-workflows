@@ -1053,10 +1053,18 @@ function lifecycleFailureResult(error: unknown, argv: readonly string[]): Comman
 // valid installs of one release. The installed tree's own modes are enforced
 // against its recorded runtime-integrity baseline by completeVersion().
 function treesMatch(left: string, right: string): boolean {
+  return treeDifferences(left, right).length === 0;
+}
+
+// The files, "/"-separated and sorted, that one tree has and the other does
+// not, or that both have with other bytes: what treesMatch tells apart.
+function treeDifferences(left: string, right: string): string[] {
   const leftFiles = walkFiles(left).map((path) => path.replaceAll("\\", "/"));
-  const rightFiles = walkFiles(right).map((path) => path.replaceAll("\\", "/"));
-  if (JSON.stringify(leftFiles) !== JSON.stringify(rightFiles)) return false;
-  return leftFiles.every((path) => sha256File(join(left, path)) === sha256File(join(right, path)));
+  const rightFiles = new Set(walkFiles(right).map((path) => path.replaceAll("\\", "/")));
+  const differ = leftFiles.filter((path) => !rightFiles.has(path) || sha256File(join(left, path)) !== sha256File(join(right, path)));
+  const leftSet = new Set(leftFiles);
+  for (const path of rightFiles) if (!leftSet.has(path)) differ.push(path);
+  return differ.sort();
 }
 
 type RetainedVersion = {
@@ -2102,17 +2110,27 @@ export function repairedReleaseLine(version: string): string {
   return `Some of AI-DLC ${version}'s files on this computer were missing or changed, so they were put back.`;
 }
 
+// What the JSON result of a command that put a release back carries: that it
+// did, and what it put back (putReleaseBack). Nothing when nothing was.
+function repairedResult(putBack: readonly string[] | undefined): { repaired?: true; repairedFiles?: string[] } {
+  return putBack && putBack.length > 0 ? { repaired: true, repairedFiles: [...putBack] } : {};
+}
+
 // Puts the verified release back over its version folder in one transaction,
 // entry by entry, the program first: an entry that is already the release's is
 // left, so a running program whose bytes are right is never replaced (Windows
 // will not replace a running program). On Linux and macOS a file is also put
 // back when its mode is not the release's: a program without its execute bit
-// cannot run. An entry the release does not have stays. Says whether anything
-// was put back.
-function putReleaseBack(version: string, destination: string, candidate: string): boolean {
+// cannot run. An entry the release does not have stays. Returns what it put
+// back, sorted, by its place in the version folder: each file it replaced, and
+// in a folder it replaced whole, each file there that was missing, had other
+// bytes or is not the release's, or the folder's own name when none of its
+// files differ (it was missing, or is put back for its permissions alone).
+function putReleaseBack(version: string, destination: string, candidate: string): string[] {
   const root = machineTransactionRoot();
   const program = process.platform === "win32" ? "aidlc.exe" : "aidlc";
   const operations: TransactionOperation[] = [];
+  const named: string[] = [];
   for (const entry of [program, ...readdirSync(candidate).filter((name) => name !== program).sort()]) {
     const source = join(candidate, entry);
     const target = join(destination, entry);
@@ -2128,8 +2146,9 @@ function putReleaseBack(version: string, destination: string, candidate: string)
     operations.push(sourceStat.isDirectory()
       ? { kind: "tree", path, source, sourceHash, expected }
       : { kind: "copy", path, source, sourceHash, mode: sourceStat.mode & 0o777, expected });
+    for (const name of sourceStat.isDirectory() ? folderFilesPutBack(entry, target, source) : [entry]) named.push(name);
   }
-  if (operations.length === 0) return false;
+  if (operations.length === 0) return [];
   // Windows will not replace a file that carries the read-only mark, so the
   // mark comes off each file the plan replaces, and goes back on any that a
   // failed plan leaves as it was.
@@ -2157,7 +2176,20 @@ function putReleaseBack(version: string, destination: string, candidate: string)
     }
     throw error;
   }
-  return true;
+  return named.sort();
+}
+
+// The files a folder put back whole held otherwise, each as `<entry>/<path>`
+// ("/" on every platform), or the folder itself when none of them differs or
+// what stood there could not be walked.
+function folderFilesPutBack(entry: string, target: string, source: string): string[] {
+  try {
+    if (!lstatSync(target).isDirectory()) return [entry];
+    const files = treeDifferences(target, source).map((path) => `${entry}/${path}`);
+    return files.length > 0 ? files : [entry];
+  } catch {
+    return [entry];
+  }
 }
 
 function takeReadOnlyMarksOff(
@@ -2201,7 +2233,13 @@ async function installVersion(options: {
   apiUrl?: string;
   replaceLauncher?: LauncherReplacement;
   notOlderThan?: string;
-}): Promise<{ version: string; distributions: string[]; pluginCatalogue?: PluginCatalogueRefresh; repaired?: true }> {
+}): Promise<{
+  version: string;
+  distributions: string[];
+  pluginCatalogue?: PluginCatalogueRefresh;
+  repaired?: true;
+  repairedFiles?: string[];
+}> {
   // An explicit version or local directory bypasses discovery. Otherwise the
   // stable channel is the `latest/download` redirect and the preview channel is
   // the newest published preview, installed through the explicit-version path.
@@ -2293,7 +2331,7 @@ async function installVersion(options: {
         },
       }, null, 2)}\n`,
     );
-    let repaired = false;
+    let putBack: string[] = [];
     if (!options.dryRun) {
       const destination = versionRoot(version);
       if (!existsSync(destination)) {
@@ -2309,14 +2347,14 @@ async function installVersion(options: {
           }],
         });
       } else if (!releaseOnDisk(version, destination, candidate, release.manifest.assets, required, binaryAsset(target))) {
-        repaired = putReleaseBack(version, destination, candidate);
+        putBack = putReleaseBack(version, destination, candidate);
       }
       const pluginCatalogue = options.activate
         ? activate(version, { replaceLauncher: options.replaceLauncher })
         : null;
-      if (pluginCatalogue) return { version, distributions, pluginCatalogue, ...(repaired ? { repaired: true as const } : {}) };
+      if (pluginCatalogue) return { version, distributions, pluginCatalogue, ...repairedResult(putBack) };
     }
-    return { version, distributions, ...(repaired ? { repaired: true as const } : {}) };
+    return { version, distributions, ...repairedResult(putBack) };
   } finally {
     releaseReservation?.();
     rmSync(temporary, { recursive: true, force: true });
@@ -2403,12 +2441,11 @@ async function versionsCommand(argv: string[]): Promise<ReturnType<typeof succes
     baseUrl: valueAfter(argv, "--release-base-url"),
     caBundle: valueAfter(argv, "--ca-bundle"),
   });
-  const { repaired, ...installed } = result;
   return success(
     `installed ${result.version} side-by-side; active version remains ${activeVersion() ?? "unchanged"}${
-      repaired ? `\n${repairedReleaseLine(result.version)}` : ""
+      result.repaired ? `\n${repairedReleaseLine(result.version)}` : ""
     }`,
-    installed,
+    result,
   );
 }
 
@@ -3131,7 +3168,7 @@ export async function configureProjectPin(
       let distributions = completeVersion(version)
         ? installedDistributions(version)
         : null;
-      let repaired = false;
+      let putBack: string[] | undefined;
       if (!distributions) {
         const planned = await installVersion({
           version,
@@ -3143,7 +3180,7 @@ export async function configureProjectPin(
           caBundle: valueAfter(argv, "--ca-bundle"),
         });
         distributions = planned.distributions;
-        repaired = planned.repaired === true;
+        putBack = planned.repairedFiles;
       }
       const distribution = projectDistribution(projectDir);
       if (distribution && !distributions.includes(distribution)) {
@@ -3162,8 +3199,8 @@ export async function configureProjectPin(
       return success(
         `Pinned this project to aidlc ${version}. Commit .aidlc-version to share the pin.${finish}${
           reposLine ? ` ${reposLine}` : ""
-        }${engineLine ? ` ${engineLine}` : ""}${workLine ? ` ${workLine}` : ""}${repaired ? `\n${repairedReleaseLine(version)}` : ""}`,
-        { projectDir: responseProjectDir, version, pinned: true },
+        }${engineLine ? ` ${engineLine}` : ""}${workLine ? ` ${workLine}` : ""}${putBack?.length ? `\n${repairedReleaseLine(version)}` : ""}`,
+        { projectDir: responseProjectDir, version, pinned: true, ...repairedResult(putBack) },
       );
     } finally {
       releaseReservation?.();
@@ -3220,7 +3257,7 @@ async function useCommand(argv: string[]): Promise<CommandResult> {
       version,
       ...(pluginCatalogue ? { pluginCatalogue } : {}),
       ...(engineLine ? { engineLine } : {}),
-      ...(installed?.repaired ? { repaired: true } : {}),
+      ...repairedResult(installed?.repairedFiles),
     },
   );
 }
