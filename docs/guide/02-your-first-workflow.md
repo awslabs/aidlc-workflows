@@ -219,10 +219,6 @@ Review outcome: Concerns remain for your decision.
 > R-03 Required action: Human should confirm at the gate that a single integration-adoption
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
-Decision options:
-- Approve - continue.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
-
 Approve accepts the open review findings R-01 (...), R-02 (...) and R-03 (The table carries a
 single, binary success metric ("at least one real...) as risk; you can also approve and ask for
 one to be fixed, or reject one as not applying, saying why.

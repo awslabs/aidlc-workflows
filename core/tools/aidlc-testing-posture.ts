@@ -8,7 +8,7 @@
 // swarm referee consume the same contract.
 
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
-import { gitCommonDirOf, gitSubmoduleNames } from "./aidlc-git.ts";
+import { gitCommonDirOf, gitSubmoduleNames, isWindowsDeviceName } from "./aidlc-git.ts";
 import { markdownBlocks, withoutCommentBlocks } from "./aidlc-markdown.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { spawnSync } from "node:child_process";
@@ -51,6 +51,7 @@ import {
   isGitRepoDir,
   latestLedgerSession,
   latestMainWorkflowStageRunFloorForProject,
+  lastWorkspaceSourceFailure,
   legacyBoltName,
   legacyWorktreePath,
   maximalAttemptEvents,
@@ -109,6 +110,7 @@ import {
   renderSourcePathKeys,
   governedChangeControl,
   intentRepos,
+  repoDir,
   resolveBoltDag,
   resolveBoltIdentity,
   resolveAuditWorktreePath,
@@ -191,6 +193,7 @@ import {
   recordedSourceListingUnderCurrentBoundary,
 } from "./aidlc-lib.ts";
 import { swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
+import { leadRuleFiles } from "./aidlc-unit-teams.ts";
 import { CHECK_GLOSS } from "./aidlc-guard-fences.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { noReplySince, personTurnStands, proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
@@ -499,8 +502,11 @@ function judgePlanSourceDrift(
 
 // Files moved since the approval, and none of them is the person's: AI-DLC's
 // own (an update they took) or a repo's that joined the work since, as it was
-// when it joined. Nothing of theirs changed, so the start records no change and
-// says nothing. Read from the listing kept for the approved source.
+// when it joined, or, side by side, a file Git ignores (aidlc-swarm-source.ts).
+// Nothing of theirs changed, so the start records no change and says nothing.
+// Read from the listing kept for the approved source; side by side on a machine
+// without it, from the build's own compare, when the plan was approved after the
+// landing the files are as (a landing after it moved files the person hears of).
 function onlyAidlcFilesMovedSinceApproval(
   projectDir: string,
   receipt: PlanApprovalRuntimeReceipt,
@@ -508,7 +514,22 @@ function onlyAidlcFilesMovedSinceApproval(
 ): boolean {
   const moved = workspaceSourceChangedPaths(projectDir, CODE_GENERATION_STAGE, receipt.certifiedSourceSha256, current);
   const start = moved !== null && moved.length > 0 ? approvedSourceListing(projectDir, receipt, current) : null;
-  return start !== null && sourceChangedOutsideAidlc(projectDir, start, current.listing).length === 0;
+  if (start !== null && sourceChangedOutsideAidlc(projectDir, start, current.listing).length === 0) return true;
+  if (!underSwarmDirective(projectDir)) return false;
+  if (start !== null) return swarmSourceChanged(projectDir, start, current.listing).length === 0;
+  if (moved !== null) return false;
+  const since = swarmSourceUnchangedInStage(projectDir, CODE_GENERATION_STAGE, current);
+  if (since.state !== "unchanged" || since.since === null) return since.state === "unchanged";
+  const approval = approvalRowOf(readAuditShardEvents(projectDir), receipt);
+  return approval !== undefined && attemptEventDefinitelyBefore(since.since, approval);
+}
+
+// The row that recorded the approval (or the skipped one) of the plan a receipt names.
+function approvalRowOf(rows: readonly AuditShardEvent[], receipt: PlanApprovalRuntimeReceipt): AuditShardEvent | undefined {
+  return sortAttemptEvents(rows.filter((row) =>
+    (row.event === "PLAN_APPROVAL_RECORDED" || row.event === "PLAN_APPROVAL_SKIPPED") &&
+    auditBlockField(row.block, "Plan Target") === receipt.targetId &&
+    auditBlockField(row.block, "Approval Fingerprint") === receipt.fingerprint)).at(-1);
 }
 
 // The listing kept for the source the person approved, under the current
@@ -523,12 +544,8 @@ function approvedSourceListing(
   const recorded = readWorkspaceSourceSnapshot(projectDir, CODE_GENERATION_STAGE, receipt.certifiedSourceSha256);
   if (recorded === null) return null;
   const rows = readAuditShardEvents(projectDir);
-  const approval = sortAttemptEvents(rows.filter((row) =>
-    (row.event === "PLAN_APPROVAL_RECORDED" || row.event === "PLAN_APPROVAL_SKIPPED") &&
-    auditBlockField(row.block, "Plan Target") === receipt.targetId &&
-    auditBlockField(row.block, "Approval Fingerprint") === receipt.fingerprint)).at(-1);
   const joined = withRepoBaselineAdditions(
-    projectDir, CODE_GENERATION_STAGE, { state: "ready", listing: recorded }, rows, approval ?? null,
+    projectDir, CODE_GENERATION_STAGE, { state: "ready", listing: recorded }, rows, approvalRowOf(rows, receipt) ?? null,
   );
   return recordedSourceListingUnderCurrentBoundary(joined.state === "ready" ? joined.listing : recorded, current.listing);
 }
@@ -1383,6 +1400,16 @@ export function resolveTestingPosture(
     state = readFileSync(stateFilePath(projectDir), "utf-8");
   } catch {
     // Pre-creation and focused tests use deterministic defaults.
+  }
+  // A team's build taken with the lead's rules too reads them as the rules
+  // reach it (aidlc-steering.ts): the lead's file of a layer before the
+  // team's own, so the team's Testing Posture wins where it says one (a
+  // template's notes say none: a team's own default space keeps them).
+  for (const lead of leadRuleFiles(projectDir, state)) {
+    // By its file name: the lead's memory file, or the plan's rules/ copy of it.
+    const layer = (["team", "project"] as const).find((name) => lead.path.slice(lead.path.lastIndexOf("/") + 1) === `${name}.md`);
+    if (layer === undefined || visiblePostureText(sections[layer] ?? "") !== "" || lead.text === null) continue;
+    sections[layer] = extractTestingPostureSection(lead.text);
   }
   return resolveTestingPostureFromSections(sections, {
     scope: (getField(state, "Scope") ?? "feature").trim().toLowerCase(),
@@ -2602,7 +2629,7 @@ export function codeGenerationResume(
     // A multi-repo intent's plan may name paths inside a repository, and a step
     // may name one of this stage's own record files. A bare file name (no
     // folder) is in the project when a file of that name is anywhere in it.
-    const roots = [projectDir, ...intentRepos(projectDir).map((repo) => join(projectDir, repo)), authority.stageDir];
+    const roots = [projectDir, ...intentRepos(projectDir).map((repo) => repoDir(projectDir, repo)), authority.stageDir];
     let names: Set<string> | null = null;
     const anywhere = (name: string): boolean => {
       names ??= new Set(renderSourcePathKeys(workspaceSourceState(projectDir)?.listing.keys() ?? []).map((path) => basename(path)));
@@ -5844,7 +5871,8 @@ function approvedWorktreeSource(
   // ignores written since (a test run's log), is no change to their source
   // (aidlc-swarm-source.ts) and no reason to approve the plan again; neither
   // are files the person asked to change (swarm allow-change) that this Unit's
-  // plan does not name.
+  // plan does not name. Where nothing on this machine can tell whether the
+  // person's files moved (`cannot-tell`), it goes on, as one checkout does.
   const named = unitPlanNamedPaths(parent, unit);
   const certified = approved.receipt.certifiedSourceSha256;
   const held = !approved.continuing &&
@@ -5856,7 +5884,7 @@ function approvedWorktreeSource(
   if (
     held &&
     changed?.length !== 0 &&
-    !swarmSourceUnchangedInStage(parent, CODE_GENERATION_STAGE, parentSource) &&
+    swarmSourceUnchangedInStage(parent, CODE_GENERATION_STAGE, parentSource).state === "changed" &&
     mainCheckoutChangeAllowed(parent, changed, {}, named) === null
   ) {
     throw new Error("Parent source has changed since Plan Approval or cannot be bound. Re-present and approve the plan against the current parent source.");
@@ -5952,8 +5980,23 @@ export function validateCodeGenerationForkApproval(
   }
   const parentHead = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const committed = gitCommitSourceListing(repo.cwd, parentHead, repo.repo === null);
-  if (!committed || theirs(committed) !== expectedBytes) {
-    throw new Error("Approved parent source is not committed. Commit the already-approved parent source before prepare, then retry. No child was created and no parent commit was made.");
+  // A commit that cannot be copied for a Unit says nothing of whether the
+  // approved source is committed; one after another needs no copy. Named only
+  // when the file's own name is the device Git on Windows refused (a folder so
+  // named is no file), from the reason the raw tree read recorded.
+  if (!committed) {
+    const failure = lastWorkspaceSourceFailure();
+    const name = failure?.path?.split("/").pop();
+    throw new UnitsNotBuiltAtOnceError(
+      process.platform === "win32" && failure?.code === "excluded-path" && name !== undefined && isWindowsDeviceName(name)
+        ? `I can't build these Units at the same time: Git on Windows doesn't allow a file named ${name}, so it can't put ${failure.path} on this computer. I can build them one after another instead. Want me to do that?`
+        : "I can't build these Units at the same time, because I couldn't make a separate copy of your code for each of them. I can build them one after another instead. Want me to do that?",
+    );
+  }
+  if (theirs(committed) !== expectedBytes) {
+    throw new UnitsNotBuiltAtOnceError(
+      "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit. Commit them, then tell me to go on.",
+    );
   }
   const base = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "--end-of-options", `${baseCommit}^{commit}`]);
   const baseSource = gitCommitSourceListing(repo.cwd, base, repo.repo === null);
@@ -5969,6 +6012,15 @@ export function validateCodeGenerationForkApproval(
   // The older requested base is never initialized when prepare forks at HEAD.
   validateWorktreeSourceSubmodules(repo.cwd, baseMatches ? base : parentHead, source);
   return baseMatches ? baseCommit : parentHead;
+}
+
+// Its message is the person's own sentence: swarm prepare prints it with
+// nothing before it.
+export class UnitsNotBuiltAtOnceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnitsNotBuiltAtOnceError";
+  }
 }
 
 // The worktree differs from the approved parent source by what it holds itself

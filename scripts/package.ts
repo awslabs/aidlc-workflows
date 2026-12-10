@@ -101,7 +101,13 @@ import {
   TRUSTED_ROUTE_NAMESPACE,
   trustedCommand,
 } from "../core/tools/aidlc-command.ts";
-import { copyChannelDispatcherCommands, copyChannelToolScripts, ROUTES, TOOLS } from "../core/tools/aidlc.ts";
+import {
+  claudeDispatcherPrefixes,
+  copyChannelDispatcherCommands,
+  copyChannelToolScripts,
+  ROUTES,
+  TOOLS,
+} from "../core/tools/aidlc.ts";
 import { BUN_LAUNCH_CONFIG, copyLaunchPrefix } from "../core/tools/aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "../core/tools/aidlc-version.ts";
 import { BUILD_VERSION_ENV, releaseBuildVersion } from "../core/tools/aidlc-channel.ts";
@@ -169,6 +175,8 @@ function stampVersionModule(content: string): string {
 // Neutral and native onboarding skeletons (scripts/onboarding.ts).
 const ONBOARDING_SKELETON = join(CORE_ROOT, "templates", "onboarding.md");
 const HARNESS_ONBOARDING_SKELETON = join(CORE_ROOT, "templates", "onboarding-harness.md");
+// AI-DLC's .gitattributes part, the same for every harness that declares it.
+const GITATTRIBUTES_PART = join(CORE_ROOT, "templates", "dot-gitattributes");
 const HARNESS_TOKEN = /\{\{HARNESS_DIR\}\}/g;
 const INVOKE_TOKEN = /\{\{INVOKE\}\}/g;
 const TOOL_PREFIX_TOKEN = /\{\{TOOL_PREFIX\}\}/g;
@@ -437,7 +445,7 @@ function transform(
       posixPath.includes("/agents/") &&
       posixPath.endsWith("-agent.md")
     ) {
-      s = s.replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/active-memory/");
+      s = s.replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/.aidlc-engine/active-memory/");
     }
     return Buffer.from(s, "utf-8");
   }
@@ -994,6 +1002,12 @@ function buildTree(
     }
     writeFileSync(outPath, out);
   }
+  // AI-DLC's .gitattributes part has one source, in core; it lands at the root
+  // of a projection whose manifest declares it (writeProjectionData stops on a
+  // root file no entry names).
+  if (m.rootIntegrations.some((integration) => integration.path === ".gitattributes")) {
+    writeFileSync(join(outRoot, ".gitattributes"), readFileSync(GITATTRIBUTES_PART));
+  }
 
   // 2b. Split neutral project instructions from each harness's native setup.
   // Claude and Copilot keep both parts in their single always-on file.
@@ -1175,7 +1189,9 @@ function checkCopyLaunches(outRoot: string, m: HarnessManifest): void {
     if (file.endsWith(".ts")) continue;
     const value = readFileSync(file, "utf-8");
     if (value.includes("\0")) continue;
-    if (plain.test(value)) throw new Error(`[${m.name}] a launch without the copy options survived in ${relative(outRoot, file)}`);
+    if (plain.test(value)) {
+      throw new Error(`[${m.name}] a launch without the copy options survived in ${relative(outRoot, file)}`);
+    }
   }
 }
 
@@ -1271,8 +1287,8 @@ function rewriteClaudeNativePermissions(outRoot: string, m: HarnessManifest): vo
   if (!Array.isArray(allow)) throw new Error("[claude] settings.json has no permissions.allow list");
   // The copy channel's AI-DLC command entries (the tool rewrite above has
   // already turned their `bun <dir>/tools/aidlc...` into `aidlc engine ...`)
-  // give way to the one trusted prefix and the exact read-only and
-  // turn-back-on commands, run as the installed aidlc command.
+  // give way to the one trusted prefix, the exact read-only and turn-back-on
+  // commands and the Claude-only prefixes, run as the installed aidlc command.
   value.permissions!.allow = [
     ...allow.filter((entry) =>
       entry !== "Bash" &&
@@ -1280,18 +1296,20 @@ function rewriteClaudeNativePermissions(outRoot: string, m: HarnessManifest): vo
     ),
     `Bash(${trustedCommand("*")})`,
     ...nativeDispatcherCommands().map((command) => `Bash(${command})`),
+    ...claudeDispatcherPrefixes().flatMap((command) => [`Bash(aidlc ${command})`, `Bash(aidlc ${command} *)`]),
   ];
   writeFileSync(settingsPath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 // Claude's authored settings.json names AI-DLC's tool scripts with one glob.
 // The projection lists, in its place, each dispatcher command a copy channel
-// pre-approves exactly as AI-DLC runs it (copyChannelDispatcherCommands), and
-// each tool script it pre-approves (copyChannelToolScripts), bare or followed
-// by arguments, never a longer file name. A script behind a machine-changing
-// command, and any config command but the read-only forms, then shows Claude
-// Code's own prompt. Both trees get it; the native rewrite then drops every
-// bun entry.
+// pre-approves exactly as AI-DLC runs it (copyChannelDispatcherCommands), each
+// dispatcher command only Claude Code pre-approves bare or followed by its
+// words (claudeDispatcherPrefixes), and each tool script it pre-approves
+// (copyChannelToolScripts), bare or followed by arguments, never a longer file
+// name. A script behind a machine-changing command, and any config command but
+// the read-only forms, then shows Claude Code's own prompt. Both trees get it;
+// the native rewrite then drops every bun entry.
 function expandClaudeToolAllows(treeRoot: string, m: HarnessManifest): void {
   if (m.tierFlavor !== "claude") return;
   const settingsPath = join(treeRoot, "settings.json");
@@ -1313,6 +1331,7 @@ function expandClaudeToolAllows(treeRoot: string, m: HarnessManifest): void {
     entry === glob
       ? [
         ...copyChannelDispatcherCommands().map((command) => `${tool("aidlc.ts")} ${command})`),
+        ...claudeDispatcherPrefixes().flatMap((command) => [`${tool("aidlc.ts")} ${command})`, `${tool("aidlc.ts")} ${command} *)`]),
         ...copyChannelToolScripts().flatMap((script) => [`${tool(script)})`, `${tool(script)} *)`]),
       ]
       : [entry]

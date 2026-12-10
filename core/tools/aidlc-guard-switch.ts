@@ -98,6 +98,9 @@ export const VALID_TEST_STRATEGIES: Record<string, string> = {
 
 export { CONFIG_KEYS };
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
+// Retired key spellings, accepted for one release and read as their new name,
+// also on a setter command the person typed (setterCommandNames).
+export const RETIRED_CONFIG_KEYS: Record<string, ConfigKey> = { "change-control": "guard-policy" };
 export type IntentSettingsRequest = Partial<Record<ConfigKey, { value: string; source: string }>>;
 export type ReviewOverride = "adversarial" | "advisory" | "none";
 
@@ -354,8 +357,14 @@ function setterCommandNames(text: string, key: string, value: string): boolean {
     if (action.type !== "delegate" || action.tool !== "aidlc-utility.ts" || action.args[0] !== "config-change") {
       return false;
     }
-    return action.args.some((arg, index) =>
-      arg.toLowerCase() === `--${key}` && action.args[index + 1]?.toLowerCase() === value);
+    // A retired spelling names the setting it was renamed to, as the setter reads it.
+    return action.args.some((arg, index) => {
+      const flag = arg.toLowerCase();
+      if (!flag.startsWith("--")) return false;
+      const name = flag.slice(2);
+      return (Object.hasOwn(RETIRED_CONFIG_KEYS, name) ? RETIRED_CONFIG_KEYS[name] : name) === key &&
+        action.args[index + 1]?.toLowerCase() === value;
+    });
   } catch {
     // The dispatcher is not readable from here: the label falls back to the
     // rules below, which never costs the person a setting.

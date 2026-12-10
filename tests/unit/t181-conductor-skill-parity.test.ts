@@ -363,6 +363,49 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     expect(missing).toEqual([]);
   });
 
+  // An older AI-DLC answers the address paragraph's two commands with "`next` does not take ..." and tells the agent
+  // the flag may be its own, to run again with the person's words. No tool of a newer release runs on that computer:
+  // the skill committed in the clone is the one text of it the chat reads, so the skill says what that answer means
+  // and offers the update. One sentence, the same in every skill, ending the address paragraph.
+  const OLDER_ENGINE = "If `next` answers that it does not take `--lead-address` or `--units`, AI-DLC on this computer " +
+    "is older than this project needs: do not run `next` again with their words, **SAY:** \"AI-DLC on this computer " +
+    "is older than this project needs. Want me to update AI-DLC now and carry on?\" once and end the turn; their yes is the " +
+    "ask: run `aidlc update`, then step 1 again as this paragraph says for what they asked, and follow what it " +
+    "returns; any other answer leaves it as it is.";
+
+  test("every shipped conductor SKILL sends an ask of which Units they can take, with no address, to next --units, in the same words", () => {
+    // A teammate who asks, inside their own build, which Units they can take (as the board line in a Unit's build
+    // tells them to) reaches the Units only by this sentence; without it a stage of the build reads their words as
+    // part of that work or new work. One sentence in every skill, in the paragraph that holds the address route,
+    // with only the sentence for an older AI-DLC after it.
+    const route = "When they ask in their own words what they can take, or to take a Unit, and give no address, run step 1 as " +
+      "`{{INVOKE}} engine orchestrate next --units`, with nothing else of their words.";
+    const wrong: string[] = [];
+    for (const rel of skills) {
+      const body = readConductorSurface(rel);
+      const lines = body.split("\n").filter((line) => line.includes("next --units"));
+      const times = body.split(route).length - 1;
+      if (times !== 1 || lines.length !== 1) {
+        wrong.push(`${rel}  carries the sentence ${times} times and next --units on ${lines.length} lines`);
+      } else if (!lines[0].endsWith(`${route} ${OLDER_ENGINE}`) || !lines[0].includes("next --lead-address '<that address>'")) {
+        wrong.push(`${rel}  the sentence does not end the address paragraph`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test("every shipped conductor SKILL offers the update once when next does not take the address or the Units flag, in the same words", () => {
+    const wrong: string[] = [];
+    for (const rel of skills) {
+      const body = readConductorSurface(rel);
+      const times = body.split(OLDER_ENGINE).length - 1;
+      const line = body.split("\n").find((text) => text.includes("next --lead-address '<that address>'")) ?? "";
+      if (times !== 1) wrong.push(`${rel}  carries the sentence ${times} times`);
+      else if (!line.endsWith(OLDER_ENGINE)) wrong.push(`${rel}  the sentence does not end the address paragraph`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
   test("every shipped conductor SKILL sends --help through the loop's first step, not the command-line help", () => {
     // A live agent sometimes answered /aidlc --help with `aidlc --help`, the
     // terminal tool's help. The clause sits on step 1 itself, so a harness's

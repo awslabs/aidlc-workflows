@@ -458,7 +458,8 @@ from it: `answer_mode_note` (`answerModeNote` in `aidlc-directive.ts`).
 it read its fields aloud ("answer_mode.ask: true"). The first stage with questions in a piece of work asks;
 the engine then reuses the latest recorded answer to the mode question
 (`latestRecordedAnswerMode`, the same DECISION_RECORDED / QUESTION_ANSWERED
-pairing the Stop hook reads). The note makes the branch the protocol used to
+pairing the Stop hook reads), or the exact `Use your recommendations` label the agent
+recorded on instruction with `--later-stages` and no question open. The note makes the branch the protocol used to
 make on the mode: with `ask: true` it carries the question ("I've created [N]
 questions at [the questions file]. How would you like to answer them?"), the
 three choices with their descriptions (Guide me, I'll edit the file, Chat), the
@@ -637,6 +638,12 @@ ask targeted follow-up. Do NOT proceed until resolved.
   work's own switch lines ask nothing either (no "whole project instead?"
   offer). An isolated run reads only its own scope's summary setting, so it
   still asks when its scope asks.
+  When their words leave the questions to the agent for the later stages too, the
+  agent records that once as the way they answer (`Use your recommendations` with
+  `--later-stages`, never offered, on that message; the label alone records no
+  way); each later stage then records its answers with `log answer
+  --on-instruction` and no message, standing on that record however many decisions
+  came since, and a one-stage wording records nothing more.
 
 ### Plan and Question File Location
 
@@ -791,7 +798,11 @@ dynamic per workflow position.
    path-loaded; a step that carries no `lead_persona` lists the lead's persona
    file first instead. Show any
    `context_warnings` verbatim and continue with the readable roster. Agent
-   names alone are not loaded context.
+   names alone are not loaded context. On their first start, Deployment
+   Pipeline, Deployment Execution and Observability Setup check whether they
+   have anything to deploy or observe before the shipped methodology at the
+   end of the list is read: the step's reading instruction says so, and a
+   stage that then skips never reads it.
 3. Apply every loaded perspective during execution. Do not omit support-agent
    perspectives on `inline` or the lead's on `mob`.
 
@@ -1356,7 +1367,7 @@ change. See
    normal flow: the workflow proceeds to the learnings ritual only when its module is listed, then the gate.
    Before that gate, `aidlc-review-brief.ts review --stage <slug> --why
    <first|revision|stale>` renders the exact stage, ordinary-language outcome,
-   review artifact(s), the engine-owned findings list, decision effects, and
+   the engine-owned findings list, and
    concrete upstream/downstream invalidation paths (`reviewer_max_iterations`
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings Approve records as `Accepted risk`, each with the start of
@@ -1378,7 +1389,8 @@ change. See
    its stage and the line offers the fix asked as they approve (`--fix-finding`
    goes with the stage whose finding it names) and not a rejection, which that
    question's change request cannot make for a later stage. The final gate of a per-Unit stage renders every Unit
-   covered by that single approval. A Unit's own approval (its Construction
+   covered by that single approval whose review lists findings, each under the file it is filed under, or one
+   No findings table when none does. A Unit's own approval (its Construction
    checkpoint or team Unit gate) passes `--unit "<unit>"` and shows only that
    Unit's review; at a team Unit's end-of-Unit gate that is every gated stage's
    review with an open finding or that did not finish, ahead of the last

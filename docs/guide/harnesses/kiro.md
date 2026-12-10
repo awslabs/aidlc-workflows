@@ -23,12 +23,12 @@ AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05,
 ([Root Integrations and Ownership](../18-install-and-lifecycle.md#root-integrations-and-ownership)).
 
 > [!IMPORTANT]
-> **Run AI-DLC on Kiro with Claude Opus 4.8.** The conductor drives a
+> **Run AI-DLC on Kiro with Claude Opus 5.5.** The conductor drives a
 > multi-step ritual per stage — clarifying questions, artifact generation, a
-> reviewer pass, the learnings ritual, then the approval gate. Opus 4.8
+> reviewer pass, the learnings ritual, then the approval gate. Opus 5.5
 > follows the full ritual and pauses correctly at every gate. Weaker models
 > skip optional steps (the reviewer pass and the learnings ritual) and may
-> rush gates. Set the chat model to **Claude Opus 4.8** before starting a
+> rush gates. Set the chat model to **Claude Opus 5.5** before starting a
 > workflow.
 
 ## Prerequisites
@@ -37,7 +37,7 @@ AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05,
   (`kiro-cli --version`), signed in. These are the oldest builds this
   distribution has been checked on. `/aidlc --doctor` warns when the
   `kiro-cli` on the PATH is older; it cannot read the Kiro IDE version.
-- **Claude Opus 4.8** selected as the chat model (see the note above)
+- **Claude Opus 5.5** selected as the chat model (see the note above)
 - **bun** only when generating or running the source/development `dist/`
   projection or the versioned manual-copy runtime. Native installs are
   self-contained.
@@ -204,7 +204,7 @@ runs the same commands, as `aidlc ...`, with no card too. Any other
 a backtick, `>`, `<`, `&`, `@(`, `@{`, or a line break show Kiro's card first.
 When the work you ask AI-DLC to start, or the change you ask it to make to the
 plan, holds one of them, the agent passes your words through a file it writes in
-`aidlc/.aidlc-request-text/` instead, so those words put no card in front of
+`aidlc/.aidlc-engine/request-text/` instead, so those words put no card in front of
 you.
 
 Framework developers who
@@ -214,7 +214,7 @@ ignored local `dist/kiro-ide/` output instead.
 
 The shipped `.gitignore` carries the workspace's commit/ignore split: the
 per-user cursors (`aidlc/active-space`, `aidlc/spaces/*/intents/active-intent`)
-and machine-local runtime (`aidlc/.aidlc-clone-id`, `runtime-graph.json`, sensor
+and machine-local runtime (`aidlc/.aidlc-engine/clone-id`, `runtime-graph.json`, sensor
 caches, `spaces/*/knowledge/.sources.local.json`) stay untracked, while the
 shared records — method memory, state, audit shards, artifacts — travel with
 git. The last line, the copy's own setup, adds those lines and AI-DLC's part of
@@ -756,7 +756,7 @@ is **Command Prompt**, Kiro hands AI-DLC a command's reply only when the
 command finishes within a second (Command Prompt has no shell integration, so
 Kiro reads the result one second after sending the command and shows exit code
 -1 for every run). Most AI-DLC steps take longer. So in Command Prompt every
-AI-DLC command prints one line first, `AI-DLC reply: aidlc/.aidlc-sessions/replies/<id>.txt`,
+AI-DLC command prints one line first, `AI-DLC reply: aidlc/.aidlc-engine/sessions/replies/<id>.txt`,
 and writes its reply to that file as well as to the terminal; when Kiro cuts
 the result off at that line or later in the reply, the agent goes on from the
 file instead of running the command again (the newest twenty replies are kept,
@@ -905,7 +905,7 @@ See [Porting to a New Harness](../../harness-engineering/09-porting-to-a-new-har
 ## Kiro CLI (V2)
 
 > [!NOTE]
-> AI-DLC on Kiro CLI works best with **Claude Opus 4.8**, which requires a
+> AI-DLC on Kiro CLI works best with **Claude Opus 5.5**, which requires a
 > **paid Kiro plan**. On weaker models the conductor may skip optional stage
 > steps (reviewer pass, learnings ritual) or rush approval gates. The
 > Kiro distribution is documented in the
@@ -1072,7 +1072,7 @@ ignored local `dist/kiro/` output instead.
 
 The shipped `.gitignore` carries the workspace's commit/ignore split: the
 per-user cursors (`aidlc/active-space`, `aidlc/spaces/*/intents/active-intent`)
-and machine-local runtime (`aidlc/.aidlc-clone-id`, `runtime-graph.json`, sensor
+and machine-local runtime (`aidlc/.aidlc-engine/clone-id`, `runtime-graph.json`, sensor
 caches, `spaces/*/knowledge/.sources.local.json`) stay untracked, while the
 shared records — method memory, state, audit shards, artifacts — travel with
 git. The last line, the copy's own setup, adds those lines and AI-DLC's part of
@@ -1276,7 +1276,11 @@ Kiro said nothing about it on screen. After that, the hooks run on v3 too.
 `aidlc doctor --verbose` counts those agent JSON files as upgraded by Kiro, not as
 your changes, and a refresh keeps them as Kiro left them except where
 [Refresh Safety](../18-install-and-lifecycle.md#refresh-safety) says
-otherwise. To undo the upgrade, first run `kiro-cli settings
+otherwise. AI-DLC tells Kiro's upgrade of an agent file from your own edit by
+the backup beside it. Keep the backups, and commit them with the upgraded agent
+files so every clone of the project has them: an upgraded file with no backup
+beside it counts as your own change, and `aidlc config` stops rather than
+replace it. To undo the upgrade, first run `kiro-cli settings
 chat.enableAutoAgentUpgrade false`, or Kiro upgrades the files again at its
 next start on v3, then rename each agent JSON file's newest backup (the highest
 `.json.bak.N`, or `.json.bak` when there is no other) back to `.json`, and

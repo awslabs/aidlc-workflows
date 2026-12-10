@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
   unlinkSync,
   cpSync,
   existsSync,
@@ -43,6 +44,7 @@ import {
 } from "../../scripts/agent-knowledge.ts";
 import { appendAuditEntry } from "../../core/tools/aidlc-audit.ts";
 import { validateDirective } from "../../core/tools/aidlc-directive.ts";
+import { readRuleBundle } from "../../core/tools/aidlc-steering.ts";
 import { withoutCommentBlocks } from "../../core/tools/aidlc-markdown.ts";
 import {
   stageValidationAuditFields,
@@ -132,6 +134,57 @@ type HookRewrite = {
 type HookContext = {
   hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
 };
+
+// A missing default rules file: the line that names git's ways, and the two
+// offers a step makes in its place (the person's line inside, what a yes runs,
+// and the command that carries on).
+const ORG = "aidlc/spaces/default/memory/org.md";
+const CARRY_ON = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
+// A project with no work yet: the stage asked for by name is named again.
+const CARRY_ON_ROUTE = `${CARRY_ON} --scope mvp --stage intent-capture`;
+// The `next` arguments of the command an offer names to carry on, run as named.
+function carryOnArgs(message: string | undefined): string[] {
+  const named = /once the file is back, run `([^`]+)`/.exec(message ?? "")?.[1] ?? "";
+  expect(named.startsWith(`${CARRY_ON}`), named).toBe(true);
+  return named.slice(CARRY_ON.length).trim().split(" ").filter(Boolean);
+}
+function copyLine(rel: string, stage: string): string {
+  return `AI-DLC can't go on with ${stage}: its rules file ${rel} is missing from this project. To put it back: ` +
+    `\`git checkout -- ${rel}\` if it was committed on this branch, or \`git checkout <the other branch> -- ${rel}\` ` +
+    "if your team keeps it on another branch. Then type /aidlc to carry on.";
+}
+function fromLastCommit(rel: string, stage: string, carryOn = CARRY_ON): string {
+  return `Run nothing. Tell the person in one line: "AI-DLC can't go on with ${stage}: ${rel} is missing. Want me to ` +
+    `bring it back from your last commit?" If they say yes and the file is still missing, run \`git checkout HEAD -- ${rel}\`; ` +
+    `once the file is back, run \`${carryOn}\` and follow what it returns.`;
+}
+function fromStartingCopy(
+  rel: string,
+  stage: string,
+  carryOn = CARRY_ON,
+  seed = `.claude/tools/data/memory-seed/${rel.slice("aidlc/spaces/default/memory/".length)}`,
+): string {
+  return `Run nothing. Tell the person in one line: "AI-DLC can't go on with ${stage}: ${rel} is missing, and git has ` +
+    "no copy of it. Want me to put AI-DLC's starting copy there? It has none of your team's own rules in it.\" If they " +
+    `say yes and the file is still missing, copy \`${seed}\` to \`${rel}\`; once the file is back, run \`${carryOn}\` ` +
+    "and follow what it returns.";
+}
+
+// git in a test project, with an identity of its own.
+function gitIn(proj: string, ...args: string[]): void {
+  const result = spawnSync("git", [
+    "-c", "user.name=Rules Person", "-c", "user.email=rules.person@example.invalid", "-c", "commit.gpgsign=false", ...args,
+  ], { cwd: proj, encoding: "utf-8" });
+  expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
+}
+
+// The project in git with one commit of everything, or of everything but `left`.
+function committed(proj: string, left?: string): void {
+  gitIn(proj, "init", "-q");
+  gitIn(proj, "add", "-A");
+  if (left !== undefined) gitIn(proj, "rm", "-q", "--cached", left);
+  gitIn(proj, "commit", "-q", "-m", "work");
+}
 
 function dispatchedRows(proj: string): string[] {
   return readAllAuditShards(proj).split("\n---\n").filter((block) => block.includes("**Event**: SUBAGENT_DISPATCHED"));
@@ -691,7 +744,7 @@ describe("t248 deterministic steering delivery", () => {
     const keyPath = join(
       proj,
       "aidlc",
-      ".aidlc-sessions",
+      ".aidlc-engine", "sessions",
       ".aidlc-steering-token-key",
     );
     expect(existsSync(keyPath)).toBe(true);
@@ -733,7 +786,7 @@ describe("t248 deterministic steering delivery", () => {
     const otherKeyPath = join(
       other,
       "aidlc",
-      ".aidlc-sessions",
+      ".aidlc-engine", "sessions",
       ".aidlc-steering-token-key",
     );
     const otherEncodedKey = readFileSync(otherKeyPath, "utf-8").trim();
@@ -1146,7 +1199,7 @@ describe("t248 deterministic steering delivery", () => {
       expectSteeringPayload(marker.steering_payload);
       expect(marker.steering_payload_receipt).toMatch(RECEIPT_PATTERN);
       const key = Buffer.from(
-        readFileSync(join(proj, "aidlc", ".aidlc-sessions", ".aidlc-steering-token-key"), "utf-8").trim(),
+        readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", ".aidlc-steering-token-key"), "utf-8").trim(),
         "base64url",
       );
       expect(marker.steering_payload_receipt).toBe(receiptFor(marker.steering_payload, key));
@@ -1620,23 +1673,128 @@ describe("t248 deterministic steering delivery", () => {
     expect(validateDirective(withoutRules).valid).toBe(true);
   });
 
-  test("missing required rules block before stage work with repair guidance", () => {
+  test("a missing rules file git has no copy of is offered back from AI-DLC's starting copy, and the copy starts the stage", () => {
     const proj = project();
-    const orgPath = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
-    const org = readFileSync(orgPath);
+    const orgPath = join(proj, ORG);
     rmSync(orgPath);
     const args = ["--scope", "mvp", "--stage", "intent-capture"];
     const result = invoke(proj, "next", args).directive;
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(fromStartingCopy(ORG, "Intent Capture & Framing", CARRY_ON_ROUTE));
+    // What a yes runs: the named copy, then the named carry-on starts the stage.
+    cpSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"), orgPath);
+    const carried = invoke(proj, "next", carryOnArgs(result.message)).directive;
+    expect(["load-steering", "run-stage"]).toContain(carried.kind);
+    expect(carried.stage).toBe("intent-capture");
+  });
+
+  test("a repository with no commit yet has no copy of a missing rules file: the starting copy is offered", () => {
+    const proj = project();
+    gitIn(proj, "init", "-q");
+    rmSync(join(proj, ORG));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(fromStartingCopy(ORG, "Intent Capture & Framing", CARRY_ON_ROUTE));
+  });
+
+  test("with no starting copy in the project, a missing rules file keeps the line with git's ways", () => {
+    const proj = project();
+    rmSync(join(proj, ORG));
+    rmSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Cannot load required stage rule");
-    expect(result.message).toContain("The stage has not started");
-    expect(result.message).toContain("run `next` again");
-    // It names how to put the file back, and not the doctor, which has no check for it.
-    expect(result.message).toContain("git checkout -- aidlc/spaces/default/memory/org.md");
-    expect(result.message).not.toContain("--doctor");
-    // The named step works: with the file back, the same request starts the stage.
-    writeFileSync(orgPath, org);
-    expect(invoke(proj, "next", args).directive.kind).not.toBe("error");
+    // A copy: the two git ways, never a config command its copy cannot run alone.
+    expect(result.message).toBe(copyLine(ORG, "Intent Capture & Framing"));
+  });
+
+  test("in a run nobody attends, a missing rules file keeps the line: nobody is there to say yes", () => {
+    const proj = project();
+    rmSync(join(proj, ORG));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"], { ...process.env, AIDLC_UNATTENDED: "1" }).directive;
+    expect(result.kind).toBe("error");
+    expect(result.message).toBe(copyLine(ORG, "Intent Capture & Framing"));
+  });
+
+  // By git's own facts: the last commit, the index, then anywhere in its history.
+  const lastCommitCases: Array<[string, (proj: string) => void]> = [
+    ["committed and deleted", (proj) => { committed(proj); rmSync(join(proj, ORG)); }],
+    ["committed, with the delete staged", (proj) => { committed(proj); gitIn(proj, "rm", "-q", ORG); }],
+  ];
+  for (const [state, make] of lastCommitCases) {
+    test(`${state}: the step offers to bring it back from the last commit, and that brings the stage back`, () => {
+      const proj = project();
+      make(proj);
+      const args = ["--scope", "mvp", "--stage", "intent-capture"];
+      const result = invoke(proj, "next", args).directive;
+      expect(result.kind).toBe("print");
+      expect(result.message).toBe(fromLastCommit(ORG, "Intent Capture & Framing", CARRY_ON_ROUTE));
+      gitIn(proj, "checkout", "HEAD", "--", ORG);
+      const carried = invoke(proj, "next", carryOnArgs(result.message)).directive;
+      expect(["load-steering", "run-stage"]).toContain(carried.kind);
+      expect(carried.stage).toBe("intent-capture");
+    });
+  }
+
+  // Where git holds a version other than the last commit's, or only elsewhere,
+  // the person keeps the line and its ways: nothing is offered over that version.
+  const elsewhereCases: Array<[string, (proj: string) => void]> = [
+    ["a newer version staged", (proj) => {
+      committed(proj);
+      appendFileSync(join(proj, ORG), "\n- NEWER-1: staged, never committed.\n");
+      gitIn(proj, "add", ORG);
+      rmSync(join(proj, ORG));
+    }],
+    ["staged and never committed", (proj) => {
+      committed(proj, ORG);
+      gitIn(proj, "add", ORG);
+      rmSync(join(proj, ORG));
+    }],
+    ["only on another branch", (proj) => {
+      committed(proj, ORG);
+      gitIn(proj, "switch", "-q", "-c", "rules");
+      gitIn(proj, "add", ORG);
+      gitIn(proj, "commit", "-q", "-m", "rules");
+      gitIn(proj, "switch", "-q", "-");
+    }],
+    ["committed and its delete committed", (proj) => {
+      committed(proj);
+      gitIn(proj, "rm", "-q", ORG);
+      gitIn(proj, "commit", "-q", "-m", "gone");
+    }],
+  ];
+  for (const [state, make] of elsewhereCases) {
+    test(`${state}: the line names git's ways, with no offer`, () => {
+      const proj = project();
+      make(proj);
+      expect(existsSync(join(proj, ORG))).toBe(false);
+      const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+      expect(result.kind).toBe("error");
+      expect(result.message).toBe(copyLine(ORG, "Intent Capture & Framing"));
+    });
+  }
+
+  test("a stage run on its own carries on, after the yes, with that stage", () => {
+    const proj = project();
+    rmSync(join(proj, ORG));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture", "--single"]).directive;
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(fromStartingCopy(ORG, "Intent Capture & Framing", `${CARRY_ON_ROUTE} --single`));
+    cpSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"), join(proj, ORG));
+    const carried = invoke(proj, "next", carryOnArgs(result.message)).directive;
+    expect(["load-steering", "run-stage"]).toContain(carried.kind);
+    expect(carried.stage).toBe("intent-capture");
+  });
+
+  test("a rules file read from somewhere other than the project's own memory keeps the line", () => {
+    const proj = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "aidlc-t248-rules-dir-"));
+    projects.push(elsewhere);
+    const own = { dir: proj, carryOn: "next" };
+    const otherSpace = "aidlc/spaces/team-a/memory/org.md";
+    for (const [rel, abs] of [[ORG, join(elsewhere, "org.md")], [otherSpace, join(proj, otherSpace)]] as const) {
+      const { error } = readRuleBundle([{ rel, abs }], "Intent Capture & Framing", own);
+      expect(error, rel).toBe(copyLine(rel, "Intent Capture & Framing"));
+    }
   });
 
   test("a rule file that is there but not UTF-8 is repaired in place, never checked out over the team's edits", () => {
@@ -1647,13 +1805,101 @@ describe("t248 deterministic steering delivery", () => {
     const args = ["--scope", "mvp", "--stage", "intent-capture"];
     const result = invoke(proj, "next", args).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Keep a copy of the file, then fix its permissions or save it as UTF-8");
-    expect(result.message).not.toContain("--doctor");
-    expect(result.message).not.toContain("git checkout");
+    expect(result.message).toBe(
+      "AI-DLC can't go on with Intent Capture & Framing: it can't read its rules file aidlc/spaces/default/memory/org.md, " +
+        "because it isn't saved as UTF-8 text. Keep a copy of it, save it as UTF-8, then type /aidlc to carry on.",
+    );
     // The named step works: saved as UTF-8, the same request starts the stage.
     writeFileSync(orgPath, org);
     expect(invoke(proj, "next", args).directive.kind).not.toBe("error");
   });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a rules file that is there but not readable says so and how to fix it",
+    () => {
+      const proj = project();
+      const orgPath = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
+      chmodSync(orgPath, 0o000);
+      try {
+        const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+        expect(result.kind).toBe("error");
+        expect(result.message).toBe(
+          "AI-DLC can't go on with Intent Capture & Framing: it isn't allowed to open its rules file " +
+            "aidlc/spaces/default/memory/org.md. Give yourself permission to read that file, then type /aidlc to carry on.",
+        );
+      } finally {
+        chmodSync(orgPath, 0o644);
+      }
+    },
+  );
+
+  test("read with no stage in hand, a missing rules file's line names no stage", () => {
+    const proj = project();
+    const rel = "aidlc/spaces/default/memory/org.md";
+    rmSync(join(proj, rel));
+    const { error } = readRuleBundle([{ rel, abs: join(proj, rel) }]);
+    expect(error).toBe(
+      `AI-DLC can't go on: its rules file ${rel} is missing from this project. To put it back: \`git checkout -- ${rel}\` ` +
+        `if it was committed on this branch, or \`git checkout <the other branch> -- ${rel}\` if your team keeps it on ` +
+        "another branch. Then type /aidlc to carry on.",
+    );
+  });
+
+  // A native install: the same offer, its carry-on the installed `aidlc`, its starting copy the project's own.
+  // Where git keeps the file only on another branch, the line names config for the tool the person is in, filled
+  // in from the running tool's own name.
+  function nativeNext(harness: "claude" | "codex", leaf: string, onBranch: boolean): WireDirective {
+    const proj = mkdtempSync(join(tmpdir(), `aidlc-t248-native-${harness}-`));
+    projects.push(proj);
+    cpSync(join(REPO_ROOT, "dist-release", harness), proj, { recursive: true });
+    const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+    if (onBranch) {
+      committed(proj, rule);
+      gitIn(proj, "switch", "-q", "-c", "rules");
+      gitIn(proj, "add", rule);
+      gitIn(proj, "commit", "-q", "-m", "rules");
+      gitIn(proj, "switch", "-q", "-");
+    } else {
+      rmSync(join(proj, rule));
+    }
+    expect(existsSync(join(proj, rule))).toBe(false);
+    const res = spawnSync(
+      BUN,
+      [join(proj, leaf, "tools", "aidlc-orchestrate.ts"), "next", "--scope", "mvp", "--stage", "intent-capture", "--project-dir", proj],
+      { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env } },
+    );
+    const directive = JSON.parse((res.stdout ?? "").trim()) as WireDirective;
+    expect(directive.kind, res.stdout + res.stderr).toBe(onBranch ? "error" : "print");
+    return directive;
+  }
+
+  test.each([["claude", ".claude"], ["codex", ".codex"]] as const)(
+    "natively on %s, a missing rules file git has no copy of is offered from the project's own starting copy",
+    (harness, leaf) => {
+      const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+      expect(nativeNext(harness, leaf, false).message).toBe(
+        fromStartingCopy(
+          rule,
+          "Intent Capture & Framing",
+          "aidlc engine orchestrate next --scope mvp --stage intent-capture",
+          `${leaf}/tools/data/memory-seed/phases/ideation.md`,
+        ),
+      );
+    },
+  );
+
+  test.each([["claude", ".claude", "/aidlc"], ["codex", ".codex", "$aidlc"]] as const)(
+    "natively on %s, a missing rules file kept on another branch names that tool's config command",
+    (harness, leaf, entry) => {
+      const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+      expect(nativeNext(harness, leaf, true).message).toBe(
+        `AI-DLC can't go on with Intent Capture & Framing: its rules file ${rule} is missing from this project. ` +
+          `To put it back: \`git checkout -- ${rule}\` if it was committed on this branch, \`git checkout <the other branch> -- ${rule}\` ` +
+          `if your team keeps it on another branch, or \`aidlc config --harness ${harness} --yes\` for AI-DLC's starting copy. ` +
+          `Then type ${entry} to carry on.`,
+      );
+    },
+  );
 
   test("rejected background dispatch leaves no in-flight ledger", () => {
     const proj = project();
@@ -1671,7 +1917,8 @@ describe("t248 deterministic steering delivery", () => {
     );
 
     expect(result.code).toBe(2);
-    expect(result.stderr).toContain("Cannot load required stage rule");
+    // The same offer the stage's step makes, its carry-on a fresh `next`.
+    expect(result.stderr.trim()).toBe(fromStartingCopy(ORG, "User Stories"));
     expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
   });
 
@@ -1688,9 +1935,8 @@ describe("t248 deterministic steering delivery", () => {
       "intent-capture",
     ]).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Cannot load required stage rule");
+    expect(result.message).toContain("AI-DLC can't go on with Intent Capture & Framing: it can't read its rules file");
     expect(result.message).toContain("UTF-8");
-    expect(result.message).toContain("The stage has not started");
   });
 
   test("active-space paths and delivered content name the same files", () => {
@@ -1811,13 +2057,17 @@ describe("t248 deterministic steering delivery", () => {
     expect(readdirSync(join(teamMemory, "phases"))).toEqual([]);
   });
 
+  // Unlike another space's, the default space's phase file is never put back
+  // unasked: the person is asked, and nothing is written before their yes.
   test("the default space keeps its own way back for a phase rule file it is missing", () => {
     const proj = project();
     const ideation = join(proj, "aidlc", "spaces", "default", "memory", "phases", "ideation.md");
     rmSync(ideation);
     const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
-    expect(result.kind).toBe("error");
-    expect(result.message).toContain("git checkout -- aidlc/spaces/default/memory/phases/ideation.md");
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(
+      fromStartingCopy("aidlc/spaces/default/memory/phases/ideation.md", "Intent Capture & Framing", CARRY_ON_ROUTE),
+    );
     expect(existsSync(ideation)).toBe(false);
   });
 

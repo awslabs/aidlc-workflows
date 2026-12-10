@@ -103,7 +103,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pinnedVersionNote, VERSION_ID } from "./aidlc-channel.ts";
 import { CONFIG_SECTIONS } from "./aidlc-command.ts";
-import { isGitRepo } from "./aidlc-git.ts";
+import { git as gitText, gitOperationUnderWay, isGitRepo, isProjectSubmodule, recordCommitBlock } from "./aidlc-git.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { fileURLToPath } from "node:url";
 import {
@@ -178,11 +178,15 @@ import {
   REPO_PLACEHOLDER,
   SAY_ONCE_BEFORE_THEY_REPLY,
   showsGateAgain,
+  TAKE_SPACE_NOTE,
+  carryOnNote,
+  type CarryOnCommand,
   validateDirective,
   withAgentNotes,
 } from "./aidlc-directive.ts";
 import {
   docsRoot,
+  holdsAnyFile,
   intentDisplayLabel,
   isBindableIntentRecordName,
   keptRepliesSinceStageStart,
@@ -218,7 +222,6 @@ import {
   authorizedVerificationCommand,
   validConstructionPolicyChange,
   swarmNeedsStageMajor,
-  auditFilePath,
   REDO_REUSE_SOURCE,
   boltSlugForUnit,
   composeGateOpen,
@@ -335,11 +338,9 @@ import {
   governedGuardPolicy,
   noteUnitsReposAsked,
   recordAcceptedChanges,
-  unitsRepoChange,
   unitsRepoChangeAcceptance,
   unitsRepoChangeQuestion,
   unitsReposAskPassedOver,
-  teamsAcrossReposLine,
   isRefusedModifierNextArgv,
   isRetiredOnlyNextArgv,
   isRegularFile,
@@ -355,7 +356,14 @@ import {
   isArchivedIntent,
   isCompletedIntent,
   listIntents,
+  type IntentInfo,
   listSpaces,
+  auditShardName,
+  clearEngineAskMark,
+  OPEN_QUESTION_FIELD,
+  isReplyTurn,
+  type AuditMark,
+  DEFAULT_SPACE,
   finishedWork,
   workStanding,
   readUnitScopeStamp,
@@ -465,6 +473,7 @@ import {
   intentsRegistryPath,
   MANY_REPOS,
   codekbSourceSize,
+  isGitRepoDir,
   repoDir,
   repoScopeAsked,
   REPOSITORY_ANALYSIS_MINUTES,
@@ -558,7 +567,6 @@ import {
   type PlanApprovalLegacyOfferCandidate,
   workspaceCommandUtilityArgv,
   workspaceRecordExists,
-  classifyStateVersion,
   currentSwarmAttemptObligations,
   effectiveUnitGateRhythm,
   requestChangesResetIsExecutable,
@@ -600,7 +608,8 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { canonicalPathKey, chatTookStep, hostNamesThisChat, planMadeElsewhere } from "./aidlc-record-core.ts";
+import { canonicalPathKey, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
 import { LOCK_FOLDER_HELD_STEP_KEY, lockFolderHeldAgentStep } from "./aidlc-lock-line.ts";
@@ -612,30 +621,183 @@ import {
   constructionCheckpointKind,
   type ConstructionCheckpointKind,
   type ConstructionEvidence,
+  unitReceiptsRequired,
 } from "./aidlc-construction-checkpoints.ts";
-import { broughtFileNames, broughtFilesNote, unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
+import { broughtFileNames, broughtFilesNote, ownFilesToCommit, unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
 import { newChatStep } from "./aidlc-new-chat.ts";
+import { gitUserName } from "./aidlc-git-name.ts";
 import { resolveSwarmCheckpoint, swarmBuildingChat } from "./aidlc-swarm-checkpoints.ts";
 import {
+  BUILD_WAITING_CLAUSE,
+  doneUnitsChangedSinceMerge,
+  otherBuildsTurnedDown,
+  amendAskName,
+  buildClaimNotes,
+  reopenTurnedDownBuild,
+  turnedDownLine,
+  buildTurnedDownNow,
+  buildCloneOffer,
+  submoduleOverOwnCode,
+  leadSignOffOn,
+  signOffAskName,
+  waitsForSignOffLine,
+  switchSoloToTeams,
   belowRepoTop,
   cachedUnitClaimOverview,
+  checkTeamResults,
   claimsOpenHere,
   defaultTeamLabel,
+  homeResultsPastUnitStages,
+  pastUnitStages,
+  unitStagesKeptPast,
   landedNotOnRemote,
+  landedNotPushedLine,
+  landingPushRefusedHere,
   namesInProse,
+  startsEarlyOnce,
+  startsEarlyOnceWords,
+  takenByLeadsProject,
+  unitBranchOnPlan,
   localUnitClaimOverviewForIntent,
   publishedAtHead,
-  refreshClaimRefs,
+  pushRemotesToPick,
+  changedInputs,
+  ownBuildBranch,
+  CHECKOUT_STEPS,
+  reposCommitOffer,
+  claimIsMine,
+  buildClaimHere,
+  planInOwnRepo,
+  planPlaceForShare,
+  planUnitsAllDone,
+  planUnitsKept,
+  leadPlanChange,
+  type PlanChange,
+  planChangeQuestion,
+  planChangeWaitsLine,
+  planEndNow,
+  planTakeDownAsk,
+  planMark,
+  takePlanNotes,
+  planNoRemoteLine,
+  PLAN_NOT_NOW,
+  leadFollowsHere,
+  planShareMarkName,
+  planUnshared,
+  skeletonCodeName,
+  sliceCodeWaits,
+  sliceWaitLine,
+  planWithTheTeams,
+  planNotSharedHere,
+  notesAloneForMain,
+  planBranchOffered,
+  planShareWork,
+  leadsOwnTeamWork,
+  leadsPlanBranch,
+  sharesPlanRef,
+  planByPullRequestDetail,
+  planShareWords,
+  catchUpOffer,
+  reposBehindMergedUnits,
+  changesNotInMain,
+  planWait,
+  planWaitLine,
+  unitsAskedHereForShare,
+  builtHereRecordClause,
+  leadsOwnClaims,
+  takenFromSoloWork,
+  type ToldMerge,
+  type MaybeMerged,
+  writeProposedText,
+  proposedTextHere,
+  newsNotTakenIn,
+  refreshHomeClaims,
+  refreshListedHome,
+  buildOutOpening,
+  planGoneLine,
+  planLastChange,
+  planSharedOverLine,
+  planTakeWords,
+  planUnreadableLine,
+  keepSaidPlan,
+  lookForPlans,
+  planAt,
+  planAtCopy,
+  planMovedLine,
+  planSharedAtHome,
+  followBuildsTo,
+  planAgainst,
+  mergesSeenHere,
+  planClaimOverview,
+  planPlace,
+  type PlanPlace,
+  type PlanSnapshot,
+  takeAside,
+  resendQuestion,
+  buildRecordRepo,
+  buildRecordPaths,
+  lastCodePush,
+  unitDefaultMessage,
+  commitMessageFile,
+  heldCommitMessage,
+  shareDefaultMessage,
+  planToCommit,
+  unitPushRefused,
+  resultTakeHold,
+  resultWaitsLine,
+  notPushedYetLine,
+  sendLeadsApprovedChanges,
+  namedCloneOffer,
+  namedOnlyDone,
+  resultReposNotHere,
+  namedPullRequests,
+  takeDayOf,
+  GitWriteRefused,
+  earlyBaseMerged,
+  pushForkRemotes,
+  chatLatestMessage,
+  latestOwnRow,
+  mainMovedAsked,
+  mainMovedRepos,
+  forkOfferOf,
+  forkPlaceOf,
+  toForkDueMark,
+  toForkMark,
+  toForkMessage,
+  teamMergeSeen,
+  moveRefusedMark,
   shareBlocker,
+  shareRefusal,
+  planBranchesHere,
   skeletonHeldBackOnShare,
   teamsClone,
   teamStanceToRead,
   shareOfferTarget,
+  changesReachMain,
+  shareTarget,
+  builtHereCode,
+  builtHereCodeChanges,
+  builtHereNotDone,
+  leadsOwnDoneNow,
+  builtHereInBranchLine,
+  ownBuildMergedLine,
+  skeletonCodeInMain,
+  practicesBranchOffCheckout,
+  leadsKeptPlan,
   teamHandoverMarkName,
   teamSharedHere,
+  SWITCH_WHEN_TOLD_CLAUSE,
+  switchWhenToldNote,
+  unitBranchInTheWay,
+  unitMergeToFinish,
+  unitBuildOwnBranch,
+  unitsTaken,
   type UnitClaimOverview,
   type UnitClaimView,
+  unitProgressStanding,
+  type UnitProgressStanding,
   workToCommitWords,
+  signInWayOn,
 } from "./aidlc-unit.ts";
 import {
   type ApprovedComposerPlan,
@@ -649,6 +811,7 @@ import {
   markComposerPlanNamed,
   memoryDirFor,
   openComposerScores,
+  planChangeStarvation,
   producersOf,
   scopeSettingsOf,
   subgraphForScope,
@@ -660,6 +823,7 @@ import {
 // utility loads this module only from status, with an awaited import once both
 // are loaded - no load-time cycle).
 import {
+  APPLIES_BEFORE_METHODOLOGY,
   capInlineContextPaths,
   type InlineContextEntry,
   inlineAgentsFor,
@@ -674,10 +838,12 @@ import {
   documentInputLooksSecret,
   GREENFIELD_RE_SKIP_LABEL,
   greenfieldWorkspaceGainedCode,
+  NO_WORK_LINE,
   plansReopeningFinishedWork,
   projectTypeRecordedAsPersons,
   scanSummary,
   skipsBeforeReopen,
+  workHereRows,
 } from "./aidlc-utility.ts";
 import { checkboxIsUnitProjection, ledgerStageActivity } from "./aidlc-doctor-bundle.ts";
 import {
@@ -693,8 +859,77 @@ import {
   resolveHarnessPath,
   resolveHarnessRoot,
   runtimeHarnessName,
+  shellSingleQuote,
+  workspaceSyncInvocation,
   typedHarnessName,
+  workspaceEngineFile,
 } from "./aidlc-runtime-paths.ts";
+import {
+  catchUpChangedLine,
+  localRepoOverrideLines,
+  readWorkspaceRepos,
+  REPOS_FILE,
+  reposManifestPath,
+  UPDATE_MESSAGE_KEY,
+  updateCommitAbout,
+} from "./aidlc-workspace-manifest.ts";
+import { noteReposManifestOffered, reposManifestListsOnlyAddedWorkspace, reposManifestOffered, unitsRepoChange } from "./aidlc-workspace-repos.ts";
+import {
+  builtFromAnotherMachine,
+  catchUpAsk,
+  updateCommitAskedMark,
+  levelDue,
+  lastCommittedByThisPerson,
+  findUnitBuild,
+  homeLocation,
+  inputName,
+  soloUnitsProgress,
+  builderOf,
+  spaceWords,
+  teamUnitStageApplies,
+  unitsBuiltBeforeTeams,
+  unitsBuiltHereGateOpen,
+  leadRules,
+  offersLearningsCorrectionChoices,
+  workspaceHomeLocation,
+  buildOutBlockedLine,
+  unitWriteTargets,
+  mergedStatus,
+  mergeCandidateLine,
+  namedBuildWords,
+  renderUnitBoard,
+  unitOutputsHomeReads,
+  type UnitBoardRow,
+  UNIT_PUSH_FIELD,
+  buildWaitsForPush,
+  takenFromPlan,
+  unitBranchOf,
+  unitBuildOf,
+  unitBuildsHere,
+  unitDependencies,
+  unitLikelyRepos,
+  unitsLeftForTakes,
+  unitGateRhythmChosen,
+  unitsInPlanOrder,
+  unknownLikelyReposLine,
+  noteLeadWaitsOnTeams,
+  leadWaitsOnTeams,
+  SIGN_OFF_CLAUSE,
+  UNIT_WORDS_NOTE,
+  unitWordsArg,
+  commitDraftSentence,
+  OWN_MESSAGE_SENTENCE,
+  RECORD_COMMIT_MESSAGE,
+  writeCommitDraft,
+  unitsTakenBackHere,
+  TEAM_RHYTHM_OFFER,
+  leadRulesUnreadLine,
+  type PlanJson,
+  sameGitAddress,
+  textAt,
+  copyOf,
+  unitPastCodeGeneration,
+} from "./aidlc-unit-teams.ts";
 import { terminalDispatcherArgv } from "./aidlc.ts";
 import {
   appendAuditEntries,
@@ -703,12 +938,15 @@ import {
   type AuditEntryInput,
   maskSecretShapes,
   saySecretMaskedOnce,
-  SESSION_EVENT_TYPES,
 } from "./aidlc-audit.ts";
 import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
 import { unitMemoryPath, unitStageMemoryPath } from "./aidlc-stage-diary.ts";
 import {
   bringStateUpToDate,
+  classifyStateVersion,
+  newerSetUpLead,
+  newerSetUpOf,
+  newerSetUpWorkStep,
   newerStateRelease,
   newerStateStep,
   newerWorkInstall,
@@ -716,8 +954,8 @@ import {
   newerWorkRefresh,
 } from "./aidlc-state-upgrade.ts";
 import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operation.ts";
-import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits } from "./aidlc-unit-landing.ts";
-import { isHookPreDispatch, withAuditLock } from "./aidlc-locks.ts";
+import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
+import { isHookPreDispatch, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
 import {
   askedQuestionFields,
   engineAskQuestionId,
@@ -765,6 +1003,7 @@ import {
   codeGenerationPlanWaitsStep,
   reviewClassOnRecord,
   codeGenerationResume,
+  codeGenerationRecordDir,
   codeGenerationResumeNarration,
   codeGenerationStartNarration,
   codeGenerationStepOnRecord,
@@ -801,6 +1040,7 @@ import {
   leftOutNotice,
   parkWorkflow,
   practicesRulesToAdd,
+  unitGateRhythmCanBe,
   unitsWithoutInputsNotice,
 } from "./aidlc-state.ts";
 import {
@@ -819,13 +1059,16 @@ import {
 } from "./aidlc-knowledge.ts";
 import { deepFolder } from "./aidlc-folder-depth.ts";
 import {
+  kiroLeadRulesBrief,
+  LEAD_RULES_UNSAVED_LINE,
+  leadRulesBriefLine,
   readRuleBundle,
   restoreSpacePhaseRules,
   rulesContentEntries,
   type RuleContent,
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
-import { refreshActiveMemory } from "./aidlc-includes.ts";
+import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
 import { fixFindingsByStage, gateApproveAcceptsLine } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
@@ -962,6 +1205,19 @@ function questionsCount(path: string): string {
   return ` (${total} ${noun}, ${done})`;
 }
 
+// The record as the file holds it, for a note asked on every step, a status or
+// a help included: such a note never brings a record an earlier State Version
+// wrote up to date, which would write it. Null when there is none or it cannot
+// be read.
+function stateFileAsItIs(projectDir: string): string | null {
+  const path = engineStateFilePath(projectDir);
+  try {
+    return existsSync(path) ? readFileSync(path, "utf-8") : null;
+  } catch {
+    return null;
+  }
+}
+
 // Every step reads the state through here, so a record an earlier State
 // Version wrote is brought up to the current one before any routing.
 function loadStateFileIfPresent(projectDir: string): string | null {
@@ -1045,6 +1301,67 @@ function switchOffNoticesOnce(projectDir: string): string[] {
   return activeSwitchOffNotices.map((notice) => notice.line);
 }
 
+// The agent notes a step goes out with. Each call builds brief_note again,
+// so every one passes where a team's build has its repositories.
+function withStepNotes(directive: Directive): Directive {
+  const here = directive.kind === "run-stage" && engineProjectDir ? reposHereSentence(engineProjectDir) : null;
+  const brief = directive.kind === "run-stage" && engineProjectDir ? kiroLeadBrief(engineProjectDir) : null;
+  const lead = brief !== null && "file" in brief ? leadRulesBriefLine(brief.file) : null;
+  return withAgentNotes(
+    directive, aidlcToolInvocation("orchestrate"), aidlcToolInvocation("log"), undefined, switchBackOnFollowUps(directive),
+    [here, lead].filter((note) => note !== null).join(" ") || null,
+  );
+}
+
+// The lead's rules a team's build follows, for Kiro CLI (V2) briefs: read and
+// written once per piece of work in a command, so the step's line and its
+// notice agree; a file that could not be written is said once, on whichever
+// step reads it first.
+let kiroLeadBriefRead: { record: string; brief: ReturnType<typeof kiroLeadRulesBrief> } | null = null;
+function kiroLeadBrief(projectDir: string): ReturnType<typeof kiroLeadRulesBrief> {
+  let record: string;
+  try {
+    record = stateFilePath(projectDir);
+  } catch {
+    return null;
+  }
+  if (kiroLeadBriefRead?.record !== record) {
+    kiroLeadBriefRead = { record, brief: kiroLeadRulesBrief(projectDir) };
+    if (kiroLeadBriefRead.brief !== null && "unsaved" in kiroLeadBriefRead.brief) sayWithStepOnce(projectDir, LEAD_RULES_UNSAVED_LINE);
+  }
+  return kiroLeadBriefRead.brief;
+}
+
+// Where each repository of a team's build is on this computer, for the agent
+// and every brief it writes: the work's documents carry the layout of the
+// computer that wrote them (`../api` beside the lead's folder). No bound like
+// reposNote's: a Unit's build records the Unit's few repositories. The
+// workspace's own repository, recorded as ".", is the folder the agent is in.
+function reposHereSentence(projectDir: string): string | null {
+  const state = loadStateFileIfPresent(projectDir);
+  const repos = state !== null && unitBuildOf(state) !== null ? intentRepos(projectDir).filter((repo) => repo !== ".") : [];
+  if (repos.length === 0) return null;
+  const here = repos.filter((repo) => isGitRepoDir(repoDir(projectDir, repo)));
+  let saidIn = false;
+  const where = here.map((repo, i) => {
+    const dir = repoDir(projectDir, repo);
+    const inside = toPosix(relative(projectDir, dir));
+    const outside = inside === ".." || inside.startsWith("../") || isAbsolute(inside);
+    const at = inside === "" ? "this workspace itself"
+      : outside ? `the folder ${toPosix(dir)}, outside this workspace`
+      : `the folder ${inside} in ${saidIn ? "it" : "this workspace"}`;
+    if (inside !== "" && !outside) saidIn = true;
+    return `${i === 0 ? "the repository " : ""}${repo} is ${at}`;
+  });
+  const missing = repos.filter((repo) => !here.includes(repo));
+  const lead = here.length > 0 ? "" : missing.length === 1 ? "The repository " : "The repositories ";
+  const notHere = missing.length === 0 ? [] : [`${lead}${joinRepoNames(missing)} ` +
+    `${missing.length === 1 ? "is" : "are"} not cloned here`];
+  const said = [...(where.length === 0 ? [] : [joinRepoNames(where)]), ...notHere].join("; ");
+  return `${where.length === 0 ? said : `Here, ${said}`}. A path for a repository ` +
+    `in this work's documents may be from another layout${where.length === 0 ? "" : ": use the ones above"}.`;
+}
+
 // The agent's own instruction for a yes to each switch line this directive
 // carries, for its change notices note. The match is exact on the engine's own
 // strings, so a directive that does not carry a line gets no instruction for it.
@@ -1055,6 +1372,23 @@ function switchBackOnFollowUps(directive: Directive): string[] {
       notice.backOn !== null && carried.includes(notice.line) ? [notice.backOn] : []
     ),
     ...[...handoverFollowUps].flatMap(([line, followUp]) => carried.includes(line) ? [followUp] : []),
+    // Read off the lines themselves, so every part of a step delivered in parts carries them.
+    ...(engineProjectDir && carried.some((line) => line.endsWith(BUILD_WAITING_CLAUSE))
+      ? otherBuildsTurnedDown(engineProjectDir, engineSelection(engineProjectDir).intent ?? null, undefined, false)
+        .filter((entry) => carried.includes(entry.line))
+        .map((entry) => `When the person asks to go back to it, run \`${entry.command}\` and follow what it returns.`)
+      : []),
+    ...(carried.some((line) => line.includes(SIGN_OFF_CLAUSE))
+      ? [`When the person asks to sign off each taken Unit's result themselves, run \`${aidlcToolInvocation("unit")} lead-sign-off on ` +
+        `${unitWordsArg("lead-sign-off")}\` and tell them in plain words what it reports. ${UNIT_WORDS_NOTE}`]
+      : []),
+    // The approval offer said as a line carries its answers' commands, as the board's choices do.
+    ...(carried.includes(TEAM_RHYTHM_OFFER)
+      ? [`When the person asks for one approval at the end of each Unit, run \`${aidlcToolInvocation("state")} ` +
+        "set-unit-gate-rhythm unit-end` (`per-stage` when they ask to keep approvals after every stage); then tell them " +
+        "in plain words what it reports."]
+      : []),
+    ...(engineProjectDir && carried.some((line) => line.includes(SWITCH_WHEN_TOLD_CLAUSE)) ? switchWhenToldNote(engineProjectDir) : []),
   ];
 }
 
@@ -1680,8 +2014,8 @@ function keepGateLinesForTheBox(
 // what else it can ask for, once, with the first step it speaks from. The
 // engine says it: left to the protocol, it went unsaid.
 let pickingUp = false;
-// The stage a step with none of its own picks up at (an open question shown
-// again on a bare re-entry).
+// The stage a step with none of its own picks up at (a finished stage's review
+// step).
 let pickUpStage: string | null = null;
 const PICK_UP_LEAD = "Picking up where we left off, at ";
 function pickUpLine(directive: Directive): string | null {
@@ -1796,13 +2130,16 @@ export function personLinesForRelay(
 // Person lines kept from steps the agent passed through this turn are said,
 // in order and once, with the step it speaks from, in its change_notices and
 // under their note (`withAgentNotes` again); a line kept for the reply rides
-// each such step until the person writes (pendingPersonLines). One that would
+// each such step until the person writes (pendingPersonLines), except a marked
+// one where a hook shows it (the gate's box or the turn's end). One that would
 // push the step over its size limit waits for the next one. They count as said
 // only once that step is written (the returned callback), so a step replaced by
-// an error leaves them for the error, or for the next step.
+// an error leaves them for the error, or for the next step. `endsTurn`: the
+// step that replaced the requested one ends the turn.
 function sayPendingPersonLines(
   requested: Directive,
   transported: Directive,
+  endsTurn = false,
 ): { directive: Directive; said?: () => void } {
   const projectDir = engineProjectDir;
   const sessionId = engineSessionId;
@@ -1823,7 +2160,8 @@ function sayPendingPersonLines(
     }
     return { directive: withLead() };
   }
-  const pending = pendingPersonLines(projectDir, sessionId);
+  // Where a hook shows the marked lines, those it is still to show are left to it.
+  const pending = pendingPersonLines(projectDir, sessionId, gateNoticesInBox(projectDir) ? { tool: "leave" } : {});
   // A line kept for the reply rides every step the agent speaks from, even one
   // with no line of its own, so the one it stops on carries it whenever that is
   // (the agent knows when it stops); a rules part never takes it.
@@ -1843,7 +2181,10 @@ function sayPendingPersonLines(
   // the last message before they reply.
   if (
     !pickUp && asItComes.length === 0 &&
-    !carriesPendingLines(turnEndingPrints.has(requested) || speaksToPerson(transported), leadsToSpeech.has(requested))
+    !carriesPendingLines(
+      turnEndingPrints.has(requested) || endsTurn || speaksToPerson(transported),
+      leadsToSpeech.has(requested),
+    )
   ) {
     return { directive: transported };
   }
@@ -1853,10 +2194,7 @@ function sayPendingPersonLines(
   const spoken = asItComes.length > 0
     ? { ...carried, narration: [carried.narration, ...asItComes].filter(Boolean).join(" ") } as Directive
     : carried;
-  const noted = withAgentNotes(
-    spoken, aidlcToolInvocation("orchestrate"), aidlcToolInvocation("log"), undefined,
-    switchBackOnFollowUps(spoken),
-  );
+  const noted = withStepNotes(spoken);
   if (Buffer.byteLength(JSON.stringify(noted), "utf-8") > directiveMaxBytes()) return { directive: transported };
   return { directive: noted, said: pending.said };
 }
@@ -1978,6 +2316,37 @@ function prepareEmission(directive: Directive): PreparedEmission {
       stage_validity: activeStageValidityAdvisory,
     } as Directive;
   }
+  // At a team home every step carries the team commands, so the lead's word
+  // about a team's Unit is recorded from whatever step the chat is at.
+  if (directive.kind !== "load-steering" && directive.kind !== "error" && !("board_note" in directive) &&
+    engineProjectDir && atTeamHome(engineProjectDir)) {
+    const noted = { ...directive, board_note: teamCommandsNote(engineProjectDir) } as Directive;
+    if (Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
+  }
+  if (directive.kind === "run-stage" && engineProjectDir) {
+    const note = whoBuildsNote(engineProjectDir, directive.phase);
+    const before = "board_note" in directive && typeof directive.board_note === "string" ? directive.board_note : "";
+    const noted = note === null ? null : { ...directive, board_note: [before, note].filter(Boolean).join(" ") } as Directive;
+    if (noted !== null && Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
+  }
+  const ask = directive.kind === "ask";
+  const levelNote = engineProjectDir && directive.kind !== "load-steering" && directive.kind !== "error" &&
+    !isReadOnlyEngineProbe() ? [ask ? null : levelOfferNote(engineProjectDir), mainMovedNote(engineProjectDir, ask)].filter(Boolean).join(" ") || null : null;
+  if (levelNote !== null) {
+    const before = "board_note" in directive && typeof directive.board_note === "string" ? directive.board_note : "";
+    const noted = { ...directive, board_note: [before, levelNote].filter(Boolean).join(" ") } as Directive;
+    if (Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
+  }
+  // At a Unit's build every step carries the build's own commands, so the
+  // person's word about it is carried out from whatever step the chat is at.
+  // Added on its own, so a step near the size limit keeps the notes above.
+  const buildNote = engineProjectDir && directive.kind !== "load-steering" && directive.kind !== "error" && !isReadOnlyEngineProbe()
+    ? buildCommandsNote(engineProjectDir, directive.kind === "ask" && directive.ask_type === "unit-push") : null;
+  if (buildNote !== null) {
+    const before = "board_note" in directive && typeof directive.board_note === "string" ? directive.board_note : "";
+    const noted = { ...directive, board_note: [before, buildNote].filter(Boolean).join(" ") } as Directive;
+    if (Buffer.byteLength(JSON.stringify(noted), "utf-8") <= directiveMaxBytes()) directive = noted;
+  }
   // Per-unit Construction beats: `unit` is attached by callers after the
   // run-stage is built, so the builder's stage-entry line is wrong here (the
   // stage was entered on the first unit, not on this one). Every path that sets
@@ -1997,9 +2366,10 @@ function prepareEmission(directive: Directive): PreparedEmission {
   }
   // The lead's persona rides only where the chat works the stage's body; a gate
   // shown again, a checkpoint or a wave is set after the step is built, and
-  // lists the file as before.
+  // lists the file as before, with no file left until a check.
   if (directive.kind === "run-stage" && !bodyRuns(directive as unknown as Record<string, unknown>)) {
     listLeadPersona(directive);
+    delete directive.inline_context_after_check;
   }
   // A Code Generation build cut off part way and picked up again: the person
   // hears where it picks up instead of the stage starting over. Otherwise an
@@ -2054,8 +2424,17 @@ function prepareEmission(directive: Directive): PreparedEmission {
     if (directive.stage === "code-generation") {
       const pd = route.codekbCtx.projectDir;
       const unit = directive.unit !== undefined && directive.unit !== UNIT_NAME_PLACEHOLDER ? directive.unit : null;
-      const names = broughtFileNames(pd, loadStateFileIfPresent(pd), directive.single === true, unit);
-      if (names !== null) directive.brought_files_note = broughtFilesNote(names);
+      const state = loadStateFileIfPresent(pd);
+      const names = broughtFileNames(pd, state, directive.single === true, unit);
+      // A Unit's build writes its code in the Unit's repos here, which the
+      // listing above names files of as the person's.
+      const repos = state !== null && unitBuildOf(state) !== null ? intentRepos(pd) : [];
+      const where = repos.length > 0
+        ? `This Unit's code goes in ${joinRepoNames(repos)}: write each of its files inside ` +
+          `${repos.length === 1 ? "that repo's folder" : "the folder of the repo it belongs to"}, and name its repo in the source manifest.`
+        : null;
+      const note = [names !== null ? broughtFilesNote(names) : null, where].filter((line): line is string => line !== null).join(" ");
+      if (note !== "") directive.brought_files_note = note;
     }
   }
   // A refusal does not carry on: it says why, and the kept words (below); a
@@ -2113,10 +2492,7 @@ function prepareEmission(directive: Directive): PreparedEmission {
   directive = withParkedReply(directive);
   // The agent notes count toward the size transport measures, so a step that
   // only fits without them is delivered in parts like any other.
-  directive = withAgentNotes(
-    directive, aidlcToolInvocation("orchestrate"), aidlcToolInvocation("log"), undefined,
-    switchBackOnFollowUps(directive),
-  );
+  directive = withStepNotes(directive);
   // A route check asks one question: which Unit would the engine route now? It
   // never loads rules, so it skips transport entirely - which also keeps it from
   // minting the machine-local steering key on a checkout that has none.
@@ -2124,9 +2500,13 @@ function prepareEmission(directive: Directive): PreparedEmission {
     directive.kind === "run-stage" && route && !isRouteCheckProbe()
       ? transportRunStage(directive, route)
       : directive;
+  // The offer to put a missing rules file back stands in for the stage's step
+  // and waits on the person's answer: it ends the turn the step would not have.
+  // Read before the notices below copy it.
+  const offerEndsTurn = transported !== directive && turnEndingPrints.has(transported);
   if (transported !== directive) {
-    // Transport replaces the run-stage with a part or an error. Preserve its
-    // notices and advisory without copying the run-stage's narration.
+    // Transport replaces the run-stage with a part, an error or that offer.
+    // Preserve its notices and advisory without copying the run-stage's narration.
     transported = withChangeNotices(transported, directive.change_notices ?? []);
     if (activeStageValidityAdvisory) {
       transported.stage_validity = activeStageValidityAdvisory;
@@ -2148,17 +2528,15 @@ function prepareEmission(directive: Directive): PreparedEmission {
   transported = withPhaseRulesAddedLine(transported);
   transported = withRecordConflictLine(transported);
   // Again for what was added after transport (a rebind notice).
-  transported = withAgentNotes(
-    transported, aidlcToolInvocation("orchestrate"), aidlcToolInvocation("log"), undefined,
-    switchBackOnFollowUps(transported),
-  );
-  const personLines = keepGateLinesForTheBox(requested, sayPendingPersonLines(requested, transported));
+  transported = withStepNotes(transported);
+  const personLines = keepGateLinesForTheBox(requested, sayPendingPersonLines(requested, transported, offerEndsTurn));
   transported = personLines.directive;
   const personLinesSaid = personLines.said;
   // The bytes the host's tool panel shows first are the person's words.
   transported = withPersonsWordsFirst(transported);
   // A question for the person goes out with its id on the record (aidlc-questions.ts).
-  // The AI-DLC update question has none: the record it is about is one this build cannot read.
+  // The AI-DLC update question has none: the record it is about is one this build cannot read, or
+  // the project's files are a newer release's.
   if (
     transported.kind === "ask" && transported.question_id === undefined && askState !== null && engineProjectDir &&
     transported.ask_type !== AI_DLC_UPDATE_ASK_TYPE
@@ -2379,7 +2757,7 @@ function prepareEmission(directive: Directive): PreparedEmission {
         : {}),
     ...(marker ? { marker } : {}),
     ...(personLinesSaid ? { personLinesSaid } : {}),
-    ...(endsTurn ? { endsTurn } : {}),
+    ...(endsTurn || offerEndsTurn ? { endsTurn: true } : {}),
   };
 }
 
@@ -2811,6 +3189,12 @@ function withPlanApprovalRoute(directive: Directive): Directive {
   if (routed !== directive && directive.kind === "run-stage" && directive.single === true) {
     isolatedRunQuestions.add(routed);
   }
+  // A Unit's completion receipt rides only the build of an approved plan, as
+  // the conductor's own step; an unapproved plan has its own step instead.
+  if (routed.kind === "run-stage" && routed.unit_record_step !== undefined) {
+    if (routed.plan_approval?.status === "approved") routed.mode = "inline";
+    else delete routed.unit_record_step;
+  }
   return routed;
 }
 
@@ -2827,11 +3211,58 @@ function routePlanApproval(directive: Directive): Directive {
     }
   }
   try {
-    return routeCodeGenerationPlanApproval(projectDir, directive);
+    return withTurnDownForPlan(projectDir, routeCodeGenerationPlanApproval(projectDir, directive), directive);
   } catch (e) {
     recordHookDrop(projectDir, "plan-approval-ask", errorMessage(e));
     return directive;
   }
+}
+
+// A Unit's build back at Code Generation after its home turned it down or sent
+// it back, or a merged Unit the lead took back to fix at the lead's project:
+// the plan to write is for what the lead said, so the plan step carries the
+// lead's words (planNote). A plan written before that (the first build's, or
+// the one that came home with the merge) is never put up for approval again as
+// it stands: it is revised for the lead's words first, and the revised plan is
+// the one asked about.
+function withTurnDownForPlan(projectDir: string, routed: Directive, issued: Directive): Directive {
+  const planStep = routed.kind === "run-stage" && routed.plan_approval?.status === "plan";
+  const asked = routed.kind === "ask" && routed.ask_type === PLAN_APPROVAL_ASK_TYPE && issued.kind === "run-stage";
+  if (!planStep && !asked) return routed;
+  const state = loadStateFileIfPresent(projectDir);
+  const build = unitBuildOf(state);
+  const unit = build?.unit ?? (issued.kind === "run-stage" ? issued.unit : undefined);
+  const down = state === null || unit === undefined ? null
+    : build !== null ? turnedDownBuildWaits(projectDir, state) : takenBackToFixHere(projectDir, unit);
+  if (unit === undefined || down === null) return routed;
+  const feedback = turnedDownLine(unit, down);
+  if (planStep && routed.kind === "run-stage") {
+    routed.plan_approval = { ...routed.plan_approval!, feedback };
+    return routed;
+  }
+  let written: number;
+  try {
+    written = statSync(join(codeGenerationRecordDir(projectDir, unit), "code-generation-plan.md")).mtimeMs;
+  } catch {
+    return routed;
+  }
+  const at = down.at === undefined ? Number.NaN : Date.parse(down.at);
+  if (!(written < at) || issued.kind !== "run-stage") return routed;
+  issued.plan_approval = { status: "plan", feedback };
+  return issued;
+}
+
+// A merged Unit the lead took back to fix here (unitsTakenBackHere), as the
+// lead's Build and Test sending it back: the take-back's words and its time.
+function takenBackToFixHere(projectDir: string, unit: string): { repo: string; words?: string; at: string; from: "build-and-test" } | null {
+  const rows = readAuditShardEvents(projectDir);
+  if (!unitsTakenBackHere(rows).has(unit)) return null;
+  const row = rows.filter((entry) => entry.event === "UNITS_ASSIGNED" &&
+      (auditBlockField(entry.block, "Here") ?? "").split(",").some((name) => name.trim() === unit))
+    .sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0)).at(-1);
+  if (row === undefined) return null;
+  const words = auditBlockField(row.block, "Person Words") ?? undefined;
+  return { repo: "", from: "build-and-test", at: row.timestamp, ...(words ? { words } : {}) };
 }
 
 // With plan approval off, a build keeps the record that its plan was built
@@ -3028,12 +3459,6 @@ function withParkedReply(directive: Directive): Directive {
 
 function emit(requested: Directive): void {
   const directive = withBuiltPlanReviewRoute(withPlanApprovalRoute(requested));
-  if (directive.kind === "run-stage" && directive.unit_record_step !== undefined &&
-    directive.plan_approval?.status !== "approved") {
-    delete directive.unit_record_step;
-  } else if (directive.kind === "run-stage" && directive.unit_record_step !== undefined) {
-    directive.mode = "inline";
-  }
   // A refusal that offers building the plan anyway keeps when it was first
   // shown, so a reply of the person's after it can be told from one before.
   if (planApprovalOverrideOffers.has(directive) && !isReadOnlyEngineProbe()) {
@@ -4246,22 +4671,30 @@ function routingAskedAboutScope(question: StoredQuestion): boolean {
   return question.settings?.existingWork.includes("--scope") === true;
 }
 // The same ask's options while no work is selected: continue and reshape act
-// on a record the person picks from the ones it lists.
-const EXISTING_WORK_ROUTING_OPTIONS: readonly RoutingOption[] = [
-  { route: "continue", label: "Part of existing work", detail: (_scope: string) => "Select one of the above and continue it" },
-  {
-    route: "separate",
-    label: "Separate new piece of work",
-    detail: (scope: string, size: string) => scope
-      ? `Set it up alongside the existing work as "${scope}" work${size ? ` (${size})` : ""} without changing it`
-      : "Set it up alongside the existing work without changing it; you pick its plan next",
-  },
-  {
-    route: "reshape",
-    label: "Reshape existing work",
-    detail: (_scope: string) => "Select one of the above, then reshape its remaining plan",
-  },
-];
+// on the piece it lists, or on the one the person names of several. The
+// labels are the same either way.
+function existingWorkRoutingOptions(several: boolean): readonly RoutingOption[] {
+  return [
+    {
+      route: "continue",
+      label: "Part of the work in progress",
+      detail: (_scope: string) => several ? "Carry on with the one it belongs to" : "Carry on with it",
+    },
+    {
+      route: "separate",
+      label: "Separate new piece of work",
+      detail: (scope: string, size: string) => scope
+        ? `Start it as new "${scope}" work${size ? ` (${size})` : ""} and leave the work in progress as it is`
+        : "Start it and leave the work in progress as it is; you pick its plan next",
+    },
+    {
+      route: "reshape",
+      label: "Change its plan",
+      detail: (_scope: string) => several ? "Change the rest of that one's plan" : "Change the rest of its plan",
+    },
+  ];
+}
+const EXISTING_WORK_ROUTING_OPTIONS = existingWorkRoutingOptions(false);
 
 // The stage `next` directs for the solo unit-major walk's stop at Current
 // Stage: a Unit's work or summary at its own stage, a Unit's checkpoint at the
@@ -4591,7 +5024,8 @@ const SHOWN_AGAIN_CHECKPOINTS: ReadonlySet<string> = new Set([
   VERIFICATION_COMMAND_CHECKPOINT, CONSTRUCTION_POLICY_CHECKPOINT, SUMMARY_CONFIRMATION_CHECKPOINT,
 ]);
 
-// A bare re-entry (`/aidlc` alone, or `--resume`) while the current stage has
+// A bare re-entry (`/aidlc` alone, or `--resume`), or a bare `next` in a chat
+// never shown it, while the current stage has
 // a question the agent asked in chat that the step `next` returns would not
 // name (one logged with no checkpoint, the verification command, a
 // Construction policy question a record carries, the summary confirmation):
@@ -4714,7 +5148,7 @@ function reuseSkipWaitsOnAnswer(projectDir: string, stage: string, stateContent:
 
 // A question that takes the person's own reply (the verification command, a
 // Construction policy question) is held for that reply under
-// aidlc/.aidlc-sessions/, which is not committed: in a teammate's fresh clone
+// aidlc/.aidlc-engine/sessions/, which is not committed: in a teammate's fresh clone
 // no chat holds it, so their answer would be refused and they would be asked
 // again. Any other question, or a store that cannot be read, needs no hold.
 function protectedQuestionHeldHere(projectDir: string, block: string): boolean {
@@ -4739,7 +5173,7 @@ function registerAgainStep(stage: string, block: string, decision: string, choic
     ? "--checkpoint verification-command --command-file verification-command.txt"
     : `--checkpoint construction-policy --field ${shellArg(auditBlockField(block, "Field") ?? "")} ` +
       `--value ${shellArg(auditBlockField(block, "Value") ?? "")}`;
-  return "Nothing in this checkout holds it for their reply (aidlc/.aidlc-sessions/ is not shared), so first register " +
+  return "Nothing in this checkout holds it for their reply (aidlc/.aidlc-engine/sessions/ is not shared), so first register " +
     "it again with " +
     `\`${aidlcToolInvocation("log")} decision --stage ${shellArg(stage)} ${flags} --decision ${shellArg(decision)} ` +
     `--options ${shellArg(choices.join(","))}\`. `;
@@ -4929,7 +5363,7 @@ function openDecisionQuestionReading(wordsAlone: boolean): string {
 // change to this work: the conductor reads which, the same split as
 // openGateReplyDirective. The person's words never travel in the re-entry
 // report; the engine kept them for the other reading.
-function reentryReplyDirective(requestId: string, pd: string, undo = "", work: string[] = [], openWork = ""): PrintDirective {
+function reentryReplyDirective(requestId: string, pd: string, undo = "", work: string[] = [], openWork = "", pushDue?: string): PrintDirective {
   const orchestrate = aidlcToolInvocation("orchestrate");
   // The pieces of work here by exact name, the one in progress marked: the
   // agent reads whether the words name exactly one ("the auth one" with auth
@@ -4943,35 +5377,25 @@ function reentryReplyDirective(requestId: string, pd: string, undo = "", work: s
     "of another), ask them once in plain words which they meant, then stop.";
   // One piece here: its name, so the agent compares their words with it.
   const on = work.length < 2 && openWork !== "" ? ` on "${openWork}"` : "";
+  // A Unit's build whose push is due: going on, and where it stands, are its push question.
+  const goOn = pushDue === undefined
+    ? "If they only ask for the work to go on (such as \"carry on\", \"proceed\" or " +
+      `"keep going"), run \`${orchestrate} next\` with nothing after it: the work continues where it stands.`
+    : `${pushDue} is built and approved, and its push is the next step. If their words answer the push, or only ask ` +
+      `where things stand or for the work to go on (such as "where were we?" or "carry on"), run \`${orchestrate} next\` ` +
+      "with nothing after it: it puts the push question to them.";
   return saysWaitingLines(printDirective(
     `${undo}Work is in progress${on}, and the person's words may ask to redo, jump to a stage, or start fresh, or may only ` +
-      "ask for it to go on. Read them. If they only ask for the work to go on (such as \"carry on\", \"proceed\" or " +
-      `"keep going"), run \`${orchestrate} next\` with nothing after it: the work continues where it stands. If they ` +
+      `ask for it to go on. Read them. ${goOn} If they ` +
       `ask to redo, jump or start fresh, run \`${orchestrate} report --result resumed --choice <redo|jump|fresh>\` with ` +
       "the choice you read from their words (add `--target <stage slug>` for the stage they named, and `--unit <unit>` " +
       "or `--every-unit` when they named a Unit or said every Unit), then follow the print it returns. " +
-      `${workQuestionReading(WORK_ITSELF)} If they are ` +
+      `${pushDue === undefined ? `${workQuestionReading(WORK_ITSELF)} ` : ""}If they are ` +
       `about something else, such as new work or a change to this work, or you cannot tell which, run \`${orchestrate} ` +
       `next --request ${requestId}\` and follow what it returns: the engine kept their words and asks the person where ` +
       "that work belongs, and a redo or jump they say there is read the same way. When their words describe new work, " +
       "add `--propose <plan>` to that command, the plan below that fits the work, so the question " +
       `can name it.${named} Plans: ${planChoicesLine(pd)}`,
-  ));
-}
-
-// The same words in team mode (Unit Ownership: team), where the stage, gate and
-// plan readings above belong to the project's main checkout: go on, or a
-// request the engine asks the person about.
-function teamWordsReplyDirective(requestId: string, pd: string): PrintDirective {
-  const orchestrate = aidlcToolInvocation("orchestrate");
-  return saysWaitingLines(printDirective(
-    "Work is in progress, and the person's words may only ask for it to go on, or be new work or a change to this " +
-      "work. Read them. If they only ask for the work to go on (such as \"carry on\" or \"proceed\"), run " +
-      `\`${orchestrate} next\` with nothing after it: the work continues where it stands. ` +
-      `${workQuestionReading(WORK_ITSELF)} Otherwise, or if you cannot tell, run ` +
-      `\`${orchestrate} next --request ${requestId}\` and follow what it returns: the engine kept their words ` +
-      "and asks the person where that work belongs. When their words describe new work, add `--propose <plan>` to " +
-      `that command, the plan below that fits the work, so the question can name it. Plans: ${planChoicesLine(pd)}`,
   ));
 }
 
@@ -4988,11 +5412,21 @@ function unselectedWordsReplyDirective(
   // Finished work here too: the words may ask to go back to one of its stages,
   // read here because the question of which work comes before any plan step.
   finished?: FinishedWorkHere,
+  // The lead's work here made elsewhere: never in the pick list, named in its own clause with its sentence.
+  lead?: { works: string[]; sentence: string },
 ): PrintDirective {
   const orchestrate = aidlcToolInvocation("orchestrate");
   const backToFinished = finished === undefined ? "" : ` ${finishedWorkReading(finished, "")}`;
+  const leads = lead === undefined ? "" : `This clone has the lead's work (${lead.works.join(", ")}), whose Units others take; the work itself is ` +
+    `not picked here. ${lead.sentence} `;
+  if (lead !== undefined && work.length === 0) {
+    return printDirective(`${leads}Read the person's words. If they only ask what is here, run \`${orchestrate} next\` with nothing after ` +
+      `it. Otherwise (new work of their own, or you cannot tell), run \`${orchestrate} next --request ${requestId}\` and follow what it ` +
+      "returns: the engine kept their words. When their words describe new work, add `--propose <plan>` to that command, the plan " +
+      `below that fits the work, so the question can name it. Plans: ${planChoicesLine(pd)}`);
+  }
   const step = printDirective(
-    `Work is in progress here (${work.join(", ")}), and none is selected in this chat. Read the person's words. If ` +
+    `${leads}Work is in progress here (${work.join(", ")}), and none is selected in this chat. Read the person's words. If ` +
       "they only ask for the work to go on (such as \"carry on\" or \"proceed\"), run " +
       `\`${orchestrate} next\` with nothing after it: it asks them which piece to pick up. If their words name exactly ` +
       "one of the pieces and ask for it to go on, or ask something of one piece only (answer what it asks, redo or " +
@@ -5004,6 +5438,77 @@ function unselectedWordsReplyDirective(
       `below that fits the work, so the question can name it. Plans: ${planChoicesLine(pd)}`,
   );
   return finished === undefined ? step : saysWaitingLines(step);
+}
+
+// The person who says they lead the lead's work in a checkout that did not
+// make its plan: one sentence for the agent wherever such a reply is put, with
+// the exact commands and the work selected first where it is not. No message
+// id: `unit lead-here` takes their latest message at the call, so a sentence
+// acted on a message later keeps the words they said it in.
+// `works`: the lead's work here made elsewhere; "" for none.
+const LEAD_HERE_WORDS = "they lead this work, whether or not they ask to carry it on here (leading a team or a Unit of it is not that)";
+// `instead`: said on a question the step would put otherwise, run in its place.
+function leadHereRun(works: string[], selected: boolean, instead = false): string {
+  const pick = selected ? "" : `\`${aidlcDispatcherInvocation("intent")} switch ${works.length === 1 ? works[0] : "<name>"}\`` +
+    `${works.length === 1 ? "" : ` with the one they lead (${works.join(", ")})`}, then `;
+  return `run ${pick}\`${aidlcToolInvocation("unit")} lead-here\`${instead ? " in place of this question" : ""}, and follow what it returns`;
+}
+function leadHereSentence(works: string[], selected: boolean): string {
+  return works.length === 0 ? "" : `If they say ${LEAD_HERE_WORDS}, ${leadHereRun(works, selected)}.`;
+}
+// Its way back, in a clone the person's own word made the lead's.
+function leadHereOffSentence(): string {
+  return `If they say they do not lead this work here, run \`${aidlcToolInvocation("unit")} lead-here --off\`, and follow what it returns.`;
+}
+
+// The lead's work in the space this clone did not make the plan of: what pickableHere leaves out.
+function leadsWorkMadeElsewhere(pd: string, here: NonNullable<ReturnType<typeof unselectedRecords>>): string[] {
+  const pickable = new Set(pickableHere(pd, here).map(({ selector }) => selector));
+  return here.selectable.filter(({ selector }) => !pickable.has(selector)).map(({ selector }) => selector);
+}
+
+// Their words with the lead's work selected in a checkout that did not make
+// its plan (planMadeElsewhere): read against the Units offer, as in a clone
+// with nothing selected, never sent on as the lead's work; with no offer, the
+// reply `otherwise` gives, with the lead's sentence. `otherwise` elsewhere.
+function leadsWorkElsewhereWords(pd: string, stateContent: string, requestId: string, otherwise: () => PrintDirective): PrintDirective {
+  if (homeLocation(stateContent) === null || unitBuildOf(stateContent) !== null) return otherwise();
+  if (!planMadeElsewhere(pd)) {
+    if (leadHereByWord(pd) !== true) return otherwise();
+    const step = otherwise();
+    return { ...step, message: `${step.message} ${leadHereOffSentence()}` };
+  }
+  const work = [engineSelection(pd).intent ?? ""].filter(Boolean);
+  const lead = leadHereSentence(work, true);
+  const offer = unitTakeAsk(pd);
+  if (offer !== null) return unitsWordsReplyDirective(requestId, offer, work, lead);
+  const step = otherwise();
+  return lead === "" ? step : { ...step, message: `${step.message} ${lead}` };
+}
+
+// The person's words in a teammate's clone of the lead's work built by teams,
+// after the Units offer: read against its choices, with their commands; the
+// lead's work itself is picked only on the lead's own word that they lead it.
+function unitsWordsReplyDirective(
+  requestId: string, offer: AskDirective | PrintDirective, work: string[], lead: string, here = "next", finished?: FinishedWorkHere,
+): PrintDirective {
+  const orchestrate = aidlcToolInvocation("orchestrate");
+  const said = offer.kind === "ask" ? String(offer.question ?? "") : String(offer.narration ?? "");
+  const choices = offer.kind !== "ask" ? "" : (offer.choices ?? [])
+    .filter((choice) => choice.command !== undefined).map((choice) => `${choice.label}: \`${choice.command}\``).join("; ");
+  return printDirective(
+    `This clone has the lead's work${work.length > 0 ? ` (${work.join(", ")})` : ""}, whose Units others take; the work itself is not picked here. ` +
+      `The Units offer says: ${said} Read the person's words. ` +
+      (choices === "" ? "" : `If they ask for one of these Units (to take it, start it, or start it early), run that choice's ` +
+        `command and follow what it returns: ${choices}. ${TAKE_SPACE_NOTE} `) +
+      `${carryOnNote((offer as { carry_on?: CarryOnCommand[] }).carry_on).trimStart()} `.trimStart() +
+      "If they ask for a Unit the offer does not list as one to start (waiting or done), tell them in one line " +
+      "where it stands, from what the offer says, and run nothing. " +
+      `If they only ask what is here, run \`${orchestrate} ${here}\` with nothing after it. ${lead === "" ? "" : `${lead} `}` +
+      `${finished === undefined ? "" : `${finishedWorkReading(finished, "")} `}Otherwise (new work of ` +
+      `their own, or you cannot tell), run \`${orchestrate} next --request ${requestId}\` and follow what it returns: the ` +
+      "engine kept their words.",
+  );
 }
 
 // The person's words on a step the engine names next: a file of their own in
@@ -5128,13 +5633,16 @@ function routingAnswerCommands(
   carried: RoutingCarried,
   availableIntents: string[] | undefined,
   approvedRequest: string | undefined,
+  // The name the question shows for each listed piece, by its record: the
+  // agent reads the person's pick by that name.
+  names?: ReadonlyMap<string, string>,
 ): {
   route: Record<NewWorkRoute, string | undefined>;
   newIntent: string;
   compose: string;
   continue: string;
-  select: Array<{ selector: string; command: string }>;
-  reshape: Array<{ selector: string; command: string }>;
+  select: Array<{ selector: string; command: string; name?: string }>;
+  reshape: Array<{ selector: string; command: string; name?: string }>;
 } {
   const tool = aidlcToolInvocation("orchestrate");
   // With no plan proposed, the separate-work answer reaches the plan proposal
@@ -5152,8 +5660,12 @@ function routingAnswerCommands(
   // person names, so with several listed those two carry none (the agent asks
   // which); with one listed that piece is meant, and its own command rides the
   // answer (the person is never asked which of one).
-  const select = availableIntents ? routingSelectCommands(questionId, availableIntents, carried.existingWork) : [];
-  const reshape = (availableIntents ?? []).map((selector) => ({
+  const named = <T extends { selector: string }>(row: T): T & { name?: string } => {
+    const name = names?.get(row.selector);
+    return name === undefined ? row : { ...row, name };
+  };
+  const select = availableIntents ? routingSelectCommands(questionId, availableIntents, carried.existingWork).map(named) : [];
+  const reshape = (availableIntents ?? []).map((selector) => named({
     selector,
     command: routingReshapeCommand(questionId, selector, carried.existingWork),
   }));
@@ -5313,7 +5825,7 @@ function newWorkRoutingAskDirective(
   question: string,
   // The prose rendering: its prompt, the options in their numbered order, and
   // the size of the plan the separate-work answer starts (separateWorkSize).
-  routing: { prompt: string; options: readonly RoutingOption[]; size: string },
+  routing: { prompt: string; options: readonly RoutingOption[]; size: string; names?: ReadonlyMap<string, string> },
   description: string,
   proposedScope: string,
   projectDir: string,
@@ -5337,7 +5849,7 @@ function newWorkRoutingAskDirective(
     projectDir, description, proposedScope, "routing", askedAbout, false, derivedFrom, stateSha256,
     routingSettings(carried), approvedRequest,
   );
-  const commands = routingAnswerCommands(stored.id, proposedScope, carried, availableIntents, approvedRequest);
+  const commands = routingAnswerCommands(stored.id, proposedScope, carried, availableIntents, approvedRequest, routing.names);
   const options = routing.options.map((option) => ({ label: option.label, detail: option.detail(proposedScope, routing.size) }));
   return {
     kind: "ask",
@@ -5427,6 +5939,166 @@ function lockFolderHeldStep(projectDir: string | null | undefined, line: string)
 // What the running `next` read from a request file, put back for the held step.
 let restoreSpentRequestFile: (() => void) | null = null;
 
+type StepOffer = NonNullable<PrintDirective["offers"]>[number];
+
+// The agent's way for the lead's answer about a Unit already done
+// (sendLeadsApprovedChanges): the route answers with both ways. `unit` where one is meant.
+function doneUnitRoute(unit: string | null): string {
+  return "When the person asks to send a Unit already done back to its builder, or to build it again here, run " +
+    `\`${aidlcToolInvocation("orchestrate")} next --stage code-generation --unit ${unit === null ? "<unit>" : shellArg(unit)}\`` +
+    `${unit === null ? ", with the name of the Unit they mean," : ""} and follow what it returns.`;
+}
+
+// For the agent at a Unit's build: its way back until its push is made (after
+// it the plan holds the result, and giveBack would only set the build aside),
+// and, while the code push is due, the push to the person's fork where their
+// clone has one (pushForkRemotes). On the push question that is the choice's
+// own command with `--remote` added, which keeps its message, branch and merge
+// to finish; elsewhere the push with the message held for it.
+function buildCommandsNote(projectDir: string, pushQuestion: boolean): string | null {
+  // A record an earlier State Version wrote has no Unit build: no note, read as it is or brought up to date.
+  const state = stateFileAsItIs(projectDir);
+  const build = state === null ? null : unitBuildOf(state);
+  if (state === null || build === null) return null;
+  const unitTool = aidlcToolInvocation("unit");
+  const unit = build.unit;
+  const push = getField(state, UNIT_PUSH_FIELD)?.trim();
+  const giveBack = push === "pushed" ? null : `When the person says ${unit} is not theirs to build, or asks to give it back, ` +
+    "whatever question is open, that is no new work and no change to the plan: run " +
+    `\`${unitTool} release ${quoteCommandArgument(unit)}\`, say the line it prints, then stop.`;
+  const due = push !== "unsent" && unitPastCodeGeneration(state) !== null && unitPushToOffer(projectDir, state);
+  const forks = due ? pushForkRemotes(projectDir, state) : [];
+  // Quoted as the push question quotes its own `--remote` pairs.
+  const pairs = forks.length === 0 ? "" : shellArg(forks.join(","));
+  const held = pairs === "" || pushQuestion ? null : heldCommitMessage(projectDir, commitMessageFile(projectDir));
+  const fork = pairs === "" ? null : pushQuestion
+    ? `When they ask to push ${unit} to their fork, add \`--remote ${pairs}\` to the push choice's command (only the pairs ` +
+      "for the repositories they mean)."
+    : `When they ask to push ${unit} to their fork, run \`${unitTool} push --remote ${pairs}` +
+      `${held === null ? "" : ` --commit-message-file ${shellArg(held.file)}`}\` (only the pairs for the repositories they mean) ` +
+      "and say what it reports.";
+  return [giveBack, fork].filter(Boolean).join(" ") || null;
+}
+
+// For the agent at a team home: the commands for the lead's words about the
+// teams' Units, whatever the step is. At the lead's own work whose plan is a
+// ref of its own, the person saying the plan is in another repository now is
+// the move there, which every step says, so the lead's other computer has it
+// when a write there ends at the old place.
+function teamCommandsNote(projectDir?: string): string {
+  const unitTool = aidlcToolInvocation("unit");
+  // While a done Unit has a change it was not rebuilt for, the lead may answer its line on that step or any later one.
+  const done = projectDir === undefined ? [] : doneUnitsChangedSinceMerge(projectDir);
+  const moved = projectDir !== undefined && leadsOwnTeamWork(projectDir)
+    ? " When the person says the plan is in another repository now, that is the move to it on this computer: run " +
+      `\`${aidlcInvocation()} unit share --plan --repo <that repository>\`.` +
+      (leadsPlanBranch(projectDir) !== null ? ` When they ask to take the plan off its branch, run \`${aidlcInvocation()} unit share --plan --off-branch\`.` : "")
+    : "";
+  return "When the person says a repo turned a Unit down, run " +
+    `\`${unitTool} turned-down <unit> --repo <repo> ${unitWordsArg("turned-down")}\`; when they say a repo merged it ` +
+    `where the board does not see it, run \`${unitTool} merged <unit> --repo <repo> ${unitWordsArg("merged")}\`; when they say a ` +
+    `pull request is a Unit's build, run \`${unitTool} merged <unit> --repo <repo> --pull-request <n> ${unitWordsArg("merged")}\`. ` +
+    `When they sign a Unit's result off, run \`${unitTool} sign-off <unit> ${unitWordsArg("sign-off")}\`; when they ` +
+    `answer a builder's proposed change, run \`${unitTool} amend <unit> --input <file> --answer <approve|reject> ` +
+    `${unitWordsArg("amend")}\`. ` +
+    `When they ask for their sign-off on every taken Unit's result, run \`${unitTool} lead-sign-off on\` (\`off\` to stop); ` +
+    `when they ask to free a Unit, run \`${unitTool} release <unit>\`; when they ask to build a Unit ` +
+    `left open here, run \`${unitTool} assign --here <unit> ${unitWordsArg("assign")}\`. ` +
+    `${UNIT_WORDS_NOTE} Say the notice line each prints.${moved}` +
+    (done.length === 0 ? "" : ` ${doneUnitRoute(done.length === 1 ? done[0] : null)}`) +
+    // A checkout the person's own word made the lead's, or one that leads through its main checkout's record:
+    // its way back is in front of the agent at every step.
+    (projectDir !== undefined && (leadHereByWord(projectDir) === true || leadsThroughMainCheckout(projectDir)) ? ` ${leadHereOffSentence()}` : "");
+}
+
+// The offers a step has not put to the person in this chat yet; each is put
+// once. A step with no work selected (a clone's take step) keeps the chat's
+// note in the workspace's sessions folder, where the person's heard lines,
+// which belong to a piece of work, cannot go.
+const OFFERS_PUT_FILE = "offers-put.json";
+// The take offer put to a teammate once in a chat, at a bare /aidlc, at their
+// words, or at the step of solo work selected in their clone (the chat's own
+// sessions file keeps it, as no work may be selected there yet).
+const TAKE_ON_WORDS_FILE = "take-offered-on-words.json";
+
+function takeOfferedOnWords(projectDir: string): boolean {
+  if (!engineSessionId) return false;
+  try {
+    return (JSON.parse(readFileSync(join(sessionsDir(projectDir), TAKE_ON_WORDS_FILE), "utf-8")) as string[]).includes(engineSessionId);
+  } catch {
+    return false;
+  }
+}
+
+function noteTakeOfferedOnWords(projectDir: string): void {
+  if (!engineSessionId || isReadOnlyEngineProbe()) return;
+  const path = join(sessionsDir(projectDir), TAKE_ON_WORDS_FILE);
+  let chats: string[] = [];
+  try {
+    chats = JSON.parse(readFileSync(path, "utf-8")) as string[];
+  } catch {
+    // None noted yet.
+  }
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileAtomic(path, `${JSON.stringify([...new Set([...chats, engineSessionId])])}\n`);
+  } catch {
+    // Unnoted: the next words in this chat get the offer again.
+  }
+}
+
+function offersOnce(projectDir: string, offers: StepOffer[]): StepOffer[] {
+  const chat = engineSessionId;
+  if (!chat) return offers;
+  if (engineSelection(projectDir).intent) {
+    const fresh = offers.filter((offer) => !personLineHeard(projectDir, chat, offer.question));
+    if (!isReadOnlyEngineProbe()) markPersonLinesHeard(projectDir, chat, fresh.map((offer) => offer.question));
+    return fresh;
+  }
+  const path = join(sessionsDir(projectDir), OFFERS_PUT_FILE);
+  let put: Record<string, string[]> = {};
+  try {
+    put = JSON.parse(readFileSync(path, "utf-8")) as Record<string, string[]>;
+  } catch {
+    // Nothing put yet.
+  }
+  const fresh = offers.filter((offer) => !(put[chat] ?? []).includes(offer.question));
+  if (fresh.length > 0 && !isReadOnlyEngineProbe()) {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileAtomic(path, `${JSON.stringify({ ...put, [chat]: [...(put[chat] ?? []), ...fresh.map((offer) => offer.question)] })}\n`);
+    } catch {
+      // Unnoted, the offer comes once more.
+    }
+  }
+  return fresh;
+}
+
+// The work selected here is the home of Units teams build (not a team's build).
+function atTeamHome(projectDir: string): boolean {
+  // A record an earlier State Version wrote has no Home Location: no team home, read as it is or brought up to date.
+  const state = stateFileAsItIs(projectDir);
+  // The lead's own checkout only: one that did not make the plan is a team's.
+  return state !== null && isTeamUnitOwnership(state) && homeLocation(state) !== null && unitBuildOf(state) === null &&
+    !planMadeElsewhere(projectDir);
+}
+
+// A step of teams building Units that says where things stand and ends the
+// turn, with what the person may answer: a print, which every orchestrator
+// skill's step table handles from a fresh chat. The person's line rides as
+// narration, as data; the message is the engine's own.
+function lineEndingTurn(line: string | null, offers: StepOffer[] = [], boardNote?: string): PrintDirective {
+  const step = turnEndingPrint(offers.length === 0
+    ? "Say the line above, then end the turn."
+    : `${line === null ? "Put" : "Say the line above, then put"} each offer below to the person as a plain question in ` +
+      "its own words, with its choices as given and the one marked recommended first, and end the turn. When they " +
+      "answer one, run the command of the choice they picked; a choice with no command runs nothing. " + UNIT_WORDS_NOTE);
+  if (line !== null) step.narration = line;
+  if (offers.length > 0) step.offers = offers;
+  if (boardNote !== undefined) step.board_note = boardNote;
+  return step;
+}
+
 // The question for a folder set up as a new project that now holds code.
 // Null when the type was the person's word, Construction has started, or the
 // folder still scans as a new project.
@@ -5461,6 +6133,76 @@ function projectTypeAskDirective(
         `${yes} No: it stays a new project and I won't ask again.`,
     existing_code_command: reclassifyCommand(projectDir, "brownfield"),
     new_project_command: reclassifyCommand(projectDir, "greenfield"),
+  };
+}
+
+// The step `next` hands out is a stage's first: nothing of the stage is written
+// yet in the active work's record (for a stage run once per Unit, in no Unit's
+// folder). A walk that builds one Unit at a time keeps the cursor on its first
+// stage while it hands out each Unit's stages in turn, so there it is the
+// walk's own beat (the one the skip report reads): work, with nothing in that
+// Unit's folder for that stage. A folder that cannot be read (a file where it
+// goes) is not one.
+function stepBeginsStage(projectDir: string, stateContent: string, scope: string, slug: string): boolean {
+  const node = nodeForSlug(slug);
+  if (!node) return false;
+  const record = docsRoot(projectDir);
+  try {
+    const walk = isPerUnit(node)
+      ? unitMajorWalkBeat(projectDir, scope, stateContent, slug) ?? teamUnitMajorWalkBeat(projectDir, scope, stateContent, slug)
+      : null;
+    if (walk !== null) {
+      const step = walk.step;
+      return step.kind === "work" && !holdsAnyFile(join(record, step.stage.phase, step.unit, step.stage.slug));
+    }
+    if (holdsAnyFile(join(record, node.phase, slug))) return false;
+    if (!isPerUnit(node) || !existsSync(join(record, node.phase))) return true;
+    return !readdirSync(join(record, node.phase)).some((unit) => holdsAnyFile(join(record, node.phase, unit, slug)));
+  } catch {
+    return false;
+  }
+}
+
+// The one offer to write repos.json from the repos found here (decision 21):
+// at a stage boundary, the first time the work records repos or teams are
+// chosen (open question 7), in a workspace that has none, once per clone, and
+// only where there are repos besides the workspace folder. The list is for
+// teammates' clones, so one person's work on one repo is never offered it
+// (teams chosen, or two or more repos, are), nor an unattended run, which has
+// nobody to answer. `atBoundary` is read last, before the offer is marked, so
+// a step that is no boundary leaves the offer for the next one. Null when the
+// step goes on.
+function reposManifestAsk(projectDir: string, stateContent: string, atBoundary: () => boolean = () => true): AskDirective | null {
+  if (process.env.AIDLC_UNATTENDED === "1") return null;
+  // The repos.json add-repo made for the workspace folder itself lists none of
+  // the repos found here, so the offer still stands for it; any other stands it back.
+  const hasList = existsSync(reposManifestPath(projectDir));
+  const addedWorkspace = hasList && reposManifestListsOnlyAddedWorkspace(projectDir);
+  if ((hasList && !addedWorkspace) || reposManifestOffered(projectDir)) return null;
+  const teams = homeLocation(stateContent) !== null || isTeamUnitOwnership(stateContent);
+  if (!teams && intentRepos(projectDir).length < 2) return null;
+  // Only repos besides the workspace folder: teammates clone the workspace
+  // itself, so work whose one repo it is needs no list (Arden 2026-11-06),
+  // and its own submodules come with that clone.
+  const inFile = new Set(addedWorkspace ? readWorkspaceRepos(projectDir).manifest?.repos.map((repo) => repo.name) ?? [] : []);
+  const names = discoverSiblingRepos(projectDir).filter((name) => !isProjectSubmodule(projectDir, name) && !inFile.has(name));
+  if (names.length === 0 || !atBoundary()) return null;
+  if (!isReadOnlyEngineProbe()) noteReposManifestOffered(projectDir);
+  const listed = names.length === 1 ? `the repo found here (${names[0]})` : `the ${names.length} repos found here (${names.join(", ")})`;
+  return {
+    kind: "ask",
+    ask_type: "repos-manifest",
+    response_route: "command",
+    question: `${addedWorkspace ? `Add ${listed} to repos.json?` : `Write repos.json from ${listed}?`} It lists each one's folder and the address its origin points to, ` +
+      "so AI-DLC can clone them into another copy of this workspace.",
+    choices: [
+      {
+        label: addedWorkspace ? (names.length === 1 ? "Add it" : "Add them") : "Write it",
+        detail: "You can edit or commit it like any file.",
+        command: `${workspaceSyncInvocation()} --write-manifest`,
+      },
+      { label: "Not now", detail: "I won't ask again.", command: `${aidlcToolInvocation("orchestrate")} next` },
+    ],
   };
 }
 
@@ -5502,7 +6244,7 @@ function constructionStaffingAsk(
   stateContent: string | null,
   slug: string,
   scope: string,
-): AskDirective | null {
+): AskDirective | PrintDirective | null {
   const node = nodeForSlug(slug);
   if (stateContent === null || !node || node.phase !== "construction" || !isPerUnit(node)) return null;
   if (usesStageLevelPerUnitArtifacts(scope, stateContent)) return null;
@@ -5510,39 +6252,44 @@ function constructionStaffingAsk(
   const teams = ownership === "team";
   if (ownership !== "" && !teams) return null;
   if (teams && teamsClone(projectDir, stateContent)) return null;
+  // Teams building each Unit as work of their own: every Unit is open, and the
+  // step goes on to the plan's share and the board, or a Unit the lead's walk
+  // builds, which offer the rhythm. While a thin slice is built here first, the
+  // share waits for its approval (buildOutShareOffer) and main's line says so.
+  if (teams && homeLocation(stateContent) !== null) {
+    const slice = sliceBuiltFirst(projectDir, stateContent);
+    const handout = slice === null ? null : teamHandoutLine(projectDir, stateContent, slice);
+    if (handout !== null) sayWithStepOnce(projectDir, handout);
+    return null;
+  }
   const evidence = routingEvidenceFor(projectDir, stateContent);
-  const dag = resolveBoltBatches(projectDir, evidence);
-  if (dag.state !== "ok" || dag.units.length < 2) return null;
-  if ((evidence?.allRows ?? readAuditShardEvents(projectDir)).some((row) => row.event === "UNIT_STARTED")) return null;
+  const dag = unitsToStaff(projectDir, evidence);
+  if (dag === null) return null;
   const units = dag.units.length;
   // The skeleton's stance is settled first, on a step the agent passes
   // through without speaking: a line waits for the step after it.
   const speaks = !(isSkeletonGateStage(node, scope, stateContent) && readSkeletonStance(stateContent) === null);
   if (teams) {
     if (!speaks) return null;
-    if (getField(stateContent, "Unit Gate Rhythm") === null) {
-      sayWithStepOnce(
-        projectDir,
-        "Each team will approve its Unit after every stage. Do you want them to approve once at the end of each " +
-          "Unit instead? I'd keep after every stage, so a wrong turn is caught at the stage where it happens.",
-      );
+    if (!unitGateRhythmChosen(stateContent)) {
+      sayWithStepOnce(projectDir, TEAM_RHYTHM_OFFER);
     }
     const handout = teamHandoutLine(projectDir, stateContent, dag.batches.flat()[0]);
     if (handout !== null) sayWithStepOnce(projectDir, handout);
     return null;
   }
   const order = readConstructionIteration(stateContent) === "unit-major" ? "one after another" : "stage by stage";
-  const repos = intentRepos(projectDir);
-  if (repos.length > 0) {
-    if (speaks) sayWithStepOnce(projectDir, teamsAcrossReposLine(repos.length, units));
+  const blocked = buildOutBlockedLine(projectDir, units);
+  if (blocked !== null) {
+    if (speaks) sayWithStepOnce(projectDir, blocked);
     return null;
   }
   if (constructionStaffingPassedOver(projectDir)) {
     if (speaks) {
       sayWithStepOnce(
         projectDir,
-        `This session builds the ${units} Units ${order}. To have several teams each own a Unit instead, ` +
-          "say so before the first Unit is built.",
+        `This session builds the ${units} Units ${order}. To leave them open for a person or a team to take instead, ` +
+          "say so at any time.",
       );
     }
     return null;
@@ -5551,7 +6298,7 @@ function constructionStaffingAsk(
   if (constructionHasStarted(stateContent, recordDir(projectDir))) return null;
   if (!isReadOnlyEngineProbe()) noteConstructionStaffingAsked(projectDir);
   const state = aidlcToolInvocation("state");
-  return {
+  const ask: AskDirective = {
     kind: "ask",
     ask_type: "construction-staffing",
     response_route: "command",
@@ -5559,14 +6306,55 @@ function constructionStaffingAsk(
     choices: [
       { label: "Just me", detail: `This session builds the Units ${order}.`, command: `${state} set-unit-ownership solo` },
       {
-        label: "Several teams",
-        detail: "Each team owns one Unit, builds it in its own copy of this project and approves it after every " +
-          "stage, or once at the end of the Unit if you say so." +
+        label: "Several teams or people",
+        detail: "Each Unit is open for a person or a team to take. They build it in their own copy of this project and " +
+          "approve it after every stage, or once at the end of the Unit if you say so." +
           (order === "stage by stage" ? " Each Unit is then built start to finish, one at a time, instead of stage by stage." : ""),
         command: `${state} set-unit-ownership team`,
       },
     ],
   };
+  // The second choice's detail invites "once at the end of the Unit" in the same reply: its command is here for those
+  // words, so they are recorded with the pick and the offer is not put to them after it.
+  return Object.assign(ask, {
+    board_note: "When the person picks Several teams or people and asks in the same reply for one approval at the end " +
+      `of each Unit, run \`${state} set-unit-gate-rhythm unit-end\` after that choice's command, and tell them in plain ` +
+      "words what it reports.",
+  });
+}
+
+// A plan whose builders are still the person's to say: its DAG while it holds
+// two or more Units and no Unit's work has started, or null. The question and
+// the notes for the person's own words read this.
+function unitsToStaff(projectDir: string, evidence: ConstructionEvidence | undefined) {
+  const dag = resolveBoltBatches(projectDir, evidence);
+  if (dag.state !== "ok" || dag.units.length < 2) return null;
+  return (evidence?.allRows ?? readAuditShardEvents(projectDir)).some((row) => row.event === "UNIT_STARTED") ? null : dag;
+}
+
+// The person may say who builds the Units in their own words, not only at
+// constructionStaffingAsk: before it, in Inception (Delivery Planning asks about
+// order and parallel builds), where an unclear answer waits for the question;
+// and, as a change of mind, in Inception after a pick or in Construction after
+// the question was passed over. Each such step carries the setter for that
+// answer, so the agent records it and the question is not put after it.
+function whoBuildsNote(projectDir: string, phase: string): string | null {
+  const state = loadStateFileIfPresent(projectDir);
+  if (state === null || unitsToStaff(projectDir, routingEvidenceFor(projectDir, state)) === null) return null;
+  const picked = (getField(state, UNIT_OWNERSHIP_FIELD) ?? "").trim() !== "";
+  const when = phase === "inception" && !picked
+    ? "When the person has said who builds the Units before AI-DLC asks it, record it from their message, and where " +
+      "it is not clear which, leave it for AI-DLC's own question"
+    : phase === "inception" || (phase === "construction" && !picked && constructionStaffingPassedOver(projectDir))
+      ? "When the person says who builds the Units, record it from their message, and where it is not clear which, " +
+        "leave the record as it is"
+      : null;
+  if (when === null) return null;
+  const setter = `${aidlcToolInvocation("state")} set-unit-ownership`;
+  return `${when}: run \`${setter} solo --message <id>\` when this session builds them all, or ` +
+    `\`${setter} team --message <id>\` when other people take some or all of them, whether or not the person builds ` +
+    "one too (it leaves every Unit open to take), with the id of the message they said it in, " +
+    "and tell them in one plain line of its own what it recorded, with the notice line it prints, if any.";
 }
 
 // No team has taken a Unit in this checkout's view: no participant marker,
@@ -5598,6 +6386,7 @@ function teamHandoverAsk(
     choices: AskChoice[];
     notNow?: Pick<AskChoice, "label" | "detail">;
     unit?: string;
+    messageFile?: string;
   },
 ): AskDirective {
   if (!isReadOnlyEngineProbe()) for (const mark of offer.marks) noteEngineAskMark(projectDir, mark);
@@ -5610,11 +6399,75 @@ function teamHandoverAsk(
     question: offer.question,
     choices: [...offer.choices, { ...notNow, command: `${aidlcToolInvocation("orchestrate")} next` }],
     ...(offer.unit !== undefined ? { unit: offer.unit } : {}),
+    ...(offer.messageFile !== undefined ? { commit_message_file: offer.messageFile } : {}),
   };
 }
 
 function handoverOffered(projectDir: string, mark: string): boolean {
   return engineAskMark(projectDir, mark) !== null;
+}
+
+// The plan's share while it waits for its pull request (planWait): the offer to
+// put it on a branch of its own, once per commit; its one line in place of the
+// board, with the command for the agent in its board note when the person asks
+// for that branch later (never in the line); the offer to switch back once it
+// is in, once per branch. Null when nothing waits: the board as usual.
+function planWaitStep(projectDir: string, planOnly: boolean): AskDirective | PrintDirective | null {
+  const wait = planWait(projectDir);
+  const target = wait === null ? null : shareTarget(projectDir);
+  if (wait === null || target === null) return null;
+  // The teams already have the plan: the branch carries AI-DLC's notes on the
+  // work, and `--plan` would share the plan's ref again instead (shareMain).
+  const notes = notesAloneForMain(projectDir);
+  const onItsBranch = `${aidlcInvocation()} unit share --branch${planOnly && !notes ? " --plan" : ""}`;
+  const code = skeletonCodeName(projectDir);
+  if (wait.state === "committed" && wait.offer !== null) {
+    return teamHandoverAsk(projectDir, {
+      handovers: ["share"],
+      marks: [wait.offer],
+      question: `Want me to put ${notes ? "AI-DLC's notes on the work on their" : `${code?.name ?? "the plan"} on its`} own branch and push that, ` +
+        "so you can open a pull request from it?",
+      choices: [{ label: "Put it on its own branch", detail: planByPullRequestDetail(projectDir), command: onItsBranch }],
+      notNow: { label: "Not now", detail: notes ? "Nothing is pushed; AI-DLC's notes on the work stay on your computer." : "Nothing is pushed; the plan stays committed here." },
+    });
+  }
+  if (wait.state === "merged") {
+    if (wait.offer === null) return null;
+    return teamHandoverAsk(projectDir, {
+      handovers: ["share"],
+      marks: [wait.offer],
+      question: code !== null
+        ? `${code.name} ${code.is} in ${target.branch} now. Want me to switch you back to ${target.branch}?`
+        : planWithTheTeams(projectDir)
+        ? `AI-DLC's notes on the work are in ${target.branch} now. Want me to switch you back to ${target.branch}?`
+        : `The plan is in ${target.branch} now, so its Units can be taken. Want me to switch you back to ${target.branch}?`,
+      choices: [{
+        label: `Switch back to ${target.branch}`,
+        detail: `I bring your ${target.branch} level with ${target.remote}'s and put your checkout on it; your own changes stay as they are.`,
+        command: CHECKOUT_STEPS.forward.via(),
+      }],
+      notNow: { label: "Not now", detail: `You stay on ${wait.name}.` },
+    });
+  }
+  const line = planWaitLine(wait, target.branch, projectDir);
+  // Code built here that only its own dependants wait on: the board says which,
+  // and the wait still ends the turn, so nothing else is built on that branch.
+  if (line === null && wait.state === "branch") {
+    return lineEndingTurn(teamHomeBoardText(projectDir, readStateFile(projectDir)), [], `Show the board as it is. ${teamCommandsNote(projectDir)}`);
+  }
+  if (line === null) return null;
+  if (wait.state !== "committed") return lineEndingTurn(line);
+  const asked = `When the person asks for it, run \`${onItsBranch}\` and tell them in plain words what it reports.`;
+  return lineEndingTurn(line, [], atTeamHome(projectDir) ? `${asked} ${teamCommandsNote(projectDir)}` : asked);
+}
+
+// The share question's two ways: the one the team's Way of Working names
+// (changesReachMain) first, marked as the one recommended; a line naming a way
+// of the team's own marks neither and keeps their order.
+function shareWays(way: ReturnType<typeof changesReachMain>, plain: AskChoice, byPullRequest: AskChoice): AskChoice[] {
+  const recommended = (choice: AskChoice): AskChoice => ({ ...choice, label: `${choice.label} (Recommended)` });
+  if (way === "pull request") return [recommended(byPullRequest), plain];
+  return way === "direct push" ? [recommended(plain), byPullRequest] : [plain, byPullRequest];
 }
 
 // Before this session starts a Unit on the lead's walk, while claims are open
@@ -5625,7 +6478,7 @@ function teamShareOffer(
   unit: string,
   unitsLeft: number,
   auditRows: readonly AuditShardEvent[],
-): AskDirective | null {
+): AskDirective | PrintDirective | null {
   if (unitsLeft < 1) return null;
   if (auditRows.some((row) => row.event === "UNIT_STARTED" && auditBlockField(row.block, "Unit") === unit)) return null;
   const mark = teamHandoverMarkName("share", unit);
@@ -5633,26 +6486,373 @@ function teamShareOffer(
   const target = shareOfferTarget(projectDir);
   if (target === null) return null;
   const work = workToCommitWords(projectDir);
-  const plural = unitsLeft === 1 ? "The plan's last Unit is ready for the teams. Share it now?" :
-    `The plan's ${unitsLeft} Units are ready for the teams. Share them now?`;
+  const message = work === null ? null : shareMessageStep(projectDir, unit, work);
+  if (message !== null && "draft" in message) return message.draft;
+  const flag = message?.flag ?? "";
+  const plural = unitsLeft === 1 ? "The plan's last Unit is ready for others to take. Share it now?" :
+    `The plan's ${unitsLeft} Units are ready for others to take. Share them now?`;
+  const way = changesReachMain(projectDir);
   return teamHandoverAsk(projectDir, {
     handovers: ["share"],
     marks: [mark],
-    question: `${plural} I'd ${work === null ? "" : `commit ${work} and `}` +
-      `push ${target.branch} to ${target.remote}, so each team can take a Unit by opening its own clone and running ` +
-      `${entrySkillInvocation()}.`,
-    choices: [
-      {
-        label: "Share them with the teams",
-        detail: `Pushes ${target.branch} to ${target.remote} as a plain push; it never overwrites what a team pushed.`,
-        command: `${aidlcInvocation()} unit share`,
-      },
-    ],
+    question: `${plural} I'd ${work === null ? "" : `commit ${work} with the commit message below and `}` +
+      (way === "pull request"
+        ? `push the plan on its own branch for a pull request, so anyone can take a Unit once it is in ${target.branch}, `
+        : `push ${target.branch} to ${target.remote}, so anyone can take a Unit `) +
+      `by opening their own clone and running ${entrySkillInvocation()}.${message === null ? "" : `\n\n${message.text}`}`,
+    ...(message?.file === undefined ? {} : { messageFile: message.file }),
+    choices: shareWays(way, {
+      label: "Share by direct push",
+      detail: `Pushes ${target.branch} to ${target.remote} as a plain push; it never overwrites what anyone pushed.`,
+      command: `${aidlcInvocation()} unit share${flag}`,
+    }, { label: "Share by pull request", detail: planByPullRequestDetail(projectDir), command: `${aidlcInvocation()} unit share --branch${flag}` }),
     notNow: {
       label: "Build them here for now",
       detail: `This session builds the ${unitPlainName(unit)} Unit here; I'll ask again before the next one.`,
     },
   });
+}
+
+// The thin slice (the walking skeleton) the lead's project builds first, while
+// it is not approved yet: the plan's first Unit, which every other one waits
+// on. Null when the slice is off or done.
+function sliceBuiltFirst(projectDir: string, stateContent: string): string | null {
+  if (!teamSkeletonOn(stateContent)) return null;
+  const dag = resolveBoltDag(projectDir);
+  const first = dag.state === "ok" ? dag.batches[0]?.[0] ?? null : null;
+  if (first === null) return null;
+  // Its approval as the step's own Unit Progress has it, before the file's projection catches up.
+  let progress = stateContent;
+  try {
+    progress = deriveTeamUnitProgressModel(projectDir, stateContent, sortAttemptEvents(readAuditShardEvents(projectDir))).section;
+  } catch {
+    // The file's own rows stand.
+  }
+  return completedUnits(progress).has(first) ? null : first;
+}
+
+// After the share, the Units built and done here whose code is not in the branch
+// the work merges into yet: the offer to commit their code with AI-DLC's notes on
+// the work and push it, with the share's own commands, once for those Units.
+function builtHereCodeOffer(projectDir: string, target: { remote: string; branch: string }): AskDirective | PrintDirective | null {
+  const built = builtHereCode(projectDir).units;
+  if (built.length === 0) return null;
+  // Done here as the step's own Unit Progress has it, before the file's projection catches up.
+  const stateContent = readStateFile(projectDir);
+  let model: TeamUnitProgressModel | null = null;
+  try {
+    model = deriveTeamUnitProgressModel(projectDir, stateContent, sortAttemptEvents(readAuditShardEvents(projectDir)));
+  } catch {
+    // The file's own rows stand.
+  }
+  const done = completedUnits(model?.section ?? stateContent);
+  const units = built.filter((unit) => done.has(unit) && !skeletonCodeInMain(projectDir, unit));
+  if (units.length === 0) return null;
+  const waiting = [...unitDependencies(projectDir)].filter(([unit, deps]) => !units.includes(unit) && deps.some((dep) => units.includes(dep)))
+    .map(([unit]) => unit);
+  // With nothing waiting on them, asked once no Unit the lead keeps here is left to build: the branch way would hold
+  // the lead's next Unit until that branch merges.
+  if (waiting.length === 0) {
+    let left: string[] = [];
+    try {
+      left = (cachedUnitClaimOverview(projectDir, { writeCache: false }).walked ?? []).filter((unit) => !done.has(unit));
+    } catch {
+      // Claims that cannot be read here leave nothing to wait for: the question is put.
+    }
+    if (left.length > 0) return null;
+  }
+  const files = builtHereCodeChanges(projectDir);
+  if (files.paths.length === 0) return null;
+  const key = `code-${units.join("-")}`;
+  const mark = teamHandoverMarkName("share", key);
+  if (handoverOffered(projectDir, mark)) return null;
+  const message = shareMessageStep(projectDir, key, planShareWords(projectDir));
+  if ("draft" in message) return message.draft;
+  // The file's Unit Progress written first, as the step writes it before the
+  // board: the push commits it, and the lead's look after the merge reads it.
+  if (model !== null) refreshTeamUnitProgress(projectDir, model);
+  const names = namesInProse(units);
+  const one = units.length === 1;
+  const count = `${files.paths.length} changed ${files.paths.length === 1 ? "file" : "files"}`;
+  const fresh = files.added.length === 0 ? "" : ` (including the new ${namesInProse(files.added)})`;
+  // This checkout lacks a Unit merged on its remote: a plain push of the branch cannot go, so its own branch is the one way offered.
+  const behind = reposBehindMergedUnits(projectDir).some((repo) => repo.repo === ".");
+  const straight = { label: `Push ${names} straight to ${target.branch}`, command: `${aidlcInvocation()} unit share --plan${message.flag}` };
+  const byPullRequest = {
+    label: `Push ${names} to ${one ? "its" : "their"} own branch for a pull request`,
+    command: `${aidlcInvocation()} unit share --branch --plan${message.flag}`,
+  };
+  return teamHandoverAsk(projectDir, {
+    handovers: ["share"],
+    marks: [mark],
+    question: `${names} ${one ? "is" : "are"} built on your computer but ${one ? "is" : "are"} not in ${target.branch} yet` +
+      `${waiting.length === 0 ? "" : `, so nobody can start ${namesInProse(waiting)}`}. Do you want me to commit ${one ? "its" : "their"} ${count}${fresh} and AI-DLC's notes on the work, ` +
+      `with the commit message below, and push them? I can push them to a branch of their own, so you can open a pull request` +
+      `${behind ? "" : `, or straight to ${target.branch}`}.\n\n${message.text}`,
+    choices: behind ? [byPullRequest] : shareWays(changesReachMain(projectDir), straight, byPullRequest),
+    notNow: { label: "Not now", detail: `Nothing is pushed; ${names} ${one ? "stays" : "stay"} on your computer until you say.` },
+    ...(message.file === undefined ? {} : { messageFile: message.file }),
+  });
+}
+
+// At a home whose teams build across repos: every Unit is open, and the plan
+// reaches the teams' clones only once the home's main is pushed, so main's
+// share question is put here too, once; Not now is kept. A Unit the lead adds
+// after sharing reaches the teams the same way, so the question is put again,
+// once for those Units. On a branch of the lead's own, where the share pushes
+// nothing, how the plan reaches the teams is said once per chat instead.
+function buildOutShareOffer(projectDir: string): AskDirective | PrintDirective | null {
+  const refused = shareRefusal(projectDir);
+  if (refused !== null && refused.off === undefined) return null;
+  if (sharesPlanRef(projectDir)) return planRefShareOffer(projectDir);
+  // While the team's branch is still to be read, the offer names "the team's
+  // branch" and the share's own step reads it first (shareMain).
+  const target = shareOfferTarget(projectDir);
+  if (target === null) return null;
+  const added = planUnshared(projectDir, target) ? null : unitsNotShared(projectDir, target);
+  // Shared here and waiting for its pull request: its own step says so (planWait).
+  if (added === null && teamSharedHere(projectDir)) return null;
+  // A thin slice built here first: nothing is open to a team until it is approved, so the plan is shared then, as main does.
+  if (added === null && sliceBuiltFirst(projectDir, readStateFile(projectDir)) !== null) return null;
+  // After the share, the code of Units built here that is not in main yet;
+  // on a branch of the lead's own the share pushes nothing, so not there.
+  if (added !== null && added.length === 0) return refused?.off === undefined ? builtHereCodeOffer(projectDir, target) : null;
+  const shareKey = added === null ? "plan" : `plan-${added.join("-")}`;
+  const mark = teamHandoverMarkName("share", shareKey);
+  if (handoverOffered(projectDir, mark)) return null;
+  if (refused?.off !== undefined) {
+    // On one of the plan's own branches the share pushes that branch, and its wait line says where the plan stands.
+    const here = refused.off.current;
+    const hereMark = teamHandoverMarkName("plan-here", here);
+    if (planBranchesHere(projectDir).includes(here) || handoverOffered(projectDir, hereMark)) return null;
+    const message = shareMessageStep(projectDir, `plan-here-${here}`, planShareWords(projectDir));
+    if ("draft" in message) return message.draft;
+    // At the lead's own work with a thin slice's code built here, the plan
+    // goes to its own repository (one push) and the code and AI-DLC's record
+    // are committed on this branch, which AI-DLC does not push.
+    const code = skeletonCodeName(projectDir);
+    const place = code === null ? null : planPlaceForShare(projectDir);
+    if (code !== null && place !== null && "ref" in place) {
+      // The slice's code already committed here: the share commits AI-DLC's record alone.
+      const files = planShareWork(projectDir);
+      const waits = files !== null || sliceCodeWaits(projectDir);
+      return teamHandoverAsk(projectDir, {
+        handovers: ["share"],
+        marks: [hereMark],
+        question: `${refused.reason} Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}; ` +
+          `everyone who can read ${place.repo} can read it. I'd also commit ${files === null ? "" : `${code.name}, ${files}, and `}AI-DLC's notes on the work ` +
+          `here on ${here}, with the commit message below; I wouldn't push ${here}.` +
+          (waits ? sliceWaitWords(projectDir, code, refused.off.branch) : "") +
+          `\n\n${message.text}`,
+        choices: [{
+          label: `Share the plan, commit ${files === null ? "AI-DLC's notes" : code.units} here`,
+          detail: `One push to ${place.repo} with your own git; ${files === null ? "AI-DLC's notes on the work are" : `${code.name} and AI-DLC's notes on the work are`} ` +
+            `committed on ${here}, which is not pushed.`,
+          command: `${aidlcInvocation()} unit share --plan${message.flag}`,
+        }],
+        notNow: { label: "Not now", detail: PLAN_NOT_NOW },
+        ...(message.file === undefined ? {} : { messageFile: message.file }),
+      });
+    }
+    return teamHandoverAsk(projectDir, {
+      handovers: ["share"],
+      marks: [hereMark],
+      question: `${refused.reason} Want me to commit the plan here with the commit message below, so you can push it on a branch and get ` +
+        `it merged your usual way?\n\n${message.text}`,
+      choices: [{
+        label: "Commit the plan here",
+        detail: `Commits ${planShareWords(projectDir)} on ${here}; nothing is pushed.`,
+        command: `${aidlcInvocation()} unit share --plan${message.flag}`,
+      }],
+      notNow: { label: "Not now", detail: "The plan stays uncommitted here." },
+      ...(message.file === undefined ? {} : { messageFile: message.file }),
+    });
+  }
+  const way = changesReachMain(projectDir);
+  // The walking skeleton's code built here goes with the plan's first share.
+  const code = added === null ? skeletonCodeName(projectDir) : null;
+  if (code !== null) return skeletonShareOffer(projectDir, target, way, code, shareKey, mark);
+  const said = added !== null
+    ? `${namesInProse(added)} ${added.length === 1 ? "was" : "were"} added to the plan since you shared it, so ` +
+      `nobody else can take ${added.length === 1 ? "it" : "them"} yet.`
+    : "The Units are open for a person or a team to take.";
+  // A Unit built here before the share has no record yet: the share writes it.
+  const builtHere = added === null ? unitsAskedHereForShare(projectDir) : [];
+  const note = builtHereRecordClause(projectDir, builtHere);
+  const byPullRequest = way === "pull request";
+  // The commit's message, only where the share makes one.
+  const message = planToCommit(projectDir) ? shareMessageStep(projectDir, shareKey, planShareWords(projectDir)) : null;
+  if (message !== null && "draft" in message) return message.draft;
+  const flag = message?.flag ?? "";
+  return teamHandoverAsk(projectDir, {
+    handovers: ["share"],
+    marks: [mark],
+    question: `${said} Share the plan now? I'd commit ${planShareWords(projectDir)} ` +
+      `${message === null ? "" : "with the commit message below "}` +
+      `and ${byPullRequest ? "push it on its own branch for a pull request" : `push ${target.branch} to ${target.remote}`}` +
+      `, so anyone can take a Unit ` +
+      `${byPullRequest ? `once it is in ${target.branch}, ` : ""}by opening their own clone and running ${entrySkillInvocation()}.` +
+      `${note === null ? "" : ` ${note}`}` +
+      `${message === null ? "" : `\n\n${message.text}`}`,
+    choices: shareWays(way, {
+      label: "Share by direct push",
+      detail: `Pushes ${target.branch} to ${target.remote} as a plain push; it never overwrites what anyone pushed.`,
+      command: `${aidlcInvocation()} unit share --plan${flag}`,
+    }, { label: "Share by pull request", detail: planByPullRequestDetail(projectDir), command: `${aidlcInvocation()} unit share --branch --plan${flag}` }),
+    notNow: { label: "Not now", detail: `Nothing is pushed; other clones see the plan once ${target.branch} is pushed.` },
+    ...(message?.file === undefined ? {} : { messageFile: message.file }),
+  });
+}
+
+// The share's sentence on what the code built here holds back, after a space; nothing when nothing waits on it.
+function sliceWaitWords(projectDir: string, code: { units: string; is: string }, branch: string): string {
+  const line = sliceWaitLine(projectDir, code, branch);
+  return line === null ? "" : ` ${line}`;
+}
+
+// The plan's first share at the lead's work teams build, with the walking
+// skeleton's code built in the workspace's own repository: the plan goes to
+// its repository, and the code with AI-DLC's record is committed here and
+// pushed, by pull request unless the team's line says otherwise.
+function skeletonShareOffer(
+  projectDir: string,
+  target: { remote: string; branch: string },
+  way: ReturnType<typeof changesReachMain>,
+  code: NonNullable<ReturnType<typeof skeletonCodeName>>,
+  shareKey: string,
+  mark: string,
+): AskDirective | PrintDirective {
+  const place = planPlaceForShare(projectDir);
+  if (!("ref" in place)) {
+    if (!isReadOnlyEngineProbe()) noteEngineAskMark(projectDir, mark);
+    return lineEndingTurn(planNoRemoteLine("repo" in place ? place.repo : place.named));
+  }
+  const message = shareMessageStep(projectDir, shareKey, planShareWords(projectDir));
+  if ("draft" in message) return message.draft;
+  // The slice's code already committed here: the commit is AI-DLC's record alone, and the push still carries the code.
+  const files = planShareWork(projectDir);
+  const ask = teamHandoverAsk(projectDir, {
+    handovers: ["share"],
+    marks: [mark],
+    question: `Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}; ` +
+      `everyone who can read ${place.repo} can read it. I'd also commit ${files === null ? "" : `${code.name}, ${files}, and `}AI-DLC's ` +
+      "notes on the work, with the commit message below, and " +
+      // After a push to main it has the code, so only the pull request's form says what waits.
+      (way === "direct push" ? `push ${target.branch} to ${target.remote}.`
+        : `push that on its own branch for a pull request.${sliceWaitWords(projectDir, code, target.branch)}`) +
+      `\n\n${message.text}`,
+    choices: shareWays(way, {
+      label: `Share the plan and push ${target.branch}`,
+      detail: `Pushes the plan, and ${target.branch} with ${code.name}, to ${place.repo}; a plain push, it never overwrites what anyone pushed.`,
+      command: `${aidlcInvocation()} unit share --plan${message.flag}`,
+    }, {
+      label: `Share the plan, ${code.units} by pull request`,
+      detail: `Pushes the plan to ${place.repo}, and puts ${code.name} and AI-DLC's notes on the work on its own branch, ${planBranchOffered(projectDir)}, ` +
+        `with the host's link for the pull request; you work on that branch until it is merged; ${target.branch} stays as it is.`,
+      command: `${aidlcInvocation()} unit share --branch --plan${message.flag}`,
+    }),
+    notNow: { label: "Not now", detail: PLAN_NOT_NOW },
+    ...(message.file === undefined ? {} : { messageFile: message.file }),
+  });
+  return Object.assign(ask, { board_note: PLAN_REPO_NOTE() });
+}
+
+// For the agent, on the plan's share question: the person may name the
+// repository. Once the plan is shared, `--repo` moves it, and the move carries
+// the added Units only as this question's yes.
+const PLAN_REPO_NOTE = (added: string[] | null = null, onMain = ""): string =>
+  "When the person names another repository for the plan, add `--repo <its name or address>` to the share's command. " +
+  "When they want the plan on a branch people can open, add `--visible` to it. " + onMain +
+  (added === null ? "" : `When the person wants the plan moved and ${namesInProse(added)} not shared yet, run the question's Not now first, then the move. `) +
+  teamCommandsNote();
+
+// What the plan holds, as its share question says it: each Unit's
+// repositories (five at most, so a long plan's question stays a question) and
+// the lead's own rules.
+function planContents(projectDir: string): string {
+  const dag = resolveBoltDag(projectDir);
+  const unitsOf = unitLikelyRepos(projectDir);
+  const where = dag.state !== "ok" ? [] : unitsInPlanOrder(projectDir, dag.units).filter((unit) => (unitsOf.get(unit) ?? []).length > 0)
+    .map((unit) => `${unit} in ${namesInProse([...new Set(unitsOf.get(unit)!.map((repo) => repo.split("/")[0]))])}`);
+  const named = where.length > 5 ? [...where.slice(0, 5), `and ${where.length - 5} more`] : where;
+  const lead = leadRules(projectDir, engineSelection(projectDir).space);
+  const rules = lead.practices.length > 0 && lead.project.length > 0 ? ", with your team's practices and project rules"
+    : lead.practices.length > 0 ? ", with your team's practices" : lead.project.length > 0 ? ", with your project rules" : "";
+  return `the Units${named.length > 0 ? ` (${named.join(", ")})` : ""} and what each is built from${rules}`;
+}
+
+// The share of the plan's own ref, at the lead's work teams build with no
+// walking skeleton's code here for main: asked once, and again once for Units
+// added since, naming the repository it goes to and who can read it there.
+function planRefShareOffer(projectDir: string): AskDirective | PrintDirective | null {
+  const dag = resolveBoltDag(projectDir);
+  if (dag.state !== "ok") return null;
+  // A note of this work at the lead's Home Location (the plan moved, on another
+  // computer): followed first, so the question is never put on the note.
+  const moved = isReadOnlyEngineProbe() ? null : leadFollowsHere(projectDir);
+  if (moved !== null && "unfollowed" in moved) return null;
+  if (moved !== null) sayWithStepOnce(projectDir, moved.line);
+  const kept = planUnitsKept(projectDir);
+  const added = kept === null ? null : dag.units.filter((unit) => !kept.includes(unit)).sort(compareBoardKeys);
+  if (added !== null && added.length === 0) return null;
+  // A thin slice built here first: nothing is open to a team until it is approved, so the plan is shared then.
+  if (added === null && sliceBuiltFirst(projectDir, readStateFile(projectDir)) !== null) return null;
+  const mark = planShareMarkName(added);
+  if (handoverOffered(projectDir, mark)) return null;
+  const place = planPlaceForShare(projectDir);
+  if (!("ref" in place)) {
+    if (!isReadOnlyEngineProbe()) noteEngineAskMark(projectDir, mark);
+    return lineEndingTurn(planNoRemoteLine("repo" in place ? place.repo : place.named, added !== null));
+  }
+  const builtHere = added === null ? unitsAskedHereForShare(projectDir) : [];
+  const onBranch = added === null ? null : leadsPlanBranch(projectDir);
+  const question = added === null
+    ? `Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}. ` +
+      "Nothing is added to a branch or to your files. " +
+      `Everyone who can read ${place.repo} can read it.` +
+      (builtHere.length > 0 ? ` I'd also record that ${namesInProse(builtHere)} ${builtHere.length === 1 ? "is" : "are"} built here.` : "")
+    : `The plan in ${place.repo} does not have ${namesInProse(added)} yet: you added ${added.length === 1 ? "it" : "them"} after ` +
+      "you shared the plan. Do you want me to share it again? " + (onBranch === null ? "Nothing is added to a branch or to your files."
+        : `It goes on the plan's branch there, ${onBranch}; nothing is added to your files.`);
+  const ask = teamHandoverAsk(projectDir, {
+    handovers: ["share"],
+    marks: [mark],
+    question,
+    choices: [{
+      label: added === null ? "Share the plan" : "Share the plan again",
+      detail: added === null ? `One push to ${place.repo} with your own git; nothing else changes.`
+        : `One push to ${place.repo}, on top of what is there; nothing else changes.`,
+      command: `${aidlcInvocation()} unit share --plan`,
+    }],
+    notNow: { label: "Not now", detail: PLAN_NOT_NOW },
+  });
+  // Her words for the plan on main too have a step only where the plan lives
+  // in the workspace's own repository, whose branch takes AI-DLC's notes.
+  const target = shareOfferTarget(projectDir);
+  const onMain = target !== null && planInOwnRepo(projectDir, place.address) ? `When they want the plan on ${target.branch} too, add \`--main\` to it. ` : "";
+  // An ask's board note rides as at every team-home step (atTeamHome's note).
+  return Object.assign(ask, { board_note: PLAN_REPO_NOTE(added, onMain) });
+}
+
+// The plan's Units here that the remote's main, as this clone last fetched it,
+// does not list: a teammate's clone reads the plan from there.
+function unitsNotShared(projectDir: string, target: { remote: string; branch: string }): string[] {
+  const dag = resolveBoltDag(projectDir);
+  if (dag.state !== "ok") return [];
+  if (homeLocation(readStateFile(projectDir)) !== null) {
+    const kept = planUnitsKept(projectDir);
+    return kept === null ? [] : dag.units.filter((unit) => !kept.includes(unit)).sort(compareBoardKeys);
+  }
+  const plan = relative(projectDir, unitDependencyPath(projectDir)).split("\\").join("/");
+  const shown = Bun.spawnSync({
+    cmd: ["git", "show", `refs/remotes/${target.remote}/${target.branch}:${plan}`],
+    cwd: projectDir, env: process.env, stdout: "pipe", stderr: "ignore",
+  });
+  if (shown.exitCode !== 0) return [];
+  const there = parseBoltDag(new TextDecoder().decode(shown.stdout));
+  if (!there.ok) return [];
+  const listed = new Set(there.batches.flat());
+  return dag.units.filter((unit) => !listed.has(unit)).sort(compareBoardKeys);
 }
 
 // In a claimed checkout whose Unit is complete and approved: commit it and
@@ -5718,14 +6918,14 @@ function teamReviewOrJoinOffer(
   const held = [...holders].map(([owner, units]) =>
     `; ${namesInProse(units.sort(compareBoardKeys))} ${units.length === 1 ? "is" : "are"} with ${owner}`
   );
-  const joinWords = `${join.length === 1 ? "1 Unit is" : `${join.length} Units are`} open for a team to take: ` +
+  const joinWords = `${join.length === 1 ? "1 Unit is" : `${join.length} Units are`} open to take: ` +
     `${namesInProse(join)}${held.join("")}.`;
   const label = `I'd label your team "${defaultTeamLabel(projectDir)}"; say another name to use it instead.`;
   const question = ready.length > 0 && join.length > 0
-    ? `${joinWords} ${readyWords}. Take one for your team, or review and merge? ${label}`
+    ? `${joinWords} ${readyWords}. Take one, or review and merge? ${label}`
     : ready.length > 0
     ? `${readyWords}: review and merge ${ready.length === 1 ? "it" : "them"}?`
-    : `${joinWords} Take one for your team? ${label}`;
+    : `${joinWords} Take one? ${label}`;
   const waitingOn = (unit: string): string[] =>
     [...overview.waiting, ...overview.claimed].filter((row) => row.blockedBy?.includes(unit)).map((row) => row.unit)
       .sort(compareBoardKeys);
@@ -5746,7 +6946,7 @@ function teamReviewOrJoinOffer(
       }),
       ...ready.map((row) => ({
         label: `Review and merge ${row.unit}`,
-        detail: "Shows what the team built and its checks, then asks whether to merge it.",
+        detail: "Shows what was built and its checks, then asks whether to merge it.",
         command: `${aidlcInvocation()} unit pin ${quoteCommandArgument(row.unit)}`,
       })),
     ],
@@ -5755,25 +6955,28 @@ function teamReviewOrJoinOffer(
 
 // A Unit landed here that origin does not have yet: push main so the other
 // teams see it? Asked once per landed commit. Null when not due.
-function teamPushOffer(projectDir: string): AskDirective | null {
+function teamPushOffer(projectDir: string): AskDirective | PrintDirective | null {
   const landed = landedNotOnRemote(projectDir);
   const fresh = landed.filter((row) => !handoverOffered(projectDir, teamHandoverMarkName("push", row.commit.slice(0, 12))));
-  if (fresh.length === 0 || shareBlocker(projectDir) !== null) return null;
+  if (fresh.length === 0 || shareBlocker(projectDir) !== null || landingPushRefusedHere(projectDir)) return null;
   const target = shareOfferTarget(projectDir);
   if (target === null) return null;
   const units = landed.map((row) => row.unit);
   const work = workToCommitWords(projectDir);
+  const message = work === null ? null : shareMessageStep(projectDir, fresh.map((row) => row.commit.slice(0, 12)).join("-"), work);
+  if (message !== null && "draft" in message) return message.draft;
   return teamHandoverAsk(projectDir, {
     handovers: ["push"],
     marks: fresh.map((row) => teamHandoverMarkName("push", row.commit.slice(0, 12))),
-    question: `Push ${target.branch} to ${target.remote} now so the other teams see ${units.join(" and ")} landed?` +
-      (work === null ? "" : ` I'd commit ${work} first.`),
+    question: `Push ${target.branch} to ${target.remote} now so everyone else sees ${units.join(" and ")} landed?` +
+      (message === null ? "" : ` I'd commit ${work} first, with the commit message below.\n\n${message.text}`),
     choices: [{
       label: `Push ${target.branch}`,
       detail: `${work === null ? "Pushes" : "Commits, then pushes"} ${target.branch} to ${target.remote} as a plain push; ` +
-        "it never overwrites what a team pushed.",
-      command: `${aidlcInvocation()} unit share`,
+        "it never overwrites what anyone pushed.",
+      command: `${aidlcInvocation()} unit share${message?.flag ?? ""}`,
     }],
+    ...(message?.file === undefined ? {} : { messageFile: message.file }),
   });
 }
 
@@ -5794,17 +6997,17 @@ function teamHandoutLine(projectDir: string, stateContent: string, first: string
   const offered = shareBlocker(projectDir) === null;
   // Below its repository's top no team can take one (belowRepoTop), so the line says that instead.
   const below = offered ? null : belowRepoTop(projectDir);
-  const take = `each team then runs \`${entrySkillInvocation()}\` in its own clone to take one.`;
-  const building = `No team has taken a Unit yet, so this session builds them here, starting with the ` +
+  const take = `whoever takes one then runs \`${entrySkillInvocation()}\` in their own clone.`;
+  const building = `Nobody has taken a Unit yet, so this session builds them here, starting with the ` +
     `${unitPlainName(first)} Unit`;
   if (teamSkeletonOn(stateContent)) {
     return offered
       ? `${building}, the walking skeleton the others build on. Once it is built and approved, I'll offer to share ` +
-        "the work so each team can take one of the others."
-      : `${building}, the walking skeleton the others build on. ${below ?? "To hand the others to teams, share " +
+        "the work so the others are open for a person or a team to take."
+      : `${building}, the walking skeleton the others build on. ${below ?? "To leave the others open for a person or a team to take, share " +
         `this work through git once it is built and approved; ${take}`}`;
   }
-  return offered ? null : `${building}. ${below ?? `To hand Units to teams instead, share this work through git; ${take}`}`;
+  return offered ? null : `${building}. ${below ?? `To leave the Units open for a person or a team to take instead, share this work through git; ${take}`}`;
 }
 
 // What reading a large repo set costs, said once with the step that starts
@@ -5946,11 +7149,14 @@ function unitsReposAsk(projectDir: string, stateContent: string | null): AskDire
   };
 }
 
-// A line for the person said with the step this `next` emits, once per chat.
-function sayWithStepOnce(projectDir: string, line: string): void {
-  if (engineSessionId && personLineHeard(projectDir, engineSessionId, line)) return;
-  settledNotices.push(line);
-  if (engineSessionId && !isReadOnlyEngineProbe()) markPersonLinesHeard(projectDir, engineSessionId, [line]);
+// A line for the person said with the step this `next` emits, once per chat;
+// with `once`, once per chat for that key (an answer to one proposal), and a
+// text already on the step is not put on it twice.
+function sayWithStepOnce(projectDir: string, line: string, once?: string): void {
+  const heard = once === undefined ? line : `${once}\u0000${line}`;
+  if (engineSessionId && personLineHeard(projectDir, engineSessionId, heard)) return;
+  if (!settledNotices.includes(line)) settledNotices.push(line);
+  if (engineSessionId && !isReadOnlyEngineProbe()) markPersonLinesHeard(projectDir, engineSessionId, [heard]);
 }
 
 // The reclassify command for the piece of work selected now, named exactly, so
@@ -6047,7 +7253,7 @@ export interface TeamConstructionBoard {
   /** Claimed Units a team published that wait for review here (not pinned at that commit, nothing left to land first). */
   ready: Array<{ unit: string; owner: string; key: string }>;
   /** Units landed here that the remote's integration branch does not have yet, and where a share pushes. */
-  unpushed: { units: string[]; remote: string; branch: string } | null;
+  unpushed: { units: string[]; remote: string; branch: string; refused: boolean } | null;
   warning?: string;
 }
 
@@ -6301,7 +7507,7 @@ function assembleTeamConstructionBoard(
     walked: [...(overview.walked ?? [])].sort(compareBoardKeys),
     blocked,
     ready,
-    unpushed: target === null ? null : { units: landedHere.map((row) => row.unit), ...target },
+    unpushed: target === null ? null : { units: landedHere.map((row) => row.unit), ...target, refused: landingPushRefusedHere(projectDir) },
     ...(overview.warning ? { warning: overview.warning } : {}),
   };
 }
@@ -6381,16 +7587,13 @@ export function renderTeamConstructionBoard(
     );
   }
   if (board.unpushed !== null) {
-    nextActions.push(
-      `- ${board.unpushed.branch} has ${board.unpushed.units.join(" and ")} landed here and not on ` +
-        `${board.unpushed.remote} yet: \`${aidlcInvocation()} unit share\`.`,
-    );
+    nextActions.push(`- ${landedNotPushedLine(board.unpushed, board.unpushed.units, board.unpushed.refused)}`);
   }
   const claimedUnits = board.claims.filter((claim) => claim.status === "claimed");
   if (nextActions.length === 0) {
     nextActions.push(
       claimedUnits.length === 0 && board.walked.length === 0
-        ? "- Nothing waits on the teams: the main checkout can go on with Construction as usual."
+        ? "- Nothing waits on anyone else: the main checkout can go on with Construction as usual."
         : mode === "dispatcher"
         ? "- Nothing runs from this checkout: every Unit not yet merged is claimed, waits on one, or is built " +
           "where it was started. Each claimed Unit is worked in its own checkout:"
@@ -6400,7 +7603,7 @@ export function renderTeamConstructionBoard(
     nextActions.push("- Each claimed Unit is worked in its own checkout:");
   }
   for (const unit of board.walked) {
-    nextActions.push(`  - \`${unit}\` is being built in the checkout that started it, before any team took a Unit.`);
+    nextActions.push(`  - \`${unit}\` is being built in the checkout that started it, before anyone took a Unit.`);
   }
   for (const claim of claimedUnits) {
     nextActions.push(
@@ -6414,8 +7617,8 @@ export function renderTeamConstructionBoard(
   return [
     title,
     mode === "snapshot"
-      ? "_Read-only snapshot; last activity is what this checkout has seen, not when a team pushed._"
-      : "_Last activity is what this checkout has seen, not when a team pushed._",
+      ? "_Read-only snapshot; last activity is what this checkout has seen, not when someone pushed._"
+      : "_Last activity is what this checkout has seen, not when someone pushed._",
     `**Claimed:** ${claimedSummary}. **Claimable:** ${
       board.claimable.join(", ") || "none"
     }. **Waiting:** ${blockedSummary}.`,
@@ -6449,7 +7652,7 @@ function errorDirective(message: string): ErrorDirective {
   return { kind: "error", message };
 }
 
-// State-schema-version guard. The classifier (aidlc-lib.ts
+// State-schema-version guard. The classifier (aidlc-state-upgrade.ts
 // `classifyStateVersion`) is the single source of truth for parsing and
 // classifying `- **State Version**: N` lines; runtime (next/report) and doctor
 // call it the same way so they can never disagree on whether a state is
@@ -6471,6 +7674,17 @@ function newerStateVersion(stateContent: string | null): string | null {
   return verdict.kind === "future" ? verdict.version : null;
 }
 
+// The release that set up this project's AI-DLC files for the harness this
+// runs in, when it is newer than this build; null for any other project, and
+// when the project's folders cannot be listed, so the step is the usual one.
+function newerProjectSetUp(projectDir: string): string | null {
+  try {
+    return newerSetUpOf(projectDir, runtimeHarnessName(projectDir), undefined)?.version ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export const AI_DLC_UPDATE_ASK_TYPE = "ai-dlc-update";
 const UPDATE_ANSWERS = ["now", "later", "done"] as const;
 type UpdateAnswer = (typeof UPDATE_ANSWERS)[number];
@@ -6488,20 +7702,30 @@ function tellAndStop(line: string): PrintDirective {
 // were typed, kept under an id for the command after the update. Every other
 // install, and an unattended run, where nobody is there to answer, hears its
 // own one step. The question writes nothing into the record, which this build
-// cannot read: no question row, and the kept request lives in this machine's
+// may not be able to read: no question row, and the kept request lives in this machine's
 // own folder. After an update that left this build in place (`done`), the
-// person hears that once, never the question again.
-function newerWorkOffer(projectDir: string, version: string, carried: readonly string[], newWork = false): Directive {
+// person hears that once, never the question again. With `setUp`, `version` is
+// the release that set up the project's AI-DLC files (newerProjectSetUp), not a
+// State Version, and the lines speak of the project: there may be no plan yet.
+function newerWorkOffer(
+  projectDir: string,
+  version: string,
+  carried: readonly string[],
+  newWork = false,
+  setUp = false,
+): Directive {
   if (updateAnswer === "done") {
     // Nothing carried on, so the carry-on line is not said.
     activeKeptRequestLine = null;
-    return tellAndStop(
-      `AI-DLC is still ${AIDLC_VERSION} on this computer, so this plan, set up with ${newerStateRelease(version)}, ` +
-        `cannot carry on here until \`aidlc update\` brings that release to this computer.`,
-    );
+    return tellAndStop(setUp
+      ? `AI-DLC is still ${AIDLC_VERSION} on this computer, and this project was set up with a newer one, ${version}, ` +
+        `so I can't carry on here yet. Once \`aidlc update\` brings that release to this computer, ask me again and ` +
+        "I'll carry on."
+      : `AI-DLC is still ${AIDLC_VERSION} on this computer, so this plan, set up with ${newerStateRelease(version)}, ` +
+        `cannot carry on here until \`aidlc update\` brings that release to this computer.`);
   }
   if (newerWorkInstall(projectDir).kind !== "native" || process.env.AIDLC_UNATTENDED === "1") {
-    return tellAndStop(newerStateStep(projectDir, version, newWork));
+    return tellAndStop(setUp ? newerSetUpWorkStep(projectDir, version) : newerStateStep(projectDir, version, newWork));
   }
   let id: string | null = null;
   if (!isReadOnlyEngineProbe()) {
@@ -6521,7 +7745,7 @@ function newerWorkOffer(projectDir: string, version: string, carried: readonly s
     kind: "ask",
     ask_type: AI_DLC_UPDATE_ASK_TYPE,
     response_route: "command",
-    question: `${newerWorkLead(version, newWork)}, and this computer has ${AIDLC_VERSION}. ` +
+    question: `${setUp ? newerSetUpLead(version) : newerWorkLead(version, newWork)}, and this computer has ${AIDLC_VERSION}. ` +
       "Want me to update AI-DLC now and carry on?",
     choices: [
       {
@@ -6550,16 +7774,28 @@ function takeUpdateAnswer(args: readonly string[]): { answer: UpdateAnswer; rest
 }
 
 // What an answer does before its kept request runs: Not now says its line;
-// yes, while this build still cannot read the record, hands the agent the
-// update, the project's refresh and the command that carries on. Null runs the
-// kept request (or a bare `next`): `done`, or a yes once the record reads here.
+// yes, while this build still cannot read the record or the project's files
+// are a newer release's, hands the agent the update, the project's refresh and
+// the command that carries on. Null runs the kept request (or a bare `next`):
+// `done`, or a yes once neither is so.
 function updateAnswerStep(projectDir: string, answer: UpdateAnswer, rest: readonly string[]): Directive | null {
   if (answer === "later") return tellAndStop(NOT_NOW_LINE);
   if (answer === "done") return null;
-  const version = newerStateVersion(loadStateFileIfPresent(projectDir));
-  if (version === null) return null;
+  // With nothing selected, the team work on disk the two looks met (#2783's doors).
+  const selected = loadStateFileIfPresent(projectDir);
+  const version = selected === null ? newerTeamWorkHere(projectDir) : newerStateVersion(selected);
+  // No newer record: the question came from a flag this build does not take,
+  // in a project a newer release set up, and its kept request run here would
+  // only ask it again.
+  const release = version === null ? newerProjectSetUp(projectDir) : null;
+  const step = version !== null
+    ? () => newerStateStep(projectDir, version)
+    : release !== null
+    ? () => newerSetUpWorkStep(projectDir, release)
+    : null;
+  if (step === null) return null;
   if (newerWorkInstall(projectDir).kind !== "native" || process.env.AIDLC_UNATTENDED === "1") {
-    return tellAndStop(newerStateStep(projectDir, version));
+    return tellAndStop(step());
   }
   const carryOn = `${aidlcToolInvocation("orchestrate")} next --update-ai-dlc done${rest.length > 0 ? ` ${rest.join(" ")}` : ""}`;
   return printDirective(
@@ -6840,9 +8076,12 @@ function parkedAfterPark(pd: string, parkStdout: string, lead?: string): ParkedD
     );
   }
   const parkedAt = stateContent ? (getField(stateContent, "Parked At Stage") ?? "").trim() : "";
-  return stateContent
-    ? workflowParkedDirective(pd, stateContent, parkedAt, lead)
-    : parkedDirective(`Workflow parked at "${parkedAt}". Resume with ${entrySkillInvocation()} --resume.`, parkedAt, pausedLine(stagePlace(parkedAt), lead));
+  if (!stateContent) {
+    return parkedDirective(`Workflow parked at "${parkedAt}". Resume with ${entrySkillInvocation()} --resume.`, parkedAt, pausedLine(stagePlace(parkedAt), lead));
+  }
+  // The person's stop is said here, where it is made; a later look over the
+  // parked work re-emits the park without it.
+  return workflowParkedDirective(pd, stateContent, parkedAt, lead);
 }
 
 // "Approve, but let's stop there for today": the approval is recorded, then
@@ -6983,6 +8222,8 @@ export interface ParsedFlags {
   propose?: string;
   continue?: boolean; // --continue: a routing question's "part of that work" answer
   record?: string; // --record <selector>: the listed record a routing question's reshape answer chose
+  leadAddress?: string; // --lead-address <address>: the repository the lead's plan is shared in, as the person said it
+  units?: boolean; // --units: the person asked in their own words what they can take, or to take a Unit, and gave no address
   workspaceCommand?: WorkspaceCommand; // leading workspace command (space/space-create/intent)
   carryOn?: boolean; // the pick question's answer: select the record, then carry on in the same turn
   pickedUp?: string; // --resume picking up the only work here: the person's one line for it
@@ -7292,6 +8533,8 @@ export function parseNextFlags(argv: string[]): ParsedFlags {
       flags.everyUnit = true;
     } else if (a === "--change") {
       flags.change = true;
+    } else if (a === "--units") {
+      flags.units = true;
     } else if (a === "--unit-plan") {
       flags.unitPlan = true;
       flags.compose = true;
@@ -7352,6 +8595,12 @@ export function parseNextFlags(argv: string[]): ParsedFlags {
       } else {
         if (PLAN_NAME_PATTERN.test(value)) flags.planName = value;
         else flags.parseError = `--plan-name takes lowercase letters, digits and hyphens; received "${value}".`;
+      }
+    } else if (a === "--lead-address") {
+      if (value === undefined) {
+        flags.parseError = "--lead-address requires the address of the repository the plan is shared in.";
+      } else {
+        flags.leadAddress = value;
       }
     } else if (a === "--save-as") {
       // Echoed into the creation command, which saves under the same rule.
@@ -7892,6 +9141,28 @@ function freshWorkRoute(
   return planProposalDirective(flags, description, pd, derivedFrom, finished);
 }
 
+// Work that is over, for words over it (Branch 4d): no stage left and, for a Unit's build, its push made and no
+// turn-down or send-back of it waiting for the team (turnedDownBuildWaits reopens a build the lead turned down,
+// unless `reopen` is false).
+function overForWords(pd: string, stateContent: string, scope: string, reopen = true): boolean {
+  return workflowFinished(stateContent, scope) && !unitPushToOffer(pd, stateContent) && turnedDownBuildWaits(pd, stateContent, reopen) === null;
+}
+// A teammate's Unit build in this record that is over, whose words are read against the plan's Units.
+function unitBuildOver(pd: string, state: string, reopen = true): boolean {
+  return unitBuildOf(state) !== null && overForWords(pd, state, getField(state, "Scope") ?? "", reopen);
+}
+// A teammate's finished Unit build selected here: its record read as it is, never brought up to date.
+function unitBuildOverHere(pd: string): boolean {
+  const state = stateFileAsItIs(pd);
+  return state !== null && unitBuildOver(pd, state);
+}
+// A teammate's own words over their Unit build that is over, alone and not marked as a request (`unmarkedProse`),
+// read against the plan's Units (Branch 4d). The once-per-chat Units offer waits for them, so first words are read
+// before it.
+function wordsOverUnitBuild(unmarkedProse: boolean, flags: ReturnType<typeof parseNextFlags>, pd: string, stateContent: string): boolean {
+  return unmarkedProse && Boolean(flags.intent?.trim()) && unitBuildOver(pd, stateContent);
+}
+
 // The selected workflow has nothing left to run: its current stage is done or
 // skipped and no in-scope stage follows, the state Branch 10 reports as `done`.
 function workflowFinished(stateContent: string, scope: string): boolean {
@@ -7914,21 +9185,23 @@ function workflowFinished(stateContent: string, scope: string): boolean {
 function composedPlanChangeStep(
   flags: ParsedFlags,
   scope: string,
-  kept: PlanChanges,
+  kept: ApprovedComposerPlan,
+  projectDir: string,
   described = false,
 ): PrintDirective | null {
   const typed = flags.planChanges;
   if (!typed || flags.storedPlanChanges || !flags.request) return null;
-  if (sameStageChanges(typed, kept)) return null;
-  const approval = composedApprovalCommand(flags, scope, kept, described);
+  if (sameStageChanges(typed, kept.changes)) return null;
+  const approval = composedApprovalCommand(flags, scope, kept, projectDir, described);
   return printDirective(
     `Nothing is created yet: the stage changes typed here (${stageChangesListed(typed)}) are not those of the plan ` +
-      `the composer proposed for this request, which its gate showed (${scope} with ${stageChangesListed(kept)}). ` +
+      `the composer proposed for this request, which its gate showed (${scope} with ${stageChangesListed(kept.changes)}). ` +
       "Read the person's reply at the gate. If they asked for these changes, they edited the plan: dispatch the " +
       "composer again to apply them, as composer.md says for an edit, and show them the revised plan; its approval " +
       "creates it. If they approved the plan " +
-      `as shown, run \`${approval}\`${described ? ", with the same creationDescription as one shell-safe argument," : ""} ` +
-      "and follow what it returns: it creates that plan.",
+      `as shown, run \`${approval}\`${described ? ", with the same creationDescription as one shell-safe argument" : ""}, ` +
+      "adding the flag for any setting their reply asked for in their own words, and follow what it returns: it " +
+      "creates that plan.",
   );
 }
 
@@ -7963,14 +9236,9 @@ function unseenComposedPlanStep(
   const typed = flags.planChanges ?? { skip: [], add: [] };
   const isTyped = (plan: KeptComposerPlan): boolean => plan.scope === scope && sameStageChanges(typed, plan.changes);
   const typedPlan = `${scope} with ${stageChangesListed(typed)}`;
-  // The shown plan's own values, from the record, never one typed here: which
-  // typed value is the person's is the agent's reading of their reply. A
-  // setting they asked for earlier in this chat still comes from their words.
   const approvalOf = (shown: KeptComposerPlan): string => {
-    const asShown: ParsedFlags = { ...flags, depth: undefined, review: undefined, changeControl: undefined, ceremony: undefined };
-    fillApprovedPlanSettings(asShown, shown, projectDir);
     markComposerPlanNamed(projectDir, requests);
-    return `\`${composedApprovalCommand(asShown, shown.scope, shown.changes, described)}\`` +
+    return `\`${composedApprovalCommand(flags, shown.scope, shown, projectDir, described)}\`` +
       (described ? ", with the same creationDescription as one shell-safe argument" : "");
   };
   const planOf = (plan: KeptComposerPlan): string => `${plan.scope} with ${stageChangesListed(plan.changes)}`;
@@ -8042,10 +9310,21 @@ const stageChangesListed = (changes: PlanChanges): string =>
     ...(changes.add.length > 0 ? [`add ${changes.add.join(", ")}`] : []),
   ].join("; ") || "no stage changes";
 
-// The command that creates a composed plan as its gate showed it: its scope and
-// lists, the flags typed with this creation, the same request.
-function composedApprovalCommand(flags: ParsedFlags, scope: string, changes: PlanChanges, described: boolean): string {
-  const carried = carriedRoutingFlags({ ...flags, planChanges: changes });
+// The command that creates a composed plan as its gate showed it: its scope,
+// lists, depth, review level, ceremonies and Guard Policy from the record, never
+// those typed here (which typed value is the person's is the agent's reading of
+// their reply; a setting they asked for earlier in this chat still comes from
+// their words), and the other flags typed with this creation, the same request.
+function composedApprovalCommand(
+  flags: ParsedFlags,
+  scope: string,
+  shown: ApprovedComposerPlan,
+  projectDir: string,
+  described: boolean,
+): string {
+  const asShown: ParsedFlags = { ...flags, depth: undefined, review: undefined, changeControl: undefined, ceremony: undefined };
+  fillApprovedPlanSettings(asShown, shown, projectDir);
+  const carried = carriedRoutingFlags({ ...asShown, planChanges: shown.changes });
   return `${aidlcToolInvocation("orchestrate")} next --scope ${scopeArg(scope)}` +
     `${flags.newIntent ? " --new-intent" : ""}${carried.newWork}${carried.planChanges} --request ${flags.request}` +
     (described ? " -- <creationDescription>" : "");
@@ -8119,7 +9398,7 @@ function createPrintDirective(
     ? approvedComposerPlan(projectDir, requests, scope, composerPlanSeen(projectDir))
     : null;
   if (approved) {
-    const step = composedPlanChangeStep(flags, scope, approved.changes);
+    const step = composedPlanChangeStep(flags, scope, approved, projectDir);
     if (step) return step;
     const changed = approved.changes.skip.length > 0 || approved.changes.add.length > 0;
     const asApproved = flags.planChanges !== undefined || !changed;
@@ -8857,6 +10136,11 @@ type UnselectedRecords = {
   presentCount: number;
   selectable: Array<{ intent: ReturnType<typeof listIntents>[number]; state: string; selector: string }>;
   list: string;
+  // The new-work question's list: each piece by its name, its record only
+  // where two pieces share a name; and that name, by record, for the agent.
+  routingList: string;
+  routingNames: string[];
+  names: Map<string, string>;
 };
 
 // The work a person can pick in the selected space while none is selected:
@@ -8887,6 +10171,14 @@ function unselectedRecords(
   // selected or continued here, so like archived work they never block creation:
   // a picker with nothing to pick would strand the request.
   if (present.length === 0) return null;
+  const labelCount = new Map<string, number>();
+  for (const { intent } of selectable) {
+    const label = intentDisplayLabel(intent);
+    labelCount.set(label, (labelCount.get(label) ?? 0) + 1);
+  }
+  const names = new Map<string, string>();
+  const routingItems: string[] = [];
+  const routingNames: string[] = [];
   const list = selectable.map(({ intent, state, selector }) => {
     let annotation = "";
     if (annotate) {
@@ -8924,9 +10216,14 @@ function unselectedRecords(
     // select_commands; the text shows it quoted, as data.
     const record = isSafeIntentRecordName(selector) ? `\`${selector}\`` : JSON.stringify(selector);
     const identity = label === selector ? record : `\`${label}\` (record: ${record})`;
+    const shared = (labelCount.get(label) ?? 0) > 1;
+    const named = label === selector || shared ? identity : `\`${label}\``;
+    names.set(selector, shared && label !== selector ? `${label} (record: ${selector})` : label);
+    routingNames.push(named);
+    routingItems.push(`${named}${annotation ? ` (${annotation})` : ""}`);
     return `${identity}${annotation ? ` (${annotation})` : ""}`;
   }).join(", ");
-  return { space, intents, presentCount: present.length, selectable, list };
+  return { space, intents, presentCount: present.length, selectable, list, routingList: routingItems.join(", "), routingNames, names };
 }
 
 // Which records the routing question listed: each selectable record's name and
@@ -8937,6 +10234,1625 @@ function unselectedRecordsDigest(selectable: UnselectedRecords["selectable"]): s
   return createHash("sha256")
     .update(selectable.map(({ intent, selector }) => `${selector}\n${intent.uuid ?? ""}`).join("\n"), "utf-8")
     .digest("hex");
+}
+
+// Teams building each Unit as work of their own: with no work of the person's
+// own here, what they can take or carry on, read from what this workspace
+// has (each home's plan, its claims as the home has them now, the builds
+// here). Taking one checks the home itself. When every Unit only waits, the
+// line says so and offers nothing, so no step of the home's own work runs in
+// this clone. Null when there is nothing to take, carry on or wait for, or the
+// person has other work here to pick up.
+// The State Version of the lead's work on disk here that a newer AI-DLC wrote,
+// for the two looks with nothing selected: they give its update offer
+// (newerWorkOffer), never its Units. Here, not in unitTakeAsk, whose other
+// callers frame what it returns as Units to take. Null when there is none.
+function newerTeamWorkHere(projectDir: string): string | null {
+  for (const home of homesOnDisk(projectDir)) {
+    const newer = newerStateVersion(home.state);
+    if (newer !== null) return newer;
+  }
+  return null;
+}
+
+// `theirAsk`: the person's own words over their finished build, answered where
+// the plans here offer nothing as their ask with --units is answered. `seen`
+// keeps the look for a later part of the same step.
+function unitTakeAsk(
+  projectDir: string, now = false, theirAsk = false, seen?: { looked?: ReturnType<typeof unitTakeLook> },
+): AskDirective | PrintDirective | null {
+  // Each home's claims once per chat unless `now`; while nothing is ready the
+  // person waits, so each look fetches them again.
+  let looked = unitTakeLook(projectDir, now);
+  if (looked.choices.length === 0 && looked.sentences.length > 0 && looked.stale) looked = unitTakeLook(projectDir, true);
+  if (seen !== undefined) seen.looked = looked;
+  const { sentences, choices, carryOn, homeHere } = looked;
+  const active = engineSelection(projectDir).space;
+  if (choices.length === 0 && sentences.length === 0) {
+    if (!theirAsk) return null;
+    // Their own ask, where the plans here offer nothing: every plan this
+    // workspace's repositories hold, read as their ask with --units reads them.
+    const all = unitTakeLook(projectDir, now, {});
+    if (all.choices.length > 0 || all.sentences.length > 0) return takeOfferOf(all);
+    const nothing = nothingToTakeOf(all);
+    if (nothing === null) return null;
+    sayOwnMergeOnce(projectDir);
+    return lineEndingTurn(nothing);
+  }
+  // Other work of the person's own here is theirs to pick up first.
+  const ownWork = workToPickUp(projectDir, active, null)?.filter(({ intent, state }) =>
+    !homeHere.some((home) => home.dirName === intent.dirName) && unitBuildOf(state) === null) ?? [];
+  if (ownWork.length > 0) return null;
+  // Only in the checkout that made the plan is carrying it on here, as the
+  // lead, offered. A teammate's clone, whatever its git name, never is.
+  const ledHere = homeHere.filter((home) => planMadeHere(projectDir, home.dirName!, active));
+  if (choices.length === 0) {
+    // Offered once in a chat.
+    return withCarryOn(lineEndingTurn(`${sentences.join(" ")} ${looked.nothingYet}`, offersOnce(projectDir, ledHere
+      .map((home) => {
+        const label = intentDisplayLabel(home);
+        return {
+          question: `Do you want me to carry on ${label} here, as the lead? I'd carry it on here, since you led it so far.`,
+          choices: [
+            { label: `Carry on ${label} here, as the lead`, command: selectCommands([home.dirName!])[0].command, recommended: true as const },
+            { label: "Not now" },
+          ],
+        };
+      }))), carryOn);
+  }
+  for (const home of ledHere) {
+    choices.push({
+      label: `Carry on ${intentDisplayLabel(home)} here, as the lead`,
+      detail: "Where its Units are taken from and come back to.",
+      command: selectCommands([home.dirName!])[0].command,
+    });
+  }
+  return {
+    kind: "ask",
+    ask_type: "unit-take",
+    response_route: "command",
+    question: `${sentences.join(" ")} Whichever you take becomes your team's own piece of work here, built from what the lead approved.`.trim(),
+    choices,
+    ...(carryOn.length > 0 ? { carry_on: carryOn } : {}),
+  };
+}
+
+// A step listing someone else's build as being built carries the command that
+// carries it on (carryOnNote names it for the agent), never as a choice.
+function withCarryOn(step: PrintDirective, carryOn: readonly CarryOnCommand[]): PrintDirective {
+  if (carryOn.length === 0) return step;
+  step.carry_on = [...carryOn];
+  step.board_note = [step.board_note, carryOnNote(carryOn).trim()].filter(Boolean).join(" ");
+  return step;
+}
+
+// The plan in the code repository at the address the person said
+// (--lead-address): the Units to take there, as the one take offer (unitTakeLook) says them, never
+// held back by other work of theirs here; in a clone of the lead's own
+// workspace, the offer as it is here. Null when there is nothing to offer and
+// the address was not read empty: the step goes on as a plain next.
+function leadAddressStep(projectDir: string, address: string, options: { theirWords?: true } = {}): Directive | null {
+  let looked: ReturnType<typeof unitTakeLook>;
+  try {
+    looked = unitTakeLook(projectDir, true, { address });
+  } catch (e) {
+    if (e instanceof GitWriteRefused) throw e;
+    return errorDirective(e instanceof Error ? e.message : String(e));
+  }
+  // The address said could not be read: git's own words, never that nothing is shared there.
+  if (looked.unreadAtAddress !== undefined) {
+    const unread = `${maskUserinfo(address)} could not be read: ${looked.unreadAtAddress ?? "it did not answer in time"}`;
+    // A sign-in git cannot ask for here: the way on is the agent's to put to the
+    // person in its own words, so it rides the step, under git's words.
+    const wayOn = signInWayOn(looked.unreadAtAddress, address, "try the address again");
+    if (wayOn === "") return errorDirective(unread);
+    const step = turnEndingPrint(`Say the line above.${wayOn}`);
+    step.narration = unread;
+    return step;
+  }
+  if (looked.choices.length === 0 && looked.sentences.length === 0) {
+    if ((looked.movedAtAddress ?? []).length > 0) return lineEndingTurn(looked.movedAtAddress!.join(" "));
+    const unreadable = looked.unreadableAtAddress ?? [];
+    const gone = looked.goneAtAddress ?? [];
+    if (unreadable.length > 0) return lineEndingTurn([...new Set(unreadable)].map(planUnreadableLine).join(" "));
+    if (looked.readAtAddress === 0 && gone.length > 0) return lineEndingTurn(gone.map(planGoneLine).join(" "));
+    const nothing = nothingToTakeLine(looked.passed.filter((entry) => sameGitAddress(entry.address, address)));
+    if (nothing !== null) return lineEndingTurn(nothing);
+    return looked.readAtAddress === 0 ? lineEndingTurn(`${maskUserinfo(address)} has no plan shared in it yet.`) : null;
+  }
+  const offer = takeOfferOf(looked);
+  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, `next --lead-address ${shellSingleQuote(address)}`, address) : offer;
+}
+
+// The person asked what they can take with no address (--units): the Units of
+// every plan this workspace's repositories and its said addresses hold, as the
+// one take offer says them. With none found, the ask for the address of the
+// repository the plan is shared in; where the plans read offer nothing, what
+// each is (closed, or every Unit done); null when a plan here is gone from where
+// it was shared (said once with the step), and the step goes on as a plain next.
+// `quiet`: a look nobody asked for, which says what the plans read hold (their
+// Units, or that nothing is ready to take yet) or nothing: null in place of the
+// ask, the nothing-to-take line, an error or a refused write.
+function unitsAskedStep(projectDir: string, options: { quiet?: true; theirWords?: true } = {}): Directive | null {
+  let looked: ReturnType<typeof unitTakeLook>;
+  try {
+    looked = unitTakeLook(projectDir, true, {});
+  } catch (e) {
+    if (options.quiet) return null;
+    if (e instanceof GitWriteRefused) throw e;
+    return errorDirective(e instanceof Error ? e.message : String(e));
+  }
+  if (looked.choices.length === 0 && looked.sentences.length === 0) {
+    if (looked.gone.length > 0 || options.quiet) return null;
+    const nothing = nothingToTakeLine(looked.passed);
+    if (nothing !== null) return lineEndingTurn(nothing);
+    return looked.passed.length > 0 ? null : lineEndingTurn(noPlanFoundAsk(looked.read ?? [], looked.unread ?? []));
+  }
+  const offer = takeOfferOf(looked);
+  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, "next --units") : offer;
+}
+
+// The person's own line a Units step runs for, as the prompt hook kept it and
+// no step has read it, while no work is selected here: read against the
+// offer's choices and kept, as first words are where the plan is known here.
+// `here` is the step that puts the offer itself, which finds the line read.
+// The offer as it is with no such line: no hook, a pick, a line that sets
+// something or names a plan, one read already, work selected, or a line
+// that is the `address` alone (their reply to the address question).
+function offerOnTheirWords(pd: string, offer: Directive, here: string, address?: string): Directive {
+  if (engineSessionId === undefined || isReadOnlyEngineProbe() || (offer.kind !== "ask" && offer.kind !== "print")) return offer;
+  if (loadStateFileIfPresent(pd) !== null) return offer;
+  const message = chatLatestMessage(pd, engineSessionId);
+  if (message === null || message.source !== "prompt" || message.words === null || message.cut === true) return offer;
+  const { scope, newIntent, skip, add, projectType } = message.route;
+  if (message.settings.length > 0 || scope !== null || newIntent || skip.length > 0 || add.length > 0 || projectType !== null) return offer;
+  if (lineHandedOut(pd, engineSessionId, message.id)) return offer;
+  if (address !== undefined && personsWordsText(message.words).trim() === address.trim()) return offer;
+  // Marked read before the words are kept, so a mark that cannot be written
+  // leaves no question behind and the offer is put, never this step again.
+  markLineHandedOut(pd, engineSessionId, message.id);
+  if (!lineHandedOut(pd, engineSessionId, message.id)) return offer;
+  const words = saveReadingQuestion(pd, personsWordsText(message.words), "", "routing", { space: engineSelection(pd).space, targets: [] });
+  return unitsWordsReplyDirective(words.id, offer, [], "", here);
+}
+
+// A teammate's clone with no work recorded in any space (made before the
+// lead's record reached its branch) whose own repository holds a plan shared
+// there, by one quiet look there, never on a read-only probe; asked once per
+// command. Its Units, as next --units offers them, are the bare step's, and
+// what first words handed to a plain step, or a plain line at the entry, are
+// read against.
+let planSharedHereSeen: { pd: string; shared: boolean } | null = null;
+function planSharedHere(pd: string): boolean {
+  if (planSharedHereSeen?.pd === pd) return planSharedHereSeen.shared;
+  const noWorkHere = listSpaces(pd).every(({ name }) => readIntentRegistry(pd, name).length === 0);
+  const shared = noWorkHere && !isReadOnlyEngineProbe() && planSharedAtHome(pd);
+  planSharedHereSeen = { pd, shared };
+  return shared;
+}
+function planSharedHereLook(pd: string): Directive | null {
+  return planSharedHere(pd) ? unitsAskedStep(pd, { quiet: true }) : null;
+}
+
+// The ask when the repositories this workspace has hold no plan: the reply is
+// the address of the one it is shared in (the agent passes it as --lead-address).
+function noPlanFoundAsk(read: string[], unread: Array<{ name: string; said: string | null }>): string {
+  const ask = "What is the address of the repository it is shared in?";
+  const names = (list: string[]): string => (list.length < 3 ? list.join(" and ") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`);
+  const notRead = unread.length === 0 ? "" :
+    `${names(unread.map((entry) => entry.name))} could not be read (${unread.map((entry) => entry.said ?? "it did not answer in time").join("; ")})`;
+  if (read.length === 0) return notRead === "" ? "What is the address of the repository the plan is shared in?" : `${notRead}. ${ask}`;
+  if (notRead !== "") return `I found no plan in ${names(read)}, and ${notRead}. ${ask}`;
+  return read.length === 1
+    ? `I found no plan in this workspace's repository. ${ask}`
+    : `I found no plan in this workspace's repositories (${read.join(", ")}). ${ask}`;
+}
+
+// A plan a look read that offers nothing here, as the person's own ask is answered.
+type PassedPlan = { label: string; repo: string; address: string; closed: boolean; finished: boolean };
+
+// The answer to the person's ask when the plans read offer nothing: what each
+// one is, closed or every Unit of it done. Null when none of them is either.
+function nothingToTakeLine(passed: readonly PassedPlan[]): string | null {
+  const facts = passed.flatMap((entry) => (entry.closed ? [`the plan of ${entry.label} in ${entry.repo} is closed`]
+    : entry.finished ? [`every Unit of ${entry.label} is done`] : []));
+  return facts.length === 0 ? null : `Nothing to take: ${facts.join("; ")}.`;
+}
+
+// nothingToTakeLine for a look whose plans offer nothing: no choice, no
+// sentence, and no plan gone from where it was shared (said with the step on its
+// own). Null otherwise.
+function nothingToTakeOf(looked: ReturnType<typeof unitTakeLook>): string | null {
+  return looked.choices.length === 0 && looked.sentences.length === 0 && looked.gone.length === 0
+    ? nothingToTakeLine(looked.passed) : null;
+}
+
+// The Unit of the person's own finished build selected here, once it is merged;
+// null otherwise, on a read-only probe, or with no chat.
+function ownMergedBuild(pd: string): string | null {
+  const { space, intent } = engineSelection(pd);
+  if (intent === null || engineSessionId === undefined || isReadOnlyEngineProbe()) return null;
+  const built = { space, dirName: intent };
+  const build = unitBuildOf(stateFileAsItIs(pd) ?? "");
+  if (build === null || buildIsMine(pd, built, buildClaimHere(pd, built)) !== true || pulledBuildStanding(pd, built) !== "merged") return null;
+  return build.unit;
+}
+
+// Their merge said once in the chat, since the first look on this computer said
+// it only in that look's own chat.
+function sayOwnMergeOnce(pd: string): void {
+  const unit = ownMergedBuild(pd);
+  if (unit !== null) sayWithStepOnce(pd, ownBuildMergedLine(unit));
+}
+
+// The end of the person's own finished build, merged, once the plans offer
+// nothing more (closed, or every Unit done), read first from the look this step
+// already made of the plans here (`looked`) and then, as their ask with --units
+// reads them, from every plan this workspace's repositories hold:
+// nothingToTakeLine for the step to say, with their merge said once in the chat.
+// Null otherwise; while the plans here still offer something, nothing more is read.
+function nothingLeftAfterMerge(pd: string, looked: ReturnType<typeof unitTakeLook> | undefined): string | null {
+  if (looked === undefined || nothingToTakeOf(looked) === null) return null;
+  const unit = ownMergedBuild(pd);
+  if (unit === null) return null;
+  let nothing: string | null;
+  try {
+    nothing = nothingToTakeOf(unitTakeLook(pd, false, {}));
+  } catch {
+    // A sweep that cannot read or write here says nothing more on this step.
+    return null;
+  }
+  if (nothing !== null) sayWithStepOnce(pd, ownBuildMergedLine(unit));
+  return nothing;
+}
+
+// The one take offer a look's Units make, or the line that nothing is ready.
+function takeOfferOf(looked: ReturnType<typeof unitTakeLook>): AskDirective | PrintDirective {
+  if (looked.choices.length === 0) return withCarryOn(lineEndingTurn(`${looked.sentences.join(" ")} ${looked.nothingYet}`), looked.carryOn);
+  return {
+    kind: "ask",
+    ask_type: "unit-take",
+    response_route: "command",
+    question: `${looked.sentences.join(" ")} Whichever you take becomes your team's own piece of work here, built from what the lead approved.`.trim(),
+    choices: looked.choices,
+    ...(looked.carryOn.length > 0 ? { carry_on: looked.carryOn } : {}),
+  };
+}
+
+// The records here a person may pick: the lead's work built by teams, in a
+// clone that did not make its plan (a teammate's), never is.
+function pickableHere(pd: string, here: NonNullable<ReturnType<typeof unselectedRecords>>): NonNullable<ReturnType<typeof unselectedRecords>>["selectable"] {
+  return here.selectable.filter(({ state, selector }) =>
+    !(isTeamUnitOwnership(state) && homeLocation(state) !== null && !planMadeHere(pd, selector, here.space)));
+}
+
+// Whether this checkout made the plan of a piece of work here: its plan's rows
+// are in this checkout's own audit shard, or, in a person's own worktree, its
+// main checkout's (planMadeElsewhere). The lead's own checkout, a copy of it, or
+// a person's own worktree of it is where the lead's work built by teams is
+// offered to carry on, or picked by words.
+function planMadeHere(projectDir: string, dirName: string, space: string): boolean {
+  return !planMadeElsewhere(projectDir, { intent: dirName, space });
+}
+
+// A Unit build's last hand on it, for the take menu: the Git Name its newest
+// audit row recorded (else who its claim says took it), whether that row is
+// this checkout's, and whether it waits for its merge: pushed, with no stage
+// started since (a redo after the push is building again).
+function buildLastWorked(
+  projectDir: string,
+  built: { space: string; dirName: string },
+  takenBy: unknown,
+): { by: string | null; here: boolean; awaitingMerge: boolean } {
+  let pushed = false;
+  try {
+    pushed = getField(readStateFile(projectDir, built.dirName, built.space), UNIT_PUSH_FIELD)?.trim() === "pushed";
+  } catch {
+    // An unreadable build reads as not pushed.
+  }
+  let rows: ReturnType<typeof readAuditShardEvents> = [];
+  try {
+    rows = sortAttemptEvents(readAuditShardEvents(projectDir, built.dirName, built.space));
+  } catch {
+    // No audit: nobody named.
+  }
+  // Who and where come from the same row, so a teammate who carried it on and
+  // has not decided anything yet is not named for the earlier hand's computer.
+  const named = rows.findLast((row) => auditBlockField(row.block, "Git Name"));
+  const last = named ?? rows.at(-1);
+  const pushedAt = rows.findLastIndex((row) => row.event === "UNIT_PUSHED");
+  const startedSince = pushedAt >= 0 && rows.slice(pushedAt + 1).some((row) => row.event === "STAGE_STARTED");
+  return {
+    by: named !== undefined ? auditBlockField(named.block, "Git Name") : typeof takenBy === "string" && takenBy.trim() !== "" ? takenBy.trim() : null,
+    here: last !== undefined && basename(last.shard) === auditShardName(projectDir),
+    awaitingMerge: pushed && !startedSince,
+  };
+}
+
+// Whose a build is, the one rule the take question's 'your build' and status
+// read: its claim while taken (claimIsMine), else the newest Git Name on its
+// own rows (buildLastWorked); null when neither is on the record.
+export function buildIsMine(
+  projectDir: string,
+  built: { space: string; dirName: string },
+  claim: UnitClaimView | null | undefined,
+  lastBy?: string | null,
+): boolean | null {
+  if (claim?.status === "claimed") return claimIsMine(projectDir, claim);
+  const by = lastBy !== undefined ? lastBy : buildLastWorked(projectDir, built, undefined).by;
+  return by === null ? null : by === gitUserName(projectDir);
+}
+
+// Where a teammate's build stands, the take question's one owner of it: from
+// the build's own record and its claim as this clone last fetched it, merged
+// once the lead recorded it or every repo has it now (teamMergeSeen); 'pushed'
+// alone when its repos cannot be read here.
+type BuildStanding =
+  | { kind: "building" | "waiting" | "merged" | "pushed" }
+  | { kind: "turned-down"; down: { repo: string; from?: string } };
+
+function buildStanding(
+  projectDir: string,
+  built: { space: string; dirName: string },
+  claim: UnitClaimView | null | undefined,
+  worked = buildLastWorked(projectDir, built, claim?.status === "claimed" ? claim.payload.taken_by : undefined),
+): BuildStanding {
+  const live = claim?.status === "claimed" ? claim : undefined;
+  if (live?.payload.turned_down) return { kind: "turned-down", down: live.payload.turned_down };
+  if (live?.payload.done === true) return { kind: "merged" };
+  if (!worked.awaitingMerge) return { kind: "building" };
+  const seen = live === undefined ? null : teamMergeSeen(projectDir, live.payload);
+  return { kind: seen === true ? "merged" : seen === false ? "waiting" : "pushed" };
+}
+
+// A build a pull brought, in those words for status's 'From others' line; null
+// for a record that is not a build, or one that cannot be read.
+export function pulledBuildStanding(projectDir: string, built: { space: string; dirName: string }): string | null {
+  try {
+    if (unitBuildOf(readStateFile(projectDir, built.dirName, built.space)) === null) return null;
+    const standing = buildStanding(projectDir, built, buildClaimHere(projectDir, built));
+    return standing.kind === "turned-down" ? turnedDownWords(standing.down, "the lead's")
+      : standing.kind === "waiting" ? "pushed, waiting for its merge" : standing.kind;
+  } catch {
+    return null;
+  }
+}
+
+// The person's own finished builds of the plan the build in hand is of, each
+// with where it stands in those words, for status's 'Yours' line: the build in
+// hand too once it is finished, so where its merge stands is read and not
+// recalled; null when the work in hand is not a build or there are none. One
+// still running is Also open's.
+export function ownOtherBuilds(projectDir: string, inHand: { space: string; dirName: string }, stateContent: string): string | null {
+  const build = unitBuildOf(stateContent);
+  if (build === null || build.homeWork === "") return null;
+  const labels = unitBuildsHere(projectDir, (other, state) =>
+    other.homeWork === build.homeWork && getField(state, "Status")?.trim() === "Completed")
+    .filter((other) => {
+      try {
+        return buildIsMine(projectDir, other, buildClaimHere(projectDir, other)) === true;
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => Number(b.space === inHand.space && b.dirName === inHand.dirName) - Number(a.space === inHand.space && a.dirName === inHand.dirName))
+    .map((other) => {
+      const where = pulledBuildStanding(projectDir, other);
+      return where === null ? other.build.unit : `${other.build.unit} (${where})`;
+    });
+  return labels.length === 0 ? null : labels.join(", ");
+}
+
+// Other work here that is not this person's to switch to: another person's
+// build a pull brought (buildIsMine), or, in a teammate's clone, the lead's
+// plan (planMadeElsewhere on its own rows). Solo work is never read this way.
+export function workOfAnother(projectDir: string, run: { space: string; dirName: string }): boolean {
+  try {
+    const state = readStateFile(projectDir, run.dirName, run.space);
+    if (unitBuildOf(state) !== null) return buildIsMine(projectDir, run, buildClaimHere(projectDir, run)) === false;
+    return isTeamUnitOwnership(state) && planMadeElsewhere(projectDir, { intent: run.dirName, space: run.space });
+  } catch {
+    return false;
+  }
+}
+
+// The lead's work teams build that a look lists: each a plan as this
+// workspace's copy holds it, looked at again first (once per chat, or now when
+// the person asked: `refreshed`), and whether the lead's work is on disk here
+// (the lead's own checkout, or a clone of a workspace several teams share).
+type LookedHome = {
+  intent: IntentInfo;
+  space: string;
+  snapshot: PlanSnapshot;
+  onDisk: boolean;
+  refreshed?: { fetched: boolean; unreached: Array<{ repo: string; address: string; said: string }> };
+};
+
+// What a look read beyond the plans it offers: the repositories the person's
+// ask read and could not read (for the ask when none holds a plan), the plans
+// at the address said that are gone from there or do not read, and the plans of
+// work here whose copy does not read.
+type LookedBeyond = {
+  read?: string[]; unread?: Array<{ name: string; said: string | null }>;
+  goneAtAddress?: PlanJson[]; unreadableAtAddress?: string[]; unreadable: string[];
+  // Plans whose repository did not answer at this look, as the plan names them (or as recorded, with no copy here),
+  // and whether that repository holds records of the plan's Units too.
+  unreached: Array<{ repo: string; label: string; said: string | null; records?: true }>;
+  // Repositories holding records only that did not answer, with git's words for the first.
+  recordsUnreached: Array<{ repos: string[]; said: string }>;
+  // Plans gone from their repository, with whether a build of that work is here.
+  gone: Array<{ plan: PlanJson; built: boolean }>;
+  // What a moved plan's look says, where no build here was told of it; and at the address said, a move that
+  // could not be followed, which ends that step.
+  moved: string[]; movedAtAddress?: string[];
+};
+
+// The lead's team work on disk here, by its state: read for the update offer
+// and for where its plan is, never for its Units.
+function homesOnDisk(projectDir: string): Array<{ intent: IntentInfo; space: string; state: string }> {
+  const homes: Array<{ intent: IntentInfo; space: string; state: string }> = [];
+  for (const { name: space } of listSpaces(projectDir)) {
+    for (const intent of listIntents(projectDir, space)) {
+      if (!intent.dirName || !intent.uuid) continue;
+      try {
+        const state = readStateFile(projectDir, intent.dirName, space);
+        if (!isTeamUnitOwnership(state) || homeLocation(state) === null) continue;
+        homes.push({ intent, space, state });
+      } catch {
+        // A record that does not read is no home.
+      }
+    }
+  }
+  return homes;
+}
+
+// The plan's end each lead work here is owed (planEndNow), at a step of any
+// chat: what was written, said once with the step; a change on that plan this
+// checkout did not write, asked about once per tip, before the step, in the
+// question's own words, which name the work. Once is by its mark alone: the
+// work may not be the one whose trail this chat writes, so no answer of the
+// person's is read for it. Asked, it is the board's offer of it put in that
+// chat. Asked before, or with nobody to answer (an unattended run), the work
+// this chat is on says it waits, once, as its board does.
+function planEndsOwed(pd: string): AskDirective | null {
+  if (isReadOnlyEngineProbe()) return null;
+  for (const { intent, space } of homesOnDisk(pd)) {
+    const work = { space, dirName: intent.dirName!, uuid: intent.uuid };
+    const end = planEndNow(pd, work);
+    if (end !== null && "line" in end) sayWithStepOnce(pd, end.line);
+    // A closed plan still on its branch: asked once whether to take the branch down.
+    const down = end === null || !("change" in end) ? planTakeDownAsk(pd, work) : null;
+    if (down !== null) return { kind: "ask", ask_type: "lead-plan-change", response_route: "command", question: down.question, choices: down.choices };
+    if (end === null || !("change" in end)) continue;
+    const change = end.change;
+    const asked = process.env.AIDLC_UNATTENDED !== "1" && withWorkPinned({ space, intent: intent.dirName! }, () => {
+      const name = planMark("asked", change.tip);
+      if (engineAskMark(pd, name) !== null) return false;
+      noteEngineAskMark(pd, name);
+      return true;
+    });
+    if (!asked) {
+      const here = engineSelection(pd);
+      if (here.intent === intent.dirName && here.space === space) sayWithStepOnce(pd, planChangeWaitsLine(change));
+      continue;
+    }
+    offersOnce(pd, [planChangeOffer(change)]);
+    return planChangeAsk(change);
+  }
+  return null;
+}
+
+// What the home said about this checkout's Unit build, each note said once with the step.
+function sayBuildNotes(pd: string, state: string | null): void {
+  for (const note of state ? buildClaimNotes(pd, state, engineSessionId) : []) {
+    if (typeof note === "string") sayWithStepOnce(pd, note);
+    // Kept for the reply the person reads, where the chat can keep it; else with this step.
+    else if (note.reply === true && keptForReply(pd, [note.line]).length === 0) continue;
+    else sayWithStepOnce(pd, note.line, note.once);
+  }
+}
+
+// The plans a look reads: the lead's team work on disk here, each Unit build's
+// here, and each address the person said; on the person's words (`asked`,
+// with `address` when they said one) every plan in the repositories this
+// workspace has, too. Each plan's claims and its copy are looked at once per
+// chat, or now.
+function plansLooked(projectDir: string, now: boolean, asked?: { address?: string }): {
+  homes: LookedHome[]; readAtAddress: number | null; unreadAtAddress?: string | null;
+} & LookedBeyond {
+  const beyond: LookedBeyond = { unreadable: [], unreached: [], recordsUnreached: [], gone: [], moved: [] };
+  const built = new Set<string>();
+  const places = new Map<string, { place: PlanPlace; onDisk: { dirName: string; space: string } | null }>();
+  for (const { intent, space, state } of homesOnDisk(projectDir)) {
+    const place = planPlace(projectDir, state, { dirName: intent.dirName!, space });
+    if (place !== null) places.set(place.uuid, { place, onDisk: { dirName: intent.dirName!, space } });
+  }
+  for (const { name: space } of listSpaces(projectDir)) {
+    for (const intent of listIntents(projectDir, space)) {
+      if (!intent.dirName) continue;
+      let state: string;
+      try {
+        state = readStateFile(projectDir, intent.dirName, space);
+      } catch {
+        continue;
+      }
+      const build = unitBuildOf(state);
+      if (build !== null) built.add(build.homeWork);
+      if (build === null || places.has(build.homeWork)) continue;
+      const place = planPlace(projectDir, state);
+      if (place !== null) places.set(place.uuid, { place, onDisk: null });
+    }
+  }
+  let readAtAddress: number | null = null;
+  let unreadAtAddress: string | null | undefined;
+  let movedHere = false;
+  if (asked !== undefined && !isReadOnlyEngineProbe()) {
+    const found = lookForPlans(projectDir, asked.address);
+    if (found.refused !== undefined) throw new GitWriteRefused(found.refused);
+    unreadAtAddress = found.saidUnread;
+    beyond.read = found.read;
+    beyond.unread = found.unread.map(({ name, said }) => ({ name, said }));
+    if (asked.address !== undefined) {
+      const there = found.plans.filter((read) => sameGitAddress(read.kind === "read" ? read.plan.place.address : read.place.address, asked.address!));
+      readAtAddress = there.length;
+      beyond.goneAtAddress = found.saidGone ?? [];
+      beyond.unreadableAtAddress = there.flatMap((read) => (read.kind === "unreadable" ? [read.place.repo] : []));
+      if (there.some((read) => read.kind === "read")) keepSaidPlan(projectDir, asked.address);
+    }
+    for (const { from, built: told, held, follow } of found.moved) {
+      const atAddress = asked.address !== undefined && sameGitAddress(from, asked.address);
+      if (follow.kind === "followed") {
+        keepSaidPlan(projectDir, follow.address);
+        if (atAddress) readAtAddress = (readAtAddress ?? 0) + 1;
+      }
+      if (told) continue;
+      if (atAddress && follow.kind !== "followed") beyond.movedAtAddress = [...(beyond.movedAtAddress ?? []), planMovedLine(follow, "look")];
+      else if (atAddress || !held) beyond.moved.push(planMovedLine(follow, "look"));
+    }
+    // The works whose place is one the sweep found, not the lead's work or a build here.
+    const swept = new Set<string>();
+    for (const read of found.plans) {
+      if (read.kind !== "read") continue;
+      const uuid = read.plan.place.uuid;
+      const kept = places.get(uuid);
+      if (kept === undefined) {
+        places.set(uuid, { place: read.plan.place, onDisk: null });
+        swept.add(uuid);
+        continue;
+      }
+      // A build whose copy is a pointer it could not follow reads the plan where it was found now (the person's own
+      // spelling of the new address, say), the same work by the one reader.
+      if (planAtCopy(projectDir, kept.place.copy).kind === "moved") {
+        if (followBuildsTo(projectDir, read.plan, kept.place.address)) {
+          places.set(uuid, { place: read.plan.place, onDisk: kept.onDisk });
+          movedHere = true;
+        }
+        continue;
+      }
+      // The lead's own work here moves with the lead's own share.
+      if (kept.onDisk !== null) continue;
+      const was = planAt(projectDir, kept.place);
+      const against = was.kind === "read" ? planAgainst(projectDir, read.plan, was.plan) : null;
+      if (against === null) continue;
+      // Of two plans the sweep found, the later is the plan; a build here reads it only at the address said now, a plan
+      // parted from its own too.
+      const saidHere = asked.address !== undefined && sameGitAddress(read.plan.place.address, asked.address);
+      if (against === "holds" && swept.has(uuid)) places.set(uuid, { place: read.plan.place, onDisk: null });
+      else if (saidHere && followBuildsTo(projectDir, read.plan, kept.place.address, against === "parted")) {
+        places.set(uuid, { place: read.plan.place, onDisk: null });
+        movedHere = true;
+      }
+    }
+  }
+  const homes: LookedHome[] = [];
+  for (const { place: listed, onDisk } of places.values()) {
+    let place = listed;
+    let refreshed: LookedHome["refreshed"];
+    if (!isReadOnlyEngineProbe()) {
+      const looked = refreshHomeClaims(projectDir, { home: { id8: place.id8, location: place.address }, sessionId: engineSessionId, now });
+      refreshed = { fetched: looked.fetched, unreached: looked.unreached };
+      if (looked.followed !== undefined) place = { ...place, address: looked.followed, copy: copyOf(looked.followed, place.ref) };
+      // A plan gone from its repository: none of its Units is offered from the copy kept here.
+      if (looked.planGone) {
+        const kept = planAt(projectDir, place);
+        if (kept.kind === "read") beyond.gone.push({ plan: kept.plan.plan, built: built.has(place.uuid) });
+        continue;
+      }
+    }
+    // A plan that moved, at a look of the chat that fetched nothing: read where
+    // its note says it went, from the copy the chat's first look fetched there,
+    // as that look followed it. Not read there, none of its Units is offered.
+    const atCopy = planAtCopy(projectDir, place.copy);
+    if (atCopy.kind === "moved") {
+      const went = atCopy.pointer.moved_to.address;
+      if (planAtCopy(projectDir, copyOf(went, place.ref)).kind !== "read") continue;
+      place = { ...place, address: went, copy: copyOf(went, place.ref) };
+    }
+    const read = planAt(projectDir, place);
+    const unread = refreshed?.unreached ?? [];
+    const atPlan = (entry: { address: string }): boolean => sameGitAddress(entry.address, place.address);
+    const planUnread = unread.find(atPlan);
+    if (planUnread !== undefined) {
+      const named = read.kind === "read" ? read.plan.plan : null;
+      beyond.unreached.push({
+        repo: named?.plan_repo.name ?? place.repo, label: named?.work.label || place.work, said: planUnread.said,
+        ...(named?.units.some((unit) => unit.record === named.plan_repo.name) ? { records: true as const } : {}),
+      });
+    }
+    const others = unread.filter((entry) => !atPlan(entry));
+    if (others.length > 0) beyond.recordsUnreached.push({ repos: [...new Set(others.map((entry) => entry.repo))], said: others[0].said });
+    if (read.kind === "unreadable" && onDisk === null && textAt(projectDir, place.copy, "plan.json") !== null) beyond.unreadable.push(place.repo);
+    if (read.kind !== "read") continue;
+    const plan = read.plan.plan;
+    homes.push({
+      intent: { uuid: plan.work.id, slug: plan.work.label, status: "active", dirName: onDisk?.dirName ?? null, active: false },
+      space: onDisk?.space ?? plan.work.space, snapshot: read.plan, onDisk: onDisk !== null, refreshed,
+    });
+  }
+  // A build this look moved reads its new place's news in the same step, its take recorded there, before who has taken
+  // what is read from the homes.
+  if (movedHere) sayBuildNotes(projectDir, loadStateFileIfPresent(projectDir));
+  return { homes, readAtAddress, ...(unreadAtAddress !== undefined ? { unreadAtAddress } : {}), ...beyond };
+}
+
+// Names in prose with "and" or "or" ("A, B or C"), with a comma before the
+// last word where the items carry words of their own ("A, or B (...)").
+function inProse(items: readonly string[], word: "and" | "or", comma = false): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")}${comma ? "," : ""} ${word} ${items.at(-1)}`;
+}
+
+// One set of Units a waiting Unit waits for, as the take look reads it, with the words for each part of it.
+type WaitSet = { on: string[]; words: Array<{ on: string[]; verb: string }> };
+
+// What frees a waiting Unit soonest, part by part: the Units the lead's project builds, the walking skeleton
+// among them, are in the branch the plan names for them; the others are pushed where that then opens an early
+// start, else merged, and named not at all where they are pushed already. Where the plan names no branch for the
+// lead's, or several, the whole set is said as merged.
+function waitWords(plan: PlanJson, on: string[], claimOf: (unit: string) => UnitClaimView | undefined, skeleton: string | null): WaitSet {
+  const leads = on.filter((dep) => dep === skeleton || takenByLeadsProject(claimOf(dep)));
+  const branch = leads.length === 0 ? null : unitBranchOnPlan(plan, leads);
+  if (branch === null) return { on, words: [{ on, verb: "merged" }] };
+  const rest = on.filter((dep) => !leads.includes(dep));
+  const early = startsEarlyOnce(rest, claimOf, skeleton);
+  const pushed = rest.every((dep) => claimOf(dep)?.payload.result !== undefined);
+  return {
+    on,
+    words: [{ on: leads, verb: `in ${branch}` },
+      ...(rest.length === 0 || pushed ? [] : [early !== null ? { on: early, verb: "pushed" } : { on: rest, verb: "merged" }])],
+  };
+}
+
+// The end of "ask me again once ..." where nothing can start early, one waiting Unit's set or another's: "refunds
+// is in main and checkout-ui is pushed", "refunds is in main or ledger is merged"; sets of one Unit that all take
+// the same word keep the short form ("refunds or ledger is merged").
+function untilDone(alternatives: WaitSet[], once: (alternatives: string[][], verb: string) => string): string {
+  const verbs = new Set(alternatives.flatMap(({ words }) => words.map(({ verb }) => verb)));
+  if (verbs.size === 1 && alternatives.every(({ words }) => words.length === 1)) {
+    return once(alternatives.map(({ words }) => words[0].on), [...verbs][0]);
+  }
+  return inProse(alternatives.map(({ words }) =>
+    words.map(({ on, verb }) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`).join(" and ")), "or");
+}
+
+// A Unit someone is building, as a teammate's look says it. A Unit the lead's project builds (leadsBranch set) is
+// the lead's, done once it is in the branch the plan names for it, which is left out where it names none.
+function buildingSaid(who: string, unit: string, inSpace: string, where: string, leadsBranch?: string | null): string {
+  if (leadsBranch === undefined) return `${who} is building ${unit}${inSpace}${where}.`;
+  return `${who} builds ${unit}${inSpace}${leadsBranch === null ? "" : `; it's done once it's in ${leadsBranch}`}.`;
+}
+
+function unitTakeLook(
+  projectDir: string,
+  now: boolean,
+  // The person asked about Units now (--units), or said the plan's repository's address (--lead-address).
+  asked?: { address?: string },
+): {
+  sentences: string[]; nothingYet: string; choices: AskChoice[]; carryOn: CarryOnCommand[]; homeHere: IntentInfo[]; stale: boolean;
+  readAtAddress: number | null;
+  // The plans read that offer nothing here: each closed, or with every Unit of it done.
+  passed: PassedPlan[];
+  unreadAtAddress?: string | null;
+} & LookedBeyond {
+  const active = engineSelection(projectDir).space;
+  const unitTool = aidlcToolInvocation("unit");
+  const sentences: string[] = [];
+  const choices: AskChoice[] = [];
+  // Someone else's build the look lists as being built: never a choice, and
+  // carried on by its take command when the person's words ask for it.
+  const carryOn: CarryOnCommand[] = [];
+  const homeHere: IntentInfo[] = [];
+  // A home whose claims this look did not fetch (fetched earlier in the chat).
+  let stale = false;
+  const passed: PassedPlan[] = [];
+  // The Units waiting, what each waits for, and what each that can start early waits to be pushed. Each set
+  // carries its own words, read where its plan and claims are (waitWords).
+  const waits = { units: new Set<string>(), sets: [] as WaitSet[], early: [] as string[][] };
+  const looked = plansLooked(projectDir, now, asked);
+  // A build's plan that does not read, or whose repository did not answer: said once, and the rest offered.
+  for (const repo of new Set(looked.unreadable)) sayWithStepOnce(projectDir, planUnreadableLine(repo));
+  for (const line of looked.moved) sayWithStepOnce(projectDir, line);
+  for (const { plan, built } of looked.gone) {
+    sayWithStepOnce(projectDir, built
+      ? `${planGoneLine(plan)} This build carries on from the copy here; no other Unit of it can be taken while it is gone.`
+      : planGoneLine(plan));
+  }
+  for (const { repo, label, said, records } of looked.unreached) {
+    sayWithStepOnce(projectDir, `${repo} could not be read just now (${said ?? "it did not answer in time"}), so what is ready to take in ${label}` +
+      `${records ? ", and who has taken what," : ""} may be behind.`);
+  }
+  for (const { repos, said } of looked.recordsUnreached) {
+    sayWithStepOnce(projectDir, `${namesInProse(repos)} could not be read just now (${said}), so who has taken what there may be behind.`);
+  }
+  for (const { intent, space, snapshot, onDisk, refreshed } of looked.homes) {
+    if (!intent.uuid) continue;
+    const plan = snapshot.plan;
+    if (refreshed !== undefined && !refreshed.fetched && refreshed.unreached.length === 0) stale = true;
+    // A plan or a record copy here that does not read leaves that work out of the look, never the step.
+    let opening: ReturnType<typeof buildOutOpening>;
+    let overview: ReturnType<typeof planClaimOverview>;
+    let done: ReadonlySet<string>;
+    try {
+      // A Unit a team's own git reads merged opens the Units waiting on it
+      // here, and is still listed as merged until the plan says it is done.
+      const seen = mergesSeenHere(projectDir, plan, planClaimOverview(projectDir, plan).claims);
+      opening = buildOutOpening(plan, seen);
+      overview = planClaimOverview(projectDir, plan, seen);
+      done = buildOutOpening(plan).completed;
+    } catch {
+      continue;
+    }
+    if (onDisk && space === active) homeHere.push(intent);
+    // A closed plan offers none of its Units and is passed by with nothing said; a build of the person's own stays theirs.
+    const closed = plan.closed !== undefined;
+    const choicesBefore = choices.length;
+    const take = `${unitTool} take %s ${planTakeWords(snapshot.place.id8, snapshot.place.address)}`;
+    const likely = new Map(plan.units.map((unit) => [unit.name, [...unit.repos]]));
+    // One start per Unit: its build goes in the space the person is in.
+    const start = (unit: string, label: string, detail: string, extra = ""): AskChoice[] =>
+      [{ label, detail, command: `${take.replace("%s", shellArg(unit))}${extra}` }];
+    // The lead's project has rules of its own: the choice of following them
+    // too (read-only, the team's own on top) or the team's own rules only is
+    // the person's, in the one question (Arden's call). Each start appears
+    // once and follows them too, the recommended way, its detail naming
+    // them; one more row takes a Unit under the team's own rules only, naming
+    // the Unit when one start is offered, else asking which.
+    // Their practices (memory/team.md) come with them, named as such.
+    const lead = leadRules(projectDir, space, (rel) => snapshot.text(rel), (file) => `rules/${file}`);
+    // A build in the lead's own space follows the lead's rules as its own: no
+    // choice to put. A heading both files have (Code Style, say) is named once.
+    const names = onDisk && active === space ? [] : [...new Set([...lead.practices, ...lead.project])];
+    const brings = lead.practices.length === 0 ? "project rules" : lead.project.length === 0 ? "practices" : "practices and project rules";
+    const ownRules: AskChoice[] = [];
+    // A start that can only begin early carries --early, which a Unit ready
+    // to start reads as nothing, so the one own-rules row starts either.
+    let ownEarly = false;
+    const withRules = (offered: AskChoice[], early = false): AskChoice[] => {
+      // In the lead's own space the take reads the flag as nothing (takeUnit);
+      // a start sent from there to a space of the team's follows them too.
+      if (names.length === 0) return lead.paths.length === 0 ? offered : offered.map((choice) => ({ ...choice, command: `${choice.command} --lead-rules` }));
+      ownRules.push(...offered);
+      ownEarly ||= early;
+      return offered.map((choice) => ({
+        label: choice.label,
+        detail: `${choice.detail} Built with the lead's ${brings} (${names.join(", ")}) as they are, and your team's own rules too.`,
+        command: `${choice.command} --lead-rules`,
+      }));
+    };
+    // The walking skeleton, while the home builds it, is the home's: every
+    // other Unit waits on it.
+    const skeleton = plan.skeleton !== null && !opening.completed.has(plan.skeleton) ? plan.skeleton : null;
+    const ready: Array<{ unit: string; likely: string[] }> = [];
+    const waiting: Array<{ unit: string; on: string[] }> = [];
+    // Each a sentence of its own: who builds it, and where it stands.
+    const building: string[] = [];
+    const merged: string[] = [];
+    // A pushed build as the one merge reading has it (teamMergeSeen): merged, waiting for its merge, or,
+    // where this clone cannot read the merge (null), pushed and no more.
+    const pushedSaid = (unit: string, who: string, inSpace: string, isMerged: boolean | null): void => {
+      const pushed = `${who} built ${unit}${inSpace} and has pushed it`;
+      if (isMerged === true) merged.push(`${unit} is merged (${who} built it${inSpace}).`);
+      else building.push(isMerged === false ? `${pushed}; it is waiting to be merged.` : `${pushed}.`);
+    };
+    // Each Unit that waits on Units others build, with those not pushed yet (startsEarlyOnce).
+    const earlyOnce: Array<{ unit: string; on: string[] }> = [];
+    for (const unit of opening.units) {
+      const claim = overview.claims.get(unit);
+      // Done on its claim is the lead's project's word, before its Unit Progress here says so.
+      if (done.has(unit) || unit === skeleton || claim?.payload.done === true) continue;
+      const built = findUnitBuild(projectDir, intent.uuid, unit);
+      if (built !== null) {
+        // Carry on is offered for the person's own take, on any computer;
+        // another's build is said, with who builds it and where, and carried
+        // on when the person asks for it. A pushed one waits for its merge.
+        // Who and whose from its claim while it is taken; a claim given back
+        // or freed names nobody, so the build's own last hand does.
+        const live = claim?.status === "claimed" ? claim : undefined;
+        const worked = buildLastWorked(projectDir, built, live?.payload.taken_by);
+        const who = live !== undefined ? builderOf(live) : worked.by ?? "a teammate";
+        const where = spaceWords(built.space, true);
+        const inSpace = spaceWords(built.space);
+        const standing = buildStanding(projectDir, built, live, worked);
+        const sentBack = standing.kind === "turned-down" ? turnedDownStatus(standing.down, `${who}${where}`, "the lead's") : null;
+        const mine = buildIsMine(projectDir, built, live, worked.by) === true;
+        if (standing.kind !== "building" && standing.kind !== "turned-down") {
+          // Merged in every repo by the lead's own rule, read here and never written (teamMergeSeen).
+          pushedSaid(unit, who, inSpace, standing.kind === "merged" ? true : standing.kind === "waiting" ? false : null);
+          continue;
+        }
+        if (!mine) {
+          if (closed) continue;
+          building.push(standing.kind === "turned-down"
+            ? `${unit} was ${turnedDownWords(standing.down, "the lead's")} and is back with ${who}${inSpace}.`
+            : buildingSaid(who, unit, inSpace, worked.here ? " on this computer" : " on another computer",
+              takenByLeadsProject(live) ? unitBranchOnPlan(plan, [unit]) : undefined));
+          carryOn.push({ unit, command: take.replace("%s", shellArg(unit)) });
+          continue;
+        }
+        choices.push({
+          label: `Carry on ${unit}`,
+          detail: `Your build of it${spaceWords(built.space)}, ${worked.here ? "on this computer" : "from another computer"}${sentBack === null ? "" : `; ${sentBack}`}.`,
+          command: take.replace("%s", shellArg(unit)),
+        });
+        continue;
+      }
+      if (claim?.status === "claimed") {
+        // A pushed build is said from any branch of the clone, as one built here is (buildStanding), and is
+        // the person's to carry on again only once the lead turned it down.
+        const onBranch = claim.payload.result === undefined || claim.payload.turned_down !== undefined
+          ? ownBuildBranch(projectDir, intent.uuid, claim) : null;
+        if (onBranch !== null) {
+          choices.push({ label: `Carry on ${unit}`, detail: `Your build of it, on branch ${onBranch}; I switch you there.`, command: take.replace("%s", shellArg(unit)) });
+        } else {
+          // A push, the person's own or someone else's, read from this clone as far as it can read the merge.
+          if (claim.payload.result === undefined) {
+            building.push(buildingSaid(builderOf(claim), unit, spaceWords(claim.owner), "",
+              takenByLeadsProject(claim) ? unitBranchOnPlan(plan, [unit]) : undefined));
+          }
+          else pushedSaid(unit, builderOf(claim), spaceWords(claim.owner), teamMergeSeen(projectDir, claim.payload));
+        }
+        continue;
+      }
+      if (closed) continue;
+      const pulls = ((plan.units.find((entry) => entry.name === unit)?.word ?? {}) as { pull_requests?: Array<{ repo: string; number: number }> })
+        .pull_requests ?? [];
+      if (pulls.length > 0) {
+        building.push(`${unit} is being built as ${namedBuildWords(pulls).replace(/^its build is /, "")}.`);
+        continue;
+      }
+      const blockers = [...new Set((opening.blockers.get(unit) ?? [])
+        .map((dep) => (dep === "walking-skeleton" ? skeleton ?? dep : dep))
+        .filter((dep) => overview.claims.get(dep)?.payload.done !== true))];
+      if (blockers.length > 0) {
+        waiting.push({ unit, on: blockers });
+        // Every Unit it waits on is pushed: it can start early on their branches.
+        if (blockers.every((dep) => overview.claims.get(dep)?.payload.result !== undefined)) {
+          choices.push(...withRules(start(
+            unit,
+            `Start ${unit} early`,
+            `Built on ${namesInProse(blockers.map((dep) => `${dep}'s`))} pushed ` +
+              `${blockers.length === 1 ? "branch, which may still change before it is merged" : "branches, which may still change before they are merged"}.`,
+            " --early",
+          ), true));
+        } else {
+          const once = startsEarlyOnce(blockers, (dep) => overview.claims.get(dep), skeleton);
+          if (once !== null) earlyOnce.push({ unit, on: once });
+        }
+        continue;
+      }
+      ready.push({ unit, likely: likely.get(unit) ?? [] });
+      choices.push(...withRules(start(unit, `Start ${unit}`, "Nobody has taken it yet.")));
+    }
+    if (ownRules.length === 1) {
+      choices.push({ ...ownRules[0], label: `${ownRules[0].label} under your team's own rules only` });
+    } else if (ownRules.length > 1) {
+      const early = ownEarly;
+      choices.push({
+        label: "Start one under your team's own rules only",
+        detail: `Without the lead's ${brings}. I'll ask which Unit, then start it that way` +
+          `${early ? ", early where it waits on a pushed Unit" : ""}.`,
+        command: `${take.replace("%s", "'<the Unit>'")}${early ? " --early" : ""}`,
+      });
+    }
+    const label = intentDisplayLabel(intent);
+    const change = planLastChange(projectDir, snapshot.oid);
+    // Where this plan starts nothing now: when each Unit waiting on others' builds can start early.
+    const onBlockers = new Map<string, { units: string[]; on: string[] }>();
+    for (const { unit, on } of earlyOnce) onBlockers.set(on.join("\n"), { units: [...(onBlockers.get(on.join("\n"))?.units ?? []), unit], on });
+    const when = choices.length > choicesBefore ? ""
+      : [...onBlockers.values()].map(({ units, on }) => ` ${namesInProse(units)} ${startsEarlyOnceWords(on)}.`).join("");
+    // What nothing ready to take waits for, read across the plans looked at.
+    for (const { unit, on } of waiting) {
+      waits.units.add(unit);
+      waits.sets.push(waitWords(plan, on, (dep) => overview.claims.get(dep), skeleton));
+    }
+    if (when !== "") for (const { on } of onBlockers.values()) waits.early.push(on);
+    if (closed || (ready.length === 0 && waiting.length === 0 && building.length === 0 && merged.length === 0)) {
+      if (choices.length === choicesBefore) {
+        passed.push({ label, repo: plan.plan_repo.name, address: snapshot.place.address, closed, finished: plan.units.every((unit) => done.has(unit.name)) });
+      }
+    } else {
+      const readyWords = ready.map(({ unit, likely }) => (likely.length === 0 ? unit : `${unit} (its code probably goes in ${namesInProse(likely)})`));
+      sentences.push([
+        `The lead's plan for ${label} is in ${plan.plan_repo.name}${change === null ? "" : ` (${change.name} last changed it on ${change.day})`}.`,
+        ...(skeleton !== null ? [`The lead builds ${skeleton} first; every other Unit waits for it.`] : []),
+        ...(ready.length > 0 ? [`You can start ${inProse(readyWords, "or", ready.some(({ likely }) => likely.length > 0))}.`] : []),
+        ...(waiting.length > 0
+          ? [`${inProse(waiting.map(({ unit, on }, at) => `${unit} ${at === 0 ? "is waiting " : ""}for ${namesInProse(on)}`), "and", true)}.`]
+          : []),
+        ...building,
+        ...merged,
+      ].join(" ") + when);
+    }
+    if (ownRules.length > 0) {
+      sentences.push(`I'd start each one with the lead's ${brings} as well as your team's own rules; or you can take one with your ` +
+        "team's rules only.");
+    }
+  }
+  // Nothing ready to take: what frees a waiting Unit soonest, all it waits for
+  // (pushed where it can start early, else merged), one waiting Unit's or
+  // another's; never a Unit that waits itself.
+  const sets = (all: string[][]): string[][] => [...new Map(all.map((on) => [on.join("\n"), on])).values()];
+  const waitSets = (all: WaitSet[]): WaitSet[] => [...new Map(all.map((set) => [JSON.stringify(set.words), set])).values()];
+  const nearest = waitSets(waits.sets).filter(({ on }) => on.every((unit) => !waits.units.has(unit)));
+  const once = (alternatives: string[][], verb: string): string => alternatives.every((on) => on.length === 1)
+    ? `${inProse(alternatives.map((on) => on[0]), "or")} is ${verb}`
+    : inProse(alternatives.map((on) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`), "or");
+  const nothingYet = waits.units.size === 0
+    ? "Every Unit already has someone on it, so there's nothing for you to start; ask me again if someone hands theirs back."
+    : `There's nothing you can start yet; ask me again once ${waits.early.length > 0 ? once(sets(waits.early), "pushed")
+      : untilDone(nearest.length > 0 ? nearest : waitSets(waits.sets), once)}.`;
+  return {
+    sentences, nothingYet, choices, carryOn, homeHere, stale, passed, readAtAddress: looked.readAtAddress,
+    ...(looked.unreadAtAddress !== undefined ? { unreadAtAddress: looked.unreadAtAddress } : {}),
+    read: looked.read, unread: looked.unread, goneAtAddress: looked.goneAtAddress, unreadableAtAddress: looked.unreadableAtAddress,
+    unreadable: looked.unreadable, unreached: looked.unreached, recordsUnreached: looked.recordsUnreached, gone: looked.gone,
+    moved: looked.moved, ...(looked.movedAtAddress !== undefined ? { movedAtAddress: looked.movedAtAddress } : {}),
+  };
+}
+
+// A Unit's build its lead turned down or sent back, not redone since its
+// push: not finished, whatever its record says, so its step says so
+// (turnedDownStep) whether the person's words or a bare /aidlc reach it.
+// `reopen` false: read only (reopenTurnedDownBuild).
+function turnedDownBuildWaits(pd: string, stateContent: string, reopen = true): { repo: string; words?: string; at?: string; from?: "build-and-test" } | null {
+  const build = unitBuildOf(stateContent);
+  if (build === null || redoneSincePush(pd, build.unit)) return null;
+  return reopenTurnedDownBuild(pd, stateContent, reopen);
+}
+
+// A Unit the home turned down, at the end of its build: the way back to Code
+// Generation asked once, with why; after that, where it stands, with the same
+// offer for the agent. One the lead's Build and Test sent back says that.
+function turnedDownStep(projectDir: string, unit: string, down: { repo: string; from?: "build-and-test" }): AskDirective | PrintDirective {
+  const sentBack = down.from === "build-and-test";
+  const back = {
+    label: `Take ${unit} back to Code Generation`,
+    detail: "Its code stays as it is; you change what the lead asked for, then push it again.",
+    command: `${aidlcToolInvocation("orchestrate")} report --result resumed --choice redo --target code-generation`,
+  };
+  const askName = `unit-turned-down-${unit}`;
+  if (engineAskMark(projectDir, askName) !== null) {
+    const question = `${unit} is not finished: it was ${sentBack ? "sent back from the lead's Build and Test" : "turned down by the lead"} ` +
+      "and waits for your change and a new push. Do you want me to take it back to Code Generation?";
+    return lineEndingTurn(null, [{ question, choices: [back, { label: "Not now" }] }]);
+  }
+  noteEngineAskMark(projectDir, askName);
+  return {
+    kind: "ask",
+    ask_type: "unit-turned-down",
+    response_route: "command",
+    question: `Do you want me to take ${unit} back to Code Generation so you can change it and push it again? ` +
+      (sentBack
+        ? `That is what I'd do: the lead's Build and Test needs the change before ${unit} can merge again.`
+        : `That is what I'd do: ${down.repo} needs the change before ${unit} can merge.`),
+    choices: [
+      back,
+      { label: "Not now", detail: `${unit} stays ${sentBack ? "sent back" : "turned down"} until you come back to it.` },
+    ],
+  };
+}
+
+// An input of a Unit's build whose copy the team changed here: asked once per
+// its text whether to send it home for the shared plan's owner to approve.
+// Null when nothing changed, or each change was asked about already.
+// The take's offer to clone the Unit's likely repos not checked out here
+// (buildCloneOffer), on the build's own step, once for those repos.
+function unitCloneAsk(projectDir: string, stateContent: string): AskDirective | null {
+  const offer = buildCloneOffer(projectDir, stateContent);
+  if (offer === null) return null;
+  const askName = `unit-clone-${offer.choices.map((choice) => choice.label).join("-").replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
+  if (engineAskMark(projectDir, askName) !== null) return null;
+  noteEngineAskMark(projectDir, askName);
+  return { kind: "ask", ask_type: "unit-clone", response_route: "command", question: offer.question, choices: offer.choices };
+}
+
+function unitProposeAsk(projectDir: string, stateContent: string): AskDirective | null {
+  const build = unitBuildOf(stateContent);
+  // A claim this build's take is not on takes no change from it (said once by buildClaimNotes).
+  if (build === null || takeAside(projectDir, stateContent)) return null;
+  for (const changed of changedInputs(projectDir, stateContent)) {
+    const askName = `unit-propose-${changed.path.replace(/[^A-Za-z0-9.-]+/g, "_")}-${changed.fingerprint.slice("sha256:".length, 19)}.json`;
+    if (engineAskMark(projectDir, askName) !== null) continue;
+    noteEngineAskMark(projectDir, askName);
+    const repo = buildRecordRepo(projectDir, build);
+    return {
+      kind: "ask",
+      ask_type: "unit-propose",
+      response_route: "command",
+      question: `You changed the ${changed.name} here. Do you want me to put your change on ${build.unit}'s record in ${repo}, for ` +
+        "the lead to decide? I'd put it there: if the lead approves it, the plan has it for every Unit that uses it.",
+      choices: [
+        {
+          label: "Put it on the record",
+          detail: `${build.unit} carries on with your version meanwhile.`,
+          command: `${aidlcToolInvocation("unit")} propose --input ${shellArg(changed.path)} ${unitWordsArg("propose")}`,
+        },
+        { label: "Keep it here only", detail: `${build.unit} is built with your version; the lead's stays as it is.` },
+      ],
+    };
+  }
+  return null;
+}
+
+// The work's main a squash or rebase merge left ahead and behind its remote's
+// copy, with all of its work there (levelDue): bringing it level is offered
+// once for this commit of theirs. Null when not so, or already offered for it.
+function levelOfferAsk(projectDir: string, stateContent: string): AskDirective | null {
+  const due = levelDue(projectDir, stateContent);
+  if (due === null) return null;
+  const mark = teamHandoverMarkName("level", due.head.slice(0, 12));
+  if (handoverOffered(projectDir, mark)) return null;
+  const theirs = `${due.remote}/${due.branch}`;
+  return teamHandoverAsk(projectDir, {
+    handovers: ["catch-up"],
+    marks: [mark],
+    question: `${theirs} already has your work, merged as commits of its own, so your ${due.branch} is ${due.ahead} ahead and ` +
+      `${due.behind} behind it. Want me to bring your ${due.branch} level with it? Nothing of yours is lost.`,
+    choices: [{
+      label: `Bring ${due.branch} level`,
+      detail: `Your ${due.branch} moves to ${theirs}; your uncommitted changes stay as they are.`,
+      command: CHECKOUT_STEPS.level.via(),
+    }],
+    notNow: { label: "Not now", detail: `Your ${due.branch} stays as it is.` },
+  });
+}
+
+// The repo list's commit with AI-DLC's record (reposCommitOffer), once for
+// that list. Null when not due.
+function reposCommitAsk(projectDir: string, stateContent: string, atBoundary: () => boolean = () => true): AskDirective | PrintDirective | null {
+  if (process.env.AIDLC_UNATTENDED === "1") return null;
+  const offer = reposCommitOffer(projectDir, unitBuildOf(stateContent) !== null);
+  if (offer === null || engineAskMark(projectDir, offer.mark) !== null || !atBoundary()) return null;
+  const message = commitMessageStep(projectDir, commitMessageFile(projectDir, "record", offer.key), RECORD_COMMIT_MESSAGE,
+    (file) => commitDraftStep("the commit message for AI-DLC's record", joinRepoNames(["."]), "AI-DLC's record in aidlc/, with the list",
+      file, RECORD_COMMIT_MESSAGE));
+  if ("draft" in message) return message.draft;
+  if (!isReadOnlyEngineProbe()) noteEngineAskMark(projectDir, offer.mark);
+  return {
+    kind: "ask",
+    ask_type: "repos-manifest",
+    response_route: "command",
+    question: `${offer.question}\n\n${message.text}`,
+    ...(message.file === undefined ? {} : { commit_message_file: message.file }),
+    choices: [
+      {
+        label: "Commit it",
+        detail: "Commits everything in aidlc/, the repo list with it; nothing else outside aidlc/ goes in, and nothing is pushed.",
+        command: `${CHECKOUT_STEPS["commit-own"].via()}${message.flag}`,
+      },
+      { label: "Not now", detail: "The list stays uncommitted here.", command: `${aidlcToolInvocation("orchestrate")} next` },
+    ],
+  };
+}
+
+// The question after an update on opencode, whose adapter carries no
+// session-start context: the session start worked it out and wrote its draft,
+// the sign the yes reads too, so the next step puts it, in the session start's
+// own words, once in this work. It waits while no commit can run here, and is
+// worked out again from the install record and git, with nothing known of
+// before the refresh: every settings file config merges that git shows changed
+// is left and named, where the session start takes one that was clean then.
+// The mark is per work, as every engine question's, so a second work asks once
+// more; the draft stays after a no on another harness or a commit by hand, so
+// opencode then asks once, and a later `aidlc config` by hand in that release
+// reads as the update's. A git that does not answer reads as nothing to
+// commit: the mark is noted and nothing is said, as the session start left no
+// line waiting.
+function updateCommitStep(projectDir: string, stateContent: string): PrintDirective | null {
+  if (runtimeHarnessName(projectDir) !== "opencode" || process.env.AIDLC_UNATTENDED === "1" || isReadOnlyEngineProbe()) return null;
+  const file = commitMessageFile(projectDir, "record", UPDATE_MESSAGE_KEY);
+  const mark = teamHandoverMarkName("update-commit", AIDLC_VERSION);
+  if (file === null || !existsSync(join(projectDir, ...file.split("/"))) || engineAskMark(projectDir, mark) !== null) return null;
+  // Any list: only whether a commit can run here now, before the list's read.
+  if (recordCommitBlock(projectDir, false, [file]) !== null) return null;
+  const own = ownFilesToCommit(projectDir, () => true);
+  noteEngineAskMark(projectDir, mark);
+  if (recordCommitBlock(projectDir, unitBuildOf(stateContent) !== null, own.commit) !== null) return null;
+  const files = own.commit.filter((path) => path !== REPOS_FILE && path !== `aidlc/${REPOS_FILE}`);
+  const moved = files.length < own.commit.length;
+  const branch = gitText(projectDir, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim() ?? "";
+  const asked = catchUpChangedLine(AIDLC_VERSION, files, moved, true, { branch, left: own.left });
+  if (asked === null) return null;
+  const said = catchUpAsk({ asked, messageFile: file, update: updateCommitAbout(files.length > 0, moved), leave: own.held }, "your reply");
+  // Put to this chat: its reply is the question's own (handedEngineQuestion).
+  const handed = updateCommitAskedMark(resolveInvokingSessionId(projectDir));
+  if (handed !== null) {
+    clearEngineAskMark(projectDir, handed);
+    noteEngineAskMark(projectDir, handed);
+  }
+  return turnEndingPrint(`${said.charAt(0).toUpperCase()}${said.slice(1)}`);
+}
+
+// After that offer, while the main it was put for still stands ahead and
+// behind: the command for the agent when the person asks for it in words.
+function levelOfferNote(projectDir: string): string | null {
+  // No level offer is ever put on a record an earlier State Version wrote: no note, read as it is or brought up to date.
+  const state = stateFileAsItIs(projectDir);
+  const due = state === null ? null : levelDue(projectDir, state);
+  if (due === null || !handoverOffered(projectDir, teamHandoverMarkName("level", due.head.slice(0, 12)))) return null;
+  return `When the person asks to bring their ${due.branch} level, run \`${CHECKOUT_STEPS.level.via()}\` and tell them in plain words what it reports.`;
+}
+
+// A Unit this build started early on, now merged at the home: the offer to move
+// the build onto the integration branch, once per Unit, and once more when the
+// build was pushed since (its next push then asks whether to replace its branch).
+function unitMoveOntoAsk(projectDir: string, stateContent: string): AskDirective | null {
+  const build = unitBuildOf(stateContent);
+  if (build === null) return null;
+  const unit = build.unit;
+  const pushed = getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed";
+  const askName = (dep: string): string => `unit-move-onto-${dep}${pushed ? "-pushed" : ""}`;
+  const asked = (dep: string): boolean => engineAskMark(projectDir, askName(dep)) !== null;
+  const refused = (dep: string): boolean => engineAskMark(projectDir, moveRefusedMark(dep)) !== null;
+  // A move git refused for their own changes comes back once nothing of theirs is in the way.
+  for (const dep of earlyBaseMerged(projectDir, stateContent, (dep) => asked(dep) && !refused(dep), refused)) {
+    clearEngineAskMark(projectDir, moveRefusedMark(dep.unit));
+    noteEngineAskMark(projectDir, askName(dep.unit));
+    const into = joinRepoNames([...new Set(dep.repos.map((repo) => repo.onto.slice(repo.remote.length + 1)))]);
+    return {
+      kind: "ask",
+      ask_type: "unit-move-onto",
+      response_route: "command",
+      question: `${dep.unit} is merged into ${into}. Do you want me to move ${unit} onto ${into} now?` +
+        (pushed
+          ? ` ${unit} is pushed already, so after the move its next push asks you whether to replace the branch it went on ` +
+            "or to push a new one."
+          : "") +
+        ` I'd move it now, so ${unit} is built on what is merged instead of ${dep.unit}'s branch.`,
+      choices: [
+        {
+          label: `Move ${unit} onto ${into}`,
+          detail: "Only its own commits move, with your own git; nothing is pushed.",
+          command: `${aidlcToolInvocation("unit")} rebase`,
+        },
+        { label: "Not now", detail: `${unit} stays on ${dep.unit}'s branch.` },
+      ],
+    };
+  }
+  return null;
+}
+
+// A Unit pushed from where the person was while the branch it merges into
+// changed its own files (the push kept mainMovedMark for that head): the offer
+// to bring that branch in, once for the push. Silent while a push is due, a
+// turn-down is open or the take is set aside, each of which says its own step.
+function unitMainMovedAsk(projectDir: string, stateContent: string): AskDirective | null {
+  const build = unitBuildOf(stateContent);
+  if (build === null || getField(stateContent, UNIT_PUSH_FIELD)?.trim() !== "pushed" || !takenFromPlan(projectDir, build)) return null;
+  if (unitPushToOffer(projectDir, stateContent) || turnedDownBuildWaits(projectDir, stateContent) !== null || takeAside(projectDir, stateContent)) return null;
+  const unit = build.unit;
+  const moved = mainMovedRepos(projectDir, unit, unitBranchOf(stateContent, unit)).filter((repo) => !repo.hostAhead);
+  if (moved.length === 0) return null;
+  if (engineAskMark(projectDir, mainMovedAsked(unit, moved)) !== null) return null;
+  noteEngineAskMark(projectDir, mainMovedAsked(unit, moved));
+  const due = moved.filter((repo) => repo.files.length > 0);
+  if (due.length === 0) return null;
+  const files = (names: string[]): string => (names.length <= 3 ? joinRepoNames(names) : `${names[0]}, ${names[1]} and ${names.length - 2} more files`);
+  const intos = [...new Set(due.map((repo) => repo.into))];
+  const one = due.length === 1 ? due[0] : null;
+  const many = one === null || one.files.length > 1;
+  const question = one !== null
+    ? `${one.into} in ${one.name} has a change to ${files(one.files)} that ${unit}'s branch does not have, and ${unit} changes ` +
+      `${many ? "those files" : "that file"} too, so its pull request may show a clash. Do you want me to bring ${one.into} into ` +
+      `${unit} now? I'd merge it with your own git and push ${unit} again.`
+    : `${due.map((repo, at) => `${repo.into} in ${repo.name} ${at === 0 ? "has a change to" : "one to"} ${files(repo.files)}`).join(", and ")}, ` +
+      `that ${unit}'s branches do not have, and ${unit} changes those files too, so its pull requests may show a clash. Do you want ` +
+      `me to bring them into ${unit} now? I'd merge each with your own git and push ${unit} again.`;
+  const named = intos.length === 1 ? intos[0] : "them";
+  return {
+    kind: "ask",
+    ask_type: "unit-main-moved",
+    response_route: "command",
+    question,
+    choices: [
+      {
+        label: `Bring ${named} in`,
+        detail: `Merges ${named} into ${unit} with your git and pushes it; nothing is rewritten or forced.`,
+        command: CHECKOUT_STEPS.merge.via(),
+      },
+      { label: "Not now", detail: `${unit} stays as it was pushed; say when you want ${named} brought in.` },
+    ],
+  };
+}
+
+// A take its record's repository refused for want of access, where the
+// person's clone of that repository has a fork (the take kept toForkDueMark):
+// the offer to push the Unit's branch there early, once, its empty commit's
+// message drafted first. Putting it is what lets `unit push --to-fork` act.
+// Never in an unattended run.
+function unitToForkAsk(projectDir: string, stateContent: string): AskDirective | PrintDirective | null {
+  const build = unitBuildOf(stateContent);
+  if (process.env.AIDLC_UNATTENDED === "1" || build === null) return null;
+  const unit = build.unit;
+  if (engineAskMark(projectDir, toForkDueMark(unit)) === null || engineAskMark(projectDir, toForkMark(unit)) !== null) return null;
+  const branch = unitBranchOf(stateContent, unit);
+  const offer = forkOfferOf(projectDir, build, branch);
+  if (offer === null) {
+    // One look once that repository is checked out here: with no fork in it, the offer is no longer due.
+    if (isGitRepoDir(repoDir(projectDir, buildRecordRepo(projectDir, build)))) clearEngineAskMark(projectDir, toForkDueMark(unit));
+    return null;
+  }
+  const today = toForkMessage(unit);
+  const message = offer.own ? null : commitMessageStep(projectDir, commitMessageFile(projectDir, "fork"), today,
+    (file) => commitDraftStep("the empty commit's message", joinRepoNames([offer.name]), `the start of ${unit}, with nothing in it yet`, file, today));
+  if (message !== null && "draft" in message) return message.draft;
+  noteEngineAskMark(projectDir, toForkMark(unit));
+  const unitTool = aidlcToolInvocation("unit");
+  return {
+    kind: "ask",
+    ask_type: "unit-to-fork",
+    response_route: "command",
+    question: `Your clone of ${offer.name} has a remote, ${offer.fork}, at ${offer.forkAddress}, which is not the address ` +
+      `the plan has for ${offer.name}. Do you want me to push ${offer.exists ? `${unit}'s branch` : `a branch for ${unit}`} there now` +
+      `${message === null ? "" : ", with one empty commit on it,"} for an early pull request?${message === null ? "" : ` Its message:\n\n${message.text}`}`,
+    choices: [
+      {
+        label: `Push it to ${offer.fork}`,
+        detail: `${offer.own ? `Pushes branch ${branch} as it is to ${offer.fork}, with your own git.`
+          : offer.exists ? `Puts that one empty commit on branch ${branch}, with your own git, and pushes it to ${offer.fork}.`
+          : `Makes branch ${branch} from ${offer.from} with that one empty commit, with your own git, and pushes it to ${offer.fork}.`} ` +
+          `Opening the pull request stays with you. You're on ${branch} after it.`,
+        command: `${unitTool} push --to-fork${message?.flag ?? ""}`,
+      },
+      { label: "Not now", detail: "Nothing is pushed and no commit is made; say when you want it pushed.", command: `${unitTool} push --to-fork --later` },
+    ],
+    ...(message?.file === undefined ? {} : { commit_message_file: message.file }),
+  };
+}
+
+// The commands for the agent when the person asks in words about their Unit's
+// pushed branch: after that offer, while its push stands or a merge of that
+// branch waits on it, bringing that branch in and the undo; over their own
+// build that is over, offered or not, bringing in the branch it merges into,
+// the undo once the offer was put, and, where the clone has a fork for it,
+// the push to their fork. `ask`: for a question's step, which carries the
+// note only over a build that is over. Over that build every command named is
+// the unit tool script's, the spelling every shipped allow list lets run as it
+// is (Codex runs it outside its sandbox, where git can fetch and push); on a
+// build that is not over, the merge and its undo are the table's
+// (CHECKOUT_STEPS), as the offer's own choice names them.
+function mainMovedNote(projectDir: string, ask = false): string | null {
+  // A record an earlier State Version wrote has no Unit build: no note, read as it is or brought up to date.
+  const state = stateFileAsItIs(projectDir);
+  const build = state === null ? null : unitBuildOf(state);
+  if (state === null || build === null) return null;
+  // A note never writes the record: the turn-down read is the one with nothing written.
+  const over = getField(state, UNIT_PUSH_FIELD)?.trim() === "pushed" && unitBuildOver(projectDir, state, false);
+  if (ask && !over) return null;
+  const moved = mainMovedRepos(projectDir, build.unit, unitBranchOf(state, build.unit)).filter((repo) => !repo.hostAhead);
+  const due = moved.filter((repo) => repo.files.length > 0);
+  const offered = due.length > 0 && engineAskMark(projectDir, mainMovedAsked(build.unit, moved)) !== null;
+  if (!offered && !over) return null;
+  const unitPush = (flag: string): string => `${aidlcToolInvocation("unit")} push ${flag}`;
+  const merge = over ? unitPush("--merge-main") : CHECKOUT_STEPS.merge.via();
+  const undo = over ? unitPush("--undo-merge") : CHECKOUT_STEPS.merge.undoVia();
+  // The push to their fork only where its command finds the fork to push to,
+  // so no step sends them to a command that cannot serve them; read from this
+  // clone alone, nothing looked for or written.
+  let forkPlace: ReturnType<typeof forkPlaceOf> = null;
+  try {
+    forkPlace = over ? forkPlaceOf(projectDir, build, undefined, false) : null;
+  } catch {
+    // Whatever keeps the fork place from being read here (no plan of the
+    // build's, a home or record that does not read, several remotes none of
+    // them the work's) leaves no fork place: the note names the merge alone.
+  }
+  const fork = forkPlace === null ? "" : `; when they ask to push ${build.unit} to their fork, run \`${unitPush("--to-fork")}\``;
+  return (offered
+    ? `When the person asks to bring ${due[0].into} into ${build.unit}, or says a merge of it is resolved, run ` +
+      `\`${merge}\`; when they ask to undo a merge of it that waits, run \`${undo}\``
+    : `When the person asks to bring in the branch ${build.unit} merges into, run \`${merge}\`, which merges it in and pushes`) +
+    `${fork}; tell them in plain words what it reports.`;
+}
+
+// The end of a Unit's build: the offer to push it home, until the person asked
+// for the push or said not now (then the end says it once). Null for other work.
+function unitPushAsk(projectDir: string, stateContent: string | null): AskDirective | PrintDirective | null {
+  const build = unitBuildOf(stateContent);
+  if (build === null || stateContent === null) return null;
+  const push = getField(stateContent, UNIT_PUSH_FIELD)?.trim();
+  const unit = build.unit;
+  if (push === "later") {
+    // Not now to the send again of a pushed build: their no holds, and the line it printed said what waits.
+    if (lastCodePush(projectDir, unit) === "pushed") return null;
+    // The push question is not put again until a push, so this line shows the message it will carry.
+    const held = heldCommitMessage(projectDir, commitMessageFile(projectDir));
+    sayWithStepOnce(projectDir, notPushedYetLine(unit, held));
+    return null;
+  }
+  if (!unitPushToOffer(projectDir, stateContent)) return null;
+  const unitTool = aidlcToolInvocation("unit");
+  const manifest = readUnitSourceManifest(projectDir, "code-generation", unit);
+  // Code in the project's own repo under work that records only a submodule
+  // of it (submoduleOverOwnCode): the push goes from the project's repo once
+  // the person takes the submodule off, so the question names that repo.
+  const own = submoduleOverOwnCode(projectDir, unit) === null ? null
+    : readUnitSourceManifest(projectDir, "code-generation", unit, { recordedRepos: [] });
+  const targets = own?.ok ? new Map([[".", { dir: projectDir, paths: own.manifest.writes.map((write) => write.path) }]])
+    : manifest.ok ? unitWriteTargets(projectDir, manifest.manifest.writes)
+    : new Map<string, { dir: string; paths: string[] }>();
+  const record = recordCommitSaid(projectDir, targets.has("."));
+  if (push === "unsent") {
+    const repo = buildRecordRepo(projectDir, build);
+    const held = resendHeld(projectDir, stateContent, unit, repo);
+    if (held === "waits") sayWithStepOnce(projectDir, resultWaitsLine(unit, repo));
+    if (held !== null) return null;
+    return {
+      kind: "ask",
+      ask_type: "unit-push",
+      response_route: "command",
+      question: resendQuestion(unit, repo),
+      choices: [
+        {
+          label: "Send it again",
+          detail: record === null ? `Nothing new is committed; the result goes to ${unit}'s record in ${repo}.`
+            : `The result is sent to ${repo} again; once ${repo} takes it, AI-DLC's notes on the work go in a commit of their own${record.space}.`,
+          command: `${unitTool} push`,
+        },
+        { label: "Not now", detail: `Its record in ${repo} has no result until you send it.`, command: `${unitTool} push --later` },
+      ],
+    };
+  }
+  const byRepo = new Map([...targets].map(([repo, target]) => [repo, target.paths]));
+  const repos = [...byRepo.keys()];
+  const dirOf = (repo: string): string => targets.get(repo)?.dir ?? (repo === "." ? projectDir : repoDir(projectDir, repo));
+  // Their own changes in the way of the Unit's branch: the push would be
+  // refused the same way, so it is offered once they are out of the way.
+  // A redo built on a branch of its own is pushed from it (unitBuildOwnBranch).
+  const recordedBranch = unitBranchOf(stateContent, unit);
+  const ownBranch = repos.map((repo) =>
+    existsSync(join(dirOf(repo), ".git")) ? unitBuildOwnBranch(dirOf(repo), recordedBranch) : null).find((entry) => entry !== null) ?? null;
+  const branch = ownBranch ?? recordedBranch;
+  // A merge, rebase, cherry-pick or revert of theirs under way in a repo: the
+  // push would be refused, so it is offered once that is finished.
+  const underWayHere = repos.filter((repo) => existsSync(join(dirOf(repo), ".git")) && gitOperationUnderWay(dirOf(repo)) !== null);
+  // A merge on the Unit's own branch with nothing left to resolve is the
+  // push's to finish on their yes (unitMergeToFinish); anything else waits.
+  const toFinish = underWayHere.filter((repo) => unitMergeToFinish(dirOf(repo), branch, byRepo.get(repo)));
+  const underWay = underWayHere.find((repo) => !toFinish.includes(repo));
+  if (underWay !== undefined) {
+    const dir = dirOf(underWay);
+    sayWithStepOnce(projectDir, `${unit} is built and approved, and not pushed: ${underWay === "." ? "the repo" : underWay} is in the middle of ` +
+      `${gitOperationUnderWay(dir)!.what}. Once it is finished or put aside, do you want me to push it?`);
+    return null;
+  }
+  const inTheWay = unitBranchInTheWay(projectDir, branch, byRepo);
+  if (inTheWay.length > 0) {
+    sayWithStepOnce(projectDir, `${unit} is built and approved, and not pushed: changes of yours in ${joinRepoNames(inTheWay)} are in the way ` +
+      "of its branch there. Once they are committed or put aside, do you want me to push it?");
+    return null;
+  }
+  const today = unitDefaultMessage(stateContent);
+  const message = commitMessageStep(projectDir, commitMessageFile(projectDir), today,
+    (file) => commitDraftStep(`${unit}'s commit message`, joinRepoNames(repos), `what ${unit} changed`, file, today));
+  if ("draft" in message) return message.draft;
+  const messageFlag = message.flag;
+  const names = repos.map((repo) => (repo === "." ? "the repo" : repo));
+  const changed = names.length === 0 ? "" : ` It changed ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`;
+  // A repo with several remotes and none set for pushing: which one is theirs to say.
+  const pick = pushRemotesToPick(projectDir, branch, repos);
+  const finishing = toFinish.length > 0;
+  const detail = finishing
+    ? "The merge is finished first, with your git; then only the files its Code Generation wrote" +
+      `${record === null ? "," : `, and AI-DLC's notes on the work in a commit of their own${record.space};`} nothing else of yours.`
+    : `Only the files its Code Generation wrote${record === null ? "" : `, then AI-DLC's notes on the work in a commit of their own${record.space}`}; ` +
+      "nothing else of yours is committed.";
+  const verb = finishing ? "Finish the merge and push" : "Push";
+  const finishFlag = `${finishing ? " --finish-merge" : ""}${ownBranch !== null ? ` --branch ${shellArg(ownBranch)}` : ""}`;
+  const pushes = pick.length === 0
+    ? [{ label: verb, detail, command: `${unitTool} push${finishFlag}${messageFlag}` }]
+    : pick[0].remotes.map((remote) => {
+      const pairs = pick.filter((entry) => entry.remotes.includes(remote)).map((entry) => `${entry.repo}=${remote}`);
+      return { label: `${verb} to ${remote}`, detail, command: `${unitTool} push --remote ${shellArg(pairs.join(","))}${finishFlag}${messageFlag}` };
+    });
+  const merging = !finishing ? "" : ` ${joinRepoNames(toFinish)} ${toFinish.length === 1 ? "is" : "are"} in the middle of a merge on ` +
+    `${branch}, with nothing left to resolve.`;
+  const several = pick.length === 0 ? "" : ` ${pick.map((entry) => (entry.repo === "." ? "The repo" : entry.repo)).join(" and ")} ` +
+    `${pick.length === 1 ? "has" : "have"} several remotes and none is set for pushing.`;
+  const refused = unitPushRefused(projectDir) ? " Its last push did not go through." : "";
+  return {
+    kind: "ask",
+    ask_type: "unit-push",
+    response_route: "command",
+    question: `${unit} is built and you approved it.${changed}${several}${merging}${refused} ` +
+      `${finishing ? "Finish the merge, then commit" : "Commit"} its changes on ` +
+      `branch ${branch} in ${names.length > 1 ? "each" : "it"} and push ${names.length > 1 ? "them" : "it"}, with the commit message below?` +
+      `\n\n${message.text}`,
+    choices: [
+      ...pushes,
+      { label: "Not now", detail: "Nothing is pushed until you want it to be.", command: `${unitTool} push --later` },
+    ],
+    ...(message.file === undefined ? {} : { commit_message_file: message.file }),
+  };
+}
+
+// Whether a push's yes commits AI-DLC's record, as its choices say it: null
+// where the push holds no repo that is the workspace's own (`dot`) or git keeps
+// none of the record (buildRecordPaths, the record step's own list); else what
+// the record commit carries beyond the build's own folder: the team's new space
+// by its folders while git has none of it, said after the record.
+function recordCommitSaid(projectDir: string, dot: boolean): { space: string } | null {
+  const paths = dot ? buildRecordPaths(projectDir) : [];
+  if (paths.length === 0) return null;
+  // The space's own folders are aidlc/spaces/<space>/<folder>; the build's record is deeper.
+  const folders = paths.map((path) => path.split("/")).filter((parts) => parts.length === 4);
+  return {
+    space: folders.length === 0 ? ""
+      : `, with your team's new space ${folders[0][2]} as it is now (its ${joinRepoNames(folders.map((parts) => parts[3]).sort())} folders)`,
+  };
+}
+
+// The message a commit AI-DLC makes for the person carries: the
+// agent drafts it once, over `today` in its file, before the question that
+// ends in the commit is put (a file there but empty, a link or unreadable is
+// no draft, and is never drafted again); then the question shows it and its
+// commands carry the file. With no file to show, `today`, committed without
+// the flag.
+function commitMessageStep(projectDir: string, file: string | null, today: string, draft: (file: string) => PrintDirective):
+  { draft: PrintDirective } | { text: string; flag: string; file?: string } {
+  const held = heldCommitMessage(projectDir, file);
+  if (held === null && file !== null && !existsSync(join(projectDir, ...file.split("/"))) && writeCommitDraft(projectDir, file, today)) {
+    return { draft: draft(file) };
+  }
+  return held === null ? { text: today, flag: "" } : { text: held.text, flag: ` --commit-message-file ${shellArg(held.file)}`, file: held.file };
+}
+
+// The agent's own step before that question, said to nobody: it drafts the
+// commit message in the repo's own style over `today` in the file, which the
+// question then shows. The draft step notes no offer's mark, so the question
+// comes after it.
+function commitDraftStep(whose: string, repos: string, about: string, file: string, today: string): PrintDirective {
+  return {
+    kind: "print",
+    message: `${commitDraftSentence(whose, repos, about, file, today)} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`,
+    commit_message_file: file,
+  };
+}
+
+// The share's own commit message for one of its offers (`key`, the offer's
+// own once): drafted about `about`, the words the question uses for what it commits.
+function shareMessageStep(projectDir: string, key: string, about: string): ReturnType<typeof commitMessageStep> {
+  const today = shareDefaultMessage(projectDir);
+  return commitMessageStep(projectDir, commitMessageFile(projectDir, "share", key), today,
+    (file) => commitDraftStep("the commit message for this share", joinRepoNames(["."]), about, file, today));
+}
+
+// The build's end while its push waits: how the agent pushes when the person
+// says so, and where their own commit message goes when they give one.
+function unitPushDoneNote(projectDir: string): string {
+  const unitTool = aidlcToolInvocation("unit");
+  const held = heldCommitMessage(projectDir, commitMessageFile(projectDir));
+  return held === null
+    ? `When the person says push, run \`${unitTool} push\` and say its notice line.`
+    : `When the person says push, run \`${unitTool} push --commit-message-file ${shellArg(held.file)}\` and say its notice ` +
+      `line; ${OWN_MESSAGE_SENTENCE}.`;
+}
+
+// Why the send again of a result its record's repository did not take is not
+// offered now: "aside", someone else's take or the Unit done is on the record
+// before this take was written (said once by buildClaimNotes); "waits", its
+// take is not written there (a look writes it once the repository takes a push
+// from here), or a rule of its host refused it in this chat (the push counted
+// the offer as put); else null.
+function resendHeld(projectDir: string, stateContent: string, unit: string, repo: string): "aside" | "waits" | null {
+  const hold = resultTakeHold(projectDir, stateContent);
+  if (hold !== null) return hold;
+  return engineSessionId !== undefined && personLineHeard(projectDir, engineSessionId, resendQuestion(unit, repo)) ? "waits" : null;
+}
+
+// A Unit's build whose end still has its push to offer: not pushed and not put
+// off, a result the home did not take, or pushed and built again since.
+function unitPushToOffer(projectDir: string, stateContent: string): boolean {
+  const build = unitBuildOf(stateContent);
+  const push = getField(stateContent, UNIT_PUSH_FIELD)?.trim();
+  return build !== null && push !== "later" && (push !== "pushed" || redoneSincePush(projectDir, build.unit));
+}
+
+// Code Generation approved again since the build's last push (the redo after
+// a turn-down): there is new work to push, and the turn-down is answered.
+function redoneSincePush(projectDir: string, unit: string): boolean {
+  return lastCodePush(projectDir, unit) === "redone";
+}
+
+function joinRepoNames(repos: string[]): string {
+  const names = repos.map((repo) => (repo === "." ? "the repo" : repo));
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+// Where a Unit's repos stand, for the board and the sign-off ask: a repo with
+// no clone here (`notHere`) is said so, in place of a count that leaves it out.
+function mergedOrNotHere(verdicts: ReadonlyArray<{ repo: string; merged: boolean }>, notHere: string[]): string {
+  if (notHere.length === 0) return mergedStatus(verdicts);
+  return [...verdicts.filter((verdict) => !notHere.includes(verdict.repo)).map((verdict) => mergedStatus([verdict])),
+    `not read here: ${joinRepoNames(notHere)} ${notHere.length === 1 ? "is" : "are"} not cloned in this workspace`].join(", ");
+}
+
+// The selected work's own name, for the lines the person reads.
+function workLabel(projectDir: string): string {
+  const selection = engineSelection(projectDir);
+  const intent = listIntents(projectDir, selection.space).find((entry) => entry.dirName === selection.intent);
+  return intent ? intentDisplayLabel(intent) : selection.intent ?? "this work";
+}
+
+// Solo work being built from another machine, opened in a teammate's clone:
+// take an open Unit as their own, carry the whole work on here (the other
+// person stopped), or follow along. Null for any other work.
+function soloElsewhereAsk(projectDir: string, selected?: { intent: IntentInfo; state: string }): AskDirective | null {
+  const space = engineSelection(projectDir).space;
+  const location = workspaceHomeLocation(projectDir);
+  if (location === null || location === "local") return null;
+  const own = auditShardName(projectDir);
+  for (const { intent, state } of selected !== undefined ? [selected] : workToPickUp(projectDir, space, null) ?? []) {
+    if (!intent.dirName) continue;
+    const rows = readAuditShardEvents(projectDir, intent.dirName, space);
+    const at = builtFromAnotherMachine(state, rows, own);
+    if (at === null) continue;
+    // The same person on another of their machines carries on as before.
+    if (lastCommittedByThisPerson(projectDir, at.shard)) continue;
+    const finalStage = unitMajorConstructionStageSlugs(getField(state, "Scope") ?? "", state, true).at(-1) ?? "code-generation";
+    const progress = soloUnitsProgress(rows, finalStage);
+    const dependencies = unitDependencies(projectDir, intent.dirName, space);
+    // A Unit another teammate took is theirs: its claims as the home has them now.
+    if (!isReadOnlyEngineProbe()) refreshListedHome(projectDir, intent.dirName, space, { sessionId: engineSessionId });
+    const taken = intent.uuid ? unitsTaken(projectDir, space, intent.uuid) : new Set<string>();
+    const open = [...dependencies.keys()].filter((unit) =>
+      !progress.started.has(unit) && !progress.done.has(unit) && !taken.has(unit) &&
+      (dependencies.get(unit) ?? []).every((dep) => progress.done.has(dep))
+    );
+    const take = `${aidlcToolInvocation("unit")} take %s --home ${shellArg(intent.dirName)}` +
+      (space === DEFAULT_SPACE ? "" : ` --home-space ${shellArg(space)}`);
+    const label = intentDisplayLabel(intent);
+    // The Unit under way there and the stage it started last, never a Unit it
+    // finished or a stage skipped for it; nothing between Units.
+    const under = rows.filter((row) => row.event === "UNIT_STARTED" && !progress.done.has(auditBlockField(row.block, "Unit") ?? ""))
+      .sort((a, b) => (a.timestamp !== b.timestamp ? (a.timestamp < b.timestamp ? -1 : 1) : a.pos - b.pos)).at(-1);
+    // A stage it finished since is not where it is: the Unit is named alone.
+    const underStage = under === undefined ? null : auditBlockField(under.block, "Stage");
+    const stageDone = under !== undefined && rows.some((row) =>
+      (row.event === "UNIT_COMPLETED" || row.event === "UNIT_SKIPPED") &&
+      auditBlockField(row.block, "Unit") === auditBlockField(under.block, "Unit") &&
+      auditBlockField(row.block, "Stage") === underStage && row.timestamp >= under.timestamp);
+    const on = under === undefined || underStage === null ? ""
+      : stageDone ? `, on ${auditBlockField(under.block, "Unit")}`
+      : `, on ${auditBlockField(under.block, "Unit")} (${stageLabel(nodeForSlug(underStage), underStage) ?? underStage})`;
+    return {
+      kind: "ask",
+      ask_type: "unit-take",
+      response_route: "command",
+      question: `${label} is being built from another machine${on}. ` +
+        "Carry on the whole work here, take an open Unit as your own, or follow along?",
+      choices: [
+        { label: `Carry on ${label} here`, detail: "For when the other person has stopped.", command: selectCommands([intent.dirName])[0].command },
+        ...open.map((unit) => ({
+          label: `Take ${unit}`,
+          detail: "It moves to you as a piece of work of its own here; everything done so far is kept.",
+          command: take.replace("%s", shellArg(unit)),
+        })),
+        { label: "Follow along", detail: "See where it stands, without changing anything.", command: `${aidlcDispatcherInvocation("status")} --space ${shellArg(space)} --intent ${shellArg(intent.dirName)}` },
+      ],
+    };
+  }
+  return null;
 }
 
 // Guard the creation gate against a DUPLICATE intent on a fresh clone of a
@@ -8971,7 +11887,7 @@ function intentPickPromptIfRecordsExist(
 ): AskDirective | ErrorDirective | null {
   const records = unselectedRecords(projectDir);
   if (records === null) return null;
-  const { space, presentCount, selectable, list } = records;
+  const { space, presentCount, selectable, list, routingList, routingNames, names } = records;
   // Records that are here but that no session can select are still work in
   // progress, so they do not open the creation path either. Their names are
   // repository text and stay out of the message.
@@ -8992,17 +11908,28 @@ function intentPickPromptIfRecordsExist(
   const inProgress = `${presentCount} piece${presentCount === 1 ? "" : "s"} of work in progress${spaceLabel}`;
   if (pendingWork?.description.trim()) {
     const size = separateWorkSize(pendingWork.proposedScope, projectDir, pendingWork.carried);
+    const several = selectable.length > 1;
+    const piece = routingNames[0];
+    const scope = pendingWork.proposedScope;
+    const opening = `This project already has ${inProgress} that this chat hasn't ` +
+      `opened yet: ${routingList}${unlisted}. You said: "${requestPreview(pendingWork.description)}".${documentSplitSentence(pendingWork.description)}`;
+    const separate = !scope
+      ? "I start it and leave the work in progress as it is; you pick its plan next"
+      : `I start it as new "${scope}" work and leave ${several ? "them as they are" : `${piece} as it is`}`;
     return newWorkRoutingAskDirective(
-      `This project already has ${inProgress}, ` +
-        `and none is currently selected: ${list}${unlisted}. You said: "${requestPreview(pendingWork.description)}".${documentSplitSentence(pendingWork.description)} ` +
-        `Is this (1) part of existing work - select its record and continue it; ` +
-        `(2) a separate new piece of work - ${detailInSentence(EXISTING_WORK_ROUTING_OPTIONS[1].detail(pendingWork.proposedScope, size))}; ` +
-        "or (3) a change to an existing remaining plan - select its record, then reshape it?",
+      `${opening} Is this ` +
+        (several
+          ? "(1) part of one of them - I carry on with the one it belongs to; "
+          : `(1) part of ${piece} - I carry on with it; `) +
+        `(2) a separate new piece of work - ${separate}; ` +
+        (several
+          ? "or (3) a change to what is still planned for one of them - I change the rest of that one's plan?"
+          : `or (3) a change to what is still planned for ${piece} - I change the rest of its plan?`),
       {
-        prompt: `This project already has ${inProgress}, ` +
-          `and none is currently selected: ${list}${unlisted}. You said: "${requestPreview(pendingWork.description)}".${documentSplitSentence(pendingWork.description)} What should I do?`,
-        options: EXISTING_WORK_ROUTING_OPTIONS,
+        prompt: `${opening} What should I do?`,
+        options: existingWorkRoutingOptions(several),
         size,
+        names,
       },
       pendingWork.description,
       pendingWork.proposedScope,
@@ -9300,7 +12227,7 @@ function oversizeAdvice(directive: { kind: string; ask_type?: string }): string 
       "plan's Summary section. Shorten those Summary sections, then ask AI-DLC to continue.";
   }
   if (directive.kind === "notice") {
-    return "It lists the team's Units. Run " +
+    return "It lists every Unit of this work. Run " +
       `\`${aidlcToolInvocation("orchestrate")} team-board\` in a terminal to see the whole board.`;
   }
   return "AI-DLC does not expect a step of this kind to be this long. Please report it to the AI-DLC " +
@@ -9910,6 +12837,26 @@ function resolveConsumes(
   return resolved;
 }
 
+// The main workflow's audit rows since its latest start, in shard order: an
+// isolated run's rows and an earlier workflow's are not this workflow's.
+function currentWorkflowRows(projectDir: string): AuditShardEvent[] {
+  const mainRows = readAuditShardEvents(projectDir).filter(
+    (row) => !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
+  );
+  const floor = mainRows
+    .filter((row) => row.event === "WORKFLOW_STARTED")
+    .reduce((latest, row) => row.timestamp > latest ? row.timestamp : latest, "");
+  return floor ? mainRows.filter((row) => row.timestamp >= floor) : mainRows;
+}
+
+// Whether this workflow skipped the stage before: work sent back to it after a
+// skip is the person's call that it has something to do.
+function skippedBefore(projectDir: string, slug: string): boolean {
+  return currentWorkflowRows(projectDir).some((row) =>
+    row.event === "STAGE_SKIPPED" && auditBlockField(row.block, "Stage") === slug
+  );
+}
+
 // Split resolved consumes into PRESENT (file exists on disk) and ABSENT
 // (it does not), so the directive never points the conductor at a path that
 // cannot be read. Only REQUIRED absent consumes are reported: an optional
@@ -9932,23 +12879,9 @@ function resolveConsumes(
 //   - a path still carrying the {unit-name} placeholder → existence is
 //     unknowable pre-Bolt; it stays in `consumes`.
 function conditionalRuntimeSkipStages(projectDir: string): Set<string> {
-  const mainRows = readAuditShardEvents(projectDir).filter(
-    (row) =>
-      !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
-  );
-  const workflowFloor = mainRows
-    .filter((row) => row.event === "WORKFLOW_STARTED")
-    .reduce(
-      (latest, row) => row.timestamp > latest ? row.timestamp : latest,
-      "",
-    );
-  const latestByStage = new Map<
-    string,
-    Map<string, (typeof mainRows)[number]>
-  >();
+  const latestByStage = new Map<string, Map<string, AuditShardEvent>>();
 
-  for (const row of mainRows) {
-    if (workflowFloor && row.timestamp < workflowFloor) continue;
+  for (const row of currentWorkflowRows(projectDir)) {
     if (row.event !== "STAGE_STARTED" && row.event !== "STAGE_SKIPPED") {
       continue;
     }
@@ -10157,7 +13090,7 @@ function inlineContextEntries(
     const card = node.phase === "inception" ? documentsCardEntry(codekbCtx) : null;
     if (card !== null) entries.push(card);
   }
-  entries.push(...shipped.slice(personas));
+  entries.push(...shipped.slice(personas).map((e) => ({ ...e, methodology: true as const })));
 
   // De-duplicate on rel (first wins), matching the old Set-of-paths shape.
   const seen = new Set<string>();
@@ -10198,17 +13131,25 @@ function inlineContextRoster(
   node: GraphStage,
   codekbCtx?: CodekbCtx,
   depth: string | null = null,
-): { paths: string[]; warnings: string[]; lead: InlineContextEntry | null } {
+): { paths: string[]; warnings: string[]; lead: InlineContextEntry | null; methodology: number } {
   const warnings: string[] = [];
   const entries = inlineContextEntries(node, codekbCtx, warnings, depth);
   const { paths, omitted } = capInlineContextPaths(entries.map((e) => e.rel));
+  // The cap keeps a prefix, so the kept methodology is the end of the list.
+  const kept = new Set(paths);
+  const methodology = entries.filter((e) => e.methodology === true && kept.has(e.rel)).length;
   // The person reads this line (the skill shows context warnings as written),
   // so it is about their work: no field name, no byte cap.
   if (omitted > 0) warnings.push(omittedContextWarning(omitted));
   // The lead's persona, first on the list, which the step carries itself
   // when it can (lead_persona).
   const lead = entries.find((e) => e.persona === true && e.agent === node.lead_agent) ?? null;
-  return { paths, warnings: boundedContextWarnings(warnings), lead: lead !== null && paths[0] === lead.rel ? lead : null };
+  return {
+    paths,
+    warnings: boundedContextWarnings(warnings),
+    lead: lead !== null && paths[0] === lead.rel ? lead : null,
+    methodology,
+  };
 }
 
 // A step that does not carry the lead's persona lists its file first again,
@@ -10444,6 +13385,23 @@ function buildRunStageDirective(
     } catch {
       // Listed as before.
     }
+  }
+  // A stage that skips when it has nothing to deploy or observe checks that
+  // before its methodology is read, on its first start in a live workflow only.
+  // A revision, a stage that has already written any of its files (its
+  // questions file among them), one taken up again after it skipped, one
+  // missing an input it should have (its recovery comes first), a stage that
+  // must run and an isolated run keep the usual order: the stage went on, the
+  // person sent the work back to it, or it cannot report a skip.
+  const projectDir = codekbCtx?.projectDir;
+  if (
+    inlineContext.methodology > 0 && APPLIES_BEFORE_METHODOLOGY.has(node.slug) &&
+    node.execution === "CONDITIONAL" && !singleRun && stateContent !== null && projectDir !== undefined &&
+    absent.every((row) => row.expected) &&
+    !directive.produces.some((path) => existsSync(join(projectDir, path))) && !skippedBefore(projectDir, node.slug) &&
+    parseCheckboxes(stateContent).find((row) => row.slug === node.slug)?.state !== "revising"
+  ) {
+    directive.inline_context_after_check = inlineContext.methodology;
   }
   if (absent.length > 0) directive.consumes_absent = absent;
   if (
@@ -11226,8 +14184,15 @@ function transportRunStage(
   if (!isReadOnlyEngineProbe()) {
     phaseRulesAdded = phaseRulesAddedLine(space, restoreSpacePhaseRules(entries, memoryDirFor(projectDir, space)));
   }
-  const loaded = readRuleBundle(entries);
-  if (loaded.error) return errorDirective(loaded.error);
+  const loaded = readRuleBundle(entries, route.node.name, {
+    dir: projectDir,
+    carryOn: [
+      aidlcToolInvocation("orchestrate"), "next",
+      ...routeAgainArgs(route.stateAware, route.scope, directive.stage, directive.single === true),
+    ].join(" "),
+  });
+  // An offer to put a missing rules file back waits on the person's answer.
+  if (loaded.error) return loaded.offer ? turnEndingPrint(loaded.error) : errorDirective(loaded.error);
 
   directive.rules_in_context = [
     ...new Set(loaded.content.map((entry) => entry.path)),
@@ -11413,35 +14378,83 @@ function nodeForSlug(slug: string): GraphStage | undefined {
 // naming them and what the change asks of them. null when nothing is claimed.
 function claimsOpenAtPlanChange(projectDir: string, stateContent: string, targetSlug: string): string | null {
   if (!isTeamUnitOwnership(stateContent) || !beforePerUnitBlock(loadGraph(), targetSlug)) return null;
-  let claimed: UnitClaimOverview["claimed"];
+  let overview: UnitClaimOverview;
   try {
-    claimed = cachedUnitClaimOverview(projectDir, { writeCache: false }).claimed;
+    // At a project teams build for, the line names each Unit as its team has
+    // it now: the claims are looked at as it is said, not as this chat's last
+    // look had them (a home that cannot be reached leaves that last look).
+    if (homeLocation(stateContent) !== null && !isReadOnlyEngineProbe()) {
+      refreshHomeClaims(projectDir, { sessionId: engineSessionId, now: true });
+    }
+    overview = cachedUnitClaimOverview(projectDir, { writeCache: false });
   } catch {
     return null;
   }
+  const claimed = overview.claimed;
   if (claimed.length === 0) return null;
+  // Teams across repos build each Unit as work of their own, and never publish
+  // or land here: a Unit a team started keeps the plan it took (takeUnit). Each
+  // is named as the board has it (unitBoardRows); one done on its claim is not
+  // with them, and the lead's own build here is not in the claimed list.
+  if (homeLocation(stateContent) !== null) {
+    const open = claimed.map((claim) => overview.claims.get(claim.unit)).filter((claim): claim is UnitClaimView =>
+      claim !== undefined && claim.payload.done !== true);
+    if (open.length === 0) return null;
+    const named = open.map((claim) => {
+      const { payload } = claim;
+      const where = spaceWords(claim.owner, true);
+      if (payload.turned_down) return `${claim.unit} (${turnedDownStatus(payload.turned_down, `${builderOf(claim)}${where}`)})`;
+      if (payload.result) return `${claim.unit} (pushed by ${builderOf(claim)}${where}, not merged yet)`;
+      return `${claim.unit} (being built by ${builderOf(claim)}${where})`;
+    });
+    return `Still taken: ${named.join(", ")}. A Unit someone has started keeps the plan it took.`;
+  }
   return `Still claimed: ${claimed.map((claim) => `${claim.unit} (${claim.owner})`).join(", ")}. Their work carries ` +
     "on and lands as it is; one whose own entry the revised plan changes brings in the new main and publishes " +
     "again first.";
 }
 
-// Main moving on past the Unit stages while teams build them: one line naming
-// each Unit still open there and whose it is, as the board names them. The
-// jump tool says it with its own line (handleExecute). null when none is.
-export function unitsStillOpenLine(projectDir: string): string | null {
+// The words for main moving on past the Unit stages while teams build them: a line naming each Unit still open there
+// and whose it is, as the board names them (with `takenOnly`, only the Units someone took that are not done yet), then,
+// in the checkout that leads, a sentence for each merged one that waits for the lead's sign-off. The jump tool says
+// them with its own line (handleExecute); past Unit stages the move kept, the lead's step at the work's end says the
+// taken form in place of the finished line (Branch 10 of routeNext), and Build and Test's catch-up reads whether a Unit
+// is still open (catchUpStep). null when there is neither.
+export function unitsStillOpenLine(projectDir: string, options: { takenOnly?: true } = {}): string | null {
   let overview: UnitClaimOverview;
+  // Through the lead's plan (a Home Location) a claim's owner is the space it was taken in, and the default space
+  // is named by no word; elsewhere the owner is who took it (a team's label, else a git name), always named.
+  let bySpace: boolean;
   try {
     overview = cachedUnitClaimOverview(projectDir, { writeCache: false });
+    bySpace = homeLocation(readStateFile(projectDir)) !== null;
   } catch {
     return null;
   }
-  const taken = [...overview.claimed].sort((a, b) => compareBoardKeys(a.unit, b.unit));
-  const untaken = [...overview.claimable, ...overview.waiting.map((row) => row.unit)].sort(compareBoardKeys);
+  // A Unit recorded done on its claim is in, whatever the Unit Progress rows still say past the Unit stages. In the
+  // checkout that leads, one merged and waiting for the lead's sign-off is not landing: it is said as waiting for
+  // that sign-off.
+  const signOffOn = !planMadeElsewhere(projectDir) && leadSignOffOn(readStateFile(projectDir), projectDir);
+  const waitsForSignOff = (claim: UnitClaimOverview["claimed"][number]): boolean => {
+    const reading = signOffReading(overview.claims.get(claim.unit), signOffOn);
+    return reading?.waits === true && reading.merged;
+  };
+  const notIn = takenNotIn(overview).sort((a, b) => compareBoardKeys(a.unit, b.unit));
+  const taken = notIn.filter((claim) => !waitsForSignOff(claim));
+  const untaken = options.takenOnly ? [] : [...overview.claimable, ...overview.waiting.map((row) => row.unit)].sort(compareBoardKeys);
   const open = [
-    ...taken.map((claim) => `${claim.unit} (${claim.owner})`),
+    ...taken.map((claim) => (bySpace && claim.owner === DEFAULT_SPACE ? claim.unit : `${claim.unit} (${claim.owner})`)),
     ...untaken.map((unit) => `${unit}, not taken yet`),
   ];
-  return open.length === 0 ? null : `Still open on main, and landing as they finish: ${open.join("; ")}.`;
+  const waiting = notIn.filter(waitsForSignOff).map((claim) => waitsForSignOffLine(claim.unit));
+  const lines = [...(open.length === 0 ? [] : [`Still open on main, and landing as they finish: ${open.join("; ")}.`]), ...waiting];
+  return lines.length === 0 ? null : lines.join(" ");
+}
+
+// The Units someone has taken that are not in yet. While one is, the end of work past Unit stages the move kept names
+// them in place of the finished line (Branch 10); the plan closes there as it does.
+function takenNotIn(overview: UnitClaimOverview): UnitClaimOverview["claimed"] {
+  return overview.claimed.filter((claim) => overview.claims.get(claim.unit)?.payload.done !== true);
 }
 
 // Main is redoing a stage that comes before the per-Unit block (Units
@@ -11561,7 +14574,8 @@ const QUOTED_LINE_CREATION_KEYS = new Set(["projectType", "planChanges"]);
 // same holds for the agent's first step after their line, a bare `next` or the
 // `next --resume` a re-entry sends (measured on Claude Code: the open stage came
 // back and their new work was gone): `--resume` is the agent's, never theirs. A
-// later bare `next` is the work in hand. Their `/aidlc` alone over work in hand
+// later bare `next` is the work in hand (or an open question this chat was
+// never shown, routeNext's re-entry branch). Their `/aidlc` alone over work in hand
 // is a resume whichever the agent sent. A reply in plain words is the agent's to
 // pass on, and is read here only for a bare `next` or `--resume` while the
 // current stage waits on its open question (openStageQuestion), whole, as
@@ -11872,9 +14886,13 @@ function cutMessageStep(shape: ParsedFlags, message: StoredMessage, reply: boole
 // typed, so it always says where their flags go; a shortcut's own arguments stay
 // on that step's command, and anything else the agent put after
 // `--entry` is the command there instead (`main`). One plain message on record
-// goes on itself: a reply while a plan or routing question waits, or while work
-// here is in progress and none is selected, which routeNext reads only as
-// words with no `--` mark, and a request file always adds one. It goes on as
+// goes on itself: a reply while a plan or routing question waits, while work
+// here is in progress and none is selected, while a plan is shared in this
+// clone's own repository (planSharedHere), or over a teammate's finished Unit
+// build selected here (unitBuildOverHere: its record read as it is, whose
+// turn-down test reopens a build the lead turned down, as the next `next`
+// would), which routeNext reads only as words with no `--` mark, and a
+// request file always adds one. It goes on as
 // the one argument the agent would have passed, and only whole, so a message
 // the record cut keeps the step. Returns the step, the bare `next`, or the
 // arguments the reply runs as.
@@ -11888,7 +14906,8 @@ function entryLine(pd: string, selection: WorkflowSelection, unjoined: boolean):
   if (reply === null) return "step";
   // Presence alone: reading the record would bring an older one up to date.
   const unselected = !existsSync(engineStateFilePath(pd)) ? unselectedRecords(pd) : null;
-  const waits = openRoutingQuestion(pd) !== null || openFrontQuestion(pd) !== null || (unselected?.selectable.length ?? 0) > 0;
+  const waits = openRoutingQuestion(pd) !== null || openFrontQuestion(pd) !== null || (unselected?.selectable.length ?? 0) > 0 ||
+    planSharedHere(pd) || (unselected === null && unitBuildOverHere(pd));
   return waits ? [reply] : "step";
 }
 // The words of the message the human-turn hook named by id, when the agent
@@ -12134,17 +15153,6 @@ function readingMessage(pd: string): ReturnType<typeof latestMessage> {
   return latest !== null && latest.source === "prompt" ? latest : null;
 }
 
-// The latest row of this clone's own shard (each clone appends to its own;
-// shards are read in filename order, so a teammate's can come after it), past
-// the host's session rows: Copilot CLI runs its session-start hook beside the
-// prompt hook in no fixed order, so the chat's start can land just after the
-// person's turn, and it is no act on what they said.
-function latestOwnRow(pd: string): AuditShardEvent | undefined {
-  const own = basename(auditFilePath(pd));
-  return readAuditShardEvents(pd)
-    .filter((row) => basename(row.shard) === own && !SESSION_EVENT_TYPES.has(row.event))
-    .at(-1);
-}
 
 // Nothing has run since the person spoke. Over finished work the human-turn
 // hook writes no turn row in the record (hookStandsOutside), so for the first
@@ -12169,24 +15177,6 @@ function turnIsLatestRow(pd: string, messageId: string): boolean {
     return last !== undefined && last.event === "HUMAN_TURN" && auditBlockField(last.block, "Message Id") === messageId;
   } catch {
     return false;
-  }
-}
-
-// This chat's latest message. The store keeps whole seconds, and two messages
-// of one second sort by their random ids (latestMessage), so when the chat's
-// latest row is the person's turn and names a message of that same second, that
-// message is the latest: the shard keeps the order they came in.
-function chatLatestMessage(pd: string, session: string): ReturnType<typeof latestMessage> {
-  const latest = latestMessage(pd, session);
-  if (latest === null) return null;
-  try {
-    const last = latestOwnRow(pd);
-    const id = last?.event === "HUMAN_TURN" ? auditBlockField(last.block, "Message Id") : null;
-    if (id === null || id === latest.id) return latest;
-    const turn = readMessage(pd, id);
-    return turn !== null && turn.session === session && turn.at === latest.at ? turn : latest;
-  } catch {
-    return latest;
   }
 }
 
@@ -12280,7 +15270,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // agent just ran, which is its next action, not an error that ends the turn
   // and not a question put to the person about words they may never have typed.
   // No narration, so nothing here reaches them; the agent has their own line in
-  // the chat and reads what they meant, then runs `next` again.
+  // the chat and reads what they meant, then runs `next` again. The one
+  // exception is a lone flag in a project a newer release set up (in the branch
+  // itself, below): there the update question is the step.
   // The other two readings of a line this engine could not read whole: a value
   // its own table does not hold, a plan word at the start of their sentence, or
   // one of its nouns with their sentence after it. Same shape as the untaken
@@ -12347,6 +15339,16 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   }
 
   if (flags.untakenFlag !== undefined) {
+    // The flag on its own, with none of the person's words beside it, is how a
+    // newer release's skill meets this build: in a project that release set up,
+    // the way on is the update, not another reading of the line. A line with
+    // their words keeps every reading below, so a request this build can run is
+    // never put behind the question.
+    const release = flags.intent === undefined ? newerProjectSetUp(resolveProjectDir(projectDir)) : null;
+    if (release !== null) {
+      emit(newerWorkOffer(resolveProjectDir(projectDir), release, args, false, true));
+      return;
+    }
     const open = openPlanApprovalQuestion(resolveProjectDir(projectDir));
     const next = `${aidlcToolInvocation("orchestrate")} next`;
     const named = flags.untakenFlagValue === undefined
@@ -12457,11 +15459,13 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // picked up the way the pick question's answer picks it, not asked about.
   // Anything typed with it (a stage to jump to, a setting) keeps its own
   // route; two pieces, words on the line, or a record that cannot be selected
-  // here keep the question.
+  // here keep the question. A home whose Units teams build is not picked up:
+  // its clone is offered the Units to take, carrying it on as the home among
+  // the choices (unitTakeAsk), as a bare `next` is.
   if (args.length === 1 && args[0] === "--resume" && !flags.workspaceCommand && !flags.intent?.trim()) {
     const records = unselectedRecords(resolveProjectDir(projectDir));
     const only = records !== null && records.presentCount === 1 && records.selectable.length === 1 ? records.selectable[0] : null;
-    if (only !== null) {
+    if (only !== null && !(isTeamUnitOwnership(only.state) && homeLocation(only.state) !== null)) {
       const picked = parseNextFlags(["--pick", only.selector]);
       flags.workspaceCommand = picked.workspaceCommand;
       flags.carryOn = picked.carryOn;
@@ -12532,7 +15536,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       : null;
     const step = composedScope
       ? unseenComposedPlanStep(flags, composedScope, questionDir, [composition.id], true) ??
-        (kept ? composedPlanChangeStep(flags, composedScope, kept.changes, true) : null)
+        (kept ? composedPlanChangeStep(flags, composedScope, kept, questionDir, true) : null)
       : null;
     if (step) {
       emit(step);
@@ -12697,7 +15701,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // deterministically off-band but CANNOT block the turn, so the conductor relays
   // the output AND may still fire a bare `next` (sometimes several times the same
   // turn), rolling the active workflow forward. The seam stamps
-  // aidlc/.aidlc-readonly-latch with the CURRENT turn counter; here, BEFORE any
+  // aidlc/.aidlc-engine/sessions/kiro-readonly-latch with the CURRENT turn counter; here, BEFORE any
   // state inspection, a TRULY BARE advancing next (none of its own flags set)
   // checks the latch: when latch.turn === the current counter (the SAME turn) we
   // emit `done` instead of routing to a run-stage. Turn-scoped — a legitimate
@@ -12712,8 +15716,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       !flags.claim && !flags.release) {
     try {
       const pdLatch = resolveProjectDir(projectDir);
-      const latchPath = join(pdLatch, "aidlc", ".aidlc-readonly-latch");
-      const counterPath = join(pdLatch, "aidlc", ".aidlc-turn-counter");
+      const latchPath = workspaceEngineFile(pdLatch, "sessions/kiro-readonly-latch");
+      const counterPath = workspaceEngineFile(pdLatch, "sessions/kiro-turn-counter");
       let counter = -1;
       let latchTurn = -2;
       let label = "the read-only command";
@@ -12879,6 +15883,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // intent" for it.
     if (command.kind === "switch" && !workspaceRecordExists(resolveProjectDir(projectDir), command.noun, command.name)) {
       emit(printDirective(unknownWorkspaceWordStep(resolveProjectDir(projectDir), command)));
+      return;
+    }
+    if (command.kind === "delete") {
+      emit(deleteStep(resolveProjectDir(projectDir), command.name, command.rest));
       return;
     }
     const argv = workspaceCommandUtilityArgv(command);
@@ -13074,7 +16082,66 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     intent: engineSelection(pd).intent ?? undefined, space: engineSelection(pd).space,
   });
   if (settledPolicy?.line) settledNotices.push(settledPolicy.line);
+  // Solo work a teammate took a Unit of from another machine switches to teams
+  // here, at this home's step, before anything routes.
+  const switchedToTeams = switchSoloToTeams(pd, engineSessionId);
   const stateContent = loadStateFileIfPresent(pd);
+  if (switchedToTeams !== null) sayWithStepOnce(pd, switchedToTeams);
+  // A pull in this chat may have brought AI-DLC's root .gitignore part.
+  if (!isReadOnlyEngineProbe()) dropOwnWorkingFilesIgnore(pd);
+  // A turn-down of another of this clone's Unit builds reaches a chat on any of its work.
+  if (!isReadOnlyEngineProbe()) {
+    for (const { line } of otherBuildsTurnedDown(pd, engineSelection(pd).intent ?? null, engineSessionId)) sayWithStepOnce(pd, line);
+  }
+  // Solo work selected in a teammate's clone and still built from another
+  // machine: the person's bare /aidlc or their words get its offer first, once
+  // in a chat, as they do with no work selected, so the step never walks
+  // the other person's Unit beside them unasked.
+  // Their bare /aidlc over work in hand reads as picking it back up (resume):
+  // still their plain /aidlc, so the offer comes first.
+  const plainNext = Object.entries(flags).every(([key, value]) =>
+    key === "intent" || key === "markedWords" || key === "resume" || value === undefined || value === false);
+  if (stateContent && plainNext && engineSessionId && !takeOfferedOnWords(pd) && !isReadOnlyEngineProbe()) {
+    const chosen = engineSelection(pd);
+    const intent = chosen.intent === null ? undefined
+      : listIntents(pd, chosen.space).find((entry) => entry.dirName === chosen.intent);
+    const offer = intent === undefined ? null : soloElsewhereAsk(pd, { intent, state: stateContent });
+    if (offer !== null) {
+      noteTakeOfferedOnWords(pd);
+      emit(offer);
+      return;
+    }
+  }
+  // The Units look this step made over a finished build, for its end (nothingLeftAfterMerge).
+  const endLook: { looked?: ReturnType<typeof unitTakeLook> } = {};
+  // A Unit's build whose own work is done (finished or pushed): a teammate's
+  // /aidlc there gets the Units their team can take first, never "everything
+  // is done" or a new piece of work that would run Inception again; their own
+  // words over a build that is over (wordsOverUnitBuild) are read first, in
+  // Branch 4d. Each offer is put once in a chat for what it says, so a Unit a
+  // merge opens later in the same chat is offered then.
+  // A build the lead turned down is not done: its step says so.
+  if (stateContent && plainNext && engineSessionId && !isReadOnlyEngineProbe() && unitBuildOf(stateContent) !== null &&
+    !wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent)) {
+    // Finished with its push still to offer: a bare /aidlc or a resume gets
+    // its push first (workflowContinues reads it the same way); their own
+    // words get the Units, since a build is not over before its push.
+    const pushFirst = (flags.intent === undefined || resuming) && unitPushToOffer(pd, stateContent);
+    // A build with a stage still to run, reopened since or pushed before it ended, is not done, whatever its push says.
+    const buildDone = (getField(stateContent, "Status")?.trim() === "Completed" || getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed") &&
+      workflowFinished(stateContent, getField(stateContent, "Scope") ?? "") && !pushFirst && !buildTurnedDownNow(pd, stateContent, engineSessionId);
+    const take = buildDone ? unitTakeAsk(pd, false, false, endLook) : null;
+    // Only when there is a Unit to start: a build that is the team's only one says its own end.
+    if (take !== null && take.kind === "ask" && (take.choices ?? []).some((choice) => choice.label.startsWith("Start ")) &&
+      offersOnce(pd, [{ question: take.question, choices: take.choices ?? [] }]).length > 0) {
+      noteTakeOfferedOnWords(pd);
+      // This build's own news goes with the offer that takes its step's place.
+      const over = planSharedOverLine(pd, stateContent);
+      if (over !== null) sayWithStepOnce(pd, over);
+      emit(take);
+      return;
+    }
+  }
   activeRetiredGuardPolicyNotice = stateContent === null ? null : retiredGuardPolicyNotice(pd, stateContent);
   // Runtime state-version guard (see staleStateVersionError): refuse a state
   // this build cannot read (newer, unparseable, or older than any step brings
@@ -13214,6 +16281,68 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       emit(errorDirective(stale));
       return;
     }
+  }
+  // The plan's end owed for the lead's work here, whichever work this chat is on.
+  const endAsk = planEndsOwed(pd);
+  if (endAsk !== null) {
+    emit(endAsk);
+    return;
+  }
+  // The lead's own Units whose code is in main now, written done on the plan, whichever look ran.
+  leadsOwnDoneNow(pd);
+  // What the home said about a Unit's build reaches its team once, on any step.
+  sayBuildNotes(pd, stateContent);
+  // A lead's file the build follows that cannot be read now: the step goes on
+  // under the team's own rules, and says so once.
+  // Read again: the look above may have moved the build to where its plan went.
+  const leadUnread = stateContent !== null ? leadRulesUnreadLine(pd, loadStateFileIfPresent(pd) ?? stateContent) : null;
+  if (leadUnread !== null) sayWithStepOnce(pd, leadUnread);
+  // On Kiro CLI (V2), the lead's rules read but not saved for the specialists' briefs.
+  if (stateContent !== null) kiroLeadBrief(pd);
+  // The plan by the address the person said, or every plan this workspace's
+  // repositories hold when they asked with none: its Units to take.
+  const leadAddress = flags.leadAddress !== undefined ? leadAddressStep(pd, flags.leadAddress, { theirWords: true })
+    : flags.units === true ? unitsAskedStep(pd, { theirWords: true }) : null;
+  if (leadAddress !== null) {
+    emit(leadAddress);
+    return;
+  }
+  // A copy the team changed is theirs to send home, offered once per its text.
+  const propose = stateContent !== null && !isReadOnlyEngineProbe() ? unitProposeAsk(pd, stateContent) : null;
+  if (propose) {
+    emit(propose);
+    return;
+  }
+  // The Unit's likely repos not checked out here: cloning them is offered once.
+  const clone = stateContent !== null && !isReadOnlyEngineProbe() ? unitCloneAsk(pd, stateContent) : null;
+  if (clone) {
+    emit(clone);
+    return;
+  }
+  // A take refused for access, with a fork in the person's clone: the early push there is offered once.
+  const toFork = stateContent !== null && !isReadOnlyEngineProbe() ? unitToForkAsk(pd, stateContent) : null;
+  if (toFork) {
+    emit(toFork);
+    return;
+  }
+  // A Unit it started early on, merged at the home: moving onto what merged is offered once.
+  const moveOnto = stateContent !== null && !isReadOnlyEngineProbe() ? unitMoveOntoAsk(pd, stateContent) : null;
+  if (moveOnto) {
+    emit(moveOnto);
+    return;
+  }
+  // A Unit pushed while main changed its own files: bringing main in is offered once for that push.
+  const mainMoved = stateContent !== null && !isReadOnlyEngineProbe() ? unitMainMovedAsk(pd, stateContent) : null;
+  if (mainMoved) {
+    emit(mainMoved);
+    return;
+  }
+  // The work's main left ahead and behind by a squash or rebase merge, all of its work there: offered once, at a bare look.
+  const levelAsk = stateContent !== null && plainNext && flags.intent === undefined && !isReadOnlyEngineProbe()
+    ? levelOfferAsk(pd, stateContent) : null;
+  if (levelAsk) {
+    emit(levelAsk);
+    return;
   }
   // Archived is terminal for routing, including scoped Unit checkouts. Keep
   // this before Unit jump/park handling so every next shape returns the same
@@ -13728,7 +16857,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // starts that work with that scope, as it does on a fresh workspace, and as a
   // second intent (Branch 4a): this session may hold the finished one's context.
   // Prose alone gets the fresh-start answer (Branch 8), beside the way back to
-  // a stage of the finished work, since the words may ask for that. A jump or
+  // a stage of the finished work, since the words may ask for that; over a
+  // teammate's Unit build, the plan's Units are read first. A jump or
   // --resume is a move on the finished workflow itself and keeps its own path.
   // A Unit's own checkout is never finished work: its claim ends when the Unit
   // lands, and until then its step is the Unit's (below).
@@ -13740,12 +16870,21 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     !flags.stage &&
     !flags.phase &&
     !flags.resume &&
-    workflowFinished(stateContent, scope)
+    overForWords(pd, stateContent, scope)
   ) {
     const typedScope = flags.scope ?? flags.positionalScope;
     if (typedScope) {
       flags.newIntent = true;
       emit(createPrintDirective(typedScope, flags, pd, finishedWorkDescription));
+      return;
+    }
+    // A teammate's words over their Unit build that is over, the first of a chat or later ones, are read against the
+    // plan's Units, fetched now; the step it names for new work (--request) comes back here and goes on to the plan
+    // step.
+    const units = wordsOverUnitBuild(unmarkedProse, flags, pd, stateContent) ? unitTakeAsk(pd, true, true) : null;
+    if (units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
+      const words = saveReadingQuestion(pd, finishedWorkDescription, "", "routing", { space: engineSelection(pd).space, targets: [] });
+      emit(unitsWordsReplyDirective(words.id, units, [], "", "next --units", finishedSelectedWork(pd)));
       return;
     }
     emit(freshWorkRoute(flags, flags.intent!, pd, question?.id, finishedSelectedWork(pd)));
@@ -14097,13 +17236,61 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // chain ends.
   if (!stateContent && onlyProse && flags.intent !== undefined && flags.markedWords !== true && flags.request === undefined) {
     const here = unselectedRecords(pd);
+    const newerHere = newerTeamWorkHere(pd);
+    if (newerHere !== null) {
+      emit(newerWorkOffer(pd, newerHere, args));
+      return;
+    }
+    // A teammate's first words in a clone of work teams build ("what's ours?",
+    // "take u1"): the Units to take are what is theirs, once in a chat, and the
+    // words are kept and read against that offer, as words after it are; the
+    // bare `next` the step names puts the offer itself. Picking the work itself
+    // is the lead's. The offer is put as it is where its line carries an offer
+    // of its own (the lead's own copy with nothing ready, offered once), and for
+    // solo work made elsewhere.
+    const first = here !== null && here.selectable.length > 0 && !takeOfferedOnWords(pd);
+    const units = first ? unitTakeAsk(pd) : null;
+    const take = first ? units ?? soloElsewhereAsk(pd) : null;
+    // The lead's work here made elsewhere.
+    const leadWorks = here === null ? [] : leadsWorkMadeElsewhere(pd, here);
+    if (take !== null) {
+      noteTakeOfferedOnWords(pd);
+      if (here !== null && units !== null && (units.kind === "ask" || (units.offers ?? []).length === 0)) {
+        const words = saveReadingQuestion(pd, flags.intent, "", "routing", { space: here.space, targets: [] });
+        emit(unitsWordsReplyDirective(words.id, units, here.selectable.map(({ selector }) => selector), leadHereSentence(leadWorks, false)));
+        return;
+      }
+      // First words that already say they lead this work are read for that before the offer is put.
+      emit(leadWorks.length === 0 ? take : Object.assign({}, take, {
+        board_note: `If the words they already gave say ${LEAD_HERE_WORDS}, ${leadHereRun(leadWorks, false, true)}.`,
+      }));
+      return;
+    }
+    // In a space with nothing of its own to pick up (a team's space before its
+    // first take, or after a give back), their words are read against the
+    // Units offer while one can be taken, and kept: they may be new work of
+    // their own. Else their words go on.
+    if (here === null) {
+      const look = unitTakeAsk(pd) ?? planSharedHereLook(pd);
+      if (look !== null && (look.kind === "ask" || (look.kind === "print" && (look.offers ?? []).length === 0))) {
+        const words = saveReadingQuestion(pd, flags.intent, "", "routing", { space: engineSelection(pd).space, targets: [] });
+        emit(unitsWordsReplyDirective(words.id, look, [], ""));
+        return;
+      }
+    }
     if (here !== null && here.selectable.length > 0) {
+      // Their words after the Units offer are read against its choices.
+      const pickable = pickableHere(pd, here);
+      const offer = pickable.length === 0 ? unitTakeAsk(pd) : null;
       const words = saveReadingQuestion(pd, flags.intent, "", "routing", {
         space: here.space,
-        targets: here.selectable.map(({ intent, selector }) => ({ intent: selector, uuid: intent.uuid ?? "" })),
-        pick: true,
+        targets: pickable.map(({ intent, selector }) => ({ intent: selector, uuid: intent.uuid ?? "" })),
+        ...(pickable.length > 0 ? { pick: true as const } : {}),
       });
-      emit(unselectedWordsReplyDirective(words.id, pd, here.selectable.map(({ selector }) => selector), finishedUnselectedWork(pd)));
+      emit(offer !== null
+        ? unitsWordsReplyDirective(words.id, offer, here.selectable.map(({ selector }) => selector), leadHereSentence(leadWorks, false))
+        : unselectedWordsReplyDirective(words.id, pd, pickable.map(({ selector }) => selector), finishedUnselectedWork(pd),
+          leadWorks.length === 0 ? undefined : { works: leadWorks, sentence: leadHereSentence(leadWorks, false) }));
       return;
     }
   }
@@ -14203,6 +17390,34 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       emit(pickFollows ? printDirective(kept) : turnEndingPrint(kept));
       return;
     }
+    // A Unit to take or carry on, for a team member opening a workspace with no
+    // work of their own here.
+    const newerHere = newerTeamWorkHere(pd);
+    if (newerHere !== null) {
+      emit(newerWorkOffer(pd, newerHere, args));
+      return;
+    }
+    const take = unitTakeAsk(pd) ?? soloElsewhereAsk(pd);
+    if (take) {
+      if (take.kind === "ask") noteTakeOfferedOnWords(pd);
+      emit(take);
+      return;
+    }
+    // Only the lead's work built by teams that this clone did not plan, with
+    // no plan known for it, and work it did not plan whose record here is from
+    // before teams were chosen, once its plan is shared where the share puts
+    // it: the step is the one next --units gives (its Units, or the ask for the
+    // address of the plan's repository), never that work to carry on.
+    const unpicked = unselectedRecords(pd);
+    if (unpicked !== null && unpicked.selectable.length > 0 && pickableHere(pd, unpicked).every(({ intent, state, selector }) =>
+      !isTeamUnitOwnership(state) && homeLocation(state) === null && unitBuildOf(state) === null && !!intent.uuid &&
+      !isReadOnlyEngineProbe() && !planMadeHere(pd, selector, unpicked.space) && planSharedAtHome(pd, selector, unpicked.space, intent.uuid))) {
+      const units = unitsAskedStep(pd);
+      if (units !== null) {
+        emit(units);
+        return;
+      }
+    }
     // Work in progress here with none selected (a teammate's fresh clone, or a
     // conversation that has not joined the record it found) is put to the
     // person by name, never answered as if there were none.
@@ -14242,7 +17457,14 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // is asked what to build, as above. Work whose state file is gone is still
     // the error, which the Kiro IDE Plan Approval recovery reads as failing
     // closed.
-    if (!flags.resume && readIntentRegistry(pd, engineSelection(pd).space).every(isArchivedIntent)) {
+    const registry = readIntentRegistry(pd, engineSelection(pd).space);
+    if (!flags.resume && registry.every(isArchivedIntent)) {
+      // The plan shared in this clone's own repository (planSharedHereLook).
+      const shared = registry.length === 0 ? planSharedHereLook(pd) : null;
+      if (shared !== null) {
+        emit(shared);
+        return;
+      }
       const ask = turnEndingPrint(
         "Nothing is in progress here yet. Say the line above, then wait: when they say what to build, run that as " +
           `their request (${entrySkillInvocation()} "<their words>").`,
@@ -14388,31 +17610,47 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         pd, flags.intent, "", "routing", { space: selection.space, targets: routingTargets() }, false, undefined,
         undefined, routingSettings(carriedRoutingFlags(flags)),
       );
-      emit(reentryReplyDirective(words.id, pd, undo, workNamesHere(pd, selection), activeWorkLabel(stateContent)));
+      // A Unit's build approved and not pushed: its push question is the
+      // next step, asked or not in this chat.
+      const build = unitBuildOf(stateContent);
+      // A send again held where it cannot go through now (resendHeld) is no push question to come.
+      const pushField = getField(stateContent, UNIT_PUSH_FIELD)?.trim();
+      const pushDue = build !== null && buildWaitsForPush(stateContent) && unitPastCodeGeneration(stateContent) !== null &&
+        pushField !== "pushed" && !(pushField === "unsent" && resendHeld(pd, stateContent, build.unit, buildRecordRepo(pd, build)) !== null) ? build.unit : undefined;
+      emit(leadsWorkElsewhereWords(pd, stateContent, words.id, () =>
+        reentryReplyDirective(words.id, pd, undo, workNamesHere(pd, selection), activeWorkLabel(stateContent), pushDue)));
       return;
     }
   }
   // A bare re-entry while the stage has a question open that the next step
   // would not name: it is shown again, and the turn ends at it
-  // (openQuestionAgainDirective).
+  // (openQuestionAgainDirective). So does a bare `next` in a chat that was
+  // never shown it as it stands and has no reply of the person's since it was
+  // asked (the first one after a pick in a teammate's clone), when the step
+  // carries the question's own id: its QUESTION_SHOWN then names this chat, and
+  // the next bare `next` goes on with the stage. The question is the whole
+  // step, so where the work picks up is not said beside it.
   if (
-    flags.resume && !flags.intent && !flags.stage && !flags.phase && !flags.single && question === undefined &&
-    !isTeamUnitOwnership(stateContent)
+    (flags.resume || args.length === 0) && !flags.intent && !flags.stage && !flags.phase && !flags.single &&
+    question === undefined && !isTeamUnitOwnership(stateContent)
   ) {
     const open = openStageQuestion(pd, stateContent);
     const again = open === null ? null : openQuestionAgainDirective(pd, open, stateContent);
-    if (open !== null && again !== null) {
-      pickUpStage = open.stage;
+    const unseen = open !== null && again?.question_id !== undefined &&
+      shownHere(pd, again.question_id, engineSessionId ?? null) === false &&
+      chatReplies(pd, open.stage).replies.length === 0;
+    if (open !== null && again !== null && (flags.resume || unseen)) {
+      pickingUp = false;
       leadsToSpeech.add(again);
       turnEndingPrints.add(again);
       emit(again);
       return;
     }
   }
-  // In team mode (Unit Ownership: team) the readings above belong to the main
-  // checkout, so words alone are read here: go on, or a request. A checkout
-  // that claimed a Unit reads them as re-entry too: its redo or jump is that
-  // Unit's own reopen (emitTypedResumeChoice, then claimedCheckoutMove).
+  // In team mode (Unit Ownership: team) the stage, gate and plan readings above
+  // are not given, so words alone get the re-entry reading here, on the lead's
+  // main as in a checkout that claimed a Unit, whose redo or jump is that Unit's
+  // own reopen (emitTypedResumeChoice, then claimedCheckoutMove).
   if (
     flags.intent && !flags.scope && !flags.positionalScope && !flags.resume && question === undefined &&
     isTeamUnitOwnership(stateContent) && nextArgsAreOnlyWords(args)
@@ -14421,9 +17659,17 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       pd, flags.intent, "", "routing", { space: selection.space, targets: routingTargets() }, false, undefined,
       undefined, routingSettings(carriedRoutingFlags(flags)),
     );
-    emit(unitScope
-      ? reentryReplyDirective(words.id, pd, "", workNamesHere(pd, selection), activeWorkLabel(stateContent))
-      : teamWordsReplyDirective(words.id, pd));
+    const reading = () => reentryReplyDirective(words.id, pd, "", workNamesHere(pd, selection), activeWorkLabel(stateContent));
+    emit(unitScope ? reading() : leadsWorkElsewhereWords(pd, stateContent, words.id, reading));
+    return;
+  }
+  // A Unit's build its lead turned down or sent back waits for the team's way
+  // back: a request there goes with that step, which says what the home said
+  // and offers the way back, never asked where it belongs.
+  const waitingBuild = flags.intent && !flags.scope && !flags.positionalScope && !flags.resume ? unitBuildOf(stateContent) : null;
+  const waitingDown = waitingBuild === null ? null : turnedDownBuildWaits(pd, stateContent);
+  if (waitingBuild !== null && waitingDown !== null) {
+    emit(turnedDownStep(pd, waitingBuild.unit, waitingDown));
     return;
   }
   // A plan named by its word before the description (`/aidlc bugfix Fix login`)
@@ -14477,9 +17723,12 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     return;
   }
 
+  // Teams building each Unit as work of their own: the home walks the Units no
+  // team holds, and shows the board once none is left to it (the walk below).
   if (
     stateContent &&
-    isTeamUnitOwnership(stateContent)
+    isTeamUnitOwnership(stateContent) &&
+    homeLocation(stateContent) === null
   ) {
     if (unitScope) {
       try {
@@ -14500,19 +17749,32 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     } else if (!beforeTeamUnitWork(pd, stateContent)) {
       try {
         const readOnlyBoard = isReadOnlyEngineProbe();
-        // The teams' claims as the remote has them now, before walk or board is
+        // This work's claims as the remote has them now, before walk or board is
         // decided, so a checkout that fetched nothing since the teams claimed
-        // and published still sees them (one fetch of the claim refs only).
-        const reached = readOnlyBoard || refreshClaimRefs(pd);
+        // and published still sees them: the one quiet fetch the teams' looks
+        // use. A .git this session cannot write stops the step once, with its way on.
+        let refused = false;
+        const reached = readOnlyBoard || ((): boolean => {
+          try {
+            const looked = refreshHomeClaims(pd, { sessionId: engineSessionId, now: true });
+            refused = looked.refused !== undefined;
+            return looked.unreached.length === 0 && !refused;
+          } catch (e) {
+            if (e instanceof GitWriteRefused) throw e;
+            return false;
+          }
+        })();
         const lastSeen = (): void => {
-          if (!reached) {
-            sayWithStepOnce(pd, "The shared repository did not answer just now, so this shows the teams' work as this clone last saw it.");
+          if (refused) sayWithStepOnce(pd, newsNotTakenIn("the shared repository"));
+          else if (!reached) {
+            sayWithStepOnce(pd, "The shared repository did not answer just now, so this shows the Units as this clone last saw them.");
           }
         };
         const participant = existsSync(unitParticipantPath(pd));
         if (claimlessTeamCheckout(pd)) {
           // Exact claim-less team mode remains the increment-1 single-checkout
           // walk: no fan-out directive.
+          lastSeen();
           throw new Error("claimless-team-mode");
         }
         // A checkout the teams take Units from reads the team's own
@@ -14525,6 +17787,14 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
           emit(reading);
           return;
         }
+        // The plan's share waiting for its pull request: its offer or its one
+        // line, in place of the board.
+        const planWaits = participant || teamsClone(pd, stateContent) ? null : planWaitStep(pd, false);
+        if (planWaits !== null) {
+          lastSeen();
+          emit(planWaits);
+          return;
+        }
         // The lead's answer is recorded here and the plan the teams have still
         // waits on the first Unit as a walking skeleton: said once, while true.
         const heldBack = participant || teamsClone(pd, stateContent) || planMadeElsewhere(pd)
@@ -14533,7 +17803,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         if (heldBack !== null) {
           sayWithStepOnce(
             pd,
-            `The teams still see every Unit waiting on ${heldBack}, because your answer about ` +
+            `The shared plan still has every Unit waiting on ${heldBack.unit}, because your answer about ` +
               `building a thin slice first hasn't been shared yet. I can share the plan when you say so, or you can run ` +
               `\`${aidlcInvocation()} unit share\`.`,
           );
@@ -14571,7 +17841,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         // The Unit this checkout walks without a claim is still its own once a
         // team claims another (#3610): after the offers above, the walk goes on
         // with it instead of the board, until the walk is done.
-        if (unitsHeldHere(pd) !== null && !workflowFinished(stateContent, scope)) throw new Error("claimless-team-mode");
+        if (unitsHeldHere(pd) !== null && !workflowFinished(stateContent, scope)) {
+          lastSeen();
+          throw new Error("claimless-team-mode");
+        }
         // While the guard's fan-out check holds (a landed Unit's claim
         // included) it refuses Unit work in this checkout, so the board stays
         // up until the walk has no Unit left to take: every Unit merged. A
@@ -14580,7 +17853,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         const dag = resolveBoltBatches(pd);
         const unitWorkLeft = dag.state === "ok" &&
           dag.batches.flat().some((unit) => !model.mergedUnits.has(unit));
-        const teamsTakeUnits = cachedClaimFanoutActive(pd) || teamSharedHere(pd) || planMadeElsewhere(pd);
+        const teamsTakeUnits = cachedClaimFanoutActive(pd, stateContent) || teamSharedHere(pd) || planMadeElsewhere(pd);
         // Main moved on past the Unit stages while teams build them: while the
         // walk has a step left it is main's, and each Unit still lands through
         // the offer above as it finishes; a merge the lead turned down is the
@@ -14598,6 +17871,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
           return;
         }
       } catch (e) {
+        if (e instanceof GitWriteRefused) throw e;
         if (errorMessage(e) === "claimless-team-mode" || !existsSync(join(pd, ".git"))) {
           // Non-git deterministic fixtures and exact claim-less increment-1
           // projects retain the existing single-checkout team walk.
@@ -14674,6 +17948,55 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         "to start it now, and do not show its output. Then re-run `next` to continue.",
     ));
     return;
+  }
+
+  // A home past every Unit stage while teams build: said on whichever step runs.
+  const resultsNotRecorded = stateContent ? homeResultsPastUnitStages(pd, stateContent, engineSessionId) : null;
+  if (resultsNotRecorded !== null) sayWithStepOnce(pd, resultsNotRecorded);
+  // Past Unit stages the move kept open, a team's result is checked and recorded on whichever step runs, as the walk
+  // records it on a Unit stage, and once every Unit is done the Unit stages read done. Never in a checkout that did not
+  // make the plan (the walk's own stop). A refused .git write stops the step here, as on the walk, and while a stage is
+  // left a merge that waits for the lead's sign-off makes its question the step (below); any other failure leaves the
+  // check to the next step. The rest of the step reads the state as it was loaded before: the settle writes only the
+  // Unit Progress section, the Unit stages' boxes and the Completed count, and moves the current stage only from a
+  // Unit stage, which this one is not.
+  if (stateContent && homeLocation(stateContent) !== null && unitBuildOf(stateContent) === null && !isReadOnlyEngineProbe() &&
+    unitStagesKeptPast(pd, stateContent) && !planMadeElsewhere(pd)) {
+    let signOff: AskDirective | null = null;
+    try {
+      const { overview, results } = teamHomeClaims(pd, true, false, true);
+      const live = readStateFile(pd);
+      const model = deriveTeamUnitProgressModel(pd, live, sortAttemptEvents(readAuditShardEvents(pd)));
+      const stillOpen = unitMajorConstructionStageSlugs(getField(live, "Scope") ?? "", live).length > 0;
+      if (stillOpen && Object.values(model.stageStates).every((state) => state === "completed")) refreshTeamUnitProgress(pd, model);
+      // A merge recorded here that waits for the lead's sign-off: its question, asked once while a stage is left, is
+      // this step, at a stage boundary rather than over an open gate (as the project type's question is); the gate's
+      // step says the merge. Once no stage is left the work's end says it waits, and the lead signs it off in their
+      // own words: on work that has ended no turn of theirs is kept, so an answer to the question could not count.
+      if (currentState !== "awaiting-approval" && currentState !== "revising" && !workflowFinished(live, getField(live, "Scope") ?? "")) {
+        signOff = leadSignOffAsk(pd, live, overview, results, true);
+      }
+    } catch (e) {
+      if (e instanceof GitWriteRefused) throw e;
+      // The next step checks again.
+    }
+    if (signOff !== null) {
+      emit(signOff);
+      return;
+    }
+  }
+  // The lead's own approved change reaches the teams from whichever step the
+  // lead's project takes, not only the Units' board (teamHomeClaims): after a
+  // redo past the Units, the next step is Build and Test. Sent once; each line
+  // rides the step that sent it.
+  if (stateContent && homeLocation(stateContent) !== null && unitBuildOf(stateContent) === null &&
+    !isReadOnlyEngineProbe() && hasAnyUnitClaimRefs(pd)) {
+    try {
+      for (const line of sendLeadsApprovedChanges(pd)) sayWithStepOnce(pd, line);
+    } catch (e) {
+      if (e instanceof GitWriteRefused) throw e;
+      // Unsent: the next step sends it.
+    }
   }
 
   // If the current stage is still in-flight (pending / in-progress /
@@ -14833,9 +18156,20 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // (one unit per `next`, gate suppressed on every uncovered unit with the real
     // gate only on the all-covered re-entry; issue #368) and emits a single
     // directive for every other stage.
+    // The person's approval moves the cursor onto the next stage, so the one
+    // offer to write repos.json is made here too, at that stage's first step
+    // (in a walk that builds one Unit at a time, each Unit's first step of a
+    // stage), before anything of it is written; never mid-stage, at a gate or
+    // while it is revised.
+    const entering = currentState === "pending" || currentState === "in-progress";
     const staffing = teamStanceReadStep(pd, stateContent, currentSlug, scope, projectType, recordPrefix, codekbCtx) ??
       constructionStaffingAsk(pd, stateContent, currentSlug, scope) ??
-      reverseEngineeringScopeAsk(pd, stateContent, currentSlug) ?? unitsReposAsk(pd, stateContent);
+      reverseEngineeringScopeAsk(pd, stateContent, currentSlug) ?? unitsReposAsk(pd, stateContent) ??
+      (entering && stateContent !== null
+        ? reposManifestAsk(pd, stateContent, () => stepBeginsStage(pd, stateContent, scope, currentSlug)) ??
+          reposCommitAsk(pd, stateContent, () => stepBeginsStage(pd, stateContent, scope, currentSlug)) ??
+          updateCommitStep(pd, stateContent)
+        : null);
     if (staffing) {
       emit(staffing);
       return;
@@ -14854,25 +18188,60 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     stateContent,
   );
   if (!next) {
+    // A Unit's build ends with its push home, when the person asks for it.
+    const push = unitPushAsk(pd, stateContent);
+    if (push) {
+      emit(push);
+      return;
+    }
+    // A Unit the home turned down is not finished: the team is asked once
+    // whether to take it back to Code Generation, and after that hears where
+    // it stands.
+    const build = stateContent ? unitBuildOf(stateContent) : null;
+    // Once the redo's Code Generation is approved the push answers it, never the redo again.
+    const redone = build !== null && redoneSincePush(pd, build.unit);
+    const down = stateContent ? turnedDownBuildWaits(pd, stateContent) : null;
+    if (build !== null && down !== null) {
+      emit(turnedDownStep(pd, build.unit, down));
+      return;
+    }
     // No stage left to run — the workflow is complete.
+    const notPushed = build !== null && (getField(stateContent ?? "", UNIT_PUSH_FIELD)?.trim() !== "pushed" || redone);
+    const nothingLeft = build !== null ? nothingLeftAfterMerge(pd, endLook.looked) : null;
+    // The lead's own Units in the branch they are on, said after the end's line.
+    const inBranch = build === null ? builtHereInBranchLine(pd) : null;
     emit({
       kind: "done",
       reason: `Workflow complete - no in-scope stage remains after ${currentSlug} (scope: ${scope}).${NEW_WORK_HINT}`,
       // The genuine end of the work. The other `done` emissions in this file are
       // loop bookkeeping (a report landed, a read-only command already ran) and
-      // stay silent: the user did not ask about the round-trip.
-      narration: "That is everything on the plan. Your work is finished and written up.",
+      // stay silent: the user did not ask about the round-trip. A Unit's build
+      // ends only the Unit: the plan is the lead's, its other Units maybe open.
+      narration: build !== null ? `Your work is finished and written up.${nothingLeft === null ? "" : ` ${nothingLeft}`}`
+        : `${(stateContent && unitStagesKeptPast(pd, stateContent) ? unitsStillOpenLine(pd, { takenOnly: true }) : null) ??
+          "That is everything on the plan. Your work is finished and written up."}${inBranch === null ? "" : ` ${inBranch}`}`,
+      ...(notPushed ? { done_note: unitPushDoneNote(pd) } : {}),
     });
     return;
+  }
+  if (intentRepos(pd).length > 0) {
+    for (const line of localRepoOverrideLines(pd)) sayWithStepOnce(pd, line);
+  }
+  if (currentSlug === "units-generation") {
+    const unknown = unknownLikelyReposLine(pd);
+    if (unknown !== null) sayWithStepOnce(pd, unknown);
   }
   // Same swarm guard on the advance path: an eligible per-unit build stage
   // under autonomy fans out as a batch rather than a single run-stage. Off the
   // swarm path, emitForSlug drives the engine's per-unit for_each loop for a
   // per-unit Construction stage (issue #368) and emits a single directive
   // otherwise.
+  // The one offer to write repos.json waits for the questions about this
+  // work's own step.
   const staffing = teamStanceReadStep(pd, stateContent, next.slug, scope, projectType, recordPrefix, codekbCtx) ??
     constructionStaffingAsk(pd, stateContent, next.slug, scope) ??
-    reverseEngineeringScopeAsk(pd, stateContent, next.slug) ?? unitsReposAsk(pd, stateContent);
+    reverseEngineeringScopeAsk(pd, stateContent, next.slug) ?? unitsReposAsk(pd, stateContent) ??
+    reposManifestAsk(pd, stateContent) ?? reposCommitAsk(pd, stateContent) ?? updateCommitStep(pd, stateContent);
   if (staffing) {
     emit(staffing);
     return;
@@ -14916,6 +18285,10 @@ function eligibleAutonomousSwarmBatches(
   // authority remain the routing signal even though reviewed record artifacts
   // are copied back), even if the knob was flipped afterwards.
   if (readConstructionIteration(stateContent) === "unit-major") return null;
+  // A Unit's build holds that one Unit, built in the team's own checkouts of
+  // its repos: never fanned out to worktrees of them, whatever autonomy the
+  // lead's work runs (a batch of one lands its Bolt on the person's own main).
+  if (unitBuildOf(stateContent) !== null) return null;
   const r = resolveBoltBatches(projectDir, routingEvidenceFor(projectDir, stateContent));
   if (r.state !== "ok" || r.batches.length === 0) return null;
   return r.batches;
@@ -15032,13 +18405,15 @@ function applyGateOnlyShape(
     // chats of one window one id, and a restart a new one.
     const elsewhere = asked !== null && hostNamesThisChat(projectDir) &&
       shownOnlyInOtherChats(projectDir, asked.id, engineSessionId ?? null);
-    // The rules Approve adds to the project's rules, what the person left out
-    // of the build, the files of theirs it changed, and a check that still
-    // fails on a declared output, are said with the gate, each on its own line
-    // after what the stage produced: the narration is the person's line, and
-    // the produced sentence stays whole.
+    // The rules Approve adds to the project's rules, the branch it names when
+    // this checkout is on another, what the person left out of the build, the
+    // files of theirs it changed, and a check that still fails on a declared
+    // output, are said with the gate, each on its own line after what the stage
+    // produced: the narration is the person's line, and the produced sentence
+    // stays whole.
     const narration = [
-      elsewhere ? FINISHED_IN_OTHER_CHAT : null, line, practicesRulesGateLine(projectDir, gateNode), leftOutNotice(projectDir, gateNode, unit),
+      elsewhere ? FINISHED_IN_OTHER_CHAT : null, line, practicesRulesGateLine(projectDir, gateNode),
+      practicesBranchGateLine(projectDir, gateNode), leftOutNotice(projectDir, gateNode, unit),
       unitsWithoutInputsNotice(projectDir, gateNode, unit),
       broughtFilesGateLine(projectDir, gateNode, stateContent, directive.unit_gate ? unit : null),
       failedCheckNotices(projectDir, gateNode, unit).join(" "),
@@ -15050,6 +18425,7 @@ function applyGateOnlyShape(
     // Counted as the gate is reported: a Unit's own only at a team Unit gate.
     addRevisionCycle(directive, projectDir, directive.stage, directive.unit_gate ? unit : null);
     addApproveAcceptsLine(directive, projectDir, gateNode, directive.unit_gate ? unit : null);
+    addNotInMainLine(projectDir, gateNode);
     if (!directive.unit_gate) markGateBoxLines(directive);
   }
   directive.protocol_modules = (directive.protocol_modules ?? []).filter(
@@ -15630,16 +19006,17 @@ function unitLedgerFor(
   stateContent?: string,
 ): UnitLedger {
   const policyState = stateContent ?? loadStateFileIfPresent(projectDir);
-  // A team Unit's gate takes its step only on UNIT_COMPLETED
-  // (verifyTeamUnitGateEvidence). With one gate at the Unit's end, a step
-  // settled here by its files alone is passed by, and that gate asks the person
-  // about the missing receipt after the Unit's later stages are built; so the
-  // walk stays on the step and its start is named (refuseWithoutUnitStart).
-  // A per-stage gate comes right after the step and asks there.
-  const receiptsRequired = policyState !== null && (
-    checkpointPolicyEnabled(policyState) ||
-    (isTeamUnitOwnership(policyState) && effectiveUnitGateRhythm(projectDir, policyState) === "unit-end")
-  );
+  const receiptsRequired = policyState !== null && checkpointPolicyEnabled(policyState);
+  // A team Unit's gate takes a step before its own only on UNIT_COMPLETED
+  // (verifyTeamUnitGateEvidence, stepDoneByApproval). With one gate at the
+  // Unit's end, a step settled here by its files alone is passed by, and that
+  // gate asks the person about the missing receipt after the Unit's later
+  // stages are built; so the walk stays on the step and its start is named
+  // (refuseWithoutUnitStart). A per-stage gate comes right after the step and
+  // asks there, and the gate's own step is taken done once it is approved.
+  const teamUnitEndStep = policyState !== null && isTeamUnitOwnership(policyState) &&
+    effectiveUnitGateRhythm(projectDir, policyState) === "unit-end" &&
+    slug !== unitMajorConstructionStageSlugs(getField(policyState, "Scope") ?? "", policyState, true).at(-1);
   // A Unit's checkpoint re-checks or accepts a change to its completed work,
   // and a Guard Policy of relaxed or off accepts it at the stage's gate, so the
   // stage is not handed back for it.
@@ -15647,7 +19024,7 @@ function unitLedgerFor(
     (policyState !== null && guardPolicyAcceptsChanges(projectDir, policyState));
   if (auditRows && stateContent) {
     const snapshot = unitLifecycleSnapshot(projectDir, slug, auditRows, stateContent, { keepChangedWaveCompletions });
-    return { ...snapshot, inUse: snapshot.inUse || receiptsRequired };
+    return { ...snapshot, inUse: teamUnitEndStep || unitReceiptsRequired(policyState, snapshot.inUse) };
   }
   const receipts = unitCompletedReceipts(projectDir, slug, { keepChangedWaveCompletions });
   const open = unitOpenCheckpoints(projectDir, slug);
@@ -15656,7 +19033,7 @@ function unitLedgerFor(
     skipped: unitSkippedUnits(projectDir, slug, undefined, policyState ?? undefined),
     checkpoint: open[0] ?? null,
     open,
-    inUse: receiptsRequired || unitLifecycleReceiptsInUse(projectDir, slug),
+    inUse: teamUnitEndStep || unitReceiptsRequired(policyState, unitLifecycleReceiptsInUse(projectDir, slug)),
     mode: currentUnitLifecycleMode(projectDir, slug),
   };
 }
@@ -16067,7 +19444,7 @@ function learningsSinceStageStart(
     if (question === LEARNINGS_NOTE_QUESTION || question === LEARNINGS_KEEP_QUESTION) return true;
     if (question.endsWith(` ${LEARNINGS_CORRECTION_ASK}`)) return true;
     const options = auditBlockField(block, "Options") ?? "";
-    return LEARNINGS_CORRECTION_CHOICES.every((choice) => options.includes(JSON.stringify(choice)));
+    return offersLearningsCorrectionChoices((choice) => options.includes(JSON.stringify(choice)));
   };
   let asked = false;
   let picked = false;
@@ -16137,21 +19514,30 @@ function unitWorkIsThisAttempts(projectDir: string, slug: string, unit: string, 
 // `next` again. A read-only route check (the one `unit start` runs) still sees
 // the Unit's stage, so the named start command matches the engine's route.
 function emitUnitStepOrStage(step: UnitRecordStep | null, directive: Directive): void {
-  if (step === null || isReadOnlyEngineProbe()) {
+  if (step === null || isReadOnlyEngineProbe() || attachUnitRecordStep(step, directive)) {
     emit(directive);
     return;
   }
-  if (step.receipt && directive.kind === "run-stage" && directive.stage === "code-generation") {
-    // Keep the routed Unit and its authority on the normal publication path.
-    // A print alone leaves a stale marker in place, so the hook refuses the
-    // very completion next names. Plan Approval routing still runs before this
-    // recovery is delivered; an unapproved plan gets its own applicable step.
-    // A review step is printed: the hook does not check a review request.
-    directive.unit_record_step = `${step.text} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`;
-    emit(directive);
-    return;
-  }
+  // A review step, and another stage's step, is printed: the hook does not
+  // check a review request.
   emit(printDirective(`${step.text} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`));
+}
+
+// A Code Generation Unit's completion receipt rides the Unit's work step, so
+// the routed Unit and its authority stay on the normal publication path: a
+// print alone leaves a stale marker in place, and the hook refuses the very
+// completion `next` names. Plan Approval routing still runs before it is
+// delivered (`withPlanApprovalRoute`). The `continue` that delivers the step's
+// rules in parts works the step out again and attaches it here, so both build
+// the same step for the same state. True when the step rides the run-stage.
+function attachUnitRecordStep(step: UnitRecordStep | null, directive: Directive): boolean {
+  if (step === null || !step.receipt || directive.kind !== "run-stage" || !takesUnitRecordStep(directive)) return false;
+  directive.unit_record_step = `${step.text} Then run \`${aidlcToolInvocation("orchestrate")} next\`.`;
+  return true;
+}
+
+function takesUnitRecordStep(directive: RunStageDirective): boolean {
+  return directive.stage === "code-generation" && !isReadOnlyEngineProbe();
 }
 
 // The receipt step for one named Unit of a solo per-unit stage, or null.
@@ -16929,15 +20315,6 @@ export interface TeamUnitProgressModel {
   mergedUnits: Set<string>;
 }
 
-function teamUnitStageApplies(
-  stage: GraphStage,
-  unitKind: string | null,
-): boolean {
-  const names = stage.produces ?? [];
-  return names.length > 0 &&
-    applicableProduceNames(stage, unitKind, false).length > 0;
-}
-
 function unitProgressOwners(stateContent: string): Map<string, string> {
   const heading = /^## Unit Progress\r?$/m.exec(stateContent);
   if (!heading) return new Map();
@@ -16962,6 +20339,21 @@ function unitProgressOwners(stateContent: string): Map<string, string> {
     owners.set(cells[0], cells[1]);
   }
   return owners;
+}
+
+// A Unit the lead took back to build here after a team merged it keeps the
+// team's approved stages before the one reopened for it (every stage until
+// one is): how many of the block's stages that is, null for any other Unit.
+// The reopened stage and the ones after are the lead's own, built here with
+// their own receipts, never the old merge or the files it brought.
+function stagesKeptOnTakeBack(auditRows: readonly AuditShardEvent[], block: readonly GraphStage[]): (unit: string) => number | null {
+  const takenBack = unitsTakenBackHere(auditRows);
+  return (unit) => {
+    const reopened = takenBack.get(unit);
+    if (reopened === undefined) return null;
+    const at = reopened.map((slug) => block.findIndex((stage) => stage.slug === slug)).filter((index) => index !== -1);
+    return at.length === 0 ? block.length : Math.min(...at);
+  };
 }
 
 function teamUnitProgressModel(
@@ -17062,9 +20454,18 @@ function teamUnitProgressModel(
   const stageCells = new Map<string, CheckboxState[]>(
     block.map((stage) => [stage.slug, []]),
   );
+  // A Unit a team built as work of its own is done here once it merged: its
+  // stages ran, and were approved, in the team's build.
+  const builtElsewhere = new Set(
+    auditRows.filter((row) => row.event === "UNIT_MERGED" && auditBlockField(row.block, "Built By") !== null)
+      .map((row) => auditBlockField(row.block, "Unit") ?? "")
+      .filter((unit) => mergedUnits.has(unit)),
+  );
+  const keptUpTo = stagesKeptOnTakeBack(auditRows, block);
 
   for (const unit of units) {
     const unitKind = kinds?.get(unit) ?? null;
+    const kept = keptUpTo(unit) ?? 0;
     const cells: string[] = [];
     let anyProgress = false;
     let allSettled = true;
@@ -17072,7 +20473,7 @@ function teamUnitProgressModel(
     let anyRevising = false;
     let allStageGatesApproved = true;
 
-    for (const stage of block) {
+    for (const [index, stage] of block.entries()) {
       const ledger = ledgers.get(stage.slug) ?? unitLedgerFor(projectDir, stage.slug);
       // A step the Unit skipped owes nothing, as one its kind writes nothing for.
       const applies = teamUnitStageApplies(stage, unitKind) && !ledger.skipped.has(unit);
@@ -17094,7 +20495,7 @@ function teamUnitProgressModel(
         auditRows,
       );
       let state: CheckboxState;
-      if (!applies) state = "completed";
+      if (!applies || builtElsewhere.has(unit) || index < kept) state = "completed";
       else if (rhythmOf(unit) === "per-stage" && gate === "approved") state = "completed";
       else if (rhythmOf(unit) === "per-stage" && gate === "revising") state = "revising";
       else if (settled && rhythmOf(unit) === "per-stage") state = "awaiting-approval";
@@ -17108,11 +20509,12 @@ function teamUnitProgressModel(
       if (!settled) allSettled = false;
       if (state === "awaiting-approval") anyAwaiting = true;
       if (state === "revising") anyRevising = true;
-      if (applies && gate !== "approved") allStageGatesApproved = false;
+      if (applies && gate !== "approved" && index >= kept) allStageGatesApproved = false;
     }
 
     let gateState: CheckboxState = "pending";
-    if (rhythmOf(unit) === "per-stage") {
+    if (builtElsewhere.has(unit) || kept === block.length) gateState = "completed";
+    else if (rhythmOf(unit) === "per-stage") {
       if (allStageGatesApproved) gateState = "completed";
       else if (anyRevising) gateState = "revising";
       else if (anyAwaiting) gateState = "awaiting-approval";
@@ -17147,10 +20549,13 @@ function teamUnitProgressModel(
     );
   }
 
+  // A Unit a team built as work of its own was approved in that build: the
+  // home records no gate of its own for it.
   const allUnitEndApproved =
     !finalStage ||
     units.every(
       (unit) =>
+        builtElsewhere.has(unit) ||
         rhythmOf(unit) !== "unit-end" ||
         unitGateStatus(
           projectDir,
@@ -17183,7 +20588,7 @@ function teamUnitProgressModel(
   const headers = block.map((stage) => stage.slug);
   const section = [
     "## Unit Progress",
-    "<!-- Derived, engine-owned projection; routing ignores hand edits. -->",
+    UNIT_PROGRESS_NOTE,
     `| unit | owner | ${headers.join(" | ")} | gate |` +
       (mergeTracking ? " merged |" : ""),
     `| --- | --- | ${headers.map(() => "---").join(" | ")} | --- |` +
@@ -17234,6 +20639,9 @@ export function deriveTeamUnitProgressModel(
     },
   );
   const mergedReceipts = unitMergedReceipts(projectDir, orderedAuditRows);
+  // Units built here one at a time before teams joined are done here.
+  const builtBefore = unitsBuiltBeforeTeams(stateContent, orderedAuditRows, block[block.length - 1].slug);
+  if (builtBefore.size > 0) mergedUnitOverrides = new Set([...(mergedUnitOverrides ?? []), ...builtBefore]);
   const transactions = unitMergeTransactions(projectDir);
   const mergeTracking =
     transactions.length > 0 ||
@@ -17288,6 +20696,13 @@ export function deriveTeamUnitProgressModel(
   for (const unit of mainOwnedUnits) {
     if (owners.get(unit) !== "main") owners.delete(unit);
   }
+  // A Unit built alone here before teams, its checkpoint still open, is asked
+  // once at its end (unitsBuiltHereGateOpen): its row reads that way too, until
+  // a gate row of its own says otherwise.
+  const rhythms = unitGateRhythmsFromAudit(orderedAuditRows);
+  for (const unit of unitsBuiltHereGateOpen(projectDir, stateContent, block[block.length - 1].slug, orderedAuditRows)) {
+    if (!rhythms.has(unit)) rhythms.set(unit, "unit-end");
+  }
   return teamUnitProgressModel(
     projectDir,
     stateContent,
@@ -17302,7 +20717,7 @@ export function deriveTeamUnitProgressModel(
     mergeTracking,
     mainOwnedUnits,
     mergedUnitOverrides,
-    unitGateRhythmsFromAudit(orderedAuditRows),
+    rhythms,
   );
 }
 
@@ -17348,6 +20763,483 @@ function refreshTeamUnitProgress(
   return readStateFile(projectDir);
 }
 
+// A team's pushed result as the lead's sign-off reads it: the one test for the question (leadSignOffAsk), the board's
+// row and offer, and the work's end (unitsStillOpenLine). Its repos' verdicts are this step's look, else the plan's,
+// else none merged; it waits for the sign-off while that is on, not given, and not answered by a turn-down that holds.
+// null with no result.
+function signOffReading(
+  claim: UnitClaimView | undefined,
+  signOffOn: boolean,
+  results?: ReturnType<typeof checkTeamResults>,
+): { verdicts: ReadonlyArray<{ repo: string; merged: boolean }>; merged: boolean; waits: boolean } | null {
+  if (claim?.status !== "claimed" || !claim.payload.result) return null;
+  const verdicts = results?.get(claim.unit)?.verdicts ?? claim.payload.verdicts ??
+    claim.payload.result.repos.map((repo) => ({ repo: repo.repo, merged: false }));
+  return {
+    verdicts,
+    merged: verdicts.length > 0 && verdicts.every((verdict) => verdict.merged),
+    waits: signOffOn && !claim.payload.signoff && !claim.payload.turned_down,
+  };
+}
+
+// A team's proposed changes that wait for the plan's owner's answer, in the order the claim keeps them.
+function proposalsWaiting(claim: UnitClaimView | undefined): NonNullable<UnitClaimView["payload"]["proposals"]> {
+  return claim?.status === "claimed" ? (claim.payload.proposals ?? []).filter((entry) => entry.answer === undefined) : [];
+}
+
+// A team's proposed change asked of the plan's owner, the question's and the board's offer's one sentence: their words,
+// and where their version is (`at`), where there is one.
+function amendQuestion(claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
+  return `${builderOf(claim)} proposes a change to the ${inputName(entry.input)} for ${claim.unit}` +
+    `${entry.words ? ` ("${entry.words}")` : ""}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
+    "Approve it for every Unit that uses it, or turn it down?";
+}
+
+// The board's offer of a team's proposed change: its question, naming their version where it is already written here
+// (the offer writes nothing), with its commands.
+function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number]): StepOffer {
+  const amend = `${aidlcToolInvocation("unit")} amend ${shellArg(claim.unit)} --input ${shellArg(entry.input)} --answer`;
+  return {
+    question: amendQuestion(claim, entry, proposedTextHere(projectDir, claim, entry.input)),
+    choices: [
+      { label: "Approve it", command: `${amend} approve ${unitWordsArg("amend", claim.unit)}` },
+      { label: "Turn it down", command: `${amend} reject ${unitWordsArg("amend", claim.unit)}` },
+      { label: "Not now" },
+    ],
+  };
+}
+
+// The board's offer of a Unit's sign-off: the question once more in the board's words, with its command.
+function signOffOffer(claim: UnitClaimView): StepOffer {
+  return {
+    question: `${claim.unit} came back from ${builderOf(claim)}. Sign it off?`,
+    choices: [
+      { label: "Sign it off", command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(claim.unit)} ${unitWordsArg("sign-off", claim.unit)}` },
+      { label: "Not now" },
+    ],
+  };
+}
+
+// The lead's question about a change on the plan, put as a step of its own: its two answers and Not now, which runs
+// nothing. A write the lead asked for that stops on the change puts the two answers only (LeadWordUnwritten).
+function planChangeAsk(change: PlanChange): AskDirective {
+  const ask = planChangeQuestion(change);
+  return { kind: "ask", ask_type: "lead-plan-change", response_route: "command", question: ask.question, choices: [...ask.choices, ask.notNow] };
+}
+
+// The board's offer of it: the question's own sentence, each choice with its detail and command.
+function planChangeOffer(change: PlanChange): StepOffer {
+  const ask = planChangeQuestion(change);
+  return { question: ask.question, choices: [...ask.choices, ask.notNow] };
+}
+
+// The lead's sign-off of a team's result, when it is on, for the first Unit whose result waits for it and whose
+// question has not been answered: asked once, on the board as the result arrives and, past Unit stages the move kept,
+// at the step that records its merge (`mergedOnly`). Once is the engine's mark for the question and the person's
+// answer after it (engineAskAnswered). Asked, it is also the board's offer of it put in that chat, so the board
+// offers it in a later chat only. Not now leaves the Unit waiting, and its row says so. An unattended run has nobody
+// to answer: the row and the work's end say it waits.
+function leadSignOffAsk(
+  projectDir: string,
+  stateContent: string,
+  overview: UnitClaimOverview | null,
+  results: ReturnType<typeof checkTeamResults>,
+  mergedOnly = false,
+): AskDirective | null {
+  const signOffOn = leadSignOffOn(stateContent, projectDir);
+  if (!signOffOn || isReadOnlyEngineProbe() || process.env.AIDLC_UNATTENDED === "1") return null;
+  for (const toSignOff of overview?.claims.values() ?? []) {
+    const reading = signOffReading(toSignOff, signOffOn, results);
+    if (reading === null || !reading.waits || (mergedOnly && !reading.merged)) continue;
+    const askName = signOffAskName(toSignOff.unit);
+    const mark = engineAskMark(projectDir, askName);
+    if (mark !== null && engineAskAnswered(projectDir, mark, "unit-signoff")) continue;
+    noteEngineAskMark(projectDir, askName);
+    offersOnce(projectDir, [signOffOffer(toSignOff)]);
+    // Joined as the board's row is where a repo is not read here.
+    const unread = resultReposNotHere(projectDir, toSignOff.payload, reading.verdicts);
+    return {
+      kind: "ask",
+      ask_type: "unit-signoff",
+      response_route: "command",
+      question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ${mergedOrNotHere(reading.verdicts, unread)}. Sign it off?`,
+      choices: [
+        {
+          label: "Sign it off",
+          detail: reading.merged ? "Every repo it changed has merged, so it is done." : "It counts as done once every repo it changed has merged.",
+        },
+        { label: "Not now", detail: "It waits for your sign-off." },
+      ],
+      signoff_command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(toSignOff.unit)} ${unitWordsArg("sign-off", toSignOff.unit)}`,
+    };
+  }
+  return null;
+}
+
+// The person answered an engine question of `askType` after its mark: a reply turn as main counts one (isReplyTurn),
+// or their message while this very question was on screen (its turn names it as the open question). A trail that
+// cannot be read proves no answer.
+function engineAskAnswered(projectDir: string, mark: AuditMark, askType: string): boolean {
+  try {
+    return replyTurnsAfter(projectDir, mark, (block) => {
+      const row = { event: auditBlockField(block, "Event") ?? "", block };
+      return isReplyTurn(row) || (row.event === "HUMAN_TURN" && auditBlockField(block, OPEN_QUESTION_FIELD) === askType);
+    }).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+// The teams' Units as a team home has them now: the claims (fetched once per
+// chat, at each step that shows or acts on them), and each pushed result
+// checked against its repos. A merge the home saw, a verdict it could not send
+// and a home it could not reach are each said once. A query (`query`, for
+// `team-board`) fetches now and writes nothing.
+function teamHomeClaims(
+  projectDir: string,
+  teamHome: boolean,
+  query = false,
+  // A step that shows no board (past the Unit stages) says nothing of a host it could not reach.
+  quietUnreached = false,
+): { overview: UnitClaimOverview | null; results: ReturnType<typeof checkTeamResults>; heldElsewhere: Set<string>; keepsWalk: boolean } {
+  const readOverview = () => teamHome && hasAnyUnitClaimRefs(projectDir)
+    ? cachedUnitClaimOverview(projectDir, { writeCache: !query && !isReadOnlyEngineProbe() })
+    : null;
+  let overview = readOverview();
+  // Every Unit the lead's walk leaves for takes waits for someone to take it,
+  // never this project's to build.
+  const leftNow = () => teamHome ? leftForTakesAtHome(projectDir, overview) : { units: new Set<string>(), keepsWalk: true, own: new Set<string>() };
+  let left = leftNow();
+  const unreached: string[] = [];
+  // The record repositories this look could not read: their Units keep the
+  // board's last read; every other Unit is checked.
+  const unread = new Set<string>();
+  if (teamHome && !isReadOnlyEngineProbe()) {
+    // No Unit left to take is the board, except while the home builds the
+    // walking skeleton, which every other Unit waits on.
+    const board = overview !== null && overview.claimable.length === 0 &&
+      !overview.waiting.some((row) => row.blockedBy.includes("walking-skeleton"));
+    const now = query || (overview !== null && (board || [...overview.claims.values()].some((claim) =>
+      claim.status === "claimed" && !claim.payload.done &&
+      (claim.payload.result !== undefined || proposalsWaiting(claim).length > 0)
+    )));
+    // While a team builds a Unit not done, or a Unit waits for someone to
+    // take it, the person's message since the last look is a look again, so a
+    // take, push or merge is heard on the lead's own Unit's steps too. A walk
+    // that keeps every Unit nobody took still leaves each one open to a take.
+    const teamBuilding = [...(overview?.claims.values() ?? [])].some((claim) =>
+      claim.status === "claimed" && claim.payload.done !== true && !left.own.has(claim.unit) &&
+      !(overview?.walked ?? []).includes(claim.unit));
+    const open = left.keepsWalk || [...left.units].some((unit) => overview?.claims.get(unit)?.status !== "claimed");
+    const refreshed = refreshHomeClaims(projectDir, { sessionId: engineSessionId, now, sincePerson: teamBuilding || open });
+    for (const repo of refreshed.unreached) {
+      unreached.push(repo.repo);
+      unread.add(repo.repo);
+    }
+    if (refreshed.refused) sayWithStepOnce(projectDir, newsNotTakenIn("the shared repository"));
+    if (refreshed.fetched || refreshed.lookedThisCommand === true) {
+      overview = readOverview();
+      left = leftNow();
+    }
+  }
+  const heldElsewhere = new Set(overview?.claimed.map((row) => row.unit) ?? []);
+  // A Unit a team holds that is not done on its claim (one Build and Test
+  // sent back after its merge, whose progress row still reads complete).
+  for (const [unit, claim] of overview?.claims ?? []) {
+    if (claim.status === "claimed" && claim.payload.done !== true && claim.payload.turned_down) heldElsewhere.add(unit);
+  }
+  for (const unit of left.units) heldElsewhere.add(unit);
+  // A Unit the lead named a pull request as the build of is built elsewhere, even where the lead's walk keeps every open Unit.
+  for (const unit of namedPullRequests(projectDir).keys()) heldElsewhere.add(unit);
+  // The lead's own approved change to an input the teams build with goes on
+  // the plan, said once (a look writes nothing else): a team whose Unit is done
+  // hears it too, so a done team Unit is reason enough to look.
+  const teamDone = [...(overview?.claims.values() ?? [])].some((claim) =>
+    claim.status === "claimed" && claim.payload.done === true && claim.payload.taken_by !== undefined);
+  if ((heldElsewhere.size > 0 || teamDone) && !query && !isReadOnlyEngineProbe() && unreached.length === 0) {
+    try {
+      // Each is said with the step that wrote it: the write itself happens once.
+      settledNotices.push(...sendLeadsApprovedChanges(projectDir));
+    } catch (e) {
+      if (e instanceof GitWriteRefused) throw e;
+      // Not written: the next step writes it.
+    }
+  }
+  // What came back from the teams, checked against each repo once per step
+  // (a Unit whose record could not be read keeps the last fetch's).
+  let results: ReturnType<typeof checkTeamResults> = new Map();
+  const unsent: Array<{ line: string; shareAgain?: true; repo?: string }> = [];
+  const told: ToldMerge[] = [];
+  const tookIn: string[] = [];
+  const maybe: MaybeMerged[] = [];
+  const noHead: string[] = [];
+  if (heldElsewhere.size > 0 && !isReadOnlyEngineProbe()) {
+    try {
+      results = checkTeamResults(projectDir, unreached, unsent, told, query, tookIn, maybe, unread, noHead);
+    } catch (e) {
+      sayWithStepOnce(projectDir, `The Units' results could not be checked just now: ${errorMessage(e)}`);
+    }
+  }
+  for (const candidate of maybe) sayWithStepOnce(projectDir, mergeCandidateLine(candidate.unit, candidate.repo, candidate));
+  for (const line of noHead) sayWithStepOnce(projectDir, line);
+  // A merge the lead's look saw is the one thing it writes on the plan unasked: said once, in plain words.
+  for (const merge of told) {
+    sayWithStepOnce(projectDir, merge.done
+      ? `${merge.unit} is merged in ${joinRepoNames(merge.repos)}. Written on the plan.`
+      : `${joinRepoNames(merge.repos)} merged ${merge.unit}. Written on the plan.`);
+  }
+  // In git's words when git refused it (a hook of theirs, the host), as the push and take lines are.
+  if (unsent.length > 0) {
+    sayWithStepOnce(projectDir, unsent[0].line);
+    if (unsent[0].shareAgain) {
+      const repo = unsent[0].repo === undefined ? "" : ` --repo ${shellArg(unsent[0].repo)}`;
+      handoverFollowUps.set(unsent[0].line, `When the person says yes, run \`${aidlcInvocation()} unit share --plan${repo}\` and tell them in plain words what it reports.`);
+    }
+  }
+  if (unreached.length > 0 && !quietUnreached) {
+    sayWithStepOnce(projectDir, `${[...new Set(unreached)].join(", ")} could not be reached just now, so the board may be behind: it shows what I last read from it.`);
+  }
+  return { overview, results, heldElsewhere, keepsWalk: left.keepsWalk };
+}
+
+// The Units the lead's walk at a team home leaves for takes (unitsLeftForTakes),
+// from its plan, its audit and the claims as this checkout has them, whether
+// the walk keeps every Unit nobody took, and the lead's own build-here claims.
+function leftForTakesAtHome(
+  projectDir: string,
+  overview: UnitClaimOverview | null,
+): { units: Set<string>; keepsWalk: boolean; own: Set<string> } {
+  const rows = readAuditShardEvents(projectDir);
+  const claims = overview?.claims ?? new Map<string, UnitClaimView>();
+  let state: string;
+  try {
+    state = readStateFile(projectDir);
+  } catch {
+    return { units: new Set(), keepsWalk: takenFromSoloWork(projectDir, claims, new Set()), own: new Set() };
+  }
+  const own = leadsOwnClaims(projectDir, state, claims);
+  const keepsWalk = takenFromSoloWork(projectDir, claims, own);
+  const dag = resolveBoltDag(projectDir);
+  if (dag.state !== "ok") return { units: new Set(), keepsWalk, own };
+  const skeleton = teamSkeletonOn(state) ? dag.batches[0]?.[0] ?? null : null;
+  return { units: unitsLeftForTakes(rows, dag.units, skeleton, claims, own, keepsWalk), keepsWalk, own };
+}
+
+// A Unit back with its team: turned down in one of its repos, or sent back
+// from the lead's own Build and Test (which names no repo).
+function turnedDownStatus(down: { repo: string; from?: string }, team: string, whose = "your"): string {
+  return `${turnedDownWords(down, whose)}, back with ${team}`;
+}
+
+function turnedDownWords(down: { repo: string; from?: string }, whose = "your"): string {
+  return down.from === "build-and-test" ? `sent back from ${whose} Build and Test` : `turned down in ${down.repo}`;
+}
+
+// The Units merged at a team home, read from the audit too when no progress
+// model was derived (a read-only probe, the route check of `unit start`).
+// The Units the home's own walk works: none a team holds, and none that waits,
+// directly or through another, on a Unit a team still builds. The walk and the
+// skip report read the same list.
+function homeWalkUnits(
+  units: readonly string[],
+  heldElsewhere: ReadonlySet<string>,
+  mergedHere: ReadonlySet<string>,
+  dependencies: ReadonlyMap<string, string[]>,
+): string[] {
+  const waitsOnTeam = (unit: string, seen = new Set<string>()): boolean =>
+    (dependencies.get(unit) ?? []).some((dep) => {
+      if (heldElsewhere.has(dep) && !mergedHere.has(dep)) return true;
+      if (seen.has(dep)) return false;
+      seen.add(dep);
+      return waitsOnTeam(dep, seen);
+    });
+  return units.filter((unit) => !heldElsewhere.has(unit) && !waitsOnTeam(unit));
+}
+
+// The Units merged at the lead's project: its progress model's, else (a
+// read-only probe) the audit's. Main's own team flow (no Home Location) reads
+// them from its model alone, as main does.
+function homeMergedUnits(projectDir: string, stateContent: string, model: TeamUnitProgressModel | null, auditRows: readonly AuditShardEvent[], finalStage: string): Set<string> {
+  if (model !== null) return model.mergedUnits;
+  if (homeLocation(stateContent) === null) return new Set();
+  return new Set([...unitMergedReceipts(projectDir, auditRows), ...unitsBuiltBeforeTeams(stateContent, auditRows, finalStage)]);
+}
+
+// Where a Unit the lead's project builds stands, from its Unit Progress row:
+// the stage it is at, or its open gate; `waits` its dependencies not done.
+// Under unit-end approval the open gate is the gate cell; per stage, the
+// stage's own. teamUnitProgressModel writes a skipped stage as [x], so [S]
+// reads as done here as it does for completedUnits.
+function unitHereStatus(row: UnitProgressStanding | undefined, waits: string[]): string {
+  const label = (slug: string) => stageLabel(findStageBySlug(slug), slug) ?? slug;
+  const stages = row?.stages ?? [];
+  const asking = stages.find((entry) => entry.cell === "[?]");
+  if (asking) return `waiting for your approval at ${label(asking.stage)}`;
+  const revising = stages.find((entry) => entry.cell === "[R]");
+  if (revising) return `revising ${label(revising.stage)}, as you asked`;
+  const open = stages.find((entry) => entry.cell !== "[x]" && entry.cell !== "[S]");
+  if (row !== undefined && open === undefined) {
+    if (row.gate === "[R]") return "revising, as you asked";
+    return row.gate === "[x]" ? "built, not done yet" : "built, waiting for your approval";
+  }
+  if (open !== undefined && stages.some((entry) => entry.cell === "[x]" || entry.cell === "[-]")) {
+    return `building, at ${label(open.stage)}`;
+  }
+  return waits.length > 0 ? `waits on ${waits.join(", ")}` : "not started yet";
+}
+
+// Where each Unit of a team home stands: the board's rows, the one builder for
+// the home's step and for `team-board`. A Unit no team holds reads its row in
+// `progress` (a state, or the Unit Progress the step derived): done by the
+// opening rule, else the stage it is at; `mergedHere` only where the table
+// has no row for it. A Unit done on its claim is done.
+function unitBoardRows(
+  projectDir: string,
+  stateContent: string,
+  planUnits: string[],
+  overview: UnitClaimOverview | null,
+  results: ReturnType<typeof checkTeamResults>,
+  mergedHere: ReadonlySet<string>,
+  progress: string,
+): { rows: UnitBoardRow[]; notRead: string[]; pushedAt: Array<{ repo: string; unit: string; address: string }> } {
+  const notRead: string[] = [];
+  // A repository not here that only a team's push names, by the address its result carries.
+  const pushedAt: Array<{ repo: string; unit: string; address: string }> = [];
+  const dependencies = unitDependencies(projectDir);
+  const standing = unitProgressStanding(progress);
+  // A checkout that did not make the plan and has not said it leads the work
+  // (planMadeElsewhere) records nothing on it: the sign-off there is the
+  // lead's, and its next step records no merge.
+  const leadsHere = !planMadeElsewhere(projectDir);
+  const signOffOn = leadSignOffOn(stateContent, projectDir);
+  const signOffWaits = leadsHere ? ", waiting for your sign-off" : ", waiting for the lead's sign-off";
+  const home = homeLocation(stateContent) === null ? null : leftForTakesAtHome(projectDir, overview);
+  const left = home?.units ?? new Set<string>();
+  // Nobody can take a Unit before the lead shares the plan: the rows a team
+  // could otherwise take say so.
+  const planNotShared = home !== null && planNotSharedHere(projectDir);
+  // The lead's own build-here claims are built here, done ones too (leadsOwnClaims).
+  const own = new Set([...(overview?.walked ?? []), ...(home?.own ?? [])]);
+  const done = (unit: string): boolean => {
+    const claim = overview?.claims.get(unit);
+    if (claim?.status === "claimed" && claim.payload.done === true) return true;
+    if (claim?.status === "claimed" && claim.payload.turned_down) return false;
+    return standing.get(unit)?.done ?? mergedHere.has(unit);
+  };
+  // A Unit built here, in work on the workspace's own repository, that the plan
+  // does not say done yet and whose code is not in the branch the work merges
+  // into (skeletonCodeInMain, the check its done is written by); a read-only
+  // probe reads the plan's word alone, with no read of the branch.
+  const mainName = shareTarget(projectDir)?.branch ?? "";
+  const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir)
+    .filter((unit) => done(unit) && (isReadOnlyEngineProbe() || !skeletonCodeInMain(projectDir, unit))));
+  const named = namedPullRequests(projectDir);
+  // A Unit whose build is a pull request the lead named: where its merge stands, or that its repository is not here to read.
+  const namedStatus = (unit: string): string | null => {
+    const pulls = named.get(unit) ?? [];
+    if (pulls.length === 0) return null;
+    const its = namedBuildWords(pulls);
+    if (results.get(unit)?.done === true) return `${its}, done`;
+    const notHere = pulls.map((pr) => pr.repo).filter((repo) => !isGitRepoDir(repo === "." ? projectDir : repoDir(projectDir, repo)));
+    if (notHere.length > 0) return `${its}, ${mergedOrNotHere([], notHere)}`;
+    const verdicts = pulls.map((pr) => ({ repo: pr.repo, merged: results.get(unit)?.verdicts.some((verdict) => verdict.repo === pr.repo && verdict.merged) === true }));
+    return `${its}, ${verdicts.length === 1 ? (verdicts[0].merged ? "merged" : "not merged yet") : mergedStatus(verdicts)}`;
+  };
+  const rows = unitsInPlanOrder(projectDir, planUnits).map((unit): UnitBoardRow => {
+    const claim = overview?.claims.get(unit);
+    const byNaming = claim?.status === "claimed" && claim.payload.result ? null : namedStatus(unit);
+    if (byNaming !== null && claim?.status !== "claimed") return { unit, team: "", status: byNaming };
+    if (byNaming !== null && results.get(unit)?.done === true) {
+      return { unit, team: own.has(unit) || claim!.owner === DEFAULT_SPACE ? "" : `${claim!.owner} space`, status: byNaming };
+    }
+    // The space a take is built in, said as a space; a default space is not
+    // named, so its row has no column. A pushed or done one says who built it.
+    const team = claim?.status === "claimed" && !own.has(unit) ? (claim.owner === DEFAULT_SPACE ? "" : `${claim.owner} space`) : null;
+    const builtBy = team === null ? "" : `built by ${builderOf(claim!)}, `;
+    if (team === null && notInMain.has(unit)) {
+      const after = [...dependencies].filter(([other, deps]) => deps.includes(unit) && !done(other)).map(([other]) => other);
+      return { unit, team: "here", status: `built, but not in ${mainName} yet` +
+        (after.length === 0 ? "" : `, so ${namesInProse(after)} ${after.length === 1 ? "is" : "are"} waiting for it`) };
+    }
+    if (done(unit)) return { unit, team: team ?? "here", status: `${builtBy}done` };
+    const waitsHere = (dependencies.get(unit) ?? []).filter((dep) => notInMain.has(dep));
+    if (team === null && left.has(unit) && waitsHere.length > 0) {
+      return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
+    }
+    // The Units it waits on that are not done: one reading for a Unit left for takes and for one built here.
+    const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
+    if (team === null && left.has(unit)) {
+      if (planNotShared) return { unit, team: "waiting", status: "the plan is not shared yet" };
+      return waits.length > 0
+        ? { unit, team: "", status: `waiting for ${namesInProse(waits)}` }
+        : { unit, team: null, status: "waiting for someone to take it" };
+    }
+    if (team === null) return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
+    const payload = claim!.payload;
+    if (payload.turned_down) return { unit, team, status: turnedDownStatus(payload.turned_down, builderOf(claim!)) };
+    const reading = signOffReading(claim, signOffOn, results);
+    if (payload.result && reading !== null) {
+      const { verdicts } = reading;
+      const waiting = reading.waits ? signOffWaits : "";
+      // Every repo seen merged by a look that records nothing (`team-board`):
+      // the step records it, and the Units waiting only on it open then; past
+      // the Unit stages, only once the work is back on them.
+      const opens = results.get(unit)?.done === true
+        ? [...dependencies].filter(([, deps]) => deps.includes(unit) && deps.every((dep) => dep === unit || done(dep)))
+          .map(([dependent]) => dependent)
+        : null;
+      const named = opens === null || opens.length === 0 ? "" : opens.length === 1 ? opens[0] : `${opens.slice(0, -1).join(", ")} and ${opens.at(-1)}`;
+      const past = opens === null || unitStagesKeptPast(projectDir, stateContent) ? null : pastUnitStages(stateContent);
+      const unrecorded = opens === null || !leadsHere ? "" : past !== null
+        ? `, not recorded yet: it is recorded once the work is back on ${past.back}`
+        : `, not recorded yet: the next step here records it${named ? ` and opens ${named}` : ""}`;
+      const unread = resultReposNotHere(projectDir, payload, verdicts);
+      notRead.push(...unread);
+      for (const repo of unread) {
+        const address = payload.result.repos.find((entry) => entry.repo === repo)?.address;
+        if (address !== undefined) pushedAt.push({ repo, unit, address });
+      }
+      return { unit, team, status: `${builtBy}${mergedOrNotHere(verdicts, unread)}${waiting}${unrecorded}` };
+    }
+    const early = (payload.early_on ?? []).map((dep) => dep.unit);
+    const day = takeDayOf(projectDir, claim!);
+    return {
+      unit,
+      team,
+      status: `building${early.length > 0 ? ` early on ${early.join(", ")}` : ""}${day === null ? "" : ` since ${day}`}, taken by ${builderOf(claim!)}` +
+        (byNaming === null ? "" : `; ${byNaming}`),
+    };
+  });
+  // A team's change waiting for the lead's answer, on its Unit's row: the first with no answer.
+  const waitingChange = (unit: string): string => {
+    const claim = overview?.claims.get(unit);
+    const entry = leadsHere ? proposalsWaiting(claim)[0] : undefined;
+    return entry === undefined ? "" : `; the change ${builderOf(claim!)} proposed to the ${inputName(entry.input)} waits for your answer`;
+  };
+  return { rows: rows.map((row) => ({ ...row, status: `${row.status}${waitingChange(row.unit)}` })), notRead, pushedAt };
+}
+
+// `team-board` at a team home: the home's own board, from the same builders as
+// its step, with the lines a look says once; a query, so nothing is written.
+function teamHomeBoardText(projectDir: string, stateContent: string): string {
+  const dag = resolveBoltBatches(projectDir, routingEvidenceFor(projectDir, stateContent));
+  if (dag.state !== "ok") throw new Error("The work's Units could not be read for its board.");
+  const { overview, results } = teamHomeClaims(projectDir, true, true);
+  const auditRows = sortAttemptEvents(readAuditShardEvents(projectDir));
+  const finalStage = unitMajorConstructionStageSlugs(getField(stateContent, "Scope") ?? "", stateContent, true).at(-1) ?? "";
+  let model: TeamUnitProgressModel | null = null;
+  try {
+    model = deriveTeamUnitProgressModel(projectDir, stateContent, auditRows);
+  } catch {
+    // The audit alone says what merged.
+  }
+  const { rows } = unitBoardRows(projectDir, stateContent, dag.batches.flat(), overview, results,
+    homeMergedUnits(projectDir, stateContent, model, auditRows, finalStage), model?.section ?? stateContent);
+  // Where this checkout leads the work, a change on the plan waiting for the lead's answer, as their step says it.
+  const waits = planMadeElsewhere(projectDir) ? null : leadPlanChange(projectDir, true).change;
+  return [renderUnitBoard(workLabel(projectDir), rows), ...(waits === null ? [] : [planChangeWaitsLine(waits)]), ...settledNotices].join("\n");
+}
+
 // The Units an unclaimed team checkout walks itself once the teams take Units
 // (#3610): the ones it walks without a claim (unitsHeldHere), or null for every
 // Unit. Before the plan is shared the checkout walks every Unit, as before.
@@ -17381,10 +21273,64 @@ function emitTeamUnitMajorRunStage(
       return;
     }
   }
-  const held = scopeStamp ? null : teamWalkHeldUnits(projectDir);
+  // Teams build their Units as work of their own: the home walks only the
+  // Units no team holds, as the home has them now. The claims are fetched once
+  // per chat, and at each step that shows or acts on them: the board (nothing
+  // left for the home to build now), a result to check, a change to answer.
+  const teamHome = !scopeStamp && homeLocation(stateContent) !== null;
+  // The lead's work in a checkout that did not make its plan (a teammate's
+  // clone): the lead's own questions are never put there, by whatever route the
+  // work was selected. The board prints and the Units offer follows; the
+  // person's own word that they lead it lifts this (`unit lead-here`).
+  if (teamHome && !isReadOnlyEngineProbe() && planMadeElsewhere(projectDir)) {
+    const take = unitTakeAsk(projectDir);
+    emit(lineEndingTurn(teamHomeBoardText(projectDir, stateContent), take?.kind === "ask" ? [{ question: take.question, choices: take.choices ?? [] }] : [],
+      `This checkout did not make this work's plan, so the lead's own questions are not put here. If the person says ` +
+        `${LEAD_HERE_WORDS}, ${leadHereRun([], true)}.`));
+    return;
+  }
+  const { overview, results, heldElsewhere, keepsWalk } = teamHomeClaims(projectDir, teamHome);
+  // The plan as the look read it: a computer with no baseline carries on from
+  // it, said once; a change on it this checkout did not write is asked about
+  // once per tip, before anything of the lead's is written on it. Once is the
+  // question's mark and the person's answer after it (engineAskAnswered), and
+  // asked, it is the board's offer of it put in that chat. Not now leaves it
+  // waiting, and the board says so; an unattended run is not asked.
+  let planChange: PlanChange | null = null;
+  if (teamHome && !isReadOnlyEngineProbe()) {
+    const read = leadPlanChange(projectDir);
+    planChange = read.change;
+    for (const line of [...(read.first === null ? [] : [read.first]), ...takePlanNotes()]) sayWithStepOnce(projectDir, line);
+    // The answer here is no thin slice first and the plan still holds every Unit behind the first: said once, while true.
+    const heldBack = skeletonHeldBackOnShare(projectDir);
+    if (heldBack !== null && heldBack.repo !== null) {
+      sayWithStepOnce(projectDir, `The plan in ${heldBack.repo} still has your earlier answer about building a thin slice first, so every ` +
+        `other Unit in it waits on ${heldBack.unit}. I can share it again when you say so, or you can run \`${aidlcInvocation()} unit share --plan\`.`);
+    }
+    if (read.change !== null && process.env.AIDLC_UNATTENDED !== "1") {
+      const askName = planMark("asked", read.change.tip);
+      const mark = engineAskMark(projectDir, askName);
+      if (mark === null || !engineAskAnswered(projectDir, mark, "lead-plan-change")) {
+        noteEngineAskMark(projectDir, askName);
+        offersOnce(projectDir, [planChangeOffer(read.change)]);
+        emit(planChangeAsk(read.change));
+        return;
+      }
+    }
+  }
+  // A team's result built on its own edit of a shared input, made on the
+  // version before the lead's change: said once.
+  for (const claim of teamHome && !isReadOnlyEngineProbe() ? overview?.claims.values() ?? [] : []) {
+    for (const input of claim.status === "claimed" ? claim.payload.result?.kept_edits ?? [] : []) {
+      sayWithStepOnce(projectDir, `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
+        "made on the version before your change, and they kept it: what they built uses theirs.");
+    }
+  }
+  // A team checkout that is no home walks only the Units it holds (unitsHeldHere).
+  const held = scopeStamp || teamHome ? null : teamWalkHeldUnits(projectDir);
   const units = scopeStamp
     ? [scopeStamp.unit]
-    : resolution.batches.flat().filter((unit) => held === null || held.has(unit));
+    : resolution.batches.flat().filter((unit) => !heldElsewhere.has(unit) && (held === null || held.has(unit)));
   const kinds = resolution.unitKinds;
   const rhythm = effectiveUnitGateRhythm(projectDir, stateContent);
   const auditRows = readAuditShardEvents(projectDir).sort((a, b) => {
@@ -17392,6 +21338,17 @@ function emitTeamUnitMajorRunStage(
     if (a.shardIndex !== b.shardIndex) return a.shardIndex - b.shardIndex;
     return a.pos - b.pos;
   });
+  // A walk that keeps every Unit nobody took shares nothing for takes.
+  const sharePlan = teamHome && !keepsWalk && !isReadOnlyEngineProbe() ? buildOutShareOffer(projectDir) : null;
+  if (sharePlan !== null) {
+    emit(sharePlan);
+    return;
+  }
+  const planWaits = teamHome && !keepsWalk ? planWaitStep(projectDir, true) : null;
+  if (planWaits !== null) {
+    emit(planWaits);
+    return;
+  }
   let model: TeamUnitProgressModel | null = null;
   let refreshedState: string;
   try {
@@ -17434,8 +21391,13 @@ function emitTeamUnitMajorRunStage(
     return true;
   };
   const finalStage = block[block.length - 1];
+  // The Units merged here, read from the audit too when this run derives no
+  // progress model (a read-only probe, the route check of `unit start`).
+  const mergedHere = homeMergedUnits(projectDir, stateContent, model, auditRows, finalStage?.slug ?? "");
+  const dependencies = heldElsewhere.size > 0 ? unitDependencies(projectDir) : new Map<string, string[]>();
   const step = teamUnitMajorWalkStep(
-    projectDir, refreshedState, block, units, kinds, ledgers, model?.mergedUnits ?? new Set<string>(),
+    projectDir, refreshedState, block, homeWalkUnits(units, heldElsewhere, mergedHere, dependencies), kinds, ledgers,
+    mergedHere,
     rhythm, auditRows, recordPrefix, codekbCtx,
   );
   if (step.kind === "paused") {
@@ -17462,7 +21424,9 @@ function emitTeamUnitMajorRunStage(
     );
     return;
   }
-  if (!scopeStamp && step.kind === "work") {
+  // The share question is main's claim flow's; a build-out home puts its own
+  // (buildOutShareOffer).
+  if (!scopeStamp && step.kind === "work" && homeLocation(refreshedState) === null) {
     const merged = model?.mergedUnits ?? new Set<string>();
     let claimless = false;
     try {
@@ -17482,6 +21446,13 @@ function emitTeamUnitMajorRunStage(
     const { stage, unit } = step;
     const unitKind = kinds?.get(unit) ?? null;
     if (!syncScopedStage(stage.slug, unit)) return;
+    // A Unit the lead's walk builds before the board: the approval rhythm is
+    // offered with its step, before its first approval question, after which
+    // the rhythm no longer changes.
+    if (teamHome && !keepsWalk && step.kind === "work" && !unitGateRhythmChosen(refreshedState, () => leadsKeptPlan(projectDir)) &&
+      unitGateRhythmCanBe(projectDir, refreshedState, "unit-end")) {
+      sayWithStepOnce(projectDir, TEAM_RHYTHM_OFFER);
+    }
     const directive = buildRunStageDirective(
       stage,
       projectType,
@@ -17542,6 +21513,109 @@ function emitTeamUnitMajorRunStage(
 
   if (!finalStage) {
     emit(errorDirective("Team unit-major mode has no active per-unit Construction stages."));
+    return;
+  }
+  // Every Unit left to the home is built: while a team still builds one, the
+  // board is the step.
+  // A team proposed a change to a shared input: the owner of the plan is asked once for each, in claim order; after
+  // that its Unit's row on the board says it waits, and the board offers it in a later chat (asked, it is the board's
+  // offer put in this chat).
+  const proposals = [...(overview?.claims.values() ?? [])].flatMap((claim) =>
+    proposalsWaiting(claim).map((entry) => ({ claim, entry }))
+  );
+  // An unattended run has nobody to answer: the row says it waits.
+  for (const proposal of isReadOnlyEngineProbe() || process.env.AIDLC_UNATTENDED === "1" ? [] : proposals) {
+    const askName = amendAskName(proposal.claim.unit, proposal.entry.input, proposal.entry.at);
+    const mark = engineAskMark(projectDir, askName);
+    if (mark !== null && engineAskAnswered(projectDir, mark, "unit-amend")) continue;
+    noteEngineAskMark(projectDir, askName);
+    const at = writeProposedText(projectDir, proposal.claim, proposal.entry.input);
+    offersOnce(projectDir, [amendOffer(projectDir, proposal.claim, proposal.entry)]);
+    emit({
+      kind: "ask",
+      ask_type: "unit-amend",
+      response_route: "command",
+      question: amendQuestion(proposal.claim, proposal.entry, at),
+      choices: [
+        { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
+        { label: "Not now", detail: "It waits for your answer." },
+        { label: "Turn it down", detail: "Your words go on the plan; their change is not taken in." },
+      ],
+      amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
+        `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
+    });
+    return;
+  }
+  // The lead's sign-off, when it is on: asked once as a team's result arrives.
+  const signOffOn = leadSignOffOn(stateContent, projectDir);
+  const signOff = leadSignOffAsk(projectDir, stateContent, overview, results);
+  if (signOff !== null) {
+    emit(signOff);
+    return;
+  }
+  if ([...heldElsewhere].some((unit) => !mergedHere.has(unit))) {
+    const { rows, notRead, pushedAt } = unitBoardRows(projectDir, stateContent, resolution.batches.flat(), overview, results, mergedHere, refreshedState);
+    const unitTool = aidlcToolInvocation("unit");
+    // A change on the plan, a sign-off or a proposal still waiting is the lead's to answer from the board, whether its
+    // question was put once or, in an unattended run, never.
+    const answers = [...(planChange === null ? [] : [planChangeOffer(planChange)]), ...[...(overview?.claims.values() ?? [])]
+      .filter((claim) => claim.status === "claimed").flatMap((claim) => [
+        ...proposalsWaiting(claim).map((entry) => amendOffer(projectDir, claim, entry)),
+        ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
+      ])];
+    // The rhythm is the lead's to choose, asked until they answer: each choice
+    // runs the setter, so their answer is on the record and not asked again.
+    // With every Unit done there is no Unit left to approve, so it is not asked.
+    const setRhythm = `${aidlcToolInvocation("state")} set-unit-gate-rhythm`;
+    const rhythm = teamHome && !keepsWalk && !unitGateRhythmChosen(stateContent, () => leadsKeptPlan(projectDir)) &&
+        unitGateRhythmCanBe(projectDir, stateContent, "unit-end") && !planUnitsAllDone(projectDir)
+      ? [{
+        question: TEAM_RHYTHM_OFFER,
+        choices: [
+          { label: "Keep approvals after every stage", recommended: true as const, command: `${setRhythm} per-stage` },
+          { label: "Approve once at the end of each Unit", command: `${setRhythm} unit-end` },
+        ],
+      }]
+      : [];
+    // A Unit whose build is a named pull request, merged and waiting for the lead's sign-off; and the clone of a
+    // repository not here that a named pull request or a team's pushed build is in, as a build is offered its own.
+    const namedOffers: StepOffer[] = [];
+    if (signOffOn) {
+      for (const [unit, pulls] of namedPullRequests(projectDir)) {
+        const seen = results.get(unit);
+        if (seen === undefined || seen.done || seen.verdicts.length === 0 || !seen.verdicts.every((verdict) => verdict.merged)) continue;
+        namedOffers.push({
+          question: `${namedBuildWords(pulls).replace(/^its/, `${unit}'s`)}: ${mergedStatus(seen.verdicts)}. Sign it off?`,
+          choices: [
+            { label: "Sign it off", command: `${unitTool} sign-off ${shellArg(unit)} ${unitWordsArg("sign-off", unit)}` },
+            { label: "Not now" },
+          ],
+        });
+      }
+    }
+    const clone = namedCloneOffer(projectDir, notRead, pushedAt);
+    if (clone !== null) namedOffers.push(clone);
+    // Each offer is put once in a chat; its command stays in the board's note.
+    const allOffers = offersOnce(projectDir, [...answers, ...namedOffers, ...rhythm]);
+    // Nothing is built here while they wait: the guard reads the wait, on the state as this step leaves it.
+    if (teamHome && !isReadOnlyEngineProbe()) {
+      const named = namedPullRequests(projectDir);
+      noteLeadWaitsOnTeams(projectDir, readStateFile(projectDir), rows
+        .filter((row) => heldElsewhere.has(row.unit) && !mergedHere.has(row.unit))
+        .map(({ unit }) => {
+          const claim = overview?.claims.get(unit);
+          // A Unit whose build is a named pull request waits on its build, in no team's space.
+          return { unit, team: claim?.status === "claimed" ? claim.owner : named.has(unit) ? "default" : null };
+        }));
+    }
+    // While a change on the plan waits, the board's note names its two answers, as it names the other answers.
+    const planAnswers = planChange === null ? [] : planChangeQuestion(planChange).choices;
+    emit(lineEndingTurn(
+      [renderUnitBoard(workLabel(projectDir), rows), ...(planChange === null ? [] : [planChangeWaitsLine(planChange)])].join("\n"),
+      allOffers,
+      `Show the board as it is. ${teamCommandsNote(projectDir)}` + (planAnswers.length === 0 ? "" : ` When they answer the change on ` +
+        `the plan, run \`${planAnswers[0].command}\` to keep it or \`${planAnswers[1].command}\` to take it out.`),
+    ));
     return;
   }
   if (scopeStamp) {
@@ -17653,27 +21727,35 @@ function teamUnitMajorWalkStep(
     }
   }
   const finalStage = block[block.length - 1];
+  // A Unit built here before teams, its checkpoint still open, is asked once for
+  // the whole Unit, as its checkpoint was.
+  const builtAlone = finalStage ? unitsBuiltHereGateOpen(projectDir, stateContent, finalStage.slug, auditRows) : new Set<string>();
+  const keptUpTo = stagesKeptOnTakeBack(auditRows, block);
   // The Unit's first stop, or null when it is done.
   const stopFor = (unit: string): TeamUnitWalkStep | null => {
     const unitKind = kinds?.get(unit) ?? null;
-    for (const stage of block) {
-      if (!teamUnitStageApplies(stage, unitKind)) continue;
+    const unitRhythm: UnitGateRhythm = builtAlone.has(unit) ? "unit-end" : rhythm;
+    const kept = keptUpTo(unit);
+    if (kept === block.length) return null;
+    for (const [index, stage] of block.entries()) {
+      if (index < (kept ?? 0) || !teamUnitStageApplies(stage, unitKind)) continue;
       const ledger = ledgers.get(stage.slug) ?? unitLedgerFor(projectDir, stage.slug);
       if (ledger.skipped.has(unit)) continue;
-      if (!unitSettled(projectDir, stage, unit, recordPrefix, codekbCtx, unitKind, ledger)) {
+      if (!unitSettled(projectDir, stage, unit, recordPrefix, codekbCtx, unitKind, ledger) ||
+        (kept !== null && !ledger.receipts.has(unit))) {
         return { kind: "work", stage, unit, ledger };
       }
       const confirmation = checkSummaryConfirmationEvidence(projectDir, stage, { stateContent, unit });
       if (!confirmation.ok) return { kind: "summary", stage, unit, confirmation };
       if (
-        rhythm === "per-stage" &&
+        unitRhythm === "per-stage" &&
         unitGateStatus(projectDir, stage.slug, unit, "per-stage", auditRows) !== "approved"
       ) {
         return { kind: "gate", stage, unit, gate: "per-stage" };
       }
     }
     if (
-      rhythm === "unit-end" &&
+      unitRhythm === "unit-end" &&
       finalStage &&
       unitGateStatus(projectDir, finalStage.slug, unit, "unit-end", auditRows) !== "approved"
     ) {
@@ -17727,17 +21809,13 @@ function teamUnitMajorWalkBeat(
   scope: string,
   stateContent: string,
   currentSlug: string | null,
-): { step: TeamUnitWalkStep; block: GraphStage[]; context: UnitWorkContext } | null {
+): { step: TeamUnitWalkStep; block: GraphStage[]; context: UnitWorkContext; elsewhere: string[] } | null {
   if (readConstructionIteration(stateContent) !== "unit-major" || !isTeamUnitOwnership(stateContent)) return null;
   const resolution = resolveBoltBatches(projectDir);
   if (resolution.state !== "ok" || resolution.batches.flat().length === 0) return null;
   const block = constructionUnitMajorBlock(scope, stateContent, true);
   if (currentSlug !== null && !block.some((stage) => stage.slug === currentSlug)) return null;
   const scopeStamp = readApplicableTeamUnitScopeStamp(projectDir, stateContent);
-  const held = scopeStamp ? null : teamWalkHeldUnits(projectDir);
-  const units = scopeStamp
-    ? [scopeStamp.unit]
-    : resolution.batches.flat().filter((unit) => held === null || held.has(unit));
   const auditRows = readAuditShardEvents(projectDir).sort((a, b) => {
     if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? -1 : 1;
     if (a.shardIndex !== b.shardIndex) return a.shardIndex - b.shardIndex;
@@ -17749,13 +21827,53 @@ function teamUnitMajorWalkBeat(
   } catch {
     return null;
   }
+  // At a home teams build for, the Units its own walk works, from the claims
+  // as this clone last fetched them.
+  const claimsHere = !scopeStamp && homeLocation(stateContent) !== null && hasAnyUnitClaimRefs(projectDir)
+    ? cachedUnitClaimOverview(projectDir, { writeCache: false })
+    : null;
+  const heldElsewhere = new Set(claimsHere?.claimed.map((row) => row.unit) ?? []);
+  for (const [unit, claim] of claimsHere?.claims ?? []) {
+    if (claim.status === "claimed" && claim.payload.done !== true && claim.payload.turned_down) heldElsewhere.add(unit);
+  }
+  if (!scopeStamp && homeLocation(stateContent) !== null) {
+    for (const unit of leftForTakesAtHome(projectDir, claimsHere).units) heldElsewhere.add(unit);
+    for (const unit of namedPullRequests(projectDir).keys()) heldElsewhere.add(unit);
+  }
+  // A team checkout that is no home walks only the Units it holds (unitsHeldHere).
+  const held = scopeStamp || homeLocation(stateContent) !== null ? null : teamWalkHeldUnits(projectDir);
+  const walked = resolution.batches.flat().filter((unit) => held === null || held.has(unit));
+  const units = scopeStamp
+    ? [scopeStamp.unit]
+    : heldElsewhere.size === 0
+      ? walked
+      : homeWalkUnits(walked, heldElsewhere, model.mergedUnits, unitDependencies(projectDir));
   const recordPrefix = engineRelativeRecordDir(projectDir);
   const codekbCtx = codekbCtxFor(projectDir);
   const step = teamUnitMajorWalkStep(
     projectDir, stateContent, block, units, resolution.unitKinds, model.ledgers, model.mergedUnits,
     effectiveUnitGateRhythm(projectDir, stateContent), auditRows, recordPrefix, codekbCtx,
   );
-  return { step, block, context: { units, kinds: resolution.unitKinds, recordPrefix, codekbCtx } };
+  // The Units built or open to take elsewhere, not merged here yet.
+  const elsewhere = [...heldElsewhere].filter((unit) => !model.mergedUnits.has(unit));
+  return { step, block, context: { units, kinds: resolution.unitKinds, recordPrefix, codekbCtx }, elsewhere };
+}
+
+// Whether the lead's project of work teams build waits on the Units, building
+// nothing here: its last board on this state said so (leadWaitsOnTeams), or,
+// before a board has run on this state, its walk, read as the board's step
+// reads it, has nothing here while a Unit is built or open elsewhere. Status
+// reads this one rule.
+export function leadWaitsHere(projectDir: string, stateContent: string): boolean {
+  if (!isTeamUnitOwnership(stateContent) || homeLocation(stateContent) === null || unitBuildOf(stateContent) !== null) return false;
+  if ((leadWaitsOnTeams(projectDir, stateContent)?.length ?? 0) > 0) return true;
+  try {
+    const walk = teamUnitMajorWalkBeat(projectDir, getField(stateContent, "Scope") ?? "", stateContent,
+      getField(stateContent, "Current Stage")?.trim() ?? null);
+    return walk?.step.kind === "covered" && walk.elsewhere.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 // The first stop of the solo unit-major walk, without emitting it. Units walk
@@ -18089,8 +22207,9 @@ function unitMajorFinishedWalk(
 // that Unit, the step it is on and how (working on it, or stopped at its
 // summary, paused on it, or at its checkpoint), the walk's steps in order, and
 // whether another Unit still owes the step (so "this Unit" and "every Unit
-// from here" differ), whether another Unit already did the step, and whether
-// the walk has no other Unit at all. Null when the walk is not on a Unit.
+// from here" differ), whether another Unit already did the step, whether
+// the walk has no other Unit at all, and the walk's steps some Unit still owes.
+// Null when the walk is not on a Unit.
 // A team's main checkout that works every Unit itself walks them one at a time
 // too; there a Unit can also wait at its team approval (`gate`).
 type PlanChangeWalk = {
@@ -18101,6 +22220,7 @@ type PlanChangeWalk = {
   others: boolean;
   worked: boolean;
   alone: boolean;
+  owed: string[];
 };
 function planChangeWalk(projectDir: string, scope: string, stateContent: string): PlanChangeWalk | null {
   const current = (getField(stateContent, "Current Stage") ?? "").trim();
@@ -18113,19 +22233,21 @@ function planChangeWalk(projectDir: string, scope: string, stateContent: string)
   if (walk === null || walk.step.kind === "covered") return null;
   const steps = walk.block.map((step) => step.slug);
   const alone = walk.context.units.length === 1;
+  const owed = walk.block.filter((step) => unitsOwingStage(projectDir, step, walk.context, stateContent).length > 0)
+    .map((step) => step.slug);
   if (walk.step.kind === "checkpoint") {
-    return { stage: "", unit: walk.step.unit, at: "checkpoint", steps, others: true, worked: false, alone };
+    return { stage: "", unit: walk.step.unit, at: "checkpoint", steps, others: true, worked: false, alone, owed };
   }
   if (walk.step.kind === "paused") {
-    return { stage: walk.step.stage, unit: walk.step.checkpoint.unit, at: "paused", steps, others: true, worked: false, alone };
+    return { stage: walk.step.stage, unit: walk.step.checkpoint.unit, at: "paused", steps, others: true, worked: false, alone, owed };
   }
   if (walk.step.kind === "gate") {
-    return { stage: walk.step.stage.slug, unit: walk.step.unit, at: "gate", steps, others: true, worked: false, alone };
+    return { stage: walk.step.stage.slug, unit: walk.step.unit, at: "gate", steps, others: true, worked: false, alone, owed };
   }
   const { stage, unit } = walk.step;
   const others = unitsOwingStage(projectDir, stage, walk.context, stateContent).some((u) => u !== unit);
   const worked = unitsWithStageWork(projectDir, stage, walk.context).some((u) => u !== unit);
-  return { stage: stage.slug, unit, at: walk.step.kind, steps, others, worked, alone };
+  return { stage: stage.slug, unit, at: walk.step.kind, steps, others, worked, alone, owed };
 }
 
 // Whether this checkout is a team's main that works the Units itself: no Unit
@@ -18509,7 +22631,7 @@ function teamRedoNarrowed(
   const why = and([...groups].map(([what, names]) => `${and(names)} ${names.length === 1 ? "is" : "are"} ${what}`));
   const name = nodeForSlug(targetSlug)?.name || targetSlug;
   if (here.length === 0) {
-    const said = `${name} is not redone for every unit once a team has taken a unit: ${why}.`;
+    const said = `${name} is not redone for every unit once someone has taken a unit: ${why}.`;
     return { held: false, directive: turnEndingPrint(`Run nothing. Tell the person in one line: "${said}"`) };
   }
   const line = `Redoing ${name} for unit${here.length === 1 ? "" : "s"} ${and(here)}. ${why}, so ` +
@@ -18525,7 +22647,7 @@ function teamRedoNarrowed(
 // The teams' claims as the remote has them now, before a redo or a move reads
 // them (the board's own one fetch); outside team work and in a probe, no fetch.
 function teamClaimsNow(projectDir: string, stateContent: string): void {
-  if (isTeamUnitOwnership(stateContent) && !isReadOnlyEngineProbe()) refreshClaimRefs(projectDir);
+  if (isTeamUnitOwnership(stateContent) && !isReadOnlyEngineProbe()) refreshHomeClaims(projectDir, { sessionId: engineSessionId, now: true });
 }
 
 // A team checkout that holds no claim and no Unit once a team has claimed one
@@ -18778,6 +22900,37 @@ function unitMajorReopen(
   const blockSlugs = walk.block.map((stage) => stage.slug);
   const targetIndex = blockSlugs.indexOf(targetSlug);
   if (targetIndex === -1) return null;
+  // A Unit a team built as work of its own goes back to whoever built it with
+  // the failure (send-back), and past the Unit stages the lead's project goes
+  // back to them to wait for it; or, when the person asks to fix it here, it
+  // is taken back and built here (assign --here), and the next `next --stage`
+  // reopens it.
+  const sentBack = flags.jumpUnit;
+  if (sentBack !== undefined && homeLocation(stateContent) !== null && !readApplicableTeamUnitScopeStamp(projectDir, stateContent)) {
+    let claim: UnitClaimView | undefined;
+    try {
+      claim = cachedUnitClaimOverview(projectDir, { writeCache: false }).claims.get(sentBack);
+    } catch {
+      claim = undefined;
+    }
+    if (claim?.status === "claimed" && (claim.payload.result !== undefined || claim.payload.done === true)) {
+      const back = blockSlugs.includes(getField(stateContent, "Current Stage")?.trim() ?? "")
+        ? ""
+        : `, then \`${aidlcToolInvocation("jump")} reopen --target ${targetSlug} --stages ${blockSlugs.slice(targetIndex).join(",")} ` +
+          `--units ${sentBack} --scope ${scopeArg(scope)}\` to wait for it here`;
+      const who = builderOf(claim);
+      return {
+        kind: "print",
+        message: `${sentBack} was built by ${who} as work of their own. Do what the person asked. To send it back to ${who}, ` +
+          "write the failure, in the words you showed the person, to the request file its command names with your file tool, never " +
+          `a shell, then run \`${aidlcToolInvocation("unit")} send-back ${shellArg(sentBack)} ${unitWordsArg("send-back", sentBack)}\`${back}; ` +
+          "tell the person its notice line and re-run `next`. To fix it here, write their words to the request file " +
+          `\`assign\` names the same way, then run \`${aidlcToolInvocation("unit")} assign --here ${shellArg(sentBack)} ` +
+          `${unitWordsArg("assign")}\` (name each other Unit they asked to fix here beside this one, comma-separated), tell the ` +
+          `person its notice line, and re-run \`next --stage ${targetSlug} --unit ${shellArg(sentBack)}\`.`,
+      };
+    }
+  }
   const step = walk.step;
   const inFlight = walkStepUnit(step);
   const liveStage = step.kind === "work" || step.kind === "summary"
@@ -18871,7 +23024,13 @@ function unitMajorReopen(
           `${stageName} yet, so there is nothing to reopen." Run nothing else.`,
       );
     }
-    reopened = [named];
+    // Every Unit taken back here beside it, not reopened yet, goes in the same
+    // reopen: the person's one ask stands behind one jump.
+    const takenBack = unitsTakenBackHere(readAuditShardEvents(projectDir));
+    const waitsForReopen = (unit: string): boolean => takenBack.get(unit)?.length === 0;
+    reopened = waitsForReopen(named)
+      ? [named, ...units.filter((unit) => unit !== named && waitsForReopen(unit) && reached(unit))]
+      : [named];
   } else if (flags.everyUnit) {
     // Every unit includes one that is on the target step now: it starts it again.
     reopened = units.filter((unit) => reached(unit) || open.get(unit)?.stage === targetSlug);
@@ -19342,7 +23501,44 @@ function emitForSlug(
     emitPerUnitRunStage(node, projectType, scope, stateContent, recordPrefix, codekbCtx, projectDir);
     return;
   }
+  const catchUp = node && stateContent ? catchUpStep(projectDir, stateContent, node) : null;
+  if (catchUp !== null) {
+    emit(catchUp);
+    return;
+  }
   emitRunStageForSlug(slug, projectType, scope, stateContent, recordPrefix, codekbCtx);
+}
+
+// Before a Construction stage the lead's project runs once every Unit is done
+// (Build and Test), at a home whose teams built them: when this checkout lacks
+// a Unit merged on its remote, the one question, once for those Units; the
+// stage then runs on what is here, said once.
+function catchUpStep(projectDir: string, stateContent: string, node: GraphStage): AskDirective | null {
+  if (node.phase !== "construction" || !isTeamUnitOwnership(stateContent) || homeLocation(stateContent) === null ||
+    unitBuildOf(stateContent) !== null || isReadOnlyEngineProbe()) return null;
+  // A Unit built only by a pull request the lead named left no outputs of its own here: said once, never a gate.
+  const scope = getField(stateContent, "Scope") ?? "";
+  for (const { unit, pulls } of namedOnlyDone(projectDir)) {
+    if (unitOutputsHomeReads(unit, scope).length === 0) continue;
+    sayWithStepOnce(projectDir, `${namedBuildWords(pulls).replace(/^its/, `${unit}'s`)}, so its code summary and test instructions are not here: ` +
+      `${node.name} runs without them.`);
+  }
+  const offer = catchUpOffer(projectDir, node.name);
+  if (offer === null) return null;
+  // Past Unit stages a move kept open, the question waits until every Unit is done, as its own words say.
+  const unitsOpen = unitStagesKeptPast(projectDir, stateContent) && unitsStillOpenLine(projectDir) !== null;
+  const mark = offer.ask === null ? null : teamHandoverMarkName("catch-up", offer.ask.mark);
+  if (offer.ask === null || unitsOpen || mark === null || handoverOffered(projectDir, mark)) {
+    sayWithStepOnce(projectDir, offer.said);
+    return null;
+  }
+  return teamHandoverAsk(projectDir, {
+    handovers: ["catch-up"],
+    marks: [mark],
+    question: offer.ask.question,
+    choices: [offer.ask.choice],
+    notNow: { label: offer.ask.notNow },
+  });
 }
 
 // --- --single stage-runner mode ---
@@ -19834,6 +24030,32 @@ function planChangeDirective(
       : everyUnit.includes(slug) ? `${name(slug)} for every Unit from here` : name(slug);
   const listed = (names: string[]): string =>
     names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  // The later stages that normally use what the stages this change takes off
+  // the plan make, as recompose's own check finds them, said after the way
+  // back with the skipped stages whose documents they lose, in the order the
+  // line names those. The one gate for which skips do: every stage named goes
+  // to recompose, with no add, and there are one or two of them. A walk step no
+  // Unit still owes leaves nothing missing.
+  const starved = ((): { stages: string[]; from: string[] } => {
+    if (plan === null || planSkip.length === 0 || planSkip.length > 2 || planSkip.length !== skip.length || add.length > 0) {
+      return { stages: [], from: [] };
+    }
+    const missing = planSkip.filter((slug) => walk === null || !walk.steps.includes(slug) || walk.owed.includes(slug));
+    if (missing.length === 0) return { stages: [], from: [] };
+    try {
+      return planChangeStarvation(actionOf, plan.stateContent, { skip: missing, add: [] }, `recomposed ${switched ?? plan.scope}`);
+    } catch {
+      // A plan the check cannot read names nobody; the skip goes on as before.
+      return { stages: [], from: [] };
+    }
+  })();
+  const usedLine = (skipped: string[]): string => {
+    const from = skipped.filter((slug) => starved.from.includes(slug));
+    if (starved.stages.length === 0 || from.length === 0) return "";
+    const one = starved.stages.length === 1;
+    return ` ${listed(starved.stages.map(name))} normally ${one ? "uses" : "use"} the documents from ${listed(from.map(name))}, ` +
+      `so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+  };
   // Walk steps a skip for one Unit waits on: that Unit's own turn at them.
   const oneUnitOnly = (slugs: string[]): string =>
     `${listed(slugs.map(name))} can be skipped for one Unit while that Unit is working on it`;
@@ -19871,9 +24093,12 @@ function planChangeDirective(
     return `${slugs.length === 1 ? "It" : slugs.length === 2 ? "Either one" : "Any of them"} can still be run on its own with ${
       own.length <= 1 ? own.join("") : `${own.slice(0, -1).join(", ")} or ${own.at(-1)}`}.`;
   };
+  const order = loadGraph().map((stage) => stage.slug);
+  // Reverse Engineering the work still owes behind the cursor: its undo holds until a later stage starts.
+  const owedBehind = (slug: string): boolean =>
+    slug === "reverse-engineering" && order.indexOf(slug) < order.indexOf(current);
   const undoHolds = (skipped: string[] = planSkip, added: string[] = add, what = "that"): string => {
     if (skipped.length === 0) return `You can undo ${what} any time.`;
-    const order = loadGraph().map((stage) => stage.slug);
     const first = [...skipped, ...added].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0];
     const onTheWalk = walk?.steps.includes(first) === true;
     // A walk step added in the same change has no plain window of its own.
@@ -19882,7 +24107,7 @@ function planChangeDirective(
     const past = `You can undo ${what} until the work moves past ${
       what === "that" && skipped.length === 1 && added.length === 0 ? "it" : name(first)}.`;
     if (plan === null) return past;
-    const owed = first === "reverse-engineering" && order.indexOf(first) < order.indexOf(current);
+    const owed = owedBehind(first);
     // Another stage behind the cursor (an add the work had just passed over,
     // skipped again before `next` went back to it) has no plain window.
     if (!owed && order.indexOf(first) <= order.indexOf(current)) return `You can undo ${what} any time.`;
@@ -19979,7 +24204,7 @@ function planChangeDirective(
           `"${notNow([unitStep.stage])}" ` +
           "and stop. ") +
         `If they name no Unit, they mean every Unit from here, the ${unitName} Unit included: run ${fromHere}, then ` +
-        `tell the person in one line: "${everyLine}${parkedTail}" and stop. ` +
+        `tell the person in one line: "${everyLine}${usedLine([...walkNamed, ...otherNamed])}${parkedTail}" and stop. ` +
         "Do not show a command's output. If a command refuses, tell the person in plain " +
         "words why it could not, and the way it names to do it instead, then stop." +
         (replanned
@@ -20022,7 +24247,7 @@ function planChangeDirective(
     : started === null && skippedFirst.length === 0
       ? undoHolds()
       : ownForm(skip);
-  const line = `"${summary.charAt(0).toUpperCase()}${summary.slice(1)}. ${wayBack}${noted ? ` ${noted}` : ""}${parkedTail}"`;
+  const line = `"${summary.charAt(0).toUpperCase()}${summary.slice(1)}. ${wayBack}${usedLine(planSkip)}${noted ? ` ${noted}` : ""}${parkedTail}"`;
   const undo = planSkip.length === 0 && add.length === 0 ? "" : ` If they later ask to undo it, run \`${undone}\`.`;
   // The question named the stages after the skipped one too, and the same
   // reply can approve them: "skip Functional Design and approve the rest".
@@ -20254,7 +24479,15 @@ function emitJumpDirective(
     }
     // A named unit this jump cannot honor is never dropped for a jump that
     // redoes the step for every unit. `--every-unit` asks for exactly what the
-    // jump below does here, so it goes through and says so in one line.
+    // jump below does here, so it goes through and says so in one line. A
+    // Unit's build holds that one Unit: the jump for it is the jump for every unit.
+    const buildUnit = flags.jumpUnit !== undefined && unitBuildOf(unitMajorState)?.unit === flags.jumpUnit
+      ? flags.jumpUnit
+      : null;
+    if (buildUnit !== null) {
+      flags.everyUnit = true;
+      flags.jumpUnit = undefined;
+    }
     if (flags.jumpUnit !== undefined) {
       // The offer to reopen it for every unit is not made where its yes would
       // change nothing.
@@ -20265,7 +24498,7 @@ function emitJumpDirective(
     }
     const everyUnitSaid = flags.everyUnit && direction !== "forward"
       ? `Reopened ${nodeForSlug(targetSlug)?.name || targetSlug}` +
-        `${direction === "backward" ? " and the steps after it" : ""} for every unit.`
+        `${direction === "backward" ? " and the steps after it" : ""} for ${buildUnit ?? "every unit"}.`
       : "";
     const everyUnitLine = everyUnitSaid ? ` Then tell the person in one line: "${everyUnitSaid}"` : "";
     // Once a team has taken a Unit, a move ahead for every Unit is for the ones
@@ -20920,6 +25153,22 @@ function addReviewCheckOffer(
     reviewCheckOffers.add(reply.change_notices![at]);
   }
   else reply.narration = reply.narration ? `${reply.narration}\n${found.offer}` : found.offer;
+}
+
+// Build and Test's gate says what git status shows in the lead's clones of the
+// work's repos (changesNotInMain) as a notice, once in a chat while it reads
+// the same: its narration went unsaid at that gate, and status keeps it. A
+// line, never a check: what cannot be read says nothing.
+function addNotInMainLine(projectDir: string, node: GraphStage): void {
+  if (node.slug !== "build-and-test") return;
+  let said: ReturnType<typeof changesNotInMain>;
+  try {
+    const state = loadStateFileIfPresent(projectDir);
+    said = state === null ? null : changesNotInMain(projectDir, state);
+  } catch {
+    return;
+  }
+  if (said !== null) sayWithStepOnce(projectDir, [said.files, said.commits].filter(Boolean).join(" "));
 }
 
 // What Approve accepts at a reviewed gate with open findings, and the other
@@ -21623,6 +25872,25 @@ function practicesRulesGateLine(pd: string, node: { slug: string }): string | nu
   ].join("\n");
 }
 
+// The branch Approve at Practices Discovery names for AI-DLC's records and
+// plan, said with the gate when this checkout is on another, so the person
+// sees it before the plan goes anywhere. Null when there is nothing to say.
+function practicesBranchGateLine(pd: string, node: { slug: string }): string | null {
+  if (node.slug !== "practices-discovery") return null;
+  const prefix = engineRelativeRecordDir(pd);
+  if (prefix === null) return null;
+  let draft: string;
+  try {
+    draft = readFileSync(join(pd, prefix, "inception", "practices-discovery", "team-practices.md"), "utf-8");
+  } catch {
+    return null;
+  }
+  const off = practicesBranchOffCheckout(pd, draft);
+  return off === null
+    ? null
+    : `Approve names ${off.branch} as the branch for AI-DLC's records and plan, and this checkout is on ${off.current}.`;
+}
+
 // The report that opens a stage's gate, or shows it again after a revision.
 function gateReportCommand(slug: string, result: "awaiting-approval" | "revised"): string {
   return renderEngineInvocation({ route: "orchestrate", args: ["report", "--stage", slug, "--result", result] });
@@ -22139,6 +26407,58 @@ function namesNoChoiceStep(
     );
 }
 
+// `intent delete <name>`: the delete handler's own look (`--dry-run`) says
+// whether deleting would lose something for good or leave the team's plan open.
+// Nothing to say, or the person's typed `--yes`: the agent runs the delete. Else
+// the one question, whose yes comes back here bound to what it showed
+// (`--expect-shown`); a changed fact is said, and the question asked again. Any
+// other word after the name is the agent's to read: nothing runs.
+function deleteStep(pd: string, name: string, rest: readonly string[]): Directive {
+  const at = rest.indexOf("--expect-shown");
+  const shown = at >= 0 ? rest[at + 1] : undefined;
+  const yes = rest.includes("--yes");
+  const theirs = rest.filter((token, i) => token !== "--yes" && !(at >= 0 && (i === at || i === at + 1)));
+  const word = (value: string): string => quoteCommandArgument(value);
+  const runIt = (tail: string): Directive => printDirective(
+    `Run \`${aidlcDispatcherInvocation(`intent delete ${word(name)}`)}${tail}\`, print its output verbatim, then stop. ` +
+      "Do not call `next` or `report`, run a stage, or offer to resume a workflow after this command.",
+  );
+  if (theirs.length > 0) {
+    return printDirective(
+      `\`intent delete ${name}\` came with more words, so nothing ran and nothing changed. The person typed: ` +
+        `"intent delete ${[name, ...rest].join(" ")}". Read what they meant: one piece of work is deleted per command, ` +
+        `through \`${aidlcToolInvocation("orchestrate")} next intent delete <name>\` so its question is asked, and act on ` +
+        "what it returns; if you cannot tell what they meant, ask them once in plain words.",
+    );
+  }
+  if (yes) return runIt(" --yes");
+  const look = runTool("aidlc.ts", [
+    "engine", "intent", "delete", name, "--dry-run", ...(shown === undefined ? [] : ["--expect-shown", shown]), "--project-dir", pd,
+  ]);
+  let read: { name?: string; label?: string; question?: string | null; shown?: string; changed?: string } = {};
+  try {
+    read = look.ok ? JSON.parse(look.stdout.trim()) : {};
+  } catch {
+    read = {};
+  }
+  // A refusal, or a look that could not be read: the run says it in its own words.
+  if (!look.ok || typeof read.shown !== "string") return runIt("");
+  if (!read.question) return runIt("");
+  if (shown !== undefined && shown === read.shown) return runIt(` --expect-shown ${read.shown}`);
+  const label = read.label ?? name;
+  const again = `${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)} --expect-shown ${read.shown}`;
+  return {
+    kind: "ask",
+    ask_type: "intent-delete",
+    response_route: "command",
+    question: read.changed ? `${read.changed}\n\n${read.question}` : read.question,
+    choices: [
+      { label: "Delete it", detail: `Deletes \`${label}\` now, with what is said above.`, command: again },
+      { label: "Not now", detail: `Nothing is deleted; \`${label}\` stays set aside.` },
+    ],
+  } as Directive;
+}
+
 // The agent's step for a word after `intent` or `space` that is neither a verb
 // nor a record's exact name: the noun's verbs, the records there, and what the
 // person typed, whole. The agent reads it (a mistyped verb or name, a request
@@ -22150,7 +26470,7 @@ function unknownWorkspaceWordStep(
 ): string {
   const { noun, name } = command;
   const verbs = noun === "intent"
-    ? "list, switch <name>, create, archive <name>, unarchive <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>"
+    ? "list, switch <name>, create, archive <name>, unarchive <name>, delete <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>"
     : "list, switch <name>, create <name>";
   const recent = recentWorkspaceRecordNames(pd, noun);
   const records = recent.names.length === 0
@@ -22572,9 +26892,10 @@ function stageOfPlan(slug: string, scope: string, stateContent: string | null, w
   return at < 0 ? "" : ` (stage ${at + 1} of ${planned.length})`;
 }
 
+// A Unit's build that finished its stages still has its push to offer.
 function workflowContinues(pd: string): { workflow_continues?: true } {
   const after = loadStateFileIfPresent(pd);
-  return after !== null && getField(after, "Status")?.trim() !== "Completed"
+  return after !== null && (getField(after, "Status")?.trim() !== "Completed" || unitPushToOffer(pd, after))
     ? { workflow_continues: true }
     : {};
 }
@@ -22894,10 +27215,33 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       });
       return;
     }
+    // With no walk beat, only Current Stage can be reported skipped. Any other
+    // stage is the person's to skip, through the plan change `next --skip`
+    // hands to (planChangeDirective, then recompose, which decide what a skip
+    // may do), so the report changes nothing and names both ways on. The
+    // words say a report sent again gets this same step, which tells an agent
+    // whose stage check fails again to do the step, and that only the person's
+    // own words in this chat are their ask: the plan change records the skip in
+    // their name, so a team rule or the agent's reading must not stand for it.
+    if (slug !== currentSlug) {
+      const perUnit = Boolean(unit) && node.phase === "construction" && isPerUnit(node);
+      const orchestrate = aidlcToolInvocation("orchestrate");
+      emit(printDirective(
+        `Nothing was skipped: this report cannot skip "${slug}" at this point` +
+          `${perUnit ? ", for one unit or for every unit" : ""}, and sending it again returns this same step. ` +
+          `${perUnit ? "A skip here covers every unit. " : ""}` +
+          "Only a skip the person asked for in their own words in this chat goes through " +
+          `\`${orchestrate} next --skip ${slug}\`; a project rule or your own reading of the stage is not their ask. ` +
+          `Otherwise run \`${orchestrate} next\` and do the step it returns.`,
+      ));
+      return;
+    }
     // With no unit-major beat, every skip below covers every unit, so a unit
     // pin cannot be honoured. Refuse it before any change rather than drop the
-    // stage for all units while the conductor believes it skipped one.
-    if (unit) {
+    // stage for all units while the conductor believes it skipped one. A
+    // Unit's build holds that one Unit, so a skip for it is the stage's own.
+    const oneUnitBuild = unit !== undefined && unitBuildOf(stateContent)?.unit === unit;
+    if (unit && !oneUnitBuild) {
       emit(errorDirective(
         readConstructionIteration(stateContent) !== "unit-major" &&
           node.phase === "construction" && isPerUnit(node)
@@ -22906,12 +27250,6 @@ function handleReport(args: string[], projectDir: string | undefined): void {
             `(continue with \`${entrySkillInvocation()}\`), or, if it applies to no unit, skip ` +
             "it for every unit by leaving out --unit."
           : skipTargetRefusal(pd, slug, unit, currentSlug, null, scope, stateContent),
-      ));
-      return;
-    }
-    if (slug !== currentSlug) {
-      emit(errorDirective(
-        skipTargetRefusal(pd, slug, unit, currentSlug, null, scope, stateContent),
       ));
       return;
     }
@@ -23514,15 +27852,17 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         const gateState = loadStateFileIfPresent(pd);
         const unitFolders = isPerUnit(node) && !usesStageLevelPerUnitArtifacts(scope, gateState);
         const line = producedLine(node, unit, unitFolders, pd);
-        // The rules Approve adds to the project's rules, what the person left
-        // out of the build, the files of theirs it changed, and a check that
-        // still fails on a declared output, are said with the gate, each on its
-        // own line after what the stage produced:
+        // The rules Approve adds to the project's rules, the branch it names
+        // when this checkout is on another, what the person left out of the
+        // build, the files of theirs it changed, and a check that still fails
+        // on a declared output, are said with the gate, each on its own line
+        // after what the stage produced:
         // the narration is the person's line (the produced sentence stays
         // whole), and the change lines stay what changed.
         const checks = failedCheckReport(pd, node, unit);
         const narration = [
-          line, practicesRulesGateLine(pd, node), leftOutNotice(pd, node, unit), unitsWithoutInputsNotice(pd, node, unit),
+          line, practicesRulesGateLine(pd, node), practicesBranchGateLine(pd, node), leftOutNotice(pd, node, unit),
+          unitsWithoutInputsNotice(pd, node, unit),
           broughtFilesGateLine(pd, node, gateState), checks.lines.join(" "),
         ].filter(Boolean).join("\n");
         if (narration) gateReply.narration = narration;
@@ -23545,6 +27885,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         addContextParkOffer(gateReply, pd);
         addRevisionCycle(gateReply, pd, slug, unit);
         addApproveAcceptsLine(gateReply, pd, node, unit);
+        addNotInMainLine(pd, node);
         if (!agentApproves) markGateBoxLines(gateReply);
       }
     }
@@ -23904,7 +28245,24 @@ function handleReport(args: string[], projectDir: string | undefined): void {
   }
   const approvedState = flags.result === "approved" ? loadStateFileIfPresent(pd) : null;
   const progress = approvedState === null ? null : approvalProgressLine(approvedState, slug, scope, { projectDir: pd });
-  const narration = [unbuilt, progress].filter(Boolean).join("\n");
+  // An approval that leaves a Unit's build past Code Generation: a change the
+  // same reply asked for goes through once the agent names the message the
+  // approval names (`log change`). Whether the reply asked for one is the
+  // agent's reading; a row naming several messages names none here.
+  const approvalRow = approvedState !== null && unitPastCodeGeneration(approvedState) !== null
+    ? readAuditShardEvents(pd)
+      .filter((row) => row.event === "GATE_APPROVED" && auditBlockField(row.block, "Stage") === lastApproved)
+      .sort((x, y) => (x.timestamp !== y.timestamp ? (x.timestamp < y.timestamp ? -1 : 1) : x.shardIndex - y.shardIndex || x.pos - y.pos))
+      .at(-1)
+    : undefined;
+  const changeId = approvalRow === undefined || auditBlockField(approvalRow.block, "Message Ids") !== null
+    ? null
+    : auditBlockField(approvalRow.block, "Message Id");
+  const changeNote = changeId === null ? ""
+    : " When their reply also asked for a change to this Unit's code, run " +
+      `\`${aidlcDispatcherInvocation(`log change --message ${changeId}`)}\` first, then make the change, then run next.`;
+  const approvedLines = [unbuilt, progress].filter(Boolean).join("\n");
+  const narration = approvedLines;
   const continues = workflowContinues(pd);
   // The agent's own approval goes on to the next stage, so its lines wait for the reply.
   const approvalNotices = flags.result === "approved" && continues.workflow_continues === true &&
@@ -23917,7 +28275,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         kind: "done",
         reason:
           `Committed ${committed.join(" + ")} for "${approvedTogether.join('", "')}" (scope: ${scope}). ` +
-          `State advanced; run next to continue.${keepNote}`,
+          `State advanced; run next to continue.${keepNote}${changeNote}`,
         ...(narration ? { narration } : {}),
         ...continues,
       },
@@ -23985,6 +28343,12 @@ function handlePark(args: string[], projectDir: string | undefined): void {
   emit(parkedAfterPark(pd, res.stdout));
 }
 
+// The board asked for in a Unit's build: one line saying where it is, in place of an error.
+function unitBuildBoardLine(unit: string): string {
+  return `There is no team board here: this is the build of ${unit}, and the board is at the lead's project. ` +
+    "Ask in the chat which Units you can take.";
+}
+
 function handleTeamBoard(
   args: string[],
   projectDir: string | undefined,
@@ -24034,19 +28398,31 @@ function handleTeamBoard(
       )
       : intents.filter((intent) => intent.active);
     if (matches.length !== 1 || !matches[0].dirName || !matches[0].uuid) {
-      throw new Error(
-        selectedIntent
-          ? `Cannot resolve exactly one intent "${selectedIntent}" in space "${selectedSpace}".`
-          : `Space "${selectedSpace}" has no uniquely resolved active intent; pass --intent <intent>.`,
-      );
+      // In plain words, by what the board found, the name as given, then the work this project has as status lists it.
+      const rows = workHereRows(pd, defaultSelection.space);
+      const space = JSON.stringify(selectedSpace);
+      const why = selectedIntent ? `No work with the record ${selectedIntent} is in a space named ${space}.`
+        : !listSpaces(pd).some((entry) => entry.name === selectedSpace) ? `This project has no space named ${space}.`
+        : matches.length === 0 ? `The space ${space} has no work in progress.`
+        : matches.length > 1 ? `The space ${space} has more than one piece of work in progress.`
+        : `The board could not pick one piece of work for ${space}.`;
+      throw new Error(`${why} ${rows.length === 0 ? NO_WORK_LINE : `Work in this project: ${rows.join("; ")}`}`);
     }
     const intent = matches[0];
     const intentDir = intent.dirName!;
     const intentUuid = intent.uuid;
     stateContent = readStateFile(pd, intentDir, selectedSpace);
     if (!isTeamUnitOwnership(stateContent)) {
-      throw new Error("Team Construction board requires Unit Ownership: team.");
+      const build = unitBuildOf(stateContent);
+      if (build === null) throw new Error("Team Construction board requires Unit Ownership: team.");
+      process.stdout.write(`${unitBuildBoardLine(build.unit)}\n`);
+      return;
     }
+    if (homeLocation(stateContent) !== null && selectedSpace === defaultSelection.space && intentDir === defaultSelection.intent) {
+      process.stdout.write(`${teamHomeBoardText(pd, stateContent)}\n`);
+      return;
+    }
+    if (homeLocation(stateContent) !== null) refreshListedHome(pd, intentDir, selectedSpace, { now: true });
     board =
       selectedSpace === defaultSelection.space &&
           intent.dirName === defaultSelection.intent
@@ -24062,7 +28438,23 @@ function handleTeamBoard(
   } else {
     stateContent = readStateFile(pd);
     if (!isTeamUnitOwnership(stateContent)) {
-      throw new Error("Team Construction board requires Unit Ownership: team.");
+      const build = unitBuildOf(stateContent);
+      if (build === null) throw new Error("Team Construction board requires Unit Ownership: team.");
+      process.stdout.write(`${unitBuildBoardLine(build.unit)}\n`);
+      return;
+    }
+    // The plan's share waiting for its pull request: its one line, in place of the board.
+    const waits = planWait(pd);
+    const target = waits === null ? null : shareTarget(pd);
+    const waitLine = waits === null || target === null ? null : planWaitLine(waits, target.branch, pd);
+    if (waitLine !== null) {
+      process.stdout.write(`${waitLine}\n`);
+      return;
+    }
+    // A home teams build for: its own board, as its step shows it.
+    if (homeLocation(stateContent) !== null) {
+      process.stdout.write(`${teamHomeBoardText(pd, stateContent)}\n`);
+      return;
     }
     board = buildTeamConstructionBoard(pd, stateContent, {
       readOnly: true,
@@ -24092,15 +28484,16 @@ function answerAsNext(
   if (engineInvocation) {
     engineInvocation = { ...engineInvocation, commandKind: "next", claimedKind: "continue" };
   }
-  // A stateful workflow routes from its state file. A stateless route (an
-  // explicit scope and stage, as the isolated stage-runner uses) has no state
-  // to read, so the route the delivery was minted for is replayed from an
-  // authenticated payload instead.
-  const args =
-    hint && !hint.a
-      ? ["--scope", hint.c, "--stage", hint.s, ...(hint.x ? ["--single"] : [])]
-      : [];
-  handleNext(args, projectDir);
+  // The route the delivery was minted for is replayed from an authenticated payload.
+  handleNext(hint ? routeAgainArgs(hint.a, hint.c, hint.s, hint.x) : [], projectDir);
+}
+
+// The `next` arguments that issue a run-stage's route again. A stateful
+// workflow routes from its state file. A stateless route (an explicit scope and
+// stage, as the isolated stage-runner uses) has no state to read, so it is
+// named again.
+function routeAgainArgs(stateAware: boolean, scope: string, stage: string, single: boolean): string[] {
+  return stateAware ? [] : ["--scope", scope, "--stage", stage, ...(single ? ["--single"] : [])];
 }
 
 // Resume deterministic rule delivery. The conductor presents the 8-character
@@ -24269,6 +28662,15 @@ function handleContinue(line: string[], projectDir: string | undefined): void {
         attachBoundedWave(directive, wave.wave);
       }
     }
+  }
+  // The completion receipt the Unit still owes, worked out from the state as
+  // `next` does when it routes to the Unit. Attached before plan routing, which
+  // reads a step that carries it as the Unit's completion, not its build.
+  if (directive.unit !== undefined && takesUnitRecordStep(directive)) {
+    attachUnitRecordStep(unitReceiptOnlyStep(
+      pd, node, directive.unit, engineRelativeRecordDir(pd), codekbCtxFor(pd), payload.k,
+      unitLedgerFor(pd, node.slug), payload.a ? liveState : null, payload.c,
+    ), directive);
   }
 
   requestedSteeringContinuation = payload;

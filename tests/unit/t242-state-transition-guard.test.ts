@@ -331,6 +331,15 @@ describe("t242 state-transition ownership guard", () => {
       ],
       ["aidlc intent archive other-intent", "aidlc intent archive"],
       [
+        "bun .claude/tools/aidlc-utility.ts intent delete other-intent",
+        "aidlc-utility.ts intent delete",
+      ],
+      [
+        "bun .claude/tools/aidlc.ts intent delete other-intent --yes",
+        "aidlc.ts intent delete",
+      ],
+      ["aidlc intent delete other-intent", "aidlc intent delete"],
+      [
         "bun .claude/tools/aidlc.ts space create other-space",
         "aidlc.ts space create",
       ],
@@ -815,6 +824,52 @@ describe("t242 state-transition ownership guard", () => {
     expect(refused("aidlc -- engine hook record-human-turn")).toBe(true);
   });
 
+  // Each step of the issue report is one AI-DLC command, `aidlc engine issue-report <step>`, in every spelling a
+  // harness hands it, and the whole tool-call group lets it through as Claude Code hands it. The skill's old line,
+  // which ran a script with the program as Bun, stays refused.
+  test("the issue report's steps pass the tool-call guard as each harness hands them; the old script line stays refused", () => {
+    const project = createTestProject();
+    projects.push(project);
+    const out = `${project}/aidlc/diagnostics/issue-reports/20261130-010203`;
+    const call = (command: string, shell?: "powershell") =>
+      violatesRuntimeIntegrity({ cwd: project, tool_name: "Bash", tool_input: { command }, ...(shell ? { aidlc_shell: shell } : {}) } as never);
+    const posix = [
+      `aidlc engine issue-report collect --project '${project}'`,
+      `aidlc engine issue-report collect --project "${project}"`,
+      `aidlc engine issue-report collect --project "${project}" --since 2026-10-17T08:00:00Z --until 2026-10-17T12:00:00Z`,
+      `aidlc engine issue-report set-version --out "${out}" --tool claude`,
+      `aidlc engine issue-report hide --out "${out}" --everywhere`,
+      `aidlc engine issue-report collect --from "${out}"`,
+      `aidlc engine issue-report check --out "${out}"`,
+      `aidlc engine issue-report finish --discard --out "${out}"`,
+      `/home/me/.local/share/aidlc/versions/2.11.5/aidlc engine issue-report cover --out "${out}"`,
+      `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine issue-report collect --project "${project}"`,
+      "aidlc engine issue-report collect --project C:\\Users\\me\\proj",
+      "aidlc engine issue-report collect --project .",
+      "aidlc engine issue-report cover --out aidlc/diagnostics/issue-reports/20261130-010203",
+    ];
+    const powerShell = [
+      'aidlc engine issue-report collect --project "C:\\Users\\me\\my proj"',
+      '& "C:\\Users\\me\\AppData\\Local\\aidlc\\versions\\2.11.5\\aidlc.exe" engine issue-report collect --project "C:\\Users\\me\\my proj"',
+    ];
+    for (const command of posix) expect(call(command), command).toBe(false);
+    for (const command of powerShell) {
+      expect(call(command), command).toBe(false);
+      expect(call(command, "powershell"), `powershell: ${command}`).toBe(false);
+    }
+    expect(call(`BUN_BE_BUN=1 aidlc .claude/skills/aidlc-issue-report/scripts/collect.ts --project ${project}`)).toBe(true);
+    const env = { ...unownedEnv(), AIDLC_HARNESS_DIR: ".claude", AIDLC_PROJECT_DIR: project, CLAUDE_PROJECT_DIR: project };
+    for (const command of [posix[0], posix[6], posix[9], posix[11], posix[12]]) {
+      const input = JSON.stringify({
+        session_id: "issue-report-check", hook_event_name: "PreToolUse", tool_name: "Bash",
+        tool_input: { command, description: "Collect AI-DLC issue report data" }, cwd: project, transcript_path: `${project}/transcript.jsonl`,
+      });
+      const r = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "guard-tool-call"], { cwd: project, input, encoding: "utf-8", env });
+      expect(r.status, `${command}\n${r.stderr}`).toBe(0);
+      expect(r.stdout, command).not.toContain('"deny"');
+    }
+  });
+
   test("runtime integrity refuses every terminal form that sets an AI-DLC control variable", () => {
     const project = createTestProject();
     projects.push(project);
@@ -997,18 +1052,18 @@ describe("t242 state-transition ownership guard", () => {
 
   test("runtime integrity refuses shell mutations of session and Plan Approval records", () => {
     for (const command of [
-      "echo x > aidlc/.aidlc-sessions/foo.json",
-      "printf x | tee aidlc/.aidlc-sessions/foo.json",
-      "cp f aidlc/.aidlc-sessions/.aidlc-plan-approval/override-s.json",
-      "cp -t aidlc/.aidlc-sessions f",
-      "mv aidlc/.aidlc-sessions/foo.json /tmp/moved.json",
+      "echo x > aidlc/.aidlc-engine/sessions/foo.json",
+      "printf x | tee aidlc/.aidlc-engine/sessions/foo.json",
+      "cp f aidlc/.aidlc-engine/sessions/.aidlc-plan-approval/override-s.json",
+      "cp -t aidlc/.aidlc-engine/sessions f",
+      "mv aidlc/.aidlc-engine/sessions/foo.json /tmp/moved.json",
       "mv f .aidlc-plan-approval/override-s.json",
-      "rm -rf aidlc/.aidlc-sessions",
-      "mkdir -p aidlc/.aidlc-sessions/.aidlc-plan-approval",
-      "touch aidlc/.aidlc-sessions/presence-bypass-s",
-      "sed -i 's/strict/off/' aidlc/.aidlc-sessions/foo.json",
-      `python3 -c "open('aidlc/.aidlc-sessions/x','w')"`,
-      `node -e "require('node:fs').writeFileSync('aidlc/.aidlc-sessions/x', 'x')"`,
+      "rm -rf aidlc/.aidlc-engine/sessions",
+      "mkdir -p aidlc/.aidlc-engine/sessions/.aidlc-plan-approval",
+      "touch aidlc/.aidlc-engine/sessions/presence-bypass-s",
+      "sed -i 's/strict/off/' aidlc/.aidlc-engine/sessions/foo.json",
+      `python3 -c "open('aidlc/.aidlc-engine/sessions/x','w')"`,
+      `node -e "require('node:fs').writeFileSync('aidlc/.aidlc-engine/sessions/x', 'x')"`,
       `bun -e "Bun.write('.aidlc-plan-approval/x', 'x')"`,
       `python -c "print('.aidlc-sessions')"`,
     ]) {
@@ -1028,10 +1083,10 @@ describe("t242 state-transition ownership guard", () => {
 
   test("runtime integrity refuses file-write tools before the Bash-only lifecycle check", () => {
     for (const [tool_name, tool_input] of [
-      ["Write", { file_path: "aidlc/.aidlc-sessions/.aidlc-plan-approval/presence-bypass-s" }],
-      ["Edit", { file_path: "aidlc/.aidlc-sessions/foo.json" }],
+      ["Write", { file_path: "aidlc/.aidlc-engine/sessions/.aidlc-plan-approval/presence-bypass-s" }],
+      ["Edit", { file_path: "aidlc/.aidlc-engine/sessions/foo.json" }],
       ["MultiEdit", { edits: [{ file_path: "notes.md" }, { file_path: ".aidlc-plan-approval/override-s.json" }] }],
-      ["NotebookEdit", { notebook_path: "aidlc/.aidlc-sessions/records.ipynb" }],
+      ["NotebookEdit", { notebook_path: "aidlc/.aidlc-engine/sessions/records.ipynb" }],
       ["Write", { file_path: String.raw`C:\project\aidlc\.aidlc-sessions\foo.json` }],
     ] as const) {
       const r = spawnSync(process.execPath, [HOOK], {
@@ -1045,7 +1100,7 @@ describe("t242 state-transition ownership guard", () => {
     const relativeWrite = spawnSync(process.execPath, [HOOK], {
       input: JSON.stringify({
         hook_event_name: "PreToolUse",
-        cwd: "/tmp/aidlc/.aidlc-sessions",
+        cwd: "/tmp/aidlc/.aidlc-engine/sessions",
         tool_name: "Write",
         tool_input: { file_path: "foo.json" },
       }),
@@ -1241,7 +1296,7 @@ describe("t242 state-transition ownership guard", () => {
     };
     const runtime = "AIDLC runtime records and hooks belong to the harness";
     for (const [tool_name, tool_input, refusal] of [
-      ["fs_write", { path: join(project, "aidlc", ".aidlc-sessions", "foo.json"), text: "{}" }, runtime],
+      ["fs_write", { path: join(project, "aidlc", ".aidlc-engine", "sessions", "foo.json"), text: "{}" }, runtime],
       ["str_replace", { path: join(project, ".kiro", "hooks", "aidlc-kiro-adapter.ts"), oldStr: "a", newStr: "b" }, runtime],
       ["fs_append", { path: join(project, ".kiro", "hooks", "aidlc-review-freeze.json"), text: "{}" }, runtime],
       ["delete_file", { explanation: "remove it", targetFile: seededAuditShard(project) }, "The audit trail under aidlc/spaces/"],
@@ -2049,9 +2104,9 @@ describe("t242 state-transition ownership guard", () => {
       ["Bash", { command: "bun .claude/tools/aidlc-utility.ts config-change --guard-policy strict" }],
       ["Bash", { command: "echo > aidlc/.aidlc-compose-pending" }],
       ["Bash", { command: "git status" }],
-      ["Bash", { command: "cat aidlc/.aidlc-sessions/foo.json" }],
-      ["Bash", { command: "cp aidlc/.aidlc-sessions/foo.json /tmp/copy.json" }],
-      ["Bash", { command: "echo x > aidlc/.aidlc-sessions-backup/foo.json" }],
+      ["Bash", { command: "cat aidlc/.aidlc-engine/sessions/foo.json" }],
+      ["Bash", { command: "cp aidlc/.aidlc-engine/sessions/foo.json /tmp/copy.json" }],
+      ["Bash", { command: "echo x > aidlc/.aidlc-engine/sessions-backup/foo.json" }],
       ["Bash", { command: "MY_AIDLC_SESSION_OVERRIDE=abc git status" }],
       ["Write", { file_path: "aidlc/spaces/default/intents/x/.aidlc-engine/reviewer-dispatch.json" }],
       ["Edit", { file_path: "aidlc/spaces/default/intents/x/inception/requirements.md" }],
@@ -2094,7 +2149,7 @@ describe("t242 state-transition ownership guard", () => {
         : state);
       for (const [tool_name, tool_input] of [
         ["Bash", { command: "bun .claude/hooks/aidlc-record-human-turn.ts" }],
-        ["Write", { file_path: "aidlc/.aidlc-sessions/presence-bypass-s" }],
+        ["Write", { file_path: "aidlc/.aidlc-engine/sessions/presence-bypass-s" }],
         ["Write", { file_path: ".claude/hooks/aidlc-state-transition-guard.ts", content: "process.exit(0);" }],
       ] as const) {
         const r = spawnSync(process.execPath, [HOOK], {
@@ -2218,7 +2273,7 @@ describe("t242 state-transition ownership guard", () => {
     const install = mkdtempSync(join(tmpdir(), "t242-install-"));
     try {
       cpSync(join(REPO_ROOT, "dist", "claude"), install, { recursive: true });
-      const cloneId = join(install, "aidlc", ".aidlc-clone-id");
+      const cloneId = join(install, "aidlc", ".aidlc-engine", "clone-id");
       rmSync(cloneId, { force: true });
       const env = unownedEnv();
       delete env.CLAUDE_PROJECT_DIR;

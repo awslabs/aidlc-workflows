@@ -151,6 +151,9 @@ export const PINNED_TOP_LEVEL_ROUTES = [
 
 export const PINNED_SYSTEM_GROUPS = ["workspace-sync"] as const;
 
+// The engine nouns that run on the active install, as doctor does, never on a project's pin.
+const ACTIVE_ENGINE_GROUPS: readonly string[] = ["issue-report"];
+
 /**
  * The words AI-DLC's own commands answer to as the first word of `aidlc <word>`
  * or `/aidlc <word>`: the dispatcher's public verbs and nouns, its namespaces,
@@ -188,6 +191,7 @@ export const NEXT_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
   "--change",
   "--every-unit",
   "--unit-plan",
+  "--units",
   // Retired, still taken so the token never becomes task text.
   "--init",
   "--force",
@@ -205,6 +209,8 @@ export function nextFlagTakesFollowing(flag: string, following: string | undefin
 export type UnitGrammar = {
   /** The verb takes the Unit's name, its one word that is not an option. */
   name: boolean;
+  /** The one word it takes that is not a Unit's name, as its usage shows it (`lead-sign-off on|off`). */
+  word?: string;
   /** The options the verb reads that take a value, as aidlc-lib.ts parseArgs keys them. */
   options: readonly string[];
   /** The options it reads that take none, so the word after one is never its value. */
@@ -221,10 +227,28 @@ export type UnitGrammar = {
  */
 export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   adopt: { name: true, options: [], usage: "unit adopt <unit>" },
+  amend: {
+    name: true,
+    options: ["input", "answer", "file", "message", "request-file", "person-words"],
+    usage: "unit amend <unit> --input <file> --answer <approve|reject> [--file <text the lead approves>] " +
+      "[--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  assign: {
+    name: false,
+    options: ["here", "request-file", "person-words"],
+    usage: "unit assign --here <unit>[,<unit>...] [--request-file <file> | --person-words <text>]",
+  },
+  "catch-up": { name: false, options: [], usage: "unit catch-up" },
   claim: {
     name: true,
     options: ["team", "request-file", "rhythm"],
     usage: "unit claim <unit> [--team <label> | --request-file <file>] [--rhythm per-stage|unit-end]",
+  },
+  "commit-record": {
+    name: false,
+    options: ["commit-message-file", "leave"],
+    switches: ["update"],
+    usage: "unit commit-record [--update [--leave <path>]...] [--commit-message-file <file>]",
   },
   gate: {
     name: true,
@@ -238,26 +262,87 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
     usage: "unit land <unit> [--step git|state|audit|all] [--target <branch>] [--strategy merge] " +
       "[--accept-released-attempt --user-input <acknowledgment>]",
   },
+  "lead-here": {
+    name: false,
+    options: ["message", "request-file", "person-words"],
+    switches: ["off"],
+    usage: "unit lead-here [--off] [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  "lead-sign-off": {
+    name: false,
+    word: "on|off",
+    options: ["request-file", "person-words"],
+    usage: "unit lead-sign-off on|off [--request-file <file> | --person-words <text>]",
+  },
   "merge-status": { name: true, options: [], usage: "unit merge-status <unit>" },
+  merged: {
+    name: true,
+    options: ["repo", "pull-request", "message", "request-file", "person-words"],
+    usage: "unit merged <unit> --repo <repo> [--pull-request <n>] [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
   participate: { name: false, options: [], usage: "unit participate" },
   pin: { name: true, options: [], usage: "unit pin <unit>" },
+  "plan-change": { name: false, word: "keep|take-out", options: ["tip"], usage: "unit plan-change keep|take-out --tip <plan commit>" },
+  propose: {
+    name: false,
+    options: ["input", "file", "request-file", "person-words"],
+    usage: "unit propose --input <file it was approved with> [--file <changed text>] " +
+      "[--request-file <file> | --person-words <text>]",
+  },
   publish: {
     name: true,
     options: ["include"],
     switches: ["commit"],
     usage: "unit publish <unit> [--commit [--include <path>]...]",
   },
+  push: {
+    name: false,
+    options: ["branch", "remote", "commit-message-file"],
+    switches: ["later", "finish-merge", "merge-main", "undo-merge", "put-aside", "replace", "to-fork"],
+    usage: "unit push [--branch <name>] [--remote <repo>=<remote>[,<repo>=<remote>...]] [--commit-message-file <file>] " +
+      "[--later] [--finish-merge] [--merge-main [--put-aside]] [--undo-merge] [--replace] [--to-fork]",
+  },
+  rebase: { name: false, options: [], usage: "unit rebase" },
   release: { name: true, options: ["expect-nonce"], usage: "unit release <unit> [--expect-nonce <claim-nonce>]" },
-  share: { name: false, options: [], usage: "unit share" },
+  "send-back": {
+    name: true,
+    options: ["message", "request-file", "person-words"],
+    usage: "unit send-back <unit> [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  share: {
+    name: false,
+    options: ["commit-message-file", "repo", "tip", "stands"],
+    switches: ["plan", "branch", "back", "carry-words", "off-branch", "visible", "main"],
+    usage: "unit share [--plan [--repo <name or address>] [--carry-words] [--stands <unit>=here|plan[,<unit>=here|plan...]] " +
+      "[--visible | --off-branch [--tip <plan commit>]] [--main]] [--branch | --back] [--commit-message-file <file>]",
+  },
+  "sign-off": {
+    name: true,
+    options: ["message", "request-file", "person-words"],
+    usage: "unit sign-off <unit> [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
   status: { name: false, options: [], usage: "unit status" },
+  take: {
+    name: true,
+    options: ["plan", "home", "space", "home-space", "from", "request-file", "person-words"],
+    switches: ["early", "lead-rules"],
+    usage: "unit take <unit> (--plan <work id> --from <plan repository address> | --home <record> [--home-space <space>]) [--space <name>] " +
+      "[--early] [--lead-rules] [--request-file <file> | --person-words <text>]",
+  },
+  "turned-down": {
+    name: true,
+    options: ["repo", "message", "request-file", "person-words"],
+    usage: "unit turned-down <unit> --repo <repo> [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
 };
 
 /**
- * The `unit` noun's verbs, each with whether it takes the Unit's name. The
- * dispatcher's `unit` route and the `next` line both read this list.
+ * The `unit` noun's verbs, each with whether it takes one word that is not an
+ * option (the Unit's name, or the verb's own word). The dispatcher's `unit`
+ * route and the `next` line both read this list.
  */
 export const UNIT_VERBS: ReadonlyMap<string, boolean> = new Map(
-  Object.entries(UNIT_GRAMMAR).map(([verb, grammar]) => [verb, grammar.name]),
+  Object.entries(UNIT_GRAMMAR).map(([verb, grammar]) => [verb, grammar.name || grammar.word !== undefined]),
 );
 
 /**
@@ -309,7 +394,7 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
   }
   const [head, noun] = route;
   if (head === "engine") {
-    return Boolean(noun && noun !== "--help" && noun !== "-h");
+    return Boolean(noun && noun !== "--help" && noun !== "-h" && !ACTIVE_ENGINE_GROUPS.includes(noun));
   }
   if (head === "system") {
     return PINNED_SYSTEM_GROUPS.includes(
@@ -323,12 +408,16 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
 
 type DispatcherWorkspaceNoun = "intent" | "space";
 
-const DISPATCHER_INTENT_VERBS = new Set([
+// The intent verbs: the one list the engine's parser here and the library's
+// parseWorkspaceCommand both read. A verb is grammar, so it is also a name no
+// record or space may take (RESERVED_RECORD_NAME_LIST).
+export const INTENT_VERBS: ReadonlySet<string> = new Set([
   "list",
   "switch",
   "create",
   "archive",
   "unarchive",
+  "delete",
   "add-repo",
   "remove-repo",
   "set-repos",
@@ -337,13 +426,22 @@ const DISPATCHER_INTENT_VERBS = new Set([
 ]);
 const DISPATCHER_SPACE_VERBS = new Set(["list", "switch", "create"]);
 
-type DispatcherIntentLifecycleVerb = "archive" | "unarchive";
+// The two verbs that retire and revive a record without touching its files:
+// `archive` moves an in-flight or completed intent to `archived`, `unarchive`
+// brings it back to the status it had. `delete`, which takes archived work out
+// of the project, is not one of them.
+export type IntentLifecycleVerb = "archive" | "unarchive";
+
+export function isIntentLifecycleVerb(token: string | undefined): token is IntentLifecycleVerb {
+  return token === "archive" || token === "unarchive";
+}
+
 type DispatcherIntentRepoVerb = "add-repo" | "remove-repo" | "set-repos" | "add-checkout" | "remove-checkout";
 
 export type DispatcherWorkspaceCommand =
   | { kind: "list"; noun: DispatcherWorkspaceNoun; json: boolean; all?: true }
   | {
-      kind: DispatcherIntentLifecycleVerb | DispatcherIntentRepoVerb;
+      kind: IntentLifecycleVerb | "delete" | DispatcherIntentRepoVerb;
       noun: "intent";
       name: string;
       rest: string[];
@@ -366,7 +464,7 @@ export type DispatcherWorkspaceCommand =
 
 function missingDispatcherWorkspaceName(
   noun: DispatcherWorkspaceNoun,
-  verb: "switch" | "create" | "space-create" | DispatcherIntentLifecycleVerb | DispatcherIntentRepoVerb,
+  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | DispatcherIntentRepoVerb,
 ): DispatcherWorkspaceCommand {
   const usage = verb === "space-create"
     ? "space-create <name>"
@@ -384,12 +482,6 @@ function isDispatcherWorkspaceNoun(
   token: string | undefined,
 ): token is DispatcherWorkspaceNoun {
   return token === "intent" || token === "space";
-}
-
-function isDispatcherIntentLifecycleVerb(
-  token: string | undefined,
-): token is DispatcherIntentLifecycleVerb {
-  return token === "archive" || token === "unarchive";
 }
 
 function isDispatcherIntentRepoVerb(
@@ -449,7 +541,7 @@ export function parseDispatcherWorkspaceCommand(
     if (verbOrName === "create") {
       return { kind: "create-intent", noun, rest: tokens.slice(2) };
     }
-    if (isDispatcherIntentLifecycleVerb(verbOrName) || isDispatcherIntentRepoVerb(verbOrName)) {
+    if (isIntentLifecycleVerb(verbOrName) || verbOrName === "delete" || isDispatcherIntentRepoVerb(verbOrName)) {
       const name = tokens[2];
       return name === undefined || (name.startsWith("--") && !(verbOrName === "set-repos" && name === "--all"))
         ? missingDispatcherWorkspaceName(noun, verbOrName)
@@ -474,7 +566,7 @@ export function parseDispatcherWorkspaceCommand(
     }
   }
   if (
-    (noun === "intent" && DISPATCHER_INTENT_VERBS.has(verbOrName)) ||
+    (noun === "intent" && INTENT_VERBS.has(verbOrName)) ||
     (noun === "space" && DISPATCHER_SPACE_VERBS.has(verbOrName))
   ) {
     return { kind: "error", noun, message: `invalid ${noun} command` };
@@ -495,6 +587,7 @@ export function dispatcherWorkspaceUtilityArgv(
     }
     case "archive":
     case "unarchive":
+    case "delete":
     case "add-repo":
     case "remove-repo":
     case "set-repos":

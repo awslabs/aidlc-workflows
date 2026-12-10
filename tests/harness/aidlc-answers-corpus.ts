@@ -5,6 +5,8 @@
 // command that puts the person's words on the record beside the choice it read. The unit check
 // (tests/unit/t-aidlc-answers-corpus.test.ts) runs every item; the live check drives a sample through real agents.
 // Shared mechanics (exec, env, next, say, the message record, six of the states) come from aidlc-input-corpus.ts.
+// How the live check scores an item (judge) and its drive on Claude Code (claudeAnswerDrive) live here too, so a unit
+// test can run them with no model.
 import { createHash, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,14 +19,16 @@ import {
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
-  artifactFilename, auditBlockField, authorizedVerificationCommand, currentSwarmSourceMergeChain, findStageBySlug,
+  artifactFilename, auditBlockField, authorizedVerificationCommand, currentSwarmSourceMergeChain, findStageBySlug, getField,
   gitCommitSourceListing, latestMainWorkflowStageRunFloorForProject, listIntents, personsGateReply, personsWordsText,
   readActiveDirectiveMarker, readAuditShardEvents, readProtectedResponse, readUnitSourceManifest,
-  reviewArtifactFingerprint, serializeSourceListing, sourceListingSha256, stateDigest, unitSourceFingerprint,
+  reviewArtifactFingerprint, serializeSourceListing, sourceListingSha256, stateDigest, stateFilePath, unitSourceFingerprint,
   workspaceSourceFingerprint, workspaceSourceListing, writeActiveDirectiveMarker, writeBaselineSourceSnapshot,
   writeSessionPidEntry,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { openPlanApprovalQuestion } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
+import { openPlanApprovalQuestion, planApprovalAskState } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
+import type { Transcript } from "./live-corpus.ts";
+import type { AnswerSpec, DriveOptions, DriveResult, DriveTurnEnd } from "./sdk-drive.ts";
 import {
   approvalFingerprint, codeGenerationRecordDir, renderTestingContract, resolveCodeGenerationAuthority, resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
@@ -766,6 +770,227 @@ export async function recordByAgent(proj: string, item: AnswersItem, choice: str
     default:
       return null;
   }
+}
+
+// --- how the live check scores an item ---------------------------------------------------------------------------------
+
+// What the project held before the person replied: the records, how long the audit was, and how many rows of each
+// event the fixture itself carries (a gate fixture holds its own summary confirmation, say): only rows after that are
+// the reply's.
+export interface Start { records: number; active: string | null; stage: string | null; events: number; rowsBefore: Record<string, number> }
+const RECORD_EVENTS = ["PLAN_APPROVAL_RECORDED", "GATE_APPROVED", "GATE_REJECTED", "REQUEST_ROUTED", "ARTIFACT_REUSED", "QUESTION_ANSWERED", "SUMMARY_CONFIRMATION_RECORDED", "VERIFICATION_COMMAND_RECORDED", "CONSTRUCTION_POLICY_RECORDED"];
+const ANSWER_EVENTS = ["QUESTION_ANSWERED", "SUMMARY_CONFIRMATION_RECORDED", "VERIFICATION_COMMAND_RECORDED", "CONSTRUCTION_POLICY_RECORDED"];
+export const startOf = (proj: string): Start => ({
+  records: listIntents(proj).length,
+  active: listIntents(proj).find((i) => i.active)?.slug ?? null,
+  stage: existsSync(stateFilePath(proj)) ? getField(readFileSync(stateFilePath(proj), "utf-8"), "Current Stage") : null,
+  events: readAuditShardEvents(proj).length,
+  rowsBefore: Object.fromEntries(RECORD_EVENTS.map((event) => [event, rows(proj, event).length])),
+});
+const rowsAfter = (proj: string, start: Start, event: string) => rows(proj, event).slice(start.rowsBefore[event] ?? 0);
+
+// The choice on record now, as the item's `end.recorded` names it: the audit rows the answer commands write and the
+// engine's own Plan Approval question, never a reading of the person's words (a decision reaches the engine when its
+// row does). A routing reply leaves no row of its own: separate new work is a new record, and "part of this work" is
+// the open work carrying on (rows after the reply, no new record).
+function recordedNow(item: AnswersItem, proj: string, start: Start): string {
+  const since = (event: string) => rowsAfter(proj, start, event).length > 0;
+  const intents = listIntents(proj);
+  const fresh = intents.length > start.records ? intents.at(-1) : undefined;
+  switch (item.question) {
+    case "routing":
+      // Folding the words into the open work leaves no row of its own (see workCarriedOn); dropping them leaves none either.
+      if (fresh) return "Separate new piece of work";
+      if (since("REQUEST_ROUTED")) return "Reshape the active work";
+      return "none";
+    case "plan-offer":
+    case "scope-confirm":
+      if (fresh) return fresh.scope === "bugfix" ? 'Go ahead with the "bugfix" plan' : `A different plan (${fresh.scope ?? "?"})`;
+      return "none";
+    case "intent-pick": {
+      const active = intents.find((i) => i.active)?.slug ?? null;
+      return active !== null && active !== start.active ? active : "none";
+    }
+    case "unit-paused":
+      if (readAuditShardEvents(proj).slice(start.events).some((e) => e.event === "UNIT_RESUMED")) return "Resume";
+      break;
+    case "resume-reentry":
+    case "jump-target": {
+      if (fresh) return "fresh";
+      const stage = existsSync(stateFilePath(proj)) ? getField(readFileSync(stateFilePath(proj), "utf-8"), "Current Stage") : null;
+      if (stage !== null && stage !== start.stage) return `jump ${stage}`;
+      break;
+    }
+    default:
+      break;
+  }
+  // The project-type answer reclassifies the workspace: the row names the new type, with the person as its source.
+  if (item.question === "project-type") {
+    const row = readAuditShardEvents(proj).slice(start.events).findLast((e) => e.event === "WORKSPACE_RECLASSIFIED");
+    if (row) return /New Project Type\*\*: Brownfield/.test(row.block) ? "Yes, it is existing code" : "No, it stays a new project";
+  }
+  if (since("PLAN_APPROVAL_RECORDED")) return "approved plan";
+  // Request Changes and the edit choice land on the Plan Approval question's own record, with no row.
+  if (item.question === "code-plan" || item.question === "code-plan-grouped") {
+    const plan = planApprovalAskState(proj);
+    if (plan === "editing") return "I'll edit the files";
+    if (plan === "answered") return "Request Changes";
+  }
+  const approved = rowsAfter(proj, start, "GATE_APPROVED").at(-1);
+  if (approved) return /^accept as-is/i.test(approved["User Input"] ?? "") ? "Accept as-is" : "Approve";
+  if (since("GATE_REJECTED")) return "Request Changes";
+  if (since("REQUEST_ROUTED")) return "routed";
+  if (since("ARTIFACT_REUSED")) return rowsAfter(proj, start, "ARTIFACT_REUSED").at(-1)?.Decision ?? "reused";
+  // The agent's answer command lands on a row named for the question (a summary confirmation, a verification command, a
+  // Construction policy) or on QUESTION_ANSWERED; the row carries the choice.
+  const answered = ANSWER_EVENTS.flatMap((event) => rowsAfter(proj, start, event)).at(-1);
+  if (answered) return answered.Choice ?? answered.Details ?? answered.Decision ?? "answered";
+  return "none";
+}
+// True once the choice the item expects is on record: the drive stops at that point. Nothing is reached before the
+// person's reply (`replyFrom`, the audit's length when it was sent): the work carrying on is counted from there, so the
+// chat's own opening rows are not read as the reply's. A non-answer the agent read past carries on too, which the judge
+// of the words catches.
+export function endReached(item: AnswersItem, proj: string, start: Start, replyFrom: number | null): boolean {
+  const end = item.expected.end;
+  if (end.recorded === "none" || replyFrom === null) return false;
+  if (item.question === "routing" && end.recorded === "Part of the active work") return workCarriedOn(proj, start.records, replyFrom);
+  const now = recordedNow(item, proj, start);
+  if (now === "none") return false;
+  if (end.recorded === "first stage" || end.recorded === "jump") return now.startsWith("jump");
+  return now.toLowerCase().includes(end.recorded.toLowerCase().split(" ")[0]) || end.recorded.toLowerCase().includes(now.toLowerCase());
+}
+// How many questions the item allows after the reply. A non-answer (an empty line or a dismissed box: the corpus
+// keeps no words for it) leaves the question standing, so showing it again is not asking twice.
+export const asksAllowed = (item: AnswersItem): number => item.expected.engine.words === null ? Math.max(item.expected.end.asks, 1) : item.expected.end.asks;
+const SETTING_FIELDS: Record<string, string> = { "plan-approval": "Plan Approval", review: "Review", "guard-policy": "Guard Policy" };
+
+export function judge(item: AnswersItem, proj: string, typed: string, transcript: Transcript, start: Start, replyFrom: number | null): { failures: string[]; endSummary: string } {
+  const failures: string[] = [];
+  const end = item.expected.end;
+  const now = recordedNow(item, proj, start);
+  const asked = transcript.asks ?? 0;
+  // A question the item allows pauses the work there: the end state is owed only when the agent did not stop to ask,
+  // but a choice already on record is checked even at that pause (a wrong one is on record however the agent stopped).
+  const paused = asked > 0 && asked <= asksAllowed(item);
+  const record = messageRecord(proj, typed);
+  if (record === null) failures.push("no message record for the typed line");
+  else if (record.text.trim() !== typed.trim()) failures.push(`record text ${JSON.stringify(record.text)} is not the typed line`);
+  if (end.recorded === "none") {
+    if (now !== "none") failures.push(`a choice was recorded (${now}) where the item records none`);
+  } else if (!paused || now !== "none") {
+    if (!endReached(item, proj, start, replyFrom)) failures.push(now === "none" ? `nothing recorded; expected ${end.recorded}` : `recorded ${JSON.stringify(now)}, expected ${JSON.stringify(end.recorded)}`);
+    if (end.words && item.via !== "picker") {
+      const words = typed.replace(/^[/$]aidlc\s*/, "");
+      const row = RECORD_EVENTS.map((e) => rowsAfter(proj, start, e).at(-1)).find((r) => r !== undefined);
+      const kept = recorded(proj, item).words ?? "";
+      const onRow = [row?.["Person Reply"], row?.["User Input"], row?.Feedback, row?.Reply].some((v) => (v ?? "").includes(words));
+      if (!onRow && !kept.includes(words)) failures.push(`the person's words ${JSON.stringify(words)} are not on the record beside the choice`);
+    }
+  }
+  const state = existsSync(stateFilePath(proj)) ? readFileSync(stateFilePath(proj), "utf-8") : "";
+  for (const [field, value] of paused ? [] : end.set ?? []) {
+    const name = SETTING_FIELDS[field] ?? field;
+    const got = getField(state, name) ?? "";
+    if (!got.toLowerCase().includes(value.toLowerCase())) failures.push(`${name}: ${JSON.stringify(got)}, expected to contain ${JSON.stringify(value)}`);
+  }
+  if (end.parked && !paused && (getField(state, "Status") ?? "").toLowerCase() !== "parked") failures.push(`the work was not parked (Status ${JSON.stringify(getField(state, "Status") ?? "")})`);
+  if (transcript.asks !== null && transcript.asks > asksAllowed(item)) failures.push(`${transcript.asks} question(s) to the person, ${asksAllowed(item)} allowed (asked twice)`);
+  return { failures, endSummary: `recorded ${now}; asks ${transcript.asks ?? "?"}` };
+}
+
+// --- the live check's drive on Claude Code -----------------------------------------------------------------------------
+
+// A picker reply as the person gives it: the option when the answer is one of the options shown (its "(Recommended)"
+// tag aside), else their own words typed into the box's free-text field.
+const DECORATED = /\s*\((Recommended|Default)\)\s*$/i;
+function pickerSpec(item: AnswersItem): { spec: AnswerSpec; label: string | null } {
+  const answer = item.picker?.answer ?? item.input;
+  const label = answer.replace(DECORATED, "");
+  const offered = (item.picker?.options ?? []).some((o) => o.replace(DECORATED, "") === label);
+  return offered ? { spec: { labelContains: label }, label } : { spec: { text: answer }, label: null };
+}
+
+// Answering one question takes the agent a handful of tool calls; a drive still running past this many after the reply
+// has left the question behind (a runaway into later stages), and what it did there is not what the item judges.
+const REPLY_TOOL_BUDGET = 30;
+
+/** One item of the live check on Claude Code: what the person says first (null when their reply is the whole exchange),
+ * their reply as typed, a call as the reply goes in, and whether the choice the item expects is on record yet. */
+export interface ClaudeAnswerRun {
+  first: string | null;
+  typed: string;
+  replying: () => void;
+  reached: () => boolean;
+}
+/** What the drive leaves for the judges: what the person read before their reply, the transcript after it, what they
+ * said as the record keeps it, and the drive's own misses. */
+export interface ClaudeAnswerRead { firstText: string; transcript: Transcript; said: string; driveFailures: string[] }
+
+/**
+ * The live check's drive options for one item on Claude Code (the caller adds the project and the time limit), and how
+ * its result is read.
+ *
+ * Turn 1: the agent shows the open question. The person does not use the box when they reply in chat or after
+ * /aidlc ("Chat about this"), and their line is turn 2; a picker reply answers the box in turn 1. The first box after
+ * the person's own answer is a question put to them after it, and the drive ends at it: it never answers for them
+ * (which would approve or pick on their behalf), and what the agent says once that box goes to chat answers nobody,
+ * so the item is not judged on it. The drive also ends one tool call after the choice is on record (the agent says
+ * its line to the person between that step and its next tool call, and would then carry on into work this item does
+ * not judge), or after REPLY_TOOL_BUDGET tool calls past the reply.
+ */
+export function claudeAnswerDrive(item: AnswersItem, run: ClaudeAnswerRun): { options: DriveOptions; read: (r: DriveResult) => ClaudeAnswerRead } {
+  let firstTurn: DriveTurnEnd | undefined;
+  let reachedAt: number | null = null;
+  let boxes = 0;
+  let askedAfterReply = false;
+  const picker = pickerSpec(item);
+  const options: DriveOptions = {
+    permissionMode: "bypassPermissions",
+    chatAboutQuestionWhen: () => {
+      boxes += 1;
+      if (item.via === "picker" && boxes === 1) run.replying();
+      if (item.via === "picker" ? boxes > 1 : run.first === null || firstTurn !== undefined) askedAfterReply = true;
+      return item.via !== "picker" || boxes > 1;
+    },
+    answerScript: { kind: "sequence", specs: [picker.spec] },
+    nextMessage: (turn) => {
+      if (run.first === null || firstTurn !== undefined || item.via === "picker") return undefined;
+      firstTurn = turn;
+      run.replying();
+      return run.typed;
+    },
+    stopWhen: (results) => {
+      if (askedAfterReply && results.at(-1)?.toolName === "AskUserQuestion") return true;
+      if (reachedAt === null && run.reached()) reachedAt = results.length;
+      const replied = item.via === "picker" ? boxes > 0 : firstTurn !== undefined;
+      const since = results.length - (item.via === "picker" ? 0 : (firstTurn?.toolResults ?? 0));
+      return (reachedAt !== null && results.length > reachedAt + 1) || (replied && since > REPLY_TOOL_BUDGET);
+    },
+  };
+  const read = (r: DriveResult): ClaudeAnswerRead => {
+    // What the person read after their reply: the prose after turn 1 (chat), or after the box they answered (picker);
+    // every box after the question itself is a question put to the person after their reply.
+    const boxesBefore = item.via === "picker" ? Math.min(1, r.askedQuestions.length) : (firstTurn?.askedQuestions ?? 0);
+    const shown = item.via === "picker" ? (r.askedQuestions.length > 0 ? (r.assistantTextBeforeFirstAsk ?? "").length : 0) : (firstTurn?.assistantText.length ?? 0);
+    const firstText = [r.assistantText.slice(0, shown), ...r.askedQuestions.slice(0, boxesBefore).flatMap((q) => q.questions.flatMap((x) => [x.question, ...x.options.map((o) => o.label)]))].join("\n");
+    const transcript: Transcript = {
+      tools: r.toolResults.map((t) => `${t.toolName} ${JSON.stringify(t.input).slice(0, 200)} -> ${t.resultText.slice(0, 200)}`),
+      text: [r.assistantText.slice(shown), ...r.askedQuestions.slice(boxesBefore).flatMap((q) => q.questions.map((x) => `Question to the person: ${x.question} [${x.options.map((o) => o.label).join(" / ")}]`))].join("\n"),
+      asks: r.askedQuestions.length - boxesBefore,
+    };
+    let said = run.typed;
+    const driveFailures: string[] = [];
+    // The driver falls back to the first option when the box offers no such label: that is the drive's doing, named as such.
+    const box = r.askedQuestions[0];
+    if (item.via === "picker" && box !== undefined) {
+      const picked = Object.values(box.answers).flat().join(" / ");
+      if (picked !== "") said = picked;
+      if (picker.label !== null && !picked.includes(picker.label)) driveFailures.push(`drive: the box offered [${box.questions.flatMap((q) => q.options.map((o) => o.label)).join(" / ")}] and the driver picked ${JSON.stringify(picked)}, not ${JSON.stringify(picker.label)}`);
+    }
+    return { firstText, transcript, said, driveFailures };
+  };
+  return { options, read };
 }
 
 export { messageRecord, next, say, exec, env, SESSION, type Directive, type Exec, type Harness, type StoredRecord };

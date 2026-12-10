@@ -36,9 +36,19 @@
 // hook hands that note to the model as PostToolUse `additionalContext` once,
 // on the chat's next shell call, the setter's own as a rule (sayOnceNoteLine),
 // and never beside a relay line.
+//
+// Marked lines: where the host draws a hook's line to the person (Claude Code's
+// interactive CLI, gateNoticesInBox), a line the engine owes the person that
+// its writer marked `tool` (a move forward's) is taken from the chat's waiting
+// lines and shown as a `systemMessage`, right under the shell call that made
+// it, and the agent is handed nothing. Beside a relay line or a say-once note
+// it waits for the chat's next shell call; elsewhere a step carries it. A
+// marked line kept for the reply (a landing settled by hand) is not this
+// hook's: the gate's box or the Stop hook shows it.
 
 import { LONG_SUBPROCESS_TIMEOUT_MS } from "../tools/aidlc-runtime-budget.ts";
-import { statSync } from "node:fs";
+import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
+import { existsSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   consumeCreationReceipt,
@@ -180,10 +190,25 @@ function relayEngineError(projectDir: string, parsed: ClaudeCodeHookInput): bool
 // The setter's say-once note, taken by the chat's next shell call. A host that
 // gets two lines from one hook reads neither, so it is never written beside a
 // relay.
-function handSayOnceNote(projectDir: string, parsed: ClaudeCodeHookInput): void {
+function handSayOnceNote(projectDir: string, parsed: ClaudeCodeHookInput): boolean {
   const line = sayOnceNoteLine(projectDir, parsed.session_id);
-  if (line === null) return;
+  if (line === null) return false;
   hookDebug(projectDir, "rebuild-stage-graph", "say-once-note");
+  process.stdout.write(line);
+  return true;
+}
+
+// The chat's marked lines (markedLinesMessage), taken before they are printed.
+// A chat with no waiting-lines record loads nothing more; the record also keeps
+// the lines a chat already heard, so one that has it loads the show each call.
+async function showMarkedLines(projectDir: string, parsed: ClaudeCodeHookInput): Promise<void> {
+  const chat = validSessionId(parsed.session_id);
+  const record = chat ? pendingPersonLinesPath(projectDir, chat) : "";
+  if (!record || !existsSync(record)) return;
+  const { markedLinesMessage } = await import("../tools/aidlc-plan-approval-ask.ts");
+  const line = markedLinesMessage(projectDir, parsed.session_id);
+  if (line === null) return;
+  hookDebug(projectDir, "rebuild-stage-graph", "marked-lines");
   process.stdout.write(line);
 }
 
@@ -211,8 +236,11 @@ const command: string = parsed.tool_input?.command ?? "";
 //     orchestrate `next` is not a transition-class command and exits at the
 //     next gate; its error directive must already have been relayed by then.
 //     The setter's say-once note is not a transition either, and goes the
-//     same way when no relay line was written.
-if (!relayEngineError(projectDir, parsed)) handSayOnceNote(projectDir, parsed);
+//     same way when no relay line was written; so do the chat's marked lines
+//     when neither was.
+if (!relayEngineError(projectDir, parsed) && !handSayOnceNote(projectDir, parsed)) {
+  await showMarkedLines(projectDir, parsed);
+}
 
 // Session ownership is independent of runtime-graph compilation and must run
 // before the command/audit filters below. Most intent-create calls are not

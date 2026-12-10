@@ -94,7 +94,9 @@ describe("t40 settings.json hook/statusline/permissions config (migrated from t4
 
   test("T5: permissions.allow has project edits and AI-DLC's own commands one by one [.sh test 5]", () => {
     const allow = readSettings().permissions?.allow ?? [];
-    expect(allow.length).toBe(4 + copyChannelDispatcherCommands().length + 2 * copyChannelToolScripts().length);
+    // Edit, the engine prefix, Task and WebSearch; the exact commands; the team
+    // board bare and with its words; each tool script bare and with its words.
+    expect(allow.length).toBe(4 + copyChannelDispatcherCommands().length + 2 + 2 * copyChannelToolScripts().length);
     expect(allow).toContain("Edit(/**)");
     expect(allow).toContain(`Bash(${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine *")})`);
     expect(allow).toContain(`Bash(${withCopyLaunchOptions("bun .claude/tools/aidlc-log.ts *")})`);

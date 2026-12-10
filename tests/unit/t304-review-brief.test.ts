@@ -724,12 +724,8 @@ describe("t304 executable review brief scenarios", () => {
       expect(rendered).not.toContain(`**Review outcome:** ${verdict}`);
       if (verdict === "NOT-READY") expect(rendered).toContain("R-01");
       // Approve accepts open findings only when there are some, and the line
-      // after the findings says which.
-      expect(rendered).toContain(
-        verdict === "READY"
-          ? "- **Approve** - continue; no findings are open."
-          : "- **Approve** - continue.\n",
-      );
+      // after the findings says which; the gate's own question lists the choices.
+      expect(rendered).not.toContain("**Decision options:**");
     }
   });
 
@@ -744,7 +740,7 @@ describe("t304 executable review brief scenarios", () => {
     expect(one).toContain("> R-01 Suggested change: Add a delivery date");
     expect(one).not.toContain("Required action:");
     expect(gateApproveAcceptsLine(proj, stage)).toStartWith("Approve accepts the open review finding R-01 (Deadline is missing) as risk;");
-    expect(one).toContain("- **Approve** - continue.\n");
+    expect(one).not.toContain("**Decision options:**");
     const two = renderReviewBrief(
       requirementProject([ROW_NEW, ROW_NEW_SECOND.replace("| Major |", "| Minor |")]).proj,
       stage,
@@ -1292,7 +1288,8 @@ describe("t304 executable review brief scenarios", () => {
 
   // A Unit's own approval, its Construction checkpoint, covers only that Unit,
   // so its brief shows only that Unit's review: a live run showed Unit 1's
-  // review table at Unit 2's approval. The stage's own brief shows every Unit.
+  // review table at Unit 2's approval. The stage's own brief shows every Unit
+  // whose review lists findings.
   test("a Unit's own approval brief shows only that Unit's review", () => {
     const units = ["u1-note-store", "u2-note-tags"];
     const { proj, artifacts } = perUnitReviewProject("code-generation", units);
@@ -4618,14 +4615,17 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     return line === null ? [] : [line];
   };
 
-  test("three open findings: one line naming each with its text, and the Approve option says no more", () => {
+  test("three open findings: one line naming each with its text, and the brief lists no choices of its own", () => {
     const project = engineOwnedFindingProject(["Minor", "Minor", "Minor"]);
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     const line =
       "Approve accepts the open review findings R-01 (Concern 1), R-02 (Concern 2) and R-03 (Concern 3) as risk; " +
       'you can also approve and ask for one to be fixed, or reject one as not applying, saying why.';
     expect(lineAt(project.proj, STAGE, brief)).toEqual([line]);
-    expect(brief).toContain("- **Approve** - continue.\n");
+    // The line says what Approve accepts and the gate's question lists the
+    // choices, so a list of them here would be a second one.
+    expect(brief).not.toContain("**Decision options:**");
+    expect(brief).not.toContain("**Approve**");
     expect(brief).not.toContain("open findings accepted");
 
     // The ids are what Approve records, and it records them so.
@@ -4646,11 +4646,15 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     ]);
   });
 
-  test("no open finding: no line, and the option says none are open", () => {
+  test("no open finding: no line, and the brief lists no choices of its own", () => {
     const { proj } = requirementProject([]);
     const brief = renderReviewBrief(proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(proj, STAGE, brief)).toEqual([]);
-    expect(brief).toContain("- **Approve** - continue; no findings are open.");
+    // It ends with the findings: the gate's question lists every choice, and
+    // with nothing open there are no required actions to point at.
+    expect(brief).toEndWith("| - | - | - | No findings |");
+    expect(brief).not.toContain("**Decision options:**");
+    expect(brief).not.toContain("required actions");
   });
 
   test("after one is rejected, the revision brief names the ones still open", () => {
@@ -4738,7 +4742,14 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     );
     const own = renderReviewBrief(proj, findStageBySlug("code-generation")!, "first", "u2-note-tags");
     expect(lineAt(proj, "code-generation", own, "u2-note-tags")).toEqual([]);
-    expect(own).toContain("- **Approve** - continue with the open findings accepted.");
+    // No line of the step says what this Approve accepts, so the brief's list does, whole.
+    expect(own).toEndWith(
+      [
+        "**Decision options:**",
+        "- **Approve** - continue with the open findings accepted.",
+        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
+      ].join("\n"),
+    );
   });
 
   test("the printed brief leaves the line to the gate's step, and the brief kept for the gate holds it", () => {
@@ -4752,5 +4763,165 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     const briefs = join(seededRecordDir(project.proj), ".aidlc-engine", "reviews", STAGE, "stage", "briefs");
     const { digest } = JSON.parse(readFileSync(join(briefs, "latest.json"), "utf-8")) as { digest: string };
     expect(readFileSync(join(briefs, `${digest}.md`), "utf-8")).toBe(`${printed.stdout}\n${line}\n`);
+  });
+});
+
+// The file a review is filed under (Code Generation's is its plan) is named at
+// the gate only above a review that lists findings, where it tells the tables
+// apart and gives each finding the name the finding flags take. Above a review
+// that found nothing it told the person approving the built code that the
+// review was about the plan they had already approved.
+describe("t304 the gate names a review's file only above its findings", () => {
+  const NO_FINDINGS_ROW = "| - | - | - | No findings |";
+  const artifactLines = (shown: string): string[] =>
+    shown.split(/\r?\n/).filter((line) => line.startsWith("**Review artifact:** "));
+
+  // A Code Generation review of work with no Units, recorded READY with no
+  // findings through the review log, and its gate opened.
+  function cleanCodeGenerationProject(): { proj: string; plan: string } {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    seedAidlcMemory(proj);
+    seedStateFile(proj, "state-construction.md");
+    const statePath = seededStateFile(proj);
+    writeFileSync(
+      statePath,
+      readFileSync(statePath, "utf-8")
+        .replace(/^- \[-\] functional-design/m, "- [x] functional-design")
+        .replace(/^- \[ \] (nfr-requirements|nfr-design|infrastructure-design) /gm, "- [x] $1 ")
+        .replace(/^- \[ \] code-generation/m, "- [-] code-generation")
+        .replace(/^(- \*\*Current Stage\*\*:).*$/m, "$1 code-generation"),
+      "utf-8",
+    );
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "app.js"), "console.log(\"Hello\");\n", "utf-8");
+    const dir = join(seededRecordDir(proj), "construction", "code-generation");
+    mkdirSync(dir, { recursive: true });
+    for (const file of ["code-generation-plan.md", "unit-test-instructions.md", "code-summary.md"]) {
+      writeFileSync(join(dir, file), `# ${file}\n\nBody.\n`, "utf-8");
+    }
+    writeFileSync(
+      join(dir, "traceability.json"),
+      `${JSON.stringify({ stage: "code-generation", upstream_ids: [], coverage: [] })}\n`,
+      "utf-8",
+    );
+    const request = [
+      "review",
+      "--stage",
+      "code-generation",
+      "--reviewer",
+      "aidlc-architecture-reviewer-agent",
+      "--iteration",
+      "1",
+    ];
+    const requested = run(LOG, request, proj);
+    expect(requested.status, requested.out).toBe(0);
+    const { reviewFile } = JSON.parse(requested.stdout) as { reviewFile: string };
+    mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
+    writeFileSync(
+      join(proj, reviewFile),
+      reviewReportMarkdown("READY", [], []).replace(
+        "**Reviewer:** aidlc-product-lead-agent",
+        "**Reviewer:** aidlc-architecture-reviewer-agent",
+      ),
+      "utf-8",
+    );
+    const completed = run(LOG, [...request, "--verdict", "READY"], proj);
+    expect(completed.status, completed.out).toBe(0);
+    expect(run(STATE, ["gate-start", "code-generation"], proj).status).toBe(0);
+    return { proj, plan: relative(proj, join(dir, "code-generation-plan.md")).replaceAll("\\", "/") };
+  }
+
+  function stageBrief(proj: string, stage: string): string {
+    const rendered = run(REVIEW_BRIEF, ["review", "--stage", stage, "--why", "first"], proj);
+    expect(rendered.status, rendered.out).toBe(0);
+    return rendered.stdout;
+  }
+
+  function cleanUnit(artifacts: Map<string, string>, proj: string, unit: string): void {
+    writeFileSync(join(proj, artifacts.get(unit)!), reviewMarkdown("READY", []), "utf-8");
+  }
+
+  test("the approval of built code whose review found nothing does not name the plan", () => {
+    const { proj, plan } = cleanCodeGenerationProject();
+    const shown = stageBrief(proj, "code-generation");
+    expect(shown).toContain("**Stage:** Code Generation");
+    expect(shown).toContain("**Review outcome:** No blocking concerns were found.");
+    expect(shown).toContain(NO_FINDINGS_ROW);
+    expect(artifactLines(shown)).toEqual([]);
+    expect(shown).not.toContain(plan);
+  });
+
+  test("an approval over several Units shows only the reviews that list findings, each under its file", () => {
+    const units = ["u1-note-store", "u2-note-tags"];
+    const { proj, artifacts } = perUnitReviewProject("code-generation", units);
+    cleanUnit(artifacts, proj, "u2-note-tags");
+    const shown = stageBrief(proj, "code-generation");
+    expect(artifactLines(shown)).toEqual([`**Review artifact:** \`${artifacts.get("u1-note-store")}\``]);
+    expect(shown).toContain("> R-01 Finding: u1-note-store concern");
+    expect(shown).not.toContain(artifacts.get("u2-note-tags")!);
+    expect(shown).not.toContain(NO_FINDINGS_ROW);
+  });
+
+  test("an approval over several Units whose reviews all found nothing shows one No findings table", () => {
+    const units = ["u1-note-store", "u2-note-tags"];
+    const { proj, artifacts } = perUnitReviewProject("code-generation", units);
+    for (const unit of units) cleanUnit(artifacts, proj, unit);
+    const shown = stageBrief(proj, "code-generation");
+    expect(shown).toContain("**Review outcome:** No blocking concerns were found.");
+    expect(shown.split(NO_FINDINGS_ROW)).toHaveLength(2);
+    expect(artifactLines(shown)).toEqual([]);
+  });
+
+  test("the reviewer's context still names the file above a review that found nothing", () => {
+    const { proj, plan } = cleanCodeGenerationProject();
+    const context = run(REVIEW_BRIEF, ["context", "--stage", "code-generation"], proj);
+    expect(context.status, context.out).toBe(0);
+    expect(context.stdout).toContain(`**Review artifact:** \`${plan}\``);
+  });
+
+  test("a review whose only finding the reviewer marked fixed keeps its file at the approval", () => {
+    const { proj, relativeArtifact } = requirementProject([ROW_RESOLVED]);
+    const shown = stageBrief(proj, "requirements-analysis");
+    expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
+    expect(shown).toContain("| R-01 |");
+  });
+
+  test("a review whose findings table cannot be read keeps its file at the approval", () => {
+    const { proj, artifact, relativeArtifact } = requirementProject(
+      ["| R-01 | Critical | aidlc/requirements.md > FR-1 | Cookie transport | contract-summary.md L10 | Reconcile |"],
+      "NOT-READY",
+    );
+    writeFileSync(
+      artifact,
+      readFileSync(artifact, "utf-8").replace(
+        "| ID | Severity | Location | Finding | Required action | Status |",
+        "| ID | Severity | Location | Finding | Evidence | Recommendation |",
+      ),
+      "utf-8",
+    );
+    const shown = stageBrief(proj, "requirements-analysis");
+    expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
+    expect(shown).toContain("| R-00 | Major |");
+  });
+
+  test("a review that did not finish keeps its file at the approval", () => {
+    const { proj, artifact, relativeArtifact } = requirementProject([]);
+    writeFileSync(artifact, "# Requirements\n\nReviewed requirements.\n", "utf-8");
+    const request = [
+      "review",
+      "--stage",
+      "requirements-analysis",
+      "--reviewer",
+      "aidlc-product-lead-agent",
+      "--iteration",
+      "1",
+    ];
+    expect(run(LOG, request, proj).status).toBe(0);
+    expect(run(LOG, [...request, "--retry-pending"], proj).status).toBe(0);
+    expect(run(LOG, [...request, "--verdict", "NOT-READY"], proj).status).toBe(0);
+    const shown = stageBrief(proj, "requirements-analysis");
+    expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
+    expect(shown).toMatch(/^> R-01 Finding: The review did not finish/m);
   });
 });

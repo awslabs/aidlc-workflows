@@ -396,7 +396,7 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(brief.status, brief.out).toBe(0);
     expect(brief.stdout).toContain("**Review outcome:** No open findings remain.");
     expect(brief.stdout).toContain("| R-01 | Major | functional-spec.md > rule 3 | Accepted risk |");
-    expect(brief.stdout).toContain("- **Approve** - continue; no findings are open.");
+    expect(brief.stdout).not.toContain("**Decision options:**");
     approveUnit(p, "alpha", false);
     expect(next(p)).toMatchObject({ stage: "functional-design", unit: "beta" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);

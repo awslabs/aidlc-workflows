@@ -67,7 +67,7 @@ block:
   "version": "0.1.0",                 // semver
   "description": "Full-featured testing plugin — unit/branch coverage, functional, integration, regression, edge, and API positive+negative.",
   "author": { "name": "AWS AIDLC" },
-  "dependencies": ["core"],           // core plus at most one base, e.g. ["core", "compliance@^1.2.0"]
+  "dependencies": ["core"],           // core plus at most one base, e.g. ["core@>=2.11.4", "compliance@^1.2.0"] — a range on core names the AI-DLC releases you built against
   "aidlc": {
     // "marketplace": "acme-aidlc-plugins",  // optional, your plugin's catalogue (below)
     "contributes": {                  // which subtrees this plugin ships
@@ -104,9 +104,10 @@ path without attributing it to the plugin currently composing.
 `contributions/`, whose files are consumed by the merge rather than copied as a
 primitive subtree.
 
-`memory` (canonical `memory/`) carries your plugin's house rules: `rules.md` and
-`phases/<phase>.md`, with `aidlc.rulesLevel` naming the rule file `rules.md`
-lands in (Method/rules, section 4).
+`memory` (canonical `memory/`) carries your plugin's house rules — `rules.md`
+and `phases/<phase>.md`, with `aidlc.rulesLevel` naming the rule file
+`rules.md` lands in — and its section policies, `templates/<artifact>.md`
+(Method/rules and Section policy, section 4).
 
 Ship only the keys your plugin uses. `test-pro` ships a support agent, a plugin
 scope, and per-agent methodology knowledge; it still reuses
@@ -244,8 +245,12 @@ marks what the compose hook merges today vs. designed-but-deferred (mirrors doc 
 - `adds.required_sections` — ✅ merged into the stage's `required_sections`. Note
   it is **not machine-enforced today**: the field is written and validates, but it
   does not reach the compiled graph node, and the shipped `required-sections`
-  sensor derives its expectations from templates, so nothing yet fails a stage for
-  a missing section. Treat it as declarative intent for now.
+  sensor derives its expectations from templates, so nothing fails a stage for
+  a missing *declared* section. To distribute an enforced section policy, ship
+  `memory/templates/<artifact>.md` instead (Section policy, section 4): the
+  sensor requires its `##` headings at the gate, and the same file is the
+  skeleton the agent fills. Treat `adds.required_sections` as declarative
+  intent for now.
 - `adds.scopes` — ✅ set-unioned into the target stage's `scopes:` list, with
   two guard rails (each violation dropped-with-log, never merged): the scope's
   identity file must be installed (`scopes/<name>.md` ships in the same
@@ -404,7 +409,7 @@ methodology knowledge. A plugin may also ship house rules (Method/rules, below).
   (agent-v1 JSON, naming each MCP server it uses as `@<server>` in `tools`),
   and a trust entry for it in `toolsSettings.subagent.trustedAgents` of
   `.kiro/agents/aidlc.json`; on V3 and Kiro IDE it needs neither.
-  On Kiro CLI, a natively dispatched plugin roster worker's hand-authored agent-v1 JSON must also include `file://aidlc/active-memory/**/*.md` (the engine's copy of the active space's memory, the same path on every install) in its `resources` array, resolving to at least one existing Markdown file, because plugin workers receive the same active-stage rules as core workers.
+  On Kiro CLI, a natively dispatched plugin roster worker's hand-authored agent-v1 JSON must also include `file://aidlc/.aidlc-engine/active-memory/**/*.md` (the engine's copy of the active space's memory, the same path on every install) in its `resources` array, resolving to at least one existing Markdown file, because plugin workers receive the same active-stage rules as core workers.
 - **Sensors.** Ship the manifest `sensors/aidlc-<id>.md` **and** its script under
   `tools/` (both — a manifest alone is discoverable but its script must live in
   `tools/` to run). The `aidlc-<id>.md` name at the top of `sensors/` is a hard
@@ -425,6 +430,31 @@ methodology knowledge. A plugin may also ship house rules (Method/rules, below).
   `Ordering:`): validate refuses them, since a plugin ships rules, never locks.
   Do **not** ship a `rules/` dir: that path is no longer read. See
   [Rules and the Loop](05-rules-and-the-loop.md) and
+  [The Plugin Mechanism](../reference/18-plugin-mechanism.md), section 7.
+- **Section policy.** Ship `memory/templates/<artifact>.md` — one flat
+  lowercase file per artifact, its `##` headings the sections the artifact
+  must carry. Plugin sync writes it whole into every space's
+  `memory/templates/`, where the `required-sections` sensor requires those
+  headings at the gate (emoji-insensitive, advisory) and the stage protocol
+  has the agent fill the same file as the skeleton, so the produced shape and
+  the checked shape cannot drift. A team's own file at the same path
+  wins — kept, never overwritten, said once — and turning the plugin off
+  removes only your plugin's own files, byte-proven: anything the team
+  changed stays theirs, even an edit that lands on your next version's exact
+  bytes, and a file there before your first merge stays theirs even
+  byte-identical. (A byte-identical copy a person puts into a space your
+  merge found empty is the one thing the bytes cannot tell from yours: it
+  goes with the plugin when turned off, and the next compose restores the
+  same bytes.) `test-pro` ships one for its
+  `test-pro-integration-test-plan`. Name the template for the file the
+  artifact writes (`build-test-results` writes `test-results.md`, so its
+  template is `test-results.md`). A template for a core stage's own document
+  (for example `requirements.md`) is allowed and sets that document's whole
+  layout in every space, in place of the stage's own: keep every section the
+  stage needs in it; validate warns and sync says so once. A template for a
+  questions/timestamp marker is never shape-checked, and one with no `##`
+  headings requires nothing; validate warns on both. Files the OS or an
+  editor leaves in the folder (`.DS_Store`, `.gitkeep`) are skipped. See
   [The Plugin Mechanism](../reference/18-plugin-mechanism.md), section 7.
 - **Knowledge.** Ship per-agent **methodology** knowledge under
   `knowledge/<agent-slug>/`, projected into the framework-shipped
@@ -907,11 +937,27 @@ skipped result, so a green test run can mean the live check did not run.
   <base-root>`. `aidlc plugin create` writes `["core"]`, so add the base by
   hand: until you do, validate and build stop on a stage or agent of another
   plugin, which would otherwise compose only when the names happen to sort the
-  right way. If the installed base is missing, outside your range, builds
-  on another plugin or lacks a stage your scopes include, your plugin is not
+  right way. If the installed base is missing, itself not composed, outside
+  your range, builds on another plugin or lacks a stage your scopes include, your plugin is not
   composed (a version composed before stays as it was) and the person sees one
   line saying why; everything else still composes. A second base, your own name, or a range npm cannot read fails
   `aidlc plugin validate` (doc 18 §8).
+- **An engine requirement on `core`.** A range on the `core` entry —
+  `"dependencies": ["core@>=2.11.4"]`, a floor, a ceiling, or both
+  (`"core@>=2.11.0 <2.12.0"`) — declares which AI-DLC releases your plugin is
+  made for. Sync checks it against the AI-DLC version the project runs (the
+  version `aidlc config` last brought it to; a preview build counts as the
+  stable release it was built after, so `2.11.5-preview.…` reads as 2.11.4)
+  and holds your plugin outside it the same way a base outside its range is
+  held, with one line naming the requirement (`needs AI-DLC >=2.11.4`); once
+  the project moves into the range, `aidlc engine plugin list` and doctor say
+  so and the next sync checks the plugin again (your other dependencies must
+  hold too). Offline `aidlc plugin validate` and `build`
+  accept any core range npm can read — they cannot know the target project —
+  so declare only what you tested against. Write release versions there: a
+  range naming a preview version is read but validate warns, since only a
+  release version can meet it. An AI-DLC release before this check reads only
+  the `core` name and ignores the range (doc 18 §8).
 - **Additive only.** Contributions add — they cannot override or remove a core
   stage's fields, agent, or prose. (A genuine need to _change_ upstream behavior
   is a framework design decision, not a plugin concern.)

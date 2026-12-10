@@ -97,7 +97,18 @@ recorded command:
 The verifier stores proof bound to the current artifacts, source, attempt, and
 authorized command's SHA-256 plus the complete canonical command as its display
 label. File presence, a claimed demonstration, a placeholder command, or a previous
-pass is not verification. A failed check halts. A check that changes the Unit's
+pass is not verification. A failed check halts, unless it ran to its end and the
+person says to approve the Unit (or skeleton) as it is: then run `verify` again with
+`--over-failed-check --message <id>`, `<id>` the message they said it in (with
+`--over-unfinished-review` too when their words also go over a review that did not
+finish). When its result carries `check_not_passed` and `next_step`, the check
+still did not pass and their words are the approval: say each `change_notices`
+line that `verify` returned, then follow `next_step`, which names the `approve` to
+run at once without asking anything, before you re-run `next`, and say each
+`change_notices` line `approve` returns. If the check passed this time, go on as
+for any verified checkpoint. Only a strict the team
+locks keeps the check required: `verify` refuses, and its refusal says what comes
+next. A check that changes the Unit's
 files while it runs (a formatter, a generator) runs once more against the files as
 they are then; if it changes them again, its proof's `error` says to use a check
 that leaves the files as they are. Long output never fails a passing check. Re-run `next` after verification;
@@ -155,7 +166,9 @@ approval question or claim verification succeeded while it is unverified. After 
 directive and verify the current result. If no real project check exists,
 resolve that gap with the human before claiming a pass.
 
-Only a verified checkpoint can be approved. A skeleton always needs a real
+Only a verified checkpoint can be approved, or one whose failed check the person
+said to approve as it is (`check_not_passed`; their words are its human
+approval, for a skeleton too). A skeleton always needs a real
 human approval. An ordinary Unit needs one when `human_required` is true
 (`unset`/`gated`); under an explicit autonomous grant the conductor may approve
 the verified ordinary Unit automatically. At a human checkpoint, take the section

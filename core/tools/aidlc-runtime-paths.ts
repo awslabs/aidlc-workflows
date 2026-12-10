@@ -1,20 +1,28 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   type Dirent,
   closeSync,
+  copyFileSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AIDLC_VERSION } from "./aidlc-version.ts";
 
 // The environment the engine runs in, settled before anything else in this
 // module or any module that imports it (the dispatcher, aidlc-lib and every
@@ -45,9 +53,14 @@ import { fileURLToPath } from "node:url";
 // engine's own namespace, the host tools' names that steer where it reads,
 // writes or runs, and the names through which a program the engine starts is
 // told to run another (git and the ssh it starts, a Bun or Node child, the
-// loader every child goes through, the editor git falls back to). The engine
+// loader every child goes through, the editor git falls back to) or which
+// certificates to trust. The engine
 // starts those programs with its own environment, so a name left in would hand
 // a file of the repository's to git, to ssh or to a sensor's compiler. The
+// proxy names are not dropped, so a project's .env can still name one: with the
+// certificate check and the trust settled a proxy routes a download but cannot
+// change it, and a company proxy is often named in the shell and a project's
+// .env alike. The
 // person's application names (an AWS profile, a database
 // URL, whatever their tests need) stay as the shell had them, so a command the
 // engine runs for them sees the same environment their terminal does. Two
@@ -69,34 +82,66 @@ export const BUN_DOTENV_FILES = [
   ".env.test.local",
 ];
 
-const DOTENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm;
+// A name as the dotenv parser of Bun 1.3.8 and 1.4.4 takes one: at the start of
+// the file or after an LF or CR, past whitespace and an optional `export` and
+// whitespace, the name's characters (letters, digits, `_`, `.`, `-`), then
+// whitespace (line ends included) and `=`, or a colon and one whitespace
+// character. Every line start is tried, so the whitespace before the name or
+// `export` is taken only to the end of its line: taken across line ends, as Bun
+// skips it, it would run over every empty line below from every line start, and a
+// file of many empty lines would take seconds to read. The files are read byte for
+// byte, as Bun reads them, so `\s` is Bun 1.3.8's whitespace (the byte 0xA0
+// included) and holds 1.4.4's; a byte order mark at the start is skipped, as 1.4.4
+// skips it. A line inside a quoted value over several lines is read as a name too,
+// which costs at most the shell's own value of a name the file does not set.
+const DOTENV_ASSIGNMENT = /^[^\S\r\n]*(?:export\s+)?([A-Za-z0-9_.-]+)\s*(?:=|:\s)/gm;
 // Names the engine reads as its own, or that the host tools use to tell it
 // where the project, the person's settings or a plugin is (a host hands a hook
 // its plugin's folder as CLAUDE_PLUGIN_ROOT or as PLUGIN_ROOT with no prefix,
-// and plugin sync runs the compose script of every folder so named); then the
+// and plugin sync runs the compose script of every folder so named), or hand a
+// hook its input (Kiro IDE's USER_PROMPT, which the adapter takes before stdin); then the
 // names that tell a program the engine starts what else to run: every `GIT_` name (its
 // configuration, its helpers' folder, its ssh, askpass, diff, editor and pager
 // programs, the repository it reads), ssh's askpass, Bun's and Node's own
 // options and module path, the package registry a `bunx` sensor installs
 // from, the loader's preload and library path, the file a bash script reads
-// before it runs, and the editor git falls back to.
+// before it runs, and the editor git falls back to; then the switch that turns
+// certificate checks off, the files that name the certificates a connection
+// trusts, and the configuration every OpenSSL-linked program (the ssh git
+// starts) loads at start, which can name a library for it to load.
 const DOTENV_GUARDED =
-  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|ANTIGRAVITY_|COPILOT_|PLUGIN_ROOT$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH)$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|ANTIGRAVITY_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+// On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
+// a file assigns is the file's, and the readers that take HOME before USERPROFILE
+// (and the git the engine starts) would find the person's settings in a folder of
+// the repository's. Git Bash sets HOME with two marks, MSYSTEM and SHLVL, which cmd
+// and Windows PowerShell never set: where both are there and no file names either,
+// the HOME there is the shell's (Bun keeps the shell's value), so it stays. MSYSTEM
+// alone is not enough, since it can reach cmd from a Windows variable. A mark a file
+// names does not count, and is dropped like the rest. On macOS and Linux the shell
+// always sets HOME and Bun keeps the shell's value.
+const DOTENV_GUARDED_ON_WINDOWS = /^(?:HOME|MSYSTEM|SHLVL)$/i;
+const GIT_BASH_MARKS = ["MSYSTEM", "SHLVL"];
 // Declarations only the host makes: kept even when a file names them.
 const DOTENV_HOST_ONLY = /^AIDLC_(?:UNATTENDED$|INTERNAL_)/i;
 
-/** Whether Bun loaded the folder's dotenv files into this process at all. */
+/**
+ * Whether Bun loaded the folder's dotenv files into this process at all. A run
+ * whose main module is a file did, plain Bun or the aidlc executable run as Bun
+ * (BUN_BE_BUN), unless it passed --no-env-file; the compiled engine, whose main
+ * module sits in its own bundle even when it imports a file, never does.
+ */
 export function dotenvLoaded(): boolean {
-  return !isCompiledExecutable() && !process.execArgv.includes("--no-env-file");
+  return !isCompiledModuleUrl(Bun.main) && !process.execArgv.includes("--no-env-file");
 }
 
-/** Every name the folder's Bun dotenv files assign, in file order, duplicates included. */
+/** Every name the folder's Bun dotenv files assign, in any line form Bun loads, in file order, duplicates included. */
 export function dotenvAssignedNames(dir = process.cwd()): string[] {
   const names: string[] = [];
   for (const file of BUN_DOTENV_FILES) {
     let text: string;
     try {
-      text = readFileSync(join(dir, file), "utf-8");
+      text = readFileSync(join(dir, file), "latin1").replace(/^\xEF\xBB\xBF/, "");
     } catch {
       continue;
     }
@@ -112,17 +157,30 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 }
 
 /**
- * Remove from `env` every AI-DLC, host-tool or program-starting name the
- * folder's dotenv files assign (DOTENV_GUARDED), host-only declarations
- * excepted; returns what was dropped. Nothing is
+ * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
+ * folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
+ * names that mark Git Bash, HOME kept where the shell marks itself as Git Bash),
+ * host-only declarations excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
  * came from the host.
  */
-export function dropDotenvNames(env: NodeJS.ProcessEnv = process.env, dir = process.cwd(), loaded = dotenvLoaded()): string[] {
+export function dropDotenvNames(
+  env: NodeJS.ProcessEnv = process.env,
+  dir = process.cwd(),
+  loaded = dotenvLoaded(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   if (!loaded) return [];
+  const assigned = dotenvAssignedNames(dir);
+  const among = (wanted: string, names: string[]) => names.some((name) => name.toUpperCase() === wanted);
+  const shellHome =
+    platform === "win32" && GIT_BASH_MARKS.every((mark) => among(mark, Object.keys(env)) && !among(mark, assigned));
   const dropped: string[] = [];
-  for (const name of dotenvAssignedNames(dir)) {
-    if (!DOTENV_GUARDED.test(name) || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
+  for (const name of assigned) {
+    const onWindows =
+      platform === "win32" && DOTENV_GUARDED_ON_WINDOWS.test(name) && !(shellHome && name.toUpperCase() === "HOME");
+    const guarded = DOTENV_GUARDED.test(name) || onWindows;
+    if (!guarded || DOTENV_HOST_ONLY.test(name) || !(name in env)) continue;
     delete env[name];
     dropped.push(name);
   }
@@ -205,7 +263,9 @@ export function bunLaunchOptionWords(words: readonly string[], at: number): numb
 
 // The variable the dispatcher sets for a Bun child it starts when it was itself
 // started without a copy launch's `--config=` (the child always gets the
-// options, so only the dispatcher knows); doctor reads it. Set or removed for
+// options, so only the dispatcher knows); doctor reads it, and so does the line
+// after a failed download that says a project file's certificate switch was not
+// used (projectTlsSwitchNote in aidlc-release.ts). Set or removed for
 // every child, so no value from a `.env` or the shell stands.
 export const LAUNCHED_WITHOUT_CONFIG_ENV = "AIDLC_INTERNAL_LAUNCHED_WITHOUT_CONFIG";
 
@@ -498,7 +558,15 @@ export function quoteCommandArgument(
   ) return `"${value}"`;
   return shell !== "posix"
     ? `'${value.replaceAll(new RegExp(POWERSHELL_SINGLE_QUOTE.source, "g"), "$&$&")}'`
-    : `'${value.replaceAll("'", "'\"'\"'")}'`;
+    : shellSingleQuote(value);
+}
+
+// One argument always in POSIX single quotes, whatever it holds: for a value
+// a shell other than POSIX may split or refuse bare (an address's @ under
+// cmd.exe or PowerShell), so each harness's skill has a quote to turn into
+// its own form.
+export function shellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
 export function aidlcInvocation(): string {
@@ -568,6 +636,12 @@ export function aidlcToolInvocation(
     : `aidlc-${tool}.ts`;
   // A bare file name runs from the tools folder, which holds no bunfig.toml or .env.
   return `${qualifiedSource ? bunLaunchFor(runtimeHarnessDir()) : "bun"} ${path}`;
+}
+
+// The workspace-sync tool, which the dispatcher keeps in the system namespace.
+export function workspaceSyncInvocation(): string {
+  const invoke = aidlcInvocation();
+  return invoke.startsWith("bun ") ? aidlcToolInvocation("workspace-sync") : `${invoke} system workspace-sync`;
 }
 
 function explicitRuntimeProjectDir(argv: readonly string[] = process.argv.slice(1)): string | null {
@@ -1203,6 +1277,279 @@ export function refuseLinkOnTheWay(projectDir: string, target: string): void {
   if (link !== null) throw new LinkedFolderError(link);
 }
 
+// --- The workspace's engine folder: aidlc/.aidlc-engine/ ---------------------
+//
+// AI-DLC's own machine-local files in a workspace (per-chat records, the clone
+// id, the Unit claim cache, the active space's method copy, request files) live
+// in one hidden folder that keeps itself out of git with its own .gitignore
+// holding "*", so no branch, older or newer, shows it and no ignore line has to
+// travel with the team's .gitignore. Earlier releases kept these files as
+// separate entries at the top of aidlc/. The first engine process that builds
+// one of these paths moves them in, file by file: on Windows a reader holding
+// one file open must not strand the rest, as a refused folder rename would. The
+// pin marker stays where every release reads it (projectPinTargetPath), and so
+// does a request file a loaded chat names by its old path (REQUEST_TEXT_DIRS).
+// The move runs in the read-only engine observers too (the Stop hook's probe,
+// the route check): it keeps every byte, and an observer that skipped it would
+// read no approval and no open question.
+export const WORKSPACE_ENGINE_DIR = ".aidlc-engine";
+
+// Each entry an earlier release kept at the top of aidlc/, and where it lives
+// now under aidlc/.aidlc-engine/. A folder moves file by file. The background
+// helper ledger's oldest place (aidlc/.aidlc-subagent-inflight) is not here:
+// takeInOldSubagentInflight owns it, joining its fresh entries to the ledger.
+// Nor is the Kiro CLI forwarding latch's earlier name (aidlc/.aidlc-forwarding-latch):
+// a project may have committed it, so AI-DLC never moves, writes or deletes it,
+// and the doctor names the step that takes it out of git.
+const LEGACY_ENGINE_ENTRIES: ReadonlyMap<string, string> = new Map([
+  [".aidlc-clone-id", "clone-id"],
+  [".aidlc-sessions", "sessions"],
+  [".aidlc-turn-counter", "sessions/kiro-turn-counter"],
+  [".aidlc-readonly-latch", "sessions/kiro-readonly-latch"],
+  [".aidlc-cursor-subagents", "sessions/cursor-subagents"],
+  [".aidlc-claim-registry.json", "units/claim-registry.json"],
+  [".aidlc-claim-generations.json", "units/claim-generations.json"],
+  [".aidlc-unit-scope.json", "units/claimed.json"],
+  [".aidlc-unit-participant", "units/participant"],
+  [".aidlc-unit-parked", "units/parked"],
+  [".aidlc-unit-releases", "units/releases"],
+  [".aidlc-unit-merges", "units/merges"],
+]);
+// Cursor's dispatch witnesses, each at the top of aidlc/ under its own name.
+const LEGACY_CURSOR_WITNESS = /^\.aidlc-cursor-subagent-[^/\\]+\.json$/;
+/** Where Cursor's delegation witnesses live inside aidlc/.aidlc-engine/, under
+ *  their own names: beside its Task ledger folder (sessions/cursor-subagents/),
+ *  never inside it, so the attribution outlives a lost ledger. */
+export const CURSOR_WITNESS_DIR = "sessions";
+const LEGACY_NAMES: ReadonlyMap<string, string> = new Map(
+  [...LEGACY_ENGINE_ENTRIES].map(([legacy, now]) => [now, legacy]),
+);
+
+const SETTLED_ENGINE_FOLDERS = new Set<string>();
+
+function isRealFolder(path: string): boolean {
+  try {
+    const stat = lstatSync(path);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+// The folders from `root` down to `dir`, made where missing; false when one
+// of them is a link or not a folder, so nothing is written through it.
+function realFolderChain(root: string, dir: string): boolean {
+  let path = root;
+  for (const part of relative(root, dir).split(/[\\/]/).filter(Boolean)) {
+    path = join(path, part);
+    if (!existsSync(path)) {
+      try {
+        mkdirSync(path);
+      } catch {
+        // A concurrent process made it; checked next.
+      }
+    }
+    if (!isRealFolder(path)) return false;
+  }
+  return true;
+}
+
+function copyOver(source: string, target: string): void {
+  try {
+    if (readFileSync(source).equals(readFileSync(target))) return;
+  } catch {
+    return;
+  }
+  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    copyFileSync(source, temporary);
+    renameSync(temporary, target);
+  } catch {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Never made.
+    }
+  }
+}
+
+// One file into its new place. Both present: the clone id keeps the new place
+// (its token names this clone's audit shard from now on) and the old name gets
+// its bytes; any other file keeps the newer, the new place on equal times (only
+// an older engine writes the old name after the move). A refused rename
+// (Windows, a reader holding the file open) copies under a temporary name and
+// renames that in, so no reader of the new name sees half a file; the old copy
+// goes when it can.
+function moveEngineFile(from: string, to: string, root: string, newPlaceWins: boolean): void {
+  if (!realFolderChain(root, dirname(to))) return;
+  let fromTime: number;
+  try {
+    fromTime = lstatSync(from).mtimeMs;
+  } catch {
+    return;
+  }
+  const existing = lstatSync(to, { throwIfNoEntry: false });
+  // An earlier release that wrote its own clone id after the move (it runs
+  // doctor and config itself in a project pinned to this one) reads this one
+  // from then on, so it adds no new audit shard each time it runs.
+  if (existing?.isFile() && newPlaceWins) {
+    copyOver(to, from);
+    return;
+  }
+  if (existing !== undefined) {
+    if (!existing.isFile() || fromTime <= existing.mtimeMs) {
+      try {
+        if (existing.isFile()) unlinkSync(from);
+      } catch {
+        // Dropped by a later process.
+      }
+      return;
+    }
+  }
+  try {
+    renameSync(from, to);
+    return;
+  } catch {
+    // Copied below.
+  }
+  const temporary = `${to}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    copyFileSync(from, temporary);
+    renameSync(temporary, to);
+  } catch {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Never made.
+    }
+    return;
+  }
+  try {
+    unlinkSync(from);
+  } catch {
+    // Dropped by a later process.
+  }
+}
+
+function moveEngineEntry(from: string, to: string, root: string, top: string): void {
+  const stat = lstatSync(from, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    let children: string[];
+    try {
+      children = readdirSync(from);
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      // Every release reads the pin marker here (projectPinTargetPath).
+      if (from === top && child === "pin-target") continue;
+      moveEngineEntry(join(from, child), join(to, child), root, top);
+    }
+    try {
+      rmdirSync(from);
+    } catch {
+      // Not empty: a file that could not move yet, or the pin marker.
+    }
+    return;
+  }
+  if (stat.isFile()) moveEngineFile(from, to, root, basename(top) === ".aidlc-clone-id");
+}
+
+// A project pinned to another release (`.aidlc-version`) runs that release,
+// which reads these files where it keeps them: this one never moves them, even
+// from the few paths that run before the pinned dispatch (doctor, the Kiro IDE
+// reply tee, the pin command itself).
+function pinnedElsewhere(projectDir: string): boolean {
+  try {
+    const pinned = readFileSync(join(projectDir, ".aidlc-version"), "utf-8").trim();
+    return pinned !== "" && pinned !== AIDLC_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Make `aidlc/.aidlc-engine/` and its `.gitignore` (written first, never
+ * rewritten) with its `sessions/` and `units/` folders, then move in what an
+ * earlier release kept at the top of aidlc/. Once per process per workspace;
+ * a folder that is a link is neither written into nor moved into. Never
+ * throws. Returns the folder.
+ */
+export function ensureWorkspaceEngineFolder(projectDir: string): string {
+  const aidlc = join(projectDir, "aidlc");
+  const folder = join(aidlc, WORKSPACE_ENGINE_DIR);
+  const key = resolve(folder);
+  if (SETTLED_ENGINE_FOLDERS.has(key)) return folder;
+  try {
+    const stat = lstatSync(folder, { throwIfNoEntry: false });
+    if (stat !== undefined && !isRealFolder(folder)) return folder;
+    mkdirSync(folder, { recursive: true });
+    if (!isRealFolder(folder)) return folder;
+    try {
+      writeFileSync(join(folder, ".gitignore"), "*\n", { flag: "wx" });
+    } catch {
+      // Already there, as the person or an earlier process left it.
+    }
+    for (const sub of ["sessions", "units"]) realFolderChain(folder, join(folder, sub));
+    if (pinnedElsewhere(projectDir)) {
+      SETTLED_ENGINE_FOLDERS.add(key);
+      return folder;
+    }
+    for (const name of readdirSync(aidlc)) {
+      const now = LEGACY_ENGINE_ENTRIES.get(name) ??
+        (LEGACY_CURSOR_WITNESS.test(name) ? `${CURSOR_WITNESS_DIR}/${name}` : undefined);
+      if (now === undefined) continue;
+      const from = join(aidlc, name);
+      moveEngineEntry(from, join(folder, ...now.split("/")), folder, from);
+    }
+    SETTLED_ENGINE_FOLDERS.add(key);
+  } catch {
+    // The next process tries again; the paths below still name the new place.
+  }
+  return folder;
+}
+
+/** Leave an earlier release's files where they are for the rest of this
+ *  process: a command that hands the project to that release reads them by
+ *  path and must not move them first (engineFolderGoingBackLine). */
+export function leaveEarlierEngineFiles(projectDir: string): void {
+  SETTLED_ENGINE_FOLDERS.add(resolve(join(projectDir, "aidlc", WORKSPACE_ENGINE_DIR)));
+}
+
+/** The project folder where a person's request for `next --request-file` is
+ *  written, so the words reach the engine without passing through any shell.
+ *  The engine reads only a plain file directly inside it. */
+export const REQUEST_TEXT_DIR = `aidlc/${WORKSPACE_ENGINE_DIR}/request-text`;
+/** Every folder a request file is read from: this release's, and the one an
+ *  earlier release named, which a chat that loaded that release's text still
+ *  writes to. Request files are never moved. */
+export const REQUEST_TEXT_DIRS: readonly string[] = [REQUEST_TEXT_DIR, "aidlc/.aidlc-request-text"];
+
+/** A path under `aidlc/.aidlc-engine/`, the folder made first where aidlc/ exists. */
+export function workspaceEnginePath(projectDir: string, ...parts: string[]): string {
+  if (existsSync(join(projectDir, "aidlc"))) ensureWorkspaceEngineFolder(projectDir);
+  return join(projectDir, "aidlc", WORKSPACE_ENGINE_DIR, ...parts);
+}
+
+/**
+ * One file under `aidlc/.aidlc-engine/` (`rel` in / form). While a file an
+ * earlier release kept is still at its old name (the move was refused), that
+ * name is read and written instead, so nothing starts over beside it: the
+ * clone id above all, whose token names this clone's audit shard.
+ */
+export function workspaceEngineFile(projectDir: string, rel: string): string {
+  const path = workspaceEnginePath(projectDir, ...rel.split("/"));
+  const legacy = LEGACY_NAMES.get(rel);
+  if (legacy === undefined || existsSync(path)) return path;
+  const old = join(projectDir, "aidlc", legacy);
+  try {
+    return lstatSync(old, { throwIfNoEntry: false })?.isFile() ? old : path;
+  } catch {
+    return path;
+  }
+}
+
 export function resolveHarnessRoot(location: HarnessLocation = {}): string {
   const projectDir = location.projectDir ?? runtimeProjectDir();
   const harnessDir = location.harnessDir ?? runtimeHarnessDir(projectDir);
@@ -1308,6 +1655,18 @@ export function knownActiveSpace(workspaceRootDir: string, cursorText: string | 
   } catch {
     return "default";
   }
+}
+
+// Upper-case a leading Windows drive letter and leave every other character
+// alone. VS Code-based hosts (Kiro IDE) report written files as `c:\...` while
+// the project dir carries `C:\...`, and the drive letter is the one path
+// component Windows never compares case-sensitively (per-directory case
+// sensitivity applies to names, not the volume designator), so this makes root
+// prefix checks agree without conflating directories whose names differ only
+// in case. A POSIX absolute path never starts with `<letter>:`, so the call is
+// a no-op there.
+export function normalizeDriveLetter(p: string): string {
+  return /^[a-z]:(?:[\\/]|$)/.test(p) ? p[0].toUpperCase() + p.slice(1) : p;
 }
 
 // The sync services whose macOS File Provider folder is

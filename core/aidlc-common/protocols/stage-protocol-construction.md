@@ -310,8 +310,7 @@ gate, and fork operation must name the stamped Unit and current attempt
 generation. A terminal `notice` means main is acting as the fan-out dispatcher:
 print it verbatim and stop. A team's hand-overs (sharing the plan, taking a
 Unit, publishing it, reviewing a published one, pushing main after a land) come
-as `ask_type: team-handover` questions with a command for each choice. Release runs only from unscoped main via
-`{{INVOKE}} unit release <unit>` and leaves a generation-bumping tombstone ref.
+as `ask_type: team-handover` questions with a command for each choice.
 Scoped `next`, lifecycle, decision, review, and gate writes trust the locally
 validated claim-time stamp and never require the network. Fork/release are
 claim-sensitive boundaries: recheck the registry when reachable, refuse an
@@ -323,9 +322,9 @@ claim ref but does not integrate it. On unscoped main, `{{INVOKE}} unit pin <uni
 (a review choice of that offer, or the person's own command), then
 in the same turn present the returned pinned OID + evidence summary as one merge
 gate, as its `merge_gate` says. Write the person's reply, as they typed it, to
-`aidlc/.aidlc-request-text/gate-<unit>.txt` with your file tool, not a shell, and
+`aidlc/.aidlc-engine/request-text/gate-<unit>.txt` with your file tool, not a shell, and
 record it with the command it names for their choice (`{{INVOKE}} unit gate <unit>
---decision <approve|reject> --request-file aidlc/.aidlc-request-text/gate-<unit>.txt`).
+--decision <approve|reject> --request-file aidlc/.aidlc-engine/request-text/gate-<unit>.txt`).
 On approval, the gate's `land` names `{{INVOKE}} unit land
 <unit> --target <branch>`, run in the same turn with no further question; it
 owns the transaction: pinned git content first with main-owned metadata retained,

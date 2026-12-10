@@ -195,7 +195,8 @@ describe("the person's files", () => {
       .toEqual(["# Todo app", "Run the tests."]);
   });
 
-  test("only a change outside AI-DLC's part, or a new path outside its folders, is the person's", () => {
+  /** The person's project, their own code and files committed. */
+  function committedProject(): string {
     const proj = folder();
     const git = (...args: string[]) => spawnSync("git", args, {
       cwd: proj,
@@ -209,6 +210,11 @@ describe("the person's files", () => {
     writeFileSync(join(proj, "AGENTS.md"), "# Todo app\n");
     git("add", "-A");
     git("commit", "-q", "-m", "base");
+    return proj;
+  }
+
+  test("only a change outside AI-DLC's part, or a new path outside its folders, is the person's", () => {
+    const proj = committedProject();
     writeFileSync(join(proj, ".gitignore"), "node_modules/\n\n# BEGIN AI-DLC:gitignore\naidlc/active-space\n# END AI-DLC:gitignore\n");
     mkdirSync(join(proj, ".claude"));
     writeFileSync(join(proj, ".claude", "settings.json"), "{}\n");
@@ -221,5 +227,50 @@ describe("the person's files", () => {
     writeFileSync(join(proj, "notes.txt"), "x\n");
     rmSync(join(proj, "src", "app.ts"));
     expect(personChanges(proj, setup)).toEqual(["AGENTS.md changed outside AI-DLC's marked part", "src/app.ts is gone", "notes.txt appeared"]);
+  });
+
+  /**
+   * The person's project with a release's harness folder in `dir`, whose
+   * projection descriptor names the root files that release sets up, and the
+   * setup taken as openWork takes it.
+   */
+  function setUp(dir: string, rootIntegrations: { path: string; policy: string }[]): { proj: string; setup: string[] } {
+    const proj = committedProject();
+    const data = join(proj, dir, "tools", "data");
+    mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "harness.json"), JSON.stringify({ harnessDir: dir }));
+    writeFileSync(join(data, "aidlc-projection.json"), JSON.stringify({ rootIntegrations }));
+    return { proj, setup: untrackedRoots(proj) };
+  }
+  const SHARED = [{ path: ".gitattributes", policy: "managed-block" }, { path: ".gitignore", policy: "managed-block" }];
+  const GITATTRIBUTES = "# BEGIN AI-DLC:gitattributes\naidlc/spaces/*/intents/** linguist-generated gitlab-generated\n# END AI-DLC:gitattributes\n";
+
+  test("a file AI-DLC shares with the person that the release they updated to sets up is not theirs while it holds only AI-DLC's marked part", () => {
+    // .aidlc is where Copilot and opencode keep their tools.
+    for (const dir of [".claude", ".aidlc"]) {
+      const { proj, setup } = setUp(dir, SHARED);
+      expect(setup).toEqual([dir]);
+      writeFileSync(join(proj, ".gitattributes"), GITATTRIBUTES);
+      expect(personChanges(proj, setup)).toEqual([]);
+    }
+  });
+
+  test("a line of the person's outside that marked part is theirs", () => {
+    const { proj, setup } = setUp(".claude", SHARED);
+    writeFileSync(join(proj, ".gitattributes"), `${GITATTRIBUTES}*.png binary\n`);
+    expect(personChanges(proj, setup)).toEqual([".gitattributes appeared with lines outside AI-DLC's marked part"]);
+  });
+
+  test("a declared root with no marked part, or a top-level path no release sets up, still appears", () => {
+    const { proj, setup } = setUp(".claude", [...SHARED, { path: ".mcp.json", policy: "json-map" }]);
+    writeFileSync(join(proj, ".mcp.json"), "{}\n");
+    writeFileSync(join(proj, "notes.txt"), "x\n");
+    expect(personChanges(proj, setup)).toEqual([".mcp.json appeared", "notes.txt appeared"]);
+  });
+
+  test("a release that sets up no .gitattributes, as Kiro's and Kiro IDE's, leaves a new one the person's", () => {
+    const { proj, setup } = setUp(".kiro", [{ path: ".gitignore", policy: "managed-block" }, { path: "AGENTS.md", policy: "managed-block" }]);
+    writeFileSync(join(proj, ".gitattributes"), GITATTRIBUTES);
+    expect(personChanges(proj, setup)).toEqual([".gitattributes appeared"]);
   });
 });

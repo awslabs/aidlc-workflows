@@ -46,7 +46,7 @@ import {
   artifactFilename, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
   reviewArtifactFingerprint, authorizedConstructionPolicyChange, auditBlockField, readAuditShardEvents, setField, unitCompletedReceipts,
   hasPendingDecision, guardRecoveryAskFromRefusalText, freshReviewReceipts, getField, REDO_REUSE_SOURCE,
-  _resetScopeMappingForTests, constructionCheckpointGaps,
+  _resetScopeMappingForTests, constructionCheckpointGaps, readAllAuditShards,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -842,8 +842,9 @@ describe("t342 Construction checkpoint routing", () => {
 
   test("a refused skip never offers to skip a stage a Unit has already done", () => {
     // The skeleton walk directs the first Unit past Current Stage in both
-    // Construction orders, so a refusal must not offer the Current Stage skip
-    // once that Unit's Current Stage work is on disk.
+    // Construction orders, so the answer to a skip of the Unit's later stage
+    // must not offer the Current Stage skip once that Unit's Current Stage work
+    // is on disk: it skips nothing and names only the stage reported.
     for (const options of [
       { stance: "on", iteration: "stage-major" },
       { stance: "on", execution: "swarm" },
@@ -855,17 +856,158 @@ describe("t342 Construction checkpoint routing", () => {
       expect(directive.stage, label).toBe("nfr-requirements");
       expect(directive.unit, label).toBe("alpha");
       const before = readFileSync(seededStateFile(p), "utf-8");
+      const auditBefore = readAllAuditShards(p);
       const refused = spawnSync(process.execPath, [
         join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), "report",
         "--stage", "nfr-requirements", "--result", "skipped",
         "--reason", "No new non-functional requirements", "--project-dir", p,
       ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
       const out = JSON.parse(refused.stdout) as { kind: string; message?: string };
-      expect(out.kind, label).toBe("error");
-      expect(out.message, label).not.toContain("--result skipped");
-      expect(out.message, label).toContain("Continue with `/aidlc` and do the step it shows");
+      expect(out.kind, label).toBe("print");
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next --skip nfr-requirements`/);
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next`/);
+      for (const word of ["functional-design", "Functional Design", "--result skipped", "leaving out --unit"]) {
+        expect(out.message, label).not.toContain(word);
+      }
       expect(readFileSync(seededStateFile(p), "utf-8"), label).toBe(before);
+      expect(readAllAuditShards(p), label).toBe(auditBefore);
     }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Stage by stage with the Units side by side and the walking skeleton on,
+  // the first Unit is handed Infrastructure Design while Current Stage stays on
+  // Functional Design. A skip report of that stage, for the Unit or for every
+  // Unit, changes nothing and names the two ways on: the person's own skip,
+  // which the plan change carries out, or the step itself. The person's skip
+  // then takes the stage off the plan, and the Unit goes on to Code Generation.
+  test("a skip of the skeleton Unit's later stage names the person's skip and the step, and the person's skip goes through", () => {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm" });
+    cover(p, "alpha", stages.slice(0, 3));
+    const handed = next(p);
+    expect(handed.stage, JSON.stringify(handed)).toBe("infrastructure-design");
+    expect(handed.unit).toBe("alpha");
+    const before = readFileSync(seededStateFile(p), "utf-8");
+    const auditBefore = readAllAuditShards(p);
+    const orchestrate = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+    // Only the person's own words in this chat send the skip on; a project
+    // rule or the agent's reading of the stage is said not to be their ask.
+    const ways = "Only a skip the person asked for in their own words in this chat goes through " +
+      `\`${orchestrate} next --skip infrastructure-design\`; a project rule or your own reading of the stage is ` +
+      `not their ask. Otherwise run \`${orchestrate} next\` and do the step it returns.`;
+    const said: Record<string, string> = {
+      "--unit alpha": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, for one ' +
+        "unit or for every unit, and sending it again returns this same step. A skip here covers every unit. " +
+        ways,
+      "": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, and sending it ' +
+        `again returns this same step. ${ways}`,
+    };
+    for (const pin of [["--unit", "alpha"], []]) {
+      const reported = spawnSync(process.execPath, [
+        join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), "report", "--stage", "infrastructure-design", ...pin,
+        "--result", "skipped", "--reason", "No cloud resources to design", "--project-dir", p,
+      ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+      const label = `${pin.join(" ")} ${reported.stdout}`;
+      const out = JSON.parse(reported.stdout) as { kind: string; message?: string };
+      expect(out.kind, label).toBe("print");
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next --skip infrastructure-design`/);
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next`/);
+      expect(out.message, label).toBe(said[pin.join(" ")]);
+      for (const word of ["functional-design", "Functional Design", "--result skipped", "leaving out --unit"]) {
+        expect(out.message, label).not.toContain(word);
+      }
+      expect(readFileSync(seededStateFile(p), "utf-8"), label).toBe(before);
+      expect(readAllAuditShards(p), label).toBe(auditBefore);
+    }
+
+    const step = runOrchestrateNext(
+      join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, ["--skip", "infrastructure-design"], {},
+    ).directive as { kind: string; message?: string };
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain("engine recompose --skip infrastructure-design --reason 'the person asked to skip it'");
+    expect(step.message).toContain('"Skipped Infrastructure Design. You can undo that until the work moves past it.');
+    const recomposed = spawnSync(process.execPath, [
+      join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "recompose", "--skip", "infrastructure-design",
+      "--reason", "the person asked to skip it", "--project-dir", p,
+    ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+    expect(recomposed.status, `${recomposed.stdout}${recomposed.stderr}`).toBe(0);
+    expect(readFileSync(seededStateFile(p), "utf-8")).toMatch(/^- \[ \] infrastructure-design .*SKIP$/m);
+    const following = next(p);
+    expect(following.stage, JSON.stringify(following)).toBe("code-generation");
+    expect(following.unit).toBe("alpha");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Stage by stage with the Units side by side and the walking skeleton on,
+  // the first Unit is on NFR Requirements while Current Stage stays on
+  // Functional Design. When that step cannot go ahead (here its questions were
+  // never asked), the way on offered is that step again for that Unit: a
+  // restart of the stage would be a forward jump that skips Functional Design
+  // for every Unit. Picked, it writes the Unit's own reopen and nothing else,
+  // and the step comes back to be redone, so its documents are not offered for
+  // keeping: a Keep would close it again with its questions still unasked and
+  // bring the same question back. The Unit then goes on to its checkpoint.
+  test("a skeleton Unit's step that cannot go ahead is offered again for that Unit, and nothing is skipped", () => {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm" });
+    cover(p, "alpha", ["functional-design"]);
+    // alpha's Functional Design was finished before its summary was asked for,
+    // so it owes none; its NFR Requirements is closed with no questions file.
+    appendAuditEntry("CEREMONY_SET", { Key: "summary_confirmation", Old: "off", New: "on" }, p);
+    expect(next(p)).toMatchObject({ stage: "nfr-requirements", unit: "alpha" });
+    cover(p, "alpha", ["nfr-requirements"]);
+    const summaryChecked = { ...process.env };
+    delete summaryChecked.AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD;
+    const progress = () => {
+      const state = readFileSync(seededStateFile(p), "utf-8");
+      return [getField(state, "Current Stage"), ...state.split(/\r?\n/).filter((line) => /^- \[.\] /.test(line))];
+    };
+    const count = (event: string) => readAuditShardEvents(p).filter((row) => row.event === event).length;
+    const before = progress();
+    const started = count("STAGE_STARTED");
+    type Ask = {
+      ask_type?: string; reason_codes?: string[]; question_id?: string;
+      remedies?: Array<{ op: string; label?: string; operation?: Parameters<typeof guardOperationInvocation>[0]; command?: string }>;
+    };
+    const ask = next(p, summaryChecked) as unknown as Ask;
+    const label = JSON.stringify(ask);
+    expect(ask.ask_type, label).toBe("guard-recovery");
+    expect(ask.reason_codes, label).toContain("SUMMARY_QUESTIONS_MISSING");
+    expect(ask.remedies?.map((remedy) => remedy.op), label).toEqual(["reopen-unit-step"]);
+    expect(ask.remedies?.[0].label).toBe("Do this step again for the Unit");
+    expect(ask.remedies?.[0].operation as unknown).toEqual({ kind: "reopen-unit", stage: "nfr-requirements", unit: "alpha", via: "redo" });
+    expect(ask.remedies?.[0].command).toMatch(/ reopen --target nfr-requirements --units alpha --via redo$/);
+    expect(label).not.toContain("next --stage nfr-requirements");
+    // Asked again on the same state, it is the same question.
+    expect((next(p, summaryChecked) as unknown as Ask).question_id).toBe(ask.question_id);
+
+    const reopen = guardOperationInvocation(ask.remedies![0].operation!);
+    const run = spawnSync(process.execPath, [
+      join(AIDLC_SRC, `tools/aidlc-${reopen.route}.ts`), ...reopen.args, "--project-dir", p,
+    ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    const rejected = readAuditShardEvents(p).filter((row) => row.event === "GATE_REJECTED");
+    expect(rejected).toHaveLength(1);
+    expect(auditBlockField(rejected[0].block, "Unit")).toBe("alpha");
+    expect(auditBlockField(rejected[0].block, "Reopen")).toBe("redo");
+    const redone = readAuditShardEvents(p).filter((row) => row.event === "ARTIFACT_REUSED");
+    expect(redone.map((row) => [auditBlockField(row.block, "Decision"), auditBlockField(row.block, "Unit"),
+      auditBlockField(row.block, "Source")])).toEqual([["redo", "alpha", REDO_REUSE_SOURCE]]);
+    expect(count("STAGE_JUMPED")).toBe(0);
+    expect(count("STAGE_SKIPPED")).toBe(0);
+    expect(count("STAGE_STARTED")).toBe(started);
+    expect(progress()).toEqual(before);
+    // The step comes back to be redone: it carries the person's redo, so no Keep is put to them.
+    expect(next(p, summaryChecked)).toMatchObject({
+      kind: "run-stage", stage: "nfr-requirements", unit: "alpha", artifact_reuse: { decision: "redo", unit: "alpha" },
+    });
+
+    // alpha does the step and its later stages, and its checkpoint opens.
+    cover(p, "alpha", stages.slice(1));
+    const checkpoint = next(p);
+    expect(checkpoint.construction_checkpoint?.kind, JSON.stringify(checkpoint)).toBe("skeleton");
+    expect(checkpoint.construction_checkpoint?.unit).toBe("alpha");
+    approve(p, "alpha", "skeleton");
+    const following = next(p);
+    expect(following.construction_checkpoint, JSON.stringify(following)).toBeUndefined();
+    expect(progress()[0]).toBe("functional-design");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("reused artifacts get lifecycle receipts before the Unit checkpoint", () => {
@@ -1552,17 +1694,19 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(next(p)).toMatchObject({ stage: "code-generation", unit: "beta" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("stage-major control: a refusal for a stage not yet in progress still offers the restart", () => {
+  // Stage by stage, a restart of Code Generation while Current Stage is on
+  // Functional Design would be a forward jump for every Unit, so it is never
+  // offered. This work allows no review pass, so starting beta's step again
+  // cannot clear the refusal either: nothing is offered and the person is asked.
+  test("stage-major: a refusal for a stage after Current Stage offers no restart", () => {
     const p = fixture({ iteration: "stage-major" });
     for (const unit of ["alpha", "beta"]) cover(p, unit, stages.slice(0, 4));
+    const before = readFileSync(seededStateFile(p), "utf-8");
     const ask = reviewRefusalAsk(p);
-    const restart = ask.remedies.find((remedy) => remedy.op === "restart-stage");
-    expect(restart, JSON.stringify(ask)).toMatchObject({ executableNow: true, interaction: "command" });
-    expect(restart?.action).toBe(
-      "Restart this stage with /aidlc --stage code-generation; the recorded answers " +
-        "survive, and the stage will ask for confirmation again.",
-    );
-    expect(ask.remedies.map((remedy) => remedy.op)).not.toContain("redo-unit-step");
+    expect(ask.remedies, JSON.stringify(ask)).toEqual([]);
+    expect(ask.question).toMatch(/tell me how you want to proceed/i);
+    expect(JSON.stringify(ask)).not.toContain("--stage code-generation");
+    expect(readFileSync(seededStateFile(p), "utf-8")).toBe(before);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // An explicit jump goes through (#1411): the person drives. The jump's own

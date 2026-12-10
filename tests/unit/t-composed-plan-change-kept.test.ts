@@ -346,7 +346,7 @@ function personSays(proj: string, words: string, at = new Date()): string {
  *  and returns a time between them and now for the person's reply. */
 function before(proj: string, request: string): Date {
   const earlier = new Date(Date.now() - 60_000).toISOString();
-  const question = join(proj, "aidlc", ".aidlc-sessions", "questions", `${request}.json`);
+  const question = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions", `${request}.json`);
   writeFileSync(question, JSON.stringify({ ...JSON.parse(readFileSync(question, "utf-8")), createdAt: earlier }));
   keptAt(proj, earlier);
   return new Date(Date.now() - 30_000);
@@ -694,6 +694,129 @@ describe("Approve creates the plan the gate showed, whatever base the agent type
     const creation = commandIn(created, "intent create");
     expect(creation).toContain("--scope express");
     expect(creation).toContain(lists(shown.changes).join(" "));
+  });
+});
+
+// With no composer to ask on the Approve turn, the agent can also retype the
+// plan's settings from memory with a list that is not the plan's. The approval
+// the step names carries the plan's own depth, settings and Guard Policy from
+// the record, never the agent's, so a Guard Policy the gate never showed does
+// not reach the work credited to the person's "Approve"; the agent adds a
+// setting only when the person's reply asked for it.
+describe("the approval named for a list that is not the plan's carries the plan's own Guard Policy", () => {
+  const guardPolicyOf = (state: string) => /^- \*\*Guard Policy\*\*: (.*)$/m.exec(state)?.[1];
+  /** One of the plan's own skips left off, as an agent retyping the plan from memory does. */
+  const missingOne = (changes: { skip: string[]; add: string[] }) => ({ skip: changes.skip.slice(1), add: changes.add });
+
+  function customAt(proj: string, guardPolicy: string): Custom {
+    const grid = { ...stockGrid("bugfix"), ...SHOWN };
+    const echoed = validate(proj, { stages: grid, scopeSettings: bugfix().settings, guardPolicy, depth: "minimal" }, ["--custom"]);
+    return {
+      base: echoed.base_scope as string,
+      changes: echoed.plan_changes as { skip: string[]; add: string[] },
+      ...(echoed.creation_depth ? { depth: echoed.creation_depth } : {}),
+      settings: echoed.creation_settings ?? {},
+    };
+  }
+
+  test("the live shape: a Guard Policy the gate did not show is not named, and the work does not say the person chose it", () => {
+    const proj = installedProject();
+    const request = tailor(proj);
+    const shown = customPlan(proj, SHOWN);
+    const approve = personSays(proj, "Approve", before(proj, request));
+
+    const step = nextAsPerson(proj, ["--scope", shown.base, ...lists(missingOne(shown.changes)), "--guard-policy", "relaxed", "--request", request]);
+    expectChangeStep(step, "are not those of the plan");
+    const approval = commandIn(step, ` next --scope ${shown.base}`);
+    expect(approval).toContain(lists(shown.changes).join(" "));
+    expect(approval).not.toContain("--guard-policy");
+    expect(step.message).toContain("adding the flag for any setting their reply asked for in their own words");
+
+    const created = nextAsPerson(proj, runNamedArgs(approval));
+    expect(commandIn(created, "intent create")).not.toContain("--guard-policy");
+    create(proj, created, approve);
+    expect(guardPolicyOf(stateOf(proj))).toBe(`off (from scope ${shown.base})`);
+  });
+
+  test("a lower Guard Policy typed beside a plan kept stricter is not named: the plan's own is", () => {
+    const proj = installedProject();
+    const request = tailor(proj);
+    const shown = customAt(proj, "relaxed");
+    personSays(proj, "Approve", before(proj, request));
+
+    const step = nextAsPerson(proj, ["--scope", shown.base, ...lists(missingOne(shown.changes)), "--guard-policy", "off", "--request", request]);
+    expectChangeStep(step, "are not those of the plan");
+    const approval = commandIn(step, ` next --scope ${shown.base}`);
+    expect(approval).toContain("--guard-policy relaxed");
+    expect(approval).not.toContain("--guard-policy off");
+    expect(commandIn(nextAsPerson(proj, runNamedArgs(approval)), "intent create")).toContain("--guard-policy relaxed");
+  });
+
+  test("a matched plan kept stricter than its scope names that Guard Policy when the agent typed none", () => {
+    const proj = installedProject();
+    const request = tailor(proj);
+    const { settings } = bugfix();
+    validate(proj, { stages: stockGrid("bugfix"), scopeSettings: settings, guardPolicy: "strict" }, ["--matched", "bugfix"]);
+    personSays(proj, "Approve", before(proj, request));
+
+    const step = nextAsPerson(proj, ["--scope", "bugfix", "--skip", SKIPPED, "--request", request]);
+    expectChangeStep(step, `skip ${SKIPPED}`);
+    const approval = commandIn(step, " next --scope bugfix");
+    expect(approval).toContain("--guard-policy strict");
+    expect(commandIn(nextAsPerson(proj, runNamedArgs(approval)), "intent create")).toContain("--guard-policy strict");
+  });
+
+  test("a team that keeps Guard Policy strict: the plan's strict is named, the work starts strict, and nothing is said about a lower one", () => {
+    const proj = installedProject();
+    const memory = join(proj, "aidlc", "spaces", "default", "memory", "team.md");
+    const team = existsSync(memory) ? readFileSync(memory, "utf-8") : "# Team\n";
+    writeFileSync(memory, team.includes("## Guard Policy\n")
+      ? team.replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n")
+      : `${team.trimEnd()}\n\n## Guard Policy\n\nMode: strict\n`);
+    const request = tailor(proj);
+    const shown = customAt(proj, "strict");
+    const approve = personSays(proj, "Approve", before(proj, request));
+
+    const step = nextAsPerson(proj, ["--scope", shown.base, ...lists(missingOne(shown.changes)), "--guard-policy", "relaxed", "--request", request]);
+    expectChangeStep(step, "are not those of the plan");
+    const approval = commandIn(step, ` next --scope ${shown.base}`);
+    expect(approval).toContain("--guard-policy strict");
+    expect(approval).not.toContain("--guard-policy relaxed");
+
+    const created = nextAsPerson(proj, runNamedArgs(approval));
+    expect(JSON.stringify(created.raw)).not.toContain("so it stays strict for everyone");
+    create(proj, created, approve);
+    expect(guardPolicyOf(stateOf(proj))).toBe("strict (from team.md)");
+  });
+
+  test("a Guard Policy the person asked for at Approve still reaches the work when the agent adds it to the named approval", () => {
+    const proj = installedProject();
+    const request = tailor(proj);
+    const shown = customPlan(proj, SHOWN);
+    const approve = personSays(proj, "Approve, and keep the checks strict", before(proj, request));
+
+    const step = nextAsPerson(proj, ["--scope", shown.base, ...lists(missingOne(shown.changes)), "--guard-policy", "strict", "--request", request]);
+    expectChangeStep(step, "are not those of the plan");
+    const approval = commandIn(step, ` next --scope ${shown.base}`);
+    const created = nextAsPerson(proj, [...runNamedArgs(approval), "--guard-policy", "strict"]);
+    expect(commandIn(created, "intent create")).toContain("--guard-policy strict");
+    create(proj, created, approve);
+    expect(guardPolicyOf(stateOf(proj))).toBe("strict (set by you)");
+  });
+
+  test("a setting the plan carries still reaches the work after the step, with none typed", () => {
+    const proj = installedProject();
+    const request = tailor(proj);
+    const shown = customPlan(proj, SHOWN, { flip: "sensors" });
+    expect(shown.settings.sensors).toBe("off");
+    const approve = personSays(proj, "Approve", before(proj, request));
+
+    const step = nextAsPerson(proj, ["--scope", shown.base, ...lists(missingOne(shown.changes)), "--request", request]);
+    expectChangeStep(step, "are not those of the plan");
+    const created = nextAsPerson(proj, runNamedArgs(commandIn(step, ` next --scope ${shown.base}`)));
+    expect(commandIn(created, "intent create")).toContain("--sensors off");
+    create(proj, created, approve);
+    expect(/^- \*\*Sensors\*\*: (.*)$/m.exec(stateOf(proj))?.[1]).toMatch(/^off /);
   });
 });
 

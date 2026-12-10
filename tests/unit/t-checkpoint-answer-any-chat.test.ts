@@ -25,6 +25,11 @@
 // Request changes that says nothing about what is recorded before they are
 // asked what should change; what they ask to change names the revised
 // summary's question record, so their pick at it is recorded the first time.
+// Each is that whole step: where the work picks up is not said beside it. A
+// bare `next` in a chat never shown the question, with no reply of the
+// person's there since it was asked, gets the same step when it carries the
+// question's own id, so the engine's route check there names `next`; one the
+// clone must register first keeps the step it had.
 // A Unit checkpoint's approval and a question the questions file still holds
 // come back through their own step.
 import {
@@ -233,6 +238,37 @@ describe("t-checkpoint-answer-any-chat: a Unit checkpoint answered in a new chat
     const reply = auditBlockField(approvals(p).at(-1)!.block, "Person Reply") ?? "";
     expect(reply).toContain("what does the check run?");
     expect(reply).toContain("ok, approve it");
+  });
+
+  test("a Unit's checkpoint asked before the work went to teams takes the person's approval after it, once", () => {
+    // A live run: the Unit's checkpoint was open when the person gave another
+    // Unit to a team; their approval was then refused ("Construction
+    // Checkpoints: enabled requires solo Units") and asked twice more.
+    const p = fixture();
+    expect(checkpoint(p, ["--action", "ask", "--session", OLD]).status).toBe(0);
+    const teams = tool(p, "state", ["set-unit-ownership", "team"]);
+    expect(teams.status, teams.out).toBe(0);
+    // The work's home, as the switch records it where the work has code repos.
+    writeFileSync(seededStateFile(p), readFileSync(seededStateFile(p), "utf-8")
+      .replace("- **Unit Ownership**: team", "- **Unit Ownership**: team\n- **Home Location**: local"));
+    expect(getField(readFileSync(seededStateFile(p), "utf-8"), "Home Location")).toBe("local");
+    person(p, "the orders api looks good, I approve it", OLD);
+    const approved = checkpoint(p, ["--action", "approve", "--session", OLD, "--user-input", "Approve"]);
+    expect(approved.status, approved.out).toBe(0);
+    expect(JSON.parse(approved.stdout).approved).toBe(true);
+    const gates = approvals(p).filter((row) => auditBlockField(row.block, "Unit") === "alpha");
+    expect(gates).toHaveLength(1);
+    expect(auditBlockField(gates[0].block, "Gate Scope")).toBe("unit-end");
+    expect(auditBlockField(gates[0].block, "Person Reply")).toContain("the orders api looks good, I approve it");
+    // The teams' walk reads alpha approved: its approval is not asked again.
+    const after = next(p);
+    expect(JSON.stringify(after)).not.toMatch(/[Aa]pprove (this completed )?alpha/);
+    // A live run: the person then picked "Approve once at the end of each
+    // Unit" for the teams, and it was refused as "already being approved
+    // after every stage", though alpha's one approval was at its end.
+    const rhythm = tool(p, "state", ["set-unit-gate-rhythm", "unit-end"]);
+    expect(rhythm.status, rhythm.out).toBe(0);
+    expect(getField(readFileSync(seededStateFile(p), "utf-8"), "Unit Gate Rhythm")).toBe("unit-end");
   });
 
   test("with no reply of the person's in the new chat, the agent cannot approve there", () => {
@@ -531,7 +567,8 @@ describe("t-checkpoint-answer-any-chat: a bare /aidlc in a new chat", () => {
     expect(shown.message).toContain('"core", "main"');
     expect(shown.message).toContain("end your turn");
     expect(shown.message).toContain("answer --stage functional-design --details");
-    expect(String(shown.change_notices)).toContain("Picking up where we left off");
+    // The question is the whole step: where the work picks up is not said beside it.
+    expect(String(shown.change_notices)).not.toContain("Picking up where we left off");
   });
 
   // Under "Continue automatically" the person who is there still answers the
@@ -586,6 +623,8 @@ describe("t-checkpoint-answer-any-chat: a bare /aidlc in a new chat", () => {
 
   test("a row the agent wrote after the line still means the line was acted on", () => {
     const p = askedInOldChat("Construction policy");
+    // This chat's first bare `next` shows it the question, so the one below is no first showing.
+    expect(bareNextIn(p, NEW).kind).toBe("print");
     const resumed = bare(p, NEW, () => appendAuditEntry("ARTIFACT_UPDATED", {
       Tool: "Write", File: `${p}/notes.md`, Context: "notes.md",
     }, p));
@@ -597,6 +636,8 @@ describe("t-checkpoint-answer-any-chat: a bare /aidlc in a new chat", () => {
   test("another chat opened after the line never reads that line as its own", () => {
     const p = askedInOldChat("Construction policy");
     const other = "t-any-chat-other";
+    // The other chat's first bare `next` shows it the question, so the one below is no first showing.
+    expect(bareNextIn(p, other).kind).toBe("print");
     person(p, "/aidlc", NEW);
     appendAuditEntry("SESSION_STARTED", { Source: "startup", Session: other }, p);
     const nextIn = (session: string) => runOrchestrateNext(join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, [], {
@@ -635,13 +676,13 @@ describe("t-checkpoint-answer-any-chat: a bare /aidlc in a new chat", () => {
   });
 
   // A question that takes the person's own reply is held for it under
-  // aidlc/.aidlc-sessions/, which is not committed: a teammate's fresh clone
+  // aidlc/.aidlc-engine/sessions/, which is not committed: a teammate's fresh clone
   // holds none, so the question shown again is registered there first.
   for (const which of Object.keys(PROTECTED) as (keyof typeof PROTECTED)[]) {
     test(`in a fresh clone the ${which} question shown again is registered first, so one pick records it`, () => {
       const p = askedInOldChat(which);
       writeFileSync(join(seededRecordDir(p), "verification-command.txt"), "npm test", "utf-8");
-      renameSync(join(p, "aidlc", ".aidlc-sessions"), join(p, "aidlc", ".aidlc-sessions-of-the-first-clone"));
+      renameSync(join(p, "aidlc", ".aidlc-engine", "sessions"), join(p, "aidlc", ".aidlc-sessions-of-the-first-clone"));
       const shown = bare(p, NEW);
       expect(shown.kind, JSON.stringify(shown)).toBe("print");
       const flags = which === "verification command"
@@ -664,6 +705,54 @@ describe("t-checkpoint-answer-any-chat: a bare /aidlc in a new chat", () => {
   test("on the machine that asked it, the question shown again is not registered again", () => {
     const shown = bare(askedInOldChat("verification command"), NEW);
     expect(shown.message).not.toContain(" decision --stage ");
+  });
+
+  // A bare `next` with no line of the person's before it, in a chat that was never shown the question.
+  function bareNextIn(p: string, session: string) {
+    const env: Record<string, string | undefined> = {
+      ...process.env, AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p, AIDLC_SESSION_OVERRIDE: session, AIDLC_SESSION_OVERRIDE_SOURCE: undefined,
+    };
+    const result = runOrchestrateNext(join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, [], { env });
+    expect(result.directive, result.out).not.toBeNull();
+    return result.directive as { kind: string; message?: string };
+  }
+
+  test("in a fresh clone, a verification command question the clone must register first keeps the step a bare next had", () => {
+    const p = askedInOldChat("verification command");
+    renameSync(join(p, "aidlc", ".aidlc-engine", "sessions"), join(p, "aidlc", ".aidlc-sessions-of-the-first-clone"));
+    const step = bareNextIn(p, NEW);
+    expect(String(step.message ?? "")).not.toContain("has a question you asked that the person has not answered yet");
+  });
+
+  test("the engine's route check in a chat never shown the open question names next, which shows it", () => {
+    const p = construction();
+    appendAuditEntry("STAGE_STARTED", { Stage: "functional-design" }, p);
+    const asked = tool(p, "log", ["decision", "--stage", "functional-design", "--session", OLD,
+      "--decision", "Which name do you want for the module?", "--options", "core,main"]);
+    expect(asked.status, asked.out).toBe(0);
+    // The route check `unit start` runs: a bare `next` for the chat the command names, read only.
+    const routed = runOrchestrateNext(join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, [], {
+      env: {
+        ...process.env, AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p, AIDLC_ROUTE_CHECK: "1",
+        AIDLC_SESSION_OVERRIDE: NEW, AIDLC_SESSION_OVERRIDE_SOURCE: "payload",
+      },
+    });
+    const check = routed.directive as { kind?: string; message?: string } | null;
+    expect(check?.kind, routed.out).toBe("print");
+    expect(String(check?.message ?? ""), routed.out).toContain('"Which name do you want for the module?"');
+    const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_PROJECT_DIR: p, AIDLC_SESSION_OVERRIDE: NEW };
+    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    delete env.AIDLC_UNATTENDED;
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const start = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc-state.ts"), "unit", "start", "--stage", "functional-design",
+      "--unit", "alpha", "--project-dir", p], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env });
+    const said = `${start.stdout}${start.stderr}`;
+    expect(start.status, said).not.toBe(0);
+    expect(said).toContain("the engine currently routes a print directive");
+    expect(said).toContain(" next.");
+    const shown = bareNextIn(p, NEW);
+    expect(shown.kind, JSON.stringify(shown)).toBe("print");
+    expect(shown.message).toContain('"Which name do you want for the module?"');
   });
 
   test("a question its stage's questions file still holds is asked again by the stage's own step, from the file", () => {
@@ -871,7 +960,7 @@ describe("t-checkpoint-answer-any-chat: a bare /aidlc in a new chat", () => {
       if (where === "a teammate's fresh clone") {
         const mine = seededAuditShard(p);
         renameSync(mine, join(dirname(mine), `zz-teammate-${basename(mine)}`));
-        renameSync(join(p, "aidlc", ".aidlc-sessions"), join(p, "aidlc", ".aidlc-sessions-of-the-first-clone"));
+        renameSync(join(p, "aidlc", ".aidlc-engine", "sessions"), join(p, "aidlc", ".aidlc-sessions-of-the-first-clone"));
         // The record's times are whole seconds: two shards order by them alone.
         Bun.sleepSync(1100);
       }

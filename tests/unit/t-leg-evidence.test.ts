@@ -6,9 +6,14 @@
 // both at the end point it already owns: the SDK drive (through the SDK mock,
 // no model), a Codex exec, a Copilot or opencode turn (a stub CLI), and a TUI
 // session's Claude Code transcript. Nothing is written without a log folder,
-// no link is followed, and the budget cuts are said in what is kept.
+// no link is followed, and the budget cuts are said in what is kept. An
+// opencode call whose opencode does not act on SIGTERM still ends at its limit,
+// and every opencode start, the live gate fuzz's included, has npm's audit off
+// in its own environment only; the environment it is given holds the name once,
+// on Windows too.
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
   rmSync, symlinkSync, writeFileSync,
@@ -17,6 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, sep } from "node:path";
 import type { SDKMessage, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { cleanupTestProject, createTestProject, seededAuditShard } from "../harness/fixtures.ts";
+import { FILE_CLEANUP_ENV, FILE_DEADLINE_ENV } from "../harness/test-budget.ts";
 
 type QueryInput = Parameters<typeof sdkQuery>[0];
 let scenario: (input: QueryInput) => AsyncGenerator<SDKMessage> = (): AsyncGenerator<SDKMessage> => {
@@ -61,7 +67,8 @@ process.env.AIDLC_OPENCODE_BIN = stub("opencode", opencodeJson);
 const { LEG_EVIDENCE_LIMITS, keepAgentWords, keepLegAudit, keepTranscriptWords } = await import("../harness/leg-evidence.ts");
 const { driveAidlc } = await import("../harness/sdk-drive.ts");
 const { codexPersonTurn, recordCodexExec } = await import("../harness/codex-test-lifecycle.ts");
-const { copilotReplies, copilotTurn, opencodeReplies, opencodeTurn } = await import("../harness/exec-drive.ts");
+const { copilotReplies, copilotTurn, opencodeEnv, opencodeReplies, opencodeTurn, runOpencode } = await import("../harness/exec-drive.ts");
+const { exchange } = await import("../harness/live-gate-fuzz.ts");
 
 const posix = (p: string) => p.split(sep).join("/");
 const savedLogDir = process.env.AIDLC_TEST_LOG_DIR;
@@ -329,6 +336,71 @@ describe("what the agent told the person, kept with the leg", () => {
       { harness: "opencode", text: "The change is planned. Approve it?" },
     ]);
     expect(keptAudit()).toEqual({ "aidlc/spaces/default/intents/i/audit/h.md": "row\n" });
+  });
+
+  test.skipIf(process.platform === "win32")("an opencode call whose opencode does not act on SIGTERM is stopped at its limit", () => {
+    const proj = temp("aidlc-leg-proj-");
+    const bin = process.env.AIDLC_OPENCODE_BIN!;
+    const replies = readFileSync(bin, "utf8");
+    const saved = { [FILE_DEADLINE_ENV]: process.env[FILE_DEADLINE_ENV], [FILE_CLEANUP_ENV]: process.env[FILE_CLEANUP_ENV] };
+    writeFileSync(bin, "#!/bin/sh\ntrap '' TERM\nexec sleep 20\n");
+    try {
+      for (const call of [() => runOpencode(proj, ["--status"]), () => opencodeTurn(proj, "/aidlc --status")]) {
+        process.env[FILE_DEADLINE_ENV] = String(Date.now() + 2_000);
+        process.env[FILE_CLEANUP_ENV] = "0";
+        const started = Date.now();
+        const result = call();
+        expect({ ended: Date.now() - started < 10_000, rc: result.rc, timedOut: result.out.includes("ETIMEDOUT") })
+          .toEqual({ ended: true, rc: -1, timedOut: true });
+      }
+    } finally {
+      writeFileSync(bin, replies);
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  // On Windows Bun's spawnSync returns EINVAL for a .cmd file named by its path, so a script cannot stand in for
+  // opencode there; the case on the environment's one spelling of the name runs on Windows.
+  test.skipIf(process.platform === "win32")("every opencode start runs with npm's audit off, in its own environment only", async () => {
+    const proj = temp("aidlc-leg-proj-");
+    const bin = process.env.AIDLC_OPENCODE_BIN!;
+    const replies = readFileSync(bin, "utf8");
+    const saved = process.env.NPM_CONFIG_AUDIT;
+    // One text event for each spelling of the setting the stand-in was started with.
+    writeFileSync(bin, `#!/bin/sh\nenv | grep -i '^npm_config_audit=' | while read -r seen; do printf '{"type":"text","part":{"type":"text","text":"%s"}}\\n' "$seen"; done\n`);
+    process.env.NPM_CONFIG_AUDIT = "true";
+    const seen = (out: string) => out.match(/npm_config_audit=[^"\n]*/gi) ?? [];
+    try {
+      const fuzz = await exchange("opencode", { proj, home: null, env: { ...process.env }, cleanup: () => {} }, ["/aidlc --status"], []);
+      expect({
+        runOpencode: seen(runOpencode(proj, ["--status"]).out),
+        opencodeTurn: seen(opencodeTurn(proj, "/aidlc --status").stdout),
+        liveGateFuzz: seen(fuzz.turns.map((turn) => turn.text).join("\n")),
+        testProcess: process.env.NPM_CONFIG_AUDIT,
+      }).toEqual({
+        runOpencode: ["npm_config_audit=false"],
+        opencodeTurn: ["npm_config_audit=false"],
+        liveGateFuzz: ["npm_config_audit=false"],
+        testProcess: "true",
+      });
+    } finally {
+      writeFileSync(bin, replies);
+      if (saved === undefined) delete process.env.NPM_CONFIG_AUDIT;
+      else process.env.NPM_CONFIG_AUDIT = saved;
+    }
+  });
+
+  test("an opencode start's environment holds npm's audit setting once, whatever the case of its name", () => {
+    // Read back by the platform's own shell; on Windows environment names match in any case, and set lists every
+    // name that starts with the one it is given.
+    const env = opencodeEnv({ ...process.env, NPM_CONFIG_AUDIT: "true" });
+    const shell = process.platform === "win32"
+      ? spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "set npm_config_audit"], { encoding: "utf-8", env })
+      : spawnSync("/bin/sh", ["-c", "env | grep -i '^npm_config_audit='"], { encoding: "utf-8", env });
+    expect(shell.stdout.split(/\r?\n/).filter((line) => /^npm_config_audit=/i.test(line))).toEqual(["npm_config_audit=false"]);
   });
 
   test("a TUI session's words come from its transcript: the lead's texts for that folder, with their times and turns", () => {

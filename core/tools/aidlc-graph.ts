@@ -46,7 +46,7 @@
 //
 // See docs/reference/16-artifact-vocabulary.md for artifact naming.
 
-import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -56,12 +56,14 @@ import {
   resolveHarnessPath,
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
+import { TEAM_MEMORY_FILES } from "./aidlc-distribution.ts";
 import {
   agentFileText,
   _resetAgentsForTests,
   _resetHarnessDataForTests,
   _resetScopeMappingForTests,
   _resetStageGraphForTests,
+  anyIntentRecordExists,
   auditLockOwnedByProcess,
   type AgentMetadata,
   CEREMONY_ENV,
@@ -129,6 +131,7 @@ import {
   type RuleFrontmatter,
   validateRuleFrontmatter,
 } from "./aidlc-rule-schema.ts";
+import { isMarkerArtifact } from "./aidlc-artifact-vocabulary.ts";
 import { PLUGIN_RULES_OPENING } from "./aidlc-plugin-rules.ts";
 import {
   parseSensorManifest,
@@ -924,7 +927,7 @@ export function backfillComposedScopeRecords(
  *  reader never observes a scope half-restored. */
 export function writeCompiledGraphLocked(projectDir: string): void {
   if (materializeComposedScopeIdentities(projectDir).length > 0) __resetGraphCache();
-  const { json, gridJson, composedScopes } = compileStageGraph();
+  const { json, gridJson, composedScopes } = compileStageGraph({ teamFolders: teamRuleFolders(projectDir) });
   writeFileAtomic(mutableStageGraphPath(projectDir), json);
   writeFileAtomic(mutableScopeGridPath(projectDir), gridJson);
   backfillComposedScopeRecords(projectDir, composedScopes.gridOnlyNames, gridJson);
@@ -1178,12 +1181,34 @@ function parseRuleHeadings(raw: string): Map<string, string> {
   return out;
 }
 
+/** The bundled copies of the team's own rule files (TEAM_MEMORY_FILES), which
+ *  stand in for a missing one until the project's first piece of work delivers
+ *  them. Null once work has begun: a compile then names only the files the
+ *  project holds, and a stage reads each file its graph names from the project.
+ *  The one check for the compile (teamRuleFolders) and the stage's read of its
+ *  rules (rulesContentEntries). */
+export function teamFileSeed(projectDir: string): string | null {
+  return anyIntentRecordExists(projectDir) ? null : frameworkMemorySeedDir();
+}
+
+/** Where a compile reads the team's own rule files (TEAM_MEMORY_FILES) that
+ *  the rules folder it walks leaves out: a copy runtime's leaves them out so a
+ *  copy never replaces the team's own, and config compiles in that runtime.
+ *  The project's own first; until its first piece of work delivers them, the
+ *  bundled copies (teamFileSeed), so every stage names them from the setup on. */
+export function teamRuleFolders(projectDir: string): string[] {
+  const own = join(projectDir, ...MEMORY_SEGMENTS);
+  const seed = teamFileSeed(projectDir);
+  return seed ? [own, seed] : [own];
+}
+
 /** Walk the rules directory and return parsed + validated rule files in
  *  precedence order. Public — the future doctor rule-drift check imports
  *  this same walker (single walking surface, no parser duplication).
  *  Tolerates a missing rules dir (returns []) so the zero-rules edge
- *  case stays clean. */
-export function loadRules(): RuleFile[] {
+ *  case stays clean. `teamFolders` (teamRuleFolders) supplies a team file
+ *  the rules dir does not hold, from the first folder holding it. */
+export function loadRules(teamFolders: readonly string[] = []): RuleFile[] {
   const dir = rulesDir();
   if (!existsSync(dir)) return [];
 
@@ -1209,6 +1234,13 @@ export function loadRules(): RuleFile[] {
       continue; // unreachable given the regex, but keep the guard explicit
     }
     candidates.push({ rel: f, filePath: join(dir, f), scope: scopeKey });
+  }
+  for (const name of TEAM_MEMORY_FILES) {
+    if (candidates.some((c) => c.rel === name)) continue;
+    const filePath = teamFolders.map((folder) => join(folder, name))
+      .find((path) => lstatSync(path, { throwIfNoEntry: false })?.isFile());
+    const scope = name.match(RULE_FILE_REGEX)?.[1];
+    if (filePath && (scope === "team" || scope === "project")) candidates.push({ rel: name, filePath, scope });
   }
 
   // 2. Phase-scoped files nested under phases/<phase>.md.
@@ -1258,7 +1290,7 @@ export function loadRules(): RuleFile[] {
  *  included; nothing drops. Length 3 (org+team+project) when no phase
  *  rule applies, 4 (org+team+project+phase) when the stage's
  *  `phase: <name>` matches a phase-rule filename. Length 0 only when
- *  the rules directory is empty.
+ *  loadRules found no rule file.
  *
  *  Pull authoring: org/team/project attach by filename to every stage
  *  (universal-default tier); the matching phase rule attaches because
@@ -1522,11 +1554,7 @@ export const PATH_SET_SENSOR_IDS: ReadonlySet<string> = new Set(["required-secti
 
 export function templateEligibleArtifacts(produces: string[]): string[] {
   return (produces ?? []).filter(
-    (a) =>
-      typeof a === "string" &&
-      a.length > 0 &&
-      !a.endsWith("-questions") &&
-      !a.endsWith("-timestamp")
+    (a) => typeof a === "string" && a.length > 0 && !isMarkerArtifact(a)
   );
 }
 
@@ -1886,7 +1914,8 @@ function asCreated(
 /** Each required input `grid` leaves unmade: a stage it runs whose required
  *  artifact no stage it runs produces (`producers` empty when no stage in the
  *  graph does). In stage order, then consume order. The one walk behind
- *  validateGrid's errors and advisories and the plan offer's skippedInputs.
+ *  validateGrid's errors and advisories, the plan offer's skippedInputs and
+ *  the stages planChangeStarvation names.
  *  required: false is silent; projectType filters conditional_on consumes. */
 function unmadeInputs(
   grid: Record<string, string>,
@@ -1908,6 +1937,46 @@ function unmadeInputs(
     }
   }
   return unmade;
+}
+
+/** What a plan change newly leaves its stages without, judged strict: each
+ *  error the changed plan has that the plan before it does not, the stages
+ *  those errors name, once each, in stage order, and the stages the change
+ *  skips that make what they lose (`from`). The one check behind
+ *  recompose's refusal and the line a person's skip says, so the two never
+ *  disagree. A diff, since a stock scope may leave inputs unmade by design
+ *  (bugfix's code-generation reads unit-of-work from the skipped
+ *  units-generation). A stage already done counts as run in both plans; one
+ *  the change puts back (`putBack`) is judged as the plan had it before its
+ *  skip. */
+export function planChangeStarvation(
+  plan: (slug: string) => string | undefined,
+  stateContent: string,
+  change: { skip: readonly string[]; add: readonly string[]; putBack?: ReadonlySet<string> },
+  label: string,
+): { errors: string[]; stages: string[]; from: string[] } {
+  const base: Record<string, string> = {};
+  for (const stage of loadGraph()) base[stage.slug] = plan(stage.slug) === "EXECUTE" ? "EXECUTE" : "SKIP";
+  const proposed: Record<string, string> = { ...base };
+  for (const slug of change.skip) proposed[slug] = "SKIP";
+  for (const slug of change.add) proposed[slug] = "EXECUTE";
+  for (const box of parseCheckboxes(stateContent)) {
+    if (box.state !== "completed") continue;
+    base[box.slug] = "EXECUTE";
+    proposed[box.slug] = "EXECUTE";
+  }
+  for (const slug of change.add) if (change.putBack?.has(slug)) base[slug] = "EXECUTE";
+  const declared = (getField(stateContent, "Project Type") || "").toLowerCase();
+  const projectType = declared === "brownfield" || declared === "greenfield" ? declared : undefined;
+  const before = new Set(validateGrid(base, { strict: true, projectType, label }).errors);
+  const key = (gap: { stage: GraphStage; artifact: string }): string => `${gap.stage.slug} ${gap.artifact}`;
+  const had = new Set(unmadeInputs(base, projectType).map(key));
+  const gaps = unmadeInputs(proposed, projectType).filter((gap) => !had.has(key(gap)));
+  return {
+    errors: validateGrid(proposed, { strict: true, projectType, label }).errors.filter((error) => !before.has(error)),
+    stages: [...new Set(gaps.map((gap) => gap.stage.slug))],
+    from: change.skip.filter((slug) => gaps.some((gap) => gap.producers.some((producer) => producer.slug === slug))),
+  };
 }
 
 /** The stages a custom plan skips, for the offer's one line: every stage it
@@ -2598,6 +2667,39 @@ export function stageGraphDrift(): {
   };
 }
 
+/** The project's rule files (the default space's, as a compile in the project
+ *  reads them) that an enabled stage of the compiled graph should be handed
+ *  and is not, each with how many stages miss it. Read only. One-way: a file
+ *  the graph names and the project does not hold is not reported. */
+export function ruleFilesNotHanded(): Array<{ path: string; stages: number }> {
+  const rules = loadRules();
+  const missing = new Map<string, number>();
+  for (const stage of loadGraph()) {
+    const handed = new Set((stage.rules_in_context ?? []).map((rule) => rule.path));
+    for (const rule of resolveRulesForStage(stage, rules)) {
+      if (!handed.has(rule.path)) missing.set(rule.path, (missing.get(rule.path) ?? 0) + 1);
+    }
+  }
+  return [...missing].map(([path, stages]) => ({ path, stages }));
+}
+
+/** The first piece of work has just put the team's rule files in the project:
+ *  when a stage of the graph the work reads is not handed one of the project's
+ *  rule files, compile it again, as `graph compile` does. The caller holds the
+ *  workspace lock. A graph that is not the project's own, a rule file the
+ *  compile refuses, or a failed compile leaves the graph as it is. */
+export function recompileForRuleFiles(projectDir: string): void {
+  try {
+    if (resolve(stageGraphPath()) !== resolve(mutableStageGraphPath(projectDir))) return;
+    if (ruleFilesNotHanded().length === 0) return;
+    writeCompiledGraphLocked(projectDir);
+  } catch {
+    // The graph stays as it was.
+  } finally {
+    __resetGraphCache();
+  }
+}
+
 /** Default display name for an auto-seeded stage: title-cased slug
  *  ("my-custom-stage" -> "My Custom Stage"). A one-time default only,
  *  compile pins it into stage-graph.json, so an author can refine the name
@@ -2681,7 +2783,7 @@ export function selectionDroppedOrderingEdges(
  *  stage's `scopes:` into the compiled scope-grid.json (gridJson) — both
  *  artifacts derive from the same in-memory stages, so a single compile
  *  keeps stage-graph.json and scope-grid.json in lockstep. */
-export function compileStageGraph(): {
+export function compileStageGraph(options: { teamFolders?: readonly string[] } = {}): {
   json: string;
   gridJson: string;
   stages: GraphStage[];
@@ -2975,7 +3077,7 @@ export function compileStageGraph(): {
   // validate happens once per compile; downstream consumers (dispatcher,
   // doctor) read pre-resolved arrays off graph nodes — no runtime walks
   // of .claude/rules/.
-  const rules = loadRules();
+  const rules = loadRules(options.teamFolders);
   for (const stage of stages) {
     stage.rules_in_context = resolveRulesForStage(stage, rules);
   }
@@ -3218,7 +3320,7 @@ function buildGraphStage(
 }
 
 function runCompileCheck(): void {
-  const { json, gridJson } = compileStageGraph();
+  const { json, gridJson } = compileStageGraph({ teamFolders: teamRuleFolders(resolveProjectDir()) });
   const graphOnDisk = readFileSync(stageGraphPath(), "utf-8");
   if (json !== graphOnDisk) {
     console.error(

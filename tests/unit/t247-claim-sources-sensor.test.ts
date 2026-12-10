@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIDLC_SRC, FIXTURES_DIR } from "../harness/fixtures.ts";
 import { PROJECT_DESCRIPTION_FILE } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { questionEntryDigests } from "../../dist/claude/.claude/tools/aidlc-questions.ts";
 import { seededRecordDir } from "../harness/fixtures.ts";
 import { cleanupTuiProject, setupTuiProject } from "../harness/tui-fixtures.ts";
 
@@ -618,7 +619,7 @@ describe("t247 claim-sources sensor", () => {
     const result = run(dir);
     expect(result.pass).toBe(false);
     expect(result.findings).toContain(
-      "stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation",
+      'stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "A procurement reviewer may be needed"',
     );
   });
 
@@ -737,6 +738,434 @@ describe("t247 claim-sources sensor", () => {
       expect(result.pass).toBe(true);
     });
   }
+
+  // After the person accepts the assumptions, the check reads the list they
+  // were asked about: every visible entry under the section, with or without a
+  // tag of its own, in the same words, full stops at the end set aside.
+  describe("the assumptions the person accepted", () => {
+    const PROCUREMENT = "A procurement reviewer may be needed.";
+    const NAME = "A procurement reviewer may be needed";
+    const LEGAL = "Legal review stays optional.";
+    const OPTIONS = "\nA. Accept assumptions\nB. Convert to follow-up questions\n\n[Answer]: A. Accept assumptions\n";
+    const notListed = (file: string, words: string): string =>
+      `${file} ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "${words}"`;
+
+    // `retained` in the stakeholder map (and `statement` in the intent
+    // statement), `listed` under the heading, the person's answer on record.
+    function accepted(
+      listed: string,
+      retained: string,
+      options: { statement?: string; heading?: string; choices?: string; answer?: string; crlf?: boolean } = {},
+    ): string {
+      const dir = makeStageDir();
+      replaceInFile(dir, "stakeholder-map.md", "None.", retained);
+      if (options.statement !== undefined) {
+        replaceInFile(dir, "intent-statement.md", "## Assumptions & Open Questions\n\nNone.", `## Assumptions & Open Questions\n\n${options.statement}`);
+      }
+      const questionsPath = join(dir, "intent-capture-questions.md");
+      const body = `${readFileSync(questionsPath, "utf-8")}\n\n${options.heading ?? "## Assumption Confirmation"}\n\n${listed}\n${options.choices ?? OPTIONS}`;
+      writeFileSync(questionsPath, options.crlf ? body.replace(/\n/g, "\r\n") : body, "utf-8");
+      confirmOnRecord(dir, options.answer ?? "Accept assumptions");
+      return dir;
+    }
+
+    test("an entry listed without its own [assumption] tag accepts the retained assumption in the same words", () => {
+      const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`));
+      expect(result.findings).toEqual([]);
+      expect(result.pass).toBe(true);
+    });
+
+    test("untagged numbered entries under a lead-in line, with the options as bullets, accept them", () => {
+      const result = run(accepted(
+        `The documents record these assumptions:\n\n1. ${PROCUREMENT}\n2. ${LEGAL}`,
+        `- ${PROCUREMENT} [assumption]\n- ${LEGAL} [assumption]`,
+        { choices: "\n- A. Accept assumptions\n- B. Convert to follow-up questions\n\n[Answer]: A. Accept assumptions\n" },
+      ));
+      expect(result.findings).toEqual([]);
+      expect(result.pass).toBe(true);
+    });
+
+    test("a full stop after the tag in the document and before it in the list is the same assumption", () => {
+      const retained = "- A procurement reviewer may be needed [assumption].";
+      expect(run(accepted(`- ${PROCUREMENT} [assumption]`, retained)).findings).toEqual([]);
+      expect(run(accepted(`- ${PROCUREMENT}`, retained)).findings).toEqual([]);
+    });
+
+    test("a full stop on one side only is the same assumption, either way round", () => {
+      const withStop = `- ${PROCUREMENT} [assumption]`;
+      const withoutStop = "- A procurement reviewer may be needed [assumption]";
+      expect(run(accepted(withoutStop, withStop)).findings).toEqual([]);
+      expect(run(accepted(withStop, withoutStop)).findings).toEqual([]);
+    });
+
+    test("a plain list under a decorated heading, and in a questions file with CRLF line endings, accepts the same", () => {
+      const decorated = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { heading: "## \u2705 Assumption Confirmation" }));
+      expect(decorated.findings).toEqual([]);
+      const crlf = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { crlf: true }));
+      expect(crlf.findings).toEqual([]);
+    });
+
+    test("the options and the answer line directly under the last plain entry are not part of it", () => {
+      const result = run(accepted(
+        `- ${PROCUREMENT}\nA. Accept assumptions\nB. Convert to follow-up questions\n[Answer]: A. Accept assumptions`,
+        `- ${PROCUREMENT} [assumption]`,
+        { choices: "" },
+      ));
+      expect(result.findings).toEqual([]);
+      expect(result.pass).toBe(true);
+    });
+
+    test("with two retained assumptions and a plain list naming one, the other is still found", () => {
+      const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { statement: `- ${LEGAL} [assumption]` }));
+      expect(result.findings).toEqual([notListed("intent-statement.md", "Legal review stays optional")]);
+    });
+
+    for (const [where, entry] of [
+      ["an HTML comment", `<!-- ${LEGAL} -->`],
+      ["a hidden element", `<span hidden>${LEGAL}</span>`],
+    ]) {
+      test(`a plain entry beside one in ${where}: the hidden one accepts nothing`, () => {
+        const result = run(accepted(`- ${PROCUREMENT}\n- ${entry}`, `- ${PROCUREMENT} [assumption]`, { statement: `- ${LEGAL} [assumption]` }));
+        expect(result.findings).toEqual([notListed("intent-statement.md", "Legal review stays optional")]);
+      });
+    }
+
+    for (const [where, hide] of [
+      ["an HTML comment", (text: string) => `<!-- ${text} -->`],
+      ["a hidden element", (text: string) => `<span hidden>${text}</span>`],
+    ] as const) {
+      test(`a tagged entry whose own text is wholly hidden in ${where} accepts nothing`, () => {
+        const hidden = `- ${hide(PROCUREMENT)} [assumption]`;
+        expect(run(accepted(hidden, hidden)).findings).toEqual([notListed("stakeholder-map.md", hide(PROCUREMENT))]);
+      });
+
+      test(`an untagged entry in ${where}, retained the same way, accepts nothing`, () => {
+        const result = run(accepted(`- ${hide(PROCUREMENT)}`, `- ${hide(PROCUREMENT)} [assumption]`));
+        expect(result.findings).toEqual([notListed("stakeholder-map.md", hide(PROCUREMENT))]);
+      });
+    }
+
+    test("an untagged entry in other words leaves the retained assumption unaccepted", () => {
+      const result = run(accepted("- A procurement reviewer might be needed.", `- ${PROCUREMENT} [assumption]`));
+      expect(result.findings).toEqual([notListed("stakeholder-map.md", NAME)]);
+    });
+
+    // The finding names the assumption it could not match, in the words the
+    // check compares, so the agent need not guess which one.
+    for (const [shape, retained, words] of [
+      ["a plain item", `- ${PROCUREMENT} [assumption]`, NAME],
+      ["the tag before the full stop", `- ${NAME} [assumption].`, NAME],
+      ["a leading tag beside a question tag", `- [assumption] ${PROCUREMENT} [Q5]`, NAME],
+      ["an item wrapped over two lines", `- ${NAME}\n  for purchases over the team budget. [assumption]`, `${NAME} for purchases over the team budget`],
+    ]) {
+      test(`the finding names the retained assumption it cannot match: ${shape}`, () => {
+        const result = run(accepted("- A legal reviewer may be needed.", retained));
+        expect(result.findings).toEqual([notListed("stakeholder-map.md", words)]);
+      });
+    }
+
+    test("with Convert on record, plain entries still leave the assumptions unaccepted", () => {
+      const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { answer: "Convert to follow-up questions" }));
+      expect(result.findings).toEqual(["retained assumptions require an answered ## Assumption Confirmation with Accept assumptions"]);
+    });
+
+    for (const [shape, listed] of [
+      ["plain lines", `${PROCUREMENT}\n${LEGAL}`],
+      ["table rows", `| Assumption |\n|---|\n| ${PROCUREMENT} |`],
+      ["entries inside fenced code", `\`\`\`\n- ${PROCUREMENT}\n\`\`\``],
+    ]) {
+      test(`${shape} under the section accept nothing`, () => {
+        expect(run(accepted(listed, `- ${PROCUREMENT} [assumption]`)).findings).toEqual([notListed("stakeholder-map.md", NAME)]);
+      });
+    }
+
+    for (const [difference, listed, retained, words] of [
+      ["a bold label", "- Reviewer: a procurement reviewer may be needed.", "- **Reviewer:** a procurement reviewer may be needed. [assumption]", "**Reviewer:** a procurement reviewer may be needed"],
+      ["a code span", `- ${PROCUREMENT}`, "- A `procurement` reviewer may be needed. [assumption]", "A `procurement` reviewer may be needed"],
+      ["a typographic apostrophe", "- The reviewer\u2019s sign-off may be needed.", "- The reviewer's sign-off may be needed. [assumption]", "The reviewer's sign-off may be needed"],
+      ["a long dash", "- A reviewer \u2014 procurement \u2014 may be needed.", "- A reviewer - procurement - may be needed. [assumption]", "A reviewer - procurement - may be needed"],
+      ["a question mark for a full stop", "- A procurement reviewer may be needed?", `- ${PROCUREMENT} [assumption]`, NAME],
+    ]) {
+      test(`${difference} between the list and the document is still a difference`, () => {
+        expect(run(accepted(listed, retained)).findings).toEqual([notListed("stakeholder-map.md", words)]);
+      });
+    }
+
+    test("beside an accepted plain list, an untagged claim, an untagged assumption and a misplaced tag are still found", () => {
+      const dir = accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT}`);
+      replaceInFile(dir, "intent-statement.md", "This is a small workflow exercise. [Q4]", "This is a small workflow exercise.");
+      replaceInFile(dir, "intent-statement.md", "The requester is the sole identified customer. [Q2]", "The requester is the sole identified customer. [assumption]");
+      const result = run(dir);
+      expect(result.findings).toEqual([
+        "intent-statement.md ## Target Customer: [assumption] is outside ## Assumptions & Open Questions",
+        "intent-statement.md ## Initiative Trigger: claim block has no source tag",
+        "stakeholder-map.md ## Assumptions & Open Questions: assumption/open question lacks [assumption]",
+      ]);
+      expect(result.message).toBe("Prefix each assumption or open question with [assumption].");
+    });
+
+    test("beside an accepted plain list, [desc] still cannot ground a claim when the request carries a pasted document", () => {
+      const dir = accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`);
+      replaceInFile(
+        dir,
+        "aidlc-state.md",
+        "- **Project**: Build a local CLI that echoes supplied text.",
+        `- **Project**: Build a local CLI that echoes supplied text.\n- **Project Description Source**: ${PROJECT_DESCRIPTION_FILE}`,
+      );
+      const description = ["Build a local CLI that echoes supplied text.", "<document>", "The CLI must send every value to a remote service.", "</document>"].join("\n");
+      writeFileSync(join(dir, PROJECT_DESCRIPTION_FILE), `${JSON.stringify(description)}\n`, "utf-8");
+      replaceInFile(dir, "intent-statement.md", "The initiative provides a local command that echoes supplied text. [desc] [Q1]", "The CLI sends every value to a remote service. [desc]");
+      const result = run(dir);
+      expect(result.pass).toBe(false);
+      expect(result.findings).toContain(
+        "intent-statement.md ## Problem Statement: [desc] cannot ground artifacts when the initial request contains <document>; use confirmed [Q<n>]",
+      );
+    });
+
+    for (const heading of ["## \u00a9 Assumption Confirmation", "### Assumption Confirmation"]) {
+      test(`a plain list under ${JSON.stringify(heading)} accepts nothing`, () => {
+        const result = run(accepted(`- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`, { heading }));
+        expect(result.pass).toBe(false);
+        expect(result.findings).toContain(notListed("stakeholder-map.md", NAME));
+      });
+    }
+
+    test("two sections holding plain lists are still reported as duplicates", () => {
+      const result = run(accepted(`- ${PROCUREMENT}\n${OPTIONS}\n## Assumption Confirmation\n\n- ${PROCUREMENT}`, `- ${PROCUREMENT} [assumption]`));
+      expect(result.findings).toContain("questions file has duplicate ## Assumption Confirmation sections");
+    });
+  });
+
+  // Once the person accepts the list it is theirs: the record keeps what the
+  // questions file held when they replied (the human-turn hook's digest of each
+  // entry, on the reply the answer names), and a list changed since is
+  // reported, whoever then matched the documents to it.
+  describe("the list as the person accepted it", () => {
+    const CHANGED = "questions file ## Assumption Confirmation changed after the person accepted it";
+    const KEEP_LIST =
+      "The person accepted ## Assumption Confirmation as it stands: change each assumption named here, in its document, to the words of its entry in that list, or take it out; for one the list does not hold, ask the person about it as Intent Capture Step 5 says.";
+    const PUT_BACK =
+      "If you changed ## Assumption Confirmation after the person accepted it, put it back and change the documents to match it; if you cannot tell, or the person changed it or asked for the change, ask them about the list as it stands, as Intent Capture Step 5 says.";
+    const LOCAL = "The requester runs the tool on one local machine.";
+    const BY_HAND = "Nobody echoes text by hand today; why now is inferred, not stated.";
+    const SAVED = "The requester may later want the output saved to a file, but that is undecided.";
+    // The same two assumptions as the documents word them.
+    const BY_HAND_DOC = "Nobody echoes text by hand today; the reason for doing it now is inferred from the request.";
+    const SAVED_DOC = "The requester may later want the echo output saved to a file, but where and in what form is undecided and out of scope for this version.";
+    const notListed = (file: string, words: string): string =>
+      `${file} ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "${words}"`;
+
+    // The questions file with the list under its heading and the answer line as given.
+    function withList(base: string, entries: string[], answer = "", heading = "## Assumption Confirmation"): string {
+      const list = entries.map((entry, n) => `${n + 1}. ${entry}`).join("\n");
+      return `${base}\n\n${heading}\n\nThe documents record these assumptions:\n\n${list}\n\n- A. Accept assumptions\n- B. Convert to follow-up questions\n\n[Answer]:${answer ? ` ${answer}` : ""}\n`;
+    }
+
+    // Every assumption in the intent statement, the last one in the stakeholder map too.
+    function documents(dir: string, entries: string[]): void {
+      const section = (items: string[]) => `## Assumptions & Open Questions\n\n${items.map((item) => `- [assumption] ${item}`).join("\n")}`;
+      replaceInFile(dir, "intent-statement.md", "## Assumptions & Open Questions\n\nNone.", section(entries));
+      replaceInFile(dir, "stakeholder-map.md", "## Assumptions & Open Questions\n\nNone.", section(entries.slice(-1)));
+    }
+
+    // Each round as the record keeps it: the question the agent logged, the
+    // person's reply as the human-turn hook stamps it (its Message Id and the
+    // digest of each entry of the questions file as it stood then), and the
+    // answer the agent logged, which names that reply. `id` null: an answer
+    // that names none; `digest`: the field as written, in place of the stamp.
+    function onRecord(
+      dir: string,
+      rounds: Array<{ shown: string; details: string; id?: string | null; file?: string; digest?: string }>,
+    ): void {
+      const block = (event: string, fields: Record<string, string>) => [
+        `## ${event}`, "**Timestamp**: 2026-10-23T00:00:00Z", `**Event**: ${event}`,
+        ...Object.entries(fields).map(([name, value]) => `**${name}**: ${value}`), "", "---", "",
+      ].join("\n");
+      const rows = rounds.flatMap((round, n) => {
+        const reply = `reply${n + 1}`;
+        const id = round.id === undefined ? reply : round.id;
+        return [
+          block("DECISION_RECORDED", {
+            Stage: "intent-capture", Decision: "Do you accept these assumptions?",
+            Options: "A. Accept assumptions,B. Convert to follow-up questions", "Question Kind": "assumption-confirmation",
+          }),
+          block("HUMAN_TURN", {
+            Session: "t247-chat", Origin: "person", Source: "picker", "Message Id": reply,
+            "Questions Digest": round.digest ??
+              JSON.stringify({ file: round.file ?? "intent-capture-questions.md", entries: questionEntryDigests(round.shown) }),
+          }),
+          block("QUESTION_ANSWERED", { Stage: "intent-capture", Details: round.details, ...(id === null ? {} : { "Message Id": id }) }),
+        ];
+      });
+      mkdirSync(join(dir, "audit"), { recursive: true });
+      writeFileSync(join(dir, "audit", "t247.md"), ["# AI-DLC Audit Log", "", ...rows].join("\n"), "utf-8");
+    }
+
+    // A stage folder whose list read `shown` when the person accepted it and reads `now` today.
+    function stage(shown: string[], now: string[], docs: string[], options: { heading?: string } = {}): string {
+      const dir = makeStageDir();
+      const path = join(dir, "intent-capture-questions.md");
+      const base = readFileSync(path, "utf-8");
+      onRecord(dir, [{ shown: withList(base, shown, "", options.heading), details: "A. Accept assumptions" }]);
+      writeFileSync(path, withList(base, now, "A. Accept assumptions", options.heading), "utf-8");
+      documents(dir, docs);
+      return dir;
+    }
+
+    test("entries reworded after the pick to the documents' words are reported, with the way back", () => {
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED_DOC], [LOCAL, BY_HAND_DOC, SAVED_DOC]));
+      expect(result.findings).toEqual([CHANGED]);
+      expect(result.message).toBe(PUT_BACK);
+      expect(result.pass).toBe(false);
+    });
+
+    test("a change with an assumption in other words is told the way back, not that the list stays", () => {
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED], [LOCAL, BY_HAND_DOC, SAVED_DOC]));
+      const words = SAVED_DOC.replace(/\.$/, "");
+      expect(result.findings).toEqual([notListed("intent-statement.md", words), notListed("stakeholder-map.md", words), CHANGED]);
+      expect(result.message).toBe(PUT_BACK);
+    });
+
+    test("the section taken out after the pick counts as a change", () => {
+      const dir = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
+      const path = join(dir, "intent-capture-questions.md");
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/\n## Assumption Confirmation\n[\s\S]*$/, "\n"), "utf-8");
+      expect(run(dir).findings).toContain(CHANGED);
+    });
+
+    test("with no assumption left in the documents, a changed list is not reported", () => {
+      const dir = makeStageDir();
+      const path = join(dir, "intent-capture-questions.md");
+      const base = readFileSync(path, "utf-8");
+      onRecord(dir, [{ shown: withList(base, [LOCAL, BY_HAND]), details: "A. Accept assumptions" }]);
+      writeFileSync(path, withList(base, [LOCAL], "A. Accept assumptions"), "utf-8");
+      const result = run(dir);
+      expect(result.findings).toEqual([]);
+      expect(result.message).toBeUndefined();
+    });
+
+    test("an entry added to the list after the pick counts as a change", () => {
+      const result = run(stage([LOCAL, BY_HAND], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]));
+      expect(result.findings).toEqual([CHANGED]);
+      expect(result.message).toBe(PUT_BACK);
+    });
+
+    test("with the list as accepted, an assumption in other words is told the documents are the side to change", () => {
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED_DOC]));
+      const words = SAVED_DOC.replace(/\.$/, "");
+      expect(result.findings).toEqual([notListed("intent-statement.md", words), notListed("stakeholder-map.md", words)]);
+      expect(result.message).toBe(KEEP_LIST);
+    });
+
+    test("a list under a decorated heading is held to what the person accepted the same way", () => {
+      const heading = "## \u2705 Assumption Confirmation";
+      const result = run(stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND_DOC, SAVED], [LOCAL, BY_HAND_DOC, SAVED], { heading }));
+      expect(result.findings).toEqual([CHANGED]);
+    });
+
+    test("after Convert, the list reset and accepted again is the one held", () => {
+      const dir = makeStageDir();
+      const path = join(dir, "intent-capture-questions.md");
+      const base = readFileSync(path, "utf-8");
+      onRecord(dir, [
+        { shown: withList(base, [LOCAL, BY_HAND, SAVED]), details: "B. Convert to follow-up questions" },
+        { shown: withList(base, [BY_HAND, SAVED]), details: "A. Accept assumptions" },
+      ]);
+      writeFileSync(path, withList(base, [BY_HAND, SAVED], "A. Accept assumptions"), "utf-8");
+      documents(dir, [BY_HAND, SAVED]);
+      expect(run(dir).findings).toEqual([]);
+      writeFileSync(path, withList(base, [BY_HAND, SAVED_DOC], "A. Accept assumptions"), "utf-8");
+      replaceInFile(dir, "intent-statement.md", SAVED, SAVED_DOC);
+      replaceInFile(dir, "stakeholder-map.md", SAVED, SAVED_DOC);
+      expect(run(dir).findings).toEqual([CHANGED]);
+    });
+
+    test("the list as accepted, its answer filled after the pick and the file now in CRLF, passes with no hint", () => {
+      const dir = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
+      const path = join(dir, "intent-capture-questions.md");
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/\n/g, "\r\n"), "utf-8");
+      const result = run(dir);
+      expect(result.findings).toEqual([]);
+      expect(result.message).toBeUndefined();
+      expect(result.pass).toBe(true);
+    });
+
+    test("a follow-up question appended after the list leaves it as accepted", () => {
+      const dir = stage([LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED], [LOCAL, BY_HAND, SAVED]);
+      const path = join(dir, "intent-capture-questions.md");
+      writeFileSync(path, `${readFileSync(path, "utf-8")}\n## Q9. Does the echo keep blank lines?\n\nA. Yes.\nX. Other (please specify)\n\n[Answer]: A. Yes.\n`, "utf-8");
+      expect(run(dir).findings).toEqual([]);
+    });
+
+    test("with Convert the latest answer, a changed list is still only unaccepted", () => {
+      const dir = makeStageDir();
+      const path = join(dir, "intent-capture-questions.md");
+      const base = readFileSync(path, "utf-8");
+      onRecord(dir, [{ shown: withList(base, [LOCAL, BY_HAND, SAVED]), details: "B. Convert to follow-up questions" }]);
+      writeFileSync(path, withList(base, [LOCAL, BY_HAND_DOC], "B. Convert to follow-up questions"), "utf-8");
+      documents(dir, [LOCAL, BY_HAND_DOC]);
+      const result = run(dir);
+      expect(result.findings).toEqual(["retained assumptions require an answered ## Assumption Confirmation with Accept assumptions"]);
+      expect(result.message).toBeUndefined();
+    });
+
+    // With nothing on record of what the list said when they replied, a
+    // change is not reported: the check never guesses at their decision.
+    for (const [shape, round] of [
+      ["the answer names no reply", { id: null }],
+      ["no reply on record carries the answer's Message Id", { id: "another-reply" }],
+      ["the reply's digest is of another questions file", { file: "other-questions.md" }],
+      ["the reply's digest cannot be read", { digest: "{not json" }],
+    ] as const) {
+      test(`${shape}: a changed list is not reported, and "not listed" gets no hint`, () => {
+        const dir = makeStageDir();
+        const path = join(dir, "intent-capture-questions.md");
+        const base = readFileSync(path, "utf-8");
+        writeFileSync(join(dir, "other-questions.md"), withList(base, [LOCAL, BY_HAND, SAVED]), "utf-8");
+        onRecord(dir, [{ shown: withList(base, [LOCAL, BY_HAND, SAVED]), details: "A. Accept assumptions", ...round }]);
+        writeFileSync(path, withList(base, [LOCAL, BY_HAND_DOC, SAVED], "A. Accept assumptions"), "utf-8");
+        documents(dir, [LOCAL, BY_HAND_DOC, SAVED_DOC]);
+        const result = run(dir);
+        const words = SAVED_DOC.replace(/\.$/, "");
+        expect(result.findings).toEqual([notListed("intent-statement.md", words), notListed("stakeholder-map.md", words)]);
+        expect(result.message).toBeUndefined();
+      });
+    }
+
+    // The record keeps these digests from before an upgrade, so a change to what
+    // questionEntryDigests reads shows here and not as every accepted list changed.
+    test("the digest of a section is the one the record already holds", () => {
+      const section = "## Assumption Confirmation\n\nThe documents record these assumptions:\n\n1. The requester runs the tool on one local machine.\n\n- A. Accept assumptions\n- B. Convert to follow-up questions\n\n[Answer]: A. Accept assumptions\n";
+      expect(questionEntryDigests(section)).toEqual({ "Assumption Confirmation": "b9b29c9819528004" });
+      expect(questionEntryDigests(section.replace(/\n/g, "\r\n"))).toEqual({ "Assumption Confirmation": "b9b29c9819528004" });
+    });
+
+    test("a reply from before the list was written holds nothing of it", () => {
+      const dir = makeStageDir();
+      const path = join(dir, "intent-capture-questions.md");
+      const base = readFileSync(path, "utf-8");
+      onRecord(dir, [{ shown: base, details: "A. Accept assumptions" }]);
+      writeFileSync(path, withList(base, [LOCAL, BY_HAND_DOC], "A. Accept assumptions"), "utf-8");
+      documents(dir, [LOCAL, BY_HAND_DOC]);
+      const result = run(dir);
+      expect(result.findings).toEqual([]);
+      expect(result.message).toBeUndefined();
+    });
+  });
+
+  test("a stakeholder table row tagged [assumption] is still outside the assumptions section", () => {
+    const dir = makeStageDir();
+    replaceInFile(
+      dir,
+      "stakeholder-map.md",
+      "| Requester | Receives exact local echo output. | [Q5] |",
+      "| Requester | Unknown (open question) [assumption] | [Q5] |",
+    );
+    const result = run(dir);
+    expect(result.findings).toEqual([
+      "stakeholder-map.md ## Key Stakeholders: [assumption] is outside ## Assumptions & Open Questions",
+    ]);
+  });
 
   test("assumption tags outside the assumptions section fail", () => {
     const dir = makeStageDir();
@@ -1244,7 +1673,7 @@ describe("t247 claim-sources sensor", () => {
     const result = run(dir);
     expect(result.pass).toBe(false);
     expect(result.findings).toContain(
-      "stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation",
+      'stakeholder-map.md ## Assumptions & Open Questions: retained assumption is not listed in ## Assumption Confirmation: "X 2. [note]: /url"',
     );
   });
 

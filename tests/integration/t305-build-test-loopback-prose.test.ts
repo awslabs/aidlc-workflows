@@ -152,7 +152,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
     // `bun <the two launch options> <harnessDir>/tools/aidlc.ts`; fold both
     // projections back before the byte comparison so real prose drift still fails. Each tree ships only its
     // own tool's binding subsection, so it is compared with that cut. Only the
-    // folder is folded: `.aidlc` is also the start of `aidlc/.aidlc-request-text/`.
+    // folder is folded: `.aidlc` is also the start of `aidlc/.aidlc-engine/request-text/`.
     const normalize = (body: string, harnessDir: string) =>
       body
         .replaceAll(`${harnessDir}/`, "{{HARNESS_DIR}}/")
@@ -317,7 +317,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
       "the jump establishes a new exact stage-attempt `Run floor`\nboundary token (`<event>:<timestamp>#<ordinal>`",
     );
     expect(LOOPBACK_PROTOCOL).toContain("prior-attempt rows no longer count and all units\nre-dispatch by default");
-    expect(LOOPBACK_PROTOCOL).toContain("after\n`prepare`, run\n`check <unit> --check-cmd");
+    expect(LOOPBACK_PROTOCOL).toContain("after\n`prepare`, run\n`check <unit>` on every unit\nFIRST.");
     expect(LOOPBACK_PROTOCOL).toContain(
       "A unit already green needs no builder turn, but before putting it in\n`finalize --claimed`, dispatch code-generation's reviewer",
     );

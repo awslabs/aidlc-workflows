@@ -133,8 +133,11 @@ import {
   groupedProject,
   swarmState,
 } from "../harness/plan-approval-ask.ts";
+import { driveCodeGeneration, teammateTakes } from "../harness/early-start.ts";
+import { cleanupTeamBuild, git } from "../harness/team-build.ts";
 
 setDefaultTimeout(120_000);
+afterEach(cleanupTeamBuild);
 
 afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
@@ -2056,6 +2059,49 @@ describe("Code Generation receipt recovery through the Plan Approval hook", () =
 
   }
 
+  // With the rules too long for one step, `continue` builds each later part
+  // from the step `next` handed out. It has to build the same step, record
+  // commands included, or each receipt goes back to part one and the load
+  // never ends on the step that settles the Unit.
+  const COMPLETE_A = withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts unit complete --stage code-generation --unit unit-a");
+
+  for (const unitMajor of [false, true]) {
+    test(`${unitMajor ? "unit-major" : "stage-major"}: with the rules in parts, continue from the first part next hands out goes on part by part to the completion step`, () => {
+      const proj = withRulesInParts(readyUnit(unitMajor));
+      const first = engineCall(proj, ["next"]);
+      expect(first, JSON.stringify(first)).toMatchObject({ kind: "load-steering", stage: "code-generation", part: 1 });
+      // Asked again, `next` hands out the same first part.
+      expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1, receipt: first.receipt });
+      const recovered = continueEachPart(proj, first) as Emitted & { unit?: string; unit_record_step?: string; gate_note?: string };
+      expect(recovered.unit_record_step ?? "", JSON.stringify(recovered)).toContain(COMPLETE_A);
+      expect(recovered).toMatchObject({
+        kind: "run-stage", stage: "code-generation", unit: "unit-a", mode: "inline", plan_approval: { status: "approved" },
+      });
+      expect(recovered.gate_note).toBe(recovered.unit_record_step);
+    });
+  }
+
+  test("unit-major: next, then each rules part's own continue, once each, ends on the completion step, and once it runs the work moves to the next Unit", () => {
+    const proj = withRulesInParts(readyUnit(true));
+    const delivered = runOrchestrateNext(ORCHESTRATE, proj, [], { env: { ...process.env, AIDLC_UNATTENDED: "0" } });
+    expect(delivered.status, delivered.out).toBe(0);
+    const recovered = delivered.directive as unknown as Emitted & { unit?: string; unit_record_step?: string };
+    expect(recovered.unit_record_step ?? "", JSON.stringify(recovered)).toContain(COMPLETE_A);
+    expect(recovered).toMatchObject({ kind: "run-stage", stage: "code-generation", unit: "unit-a", mode: "inline" });
+    const parts = delivered.steering.length;
+    expect(parts).toBeGreaterThan(1);
+    expect(delivered.steering.map((part) => part.part)).toEqual(Array.from({ length: parts }, (_, i) => i + 1));
+    const codex = codexGuard(proj, COMPLETE_A, "after-parts");
+    expect(codex.status, String(codex.stderr)).toBe(0);
+    const admitted = guardBash(proj, COMPLETE_A);
+    expect(admitted.code, admitted.stderr).toBe(0);
+    runInstalled(proj, COMPLETE_A);
+    expect(unitCompletedReceipts(proj, "code-generation").has("unit-a")).toBe(true);
+    const after = runOrchestrateNext(ORCHESTRATE, proj, [], { env: { ...process.env, AIDLC_UNATTENDED: "0" } });
+    expect(after.directive, after.out).toMatchObject({ kind: "run-stage", stage: "code-generation", unit: "unit-b" });
+    expect(JSON.stringify(after.directive)).not.toContain("completion is not recorded");
+  });
+
   for (const missing of [true, false]) {
     test(`${missing ? "a missing artifact" : "a stale review"} keeps the normal work step`, () => {
       const proj = readyUnit();
@@ -2593,6 +2639,20 @@ describe("the engine writes the plan's Testing Contract itself", () => {
         .toBe(`# Plan for ${unit}\n\n## Summary\n\n- Builds: ${unit}\n\n## Steps\n- [ ] Implement ${unit}\n\n${contract(pd)}`);
     }
   });
+});
+
+// An early start the person switched onto after the take: what the
+// dependency's pushed branch brought is where the build started, so the code
+// plan question names only what the person changed since.
+describe("the code plan question of an early start", () => {
+  test("names the person's own file already changed, never what the dependency's branch brought", () => {
+    const build = teammateTakes({ early: true, uncommitted: true });
+    git(build.code, ["switch", "-q", build.unit]);
+    writeFileSync(join(build.code, "NOTES.md"), "mine\n");
+    const ran = driveCodeGeneration(build);
+    expect(ran.plans.length).toBeGreaterThan(0);
+    expect(ran.plans[0]).toContain("Already changed before you approved: NOTES.md.");
+  }, NATIVE_STARTUP_TIMEOUT_MS);
 });
 
 // After a git pull, the files a teammate's commit brought are not something

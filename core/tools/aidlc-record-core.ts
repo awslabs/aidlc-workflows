@@ -10,16 +10,17 @@
 import { scopeStampLanded } from "./aidlc-unit-landing.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
-import { runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX } from "./aidlc-runtime-paths.ts";
+import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
+import { withAuditLock } from "./aidlc-locks.ts";
 
 export type CheckboxState = "pending" | "in-progress" | "awaiting-approval" | "revising" | "completed" | "skipped";
 
@@ -80,6 +81,8 @@ export function activeIntent(
 ): string | null {
   const sp = space ?? activeSpace(projectDir);
   if (explicit) return explicit;
+  const pinned = pinnedWork();
+  if (pinned !== null && pinned.space === sp) return pinned.intent;
   // Cursor: a real record the pointer names.
   const cursor = readActiveIntentCursor(projectDir, sp);
   if (cursor !== null) return cursor;
@@ -118,6 +121,30 @@ export function resolveRecordDir(
         : join(intentsDir(projectDir, selection.space), selection.intent),
     space: selection.space,
   };
+}
+
+// The record-tree ROOT for a project: the per-intent record dir when an intent
+// resolves, else the bare space record root (aidlc/spaces/<sp>/intents/). Every
+// family helper below joins under this so the whole tree moves with the intent in
+// lockstep. Stays total (never throws) so the hooks that call the family at
+// module top on a pre-creation shell don't crash.
+export function docsRoot(projectDir: string, intent?: string, space?: string): string {
+  const resolved = resolveRecordDir(projectDir, intent, space);
+  return resolved.dir ?? spaceRecordRoot(projectDir, resolved.space);
+}
+
+// All record-local framework state lives here. Review audit references retain
+// their exact legacy paths; sensors, hook health, and summary authorizations
+// have read-only directory fallbacks, and source-review snapshots fall back per
+// file (sourceSnapshotReadPath). Everything else is
+// transient or derived and is rebuilt at the new path without a fallback.
+// These helpers never create directories.
+export function engineDir(projectDir: string, intent?: string, space?: string): string {
+  return engineDirFor(docsRoot(projectDir, intent, space));
+}
+
+export function humanTurnMarkerPath(projectDir: string, intent?: string, space?: string): string {
+  return join(engineDir(projectDir, intent, space), "human-turn");
 }
 
 // Relative record-dir prefix for the engine's agent-consumed artifact/diary
@@ -257,8 +284,14 @@ export function spacesRoot(projectDir: string): string {
 // canonical "what intents exist" record for humans/ordering/status — the cheap
 // on-disk listIntentDirs() scan is the path-resolver's record-presence signal,
 // but the registry carries the uuid/status/scope/repos a human or the --json
-// consumer needs.
+// consumer needs. A Unit's build keeps its row in its own record folder, and
+// is listed here with the rest.
 export function readIntentRegistry(projectDir: string, space?: string): IntentRegistryEntry[] {
+  const listed = readListedIntents(projectDir, space);
+  return [...listed, ...recordKeptEntries(projectDir, listed, space)];
+}
+
+export function readListedIntents(projectDir: string, space?: string): IntentRegistryEntry[] {
   let text: string;
   try {
     text = readFileSync(intentsRegistryPath(projectDir, space), "utf-8");
@@ -281,6 +314,108 @@ export function readIntentRegistry(projectDir: string, space?: string): IntentRe
     }
   }
   return rows;
+}
+
+// --- A build's registry row, kept in its own record folder --------------------
+//
+// Two builds started at once in one space then share no file, so the clones
+// they were started in never conflict on a pull. readIntentRegistry lists these
+// rows with the space's own; writeIntentRegistry writes them back here.
+export const RECORD_ENTRY_FILE = "aidlc-intent.json";
+
+function recordEntryPath(projectDir: string, space: string | undefined, dirName: string): string {
+  return join(intentsDir(projectDir, space), dirName, RECORD_ENTRY_FILE);
+}
+
+// The rows kept in record folders that intents.json does not list.
+export function recordKeptEntries(
+  projectDir: string,
+  listed: readonly IntentRegistryEntry[],
+  space?: string,
+): IntentRegistryEntry[] {
+  const kept: IntentRegistryEntry[] = [];
+  for (const dirName of listIntentDirs(projectDir, space)) {
+    if (listed.some((row) => row.dirName === dirName)) continue;
+    let text: string;
+    try {
+      text = readFileSync(recordEntryPath(projectDir, space, dirName), "utf-8");
+    } catch {
+      continue;
+    }
+    try {
+      const entry = JSON.parse(text) as IntentRegistryEntry;
+      if (typeof entry?.uuid !== "string" || listed.some((row) => row.uuid === entry.uuid)) continue;
+      kept.push({ ...entry, dirName });
+    } catch {
+      // A hand-broken file lists nothing; the folder still shows as a record.
+    }
+  }
+  return kept;
+}
+
+export function keepIntentEntryInRecord(projectDir: string, entry: IntentRegistryEntry, space?: string): void {
+  if (!entry.dirName) throw new Error("A row kept in its record folder needs the folder's name.");
+  writeRowIfChanged(recordEntryPath(projectDir, space, entry.dirName), entry);
+}
+
+// The rows for the space's own intents.json: a row its record folder keeps is
+// written back there instead.
+export function keepRecordKeptEntries(
+  projectDir: string,
+  all: readonly IntentRegistryEntry[],
+  space?: string,
+): IntentRegistryEntry[] {
+  return all.filter((entry) => {
+    if (!entry.dirName || !existsSync(recordEntryPath(projectDir, space, entry.dirName))) return true;
+    writeRowIfChanged(recordEntryPath(projectDir, space, entry.dirName), entry);
+    return false;
+  });
+}
+
+function writeRowIfChanged(path: string, entry: IntentRegistryEntry): void {
+  writeTextIfChanged(path, `${JSON.stringify(entry, null, 2)}\n`);
+}
+
+// The record's text, written unless the file already holds it: a row or a
+// list Git checked out with CRLF (Git for Windows) is the same text. The one
+// comparison a record's own row and the shared list of work read.
+export function writeTextIfChanged(path: string, text: string): void {
+  try {
+    if (readFileSync(path, "utf-8").replaceAll("\r\n", "\n") === text) return;
+  } catch {
+    // A new file.
+  }
+  writeFileAtomic(path, text);
+}
+
+// --- The deterministic query layer: "what exists" (one source, two modes) ----
+//
+// listSpaces()/listIntents() are the single shared readers the verb handlers,
+// the auto-create gate, the resume-rebind, and the statusline all call (P4
+// query-layer box). Pure reads - they never mutate. A space exists iff its dir
+// is present under aidlc/spaces/; an intent's authoritative row is the
+// registry, joined with the on-disk record presence.
+
+export interface SpaceInfo {
+  name: string;
+  active: boolean;
+}
+
+// Enumerate the spaces (dir names under aidlc/spaces/), sorted, each flagged
+// active per the active-space cursor. "default" is always reported even when no
+// spaces dir exists yet (the resolver treats it as always-valid - activeSpace()
+// returns it), so the listing never claims zero spaces on a fresh shell.
+export function listSpaces(projectDir: string, activeOverride?: string): SpaceInfo[] {
+  const active = activeOverride ?? activeSpace(projectDir);
+  const names = new Set<string>([DEFAULT_SPACE]);
+  try {
+    for (const name of readdirSync(spacesRoot(projectDir))) {
+      if (statSync(join(spacesRoot(projectDir), name)).isDirectory()) names.add(name);
+    }
+  } catch {
+    // no spaces dir -> just the always-present default
+  }
+  return [...names].sort().map((name) => ({ name, active: name === active }));
 }
 
 export interface IntentInfo {
@@ -342,20 +477,21 @@ export function listIntents(
 // B's context (the central multi-space hazard, vision §3). The fix is a tiny
 // per-user, machine-local map: at session START stamp the working intent's UUID
 // keyed by session_id; on RESUME, compare the stamped UUID to the live cursor
-// and OFFER a rebind on mismatch. The map lives at `aidlc/.aidlc-sessions/`
-// (gitignored — see dot-gitignore `aidlc/.aidlc-sessions/`): it is per-user
+// and OFFER a rebind on mismatch. The map lives at `aidlc/.aidlc-engine/sessions/`
+// (kept out of git by the engine folder's own .gitignore): it is per-user
 // runtime state, never shared truth. The intent record itself is the durable,
 // harness-neutral artifact; the session merely enriches the cursor on resume.
-export const SESSIONS_DIR = ".aidlc-sessions";
+//
+// The per-chat runtime scratch dir. Exported because aidlc-usage.ts writes the
+// usage ledger and the persisted-transcript-path pointers here, and the
+// statusline/state consumers read the ledger back.
+export const SESSIONS_DIR = "sessions";
 
-// The gitignored runtime scratch dir `aidlc/.aidlc-sessions/`. Exported because
-// aidlc-usage.ts writes the usage ledger and the persisted-transcript-path
-// pointers here, and the statusline/state consumers read the ledger back.
 export function sessionsDir(projectDir: string): string {
-  return join(workspaceRoot(projectDir), SESSIONS_DIR);
+  return workspaceEnginePath(projectDir, SESSIONS_DIR);
 }
 
-// The per-session record file: `aidlc/.aidlc-sessions/<session-id>`. Session
+// The per-session record file: `aidlc/.aidlc-engine/sessions/<session-id>`. Session
 // ids must already match the canonical safe shape; normalization-changing
 // values are rejected so distinct raw identities cannot alias one record.
 function safeSessionId(sessionId: string): string {
@@ -386,7 +522,7 @@ export class SessionResolutionConflictError extends Error {
   }
 }
 
-// The per-session record file: `aidlc/.aidlc-sessions/<session-id>`. The
+// The per-session record file: `aidlc/.aidlc-engine/sessions/<session-id>`. The
 // session id is normalised to the slug shape so a host-supplied id can never
 // escape the sessions dir (path traversal / separators); an empty id yields "".
 export function sessionRecordPath(projectDir: string, sessionId: string): string {
@@ -402,7 +538,7 @@ export const SESSION_BINDING_SOURCES = [
   "observed-create", // PostToolUse saw a creation response (trusted only with the cursor)
   "migration", // flat-layout migration moved this session's workflow
   "switch", // `intent <slug>` named the record
-  "archive", // the bound record was archived (intent null)
+  "archive", // the bound record was archived or deleted (intent null)
   "space-switch-cursor", // `space <name>`; the target space's cursor named the record
   "space-switch-lone", // `space <name>`; only the lone-record rule named it
   "space-switch-none", // `space <name>`; no record resolved
@@ -1289,6 +1425,12 @@ export function resolveWorkflowSelection(
     }
     return { space: delegated.space, intent: delegated.intent, sessionId: null, binding: null };
   }
+  // A scope (withWorkPinned) reads as an explicit selector, and never binds the chat.
+  const pinned = pinnedWork();
+  if (pinned !== null) {
+    const inScope = options.intent === undefined && (options.space === undefined || options.space === pinned.space);
+    options = { ...options, ...(inScope ? { space: pinned.space, intent: pinned.intent } : {}), bind: false };
+  }
   const named = validSessionId(options.sessionId);
   const rawSession = named ?? resolveInvokingSessionId(projectDir);
   // Only this process's own identity settles a chat at first contact; a named
@@ -1474,6 +1616,8 @@ export function delegatedWorktreeIntent(projectDir: string): {
 } | null {
   const metaPath = join(projectDir, ".aidlc", "worktree-meta.json");
   if (!existsSync(metaPath)) return null;
+  // The worktree and its parent's record are read with no scope (withWorkPinned), so a delegated worktree stays one inside a scope.
+  if (pinnedWork() !== null) return withWorkPinned(null, () => delegatedWorktreeIntent(projectDir));
   if (activeIntentUuid(projectDir) !== null) return null;
   assertNoSymlinkInChainOrThrow(projectDir, ".aidlc/worktree-meta.json");
   const meta = JSON.parse(readRegularFileNoFollowOrThrow(metaPath, "worktree intent provenance").toString("utf-8"));
@@ -1679,32 +1823,62 @@ export const OUT_OF_DATE_MAX_CHANGED = 8;
 // record, to a local record of the same name in the record's engine folder,
 // which AI-DLC's .gitignore keeps out of commits: the tracked shard gets a copy
 // of each row pin takes (appendAuditBlockAtPath, aidlc-audit.ts), so a pull of
-// the main that landed the Unit finds nothing of the checkout's own in it.
+// the main that landed the Unit finds nothing of the checkout's own in it. A
+// Unit's build keeps its whole log there too, from its take (createUnitBuild
+// starts it), so its shard is one file for the build's whole life: its tracked
+// shard takes a copy of each row until the build is pushed or finished
+// (unitBuildLog), then changes only when AI-DLC pushes or commits the build's
+// record (claimOfLocalRecord, foldBuildOwnLog), so nothing AI-DLC writes in
+// between stands in the way of the person's switch or pull. A build taken
+// before its log was kept so has no local record and writes on in its tracked
+// shard; a record with no state file reads as no build.
 export function auditFilePath(projectDir: string, intent?: string, space?: string): string {
   const resolved = resolveRecordDir(projectDir, intent, space);
+  const name = auditShardName(projectDir);
   if (resolved.dir === null) {
-    return join(
-      spaceRecordRoot(projectDir, resolved.space),
-      "audit",
-      auditShardName(projectDir),
-    );
+    return join(spaceRecordRoot(projectDir, resolved.space), "audit", name);
   }
-  const local = existsSync(unitScopePath(projectDir)) && scopedAuditShardName(projectDir) !== null &&
+  const claimed = existsSync(unitScopePath(projectDir)) && scopedAuditShardName(projectDir) !== null &&
     ((intent === undefined && space === undefined) || resolved.dir === resolveRecordDir(projectDir).dir);
-  return join(resolved.dir, ...(local ? [ENGINE_DIR] : []), "audit", auditShardName(projectDir));
+  const local = claimed || (existsSync(join(resolved.dir, ENGINE_DIR, "audit", name)) && unitBuildLog(resolved.dir) !== null);
+  return join(resolved.dir, ...(local ? [ENGINE_DIR] : []), "audit", name);
 }
 
-// The clone-id token file: `aidlc/.aidlc-clone-id`. Workspace-level,
-// machine-local, GITIGNORED (see the `aidlc/.aidlc-*` rule) so it never travels
-// in a commit — that is what makes the token DISTINCT across clones (a fresh
+// The state field that makes a piece of work a Unit's build (unitBuildOf,
+// aidlc-unit-teams.ts, reads the rest of it).
+export const UNIT_BUILD_FIELD = "Unit Build";
+// "later" while the person has not asked for the push yet, "unsent" when the
+// code went but the home did not take the result, "pushed" once it reached home.
+export const UNIT_PUSH_FIELD = "Unit Push";
+
+// The record at `recordDir` as a Unit's build, by its own state file, or null
+// for any other record. `kept` once the build is pushed (its code went: `Unit
+// Push` pushed or unsent) or finished (Status Completed): what AI-DLC committed
+// of its log then changes only at the build's next push or record commit.
+// writeStateFile replaces the file by rename, so a read outside the audit lock
+// sees the old file or the new one, never none.
+export function unitBuildLog(recordDir: string): { kept: boolean } | null {
+  try {
+    const state = readRegularFileNoFollowOrThrow(join(recordDir, "aidlc-state.md"), "state file").toString("utf-8");
+    if ((getField(state, UNIT_BUILD_FIELD)?.trim() ?? "") === "") return null;
+    const push = getField(state, UNIT_PUSH_FIELD)?.trim();
+    return { kept: push === "pushed" || push === "unsent" || getField(state, "Status")?.trim() === "Completed" };
+  } catch {
+    return null;
+  }
+}
+
+// The clone-id token file: `aidlc/.aidlc-engine/clone-id`. Workspace-level,
+// machine-local, kept out of git by the engine folder's .gitignore so it never
+// travels in a commit — that is what makes the token DISTINCT across clones (a fresh
 // checkout has no token file and mints its own). The shard name below embeds
 // this token, so every process IN one clone resolves the SAME shard while two
 // different clones get DIFFERENT shards (no git merge-conflict on concurrent
 // appends — the whole point of per-clone sharding).
-export const CLONE_ID_FILE = ".aidlc-clone-id";
+export const CLONE_ID_FILE = "clone-id";
 
 export function cloneIdPath(projectDir: string): string {
-  return join(workspaceRoot(projectDir), CLONE_ID_FILE);
+  return workspaceEngineFile(projectDir, CLONE_ID_FILE);
 }
 
 // The host segment of a NEWLY minted shard name: hostname() is a human-readable
@@ -1781,8 +1955,8 @@ function parseCloneIdFile(raw: string): { token: string | null; host: string | n
   };
 }
 
-// The stable per-CLONE identity (not per-process). Read from the gitignored
-// `aidlc/.aidlc-clone-id` file when present; minted (12 hex chars from a v4
+// The stable per-CLONE identity (not per-process). Read from the clone-id
+// file (cloneIdPath) when present; minted (12 hex chars from a v4
 // uuid, no Math.random) and persisted on first use otherwise. Stable WITHIN a
 // clone across processes (the fork subprocess and the merge subprocess both
 // read the same file, so the same shard), DISTINCT across clones (each clone
@@ -1826,7 +2000,7 @@ export function cloneIdentity(projectDir: string): CloneIdentity {
     host: (recorded.token && existingShardHost(projectDir, recorded.token)) || auditShardHostSegment(),
   };
   try {
-    mkdirSync(workspaceRoot(projectDir), { recursive: true });
+    ensureWorkspaceEngineFolder(projectDir);
     const content = cloneIdFileContent(identity.token, identity.host);
     if (recorded.token) writeFileAtomic(path, content);
     else writeFileSync(path, content, "utf-8");
@@ -1920,18 +2094,92 @@ export function auditShardName(projectDir: string): string {
   return name;
 }
 
-// The work's plan was made in another checkout: every stage or gate row of the
-// work's own (one that names no Unit, as Inception's do) is in another clone's
-// shard, or this clone has written none. A team's clone stays one after it
-// builds a Unit, whose rows name the Unit; the lead's own checkout, and a copy
-// of it, keep the plan's rows in their own shard. Team routing shows such a
-// clone the board or the Units it can take, never the walk the lead keeps.
-export function planMadeElsewhere(projectDir: string, rows: readonly AuditShardEvent[] = readAuditShardEvents(projectDir)): boolean {
-  const ownShard = knownAuditShardName(projectDir);
+// The field of a lead-here row that takes the person's word back (`unit lead-here --off`); a row without it reads as on.
+export const LEAD_HERE_FIELD = "Lead Here";
+
+// In a person's own git worktree (`git worktree add`, a host's per-session one), its main checkout's shard, from
+// that checkout's clone-id file alone; null for a main checkout, a clone, and a worktree AI-DLC made (inside a
+// .aidlc/ folder, a Bolt's or a restored attempt of the main checkout or of a worktree, or holding
+// .aidlc/worktree-meta.json). Real paths, so a symlinked folder or a Windows junction reads as where it is. Not
+// cloneIdPath, which makes the engine folder and moves an earlier release's entries: a look in a worktree writes
+// nothing in its main checkout.
+function mainCheckoutShard(projectDir: string): string | null {
+  const main = mainCheckoutOfWorktree(projectDir);
+  const below = main === null ? [] : relative(dirname(canonicalPathKey(main)), canonicalPathKey(projectDir)).split(/[\\/]/);
+  if (main === null || below.includes(".aidlc") || existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) return null;
+  return shardNamedIn(main, join(main, "aidlc", WORKSPACE_ENGINE_DIR, CLONE_ID_FILE));
+}
+
+// This clone's own newest lead-here row, else its main checkout's as this checkout's files have it: true where the
+// person said they lead the work there, false where they took it back; null for none.
+export function leadHereByWord(projectDir: string, rows: readonly AuditShardEvent[] = readAuditShardEvents(projectDir)): boolean | null {
+  for (const shard of [knownAuditShardName(projectDir), mainCheckoutShard(projectDir)]) {
+    const last = shard === null ? undefined : rows.findLast((row) => row.event === "LEAD_HERE_SET" && basename(row.shard) === shard);
+    if (last !== undefined) return auditBlockField(last.block, LEAD_HERE_FIELD) !== "off";
+  }
+  return null;
+}
+
+// Where the plan of a piece of work (`record`, else the selected one) was made, as this checkout reads it: the
+// person's own word first (`unit lead-here`, or `--off`); else "here" when its own shard holds the stage or gate
+// rows naming no Unit (Inception's), or there are none; "main" in a person's own worktree of the checkout holding
+// them, for work with a Home Location (main's own team flow seats its teams in sibling worktrees); else "elsewhere".
+// A team's clone stays one after it builds a Unit, whose rows name it; a copy of the lead's checkout keeps its rows.
+function planMadeIn(projectDir: string, record?: { intent: string; space: string }): "here" | "main" | "elsewhere" {
+  const rows = readAuditShardEvents(projectDir, record?.intent, record?.space);
+  const word = leadHereByWord(projectDir, rows);
+  if (word !== null) return word ? "here" : "elsewhere";
   const plan = rows.filter((row) =>
     (row.event.startsWith("STAGE_") || row.event.startsWith("GATE_")) && /^\*\*Unit\*\*:/m.test(row.block) === false
-  );
-  return plan.length > 0 && plan.every((row) => basename(row.shard) !== ownShard);
+  ).map((row) => basename(row.shard));
+  if (plan.length === 0 || plan.includes(knownAuditShardName(projectDir) ?? "")) return "here";
+  let state = "";
+  try {
+    state = readStateFile(projectDir, record?.intent, record?.space);
+  } catch {
+    // No state, so no Home Location.
+  }
+  const main = getField(state, "Home Location") ? mainCheckoutShard(projectDir) : null;
+  return main !== null && plan.includes(main) ? "main" : "elsewhere";
+}
+
+// Team routing shows a checkout where the plan was made elsewhere the board or the Units to take, never the lead's walk.
+export function planMadeElsewhere(projectDir: string, record?: { intent: string; space: string }): boolean {
+  return planMadeIn(projectDir, record) === "elsewhere";
+}
+
+// The selected work is led here through the main checkout's record (planMadeIn).
+export function leadsThroughMainCheckout(projectDir: string): boolean {
+  return planMadeIn(projectDir) === "main";
+}
+
+// A change git status lists under aidlc/ that is only this clone's own audit
+// file gaining rows after what is committed, none a decision of the person's
+// (a row with their Git Name), CRLF read as LF: the rows each look and each
+// doctor run write, which nobody needs committed. Read by doctor's records row
+// and by the checked-in fact, which also sets aside the engine's own writes to
+// a lead's state file (onlyEngineStateWrites, aidlc-unit-teams.ts).
+// `change.path` is git's, from the repository root; `prefix` is the project
+// folder's place under it.
+export function onlyOwnLookRows(projectDir: string, prefix: string, change: { status: string; path: string }): boolean {
+  if ((change.status !== " M" && change.status !== "??") || !change.path.startsWith(prefix)) return false;
+  const rel = change.path.slice(prefix.length);
+  const own = knownAuditShardName(projectDir);
+  if (own === null || basename(rel) !== own || !/^aidlc\/spaces\/[^/]+\/intents\/[^/]+\/audit\/[^/]+$/.test(rel)) return false;
+  try {
+    const file = join(projectDir, ...rel.split("/"));
+    if (!lstatSync(file).isFile()) return false;
+    let committed = "";
+    if (change.status === " M") {
+      const blob = spawnSync("git", ["-C", projectDir, "cat-file", "blob", `HEAD:${change.path}`], { encoding: "utf-8", timeout: 10_000 });
+      if (blob.status !== 0) return false;
+      committed = blob.stdout.replaceAll("\r\n", "\n");
+    }
+    const now = readFileSync(file, "utf-8").replaceAll("\r\n", "\n");
+    return now.startsWith(committed) && !/^\*\*Git Name\*\*:/m.test(now.slice(committed.length));
+  } catch {
+    return false;
+  }
 }
 
 // This clone's shard name when it is already known, without minting a token or
@@ -1943,8 +2191,13 @@ export function knownAuditShardName(projectDir: string): string | null {
   if (scoped) return scoped;
   const cached = AUDIT_SHARD_NAMES.get(canonicalPathKey(projectDir));
   if (cached) return cached;
+  return shardNamedIn(projectDir, cloneIdPath(projectDir));
+}
+
+// The shard name a checkout's clone-id file names, read only; null when it names no token.
+function shardNamedIn(projectDir: string, cloneIdFile: string): string | null {
   try {
-    const recorded = parseCloneIdFile(readFileSync(cloneIdPath(projectDir), "utf-8"));
+    const recorded = parseCloneIdFile(readFileSync(cloneIdFile, "utf-8"));
     if (recorded.token) {
       const host = recorded.host ?? existingShardHost(projectDir, recorded.token) ?? auditShardHostSegment();
       return `${host}-${recorded.token}.md`;
@@ -2425,7 +2678,95 @@ export function maximalAttemptEvents<T extends AuditShardEvent>(
   return events.filter((event) => event.timestamp === latest);
 }
 
-export const UNIT_SCOPE_FILE = ".aidlc-unit-scope.json";
+// The audit events that close a DECISION_RECORDED. `aidlc-log answer` answers
+// an ordinary question with QUESTION_ANSWERED, but a Consolidated Summary
+// Confirmation, an approved verification command, an approved construction
+// policy and a Plan Approval recorded through `aidlc-log answer --checkpoint
+// plan-approval` (the legacy Kiro IDE picker path; the engine-asked flow logs
+// no DECISION_RECORDED) are each opened by DECISION_RECORDED and approved with
+// their own event. Request Changes uses QUESTION_ANSWERED for verification,
+// policy and plan approval; summary confirmation keeps its own event.
+// Each of these closes whichever decision is open.
+export const DECISION_CLOSING_EVENTS: ReadonlySet<string> = new Set([
+  "QUESTION_ANSWERED",
+  "SUMMARY_CONFIRMATION_RECORDED",
+  "VERIFICATION_COMMAND_RECORDED",
+  "CONSTRUCTION_POLICY_RECORDED",
+  "PLAN_APPROVAL_RECORDED",
+]);
+
+// Two checkpoints are answered by a gate row instead: `bolt swarm-checkpoint
+// --action ask` opens "Swarm Batch Approval" and `approve`/`reject` close it
+// with GATE_APPROVED / GATE_REJECTED (Checkpoint: swarm-batch, same Batch
+// number); `bolt checkpoint --action ask` opens "Construction Unit Approval"
+// and closes it the same way (Checkpoint: construction-unit or
+// walking-skeleton, same Unit and Kind). GATE_APPROVED / GATE_REJECTED also end
+// ordinary stage gates and other Units' checkpoints, so a gate row closes a
+// decision only when it belongs to that decision's own checkpoint and matches
+// the Fingerprint of the evidence presented, when recorded.
+export const GATE_ANSWERED_DECISION_CHECKPOINTS: Readonly<
+  Record<string, { readonly gateCheckpoints: readonly string[]; readonly key: string }>
+> = {
+  "Swarm Batch Approval": { gateCheckpoints: ["swarm-batch"], key: "Batch number" },
+  "Construction Unit Approval": {
+    gateCheckpoints: ["construction-unit", "walking-skeleton"],
+    key: "Unit",
+  },
+};
+export const DECISION_GATE_ANSWER_EVENTS: ReadonlySet<string> = new Set([
+  "GATE_APPROVED",
+  "GATE_REJECTED",
+]);
+// Every event a decision/answer reader must look at.
+export const DECISION_PAIRING_EVENTS: ReadonlySet<string> = new Set([
+  "DECISION_RECORDED",
+  ...DECISION_CLOSING_EVENTS,
+  ...DECISION_GATE_ANSWER_EVENTS,
+]);
+
+// True when `event` (with audit block `eventBlock`) answers the open decision
+// `openDecision` (its DECISION_RECORDED block, or null when none is open).
+export function decisionAnsweredBy(
+  openDecision: string | null,
+  event: string,
+  eventBlock: string,
+): boolean {
+  if (DECISION_CLOSING_EVENTS.has(event)) return true;
+  if (openDecision === null || !DECISION_GATE_ANSWER_EVENTS.has(event)) return false;
+  const checkpoint = auditBlockField(openDecision, "Checkpoint") ?? "";
+  if (!Object.hasOwn(GATE_ANSWERED_DECISION_CHECKPOINTS, checkpoint)) return false;
+  const rule = GATE_ANSWERED_DECISION_CHECKPOINTS[checkpoint];
+  const gateCheckpoint = auditBlockField(eventBlock, "Checkpoint");
+  if (gateCheckpoint === null || !rule.gateCheckpoints.includes(gateCheckpoint)) return false;
+  const want = auditBlockField(openDecision, rule.key);
+  if (want === null || want !== auditBlockField(eventBlock, rule.key)) return false;
+  if (checkpoint === "Construction Unit Approval") {
+    const kind = auditBlockField(openDecision, "Kind");
+    const expected = kind === "unit" ? "construction-unit"
+      : kind === "skeleton" ? "walking-skeleton" : null;
+    if (kind !== null && gateCheckpoint !== expected) return false;
+  }
+  // Preserve matching for rows without a fingerprint, but never ignore one
+  // that was recorded: a receipt for earlier evidence cannot answer it.
+  const fingerprint = auditBlockField(openDecision, "Fingerprint");
+  return fingerprint === null || fingerprint === auditBlockField(eventBlock, "Fingerprint");
+}
+
+// One step of the decision/answer pairing every reader shares
+// (hasPendingDecision in aidlc-lib.ts, hasPendingDecisionAtGate in
+// aidlc-log.ts): the open DECISION_RECORDED block after `event`, or null when
+// nothing is open. An unrelated row leaves the open decision as it was.
+export function nextOpenDecision(
+  openDecision: string | null,
+  event: string,
+  eventBlock: string,
+): string | null {
+  if (event === "DECISION_RECORDED") return eventBlock;
+  return decisionAnsweredBy(openDecision, event, eventBlock) ? null : openDecision;
+}
+
+/** The DECISION_RECORDED field naming which of the engine's own questions a row is. */
+export const QUESTION_KIND_FIELD = "Question Kind";
 
 export interface UnitScopeStamp {
   version: 1;
@@ -2444,8 +2785,11 @@ export interface UnitScopeStamp {
   audit_shard?: string;
 }
 
+// Under aidlc/.aidlc-engine/, as the other Unit files of this checkout.
+export const UNIT_SCOPE_FILE = "units/claimed.json";
+
 export function unitScopePath(projectDir: string): string {
-  return join(workspaceRoot(projectDir), UNIT_SCOPE_FILE);
+  return workspaceEngineFile(projectDir, UNIT_SCOPE_FILE);
 }
 
 export function readUnitScopeStamp(projectDir: string): UnitScopeStamp | null {
@@ -2733,6 +3077,21 @@ export function setField(content: string, field: string, value: string): string 
   return content;
 }
 
+// Which way a jump to `target` moves the work from `current`, its Current
+// Stage (state-init before one is recorded), in the stage graph's `order`.
+// The jump tool and the guard's recovery remedies both read it here, so they
+// agree on which restart would jump the work forward.
+export function jumpDirection(
+  order: readonly { slug: string }[],
+  current: string | null,
+  target: string,
+): "forward" | "backward" | "redo" {
+  const at = (slug: string): number => order.findIndex((stage) => stage.slug === slug);
+  const from = at(current || "state-init");
+  const to = at(target);
+  return to > from ? "forward" : to < from ? "backward" : "redo";
+}
+
 // --- Checkbox operations ---
 
 export interface CheckboxLine {
@@ -2807,4 +3166,362 @@ export const PERSON_ASKED_SKIP_REASON = "the person asked to skip it";
 // in the record).
 export function isPersonAskedSkipReason(reason: string | null | undefined): boolean {
   return reason?.startsWith(PERSON_ASKED_SKIP_REASON) === true;
+}
+
+// Lines the person must hear that the engine puts on a step the agent passes
+// through without speaking (the print that creates the work, the reply to
+// "new project or existing code"). They are kept for this chat and said, in
+// order, with the next step the agent speaks from, then cleared. They belong to
+// the person's current turn, and a line still waiting when that turn ends is
+// carried into the next one (carryPendingPersonLines, from the prompt hook and
+// from creation), so one the person has not heard yet is not lost because they
+// answered something in between; an age past PENDING_PERSON_LINES_MAX_AGE_MS
+// ends the wait, and nothing surfaces in another chat. The same file keeps,
+// per work, the lines this chat has already heard that the engine would
+// otherwise repeat (a finished stage that is out of date).
+//
+// A line kept for the reply (forReply) comes from a checkpoint the agent
+// approved itself under Continue automatically, where the next step it speaks
+// from is still the middle of a long turn. It rides every step the agent speaks
+// from, so the step it stops on carries it whenever the turn ends, and goes
+// only once the person has written after a step carried it (the prompt hook's
+// carry); it has no age limit.
+//
+// A line its writer marks `tool` is one a hook may show the person itself where
+// the host draws a hook's line (gateNoticesInBox): the hook takes it off this
+// record before it prints it, and no step hands out a line a hook is still to
+// show. Everywhere else, and to an engine that does not know the mark, it is an
+// ordinary line and rides a step.
+const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
+const PERSON_LINES_SAID_MAX = 20;
+
+interface PendingPersonLine {
+  line: string;
+  at: number;
+  // The person's turn the line belongs to.
+  turn: string;
+  // Kept for the reply the person reads: said until the person writes again.
+  reply?: true;
+  // A step carried this reply line in the turn it belongs to.
+  handed?: true;
+  // A hook may show it to the person itself.
+  tool?: true;
+}
+
+interface PendingPersonLines {
+  lines: PendingPersonLine[];
+  // Lines this chat already heard on this work.
+  said: string[];
+}
+
+export function pendingPersonLinesPath(projectDir: string, sessionId: string): string {
+  const recordPath = sessionRecordPath(projectDir, sessionId);
+  return recordPath ? `${recordPath}.person-lines` : "";
+}
+
+// The selected work, and the person's current turn on it as the prompt hook
+// marks it.
+function personTurnAndWork(projectDir: string): { turn: string; work: string } {
+  try {
+    const selection = resolveWorkflowSelection(projectDir);
+    if (!selection.intent) return { turn: "none", work: "none" };
+    const work = `${selection.space}/${selection.intent}`;
+    try {
+      return { turn: String(statSync(humanTurnMarkerPath(projectDir, selection.intent, selection.space)).mtimeMs), work };
+    } catch {
+      return { turn: "none", work };
+    }
+  } catch {
+    return { turn: "none", work: "none" };
+  }
+}
+
+function readPendingPersonLines(path: string, turn: string, work: string, text?: string): PendingPersonLines {
+  try {
+    const saved = JSON.parse(text ?? readFileSync(path, "utf-8")) as { work?: unknown; lines?: unknown; said?: unknown };
+    const now = Date.now();
+    const lines = (Array.isArray(saved.lines) ? saved.lines : []).filter((entry): entry is PendingPersonLine => {
+      if (!entry || typeof entry !== "object") return false;
+      const { line, at, turn: lineTurn } = entry as Partial<PendingPersonLine>;
+      if (typeof line !== "string" || typeof at !== "number") return false;
+      return lineTurn === turn && ((entry as PendingPersonLine).reply === true || now - at <= PENDING_PERSON_LINES_MAX_AGE_MS);
+    });
+    const said = saved.work === work && Array.isArray(saved.said)
+      ? saved.said.filter((line): line is string => typeof line === "string")
+      : [];
+    return { lines, said };
+  } catch {
+    return { lines: [], said: [] };
+  }
+}
+
+function writePendingPersonLines(projectDir: string, path: string, work: string, saved: PendingPersonLines): void {
+  if (saved.lines.length === 0 && saved.said.length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(sessionsDir(projectDir), { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ work, ...saved })}\n`, "utf-8");
+}
+
+// Keep the lines for the next step the agent speaks from. False when they
+// could not be kept, so the caller says them on its own step instead.
+export function addPendingPersonLines(
+  projectDir: string,
+  sessionId: string,
+  lines: readonly string[],
+  options: { forReply?: boolean; tool?: boolean } = {},
+): boolean {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  const added = lines.filter((line) => line.trim().length > 0);
+  if (!path || added.length === 0) return false;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const at = Date.now();
+    for (const line of added) {
+      saved.lines.push({
+        line, at, turn,
+        ...(options.forReply ? { reply: true as const } : {}),
+        ...(options.tool ? { tool: true as const } : {}),
+      });
+    }
+    writePendingPersonLines(projectDir, path, work, saved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The lines waiting for the next step the agent speaks from; with `replyOnly`
+// (a question the agent logs before asking it) only those kept for the reply,
+// with `ordinaryOnly` (the question box at a gate) only the others.
+// `said()` clears the ordinary lines handed out once the step carries them and
+// marks the reply lines carried, which keep riding the steps until the person
+// writes; until then every line stays waiting. What was written to the record
+// after the read (a line a command queued while its output was relayed, a
+// carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
+// the marked lines) leaves out every marked line kept for the reply, which the
+// gate's box or the Stop hook shows, and a marked line this command wrote, which
+// the shell hook after it shows; one an earlier command left (its hook did not
+// run, or waited beside an engine error) rides this step as any line does. `tool:
+// "only"` hands the marked ones to the hook, which takes them (`take()`) before
+// it prints them.
+export function pendingPersonLines(
+  projectDir: string,
+  sessionId: string,
+  options: { replyOnly?: boolean; ordinaryOnly?: boolean; tool?: "leave" | "only" } = {},
+): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  const none = { lines: [], reply: false, said: () => {}, take: () => [] };
+  if (!path || !existsSync(path)) return none;
+  const { turn, work } = personTurnAndWork(projectDir);
+  const record = (): string => {
+    try {
+      return readFileSync(path, "utf-8");
+    } catch {
+      return "";
+    }
+  };
+  const raw = (text: string): { work?: unknown; lines?: unknown; said?: unknown } => {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      return parsed !== null && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  const read = record();
+  const saved = readPendingPersonLines(path, turn, work, read);
+  // When this command started: a line written since is its own.
+  const started = Date.now() - process.uptime() * 1000;
+  const hookShows = (entry: PendingPersonLine): boolean =>
+    entry.tool === true && (entry.reply === true || entry.at >= started);
+  const handed = saved.lines.filter((entry) =>
+    (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
+    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));
+  return {
+    lines: handed.map((entry) => entry.line),
+    // Whether a line kept for the reply is among them.
+    reply: handed.some((entry) => entry.reply === true),
+    said: () => {
+      // A record that could not be read is left as it is.
+      if (read === "") return;
+      try {
+        const waiting = saved.lines
+          .filter((entry) => entry.reply === true || !handed.includes(entry))
+          .map((entry) => (entry.reply === true && handed.includes(entry) ? { ...entry, handed: true as const } : entry));
+        const now = record();
+        if (now === read) {
+          writePendingPersonLines(projectDir, path, work, { lines: waiting, said: saved.said });
+          return;
+        }
+        // Each entry as read becomes what `waiting` made of it (gone when it was
+        // handed, or out of this turn or past its age); an entry the read never
+        // saw, or one changed since, stays as it is now.
+        const becomes = new Map<string, Array<PendingPersonLine | null>>();
+        for (const entry of saved.lines) {
+          const key = JSON.stringify(entry);
+          const next = !handed.includes(entry) ? entry : entry.reply === true ? { ...entry, handed: true as const } : null;
+          becomes.set(key, [...(becomes.get(key) ?? []), next]);
+        }
+        const seen = new Map<string, number>();
+        for (const entry of entries(raw(read).lines)) {
+          const key = JSON.stringify(entry);
+          seen.set(key, (seen.get(key) ?? 0) + 1);
+        }
+        const current = raw(now);
+        const lines: PendingPersonLine[] = [];
+        for (const entry of entries(current.lines)) {
+          const key = JSON.stringify(entry);
+          const left = seen.get(key) ?? 0;
+          if (left === 0) {
+            lines.push(entry as PendingPersonLine);
+            continue;
+          }
+          seen.set(key, left - 1);
+          const next = becomes.get(key)?.shift();
+          if (next) lines.push(next);
+        }
+        writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
+          lines,
+          said: entries(current.said).filter((line): line is string => typeof line === "string"),
+        });
+      } catch {
+        /* the next step says them again rather than never */
+      }
+    },
+    // The handed lines still on the record, taken off it before a hook prints
+    // them. The take holds the workspace's audit lock, so a second hook reads
+    // the record after the first wrote and finds them gone; a lock another
+    // command still holds after a short wait (six tries, 20 ms apart) takes
+    // nothing, and the lines wait for the next call. The record is rewritten in
+    // place with what is on it then, a line written since the read included,
+    // less the lines taken, so a failure part way takes nothing.
+    take: () => {
+      if (read === "" || handed.length === 0) return [];
+      try {
+        return withAuditLock(projectDir, () => {
+          const now = record();
+          if (now === "") return [];
+          const current = raw(now);
+          const wanted = new Map<string, number>();
+          for (const entry of handed) {
+            const key = JSON.stringify(entry);
+            wanted.set(key, (wanted.get(key) ?? 0) + 1);
+          }
+          const taken: string[] = [];
+          const kept: PendingPersonLine[] = [];
+          for (const entry of entries(current.lines)) {
+            const key = JSON.stringify(entry);
+            const left = wanted.get(key) ?? 0;
+            if (left === 0) {
+              kept.push(entry as PendingPersonLine);
+              continue;
+            }
+            wanted.set(key, left - 1);
+            taken.push((entry as PendingPersonLine).line);
+          }
+          if (taken.length === 0) return [];
+          writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
+            lines: kept,
+            said: entries(current.said).filter((line): line is string => typeof line === "string"),
+          });
+          return taken;
+        }, undefined, undefined, 5, 20);
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
+/**
+ * Keep the lines the person has not heard yet when what they are keyed to moves
+ * on: this chat starts new work (creation selects the new record), or the person
+ * takes another turn before any step said them (they answered a question the
+ * agent asked of its own accord, which is how a switch line went unsaid on Kiro
+ * CLI). Either way the line is still about what they just asked for, so it
+ * follows them and the next step the agent speaks from says it. Each line keeps
+ * the time it was first queued, so the age cap still ends an ordinary line's
+ * wait; a line kept for the reply has none.
+ */
+export function carryPendingPersonLines(
+  projectDir: string,
+  sessionId: string | null,
+  // The person wrote (the prompt hook): a reply line a step carried in the turn
+  // that just ended was said there, so it goes; one no step carried follows them.
+  options: { afterPrompt?: boolean } = {},
+): void {
+  if (!sessionId) return;
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf-8")) as { work?: unknown; lines?: unknown; said?: unknown };
+    const now = Date.now();
+    const waiting = (Array.isArray(raw.lines) ? raw.lines : []).filter((entry): entry is PendingPersonLine =>
+      entry !== null && typeof entry === "object" &&
+      typeof (entry as PendingPersonLine).line === "string" &&
+      typeof (entry as PendingPersonLine).at === "number" &&
+      ((entry as PendingPersonLine).reply === true || now - (entry as PendingPersonLine).at <= PENDING_PERSON_LINES_MAX_AGE_MS) &&
+      !(options.afterPrompt === true && (entry as PendingPersonLine).handed === true));
+    const dropped = options.afterPrompt === true &&
+      (Array.isArray(raw.lines) ? raw.lines : []).some((entry) => (entry as PendingPersonLine)?.handed === true);
+    if (waiting.length === 0 && !dropped) return;
+    const { turn, work } = personTurnAndWork(projectDir);
+    // What this chat already heard belongs to the work it heard it on.
+    const said = raw.work === work && Array.isArray(raw.said)
+      ? raw.said.filter((line): line is string => typeof line === "string")
+      : [];
+    writePendingPersonLines(projectDir, path, work, {
+      lines: waiting.map((entry) => ({
+        line: entry.line, at: entry.at, turn,
+        ...(entry.reply === true ? { reply: true as const } : {}),
+        ...(entry.handed === true ? { handed: true as const } : {}),
+        ...(entry.tool === true ? { tool: true as const } : {}),
+      })),
+      said,
+    });
+  } catch {
+    // A line the person may miss never blocks the turn or creation.
+  }
+}
+
+// Count `lines` as heard in this chat on the selected work, so the engine does
+// not say them again there.
+export function markPersonLinesHeard(projectDir: string, sessionId: string, lines: readonly string[]): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || lines.length === 0) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  if (work === "none") return;
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const said = [...saved.said.filter((line) => !lines.includes(line)), ...lines].slice(-PERSON_LINES_SAID_MAX);
+    writePendingPersonLines(projectDir, path, work, { lines: saved.lines, said });
+  } catch {
+    /* unrecorded: the engine says it once more */
+  }
+}
+
+// Whether this chat already heard `line` on the selected work.
+export function personLineHeard(projectDir: string, sessionId: string, line: string): boolean {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return false;
+  const { turn, work } = personTurnAndWork(projectDir);
+  return readPendingPersonLines(path, turn, work).said.includes(line);
+}
+
+// The same record for a line that stays true across turns (a lock folder a
+// program holds): said once a turn, and again after the person next speaks.
+function turnKeyedPersonLine(projectDir: string, line: string): string {
+  return `${personTurnAndWork(projectDir).turn}\u0000${line}`;
+}
+
+export function personLineHeardThisTurn(projectDir: string, sessionId: string, line: string): boolean {
+  return personLineHeard(projectDir, sessionId, turnKeyedPersonLine(projectDir, line));
+}
+
+export function markPersonLineHeardThisTurn(projectDir: string, sessionId: string, line: string): void {
+  markPersonLinesHeard(projectDir, sessionId, [turnKeyedPersonLine(projectDir, line)]);
 }

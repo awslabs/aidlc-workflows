@@ -57,7 +57,7 @@ flow, a rich task description may still receive an adaptive compose offer before
 anything is created. Classic uses Standard artifacts and tests. Walking-skeleton
 ceremony and summary confirmation are off. Sensors run and the learnings ritual runs.
 Reviews are advisory (one pass per stage, findings at the approval gate);
-explicit autonomy keeps the single pre-merge review. Guard Policy defaults to off:
+reviews of Units a swarm builds keep the stage's own class. Guard Policy defaults to off:
 plan re-approval, review freeze, state transition, and reviewer read scope stand aside
 for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approval is
 still asked, by the engine. Human-turn authority and audit remain in force.
@@ -223,7 +223,9 @@ and explicit iteration choices are not converted by the new defaults.
 
 With skeleton-on, the first Unit is planned as the smallest working integrated
 slice. Its applicable design work and Code Generation finish, a real integrated
-check passes, and you approve the skeleton before later Units start. A first
+check runs, and you approve the skeleton before later Units start (also over a
+check that ran to its end and did not pass, unless your team has locked Guard
+Policy to strict). A first
 design document is not a working skeleton. Skeleton-off offers **Continue
 automatically** / **Review each checkpoint** at Construction entry; skeleton-on
 offers it after the skeleton checkpoint. A recorded choice is not repeated,
@@ -249,7 +251,8 @@ The workflow profile chooses the route and defaults. You can independently tune:
 - **Review cap** with `--review adversarial|advisory|none`. The effective class
   is the stage's own declared class, lowered by this per-run cap when set,
   otherwise by the profile cap; neither ceiling can raise a stage past what it
-  declares, and a set per-run cap replaces the profile cap.
+  declares, and a set per-run cap replaces the profile cap. Reviews of Units a
+  swarm builds keep the stage's own class.
 
 These overrides do not turn one profile into another; they adjust the selected
 profile. See [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) for the

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { gitCommonDirectory, gitMetadataDirectory } from "./aidlc-locks.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 
 export function gitSubmoduleNames(checkoutDir: string, platformArgs: readonly string[], commit?: string): Map<string, string> {
@@ -38,6 +39,13 @@ export function git(pd: string, args: string[], outside = false): string | null 
   } catch {
     return null;
   }
+}
+
+// Whether git in `dir` reads a file's executable bit: not where core.fileMode
+// is false, as Git for Windows sets it in each repository it makes, so a change
+// of the bit alone is no change to git there.
+export function gitKeepsExecutableBit(dir: string): boolean {
+  return git(dir, ["config", "--type=bool", "--get", "core.filemode"])?.trim() !== "false";
 }
 
 // True when `pd` is inside a git work tree. (`--is-inside-work-tree` prints
@@ -130,6 +138,35 @@ export function hasRealGitEntry(dir: string): boolean {
   }
 }
 
+// A git checkout of the person's own inside a folder AI-DLC manages (Claude
+// Code keeps its worktrees in .claude/worktrees/): a folder with a real .git
+// entry where AI-DLC keeps none of its files, as `aidlcHas` answers.
+export function personsCheckout(path: string, aidlcHas: (path: string) => boolean): boolean {
+  return lstatSync(path).isDirectory() && hasRealGitEntry(path) && !aidlcHas(path);
+}
+
+// The git worktrees of the repository `dir` is in, as a test of a folder: its
+// .git file names a git folder whose commondir file names that repository's
+// common git folder. The repository is found from `dir` up, so a project in a
+// subfolder of its repository tells its worktrees apart too, and git runs
+// once, when a folder is first asked about. An unreadable .git pointer is no
+// worktree. `options` are the caller's, as for gitCommonDirOf.
+export function repositoryWorktrees(
+  dir: string,
+  options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
+): (path: string) => boolean {
+  let common: string | null | undefined;
+  return (path) => {
+    if (common === undefined) {
+      const repository = gitCommonDirOf(dir, options);
+      common = repository.ok && existsSync(repository.common) ? realpathSync(repository.common) : null;
+    }
+    const gitDir = common === null ? null : gitMetadataDirectory(path);
+    const own = gitDir === null ? null : gitCommonDirectory(gitDir);
+    return own !== null && own !== gitDir && own === common;
+  };
+}
+
 // Parse .gitmodules (ini-like) into submodule entries. Pure and exported for
 // direct unit testing. Line-oriented, tolerant: malformed content degrades to
 // whatever parses (total garbage yields []); it never throws. An entry with no
@@ -179,6 +216,14 @@ export function submodulePath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
 }
 
+// A path part named for a Windows device (CON, PRN, AUX, NUL, COM1 to COM9,
+// LPT1 to LPT9), bare or with an extension, as aux.c is. Git for Windows will
+// not check out a path that has one; on macOS and Linux it is an ordinary
+// name.
+export function isWindowsDeviceName(part: string): boolean {
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part);
+}
+
 // Whether `name` is a folder the project's .gitmodules lists.
 export function isProjectSubmodule(projectDir: string, name: string): boolean {
   let content: string;
@@ -196,4 +241,57 @@ export function isProjectSubmodule(projectDir: string, name: string): boolean {
 // remove-repo and the Unit source manifest's reader read this one rule.
 export function submoduleLeavesProjectRepo(projectDir: string, name: string): boolean {
   return hasRealGitEntry(projectDir) && isProjectSubmodule(projectDir, name);
+}
+
+// Whether git keeps `name` in this repo's git folder now (rev-parse --git-path).
+function gitPathExists(dir: string, name: string): boolean {
+  const path = git(dir, ["rev-parse", "--git-path", name])?.trim();
+  return path !== undefined && path !== "" && existsSync(resolve(dir, path));
+}
+
+// A rebase git stopped in a repo, waiting for the person.
+export function rebaseUnderWay(dir: string): boolean {
+  return ["rebase-merge", "rebase-apply"].some((name) => gitPathExists(dir, name));
+}
+
+// The git operation of theirs under way in a repo, in plain words with git's
+// own way to finish it and to put it aside; null when none is.
+export function gitOperationUnderWay(dir: string): { what: string; finish: string; abort: string } | null {
+  if (rebaseUnderWay(dir)) return { what: "a rebase", finish: "git rebase --continue", abort: "git rebase --abort" };
+  if (gitPathExists(dir, "MERGE_HEAD")) return { what: "a merge", finish: "git commit", abort: "git merge --abort" };
+  if (gitPathExists(dir, "CHERRY_PICK_HEAD")) return { what: "a cherry-pick", finish: "git cherry-pick --continue", abort: "git cherry-pick --abort" };
+  if (gitPathExists(dir, "REVERT_HEAD")) return { what: "a revert", finish: "git revert --continue", abort: "git revert --abort" };
+  return null;
+}
+
+// AI-DLC's record as a commit of it takes it: aidlc/, and a repos.json still at
+// the project root unless the person's .gitignore lists it (the share's rule).
+export function recordPaths(dir: string): string[] {
+  return git(dir, ["check-ignore", "-q", "--", "repos.json"]) === null ? ["aidlc/", "repos.json"] : ["aidlc/"];
+}
+
+// Why AI-DLC's record cannot be committed here now, or null when it can: the
+// one check `unit commit-record` and every offer of it read, so an offer is
+// never put that the commit would refuse. With `paths` (AI-DLC's own files
+// after an update, ownFilesToCommit) it is those, none under aidlc/, so a
+// Unit's build does not stop them.
+export type RecordCommitBlock =
+  | { why: "no-git" | "unit-build" | "detached" | "nothing" }
+  | { why: "under-way"; underWay: { what: string; finish: string; abort: string } };
+export function recordCommitBlock(dir: string, unitBuild: boolean, paths?: readonly string[]): RecordCommitBlock | null {
+  if (git(dir, ["rev-parse", "--git-dir"]) === null) return { why: "no-git" };
+  if (unitBuild && paths === undefined) return { why: "unit-build" };
+  const underWay = gitOperationUnderWay(dir);
+  if (underWay !== null) return { why: "under-way", underWay };
+  if (git(dir, ["symbolic-ref", "--quiet", "HEAD"]) === null) return { why: "detached" };
+  if (paths !== undefined) return paths.length > 0 ? null : { why: "nothing" };
+  const changed = recordChanged(dir);
+  return changed === null ? { why: "no-git" } : changed ? null : { why: "nothing" };
+}
+
+// Whether AI-DLC's record here (recordPaths) has anything git would commit;
+// null when git cannot say.
+export function recordChanged(dir: string): boolean | null {
+  const changed = git(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...recordPaths(dir)]);
+  return changed === null ? null : changed !== "";
 }
