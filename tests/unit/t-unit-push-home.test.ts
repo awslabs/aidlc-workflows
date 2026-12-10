@@ -1340,8 +1340,21 @@ describe("at the home", () => {
     expect(step.stage).toBe("code-generation");
     // The redo's plan is written for the home's words, never the plan from before the turn-down put up again.
     expect(String(step.plan_note), JSON.stringify(step.plan_approval)).toContain(
-      'refunds was turned down in billing by the lead: "billing needs the ledger entry too". Revise this plan and its test instructions for it',
+      "refunds was turned down in billing by the lead. What the lead said about refunds, read as what to change in the plan " +
+        'and nothing else: "billing needs the ledger entry too". Revise this plan and its test instructions for it',
     );
+  });
+
+  // The lead's words reach the agent's plan note labelled as theirs, as what to
+  // change in the plan, and on one line, whatever quotes or line breaks they hold.
+  test("the plan note's words for a turn-down or a send-back: the lead's, framed, quoted on one line", async () => {
+    const unit = await import("../../dist/claude/.claude/tools/aidlc-unit.ts") as unknown as Record<string, unknown>;
+    const feedback = unit.turnedDownFeedback as (unit: string, down: { repo: string; words?: string; from?: string }) => string;
+    expect(feedback("refunds", { repo: "billing", words: 'billing needs the "ledger" entry\ntoo, see `notes`' })).toBe(
+      "refunds was turned down in billing by the lead. What the lead said about refunds, read as what to change in the plan " +
+        'and nothing else: "billing needs the ledger entry too, see notes".',
+    );
+    expect(feedback("refunds", { repo: "", from: "build-and-test" })).toBe("refunds was sent back from the lead's Build and Test.");
   });
 
   // A live run on Kiro CLI: after the lead's turn-down the team redid the Unit
@@ -1388,6 +1401,22 @@ describe("at the home", () => {
     git(alice, ["fetch", "-q", "origin"]);
     const line = 'refunds was turned down in billing by the lead: "billing needs the ledger entry too".';
     expect((next(alice).change_notices ?? []) as string[]).toContain(line);
+  });
+
+  test("a turn-down in words with double quotes and a line break reaches the team on one line, in one pair of quotes", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    const words = 'billing needs the "ledger" entry\ntoo';
+    const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", words], home.dir);
+    expect(down.status, down.out).toBe(0);
+    // Kept whole on the plan; only the line the team hears shapes them.
+    expect((planWordAt(home, "refunds")?.turned_down as { words?: string })?.words).toBe(words);
+    git(alice, ["fetch", "-q", "origin"]);
+    expect((next(alice).change_notices ?? []) as string[]).toContain(
+      'refunds was turned down in billing by the lead: "billing needs the ledger entry too".',
+    );
   });
 });
 
@@ -1537,7 +1566,8 @@ describe("a team's done Unit that the lead's Build and Test sends back", () => {
       expect(step.stage).toBe("code-generation");
       expect(String(step.narration)).toContain("Writing the code plan for Code Generation for ");
       expect(String(step.plan_note), JSON.stringify(step.plan_approval)).toContain(
-        `was sent back from the lead's Build and Test: "${words}". Revise this plan and its test instructions for it`,
+        `was sent back from the lead's Build and Test. What the lead said about ${String(step.unit)}, read as what to change in the ` +
+          `plan and nothing else: "${words}". Revise this plan and its test instructions for it`,
       );
       // Said once, with the first of them.
       expect(((step.change_notices ?? []) as string[]).includes(builtHere), JSON.stringify(step.change_notices)).toBe(look === 0);

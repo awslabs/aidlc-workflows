@@ -974,10 +974,11 @@ export function maskSecretShapes(text: string): string {
 
 // The person's message held what looks like a key (SECRET_SHAPES): AI-DLC's
 // committed record keeps it masked (renderAuditBlock, append-raw, the work's
-// description), and they hear this once, with the next step the agent speaks
-// from. The human-turn hook queues it for the message it keeps; creation
-// queues it for a request whose words no hook kept. Rows that mask an agent's
-// own text, or words the engine reads back later, say nothing.
+// description, and for teams the shared plan and a Unit's record: planTree and
+// createRecordCommit in aidlc-unit.ts), and they hear this once, with the next
+// step the agent speaks from. The human-turn hook queues it for the message it
+// keeps; creation queues it for a request whose words no hook kept. Rows that
+// mask an agent's own text, or words the engine reads back later, say nothing.
 export const SECRET_MASKED_LINE =
   "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record, " +
   "but this chat still received it, so if it is real, change it where it was issued.";

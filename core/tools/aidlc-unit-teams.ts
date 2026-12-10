@@ -512,7 +512,12 @@ const isRecordPath = (value: unknown): boolean =>
   value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.trim() === part && !part.endsWith("."));
 
 // One line of text: a value that goes into a state field or a message.
-const isLine = (value: unknown): value is string => isString(value) && !/[\r\n]/.test(value);
+export const isLine = (value: unknown): value is string => isString(value) && !/[\r\n]/.test(value);
+// A person's name in a Unit's record (who took it, pushed it, proposed a
+// change): one line of at most 100 characters, room for a person's real name.
+// A record is written by anyone who can push to its repository, and its names
+// are said in the lines the agent speaks from.
+export const isRecordName = (value: unknown): value is string => isLine(value) && value.length <= 100;
 const isRepo = (value: unknown): value is string => isString(value) && isValidRepoName(value);
 const isUnit = (value: unknown): value is string => isString(value) && validateUnitName(value) === null;
 const isStage = (value: unknown): value is string => isString(value) && /^[a-z0-9][a-z0-9-]*$/.test(value);

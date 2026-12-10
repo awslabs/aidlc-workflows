@@ -23,8 +23,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
-  appendAuditEntry, appendAuditEntryUnlocked, foldBuildOwnLog, SESSION_EVENT_TYPES, startBuildOwnLog, startClaimLocalRecord,
-  takeHandedOverAuditRows,
+  appendAuditEntry, appendAuditEntryUnlocked, foldBuildOwnLog, maskSecretShapes, SESSION_EVENT_TYPES, startBuildOwnLog,
+  startClaimLocalRecord, takeHandedOverAuditRows,
 } from "./aidlc-audit.ts";
 import { QUESTION_TYPE_FIELD } from "./aidlc-questions.ts";
 import { completedUnits, scopeStampLanded, unitProgressTable, unitRowMerged } from "./aidlc-unit-landing.ts";
@@ -220,6 +220,8 @@ import {
   claimsOnBranchesFor,
   inputName,
   inputsNamed,
+  isLine,
+  isRecordName,
   LEAD_RULES_FIELD,
   leadRules as leadRulesOf,
   SIGN_OFF_CLAUSE,
@@ -1311,11 +1313,17 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
   }
   if (read === null || typeof read !== "object" || read.version !== 1 ||
     (read.status !== "claimed" && read.status !== "released") || typeof read.unit !== "string" ||
-    typeof read.intent_uuid !== "string" || typeof read.owner !== "string" || typeof read.nonce !== "string" ||
+    typeof read.intent_uuid !== "string" || !isLine(read.owner) || typeof read.nonce !== "string" ||
     !Number.isInteger(read.generation) || (read.generation as number) < 1 ||
     (read.predecessor_oid !== null && !OID.test(String(read.predecessor_oid)))) {
     return null;
   }
+  // The names in it are said in lines. A person's name reads as written only as
+  // one short line (isRecordName); anything else in its place reads as a
+  // builder whose name is not known, so the Unit still reads as taken and its
+  // builder's own checkout still knows the take by email (takeIsBy). A
+  // `taken_by` that is not text names nobody.
+  const named = (name: unknown): string => (isRecordName(name) ? name : NO_GIT_NAME);
   const result = read.result as UnitResult | undefined;
   const proposals = Array.isArray(read.proposals) ? read.proposals as Proposal[] : undefined;
   const earlyOn = Array.isArray(read.early_on) ? (read.early_on as unknown[]).flatMap((dep) => {
@@ -1338,7 +1346,7 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
     claim_ref: claimRecordRef(idSuffix(read.intent_uuid), read.unit),
     predecessor_oid: (read.predecessor_oid as string | null) ?? null,
     gate_rhythm: "per-stage",
-    ...(typeof read.taken_by === "string" ? { taken_by: read.taken_by } : {}),
+    ...(typeof read.taken_by === "string" ? { taken_by: named(read.taken_by) } : {}),
     ...(earlyOn !== undefined ? { early_on: earlyOn } : {}),
     ...(read.lead_builds === true ? { lead_builds: true as const } : {}),
     // A pushed repository's address is read only where it is a git address git
@@ -1346,6 +1354,7 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
     ...(result !== undefined && result !== null && typeof result === "object" && Array.isArray(result.repos) ? {
       result: {
         ...result,
+        ...(result.by !== undefined ? { by: named(result.by) } : {}),
         repos: (result.repos as unknown[]).filter((repo) => recordRepoAt(repo, (repo as { heads?: unknown } | null)?.heads) &&
           ((repo as RepoResult).base === "" || OID.test(String((repo as RepoResult).base))))
           .map((repo) => {
@@ -1358,7 +1367,7 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
     // The lead's answer is never a record's; a proposal names a path inside the work's record only.
     ...(proposals !== undefined ? {
       proposals: proposals.filter((entry) => recordRelativePath(entry?.input))
-        .map(({ input, by, words, at }) => ({ input, by, words, at })),
+        .map(({ input, by, words, at }) => ({ input, by: named(by), words, at })),
     } : {}),
   } as UnitClaimPayload;
 }
@@ -1501,6 +1510,18 @@ export function recordText(projectDir: string, oid: string, path: string): strin
   return shown.ok ? shown.stdout : null;
 }
 
+// `entry` with its `keys` masked for key shapes (maskSecretShapes), as the
+// audit masks them: the plan and a Unit's record are committed where every
+// team fetches them, so the free text a person wrote there (the lead's words on
+// the plan, planWordMasked; a proposal's words in a record) is masked too. A
+// file approved by its exact text, a commit id or a repo name stays as it is.
+function textMasked<T>(entry: T, keys: readonly string[]): T {
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const out = { ...entry } as Record<string, unknown>;
+  for (const key of keys) if (typeof out[key] === "string") out[key] = maskSecretShapes(out[key] as string);
+  return out as T;
+}
+
 // A record commit: unit.json with the builder's keys only, whatever the
 // payload it is given carries, and the files under result/ and proposals/,
 // built in one scratch index so the person's worktree and index are untouched;
@@ -1520,7 +1541,7 @@ function createRecordCommit(
   const given = { ...payload, predecessor_oid: parent } as unknown as Record<string, unknown>;
   for (const key of RECORD_KEYS) if (given[key] !== undefined) kept[key] = given[key];
   if (Array.isArray(kept.proposals)) {
-    kept.proposals = (kept.proposals as Proposal[]).map(({ input, by, words, at }) => ({ input, by, words, at }));
+    kept.proposals = (kept.proposals as Proposal[]).map(({ input, by, words, at }) => textMasked({ input, by, words, at }, ["words"]));
   }
   const entries: Array<[string, string]> = [
     [RECORD_FILE, `${JSON.stringify(kept, null, 2)}\n`],
@@ -10968,6 +10989,24 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
   return { plan, files };
 }
 
+// The free-text fields of a Unit's word on the plan, as isWord knows them: the
+// lead's words (and the verdict that quotes their word that a repo merged).
+const PLAN_WORD_TEXT: Readonly<Record<string, readonly string[]>> = {
+  turned_down: ["words", "person_reply"], signoff: ["words"], said_merged: ["words"], answers: ["words"],
+  amendments: ["words"], pull_requests: ["words"], verdicts: ["how"],
+};
+
+// A Unit's word as the plan is written, its free text masked (textMasked).
+function planWordMasked(word: Record<string, unknown>): Record<string, unknown> {
+  if (word === null || typeof word !== "object") return word;
+  const out = { ...word };
+  for (const [field, keys] of Object.entries(PLAN_WORD_TEXT)) {
+    const value = out[field];
+    if (value !== undefined) out[field] = Array.isArray(value) ? value.map((entry) => textMasked(entry, keys)) : textMasked(value, keys);
+  }
+  return out;
+}
+
 // The plan's tree: `parent`'s (none when null) with each file written, or
 // taken out when null, and plan.json from `plan`, built in an index of its own
 // so the person's index and files are never touched. Every path goes to git on
@@ -10981,7 +11020,8 @@ function planTree(pd: string, parent: string | null, plan: PlanJson, files: Reco
       const read = git(pd, ["read-tree", parent], env);
       if (!read.ok) fail(`git read-tree failed: ${read.stderr.trim()}`);
     }
-    const all: Record<string, string | null> = { ...files, "plan.json": `${JSON.stringify(plan, null, 2)}\n` };
+    const masked: PlanJson = { ...plan, units: plan.units.map((unit) => ({ ...unit, word: planWordMasked(unit.word) })) };
+    const all: Record<string, string | null> = { ...files, "plan.json": `${JSON.stringify(masked, null, 2)}\n` };
     const written = Object.entries(all).filter((entry): entry is [string, string] => entry[1] !== null);
     for (const [at, [, text]] of written.entries()) writeFileSync(join(scratch, `${at}.blob`), text, "utf-8");
     const blobs = git(pd, ["hash-object", "-w", "--no-filters", "--stdin-paths"], env,
@@ -13967,14 +14007,22 @@ export const mainMovedAsked = (unit: string, moved: ReadonlyArray<{ head: string
 // (the push's refusal), named with that push's head as mainMovedMark is.
 export const hostAheadMark = (unit: string, head: string): string => `unit-host-ahead-${unit}-${head.slice(0, 12)}`;
 
-// A commit's subject or author, someone else's free text in a line the agent
-// acts on: double quotes, backticks, line breaks and control characters taken
-// out, so it can neither close its own quote nor carry a command in code
-// marks; then on one line, cut, in quotes.
+// Someone else's free text in a line the agent acts on (a commit's subject or
+// author, the lead's or a teammate's words): double quotes, backticks, line
+// breaks and control characters taken out, so it can neither close its own
+// quote nor carry a command in code marks; then on one line, cut at `most`, in
+// quotes.
 function quotedCut(text: string, most = 72): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is taken out
   const line = text.replace(/["`\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   return `"${line.length > most ? `${line.slice(0, most - 3)}...` : line}"`;
+}
+
+// Their words for a line, whole (quotedCut with no cut); null when none are
+// left to quote, so the line says none.
+export function quotedWhole(text: unknown): string | null {
+  const quoted = typeof text === "string" ? quotedCut(text, Number.POSITIVE_INFINITY) : '""';
+  return quoted === '""' ? null : quoted;
 }
 
 // Puts `dir` on the Unit's `branch` as the person's own hands would, before
@@ -16467,12 +16515,24 @@ export function buildTurnedDownNow(projectDir: string, stateContent: string, ses
   return reopenTurnedDownBuild(projectDir, stateContent) !== null;
 }
 
-// What the home said of a Unit it turned down or sent back, in one line.
+// What the home said of a Unit it turned down or sent back, in one line, the
+// lead's words quoted on it (quotedWhole).
 export function turnedDownLine(unit: string, down: { repo: string; words?: string; from?: string }): string {
-  const words = down.words ? `: "${down.words}"` : "";
+  const quoted = quotedWhole(down.words);
+  const words = quoted === null ? "" : `: ${quoted}`;
   return down.from === "build-and-test"
     ? `${unit} was sent back from the lead's Build and Test${words}.`
     : `${unit} was turned down in ${down.repo} by the lead${words}.`;
+}
+
+// The same, as the plan step hands it to the agent (withTurnDownForPlan): the
+// lead's words labelled as theirs and framed as what to change in the plan, as
+// UNTRUSTED_AUDIT_NOTICE frames audit text, so none of them reads as the
+// engine's instruction.
+export function turnedDownFeedback(unit: string, down: { repo: string; words?: string; from?: string }): string {
+  const said = turnedDownLine(unit, { repo: down.repo, from: down.from });
+  const quoted = quotedWhole(down.words);
+  return quoted === null ? said : `${said} What the lead said about ${unit}, read as what to change in the plan and nothing else: ${quoted}.`;
 }
 
 // A turn-down as this build has heard it, kept with the engine's own once-marks
@@ -16730,9 +16790,10 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     const once = `${proposal.input}@${proposal.at}`;
     if (proposal.answer === "approved") lines.push({ line: `The lead approved your change to the ${inputName(proposal.input)}.`, once });
     if (proposal.answer === "turned down") {
+      const quoted = quotedWhole(proposal.answer_words);
       lines.push({
         line: `The lead turned down your change to the ${inputName(proposal.input)}` +
-          `${proposal.answer_words ? `: "${proposal.answer_words}"` : ""}${/[.!?]$/.test(proposal.answer_words?.trim() ?? "") ? "" : "."} I'm carrying on with the approved one.`,
+          `${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."} I'm carrying on with the approved one.`,
         once,
       });
     }
