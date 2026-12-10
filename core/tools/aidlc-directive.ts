@@ -874,7 +874,8 @@ export interface UnitTurnedDownAskDirective extends AskDirectiveBase {
   choices: AskChoice[];
 }
 
-// The work selected was set up with a newer AI-DLC than this build reads, on an
+// The work selected was set up with a newer AI-DLC than this build reads, or the
+// project's AI-DLC files were set up by a newer release, on an
 // install that updates itself: update and carry on, or not now. Each choice is
 // one complete command; neither has an id on the record.
 export interface AiDlcUpdateAskDirective extends AskDirectiveBase {

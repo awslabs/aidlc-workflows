@@ -1,4 +1,4 @@
-// covers: function:newerWorkOffer, function:takeUpdateAnswer, function:updateAnswerStep, function:newerStateStep, function:newerStateRelease, function:newerWorkInstall, function:refuseNewerWork, function:newerWorkGoingBackLine
+// covers: function:newerWorkOffer, function:takeUpdateAnswer, function:updateAnswerStep, function:newerStateStep, function:newerStateRelease, function:newerWorkInstall, function:refuseNewerWork, function:newerWorkGoingBackLine, function:newerSetUpOf
 //
 // Work a newer AI-DLC wrote (a State Version above the one this build reads):
 // on a native install the person meets one question, never a dead end. Yes
@@ -6,7 +6,9 @@
 // carries on with what the person typed, kept under the question's id; Not now
 // says one line. Nothing is written under a record this build cannot read. A
 // copy, a pinned project and a package manager's install hear their own step.
-// The claim and release commands never act on such work.
+// The claim and release commands never act on such work. A project whose
+// AI-DLC files a newer release set up meets the same question at the one step
+// such a release's skill brings: a flag this build does not take, on its own.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -16,10 +18,12 @@ import { basename, dirname, join, relative } from "node:path";
 import {
   cleanupTestProject,
   createOrchestrationTestProject,
+  FIXTURES_DIR,
   REPO_ROOT,
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { renderTestingContract, resolveTestingPosture } from "../../dist-release/claude/.claude/tools/aidlc-testing-posture.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { cleanupTeamBuild, cloneOf, git, HOME_RECORD, homeState, makeHome, run as teamRun, sharePlan, STATE } from "../harness/team-build.ts";
@@ -371,6 +375,255 @@ describe("work a newer AI-DLC wrote, in a teammate's clone with nothing selected
     expect(claim.out).toContain(`${OFFER}${VERSION}. To carry on: \`aidlc update\`, then \`aidlc config --harness claude --yes\` in this project.`);
     expect(readdirSync(join(clone, "aidlc", "spaces")).some((space) => existsSync(join(clone, "aidlc", "spaces", space, "intents")) &&
       readdirSync(join(clone, "aidlc", "spaces", space, "intents")).some((name) => name.endsWith("-refunds")))).toBe(false);
+  });
+});
+
+// A project whose AI-DLC files a newer release set up, with no record a newer
+// AI-DLC wrote: that release's skill sends a flag this build does not take, on
+// its own, and on a native install the person meets the update question in
+// place of the print that tells the agent to try again with their words. A line
+// with their words, and every other step, gets its usual answer.
+describe("a project a newer AI-DLC set up: a step this build does not know", () => {
+  const SET_UP = (() => {
+    const [major, minor] = String(VERSION).split(".").map(Number);
+    return `${major}.${minor + 1}.0`;
+  })();
+  const ASK = `This project was set up with a newer AI-DLC, ${SET_UP}, and this computer has ${VERSION}. ` +
+    "Want me to update AI-DLC now and carry on?";
+  const untaken = (named: string) =>
+    `\`next\` does not take \`${named}\`. If it is your own argument, run \`aidlc engine orchestrate next\` again with ` +
+    "only the person's words. If it is part of what the person asked for, run `aidlc engine orchestrate next` again " +
+    "with `--` before their words, word for word, which keeps every token of theirs. If they meant a setting, run " +
+    "`aidlc engine orchestrate next` again with the flag `next` takes and their words. If you cannot tell, ask them " +
+    "once in plain words.";
+
+  // The stamp a release writes into the harness folder it sets up (scripts/package.ts), which is all the
+  // project's own release is read from.
+  function stamp(proj: string, release: string, harnessDir = ".claude", distribution = "claude"): void {
+    const dir = join(proj, harnessDir, "tools", "data");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "aidlc-stamp.json"),
+      `${JSON.stringify({ schemaVersion: 1, frameworkVersion: release, distribution, harnessDir }, null, 2)}\n`);
+  }
+  function setUpBy(release = SET_UP): string {
+    const proj = createOrchestrationTestProject();
+    projects.push(proj);
+    stamp(proj, release);
+    return proj;
+  }
+
+  test("a flag this build does not take, on its own, is the update question in the project's words", () => {
+    for (const args of [["next", "--take-from"], ["next", "--take-from", "shop"]]) {
+      const { step } = run(NATIVE, setUpBy(), args);
+      expect(step.kind, `${args.join(" ")}: ${JSON.stringify(step)}`).toBe("ask");
+      expect(step.ask_type).toBe("ai-dlc-update");
+      expect(step.question).toBe(ASK);
+      const [yes, notNow] = step.choices ?? [];
+      expect(yes?.label).toBe("Update and carry on");
+      expect(notNow?.label).toBe("Not now");
+      expect(yes?.command).toMatch(/^aidlc engine orchestrate next --update-ai-dlc now --request [0-9a-f]{8}$/);
+      expect(notNow?.command).toMatch(/^aidlc engine orchestrate next --update-ai-dlc later --request [0-9a-f]{8}$/);
+    }
+  });
+
+  test("its yes hands out the update, the project's refresh and the carry-on, never the question again", () => {
+    const proj = setUpBy();
+    const asked = run(NATIVE, proj, ["next", "--take-from"]).step;
+    expect(asked.kind, JSON.stringify(asked)).toBe("ask");
+    const yes = answerArgs(asked.choices?.[0]?.command);
+    const { step } = run(NATIVE, proj, ["next", ...yes]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    const message = step.message ?? "";
+    const update = message.indexOf("`aidlc update`");
+    const refresh = message.indexOf("`aidlc config --harness claude --yes`");
+    const carry = message.indexOf(`\`aidlc engine orchestrate next --update-ai-dlc done --request ${yes.at(-1)}\``);
+    expect(update, message).toBeGreaterThan(-1);
+    expect(refresh).toBeGreaterThan(update);
+    expect(carry).toBeGreaterThan(refresh);
+  });
+
+  test("after an update that left this build in place, the carry-on says so once and never asks again", () => {
+    const proj = setUpBy();
+    const asked = run(NATIVE, proj, ["next", "--take-from"]).step;
+    expect(asked.kind, JSON.stringify(asked)).toBe("ask");
+    const yes = answerArgs(asked.choices?.[0]?.command);
+    const { step } = run(NATIVE, proj, ["next", "--update-ai-dlc", "done", ...yes.slice(2)]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toBe(
+      `Tell the person in one line: ${JSON.stringify(
+        `AI-DLC is still ${VERSION} on this computer, and this project was set up with a newer one, ${SET_UP}, so ` +
+          "I can't carry on here yet. Once `aidlc update` brings that release to this computer, ask me again and " +
+          "I'll carry on.",
+      )} Then stop.`,
+    );
+    expect(JSON.stringify(step)).not.toContain("Carrying on with your earlier request");
+  });
+
+  test("once the project's files are this build's, the carry-on runs what was kept, once", () => {
+    const proj = setUpBy();
+    const chat = childEnv({ CLAUDE_CODE_SESSION_ID: randomUUID(), CLAUDE_PID: String(process.pid) });
+    const asked = run(NATIVE, proj, ["next", "--take-from"], chat).step;
+    expect(asked.kind, JSON.stringify(asked)).toBe("ask");
+    const yes = answerArgs(asked.choices?.[0]?.command);
+    // The update stands in: the release now running set the project's files up.
+    stamp(proj, String(VERSION));
+    const carried = run(NATIVE, proj, ["next", "--update-ai-dlc", "done", ...yes.slice(2)], chat).step;
+    expect(carried.kind, JSON.stringify(carried)).toBe("print");
+    expect(carried.message).toBe(untaken("--take-from"));
+    const again = run(NATIVE, proj, ["next", "--update-ai-dlc", "done", ...yes.slice(2)], chat).step;
+    expect(again.message ?? "").toContain("already used once");
+  });
+
+  test("an unattended run hears the step, never a question nobody is there to answer, and keeps nothing", () => {
+    const proj = setUpBy();
+    const { step } = run(NATIVE, proj, ["next", "--take-from"], childEnv({ AIDLC_UNATTENDED: "1" }));
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toBe(`Tell the person in one line: ${JSON.stringify(
+      `This project was set up with a newer AI-DLC, ${SET_UP}, and this computer has ${VERSION}. To carry on: ` +
+        "`aidlc update`, then `aidlc config --harness claude --yes` in this project.",
+    )} Then stop.`);
+    expect(existsSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "restarts"))).toBe(false);
+  });
+
+  // Homebrew owns an install only on macOS and Linux, where its path is absolute as written.
+  test.skipIf(process.platform === "win32")("a package manager's install hears the manager's own upgrade", () => {
+    const { step } = run(NATIVE, setUpBy(), ["next", "--take-from"], childEnv({ AIDLC_COMPILED_EXECUTABLE: "/opt/homebrew/bin/aidlc" }));
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain(
+      `This project was set up with a newer AI-DLC, ${SET_UP}, and this computer has ${VERSION} from Homebrew. ` +
+        "To carry on: brew upgrade aidlc, then `aidlc config --harness claude --yes` in this project.",
+    );
+  });
+
+  test("with Claude Code's and Codex's files, the newer folder of the harness this runs in asks", () => {
+    const proj = setUpBy();
+    stamp(proj, String(VERSION), ".codex", "codex");
+    const { step } = run(NATIVE, proj, ["next", "--take-from"]);
+    expect(step.kind, JSON.stringify(step)).toBe("ask");
+    expect(step.question).toBe(ASK);
+  });
+
+  test("a newer folder of another harness beside this one's asks nothing", () => {
+    const proj = setUpBy(String(VERSION));
+    stamp(proj, SET_UP, ".codex", "codex");
+    const { step } = run(NATIVE, proj, ["next", "--take-from"]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toBe(untaken("--take-from"));
+  });
+
+  test("a harness folder whose stamp cannot be read gets the usual print", () => {
+    const proj = setUpBy();
+    writeFileSync(join(proj, ".claude", "tools", "data", "aidlc-stamp.json"), "{ not json\n");
+    const { step } = run(NATIVE, proj, ["next", "--take-from"]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toBe(untaken("--take-from"));
+  });
+
+  test("the same flag in a project this build set up gets its usual print, every word", () => {
+    const { step } = run(NATIVE, setUpBy(String(VERSION)), ["next", "--take-from"]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toBe(untaken("--take-from"));
+  });
+
+  test("a copy installed by hand and a pinned project get the usual print", () => {
+    const copied = run(COPY, setUpBy(), ["next", "--take-from"]).step;
+    expect(copied.kind, JSON.stringify(copied)).toBe("print");
+    expect(copied.ask_type).toBeUndefined();
+    expect(copied.message ?? "").toStartWith("`next` does not take `--take-from`. If it is your own argument");
+    const pinned = setUpBy();
+    writeFileSync(join(pinned, ".aidlc-version"), `${VERSION}\n`);
+    const { step } = run(NATIVE, pinned, ["next", "--take-from"]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toBe(untaken("--take-from"));
+  });
+
+  test("a flag-shaped word in the person's own sentence keeps the usual print", () => {
+    const { step } = run(NATIVE, setUpBy(), ["next", "which", "parts", "--take-from"]);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.ask_type).toBeUndefined();
+    expect(step.message ?? "").toStartWith("`next` does not take `--take-from");
+    expect(step.message ?? "").toContain("If it is your own argument");
+  });
+
+  test("never at every entry: a plain next, a flag next takes, a reading step and a report ask nothing", () => {
+    const proj = setUpBy();
+    for (const args of [
+      ["next"],
+      ["next", "--units"],
+      ["next", "--review", "sideways"],
+      ["report", "--stage", "domain-design", "--result", "approved"],
+    ]) {
+      const { step } = run(NATIVE, proj, args);
+      expect(step.ask_type, `${args.join(" ")}: ${JSON.stringify(step).slice(0, 400)}`).not.toBe("ai-dlc-update");
+      expect(JSON.stringify(step)).not.toContain("This project was set up with a newer AI-DLC");
+    }
+  });
+
+  test("a newer record beside newer files is asked about as the record", () => {
+    const proj = project();
+    stamp(proj, SET_UP);
+    const { step } = run(NATIVE, proj, ["next", "--", "add a login page"]);
+    expect(step.kind, JSON.stringify(step)).toBe("ask");
+    expect(step.question).toBe(`${OFFER}${VERSION}. Want me to update AI-DLC now and carry on?`);
+    const yes = run(NATIVE, proj, ["next", ...answerArgs(step.choices?.[0]?.command)]).step;
+    expect(yes.kind, JSON.stringify(yes)).toBe("print");
+    expect(yes.message ?? "").toContain("The person chose to update AI-DLC and carry on.");
+  });
+
+  test("a yes once nothing here is newer runs what was kept", () => {
+    const proj = project();
+    const chat = childEnv({ CLAUDE_CODE_SESSION_ID: randomUUID(), CLAUDE_PID: String(process.pid) });
+    const asked = run(NATIVE, proj, ["next", "--", "add a login page"], chat).step;
+    expect(asked.kind, JSON.stringify(asked)).toBe("ask");
+    // The record reads here now, and no harness folder says a newer release set the project up.
+    writeFileSync(seededStateFile(proj), stateWithVersion("9"), "utf-8");
+    const carried = run(NATIVE, proj, ["next", ...answerArgs(asked.choices?.[0]?.command)], chat).step;
+    expect(carried.message ?? "").not.toContain("The person chose to update AI-DLC");
+    expect(carried.narration).toBe("Carrying on with your earlier request.");
+  });
+
+  // A one-step bug fix at Code Generation, its plan written and not yet
+  // approved, in a project a newer release set up (t-flags-next-does-not-take's
+  // own fixture, run here on the native install's tools).
+  function planQuestionProject(): string {
+    const proj = setUpBy();
+    const state = readFileSync(join(FIXTURES_DIR, "state-mid-inception.md"), "utf-8")
+      .replace("- **Change Control**: strict (from scope bugfix)", "- **Guard Policy**: strict (set by you)")
+      .replace("- **Summary Confirmation**: on (from scope bugfix)", "- **Summary Confirmation**: off (from scope bugfix)")
+      .replace("- **Learnings**: on (from scope bugfix)", "- **Learnings**: off (from scope bugfix)")
+      .replace("- [-] requirements-analysis ", "- [x] requirements-analysis ")
+      .replace("- [ ] code-generation ", "- [-] code-generation ")
+      .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: code-generation")
+      .replace(/^- \*\*Lifecycle Phase\*\*:.*$/m, "- **Lifecycle Phase**: CONSTRUCTION")
+      .replace("- **Inception**: Active", "- **Inception**: Verified")
+      .replace("- **Construction**: Pending", "- **Construction**: Active");
+    writeFileSync(seededStateFile(proj), state, "utf-8");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "todo.ts"), "export const todo = (title: string) => title;\n", "utf-8");
+    const requirements = join(seededRecordDir(proj), "inception", "requirements-analysis");
+    mkdirSync(requirements, { recursive: true });
+    writeFileSync(join(requirements, "requirements.md"), "# Requirements\n\n- FR-1: a blank title is refused.\n", "utf-8");
+    const dir = join(seededRecordDir(proj), "construction", "code-generation");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "code-generation-plan.md"),
+      "# Code Generation Plan\n\n## Summary\n\n- Builds: the blank-title fix\n- Touches: src/todo.ts\n" +
+        "- Tests: 1 regression test\n\n## Steps\n\n- [ ] Step 1: add a failing test for a blank title in `src/todo.test.ts`\n" +
+        "- [ ] Step 2: refuse a blank title in `src/todo.ts`\n\n" + renderTestingContract(resolveTestingPosture(proj)), "utf-8");
+    writeFileSync(join(dir, "unit-test-instructions.md"), "# Unit Test Instructions\n\nRun `bun test src/todo.test.ts`.\n", "utf-8");
+    return proj;
+  }
+
+  test("with the plan question open, a flag-shaped word in the person's own sentence keeps every reading", () => {
+    const proj = planQuestionProject();
+    // One chat asks and answers, as the question is kept for the chat it was put in.
+    const chat = childEnv({ AIDLC_SESSION_OVERRIDE: randomUUID(), CLAUDE_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" });
+    const open = run(NATIVE, proj, ["next"], chat).step;
+    expect(open.ask_type, JSON.stringify(open).slice(0, 400)).toBe("plan-approval");
+    const { step } = run(NATIVE, proj, ["next", "approve", "it", "--plan-aprroval", "off"], chat);
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.ask_type).toBeUndefined();
+    expect(step.message ?? "").toContain("It may be the person's answer to the open Plan Approval question");
+    expect(step.message ?? "").toContain("`--plan-aprroval off`");
   });
 });
 
