@@ -971,7 +971,11 @@ the cursors remain the write-through fallback. The engine passes its resolved
 identity to child tools through `AIDLC_SESSION_OVERRIDE`, which is also the
 headless automation seam when set on the harness process.
 
-SessionStart retires each visited PID's previous session with a record whose
+The entries have one writer, `writeSessionPidAncestry`: SessionStart calls it,
+and on Cursor and Copilot so does the hook before each of the agent's shell
+commands, for the chat that command belongs to, unless the nearest entry
+already names that chat (its `unlessNamed` option), so a window with one chat gets no
+write there. Each write retires each visited PID's previous session with a record whose
 `sessionId` is null until its identity is verified. POSIX writes that barrier
 before lookup. Windows first checks the parent edge: a verified newer or
 equal-time parent is rejected without changing its PID record, including during
@@ -980,7 +984,7 @@ and stops; it does not publish an unverified session. A failed or timed-out
 refresh therefore
 cannot restore the previous session when process inspection recovers; explicit
 payload identity, environment identity, and the shared-cursor fallback still
-apply. A later successful SessionStart replaces the null record.
+apply. A later successful write replaces the null record.
 
 Beside an entry, `aidlc/.aidlc-engine/sessions/pids/<pid>.release-check` records that a
 pinned project's release passed its whole-release check in that session
@@ -1006,14 +1010,16 @@ negative cache retain their existing behavior. Linux reads `/proc` for each hop;
 reads the whole process table (pid, parent, `lstart`) with one `ps` call per walk and
 every hop from it, and the recorded start times
 are the strings a per-pid lookup prints. One process reuses that table for up to a
-second (the negative cache's window); a SessionStart write clears it. The limit
+second (the negative cache's window); a write of the entries clears it. The limit
 is the same on every OS and only bounds a walk that cannot finish (a `ps` that
 never answers): a walk ends as soon as it has its answer, a few milliseconds on
 an idle machine, and on a busy one it finishes instead of losing the chat.
 
 Multiple Kiro IDE chats
 and opencode sessions can still share one process; process ancestry cannot
-distinguish those conversations. AI-DLC's opencode plugin gives each shell
+distinguish those conversations. The chats of one Cursor or VS Code window share
+one too, and are told apart by the write above while one chat's agent runs
+commands at a time. AI-DLC's opencode plugin gives each shell
 command its chat as `AIDLC_SESSION_OVERRIDE` (opencode's `shell.env` hook), and
 forwards a file write's audit and sensors and the to-do list sync with the chat's
 session id. Spawned tools with unavailable or ambiguous

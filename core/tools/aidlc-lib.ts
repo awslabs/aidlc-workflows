@@ -7314,7 +7314,12 @@ export function writeSessionPidAncestry(
   // Narrow reader seam for deterministic Windows edge/publication fixtures.
   // Production uses native identity; the POSIX path does not consult this reader.
   readWindowsIdentity = windowsSessionProcessIdentity,
+  // `unlessNamed`: the hook before each of the agent's shell commands writes
+  // unless the nearest entry already names that chat, so a window with one chat
+  // gets no write, and no null entry in the way of a command reading it.
+  options: { unlessNamed?: boolean } = {},
 ): void {
+  if (options.unlessNamed === true && resolveSessionIdFromAncestry(projectDir) === sessionId) return;
   sessionAncestryCache.delete(projectDir);
   clearSessionProcessTable();
   if (validSessionId(sessionId) === null) return;

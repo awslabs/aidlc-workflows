@@ -1908,6 +1908,57 @@ describe("t165 intent delete", () => {
     expect(snapshot(recordPath(a))).toEqual(files);
   });
 
+  // The pick that cannot be found among the messages the step names (it came in
+  // another chat of the same window): the question comes back with the line
+  // that says so at its head, from the command the step names.
+  const NOT_FOUND = "I could not find your answer in this chat, so nothing was deleted and here is the question again. " +
+    "If picking Delete it brings it back again, keep a way back first, where the question below shows one, and then " +
+    "ask me again; or type `";
+  const NOT_FOUND_END = "engine intent delete first-spike --yes` yourself in a terminal outside your AI tool.\n\n";
+
+  test("a Delete it that is none of the messages named asks again, said at the head of the question, and deletes nothing", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { question: string; choices: { command?: string }[] };
+    const shown = (ask.choices[0].command ?? "").split(" ").at(-1) as string;
+    // A line of theirs in this chat sent after the question, which is not their pick; their pick was kept in another chat.
+    said("Could you tidy up the old spike work?");
+    said("Delete it", "t165-delete-other-chat");
+    const step = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown], proj, inChat()).stdout.trim()) as { kind: string; message?: string };
+    expect(step.kind).toBe("print");
+    expect(step.message ?? "").toMatch(/ Otherwise: .*Show them the question again: run `[^`]*next intent delete first-spike --asked-again` and act on their pick\.$/);
+    // That command, and the same with the token the question showed: the question again, led by the line.
+    for (const args of [["--asked-again"], ["--expect-shown", shown, "--asked-again"]]) {
+      const again = JSON.parse(next(["intent", "delete", a, ...args], proj, inChat()).stdout.trim()) as
+        { kind: string; question?: string; choices?: { command?: string }[] };
+      expect(again.kind, args.join(" ")).toBe("ask");
+      expect(again.question ?? "", args.join(" ")).toStartWith(NOT_FOUND);
+      expect(again.question ?? "", args.join(" ")).toEndWith(`${NOT_FOUND_END}${ask.question}`);
+      // Its Delete it comes back bound to what it shows, as the first one does.
+      expect(again.choices?.[0].command ?? "").toEndWith(`next intent delete first-spike --expect-shown ${shown}`);
+    }
+    expect(snapshot(recordPath(a))).toEqual(files);
+    // A fact changed since the question was shown: that line leads instead, and the line above is not said.
+    writeFileSync(join(recordPath(a), "draft.md"), "never committed, and longer now\n");
+    const changed = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown, "--asked-again"], proj, inChat()).stdout.trim()) as
+      { kind: string; question?: string };
+    expect(changed.kind).toBe("ask");
+    expect(changed.question ?? "").toStartWith(
+      "Nothing was deleted: `first-spike` changed since you were asked (`draft.md` changed), so I checked it again.\n\nNothing is deleted yet: ",
+    );
+    expect(changed.question ?? "").not.toContain(NOT_FOUND);
+    expect(existsSync(recordPath(a))).toBe(true);
+  });
+
+  test("asked again with nothing to ask, the delete runs as it would without the flag", () => {
+    const { a, b } = createTwo();
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    const step = entryStep(["intent", "delete", a, "--asked-again"], inChat());
+    expect(step.kind).toBe("print");
+    expect(step.message ?? "").toMatch(runStep(a));
+    expect(rowOf(b)).toBeDefined();
+  });
+
   test("a message that is not on record is no yes", () => {
     const { a, files } = setAsideWithUnsaved();
     const refused = util(["intent", "delete", a, "--yes", "--message", "0badc0de"], proj, inChat());

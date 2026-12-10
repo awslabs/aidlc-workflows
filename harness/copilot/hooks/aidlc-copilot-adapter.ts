@@ -137,6 +137,7 @@ import {
   stateFilePath,
   stateFilePathForSelection,
   validSessionId,
+  writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
 import { appendCoordinationStoodAside, appendSubagentPromptUnmatched } from "../tools/aidlc-audit.ts";
 import { patchTargets } from "./review-freeze-command.ts";
@@ -2386,6 +2387,19 @@ export async function run(
       // Shell calls run the state-transition guard first, then reviewer-scope.
       // Either block converts to the deny JSON (difference #4).
       if (toolName === "Bash") {
+        // The chats of one VS Code window share its processes, and an AI-DLC
+        // command finds its chat by the nearest of them on record, which the
+        // chat-start hook writes. A shell call is the last moment Copilot
+        // names the chat the command belongs to, so a chat's call puts it there
+        // unless the record already names it; a CLI helper's own session and a
+        // per-call id are no chat to put.
+        if (coreSessionId && !inSubagentSession()) {
+          try {
+            writeSessionPidAncestry(projectDir, coreSessionId, undefined, { unlessNamed: true });
+          } catch {
+            // The record stays as it was; the call goes on either way.
+          }
+        }
         // Layer 3: a call under `.aidlc/bin/` is the launcher alone, from the
         // project folder, the shipped file, outside a Windows terminal, naming
         // a route; anything else is refused before any dialog with the plain

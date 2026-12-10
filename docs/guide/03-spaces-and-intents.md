@@ -299,7 +299,11 @@ Session identity follows one order:
    Claude Code's own record of that chat (`sessions/<pid>.json` in its config
    folder) is still there. Kiro CLI puts no pid in the shell, so its id stands
    on its own, as Codex's does. Other harnesses name no chat there.
-4. The nearest live PID ancestry entry.
+4. The nearest live PID ancestry entry. A chat writes these when it starts; on
+   Cursor and Copilot the hook before each of the agent's shell commands also
+   writes them for that command's chat unless they already name it, so two chats
+   in one window each act on their own work while one of them runs commands at a
+   time.
 5. No session identity.
 
 Every id found this way, and every hook payload's session id, passes through one
@@ -358,7 +362,9 @@ creation times, and parent PIDs identify the owning session within the same
 2-second / 64-ancestor limit as Linux and macOS. Reused PID generations and unverified ancestry do not
 select a session.
 Shared-process harnesses still cannot distinguish chats that use one process,
-including Kiro IDE multi-chat. In multi-session opencode the shell commands carry
+including Kiro IDE multi-chat. Cursor and Copilot tell them apart as item 4
+says; while two chats' agents run commands at the same time, a command can still
+read as the other chat. In multi-session opencode the shell commands carry
 their chat (item 2), and so do a file write's audit row and sensors and the to-do
 list sync. Children of payload-bearing hooks follow
 the payload session; tools without that parent still fall back to the shared

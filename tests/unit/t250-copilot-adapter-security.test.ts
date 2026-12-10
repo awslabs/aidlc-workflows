@@ -177,7 +177,8 @@ export function enterHookWorkflow(projectDir: string, sessionId?: unknown) {
 }
 export function hookStandsOutside(): boolean { return false; }
 export function recordHookDrop(): void {}
-export function recordPreWorkflowHeartbeat(): void {}\n`;
+export function recordPreWorkflowHeartbeat(): void {}
+export function writeSessionPidAncestry(): void {}\n`;
 
 interface Scratch {
   projectRoot: string;
