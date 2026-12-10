@@ -3836,7 +3836,7 @@ are replaced successfully remain under the ignored
 `.aidlc-workspace-sync-txn-*` folder left by a run that was cut off is ignored
 too and can be deleted. The tool clones
 repos declared in `repos.json` but missing on disk into the folder each one's
-`path` gives (yours from `aidlc/repos.local.json` when you set one; a clone into a
+`path` gives, and names that folder as it clones (yours from `aidlc/repos.local.json` when you set one; a clone into a
 path outside the workspace is staged beside that folder, so another drive works,
 and a `.aidlc-workspace-sync-clone-<repo>-*` staging folder there that could not be
 removed, or that a cut-off run left, is named once in one line and left for you to
@@ -3847,7 +3847,8 @@ plus its two own folder patterns), and writes an `aidlc.code-workspace` VSCode
 multi-root file listing the root plus each repo's folder. A repo with no `url`
 to clone it from is left as it is, with one line on how to add its `url` (exit
 `2`; an `org` in `repos.json` is read and ignored), and a line of `repos.local.json` that is not read is said
-once. In a Copilot project that file also carries VS Code's agent request cap,
+once. A repo that `repos.json` puts inside a folder whose name starts with a dot, or at a place that is not on
+this computer, is not cloned either, with one line saying why (exit `2`). In a Copilot project that file also carries VS Code's agent request cap,
 `"settings": { "chat.agent.maxRequests": 200 }`, added once to a file with no
 settings yet; the keys and values already in its settings are kept (the file
 is rewritten, so comments in it are not). A declared

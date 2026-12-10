@@ -639,7 +639,8 @@ export {
 // imports loadScopeMapping/loadStageGraph from this file). Type-only
 // imports are erased at runtime so they don't create the cycle.
 import { claudeSettingsHookTargets, readRootIntegrations, withoutBom } from "./aidlc-distribution.ts";
-import { clonedRepoListing, mappedRepoDir, readWorkspaceRepos, repoNotThereLine, REPOS_FILE, rootReposManifestIsAidlcs } from "./aidlc-workspace-manifest.ts";
+import { clonedRepoListing, readWorkspaceRepos, repoDir, repoNotThereLine, REPOS_FILE, rootReposManifestIsAidlcs } from "./aidlc-workspace-manifest.ts";
+export { repoDir } from "./aidlc-workspace-manifest.ts";
 import type { subgraphForScope as SubgraphForScope } from "./aidlc-graph.ts";
 import type * as SwarmCheckpoints from "./aidlc-swarm-checkpoints.ts";
 import type { ConstructionEvidence } from "./aidlc-construction-checkpoints.ts";
@@ -21025,10 +21026,7 @@ export function legacyParkedRefPrefix(slug: string): string {
 // repos.json gives them a `path`: beside the workspace, elsewhere on disk, or the
 // workspace folder itself. An intent records the repos it touches in its
 // intents.json row (`repos`); construction targets a specific one with
-// `--repo <name>`.
-//
-// repoDir resolves the on-disk dir for a repo name; it does NOT validate that the
-// dir exists or is a git repo (the caller does, where the git op runs).
+// `--repo <name>`. repoDir (aidlc-workspace-manifest.ts) resolves a repo's folder.
 
 // The shape of a name the engine coins itself (folderRepoName): letters,
 // digits, ".", "_" and "-", starting with a letter or digit. A repo folder's own
@@ -21037,15 +21035,6 @@ export const REPO_NAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export function isValidRepoName(name: string): boolean {
   return repoNameProblem(name) === null;
-}
-
-// Where a repo's checkout lives: the one resolver. The `path` repos.json (or
-// one person's repos.local.json) gives it, against the workspace ("." is the
-// workspace itself); else the immediate child `<workspace>/<name>`.
-// A path written on Windows ("..\\billing") reads the same on every platform.
-export function repoDir(projectDir: string, repoName: string): string {
-  const mapped = readWorkspaceRepos(projectDir).entries.get(repoName)?.path;
-  return mapped === undefined ? join(projectDir, repoName) : mappedRepoDir(projectDir, mapped);
 }
 
 // The repo is the workspace folder itself (repos.json gives it `"path": "."`).

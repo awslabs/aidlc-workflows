@@ -679,8 +679,9 @@ describe("at the home", () => {
     git(home.dir, ["worktree", "add", "-q", "-b", "lead-worktree", tree, "main"]);
     expect(run(UTILITY, ["intent", "switch", HOME_RECORD], tree).status).toBe(0);
     const offers = (next(tree).offers ?? []) as Array<{ question: string }>;
+    const at = (name: string): string => join(tree, name).replaceAll("\\", "/");
     expect(offers.map((offer) => offer.question)).toContain(
-      "checkout-api is not at checkout-api in this workspace yet; billing is not at billing in this workspace yet. Do you want me to " +
+      `checkout-api is not at ${at("checkout-api")} yet; billing is not at ${at("billing")} yet. Do you want me to ` +
         "clone them there? If you already have one somewhere else on this computer, tell me where instead.",
     );
   });
