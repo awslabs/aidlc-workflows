@@ -20,11 +20,14 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -39,6 +42,7 @@ import {
   removeWorkspaceRecord,
   seedStateFile,
   seededStateFile,
+  toPortablePath,
 } from "../harness/fixtures.ts";
 import {
   activeIntent,
@@ -1719,6 +1723,237 @@ describe("t165 intent delete", () => {
     expect(step.message ?? "").not.toMatch(runStep(a));
     expect(rowOf(a)).toEqual(row);
     expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  // A link standing in place of the work's own folder, or of a folder above it.
+  // The project sits three folders down inside the case's own temp folder and
+  // every link leads to a folder the case made there, so even a link that
+  // climbs out of the project lands in a folder of this case's.
+  describe("a link in place of the work's folder", () => {
+    let root: string;
+    let above: string;
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    const linkedLine = (name: string): string =>
+      `Deleted \`${name}\`. Its folder in this project was only a link to another folder, so I removed just the link and did not touch that other folder or anything in it.\n`;
+    // The refusal reaches the output as JSON, where a Windows path separator is escaped.
+    const heldLink = JSON.stringify(
+      `${["aidlc", "spaces"].join(sep)} holds a link, so AI-DLC changed nothing there. Replace the link with a real folder or file, then run this again.`,
+    ).slice(1, -1);
+    beforeEach(() => {
+      root = proj;
+      above = join(root, "l1", "l2", "l3");
+      mkdirSync(join(above, "project"), { recursive: true });
+      // The empty workspace the file's own setup made, moved down with the project.
+      renameSync(join(root, "aidlc"), join(above, "project", "aidlc"));
+      proj = toPortablePath(join(above, "project"));
+    });
+    afterEach(() => {
+      proj = root;
+    });
+    // A folder of the case's own beside the project, holding one file.
+    function madeBeside(name: string): string {
+      const dir = join(above, name);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "theirs.txt"), "the person's own file\n");
+      return dir;
+    }
+    const untouched = (dir: string): void => {
+      expect(readdirSync(dir)).toEqual(["theirs.txt"]);
+      expect(readFileSync(join(dir, "theirs.txt"), "utf-8")).toBe("the person's own file\n");
+    };
+    // The link must lead into the case's own folder before anything runs.
+    function linkTo(target: string, at: string, text: string = target): void {
+      symlinkSync(text, at, kind);
+      expect(realpathSync(at)).toBe(realpathSync(target));
+    }
+    // The work's own folder moved aside, still inside the case's temp folder.
+    function moveAside(dir: string): void {
+      mkdirSync(join(above, "moved-aside"), { recursive: true });
+      renameSync(recordPath(dir), join(above, "moved-aside", dir));
+    }
+    const entryThere = (path: string): boolean => {
+      try {
+        lstatSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    test("a work folder that is a link to a folder outside the project: only the link goes, its target stays", () => {
+      const { a, b } = createTwo();
+      expect(util(["intent-create", "--scope", "poc", "--label", "third spike"]).status).toBe(0);
+      const c = activeIntent(proj) as string;
+      for (const dir of [a, b, c]) expect(util(["intent", "archive", dir]).status).toBe(0);
+      // b keeps its row beside a deletion on record; c has the deletion alone.
+      const rowB = rowOf(b);
+      expect(rowB).toBeDefined();
+      for (const dir of [b, c]) expect(util(["intent", "delete", dir, "--yes"]).status).toBe(0);
+      writeIntentRegistry(proj, [...readIntentRegistry(proj), rowB as NonNullable<typeof rowB>]);
+      const kept = { [a]: madeBeside("kept-a"), [b]: madeBeside("kept-b"), [c]: madeBeside("kept-c") };
+      moveAside(a);
+      for (const dir of [a, b, c]) linkTo(kept[dir], recordPath(dir));
+      const names = { [a]: "first-spike", [b]: "second-feature", [c]: "third-spike" };
+      for (const dir of [a, b, c]) {
+        const deleted = util(["intent", "delete", dir]);
+        expect(deleted.status, deleted.out).toBe(0);
+        expect(deleted.stdout).toBe(linkedLine(names[dir]));
+        untouched(kept[dir]);
+        expect(entryThere(recordPath(dir))).toBe(false);
+        expect(rowOf(dir)).toBeUndefined();
+      }
+    });
+
+    // A junction always holds a full path, so this one is Linux and macOS only.
+    test.skipIf(process.platform === "win32")("the same with a relative link target", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const kept = madeBeside("kept-outside");
+      moveAside(a);
+      // From the list's folder, four levels up is the project and five the folder it sits in.
+      linkTo(kept, recordPath(a), join("..", "..", "..", "..", "..", "kept-outside"));
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(linkedLine("first-spike"));
+      untouched(kept);
+      expect(entryThere(recordPath(a))).toBe(false);
+      expect(rowOf(a)).toBeUndefined();
+    });
+
+    test("a work folder that is a link to another work's folder leaves that work whole", () => {
+      const { a, b } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      moveAside(a);
+      linkTo(recordPath(b), recordPath(a));
+      commitAll("work so far");
+      const step = entryStep(["intent", "delete", a]);
+      expect(step.kind).toBe("print");
+      expect(step.message ?? "").toMatch(runStep(a));
+      const otherRow = rowOf(b);
+      const otherFiles = snapshot(recordPath(b));
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(linkedLine("first-spike"));
+      expect(entryThere(recordPath(a))).toBe(false);
+      expect(rowOf(a)).toBeUndefined();
+      expect(rowOf(b)).toEqual(otherRow);
+      expect(snapshot(recordPath(b))).toEqual(otherFiles);
+    });
+
+    test("work whose folder is a link is not asked to be set aside first", () => {
+      const { a, b } = createTwo();
+      // Still in the list: setting it aside would write into the folder the link leads to.
+      moveAside(a);
+      linkTo(recordPath(b), recordPath(a));
+      const otherRow = rowOf(b);
+      const otherFiles = snapshot(recordPath(b));
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(linkedLine("first-spike"));
+      expect(entryThere(recordPath(a))).toBe(false);
+      expect(rowOf(a)).toBeUndefined();
+      expect(rowOf(b)).toEqual(otherRow);
+      expect(snapshot(recordPath(b))).toEqual(otherFiles);
+    });
+
+    test("a link whose target is gone goes with the row", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      // Its folder committed, then a link committed in its place: no way back is offered for a link.
+      commitAll("work so far");
+      const gone = join(above, "gone");
+      mkdirSync(gone);
+      moveAside(a);
+      linkTo(gone, recordPath(a));
+      rmdirSync(gone);
+      commitAll("a link in its place");
+      const deleted = util(["intent", "delete", a]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(linkedLine("first-spike"));
+      expect(entryThere(recordPath(a))).toBe(false);
+      expect(rowOf(a)).toBeUndefined();
+    });
+
+    test("a space folder that is a link deletes nothing through it", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      const space = join(proj, "aidlc", "spaces", "default");
+      const elsewhere = join(above, "elsewhere");
+      mkdirSync(elsewhere);
+      renameSync(space, join(elsewhere, "default"));
+      linkTo(join(elsewhere, "default"), space);
+      const work = join(elsewhere, "default", "intents", a);
+      const files = snapshot(work);
+      const refused = util(["intent", "delete", a, "--yes"]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).toContain(heldLink);
+      expect(snapshot(work)).toEqual(files);
+      expect(rowOf(a)).toBeDefined();
+    });
+
+    test("an intents folder that is a link keeps what a stopped delete left there", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      expect(util(["intent", "delete", a, "--yes"]).status).toBe(0);
+      // A folder of the work's without its state file: what a delete stopped part way leaves.
+      mkdirSync(recordPath(a));
+      writeFileSync(join(recordPath(a), "notes.md"), "left by a stopped delete\n");
+      const intents = intentsDir(proj);
+      const elsewhere = join(above, "elsewhere");
+      mkdirSync(elsewhere);
+      renameSync(intents, join(elsewhere, "intents"));
+      linkTo(join(elsewhere, "intents"), intents);
+      const refused = util(["intent", "delete", a]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).toContain(heldLink);
+      expect(readFileSync(join(elsewhere, "intents", a, "notes.md"), "utf-8")).toBe("left by a stopped delete\n");
+    });
+
+    test("a link to a folder whose row is kept inside it takes no row from there", () => {
+      const { b } = createTwo();
+      expect(util(["intent", "archive", b]).status).toBe(0);
+      // The second work keeps its row in its own folder, as a Unit's build does.
+      const rowB = rowOf(b) as NonNullable<ReturnType<typeof rowOf>>;
+      keepIntentEntryInRecord(proj, rowB);
+      writeIntentRegistry(proj, readIntentRegistry(proj));
+      // How often the space's own audit names that work: a deletion recorded under its id adds to it.
+      const spaceAudit = join(intentsDir(proj), "audit");
+      const namings = (): number =>
+        (existsSync(spaceAudit) ? readdirSync(spaceAudit) : [])
+          .filter((n) => n.endsWith(".md"))
+          .reduce((sum, n) => sum + readFileSync(join(spaceAudit, n), "utf-8").split(rowB.uuid).length - 1, 0);
+      const linked = "260101-linked-build";
+      linkTo(recordPath(b), recordPath(linked));
+      const otherFiles = snapshot(recordPath(b));
+      const before = namings();
+      const deleted = util(["intent", "delete", linked, "--yes"]);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(linkedLine("linked-build"));
+      expect(entryThere(recordPath(linked))).toBe(false);
+      expect(snapshot(recordPath(b))).toEqual(otherFiles);
+      expect(namings()).toBe(before);
+    });
+
+    test("a file in place of the work's folder goes with the row, and the way back names the commit that has its files", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      const full = git("rev-parse", "HEAD").stdout.trim();
+      moveAside(a);
+      // How git for Windows checks out a committed link: a file holding the link's text.
+      writeFileSync(recordPath(a), "../elsewhere");
+      commitAll("a link in its place");
+      const deleted = util(["intent", "delete", a], proj, TERMINAL);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(
+        "`first-spike` was already gone from this project, so only its place in your list was left; that is gone now too.\n" +
+          `The commit \`${full.slice(0, 7)}\` still has it, as it was when that commit was made. To bring it back, run ` +
+          `\`git checkout ${full} -- aidlc/spaces/default/intents/${a}\` in a terminal in your project folder, and ` +
+          "`/aidlc intent unarchive first-spike` puts it back in your list.\n",
+      );
+      expect(entryThere(recordPath(a))).toBe(false);
+      expect(rowOf(a)).toBeUndefined();
+    });
   });
 
   describe("what the person reads", () => {

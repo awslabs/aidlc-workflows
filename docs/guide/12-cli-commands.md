@@ -431,6 +431,12 @@ the revived intent with `/aidlc intent <name>` when you want to continue it.
 - Its files and its place in your list go, with the code its Bolts were
   building. A restored copy of that code stays. Documents you added for that
   work alone stay in your project.
+- If the work's folder in your project is only a link to another folder, its
+  place in your list goes and the link is removed; that other folder and
+  everything in it are not touched.
+- If one of the folders AI-DLC keeps your work in (`aidlc`, `spaces`, the
+  space's folder or `intents`) is itself a link, nothing is deleted, and you are
+  told where to find the link so you can replace it with a real folder.
 - It asks one question first when deleting it would lose work you could still
   save in git, when git has none of it or cannot be checked, when a Bolt holds
   code no branch of yours has, when the team's plan cannot be marked closed, or
