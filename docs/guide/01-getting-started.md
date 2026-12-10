@@ -374,7 +374,7 @@ $ git status --short
 | `.claude/` | Claude Code's AI-DLC files: the `/aidlc` skill, agents, stages, hooks, tools, and `settings.json` (hooks, permissions, the welcome message) | Yes |
 | `aidlc/` | AI-DLC's records: `aidlc/spaces/default/memory/` holds the rules (the framework's defaults, and your team's and project's own), and each piece of work gets its record here | Yes |
 | `.gitignore` | AI-DLC's own marked block, added to yours if you had one | Yes |
-| `.gitattributes` | AI-DLC's own marked block, added at the top of yours if you had one: it marks each piece of work's record under `aidlc/spaces/*/intents/` as generated, so pull and merge requests show it folded and the code open; a line of yours below it wins | Yes |
+| `.gitattributes` | AI-DLC's own marked block, added at the top of yours if you had one: pull and merge requests show the documents of each piece of work under `aidlc/spaces/*/intents/` folded (one click opens them) and leave open, with the code, its audit trail, the list of work and where each piece stands, so a reviewer reads what was approved and decided; a line of yours below it wins | Yes |
 | `.mcp.json` | The MCP servers, when you chose them | Yes |
 | `aidlc.settings.json` | The model preset | Yes |
 | `aidlc.settings.local.json`, `.claude/settings.local.json` | Your own choices (here, the status line) | No, git-ignored |

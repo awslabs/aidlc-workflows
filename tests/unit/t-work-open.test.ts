@@ -243,7 +243,12 @@ describe("the person's files", () => {
     return { proj, setup: untrackedRoots(proj) };
   }
   const SHARED = [{ path: ".gitattributes", policy: "managed-block" }, { path: ".gitignore", policy: "managed-block" }];
-  const GITATTRIBUTES = "# BEGIN AI-DLC:gitattributes\naidlc/spaces/*/intents/** linguist-generated gitlab-generated\n# END AI-DLC:gitattributes\n";
+  const GITATTRIBUTES = "# BEGIN AI-DLC:gitattributes\naidlc/spaces/*/intents/** linguist-generated gitlab-generated\n" +
+    "aidlc/spaces/*/intents/audit/** -linguist-generated -gitlab-generated\n" +
+    "aidlc/spaces/*/intents/*/audit/** -linguist-generated -gitlab-generated\n" +
+    "aidlc/spaces/*/intents/intents.json -linguist-generated -gitlab-generated\n" +
+    "aidlc/spaces/*/intents/*/aidlc-intent.json -linguist-generated -gitlab-generated\n" +
+    "aidlc/spaces/*/intents/*/aidlc-state.md -linguist-generated -gitlab-generated\n# END AI-DLC:gitattributes\n";
 
   test("a file AI-DLC shares with the person that the release they updated to sets up is not theirs while it holds only AI-DLC's marked part", () => {
     // .aidlc is where Copilot and opencode keep their tools.

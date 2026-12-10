@@ -369,7 +369,9 @@ describe("t157 seeded workspace shell + re-rooted .gitignore (SEED)", () => {
     });
     expect(shippedAttributes.length, "AI-DLC's .gitattributes part ships somewhere").toBeGreaterThan(0);
     for (const file of shippedAttributes) {
-      expect(readFileSync(file, "utf-8"), file).not.toMatch(/\bmerge(=|\s|$)/m);
+      // Git skips a comment line, which sets nothing; the part's own comment may say "merge requests".
+      const attributeLines = readFileSync(file, "utf-8").split(/\r?\n/).filter((line) => !line.trim().startsWith("#"));
+      expect(attributeLines.join("\n"), file).not.toMatch(/\bmerge(=|\s|$)/m);
     }
   });
 

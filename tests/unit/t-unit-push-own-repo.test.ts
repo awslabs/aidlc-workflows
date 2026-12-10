@@ -3472,7 +3472,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(workToCommit(alice).paths).not.toContain(".gitattributes");
   });
 
-  test("with the part on main, every path of the work's record in the Unit's request reads as generated, the rules and the code do not", () => {
+  test("with the part on main, the Unit's request shows the build's documents folded and its audit trail, its row and its state file open, the rules and the code as they are", () => {
     const home = oneRepoTeams();
     configured(home.dir, "codex");
     git(home.dir, ["add", "--", ".gitattributes"]);
@@ -3491,9 +3491,16 @@ describe("a Unit on the workspace's own repository", () => {
     expect(read.status, `git check-attr: ${read.stderr}`).toBe(0);
     const checked = read.stdout.split("\n").filter(Boolean);
     const work = changed.filter((path) => /^aidlc\/spaces\/[^/]+\/intents\//.test(path));
-    expect(work.length).toBeGreaterThan(0);
+    // What a reviewer reads in full: the audit trail, the list of work, a build's row and the file that says where a
+    // piece of work stands; the rest of the work, its documents, folds.
+    const open = (path: string): boolean =>
+      /^aidlc\/spaces\/[^/]+\/intents\/(?:[^/]+\/)?audit\//.test(path) ||
+      /^aidlc\/spaces\/[^/]+\/intents\/intents\.json$/.test(path) ||
+      /^aidlc\/spaces\/[^/]+\/intents\/[^/]+\/(?:aidlc-intent\.json|aidlc-state\.md)$/.test(path);
+    expect(work.filter(open).length, work.join("\n")).toBeGreaterThan(0);
+    expect(work.filter((path) => !open(path)).length, work.join("\n")).toBeGreaterThan(0);
     for (const path of changed) {
-      const value = work.includes(path) ? "set" : "unspecified";
+      const value = !work.includes(path) ? "unspecified" : open(path) ? "unset" : "set";
       expect(checked).toContain(`${path}: linguist-generated: ${value}`);
       expect(checked).toContain(`${path}: gitlab-generated: ${value}`);
     }
