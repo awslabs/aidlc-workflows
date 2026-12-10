@@ -8,6 +8,7 @@
 
 import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
+import { waveSettlesUnit } from "./aidlc-construction-checkpoints.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { CHANGE_NOTICES_NOTE, otherWorkNote, reviewRequestNote, reviewVerdictNote } from "./aidlc-directive.ts";
 import {
@@ -169,7 +170,6 @@ import {
   unitMajorLifecycleMode,
   isAutonomousSwarmStage,
   unitOpenCheckpoints,
-  waveEligible,
   loadStageGraphAll,
   isNonAnswer,
   ANSWER_MODE_LABELS,
@@ -4210,9 +4210,7 @@ export function reviewVerdictStep(
   const oneOff = request.personAsked || request.recovery;
   if (flags.single === "true" || reviewClass === null) return null;
   if (unit !== undefined && context.autonomousCandidate && context.attempt.boltStarted) return null;
-  if (unit !== undefined && waveEligible(node) && getField(state, "Construction Iteration")?.trim() !== "unit-major") {
-    return null;
-  }
+  if (unit !== undefined && waveSettlesUnit(pd, state, node, unit, getField(state, "Scope") ?? "")) return null;
   if (reviewClass === "none" && !oneOff) return null;
   if (node.phase === "initialization") return null;
   const box = stageBox(state, flags.stage);

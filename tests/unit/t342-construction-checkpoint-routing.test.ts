@@ -4578,3 +4578,77 @@ describe("t342 status names the Unit's step and a typed switch says where the wo
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
+
+describe("t342 after the walking skeleton's approval, a later Unit's verdict names its step", () => {
+  // Stage by stage with the Units built in parallel, the skeleton's first Unit
+  // is walked alone and records serial receipts, so the stage's later Units are
+  // walked one by one after its approval: each verdict names the step after it,
+  // as one Unit at a time does. A stage whose Units settle in a wave names none.
+  const NO_FURTHER_PASS = /^No further review pass follows: run `[^`]*orchestrate next` and follow the step it returns/;
+
+  function logTool(p: string, args: string[]) {
+    const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc-log.ts"), ...args, "--project-dir", p], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: process.env,
+    });
+    return { status: result.status, out: `${result.stdout}${result.stderr}`, last: result.stdout.trim().split(/\r?\n/).at(-1) ?? "" };
+  }
+
+  // One READY review of the Unit's stage through the logger; what the verdict printed.
+  function reviewed(p: string, slug: string, unit: string): Record<string, unknown> {
+    const reviewer = findStageBySlug(slug)!.reviewer!;
+    const args = ["review", "--stage", slug, "--reviewer", reviewer, "--unit", unit, "--iteration", "1"];
+    const requested = logTool(p, args);
+    expect(requested.status, requested.out).toBe(0);
+    const { reviewFile } = JSON.parse(requested.last) as { reviewFile: string };
+    mkdirSync(dirname(join(p, reviewFile)), { recursive: true });
+    writeFileSync(join(p, reviewFile), `**Verdict:** READY\n**Reviewer:** ${reviewer}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`);
+    const recorded = logTool(p, [...args, "--verdict", "READY"]);
+    expect(recorded.status, recorded.out).toBe(0);
+    return JSON.parse(recorded.last) as Record<string, unknown>;
+  }
+
+  // The skeleton's first Unit built through every stage and reviewed, with the
+  // receipts its walk records: serial ones, or a wave's.
+  function skeletonBuilt(p: string, receipts: "serial" | "wave") {
+    for (const slug of stages) {
+      cover(p, "alpha", [slug], false);
+      reviewed(p, slug, "alpha");
+      if (receipts === "wave") {
+        cover(p, "alpha", [slug]);
+        continue;
+      }
+      const floor = latestMainWorkflowStageRunFloorForProject(p, slug, true, "alpha");
+      appendAuditEntry("UNIT_STARTED", { Stage: slug, Unit: "alpha", "Run floor": floor }, p);
+      appendAuditEntry("UNIT_COMPLETED", { Stage: slug, Unit: "alpha", "Run floor": floor }, p);
+    }
+  }
+
+  function approvedSkeleton(receipts: "serial" | "wave") {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm", scope: "classic" });
+    writeFileSync(seededStateFile(p), readFileSync(seededStateFile(p), "utf-8")
+      .replace("- **Review Override**: none", "- **Review Override**: advisory"));
+    skeletonBuilt(p, receipts);
+    expect(next(p).construction_checkpoint?.kind).toBe("skeleton");
+    approve(p, "alpha", "skeleton");
+    return p;
+  }
+
+  test("a later Unit walked one by one: the step after its last verdict names next", () => {
+    const p = approvedSkeleton("serial");
+    const following = next(p) as ReturnType<typeof next> & { wave?: unknown };
+    expect(following).toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "beta" });
+    expect(following.wave).toBeUndefined();
+    cover(p, "beta", ["functional-design"], false);
+    expect(String(reviewed(p, "functional-design", "beta").agent_note)).toMatch(NO_FURTHER_PASS);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a later Unit in a wave: the verdict names no serial step", () => {
+    const p = approvedSkeleton("wave");
+    // The wave's own step: its batch, or beta's questions asked before a builder takes it.
+    const following = next(p) as ReturnType<typeof next> & { wave?: unknown; questions_only?: boolean };
+    expect(following).toMatchObject({ stage: "functional-design", unit: "beta" });
+    expect(following.wave !== undefined || following.questions_only === true, JSON.stringify(following)).toBe(true);
+    cover(p, "beta", ["functional-design"], false);
+    expect(reviewed(p, "functional-design", "beta").agent_note).toBeUndefined();
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});

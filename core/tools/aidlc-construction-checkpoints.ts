@@ -18,8 +18,13 @@ import { aidlcEngineCommand, aidlcToolInvocation } from "./aidlc-runtime-paths.t
 import { APPROVAL_GATE_CHOICES } from "./aidlc-reply-reader.ts";
 import {
   activeIntentUuid,
+  approvedConstructionUnits,
   attemptEventDefinitelyBefore,
   constructionSkeletonOn,
+  currentUnitLifecycleMode,
+  isTeamUnitOwnership,
+  usesStageLevelPerUnitArtifacts,
+  waveEligible,
   auditBlockField,
   authorizedVerificationCommand,
   markPersonLinesHeard,
@@ -401,6 +406,50 @@ export function checkpointPolicyEnabled(stateContent: string): boolean {
 // and a team Unit's gate (verifyTeamUnitGateEvidence) both read it here.
 export function unitReceiptsRequired(stateContent: string | null, inUse: boolean): boolean {
   return inUse || (stateContent !== null && checkpointPolicyEnabled(stateContent));
+}
+
+// The walking skeleton's first Unit while the walk takes it through its stages
+// alone (checkpoints on, solo work, the skeleton on, Units with their own
+// documents, the first DAG Unit not yet approved): its stages are walked one
+// after another whatever the iteration, so no wave owns it. Null otherwise.
+// The route (emitForSlug) and the steps that name a Unit's missing records
+// (waveSettlesUnit) read it here. Given another Unit, it answers before it
+// reads any checkpoint evidence.
+export function skeletonUnitWalkedAlone(
+  projectDir: string,
+  stateContent: string,
+  scope: string,
+  options: { unit?: string; evidence?: ConstructionEvidence } = {},
+): string | null {
+  if (!checkpointPolicyEnabled(stateContent) || isTeamUnitOwnership(stateContent)) return null;
+  if (!constructionSkeletonOn(stateContent) || usesStageLevelPerUnitArtifacts(scope, stateContent)) return null;
+  const dag = options.evidence?.dag ?? resolveBoltDag(projectDir);
+  if (dag.state !== "ok" || dag.units.length === 0) return null;
+  const first = dag.batches.flat()[0];
+  if (first === undefined || (options.unit !== undefined && options.unit !== first)) return null;
+  return approvedConstructionUnits(projectDir, stateContent, options.evidence).has(first) ? null : first;
+}
+
+// Whether a wave settles this Unit of this stage, so no serial step is named
+// for it: the stage can run as a wave on a stage-by-stage walk, and either the
+// stage holds wave receipts (a wave or mixed ledger, left to the wave's own way)
+// or none of its Units has a record yet and this is not the skeleton's Unit the
+// walk takes alone. A Unit walked one by one (a serial ledger: an open Unit is
+// one) is not a wave's. The verdict's step (reviewVerdictStep) and the step
+// that names a Unit's missing receipts (unitReceiptOnlyStep) both read it here.
+export function waveSettlesUnit(
+  projectDir: string,
+  stateContent: string,
+  node: Parameters<typeof waveEligible>[0],
+  unit: string,
+  scope: string,
+  known: { mode?: ReturnType<typeof currentUnitLifecycleMode>; evidence?: ConstructionEvidence } = {},
+): boolean {
+  if (!waveEligible(node) || getField(stateContent, "Construction Iteration")?.trim() === "unit-major") return false;
+  const mode = known.mode ?? currentUnitLifecycleMode(projectDir, node.slug);
+  if (mode === "wave" || mode === "mixed") return true;
+  if (mode !== "none") return false;
+  return skeletonUnitWalkedAlone(projectDir, stateContent, scope, { unit, evidence: known.evidence }) === null;
 }
 
 function digest(value: unknown): string {
