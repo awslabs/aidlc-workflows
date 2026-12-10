@@ -75,6 +75,7 @@ import { ACTIVE_MEMORY_DIR, EARLIER_ACTIVE_MEMORY_DIR, isKiroRosterWorker, refre
 import { HOOK_PRE_DISPATCH_ENV } from "../tools/aidlc-locks.ts";
 import { leadRulesBrief, leadRulesBriefLine } from "../tools/aidlc-steering.ts";
 import { aidlcInvocation, bunLaunchFlags, typedHarnessName } from "../tools/aidlc-runtime-paths.ts";
+import { kiroUsageAtPrompt, kiroUsageAtSessionStart, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 // The agent-v1 hook's default max_output_size is 10 KiB, independently of
@@ -361,8 +362,8 @@ const childCwd = process.env.AIDLC_PROJECT_DIR ? projectDir : process.cwd();
 // --- verb-intercept: the deterministic terminal-command seam (userPromptSubmit) ---
 //
 // A `/aidlc` command that leads with a workspace navigation verb
-// (space/space-create/intent) or a read-only utility flag (--status/--doctor/
-// --help/--version) is TERMINAL — it maps 1:1 to an aidlc-utility.ts subcommand
+// (space/space-create/intent) or a read-only utility flag (--status/
+// --run-report/--doctor/--help/--version) is TERMINAL — it maps 1:1 to an aidlc-utility.ts subcommand
 // and carries no workflow work. Over an ACTIVE workflow the live conductor is
 // unreliable at honouring these: under accumulated session context it runs a
 // bare `next` and advances the active intent (verb dropped) or rolls into the
@@ -517,6 +518,9 @@ function shouldPreDispatchNext(args: string[], cwd: string): boolean {
 }
 
 if (target === "verb-intercept") {
+  // This engine keeps no messages.jsonl, so this folds nothing unless Kiro
+  // wrote one; credits written after the last Stop are booked before this turn.
+  kiroUsageAtPrompt(projectDir, kiro.session_id);
   // The whole turn's only job here is to deterministically handle a terminal
   // command; anything else falls through to the conductor untouched (exit 0, no
   // output → Kiro proceeds to the LLM normally). Advisory: any failure fails open.
@@ -1363,6 +1367,7 @@ function recordMessagesTypedWhileWorking(command: string): void {
   } catch { /* an unreadable record or runtime folder records nothing */ }
 }
 
+if (target === "continue-workflow") kiroUsageAtStop(projectDir, kiro.session_id);
 const fwd = buildForward();
 if (fwd === null) {
   return 0;
@@ -1394,6 +1399,8 @@ if (target === "session-start") {
       process.stdout.write(sanitizeHarnessPlainText(result.stdout));
     }
   }
+  // A chat Kiro stopped mid-turn runs no hook again; its last turn is booked here.
+  kiroUsageAtSessionStart(projectDir, kiro.session_id);
   return 0;
 }
 

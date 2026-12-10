@@ -193,6 +193,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { aidlcEngineCommand, aidlcInvocation, bunLaunchFlags, bunLaunchOptionWords, withoutBunLaunchOptions } from "../tools/aidlc-runtime-paths.ts";
 import { aidlcEntryWords } from "../tools/aidlc-reply-reader.ts";
 import { kiroChatRecordPaths, kiroDefaultAgentName } from "../tools/aidlc-kiro-chat-record.ts";
+import { kiroUsageAtPrompt, kiroUsageAtSessionStart, kiroUsageAtStop } from "../tools/aidlc-usage-kiro.ts";
 import { terminalDispatcherArgv } from "../tools/aidlc.ts";
 import { forgetRulesDelivered, kiroIdeTurnOpen, noteKiroIdeTurn } from "../tools/aidlc-rules-held.ts";
 import {
@@ -4087,6 +4088,10 @@ if (target === "continue-workflow") {
   // A message typed after the agent's last call that changed something, before
   // the Stop hook below judges the turn.
   recordMessagesTypedWhileWorking();
+  kiroUsageAtStop(projectDir, ide.sessionId);
+} else if (target === "record-human-turn") {
+  // Credits Kiro wrote after the last Stop are booked before this turn starts.
+  kiroUsageAtPrompt(projectDir, ide.sessionId);
 }
 const fwd = buildForward();
 if (fwd === null) {
@@ -4178,6 +4183,9 @@ if (
 // started before resumes, and so does one a SessionStart started before this
 // record existed: it left a binding, or on older releases only an intent stamp,
 // which the core hook follows only on resume.
+// Kiro IDE also starts a chat again when the person returns to it from another;
+// the catch-up below runs only at its first start.
+const chatStartsNow = target === "session-start" || (promptSessionStart !== "" && !sessionStarted(promptSessionStart));
 const sessionStartResult = promptSessionStart
   ? runCore("aidlc-session-start.ts", {
       hook_event_name: "SessionStart",
@@ -4211,6 +4219,9 @@ if (target === "record-human-turn" && result.code === 0 && (fwd.input.origin as 
 if (target === "session-start" && result.code === 0) {
   markSessionStarted(String(fwd.input.session_id ?? ""));
 }
+// A chat Kiro stopped mid-turn runs no hook again; its last turn is booked at
+// the next chat's start, SessionStart's or its first prompt's.
+if (chatStartsNow) kiroUsageAtSessionStart(projectDir, promptSessionStart || String(fwd.input.session_id ?? ""));
 
 if (target === "session-start" || target === "record-human-turn") {
   // Unwrap {"additionalContext": ...} → plain text on stdout (Kiro's context

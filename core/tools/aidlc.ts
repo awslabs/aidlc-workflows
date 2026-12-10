@@ -317,6 +317,19 @@ export const ROUTES: readonly Route[] = [
     all: ["status [args]"],
   },
   {
+    // `/aidlc --run-report`: rewrite the run report on demand. It writes only
+    // the derived report and the clone's usage share, never state or audit.
+    id: "run-report",
+    group: "run-report",
+    kind: "noun-map",
+    classification: "translation",
+    verbs: ["generate"],
+    tool: TOOLS.utility,
+    ...HIDDEN_ENGINE,
+    targets: { generate: "run-report" },
+    all: ["generate"],
+  },
+  {
     id: "top-recompose",
     group: "top",
     kind: "top-passthrough",
@@ -3720,6 +3733,7 @@ export function terminalDispatcherArgv(command: {
   }
   if (command.subcommand === "help") return ["engine", "orchestrate", "help"];
   if (command.subcommand === "space-create") return ["engine", "space", "create", ...forwarded];
+  if (command.subcommand === "run-report") return ["engine", "run-report", "generate", ...forwarded];
   if (command.subcommand === "intent-create") return ["engine", "intent", "create", ...forwarded];
   const publicTop = ROUTES.some((route) =>
     route.namespace === "public" && route.group === "top" && route.verbs.includes(command.subcommand)

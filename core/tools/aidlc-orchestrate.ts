@@ -608,7 +608,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { canonicalPathKey, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { canonicalPathKey, chatTookStep, currentStageSlugFromState, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -970,6 +970,7 @@ import {
   shownAgainFields,
   shownHere,
   shownOnlyInOtherChats,
+  countQuestions,
 } from "./aidlc-questions.ts";
 import {
   isPlanApprovalBeat,
@@ -1188,17 +1189,7 @@ const QUESTIONS_COUNT_MAX_BYTES = 1024 * 1024;
 function questionsCount(path: string): string {
   const text = readBoundedRegularFile(path, QUESTIONS_COUNT_MAX_BYTES);
   if (text === null) return "";
-  let total = 0;
-  let answered = 0;
-  for (const section of text.replace(/\r\n/g, "\n").split(/^(?=## )/m)) {
-    if (/^## [^\n]*summary confirmation/i.test(section)) continue;
-    for (const line of section.split("\n")) {
-      const match = /^\[Answer\]:[ \t]*(.*)$/.exec(line);
-      if (match === null) continue;
-      total++;
-      if (/[^\s_]/.test(match[1])) answered++;
-    }
-  }
+  const { total, answered } = countQuestions(text);
   if (total === 0) return "";
   const noun = total === 1 ? "question" : "questions";
   const done = answered === total ? "all answered" : answered === 0 ? "none answered" : `${answered} answered`;
@@ -1227,7 +1218,7 @@ function loadStateFileIfPresent(projectDir: string): string | null {
   return bringStateUpToDate(projectDir, path, readFileSync(path, "utf-8"), selection.intent ?? undefined, selection.space);
 }
 
-// READ_ONLY_FLAGS (--status/--help/--doctor/--version) and the shared workspace
+// READ_ONLY_FLAGS (--status/--run-report/--help/--doctor/--version) and the shared workspace
 // parser (space/space-create/intent) are the terminal-command sources of truth
 // in aidlc-lib.ts, so the engine's `next` routing and any pre-LLM harness seam
 // (the Kiro userPromptSubmit dispatch) classify the same tokens identically.
@@ -4034,7 +4025,7 @@ function roleInWords(agent: string): string {
 //      STOP_HOOK_PROBE_ENV is set (aidlc-lib.ts). Without it the hook's own
 //      consultation would refresh the marker on every stop, the predicate would
 //      be permanently false, and the carve-out would be silently dead code.
-//   2. Read-only routing (--status / --doctor / --help / --version, and the
+//   2. Read-only routing (--status / --run-report / --doctor / --help / --version, and the
 //      workspace verbs). These carry no workflow intent, so counting them as
 //      engagement would make "what's my status?" a non-conversational turn.
 //      isEngineToolCall exempts the same read-only flags, so the two predicates
@@ -4729,8 +4720,7 @@ function openStageQuestion(
   stateContent: string,
 ): { stage: string; block: string; alone: boolean } | null {
   try {
-    // `**Current Stage**:` with or without the bold markers or backticks, as the hook reads it.
-    const stage = (stateContent.match(/Current Stage\*{0,2}:?\s*`?([^\n`]*)`?/)?.[1] ?? "").trim();
+    const stage = currentStageSlugFromState(stateContent);
     if (stage.length === 0) return null;
     const box = parseCheckboxes(stateContent).find((row) => row.slug === stage)?.state;
     if (box !== "in-progress" && box !== "revising") return null;
@@ -15802,8 +15792,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   }
 
   // Branch 1 — read-only utility flags dispatch FIRST, before any state
-  // inspection (SKILL.md absolute-precedence rule: --status/--help/--doctor/
-  // --version run even when a state file exists). The engine names the move as
+  // inspection (SKILL.md absolute-precedence rule: --status/--run-report/
+  // --help/--doctor/--version run even when a state file exists). The engine names the move as
   // a print directive; the conductor runs the matching tool and prints its
   // stdout verbatim. The directive NAMES THE EXACT command (the flag maps 1:1 to
   // an aidlc-utility.ts subcommand by stripping the leading `--`: --status→status,

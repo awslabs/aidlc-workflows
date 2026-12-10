@@ -100,12 +100,13 @@ describe("classifyTerminalCommand() — read-only flags (match anywhere)", () =>
     expect(classifyTerminalCommand(["--doctor", "--export", "--evil"])).toBeNull();
   });
 
-  test("the exported READ_ONLY_FLAGS set is exactly the four utility flags", () => {
+  test("the exported READ_ONLY_FLAGS set is exactly the five utility flags", () => {
     // Pins the set classifyTerminalCommand reads from; a drift here would
     // silently change what the seam treats as terminal.
     expect([...READ_ONLY_FLAGS].sort()).toEqual([
       "--doctor",
       "--help",
+      "--run-report",
       "--status",
       "--version",
     ]);

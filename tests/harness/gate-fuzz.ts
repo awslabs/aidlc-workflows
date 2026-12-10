@@ -1758,6 +1758,12 @@ const MINTED_FIELD = /(?:\bms$|Duration|Offset|Receipt|Nonce|Token)/i;
 function withoutWords(text: string): string {
   return text.replace(/"(text|words|reply|said|feedback|person_reply|personReply|personWords|person_words)"\s*:\s*"(?:[^"\\]|\\.)*"/g, '"$1":"<W>"');
 }
+/** The run report, the whole run's and each clone's own. */
+const RUN_REPORT_FILE = /(?:^|\/)run-report(?:\.md|\/[^/]+\.md)$/;
+/** The run report says how long each stage took and what an hour of it cost: each run times itself, so two runs of the same steps differ there. */
+function withoutReportTimes(text: string): string {
+  return text.replace(/\b\d+h\d+m\b|\b\d+[sm]\b/g, "<N>").replace(/[^\s·]+\/stage hour/g, "<N>/stage hour");
+}
 /** Fields that copy the person's words, and the ones a run mints for itself. */
 const WORD_FIELDS = new Set(["Person Reply", "Feedback", "Reason", "Details", "Message Id", "Timestamp", "Reply", "Words", "Person Words", "Picked"]);
 
@@ -1770,7 +1776,9 @@ export function recordView(run: Run): Map<string, string> {
     for (const [k, v] of row.fields) if (!WORD_FIELDS.has(k)) view.set(`row${at}.${k}`, MINTED_FIELD.test(k) ? "<N>" : clean(v));
   });
   view.set("state", clean(run.finalState));
-  for (const [path, text] of Object.entries(run.files)) view.set(`file ${norm(run, path)}`, clean(text));
+  for (const [path, text] of Object.entries(run.files)) {
+    view.set(`file ${norm(run, path)}`, RUN_REPORT_FILE.test(path) ? withoutReportTimes(clean(text)) : clean(text));
+  }
   // Messages that land in one second sort by their random ids, so the sources are compared as a set.
   view.set("messages", run.messages.map((m) => `${m.source}${m.cut ? " cut" : ""}`).sort().join(","));
   return view;

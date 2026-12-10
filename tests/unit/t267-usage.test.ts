@@ -749,11 +749,11 @@ describe("Task 3 - updateLedger per-file cursors", () => {
     const first = updateLedger(dir, rows, "stage-x");
     const out1 = first.totals.tokens.output;
     expect(out1).toBe(130);
-    expect(first.byStage["stage-x"].totals.tokens.output).toBe(130);
+    expect(first.byStage["stage-x#1"].totals.tokens.output).toBe(130);
     // Re-fold the exact same rows => no double count.
     const second = updateLedger(dir, rows, "stage-x");
     expect(second.totals.tokens.output).toBe(130);
-    expect(second.byStage["stage-x"].totals.tokens.output).toBe(130);
+    expect(second.byStage["stage-x#1"].totals.tokens.output).toBe(130);
   });
 
   test("append: a second batch appends new rows to one file, only they count", () => {
@@ -996,7 +996,7 @@ describe("Task 5 - stageUsageAuditFields", () => {
 
   test("loadLedger tolerates a flat-Totals byStage entry (normalizeByStage coercion) without throwing", () => {
     // normalizeByStage must wrap a flat-Totals byStage[slug] into a StageBucket
-    // (empty sub-maps) rather than crash a consumer. Tested on a CURRENT-schema
+    // (empty sub-maps) rather than crash a consumer. Tested on a migratable
     // ledger (schemaVersion:3 + a byteOffset cursor) so the migration reset does
     // NOT discard it - the coercion path is what's under test here.
     const dir = mkProject();
@@ -1101,11 +1101,11 @@ describe("Task 6 - transcript path round-trip + foldTranscriptIntoLedger", () =>
     const led = foldTranscriptIntoLedger(dir, transcript, "stage-z", true);
     expect(existsSync(ledgerPath(dir))).toBe(true);
     expect(led.totals.tokens.output).toBe(150);
-    expect(led.byStage["stage-z"].totals.tokens.output).toBe(150);
+    expect(led.byStage["stage-z#1"].totals.tokens.output).toBe(150);
     // On-disk matches, and the ledger is stamped with the current schema version.
     const onDisk = JSON.parse(readFileSync(ledgerPath(dir), "utf-8"));
     expect(onDisk.totals.tokens.output).toBe(150);
-    expect(onDisk.schemaVersion).toBe(3);
+    expect(onDisk.schemaVersion).toBe(4);
     // Second call => idempotent (per-file cursor, keyed by transcript path).
     const again = foldTranscriptIntoLedger(dir, transcript, "stage-z", true);
     expect(again.totals.tokens.output).toBe(150);
@@ -1188,12 +1188,12 @@ describe("Task 6 - transcript path round-trip + foldTranscriptIntoLedger", () =>
     const ledger = loadLedger(dir);
     expect(
       ledger.workflows["record:default/legacy"].byStage[
-        "stage-before-transition"
+        "stage-before-transition#1"
       ].totals.tokens.input,
     ).toBe(100);
     expect(
       ledger.workflows["record:default/legacy"].byStage[
-        "stage-before-transition"
+        "stage-before-transition#1"
       ].byAgent["code-reviewer"].tokens.output,
     ).toBe(50);
   });
@@ -1232,8 +1232,8 @@ describe("Task 6 - transcript path round-trip + foldTranscriptIntoLedger", () =>
     });
     expect(result.exitCode).toBe(0);
     const byStage = loadLedger(dir).workflows["record:default/legacy"].byStage;
-    expect(Object.keys(byStage)).toEqual(["nfr-requirements"]);
-    expect(byStage["nfr-requirements"].totals.tokens.input).toBe(100);
+    expect(Object.keys(byStage)).toEqual(["nfr-requirements#1"]);
+    expect(byStage["nfr-requirements#1"].totals.tokens.input).toBe(100);
   });
 
   test("a session that left its workflow folds none of its usage", () => {
@@ -1540,7 +1540,7 @@ describe("offset-aware fold, holdback, byteOffset", () => {
     // m counted ONCE (40 out / 100 in), n counted ONCE (60 out / 200 in).
     expect(led2.totals.tokens.output).toBe(40 + 60);
     expect(led2.totals.tokens.input).toBe(100 + 200);
-    expect(led2.byStage["stage-x"].totals.tokens.output).toBe(100);
+    expect(led2.byStage["stage-x#1"].totals.tokens.output).toBe(100);
   });
 
   test("NEW-STYLE straddle: usage=0 leading line then real-usage line across a chunk boundary - no tokens lost", () => {
@@ -1758,8 +1758,8 @@ describe("offset-aware fold, holdback, byteOffset", () => {
     );
     const led = foldTranscriptIntoLedger(dir, p, "stage-b", "flush-all");
     const workflow = led.workflows["record:default/legacy"];
-    expect(workflow.byStage["stage-a"].totals.tokens.output).toBe(10);
-    expect(workflow.byStage["stage-b"].totals.tokens.output).toBe(20);
+    expect(workflow.byStage["stage-a#1"].totals.tokens.output).toBe(10);
+    expect(workflow.byStage["stage-b#1"].totals.tokens.output).toBe(20);
   });
 
   test("PreToolUse seal-main counts the completing call in its current stage", () => {
@@ -1777,7 +1777,7 @@ describe("offset-aware fold, holdback, byteOffset", () => {
     );
     const led = foldTranscriptIntoLedger(dir, p, "stage-a", "seal-main");
     expect(
-      led.workflows["record:default/legacy"].byStage["stage-a"].totals.tokens
+      led.workflows["record:default/legacy"].byStage["stage-a#1"].totals.tokens
         .input,
     ).toBe(100);
   });
@@ -1920,7 +1920,7 @@ describe("offset-aware fold, holdback, byteOffset", () => {
     const loaded = loadLedger(dir);
     expect(loaded.totals.tokens.input).toBe(0);
     expect(loaded.totals.tokens.output).toBe(0);
-    expect(loaded.schemaVersion).toBe(3);
+    expect(loaded.schemaVersion).toBe(4);
 
     const led = foldTranscriptIntoLedger(dir, transcript, null, true);
     expect(led.totals.tokens.input).toBe(800); // 500 + 300

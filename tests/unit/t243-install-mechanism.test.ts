@@ -9415,6 +9415,7 @@ describe("t243 projection channel", () => {
           "sha256:839f98012dd457ed13dcf19547b992130a2c44ef7afa73fb3faf000137a087d7",
           "sha256:c4dbcd2ecd6243a4759c148f38bd764042f2563f6a679f732c25471cd308ec77",
           "sha256:46ea9f0d1e974b79d5ce7954dfe8b31304d6a6fd05985483c300e1a4445b99bd",
+          "sha256:e551d920d488d2664af013c019c2265e1f665c81ba321af16fa7b9428365e2d0",
         ],
       },
       codex: {
@@ -9429,6 +9430,7 @@ describe("t243 projection channel", () => {
           "sha256:c2b1232b28a8b5474f7ef8363452f75399366ef227c59d75fa85d7aa2edca7ac",
           "sha256:42e2a975d46b6fd2a582fa539f6df3260a1f2722dd0a113bd312dff7dc2da204",
           "sha256:2017c7e71f587efbc3bddae9ddf264c08a0f353d8de6fe9f001f41f8ce5cf0fc",
+          "sha256:dbb7e1a68002d865ec629c36890f12903a5779cdecc92bb94844c89846523e67",
         ],
         "AGENTS.md": [
           "sha256:30a9f5f43d87cd29b63e75333b8ef6695f8f4e11909fd6af64e2b6cf0b8cb292",
@@ -9469,6 +9471,7 @@ describe("t243 projection channel", () => {
           "sha256:91f5070ac1b7f2effcf608447a67261ab00dd92495385bf2277b53ca1723c6f0",
           "sha256:d0d2e38fbc662a86e2c8e3047ace37df838b9652710c6d6ae01232c8a6180422",
           "sha256:e23a316e00870ad313efbcb3b2022d3ab1865fd9f35620263eac4c09938631fa",
+          "sha256:e76cb9a6cd1803824b08c2f29b57fbc79c32225fa6937cd1cea3e6177885ca25",
         ],
         "AGENTS.md": [
           "sha256:4f7133cc1a9bb1243245c25c28fad57c3660b35e251ea36cea3aa2db431bf55f",
@@ -9505,6 +9508,7 @@ describe("t243 projection channel", () => {
           "sha256:e7c17271c65f778895fe75352413c03da8a3c37c37bca2b8bcb1c447f4c8b8f3",
           "sha256:0f3d8cce1070c43f883aeda63341bf00e7d689916ca5f810734784fedfd6009a",
           "sha256:96b1943a4a01d61fd7774f40d88af6374d1b0c24a2a60aa3d1758c22faa9a8c3",
+          "sha256:0eed913dc4fc2e60b51574ab213108af8ec90fb048cb675a5dc07b92950b97c9",
         ],
         "AGENTS.md": [
           "sha256:4d539288363565feb6cf1a8d2468d1aca4373d46d354936d89e609f9862b2b9f",
@@ -9538,6 +9542,7 @@ describe("t243 projection channel", () => {
           "sha256:55d4cfabe04aca4193d53032c003002d3c9c7de4eef90be0afb411d8a6f7e340",
           "sha256:880993e2876c4e1ce73f0354928eb98c7f234a127aeecbd4268aadc508e918ab",
           "sha256:f59b6f9e718d9977af37a9d3b643d751ce60e919ffa736e9d43df4574c5df7dd",
+          "sha256:a84272761446b9ea403dc802d14ff5b529fcd7cadd247f3f32574e5a32afd866",
         ],
         "AGENTS.md": [
           "sha256:78c906200a55665f3a3ce410272c71d4bdcb5764174407da0f69d8ad6d143184",
@@ -9564,6 +9569,7 @@ describe("t243 projection channel", () => {
           "sha256:c2b1232b28a8b5474f7ef8363452f75399366ef227c59d75fa85d7aa2edca7ac",
           "sha256:42e2a975d46b6fd2a582fa539f6df3260a1f2722dd0a113bd312dff7dc2da204",
           "sha256:2017c7e71f587efbc3bddae9ddf264c08a0f353d8de6fe9f001f41f8ce5cf0fc",
+          "sha256:dbb7e1a68002d865ec629c36890f12903a5779cdecc92bb94844c89846523e67",
         ],
         "AGENTS.md": [
           "sha256:d791057d6b667517197a450bc6ba633c36e148d62e09c90a8992d787c914a44f",
@@ -9593,6 +9599,7 @@ describe("t243 projection channel", () => {
           "sha256:0ece34fe64acc940324082a0ed97621ff2472ddc0e611e745a6d7388e532fcea",
           "sha256:6c5a7b3d0059a0fe5067de62e20fb2733215ee43391cdadec3206b6fd05fe6d6",
           "sha256:f4e6d0aba6fc6118e64a6957aad7c626c254b232843600815fc91f9fa8f67ec5",
+          "sha256:22b4294c9b8a22a819c79279a08322e888c0fd1a1b7c9d3f86f73a767864f380",
         ],
         "AGENTS.md": [
           "sha256:9550b31b8f3f32992c1ae1035bfa57a782f04821530214a2f2e1fd1690e209ab",

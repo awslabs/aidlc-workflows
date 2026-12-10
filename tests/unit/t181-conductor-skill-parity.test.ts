@@ -516,7 +516,7 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     // description read like the command-line tool's own commands. Every utility
     // goes to the loop's first `next`, as step 1 says.
     const lead =
-      "Utilities, each an argument to `{{INVOKE}} engine orchestrate next` and never a command of its own: --status, --doctor, --config [section],";
+      "Utilities, each an argument to `{{INVOKE}} engine orchestrate next` and never a command of its own: --status, --run-report, --doctor, --config [section],";
     const missing: string[] = [];
     for (const rel of skills) {
       const body = readConductorSurface(rel);

@@ -7,7 +7,7 @@ description: >
   `{{INVOKE}} engine orchestrate help` for the authoritative list
   and descriptions. Utilities, each an argument to
   `{{INVOKE}} engine orchestrate next` and never a command of its own:
-  --status, --doctor, --config [section], --claim, --release, Unit publish/pin/gate/land, --stage,
+  --status, --run-report, --doctor, --config [section], --claim, --release, Unit publish/pin/gate/land, --stage,
   --phase, --scope, --depth, --test-strategy, --project-type, --guard-policy, --sensors on|off, --learnings on|off,
   --summary-confirmation on|off, --version,
   --help, plus the intent and space verbs.

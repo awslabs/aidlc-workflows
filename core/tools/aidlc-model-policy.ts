@@ -13,7 +13,8 @@ import {
   type KiroEffort,
   type Tier,
 } from "./aidlc-tiers.ts";
-import { typedHarnessName } from "./aidlc-runtime-paths.ts";
+import { discoverProjectHarnesses, typedHarnessName } from "./aidlc-runtime-paths.ts";
+import { modelPolicyForHarness, resolveAidlcSettings } from "./aidlc-settings.ts";
 
 export const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ModelEffort = (typeof MODEL_EFFORTS)[number];
@@ -1032,4 +1033,60 @@ export function agentTiersFromAuthoredDirectory(agentsDir: string): AgentTiers {
     tiers[modelAgentName(basename(file))] = tier;
   }
   return tiers;
+}
+
+// What an agent was configured to run on, as the run report records it when
+// the agent's usage is first booked into a stage visit. `model` is absent when
+// the agent inherits the session's model (Claude's `inherit` included);
+// `sessionModel` is the session's model id when the producer knows it cheaply.
+export type ConfiguredModel = {
+  model?: string;
+  effort?: ModelEffort;
+  layer: ModelPolicyLayer;
+  sessionModel?: string;
+};
+
+// The configured model of each agent on `harness`, read the way doctor and
+// `config models` read it: the project's installed harness tree for the agent
+// tiers, the resolved settings for the recorded policy, and the space memory
+// for the tier cap. Everything is read once, on the first call, and only then.
+// An agent with no tier (the conductor, an unknown sub-agent) and anything
+// that cannot be read give null; this never throws.
+export function configuredModelReader(
+  projectDir: string,
+  harness: ModelHarness,
+): (agent: string) => ConfiguredModel | null {
+  let loaded: { policy: ModelPolicyRecord | null; tiers: AgentTiers; cap: Tier | null } | null | undefined;
+  const load = () => {
+    if (loaded !== undefined) return loaded;
+    loaded = null;
+    try {
+      const installed = discoverProjectHarnesses(projectDir).find((h) => h.distribution === harness);
+      if (!installed) return loaded;
+      loaded = {
+        policy: modelPolicyForHarness(resolveAidlcSettings(projectDir).models, harness),
+        tiers: readAgentTiers(installed.root),
+        cap: resolveTierCap(join(projectDir, "aidlc", "spaces", "default", "memory")),
+      };
+    } catch {
+      loaded = null;
+    }
+    return loaded;
+  };
+  return (agent) => {
+    try {
+      const name = modelAgentName(agent);
+      const state = load();
+      const tier = state?.tiers[name];
+      if (!state || tier === undefined) return null;
+      const effective = resolveModelPolicy(state.policy, name, tier, harness, state.cap);
+      return {
+        layer: effective.layer,
+        ...(effective.model !== undefined && effective.model !== "inherit" ? { model: effective.model } : {}),
+        ...(effective.effort !== undefined ? { effort: effective.effort } : {}),
+      };
+    } catch {
+      return null;
+    }
+  };
 }
