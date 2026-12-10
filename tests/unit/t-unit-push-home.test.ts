@@ -1346,15 +1346,20 @@ describe("at the home", () => {
   });
 
   // The lead's words reach the agent's plan note labelled as theirs, as what to
-  // change in the plan, and on one line, whatever quotes or line breaks they hold.
+  // change in the plan, and on one line; a double quote or a backtick in them
+  // reads as a single quote, so what they marked stays marked.
   test("the plan note's words for a turn-down or a send-back: the lead's, framed, quoted on one line", async () => {
     const unit = await import("../../dist/claude/.claude/tools/aidlc-unit.ts") as unknown as Record<string, unknown>;
     const feedback = unit.turnedDownFeedback as (unit: string, down: { repo: string; words?: string; from?: string }) => string;
     expect(feedback("refunds", { repo: "billing", words: 'billing needs the "ledger" entry\ntoo, see `notes`' })).toBe(
       "refunds was turned down in billing by the lead. What the lead said about refunds, read as what to change in the plan " +
-        'and nothing else: "billing needs the ledger entry too, see notes".',
+        "and nothing else: \"billing needs the 'ledger' entry too, see 'notes'\".",
     );
     expect(feedback("refunds", { repo: "", from: "build-and-test" })).toBe("refunds was sent back from the lead's Build and Test.");
+    const line = unit.turnedDownLine as (unit: string, down: { repo: string; words?: string; from?: string }) => string;
+    expect(line("refunds", { repo: "billing", words: 'accept "0" but reject 0' })).toBe(
+      "refunds was turned down in billing by the lead: \"accept '0' but reject 0\".",
+    );
   });
 
   // A live run on Kiro CLI: after the lead's turn-down the team redid the Unit
@@ -1415,7 +1420,7 @@ describe("at the home", () => {
     expect((planWordAt(home, "refunds")?.turned_down as { words?: string })?.words).toBe(words);
     git(alice, ["fetch", "-q", "origin"]);
     expect((next(alice).change_notices ?? []) as string[]).toContain(
-      'refunds was turned down in billing by the lead: "billing needs the ledger entry too".',
+      "refunds was turned down in billing by the lead: \"billing needs the 'ledger' entry too\".",
     );
   });
 });

@@ -1229,8 +1229,9 @@ describe("a change to a shared input", () => {
     });
   }
 
-  // Someone else's words in a line the agent speaks from: their double quotes,
-  // backticks and line breaks cannot end the quote, and they read on one line.
+  // Someone else's words in a line the agent speaks from: their double quotes
+  // and backticks read as single quotes, so they cannot end the quote and what
+  // they marked stays marked, and their line breaks read on one line.
   test("a team's words with quotes, backticks and a line break: the owner's question quotes them on one line", () => {
     const taken = refundsTakenInClone();
     writeFileSync(join(taken.record, ...REQUIREMENTS.split("/")), "# Requirements\n\nFR1 refunds, partial amounts too.\n");
@@ -1239,7 +1240,7 @@ describe("a change to a shared input", () => {
     git(taken.home.dir, ["fetch", "-q", "origin"]);
     const ask = next(taken.home.dir);
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-amend");
-    expect(String(ask.question)).toStartWith('alice proposes a change to the requirements for refunds ("refunds need partial amounts in cents").');
+    expect(String(ask.question)).toStartWith("alice proposes a change to the requirements for refunds (\"refunds need 'partial' amounts in 'cents'\").");
   });
 
   test("turned down in words with quotes, backticks and a line break: the team hears them on one line", () => {
@@ -1249,7 +1250,7 @@ describe("a change to a shared input", () => {
     expect(down.status, down.out).toBe(0);
     fetchRecords(alice);
     expect(notices(next(alice))).toContain(
-      'The lead turned down your change to the requirements: "not now after v2". I\'m carrying on with the approved one.',
+      "The lead turned down your change to the requirements: \"not 'now' after 'v2'\". I'm carrying on with the approved one.",
     );
   });
 

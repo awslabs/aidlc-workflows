@@ -1038,7 +1038,8 @@ plan (`planTree`) and in a Unit's record (`createRecordCommit`, a proposal's wor
 every such free-text word keeps key shapes masked, as the audit does; the files
 approved by their text are kept as written. Where one person's words are said in
 a line for another (a turn-down, the answer to a proposal, `amendQuestion`), they
-are quoted whole on one line (`quotedWhole`); the plan step of a Unit turned down
+are quoted whole on one line, a double quote or a backtick in them read as a
+single quote (`quotedWhole`); the plan step of a Unit turned down
 or sent back labels them as the lead's, read as what to change in the plan and
 nothing else (`turnedDownFeedback`). A person's name in a Unit's record reads as
 written only as one line of at most 100 characters, else as "a teammate"

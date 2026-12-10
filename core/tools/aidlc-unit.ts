@@ -14019,9 +14019,12 @@ function quotedCut(text: string, most = 72): string {
 }
 
 // Their words for a line, whole (quotedCut with no cut); null when none are
-// left to quote, so the line says none.
+// left to quote, so the line says none. A double quote or a backtick they
+// wrote reads as a single quote first, so what they marked ("0" against 0)
+// stays marked and still cannot end the quote or open code marks; quotedCut
+// then has none of either to take out.
 export function quotedWhole(text: unknown): string | null {
-  const quoted = typeof text === "string" ? quotedCut(text, Number.POSITIVE_INFINITY) : '""';
+  const quoted = typeof text === "string" ? quotedCut(text.replace(/["`]/g, "'"), Number.POSITIVE_INFINITY) : '""';
   return quoted === '""' ? null : quoted;
 }
 
