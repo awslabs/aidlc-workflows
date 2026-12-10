@@ -938,9 +938,11 @@ hook or your host refuses the record, the code stays pushed, the branch stays
 where the code's push left it, the line says so once in their words, and the
 record is yours to check in. The lead's merge check reads only the Unit's code.
 Pull and merge requests from branches made after AI-DLC's `.gitattributes` is
-on your default branch show that record folded and the code open (on GitHub,
-and on GitLab 16.11 or newer); a line of yours below AI-DLC's part in that file
-wins.
+on your default branch show the documents in AI-DLC's notes on the work folded
+and leave open, with the code, the work's audit trail, its entry in the list of
+work and where it stands (on GitHub, and on GitLab 16.11 or newer), so a
+reviewer reads what was approved and decided; a line of yours below AI-DLC's
+part in that file wins.
 
 Get it merged in each repo your usual way (a pull request, where your host has
 them): a merge commit, a squash or a rebase. The push also sends the result

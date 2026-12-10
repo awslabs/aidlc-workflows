@@ -64,13 +64,20 @@ const manifest: HarnessManifest = {
   orchestratorSkillPath: ".agents/skills/aidlc/SKILL.md",
   tierFlavor: "codex",
   rootIntegrations: [
-    // AI-DLC's record of each piece of work marked as generated for GitHub's and
-    // GitLab's request diffs; the one source is core/templates/dot-gitattributes.
+    // AI-DLC's part of .gitattributes for GitHub's and GitLab's request diffs;
+    // the one source is core/templates/dot-gitattributes.
     {
       path: ".gitattributes",
       policy: "managed-block",
       marker: "gitattributes",
       shared: "union",
+      legacySignatures: {
+        wholeFileHashes: [
+          // The part 2.12.0 shipped, which folded the audit trail, the list of
+          // work and the state files too.
+          "sha256:ca91269f1b3ad2b7c6ba5b615caa1b49b052aa2f049051362734b41e07a39d79",
+        ],
+      },
     },
     {
       path: ".gitignore",
