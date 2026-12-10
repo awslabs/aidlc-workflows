@@ -29,6 +29,7 @@ import {
 } from "../harness/fixtures.ts";
 import {
   readUnitSourceManifest,
+  repoDir,
   stateDigest,
   writeActiveDirectiveMarker,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -735,6 +736,26 @@ describe("intent add-repo clones a repo that is not here yet", () => {
     expect(r.out).not.toContain("repos.json now lists it");
     expect(readFileSync(join(proj, "repos.json"), "utf-8")).toBe(raw);
     expect(existsSync(join(proj, "payments", ".git"))).toBe(true);
+  });
+
+  test("a repo repos.json puts in a folder whose name starts with a dot is not cloned: the line says why and where your own path goes, and nothing changes", () => {
+    const bare = bareRepo("acme", "payments");
+    const raw = `${JSON.stringify({ repos: [{ name: "app-a" }, { name: "payments", url: bare, path: ".kiro/payments" }] })}\n`;
+    writeFileSync(join(proj, "repos.json"), raw);
+    const trace = gitTrace();
+    const r = utility(["intent", "add-repo", "payments"], trace.env);
+    expect(r.rc, r.out).not.toBe(0);
+    expect(r.out).toContain(
+      `payments is not at ${repoDir(proj, "payments").replaceAll("\\", "/")}, where repos.json puts it, and AI-DLC does not clone it there: ` +
+        ".kiro starts with a dot, and folders like that are where tools keep their own settings. " +
+        "To have your copy there, or anywhere else, give its path in aidlc/repos.local.json. Nothing was changed.",
+    );
+    expect(existsSync(join(proj, ".kiro"))).toBe(false);
+    expect(trace.ranRemote()).toBe(false);
+    expect(stagingLeft()).toEqual([]);
+    expect(readFileSync(join(proj, "repos.json"), "utf-8")).toBe(raw);
+    expect(repos()).toEqual(["app-a"]);
+    expect(audit()).not.toContain("INTENT_REPOS_CHANGED");
   });
 
   // x2783-f3: a workspace that keeps its repos under src/; the person says to

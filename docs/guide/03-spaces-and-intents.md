@@ -626,7 +626,11 @@ and one git tracks moves when you say yes to committing the update
   point outside it, as `../billing` does), absolute, or `"."` for the workspace
   folder itself. With no `path` the repo is the workspace's child folder of the
   same name. A checkout already at `path` is used as it is; an empty or missing
-  folder there is cloned from `url`. A repo's folder may sit inside the
+  folder there is cloned from `url`. AI-DLC does not clone a repo from
+  repos.json into a folder whose name starts with a dot (such as `.claude` in
+  the workspace or `.config` in your home), since that is where tools keep
+  their own settings; your own `aidlc/repos.local.json` can put your copy
+  there. A repo's folder may sit inside the
   workspace (`"src/billing"`), also when the workspace is a repo of its own that
   records that folder as a gitlink; each file then counts once, under its own
   repo. When the workspace folder holds files of its own that the work changes

@@ -54,7 +54,9 @@ import { LAUNCHER_GLOBAL_FLAGS } from "./aidlc-command.ts";
 import { routePolicyFor } from "./aidlc.ts";
 import {
   displayRepoPath,
+  noCloneAtSharedPlace,
   parseWorkspaceManifest,
+  placeOfAnotherComputer,
   readWorkspaceRepos,
   REPOS_LOCAL_PLACE,
   reposManifestPath,
@@ -890,6 +892,17 @@ function preflight(
     // The person's own path, url and branch (repos.local.json) win for their disk.
     const repo = resolved.get(declared.name) ?? declared;
     const dir = repoDir(root, repo.name);
+    // A place the shared list gives where AI-DLC makes no clone, with no checkout
+    // there: that repo is said and left as it is, before its url is asked
+    // about, and the rest of the list syncs. A checkout already there is used.
+    if (!repoIsWorkspace(root, repo.name) && noCloneAtSharedPlace(root, repo.name) && !existsSync(join(dir, ".git"))) {
+      // The sync runs in a terminal, where nobody hears "tell me": the way that needs no one comes after it.
+      notCloned.push(
+        repoNotThereLine(root, repo.name) +
+          (placeOfAnotherComputer(root, repo.name) ? ` Or give its path on this computer in ${REPOS_LOCAL_PLACE}.` : ""),
+      );
+      continue;
+    }
     if (!repoIsWorkspace(root, repo.name) && (!pathEntryExists(dir) || isEmptyDirectory(dir))) {
       if (cloneUrl(repo) === null) {
         notCloned.push(
@@ -1042,19 +1055,20 @@ export class CloneFailure extends SyncFailure {
   }
 }
 
+// Each clone into its staging folder, said with the folder it is installed in.
 function cloneIntoStage(
   root: string,
-  stagePaths: ReadonlyMap<string, string>,
+  staged: StagedClones,
   repos: WorkspaceRepoEntry[],
   log: (line: string) => void,
 ): void {
   for (const repo of repos) {
-    const destination = stagePaths.get(repo.name) ?? "";
+    const destination = staged.stagePaths.get(repo.name) ?? "";
     const url = cloneUrl(repo) ?? "";
     log(
-      `  staging clone ${repo.name} from ${maskUserinfo(url)}` +
+      `  cloning ${repo.name} from ${maskUserinfo(url)}` +
         (repo.branch ? ` (branch ${repo.branch})` : "") +
-        " ...",
+        ` into ${displayRepoPath(cloneDestination(root, staged, repo.name))} ...`,
     );
     const args = ["clone"];
     if (repo.branch) args.push("--branch", repo.branch);
@@ -1202,7 +1216,7 @@ function stagePlan(
         staged.stagePaths.set(repo.name, join(stage, repo.name));
       }
     }
-    cloneIntoStage(root, staged.stagePaths, repos, log);
+    cloneIntoStage(root, staged, repos, log);
     return staged;
   } catch (err) {
     removeTransaction(staged);
@@ -1237,7 +1251,7 @@ function applyPlan(
     before,
     (line) => console.error(yellow(line)),
   );
-  reportApplied(manifest, plan, recoveryDir, retainedRecovery);
+  reportApplied(root, manifest, plan, staged, recoveryDir, retainedRecovery);
 }
 
 // Everything after the clones: the checks that nothing moved while they ran,
@@ -1443,8 +1457,10 @@ function commitPlan(
 }
 
 function reportApplied(
+  root: string,
   manifest: WorkspaceManifest,
   plan: ReconcilePlan,
+  staged: StagedClones,
   recoveryDir: string,
   retainedRecovery: boolean,
 ): void {
@@ -1453,7 +1469,7 @@ function reportApplied(
   }
   for (const repo of plan.toClone) {
     console.log(
-      `  ${green("✓")} cloned ${repo.name}` +
+      `  ${green("✓")} cloned ${repo.name} into ${displayRepoPath(cloneDestination(root, staged, repo.name))}` +
         (repo.branch ? ` on '${repo.branch}'` : ""),
     );
   }

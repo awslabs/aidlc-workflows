@@ -2631,7 +2631,7 @@ describe("a likely repo this workspace has no copy of", () => {
     expect(took.json?.offer).toBeUndefined();
     const offer = next(alice);
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 500)).toBe("unit-clone");
-    expect(String(offer.question)).toBe("billing is not at billing in this workspace yet. Do you want me to clone it there? If you " +
+    expect(String(offer.question)).toBe(`billing is not at ${join(alice, "billing").replaceAll("\\", "/")} yet. Do you want me to clone it there? If you ` +
       "already have it somewhere else on this computer, tell me where instead.");
     expect(String(offer.question)).not.toContain("give its path in aidlc/repos.local.json");
     const choices = offer.choices as Array<{ label: string; command?: string }>;
@@ -2665,13 +2665,15 @@ describe("a likely repo this workspace has no copy of", () => {
     expect(took.status, took.out).toBe(0);
     const offer = next(alice);
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 500)).toBe("unit-clone");
-    return String(offer.question);
+    return { at: (...parts: string[]) => join(alice, ...parts).replaceAll("\\", "/"), question: String(offer.question) };
   }
   test("the clone question where their own list gives the place asks only the clone", () => {
-    expect(billingAtTheirOwnPlace(true)).toBe("billing is not at mine/billing yet, where repos.local.json puts it. Do you want me to clone it there?");
+    const { at, question } = billingAtTheirOwnPlace(true);
+    expect(question).toBe(`billing is not at ${at("mine", "billing")} yet, where repos.local.json puts it. Do you want me to clone it there?`);
   });
   test("the clone question for several, one placed by default: the other way asked once, for one of them", () => {
-    expect(billingAtTheirOwnPlace(false)).toBe("checkout-api is not at checkout-api in this workspace yet; billing is not at mine/billing yet, " +
+    const { at, question } = billingAtTheirOwnPlace(false);
+    expect(question).toBe(`checkout-api is not at ${at("checkout-api")} yet; billing is not at ${at("mine", "billing")} yet, ` +
       "where repos.local.json puts it. Do you want me to clone them there? If you already have one somewhere else on this computer, " +
       "tell me where instead.");
   });
@@ -2712,6 +2714,19 @@ describe("a likely repo this workspace has no copy of", () => {
     expect(add.status, add.out).not.toBe(0);
     expect(String(add.json?.error ?? add.out)).toBe(`${notHere} Nothing was changed.`);
     expect(existsSync(dirname(dirname(resolve(alice, leads))))).toBe(false);
+  });
+
+  test("the shared list puts a likely repo in a folder whose name starts with a dot: no clone offered or made, the take says why", () => {
+    const { alice, took, step } = billingAtAnAbsolutePlace(".kiro/billing");
+    const why = `billing is not at ${join(alice, ".kiro", "billing").replaceAll("\\", "/")}, where repos.json puts it, and AI-DLC does not ` +
+      "clone it there: .kiro starts with a dot, and folders like that are where tools keep their own settings. " +
+      "To have your copy there, or anywhere else, give its path in aidlc/repos.local.json.";
+    expect(String(took.json?.notice)).toContain(why);
+    expect(step.ask_type ?? null, JSON.stringify(step).slice(0, 600)).not.toBe("unit-clone");
+    const add = run(UTILITY, ["intent", "add-repo", "billing"], alice);
+    expect(add.status, add.out).not.toBe(0);
+    expect(String(add.json?.error ?? add.out)).toBe(`${why} Nothing was changed.`);
+    expect(existsSync(join(alice, ".kiro", "billing"))).toBe(false);
   });
 
   test("the shared list names an absolute path whose parent folder is on this computer: the clone is offered as before", () => {

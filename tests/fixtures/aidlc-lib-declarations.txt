@@ -1412,7 +1412,6 @@ repliesAfter
 repoBaselineAdditionField
 repoChangeWords
 repoCwdOrThrow
-repoDir
 repoIsWorkspace
 repoScopeAsked
 repoScopePassedOver

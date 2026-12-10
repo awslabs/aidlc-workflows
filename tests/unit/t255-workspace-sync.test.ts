@@ -1428,9 +1428,10 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     });
     expect(result.out).not.toContain("FAKE-TOKEN");
     expect(result.out).toContain(
-      "staging clone checkout-api from https://***@example.invalid/fake-org/checkout-api.git (branch main)",
+      "cloning checkout-api from https://***@example.invalid/fake-org/checkout-api.git (branch main) into " +
+        `${join(ws, "checkout-api").replaceAll("\\", "/")} ...`,
     );
-    expect(result.out).toContain(`staging clone checkout-web from ${plainRemote} (branch main)`);
+    expect(result.out).toContain(`cloning checkout-web from ${plainRemote} (branch main) into ${join(ws, "checkout-web").replaceAll("\\", "/")} ...`);
     expect(result.status).toBe(0);
     expect(git(join(ws, "checkout-api"), "config", "--get", "remote.origin.url")).toBe(tokenUrl);
   });

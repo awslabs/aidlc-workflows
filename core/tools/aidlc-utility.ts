@@ -151,7 +151,7 @@ import {
   hostedAddressOwner,
   mappedRepoDir,
   repoCloneable,
-  placeOfAnotherComputer,
+  noCloneAtSharedPlace,
   parseWorkspaceManifest,
   readWorkspaceRepos,
   REPOS_LOCAL_FILE,
@@ -4253,8 +4253,8 @@ export function registeredRepoDoctorChecks(projectDir: string): DoctorCheck[] {
         severity: "warn",
         label: `Registered repo "${repo}" has no folder at ${displayRepoPath(repos.entries.get(repo)?.path ?? repo)}, where ${source} puts it: ` +
           "Reverse Engineering would analyse the whole workspace under its name",
-        // Nothing is cloned at another computer's place (placeOfAnotherComputer), so the fix does not say to.
-        fix: `${placeOfAnotherComputer(projectDir, repo) ? "" : `${clone}, or `}${source === REPOS_LOCAL_FILE ? "change" : "give"} its path in ` +
+        // Nothing is cloned where the shared list's place takes no clone (noCloneAtSharedPlace), so the fix does not say to.
+        fix: `${noCloneAtSharedPlace(projectDir, repo) ? "" : `${clone}, or `}${source === REPOS_LOCAL_FILE ? "change" : "give"} its path in ` +
           `${REPOS_LOCAL_PLACE}; ${drop}`,
       });
       continue;
@@ -4264,7 +4264,8 @@ export function registeredRepoDoctorChecks(projectDir: string): DoctorCheck[] {
       severity: "warn",
       label:
         `Registered repo "${repo}" has no folder in the workspace: Reverse Engineering would analyse the whole workspace under its name`,
-      fix: `restore or clone "${repo}" into the workspace folder; ${drop}`,
+      // A name the shared list gives that starts with a dot takes no clone either.
+      fix: noCloneAtSharedPlace(projectDir, repo) ? `give its path in ${REPOS_LOCAL_PLACE}; ${drop}` : `restore or clone "${repo}" into the workspace folder; ${drop}`,
     });
   }
   return rows;
@@ -11627,7 +11628,7 @@ function plannedRepoClone(
   note: string | null;
   credentialLeftOut: boolean;
 } {
-  if (placeOfAnotherComputer(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
+  if (noCloneAtSharedPlace(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
   const path = reposManifestPath(projectDir);
   const raw = existsSync(path) ? readFileSync(path, "utf-8") : null;
   let manifest: WorkspaceManifest | null = null;
