@@ -405,13 +405,13 @@ describe("scenario 6: when things go wrong", () => {
     expect(run(UNIT, ["amend", "refunds", "--input", requirements, "--answer", "approve", "--person-words", "yes, add it"], home.dir).status).toBe(0);
     fetchRecords(dana);
     const heard = agent.next();
-    expect(notices(heard)).toContain(
-      "Something Functional Design used changed after it finished. I'm carrying on with it as it is. Do you want me to redo Functional Design with the change?",
-    );
+    const redo = "lead changed the requirements after Functional Design used them. I'm keeping Functional Design as it is and " +
+      "carrying on. Do you want me to redo it with the new requirements?";
+    expect(notices(heard)).toContain(redo);
+    // Asked once: staleStageLine does not follow it.
+    expect(JSON.stringify(heard)).not.toContain("used changed after it finished");
     expect(heard.stage).toBe("nfr-requirements");
-    expect(notices(agent.next())).not.toContain(
-      "Something Functional Design used changed after it finished. I'm carrying on with it as it is. Do you want me to redo Functional Design with the change?",
-    );
+    expect(notices(agent.next())).not.toContain(redo);
 
     // refunds merges and is done: the early team is offered once to move onto main, and keeps its work.
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");

@@ -771,7 +771,12 @@ the lead changed it, and the take says so ("from what the lead approved, with
 the requirements as the lead changed them since"): its stage gets no approval
 time in `approved-inputs.md`, and at that share the lead hears that anyone
 already building keeps the version they have until the lead redoes that stage,
-which then sends it to them. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
+which then sends it to them. The take also says who last changed the plan and
+when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
+where ana is the lead), and names any check the plan has off that you normally
+have on, such as plan approval, and that you can turn it back on
+(`/aidlc --plan-approval on`, or say so in the chat). A check that a strict
+Guard Policy in your team's rules keeps on is not named: it stays on. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
 yet. The lead's Inception shows as done there and does not run again, and its
 approvals stay the lead's. Your team approves its Unit the way the lead's
 work does: after every stage, or once at its end.
@@ -1193,10 +1198,11 @@ An approved change is written into the lead's record, and the stages there
 that used it stay current, so nothing at the lead's project is asked again. Every team
 whose Unit's stages read it gets the new version on its claim (a Unit's build
 fetches its claim from the lead's project once per chat, and when it takes or pushes) and
-hears it once, on every Guard Policy; a team that pushed already hears it as a
+hears it once, on every Guard Policy, with who made the change; a team that pushed already hears it as a
 fact, and the others hear the offer to redo a stage that used it:
-"Something Functional Design used changed after it finished. I'm carrying on
-with it as it is. Do you want me to redo Functional Design with the change?"
+"ana changed the requirements after Functional Design used them. I'm keeping
+Functional Design as it is and carrying on. Do you want me to redo it with the
+new requirements?"
 A team that edited its own copy and never sent that edit to the lead keeps its copy as
 it left it: the new version is put beside it (`<file>.from-lead.md`), said once,
 and when its result comes to the lead's project the lead hears once that the team's copy has its

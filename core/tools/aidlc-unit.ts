@@ -102,7 +102,6 @@ import {
   readUnitSourceManifest,
   hasAnyUnitClaimRefs,
   readAllAuditShards,
-  staleStageLine,
   readUnitGateRhythm,
   readUnitScopeStamp,
   readAnswerTextFile,
@@ -110,10 +109,20 @@ import {
   setCheckbox,
   setOrInsertField,
   CEREMONY_FIELDS,
+  CEREMONY_FLAGS,
   formatCeremony,
   parseCeremonyStateLine,
+  resolveCeremony,
   AUTONOMY_MODE_FIELD,
+  defaultScope,
   formatGuardPolicy,
+  GUARD_POLICY_FIELD,
+  guardPolicyAtLeast,
+  type GuardPolicy,
+  parseGuardPolicy,
+  resolveGuardPolicy,
+  scopeGuardPolicyDefault,
+  type StageEntry,
   guardPolicyStateField,
   parseGuardPolicyStateLine,
   setGuardPolicyLine,
@@ -321,6 +330,7 @@ import {
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { readRequestFile } from "./aidlc-log.ts";
+import { settingPurpose } from "./aidlc-settings.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import {
   CLAIM_FILE,
@@ -10443,17 +10453,26 @@ export function followMoved(pd: string, id8: string, from: string, typed: boolea
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // Who last changed the plan at `commit`, as its commit says, for every line
-// that names the plan's last change: the author's name as git wrote it, the
-// author date's day and month ("16 Nov"), and what the change was (the words
-// after AI-DLC's own "aidlc plan <label> <version>: ", else the first line of
-// the message the person gave). Null when the commit is not here.
+// that names the plan's last change: the author's name as git wrote it, read
+// as plainLine reads anyone's free text (anyone who can push to the plan's
+// repository writes it), the author date's day and month ("16 Nov"), and what
+// the change was (the words after AI-DLC's own "aidlc plan <label> <version>: ",
+// else the first line of the message the person gave). Null when the commit
+// is not here.
 export function planLastChange(projectDir: string, commit: string): { what: string; name: string; day: string } | null {
   const shown = localGit(projectDir, ["show", "-s", "--format=%an%x00%aI%x00%s", commit, "--"]);
   const [name, date, subject] = shown.ok ? shown.stdout.trim().split("\0") : [];
   const day = dayOf(date ?? "");
   if (name === undefined || subject === undefined || day === null) return null;
   const what = /^aidlc plan .* \d+: (.+)$/.exec(subject)?.[1] ?? subject;
-  return { what, name, day };
+  return { what, name: plainLine(name) || NO_GIT_NAME, day };
+}
+
+// Someone else's free text on one line: double quotes, backticks, line breaks
+// and control characters taken out.
+function plainLine(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is taken out
+  return text.replace(/["`\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 // A recorded time's day and month as written ("16 Nov"), never converted; null for no time.
@@ -11763,7 +11782,7 @@ function createUnitBuild(
   gateRhythm?: UnitClaimPayload["gate_rhythm"],
   // An early take's starts (its row's Early On), which its record holds once written.
   earlyOn?: UnitClaimPayload["early_on"],
-): { space: string; dirName: string } {
+): { space: string; dirName: string; turnedOff: ChecksOff } {
   const scope = plan.settings.Scope ?? "";
   const grid = loadScopeMapping()[scope];
   if (!grid) fail(`The lead's plan names a scope this install does not have: ${scope}.`);
@@ -11866,7 +11885,64 @@ function createUnitBuild(
     }, projectDir, dirName, space);
   });
   recordTakeTree(projectDir, record, intentRepos(projectDir, dirName, space));
-  return { space, dirName };
+  const turnedOff = plan.planRepo === null ? NO_CHECKS_OFF : checksTurnedOff(projectDir, { dirName, space }, graph.filter((stage) => wanted.has(stage.slug)));
+  return { space, dirName, turnedOff };
+}
+
+// The checks a team's build has off, as the lead's plan set them, that new work of the person's would have on, and
+// the Guard Policy where the plan's is lower than theirs.
+type ChecksOff = { off: Array<{ words: string; plural: boolean }>; guard: { plan: GuardPolicy; own: GuardPolicy } | null };
+const NO_CHECKS_OFF: ChecksOff = { off: [], guard: null };
+
+// New work of the person's is what intent create starts under the install's default scope in this space (its Scope
+// line and the Guard Policy line it writes), read here by aidlc-lib's resolvers. The build is read as written by the
+// engine's own reader (config list), which reads plan approval with the strict lock a team's memory can hold; that
+// reader may not be imported by a tool the agent runs (the runtime guard refuses one that names its module). Its
+// machine-switch trust is the one part new work's side does not read, and it can only leave plan approval unnamed.
+// Learnings and collaborators are not checks. Nothing is named when anything cannot be read: the take is made.
+function checksTurnedOff(projectDir: string, build: { dirName: string; space: string }, stages: readonly StageEntry[]): ChecksOff {
+  try {
+    const listed = runEngineUtility(projectDir, [...(isCompiledExecutable() ? ["config", "list"] : ["config-list"]), "--json",
+      "--intent", build.dirName, "--space", build.space]);
+    if (!listed.ok) return NO_CHECKS_OFF;
+    const built = JSON.parse(listed.stdout.trim().split(/\r?\n/).at(-1) ?? "") as Record<string, string>;
+    const value = (key: string): string => String(built[key] ?? "").trim().split(/\s/)[0].toLowerCase();
+    const state = readStateFile(projectDir, build.dirName, build.space);
+    const scope = defaultScope();
+    // A default scope this install does not have says nothing of what new work gets.
+    if (loadScopeMapping()[scope.trim().toLowerCase()] === undefined) return NO_CHECKS_OFF;
+    const own = `- **Scope**: ${scope}\n- **${GUARD_POLICY_FIELD}**: ${formatGuardPolicy(scopeGuardPolicyDefault(scope), `scope ${scope}`)}\n`;
+    const off = (["sensors", "summary_confirmation", "plan_approval"] as const)
+      .filter((key) => resolveCeremony(key, scope, own, process.env, projectDir).value === "on" && value(CEREMONY_FLAGS[key].slice(2)) === "off")
+      .map((key) => {
+        const label = CEREMONY_FIELDS[key].toLowerCase();
+        return { words: `${label}${settingPurpose(label)}`, plural: key === "sensors" };
+      });
+    const reviewed = (content: string): boolean => stages.some((stage) =>
+      stage.reviewer !== undefined && resolveReviewClass(stage.review_class ?? "adversarial", getField(content, "Scope") ?? "", content) !== "none");
+    if (reviewed(own) && !reviewed(state)) off.push({ words: "the reviews", plural: true });
+    const ownPolicy = resolveGuardPolicy(projectDir, own, { selection: { intent: build.dirName, space: build.space } }).value;
+    const planPolicy = parseGuardPolicy(value("guard-policy"));
+    return { off, guard: planPolicy !== null && !guardPolicyAtLeast(planPolicy, ownPolicy) ? { plan: planPolicy, own: ownPolicy } : null };
+  } catch {
+    return NO_CHECKS_OFF;
+  }
+}
+
+// The take's words for the checks the plan has off (checksTurnedOff), in the shape of askedSwitchLine
+// (aidlc-guard-switch.ts).
+function checksOffWords(unit: string, checks: ChecksOff): string {
+  // Said as them for several, and for one whose name is plural (sensors, the reviews).
+  const many = checks.off.length > 1 || checks.off[0]?.plural === true;
+  const them = many ? "them" : "it";
+  const named = joinNames(checks.off.map((check) => check.words));
+  const off = checks.off.length === 0 ? ""
+    : ` ${named.charAt(0).toUpperCase()}${named.slice(1)} ${many ? "are" : "is"} off for ${unit}, because the lead's plan has ` +
+      `${them} off; you normally have ${them} on. You can turn ${them} back on any time.`;
+  const guard = checks.guard === null ? ""
+    : ` Guard Policy${settingPurpose("Guard Policy")} is ${checks.guard.plan} for ${unit}, because the lead's plan has it ` +
+      `${checks.guard.plan}; yours is ${checks.guard.own}. You can put it back to ${checks.guard.own} any time.`;
+  return off + guard;
 }
 
 // Never records a shared root file whose only change is AI-DLC's part beside
@@ -12837,6 +12913,7 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     : ` and the lead's ${leads.practices.length > 0 && leads.project.length > 0 ? "practices and project rules"
       : leads.practices.length > 0 ? "practices" : "project rules"}`;
   const build = createUnitBuild(pd, home, plan, integration.oid, unit, team, generation, src.copy, leads?.paths ?? [], takeWords, rhythm, earlyOn);
+  const lastChange = plan.planRepo === null ? null : planLastChange(pd, integration.oid);
   // The build's Home Location holds the plan's address from now on.
   if (fromPlan) dropSaidPlan(pd, home.location);
   setActiveSpaceCursor(pd, build.space);
@@ -12887,6 +12964,8 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     `${src.moved === undefined ? "" : `${src.moved} `}${rulesOn === null ? "" : `Your ${rulesWhy}, so I've switched you to that branch to build ${unit}. `}` +
     `${unit} is yours. You build it${spaceWords(build.space)} under your team's rules${leadsToo}, from what the lead approved` +
     `${changedSinceClause((src.copy.changed ?? []).filter((path) => plan.inputs.includes(path)))}.` +
+    // Whose change of the shared plan this build copies, and the checks it has off that the person normally has on.
+    `${lastChange === null ? "" : ` ${lastChange.name} last changed the plan on ${lastChange.day}.`}${checksOffWords(unit, build.turnedOff)}` +
     // The way back (release, run in this build), said once with the take.
     " If it is not yours to build, tell me and I will hand it back." +
     earlyLines.map((line) => ` ${line}`).join("") +
@@ -13972,8 +14051,7 @@ export const hostAheadMark = (unit: string, head: string): string => `unit-host-
 // out, so it can neither close its own quote nor carry a command in code
 // marks; then on one line, cut, in quotes.
 function quotedCut(text: string, most = 72): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is taken out
-  const line = text.replace(/["`\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const line = plainLine(text);
   return `"${line.length > most ? `${line.slice(0, most - 3)}...` : line}"`;
 }
 
@@ -16580,16 +16658,17 @@ export function inputsKeptOverNewer(record: string): string[] {
 // they left it, with the new version beside it and their result saying so to
 // the lead. A version taken already is not newer: a copy that differs from it
 // is the team's own edit since, which the send question asks about. The one
-// line to say, or null when there is nothing new.
+// line to say, or null when there is nothing new. `how.by` names who put the
+// change on the plan (amendedBy), asked only when a line is said.
 function takeNewerInput(
   projectDir: string,
   record: string,
   unit: string,
   input: string,
   text: string,
-  how: { at: string; done: boolean; pushed: boolean; proposedHere: boolean },
-  // A done Unit's changed inputs, gathered for one follow-up offer for all.
-  doneNames?: string[],
+  how: { at: string; done: boolean; pushed: boolean; proposedHere: boolean; by: () => string | null },
+  // A done Unit's changed inputs, with who changed each, gathered for one follow-up offer for all.
+  doneNames?: Array<{ name: string; by: string | null }>,
 ): string | null {
   const path = join(record, ...input.split("/"));
   // The copy already holds it (the team's own change, approved as it was):
@@ -16606,7 +16685,7 @@ function takeNewerInput(
     if (existsSync(beside) && textFingerprint(readFileSync(beside, "utf-8")) === textFingerprint(text)) return null;
     writeFileSync(beside, text, "utf-8");
     noteInputTaken(record, input, null);
-    return `The lead changed the ${name}, and your copy has your own edits, so I kept yours as you left it and put ` +
+    return `${changedInThePlan(how.by(), `the ${name}`)}, and your copy has your own edits, so I kept yours as you left it and put ` +
       `the new version beside it, at ${relative(projectDir, beside).split(sep).join("/")}: compare the two and keep what you want.`;
   }
   mkdirSync(dirname(path), { recursive: true });
@@ -16616,14 +16695,46 @@ function takeNewerInput(
   // Said without "after": the lead may have changed it before the Unit was
   // done or pushed, and it reaches the team only now.
   if (how.done && doneNames !== undefined) {
-    doneNames.push(name);
+    doneNames.push({ name, by: how.by() });
     return null;
   }
-  if (how.done) return `The lead changed the ${name}, and ${unit} is already done. Do you want me to start follow-up work for it?`;
+  if (how.done) return `${changedInThePlan(how.by(), `the ${name}`)}, and ${unit} is already done. Do you want me to start follow-up work for it?`;
   // Pushed and waiting on the home: it hears the change and nothing of it is reopened.
-  if (how.pushed) return `The lead changed the ${name}; ${unit} stays as you pushed it.`;
-  if (renewed.length > 0) return staleStageLine(stageLabel(loadGraph().find((stage) => stage.slug === renewed[0]), renewed[0]) ?? renewed[0]);
-  return `The lead changed the ${name}; ${unit} uses the new one from here.`;
+  if (how.pushed) return `${changedInThePlan(how.by(), `the ${name}`)}; ${unit} stays as you pushed it.`;
+  if (renewed.length > 0) {
+    // staleStageLine's offer, naming who changed what: the stage reads as current, so that line does not follow.
+    const stage = stageLabel(loadGraph().find((entry) => entry.slug === renewed[0]), renewed[0]) ?? renewed[0];
+    const by = how.by();
+    const them = name.endsWith("s") ? "them" : "it";
+    return `${by === null ? `The ${name} changed in the plan` : `${by} changed the ${name}`} after ${stage} used ${them}. ` +
+      `I'm keeping ${stage} as it is and carrying on. Do you want me to redo it with the new ${name}?`;
+  }
+  return `${changedInThePlan(how.by(), `the ${name}`)}; ${unit} uses the new version from here.`;
+}
+
+// Who changed an input on the plan, as a line opens with it: by name, or with nobody named where the plan's history
+// here does not show who (amendedBy).
+function changedInThePlan(by: string | null, what: string): string {
+  return by === null ? `${what.charAt(0).toUpperCase()}${what.slice(1)} changed in the plan` : `${by} changed ${what} in the plan`;
+}
+
+// Who put a change of the lead's on the plan for this build, as planLastChange names them: the oldest commit, back
+// along the plan's line from the one the build reads its word at (planOfWork), that still holds the change (its
+// input, time and text), among the 50 newest, as closedLine reads the plan's line. Null when the change is further
+// back, or the plan read here does not hold it.
+function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?: string }): string | null {
+  if (!isGitAddress(build.homeLocation)) return null;
+  const tip = planCommitOf(pd, copyOf(build.homeLocation, planRecordRef(idSuffix(build.homeWork))));
+  const line = tip === "" ? [] : localGit(pd, ["rev-list", "--first-parent", "--max-count=51", tip]).stdout.split(/\r?\n/)
+    .map((entry) => entry.trim()).filter(Boolean);
+  const holds = (commit: string): boolean => {
+    const plan = planJsonOf(localGit(pd, ["show", `${commit}:plan.json`, "--"]).stdout).plan;
+    return plan !== null && (unitWordIn(plan, build.unit).amendments ?? []).some((entry) =>
+      entry.input === amendment.input && entry.at === amendment.at && entry.blob === amendment.blob);
+  };
+  const ends = line.findIndex((commit) => !holds(commit));
+  const first = ends === -1 ? (line.length <= 50 ? line.length - 1 : -1) : ends - 1;
+  return first < 0 ? null : planLastChange(pd, line[first])?.name ?? null;
 }
 
 // What the home said about this build's Unit, read from the claims git last
@@ -16750,7 +16861,7 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
   }
   if (isReadOnlyEngineProbe()) return lines;
   const record = recordDir(projectDir);
-  const doneNames: string[] = [];
+  const doneNames: Array<{ name: string; by: string | null }> = [];
   for (const amendment of mine.payload.amendments ?? []) {
     if (record === null) break;
     // The team's own proposed copy is theirs while the lead decides: never
@@ -16772,13 +16883,20 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
         const copy = join(record, ...amendment.input.split("/"));
         return proposed !== null && existsSync(copy) && textFingerprint(readFileSync(copy, "utf-8")) === textFingerprint(proposed);
       })(),
+      by: () => amendedBy(projectDir, build, amendment),
     }, doneNames);
     if (line !== null) lines.push(line);
   }
-  // One offer for everything that changed after the Unit was done, never one per file.
+  // One offer for everything that changed after the Unit was done, never one per file: each person who changed some,
+  // in the order the changes came.
   if (doneNames.length > 0) {
-    lines.push(`The lead changed ${joinNames(doneNames.map((name) => `the ${name}`))}, and ${unit} is already done. ` +
-      `Do you want me to start follow-up work for ${doneNames.length === 1 ? "it" : "them"}?`);
+    const people = [...new Set(doneNames.map((entry) => entry.by))];
+    const changes = people.map((by, at) => {
+      const words = changedInThePlan(by, joinNames(doneNames.filter((entry) => entry.by === by).map((entry) => `the ${entry.name}`)));
+      return at === 0 || by !== null ? words : `${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+    });
+    const what = people.length > 1 ? "these changes" : doneNames.length === 1 ? "it" : "them";
+    lines.push(`${changes.join(", ")}, and ${unit} is already done. Do you want me to start follow-up work for ${what}?`);
   }
   return lines;
 }

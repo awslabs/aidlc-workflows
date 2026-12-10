@@ -1876,8 +1876,8 @@ describe("built here, in a checkout that does not lead the work", () => {
     expect(here.status, here.out).toBe(0);
     expect(here.json).toMatchObject({ taken: true, unit: "checkout-ui" });
     const said = `${String(here.json?.notice ?? "")} ${JSON.stringify(next(carl).change_notices ?? [])}`;
-    expect(said).toContain("checkout-ui is yours. You build it under your team's rules, from what the lead approved. " +
-      "If it is not yours to build, tell me and I will hand it back.");
+    expect(said).toMatch(new RegExp("checkout-ui is yours\\. You build it under your team's rules, from what the lead approved\\. " +
+      "\\S+ last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. If it is not yours to build, tell me and I will hand it back\\."));
     expect(said).toContain("refunds is already taken: alice builds it");
     expect(said).toContain("reporting is still open: a take is one Unit at a time, so say if you want it too.");
     expect(said).not.toContain("Do you lead");

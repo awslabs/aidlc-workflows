@@ -853,6 +853,8 @@ first take wins; a Unit someone took, or the lead's project builds, is refused
 with who builds it and where. The take says its way back once: `/aidlc unit
 release <unit>` in the Unit's build gives it back, open again, and sets the
 build aside with the engine's archive, nothing deleted; you stay in your space.
+It also says who last changed the plan and when, and names any check the plan
+has off that you normally have on.
 A Unit that
 waits on another is refused until that Unit is done at the lead's project. The build
 records the lead's repos. The build copies what the lead approved at its pushed commit,
