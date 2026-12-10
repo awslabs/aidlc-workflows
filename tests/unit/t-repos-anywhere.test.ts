@@ -434,6 +434,29 @@ describe("workspace-sync clones to the path, by path", () => {
     expect(existsSync(join(ws, "web", ".git"))).toBe(true);
   });
 
+  // The folder holds the project's own files (here standing for the tools a
+  // harness folder carries): the generated files leave the repo out, so the
+  // managed .gitignore block never hides them.
+  test("a repo left out where a folder that is no checkout holds its place is not written into the .gitignore block or aidlc.code-workspace", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "tools");
+    mkdirSync(join(ws, ".claude", "tools"), { recursive: true });
+    writeFileSync(join(ws, ".claude", "tools", "aidlc-x.ts"), "export const x = 1;\n");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({
+      repos: [{ name: "tools", url: bare, path: ".claude/tools" }, { name: "web", url: bare }],
+    }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(dotFolderLine(ws, "tools", ".claude"));
+    expect(existsSync(join(ws, "web", ".git"))).toBe(true);
+    expect(readdirSync(join(ws, ".claude", "tools"))).toEqual(["aidlc-x.ts"]);
+    const ignore = readFileSync(join(ws, ".gitignore"), "utf-8");
+    expect(ignore).toContain("/web/");
+    expect(ignore).not.toContain("/.claude/tools/");
+    const workspaceFile = JSON.parse(readFileSync(join(ws, "aidlc.code-workspace"), "utf-8"));
+    expect(workspaceFile.folders).toEqual([{ path: "." }, { path: "web" }]);
+  });
+
   test("your own repos.local.json may put your copy in a folder whose name starts with a dot, and it is cloned there", () => {
     const { root, ws } = layout();
     const bare = bareWithCommit(root, "billing");

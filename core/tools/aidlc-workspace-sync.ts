@@ -100,6 +100,12 @@ interface ReconcilePlan {
   branchWarnings: string[];
   // Repos left as they are, each with the line that says why and what to do.
   notCloned: string[];
+  // Repos left out where a folder that is no checkout already holds the place
+  // the shared list gives: the generated files leave them out too, so the
+  // managed .gitignore block never hides what is in that folder. A refused
+  // place with nothing there keeps its entry, as a repo with no url does: the
+  // block stays the reading of repos.json except where it would hide a folder.
+  leftOut: string[];
 }
 
 interface Move {
@@ -887,6 +893,7 @@ function preflight(
   const needForce: string[] = [];
   const branchWarnings: string[] = [];
   const notCloned: string[] = [];
+  const leftOut: string[] = [];
 
   for (const declared of manifest.repos) {
     // The person's own path, url and branch (repos.local.json) win for their disk.
@@ -901,6 +908,7 @@ function preflight(
         repoNotThereLine(root, repo.name) +
           (placeOfAnotherComputer(root, repo.name) ? ` Or give its path on this computer in ${REPOS_LOCAL_PLACE}.` : ""),
       );
+      if (pathEntryExists(dir) && !isEmptyDirectory(dir)) leftOut.push(repo.name);
       continue;
     }
     if (!repoIsWorkspace(root, repo.name) && (!pathEntryExists(dir) || isEmptyDirectory(dir))) {
@@ -975,7 +983,7 @@ function preflight(
     }
     return null;
   }
-  return { toClone, toKeep, toRemove, branchWarnings, notCloned };
+  return { toClone, toKeep, toRemove, branchWarnings, notCloned, leftOut };
 }
 
 // Windows refuses to rename a folder while another program has a file in it
@@ -1242,16 +1250,18 @@ function applyPlan(
 ): void {
   const before = snapshotOutputs(root);
   const staged = stagePlan(root, plan.toClone, console.log);
+  // commitPlan reads the list only to write the generated files.
+  const generated = { ...manifest, repos: manifest.repos.filter((repo) => !plan.leftOut.includes(repo.name)) };
   const { recoveryDir, retainedRecovery } = commitPlan(
     root,
-    manifest,
+    generated,
     { path: manifestPath, raw: manifestRaw, next: null },
     plan,
     staged,
     before,
     (line) => console.error(yellow(line)),
   );
-  reportApplied(root, manifest, plan, staged, recoveryDir, retainedRecovery);
+  reportApplied(root, generated, plan, staged, recoveryDir, retainedRecovery);
 }
 
 // Everything after the clones: the checks that nothing moved while they ran,
@@ -1550,7 +1560,7 @@ export function installWorkspaceRepo(
       root,
       parsed,
       { path: reposManifestPath(root), ...manifest },
-      { toClone: [staged.repo], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [] },
+      { toClone: [staged.repo], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [], leftOut: [] },
       staged.clones,
       before,
       () => {},
@@ -1574,7 +1584,7 @@ export function installWorkspaceManifest(root: string, manifest: { raw: string |
     root,
     parsed,
     { path: reposManifestPath(root), ...manifest },
-    { toClone: [], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [] },
+    { toClone: [], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [], leftOut: [] },
     stagePlan(root, [], () => {}),
     before,
     () => {},
