@@ -1122,6 +1122,11 @@ describe("the lead's words in a checkout that does not lead the work", () => {
     expect(hookRun(dir, personsChat(chat), { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: words }).status).toBe(0);
   };
   const field = (content: string, name: string) => new RegExp(`^- \\*\\*${name}\\*\\*: ?(.*)$`, "m").exec(content)?.[1]?.trim();
+  // The id of the latest message the chat's prompt hook kept here.
+  const latestMessageOf = (dir: string, chat: string): string => {
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === chat);
+    return auditBlockField(turn?.block ?? "", "Message Id") ?? "";
+  };
 
   test("each of the lead's words writes nothing there and asks once whether they lead the work, word for word", () => {
     const { plan, carl } = scene();
@@ -1205,12 +1210,39 @@ describe("the lead's words in a checkout that does not lead the work", () => {
     const tip = tipOf(plan);
     for (const [args, name] of [[["sign-off", "refunds"], "refunds's sign-off"], [["lead-sign-off", "off"], "the sign-off setting"]] as const) {
       say(carl, chat, `${args.join(" ")} please`);
-      const later = run(UNIT, [...args], carl, personsChat(chat));
+      // Turning the sign-off off names the message they asked in, as its step does.
+      const asking = args[0] === "lead-sign-off" ? ["--message", latestMessageOf(carl, chat)] : [];
+      const later = run(UNIT, [...args, ...asking], carl, personsChat(chat));
       expect(later.json?.error, later.out).toBe(`You said you do not lead fixture from here, so ${name} stays with the lead and nothing is written. ` +
         "If you do lead it from here now, say so.");
       expect(String(later.json?.on_yes)).toStartWith("When they say they lead it from here, run `");
     }
     expect(tipOf(plan)).toBe(tip);
+  });
+
+  // Their own typed command is their word for it, also once their yes to
+  // leading the work from here came after it. Each command here runs with a
+  // home folder the case made.
+  test("a typed lead-sign-off off goes after their yes to leading the work from here, by the command put back", () => {
+    const { carl } = scene({ signOff: true, merged: true });
+    const chat = "carl-typed-off";
+    const scratch = tempDir("carl-home");
+    const own: NodeJS.ProcessEnv = { ...personsChat(chat), HOME: scratch, USERPROFILE: scratch };
+    const types = (words: string): void => {
+      Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+      expect(hookRun(carl, own, { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: words }).status).toBe(0);
+    };
+    types("/aidlc unit lead-sign-off off");
+    const first = run(UNIT, ["lead-sign-off", "off"], carl, own);
+    expect(first.json?.error, first.out).toBe(asked("The sign-off setting", "the lead's to change", "changed it"));
+    const again = wordAgain(String(first.json?.on_yes), "lead-sign-off");
+    types("yes, I lead it from here");
+    const lifted = run(UNIT, ["lead-here"], carl, own);
+    expect(String(lifted.json?.notice), lifted.out).toBe("This checkout carries the work on as yours, the lead's, from here.");
+    next(carl, own);
+    const off = run(UNIT, again, carl, own);
+    expect(off.status, off.out).toBe(0);
+    expect(field(stateOf(carl), "Lead Sign-off")).toBe("off");
   });
 
   test("the writers that carry no word of the person's write nothing there and say nothing", () => {

@@ -58,8 +58,10 @@ export const DELEGATED_STATE_MUTATIONS = new Set([
 const DELEGATED_ORCHESTRATE_VERBS = ["next", "continue", "report", "park"];
 const DELEGATED_JUMP_VERBS = ["execute", "reopen"];
 // Team Unit coordination: claims, publication, the merge pin, the human merge
-// gate, and landing. merge-status and status are reads.
-const DELEGATED_UNIT_VERBS = ["adopt", "claim", "release", "participate", "publish", "pin", "gate", "land"];
+// gate, and landing; and the lead's sign-off setting, the lead's own word as
+// the approval rhythm's setter is (DELEGATED_STATE_MUTATIONS). merge-status and
+// status are reads.
+const DELEGATED_UNIT_VERBS = ["adopt", "claim", "release", "participate", "publish", "pin", "gate", "land", "lead-sign-off"];
 // Bolt and swarm lifecycle, the Construction autonomy grant, merge holds, and
 // checkpoint decisions; the referee's prepare and finalize, and the person's
 // requests recorded by allow-change and take-over, belong to the conductor. Its check records

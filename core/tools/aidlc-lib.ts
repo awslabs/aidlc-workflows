@@ -12295,14 +12295,7 @@ export function personSaidProjectType(
 ): boolean {
   if (projectTypeTurnOnRecord(projectDir)) return true;
   if (said === undefined) return false;
-  // Typed by hand: any type import of the setter module from here takes the
-  // tests' typecheck past its heap.
-  const { saidInChat } = require("./aidlc-guard-switch.ts") as {
-    saidInChat(
-      projectDir: string, sessionId: string | null, key: string, value: string | undefined,
-      message?: import("./aidlc-message-store.ts").StoredMessage, selection?: { intent?: string; space?: string },
-    ): { words: string | null } | null;
-  };
+  const { saidInChat } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
   return saidInChat(projectDir, said.chat, "project-type", said.type, said.message, { intent: said.intent, space: said.space }) !== null;
 }
 
@@ -40222,8 +40215,10 @@ export function fencesLoweredByPolicy(policy: GuardPolicy): readonly GuardFence[
 
 export function guardSwitchRefusal(
   // A check with no per-work key (a project switch such as the human presence
-  // check) is named by its own words.
-  wanted: GuardSwitch | { check: string },
+  // check) is named by its own words; `what`, when a setting is no check by
+  // name (the lead's sign-off), is what the person asked for, as the host line
+  // says it.
+  wanted: GuardSwitch | { check: string; what?: string },
   projectDir?: string,
 ): string {
   // The setter carries a lowering out on the message the person asked in
@@ -40242,7 +40237,7 @@ export function guardSwitchRefusal(
   const host = agentTerminalHost();
   if (host !== null) {
     const what = "check" in wanted
-      ? `turn the ${wanted.check} check off`
+      ? wanted.what ?? `turn the ${wanted.check} check off`
       : wanted.key === "guard-policy"
       ? `set Guard Policy ${wanted.value}`
       : wanted.key === "plan-approval"

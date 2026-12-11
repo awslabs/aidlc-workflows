@@ -18657,17 +18657,15 @@ export function switchSoloToTeams(projectDir: string, sessionId?: string): strin
   if (taken.length === 0) return null;
   const who = joinNames([...new Set(taken.map((claim) => claim.payload.taken_by!))]);
   const units = joinNames(taken.map((claim) => claim.unit));
-  const rhythm = readUnitGateRhythm(state);
-  for (const setter of [["set-unit-ownership", "team", "--teammate-took"], ...(rhythm === "unit-end" ? [["set-unit-gate-rhythm", "unit-end"]] : [])]) {
-    const [command, ...args] = aidlcEngineCommand(
-      "state",
-      [...setter, "--project-dir", projectDir],
-      join(dirname(fileURLToPath(import.meta.url)), "aidlc-state.ts"),
-      isCompiledExecutable() ? process.execPath : null,
-    );
-    const set = spawnSync(command, args, { cwd: projectDir, encoding: "utf-8", env: process.env });
-    if (set.status !== 0) return null;
-  }
+  // The ownership setter keeps the solo work's once-at-the-end approvals itself, in the same write.
+  const [command, ...args] = aidlcEngineCommand(
+    "state",
+    ["set-unit-ownership", "team", "--teammate-took", "--project-dir", projectDir],
+    join(dirname(fileURLToPath(import.meta.url)), "aidlc-state.ts"),
+    isCompiledExecutable() ? process.execPath : null,
+  );
+  const set = spawnSync(command, args, { cwd: projectDir, encoding: "utf-8", env: process.env });
+  if (set.status !== 0) return null;
   // The lead's sign-off is theirs to ask for; the line says so once, and the
   // step that carries the line carries its setter (SIGN_OFF_CLAUSE), never only the board.
   const signOff = leadSignOffOn(readStateFile(projectDir), projectDir) ? "" : `, ${SIGN_OFF_CLAUSE}`;
@@ -18785,17 +18783,48 @@ function leadSignOffSetting(args: string[], projectDir?: string): void {
   const value = args[0];
   if (value !== "on" && value !== "off") fail(`usage: ${unitUsage("lead-sign-off")}`);
   const pd = resolveProjectDir(projectDir);
-  if (!isTeamUnitOwnership(readStateFile(pd))) fail("The lead's sign-off is for work whose Units are open for a person or a team to take.");
-  if (ledFromElsewhere(pd)) {
-    askWhoLeads(pd, { name: "the sign-off setting", start: "The sign-off setting", lead: "the lead's to change", doIt: "change the sign-off setting", notDone: "changed it" }, sameCommand());
+  const state = readStateFile(pd);
+  if (!isTeamUnitOwnership(state)) fail("The lead's sign-off is for work whose Units are open for a person or a team to take.");
+  const { flags } = parseArgs(args.slice(1));
+  const { proveMessage, settingAskedIn, settingTheirs, UNIT_COMMAND_SETTING } =
+    require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
+  // Off means a team's result no longer waits for the lead's word: it is set
+  // on their own word (the message they asked in, or their own command, typed
+  // whole in the chat or run at their own terminal), as a Construction
+  // setting's change is, before the who-leads question is put; in a terminal
+  // an AI tool runs, the line says to ask in its chat. On needs nobody's word.
+  if (value === "off" && leadSignOffOn(state, pd)) {
+    let chat: string | null = null;
+    try {
+      chat = resolveInvokingSessionId(pd);
+    } catch {
+      // No chat to name: the work's one chat is read (saidInChat).
+    }
+    const asked = settingAskedIn(pd, "the sign-off setting", flags.message, {
+      lowers: true,
+      recovery: unattendedHumanPresenceHint(pd).trim(),
+      theirs: () => settingTheirs(pd, chat, UNIT_COMMAND_SETTING, "lead-sign-off off") !== null,
+      host: "turn the lead's sign-off off",
+    });
+    if ("refusal" in asked) fail(asked.refusal);
   }
-  // The lead's own words for it, recorded whole beside the setting.
-  const words = personWordsOf(pd, parseArgs(args.slice(1)).flags);
+  if (ledFromElsewhere(pd)) {
+    askWhoLeads(pd, { name: "the sign-off setting", start: "The sign-off setting", lead: "the lead's to change", doIt: "change the sign-off setting", notDone: "changed it" }, sameCommand(flags.message));
+  }
+  // Their own words for it, from the message the agent names when it proves
+  // (leadsWord, as their sign-off of a Unit takes them), never an earlier reply
+  // of theirs nor words handed on the line.
+  const named = flags.message !== undefined && "message" in proveMessage(pd, flags.message, "decision", { request: true });
+  const lead: { said: string | null; fields: Record<string, string> } = named
+    ? leadsWord(pd, flags, "The sign-off setting")
+    : { said: null, fields: {} };
   withAuditLock(pd, () => {
     writeStateFile(pd, setOrInsertField(readStateFile(pd), "## Runtime State", LEAD_SIGNOFF_FIELD, value));
-    appendAuditEntryUnlocked("LEAD_SIGN_OFF_SET", { Mode: value, ...(words ? { "Person Words": words } : {}) }, pd);
+    appendAuditEntryUnlocked("LEAD_SIGN_OFF_SET", {
+      Mode: value, ...(lead.said !== null ? { "Person Words": lead.said } : {}), ...lead.fields,
+    }, pd);
   });
-  const unwritten = leadsSettingOnPlan(pd, { field: LEAD_SIGNOFF_FIELD, name: "the sign-off setting", what: `lead sign-off ${value}` }, sameCommand()).line;
+  const unwritten = leadsSettingOnPlan(pd, { field: LEAD_SIGNOFF_FIELD, name: "the sign-off setting", what: `lead sign-off ${value}` }, sameCommand(flags.message)).line;
   console.log(JSON.stringify({
     lead_sign_off: value,
     notice: withPlanNotes(unwritten ?? (value === "on"

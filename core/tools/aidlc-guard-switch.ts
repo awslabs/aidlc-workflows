@@ -72,11 +72,16 @@ import {
   writeStateFile,
   parseGuardPolicyStateLine,
   commandAtPersonsTerminal,
-  splitKiroCommandArgs,
-  personsWordsText,
 } from "./aidlc-lib.ts";
 import { entrySkillInvocation } from "./aidlc-runtime-paths.ts";
-import { chatsSince, latestMessage, latestSpendingTimestamp, listMessages, type StoredMessage } from "./aidlc-message-store.ts";
+import {
+  latestMessage,
+  RETIRED_CONFIG_KEYS,
+  saidInChat,
+  settingTheirs,
+  type SettingProof,
+  type StoredMessage,
+} from "./aidlc-message-store.ts";
 import { backOnLine, quoted, widerPlaceOffer } from "./aidlc-recorded-switches.ts";
 import { settingPurpose } from "./aidlc-settings.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
@@ -98,9 +103,9 @@ export const VALID_TEST_STRATEGIES: Record<string, string> = {
 
 export { CONFIG_KEYS };
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
-// Retired key spellings, accepted for one release and read as their new name,
-// also on a setter command the person typed (setterCommandNames).
-export const RETIRED_CONFIG_KEYS: Record<string, ConfigKey> = { "change-control": "guard-policy" };
+// Whose a setting is lives with the message records it reads, which both team
+// setters may load and this module, a hook module, may not be loaded by.
+export { RETIRED_CONFIG_KEYS, saidInChat, settingTheirs, type SettingProof };
 export type IntentSettingsRequest = Partial<Record<ConfigKey, { value: string; source: string }>>;
 export type ReviewOverride = "adversarial" | "advisory" | "none";
 
@@ -340,124 +345,6 @@ function setCeremonyField(content: string, key: CeremonyKey, value: CeremonySett
     if (content === beforeInsert) content = `${content.trimEnd()}\n- **${field}**:\n`;
   }
   return setField(content, field, formatCeremony(value, source));
-}
-
-// The same setting typed as this engine's own setter command carries none of
-// `next`'s flags for the message record to hold, so the dispatcher that owns
-// the command's shape is asked what their line named: `config set <key> <value>
-// [--key value]` is the setter's own `--key value` arguments. Any other line,
-// and any line the dispatcher will not resolve, names nothing.
-function setterCommandNames(text: string, key: string, value: string): boolean {
-  try {
-    const { aidlcEntryWords } = require("./aidlc-reply-reader.ts") as typeof import("./aidlc-reply-reader.ts");
-    const words = aidlcEntryWords(text);
-    if (words === null || words === "") return false;
-    const { resolveAction } = require("./aidlc.ts") as typeof import("./aidlc.ts");
-    const action = resolveAction(splitKiroCommandArgs(words));
-    if (action.type !== "delegate" || action.tool !== "aidlc-utility.ts" || action.args[0] !== "config-change") {
-      return false;
-    }
-    // A retired spelling names the setting it was renamed to, as the setter reads it.
-    return action.args.some((arg, index) => {
-      const flag = arg.toLowerCase();
-      if (!flag.startsWith("--")) return false;
-      const name = flag.slice(2);
-      return (Object.hasOwn(RETIRED_CONFIG_KEYS, name) ? RETIRED_CONFIG_KEYS[name] : name) === key &&
-        action.args[index + 1]?.toLowerCase() === value;
-    });
-  } catch {
-    // The dispatcher is not readable from here: the label falls back to the
-    // rules below, which never costs the person a setting.
-    return false;
-  }
-}
-
-/**
- * Whether a setting is the person's, from recorded facts only: the one rule
- * behind every "set by you" the setter, the kept settings, creation and the
- * routed line say. Theirs when they typed it on their own line in this chat
- * (the message record's settings, or the setter command typed whole), on their
- * latest line or one no decision has spent since; when they ran the command at
- * their own terminal; or when the agent, which read the chat, named the message
- * they asked in (--message), which the setter has proved theirs
- * (proveMessage): its words and id go on the record. A routing answer is no
- * decision here: it sends the words and the settings before it to the work it
- * names, where this setter runs. Null otherwise: the setting is still carried
- * out, and recorded as the command's. Who may lower a check is not decided here.
- */
-export function settingTheirs(
-  projectDir: string,
-  sessionId: string | null,
-  key: string,
-  value: string | undefined,
-  message?: StoredMessage,
-  selection: { intent?: string; space?: string } = {},
-): SettingProof | null {
-  if (commandAtPersonsTerminal()) return { words: null };
-  return saidInChat(projectDir, sessionId, key, value, message, selection);
-}
-
-/** Whose a setting is: the words and the message that asked for it, where the record has them. */
-export interface SettingProof {
-  words: string | null;
-  message?: string;
-}
-
-/**
- * The chat half of settingTheirs: their typed line in this chat or the message
- * the agent named, never their own terminal. What the folder is
- * (`project-type`) and the scope (`scope`) are read this way too: the line
- * keeps each in its route, not as a setting.
- */
-export function saidInChat(
-  projectDir: string,
-  sessionId: string | null,
-  key: string,
-  value: string | undefined,
-  message?: StoredMessage,
-  selection: { intent?: string; space?: string } = {},
-): SettingProof | null {
-  if (message !== undefined) return { words: personsWordsText(message.words ?? message.text), message: message.id };
-  let rows: AuditShardEvent[] = [];
-  try {
-    rows = readAuditShardEvents(projectDir, selection.intent, selection.space);
-  } catch {
-    rows = [];
-  }
-  // A command whose chat the engine cannot name is this work's one chat: the
-  // only one that has spoken since the last decision (as the window reads it).
-  // A decision their newest message led to itself (the plan answer typed
-  // beside the setting) leaves none spoken since; that message's chat is it.
-  let chat = sessionId;
-  if (chat === null) {
-    const chats = chatsSince(rows, projectDir, latestSpendingTimestamp(rows));
-    const newest = chats.size === 0 ? listMessages(projectDir).at(-1) : undefined;
-    if (newest?.session) chats.add(newest.session);
-    chat = chats.size === 1 && !chats.has("terminal") ? [...chats][0] : null;
-  }
-  if (chat === null) return null;
-  // Their lines and replies count from the last decision; a routing answer is
-  // none here (see above).
-  const decisions = rows.filter((row) => row.event !== "REQUEST_ROUTED");
-  if (value !== undefined) {
-    const latest = latestMessage(projectDir, chat);
-    const spentAt = latestSpendingTimestamp(decisions);
-    const lines = listMessages(projectDir).filter((message) =>
-      message.session === chat && (spentAt === null || message.at >= spentAt));
-    if (latest !== null && !lines.some((message) => message.id === latest.id)) lines.push(latest);
-    const names = key === "plan-approval" || key === "guard.plan-approval" ? ["plan-approval", "guard.plan-approval"] : [key];
-    // A scope typed on their line counts for the work their chat was on: a
-    // scope change acts on running work, whose record names the line's turn.
-    const onThisWork = (message: StoredMessage): boolean => rows.some((row) =>
-      row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
-    if (lines.some((message) => message.settings.some((setting) => names.includes(setting.key) && setting.value === value) ||
-      (key === "project-type" && message.route.projectType === value) ||
-      (key === "scope" && message.route.scope === value && onThisWork(message)) ||
-      names.some((name) => setterCommandNames(personsWordsText(message.text), name, value)))) {
-      return { words: null };
-    }
-  }
-  return null;
 }
 
 export function applyIntentSettings(

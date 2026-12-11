@@ -1123,7 +1123,9 @@ you do lead it after all. A practice kept there stays there and is not written o
 ### `/aidlc unit lead-sign-off` and `/aidlc unit sign-off <unit>` - The lead's sign-off
 
 `lead-sign-off on|off` records `Lead Sign-off` in the work's state at the lead's project;
-it is off by default. While it is on, a taken Unit counts as done only once the
+it is off by default. Once it is on, it goes off only when you ask: say so in the chat, or type the
+command yourself. The agent cannot switch it off on its own, and a run with nobody there never does,
+because off means results stop waiting for you. Turning it on is always allowed. While it is on, a taken Unit counts as done only once the
 lead signed its result off and every repo it changed merged. A Unit with no result at
 the lead's project that you count merged in your own words is done on that word: there
 is nothing to sign off. The lead's project asks

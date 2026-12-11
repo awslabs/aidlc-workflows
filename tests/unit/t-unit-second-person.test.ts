@@ -298,7 +298,7 @@ describe("a teammate opens solo work built from another machine", () => {
       "bob took checkout-ui; this session carries on with the rest, one Unit at a time, and you can ask to sign off each taken Unit's result yourself before it counts as done.",
     );
     // The step itself carries their sign-off, for an agent that reads no board.
-    expect(String(step.change_notices_note)).toContain("lead-sign-off on --request-file aidlc/.aidlc-engine/request-text/unit-lead-sign-off.txt");
+    expect(String(step.change_notices_note)).toContain("lead-sign-off on --message <id>` with the id of the message they asked in");
     const state = stateOf(home.dir);
     expect(field(state, "Unit Ownership")).toBe("team");
     expect(field(state, "Home Location")).toBe(home.remote);
@@ -317,7 +317,7 @@ describe("a teammate opens solo work built from another machine", () => {
     expect(JSON.stringify(after)).not.toContain("repos.json");
   });
 
-  // The switch runs the approval setter itself: on the builder's other
+  // The switch keeps the approvals the work already had: on the builder's other
   // machine, which may not read as where the work's plan was made, it is still
   // the work's own rhythm, never a lead's word to ask about.
   test("on the builder's other machine, the switch to teams keeps once at the end and says the take", () => {
@@ -334,6 +334,26 @@ describe("a teammate opens solo work built from another machine", () => {
     expect(field(state, "Unit Ownership")).toBe("team");
     expect(field(state, "Unit Gate Rhythm")).toBe("unit-end");
     expect(readAuditShardEvents(laptop).filter((row) => row.event === "UNIT_GATE_RHYTHM_SET")).toHaveLength(1);
+  });
+
+  // Once at the end is the solo work's own rhythm here, not a lowering anyone
+  // asks for, so the lead's own chat, with every check on, names no message.
+  test("in the lead's own chat, the switch to teams keeps once at the end with no message of theirs named", () => {
+    const home = soloAtA(true);
+    const took = run(UNIT, ["take", "checkout-ui", "--home", HOME_RECORD], cloneOf(home.remote, "bob"));
+    expect(took.status, took.out).toBe(0);
+    const session = "chat-lead-switch";
+    const scratch = tempDir("lead-home");
+    const chat: NodeJS.ProcessEnv = { ...personsChat(session), HOME: scratch, USERPROFILE: scratch };
+    expect(hook(home.dir, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
+    const step = next(home.dir, chat);
+    expect((step.change_notices ?? []) as string[], JSON.stringify(step).slice(0, 900)).toContain(
+      "bob took checkout-ui; this session carries on with the rest, one Unit at a time, and you can ask to sign off each taken Unit's result yourself before it counts as done.",
+    );
+    const state = stateOf(home.dir);
+    expect(field(state, "Unit Ownership")).toBe("team");
+    expect(field(state, "Unit Gate Rhythm")).toBe("unit-end");
+    expect(readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_GATE_RHYTHM_SET")).toHaveLength(1);
   });
 });
 
@@ -555,14 +575,23 @@ describe("a solo home looks for a teammate's take only once its Unit walk has be
 });
 
 describe("the lead's sign-off", () => {
-  test("asked for in the lead's own words: the setting is on, and the record keeps their words whole", () => {
+  test("asked for in the lead's own words: the setting is on, and the record keeps their words whole from their message", () => {
     const { home } = refundsTaken();
-    const on = run(UNIT, ["lead-sign-off", "on", "--person-words", "I want to sign off Bob's tool myself before it counts as done"], home.dir);
+    const session = "chat-lead-sign-off-words";
+    const scratch = tempDir("lead-home");
+    const chat: NodeJS.ProcessEnv = { ...personsChat(session), HOME: scratch, USERPROFILE: scratch };
+    const words = "I want to sign off Bob's tool myself before it counts as done";
+    expect(hook(home.dir, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words }).status).toBe(0);
+    const turn = readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN" && row.block.includes(`**Session**: ${session}`));
+    const id = /\*\*Message Id\*\*: (\S+)/.exec(turn?.block ?? "")?.[1];
+    expect(id, turn?.block).toBeString();
+    const on = run(UNIT, ["lead-sign-off", "on", "--message", id!], home.dir, chat);
     expect(on.status, on.out).toBe(0);
     expect(field(stateOf(home.dir), "Lead Sign-off")).toBe("on");
     const set = readAuditShardEvents(home.dir).filter((row) => row.event === "LEAD_SIGN_OFF_SET");
     expect(set).toHaveLength(1);
-    expect(set[0].block).toContain("**Person Words**: I want to sign off Bob's tool myself before it counts as done");
+    expect(set[0].block).toContain(`**Person Words**: ${words}`);
+    expect(set[0].block).toContain(`**Message Id**: ${id}`);
   });
 
   test("off by default: a merged Unit is done with no sign-off asked", () => {

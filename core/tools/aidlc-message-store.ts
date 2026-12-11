@@ -4,14 +4,19 @@ import { join, relative } from "node:path";
 import type { appendAuditEntryUnlocked as AppendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import {
   acquireAuditLock,
+  agentTerminalHost,
   allowMainCheckoutChangeCommand,
   APPROVED_TOGETHER_WITH_FIELD,
   auditBlockField,
   type AuditShardEvent,
+  commandAtPersonsTerminal,
+  type CONFIG_KEYS,
   errorMessage,
   type GuardRefusalEvent,
+  guardSwitchRefusal,
   HOOK_HEARTBEAT_STALE_SLACK_MS,
   hookLiveness,
+  humanPresenceGuardDisabled,
   humanTurnMintAllowed,
   isReplyTurn,
   isRequestTurn,
@@ -34,6 +39,7 @@ import {
   resolveWorkflowSelection,
   selectedRecordIsFinished,
   sessionsDir,
+  splitKiroCommandArgs,
   stateFilePathForSelection,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.ts";
@@ -961,6 +967,179 @@ function messageProof(
     };
   }
   return { message };
+}
+
+// Retired key spellings, accepted for one release and read as their new name,
+// also on a setter command the person typed (setterCommandNames).
+export const RETIRED_CONFIG_KEYS: Record<string, (typeof CONFIG_KEYS)[number]> = { "change-control": "guard-policy" };
+
+// The key under which `settingTheirs` reads a Unit setting the person typed
+// whole as its own command (`/aidlc unit lead-sign-off off`), its value the
+// Unit tool's words as the dispatcher routes them.
+export const UNIT_COMMAND_SETTING = "unit-command";
+
+// The same setting typed as this engine's own setter command carries none of
+// `next`'s flags for the message record to hold, so the dispatcher that owns
+// the command's shape is asked what their line named: `config set <key> <value>
+// [--key value]` is the setter's own `--key value` arguments, and a Unit
+// command (UNIT_COMMAND_SETTING) is the Unit tool's words, exactly. Any other
+// line, and any line the dispatcher will not resolve, names nothing: where a
+// setting only reads whose it is, that costs the person nothing; where their
+// own command is their word for a lowering, the setter's refusal says what to
+// do instead.
+function setterCommandNames(text: string, key: string, value: string): boolean {
+  try {
+    const { aidlcEntryWords } = require("./aidlc-reply-reader.ts") as typeof import("./aidlc-reply-reader.ts");
+    const words = aidlcEntryWords(text);
+    if (words === null || words === "") return false;
+    // Typed by hand: a type import of the dispatcher from here takes every tool into this module's type graph.
+    const { resolveAction } = require("./aidlc.ts") as {
+      resolveAction(argv: string[]): { type: string; tool?: string; args?: readonly string[] };
+    };
+    const action = resolveAction(splitKiroCommandArgs(words));
+    const args = action.args ?? [];
+    if (action.type !== "delegate") return false;
+    if (key === UNIT_COMMAND_SETTING) return action.tool === "aidlc-unit.ts" && args.join(" ") === value;
+    if (action.tool !== "aidlc-utility.ts" || args[0] !== "config-change") return false;
+    // A retired spelling names the setting it was renamed to, as the setter reads it.
+    return args.some((arg, index) => {
+      const flag = arg.toLowerCase();
+      if (!flag.startsWith("--")) return false;
+      const name = flag.slice(2);
+      return (Object.hasOwn(RETIRED_CONFIG_KEYS, name) ? RETIRED_CONFIG_KEYS[name] : name) === key &&
+        args[index + 1]?.toLowerCase() === value;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a setting is the person's, from recorded facts only: the one rule
+ * behind every "set by you" the setter, the kept settings, creation and the
+ * routed line say. Theirs when they typed it on their own line in this chat
+ * (the message record's settings, or the setter command typed whole), on their
+ * latest line or one no decision has spent since; when they ran the command at
+ * their own terminal; or when the agent, which read the chat, named the message
+ * they asked in (--message), which the setter has proved theirs
+ * (proveMessage): its words and id go on the record. A routing answer is no
+ * decision here: it sends the words and the settings before it to the work it
+ * names, where this setter runs. Null otherwise: the setting is still carried
+ * out, and recorded as the command's. Who may lower a check is not decided here.
+ */
+export function settingTheirs(
+  projectDir: string,
+  sessionId: string | null,
+  key: string,
+  value: string | undefined,
+  message?: StoredMessage,
+  selection: { intent?: string; space?: string } = {},
+): SettingProof | null {
+  if (commandAtPersonsTerminal()) return { words: null };
+  return saidInChat(projectDir, sessionId, key, value, message, selection);
+}
+
+/** Whose a setting is: the words and the message that asked for it, where the record has them. */
+export interface SettingProof {
+  words: string | null;
+  message?: string;
+}
+
+/**
+ * The chat half of settingTheirs: their typed line in this chat or the message
+ * the agent named, never their own terminal. What the folder is
+ * (`project-type`) and the scope (`scope`) are read this way too: the line
+ * keeps each in its route, not as a setting.
+ */
+export function saidInChat(
+  projectDir: string,
+  sessionId: string | null,
+  key: string,
+  value: string | undefined,
+  message?: StoredMessage,
+  selection: { intent?: string; space?: string } = {},
+): SettingProof | null {
+  if (message !== undefined) return { words: personsWordsText(message.words ?? message.text), message: message.id };
+  let rows: AuditShardEvent[] = [];
+  try {
+    rows = readAuditShardEvents(projectDir, selection.intent, selection.space);
+  } catch {
+    rows = [];
+  }
+  // A command whose chat the engine cannot name is this work's one chat: the
+  // only one that has spoken since the last decision (as the window reads it).
+  // A decision their newest message led to itself (the plan answer typed
+  // beside the setting) leaves none spoken since; that message's chat is it.
+  let chat = sessionId;
+  if (chat === null) {
+    const chats = chatsSince(rows, projectDir, latestSpendingTimestamp(rows));
+    const newest = chats.size === 0 ? listMessages(projectDir).at(-1) : undefined;
+    if (newest?.session) chats.add(newest.session);
+    chat = chats.size === 1 && !chats.has("terminal") ? [...chats][0] : null;
+  }
+  if (chat === null) return null;
+  // Their lines and replies count from the last decision; a routing answer is
+  // none here (see above).
+  const decisions = rows.filter((row) => row.event !== "REQUEST_ROUTED");
+  if (value !== undefined) {
+    const latest = latestMessage(projectDir, chat);
+    const spentAt = latestSpendingTimestamp(decisions);
+    const lines = listMessages(projectDir).filter((message) =>
+      message.session === chat && (spentAt === null || message.at >= spentAt));
+    if (latest !== null && !lines.some((message) => message.id === latest.id)) lines.push(latest);
+    const names = key === "plan-approval" || key === "guard.plan-approval" ? ["plan-approval", "guard.plan-approval"] : [key];
+    // A scope typed on their line counts for the work their chat was on: a
+    // scope change acts on running work, whose record names the line's turn.
+    const onThisWork = (message: StoredMessage): boolean => rows.some((row) =>
+      row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
+    if (lines.some((message) => message.settings.some((setting) => names.includes(setting.key) && setting.value === value) ||
+      (key === "project-type" && message.route.projectType === value) ||
+      (key === "scope" && message.route.scope === value && onThisWork(message)) ||
+      names.some((name) => setterCommandNames(personsWordsText(message.text), name, value)))) {
+      return { words: null };
+    }
+  }
+  return null;
+}
+
+// A setting the person asks to change stands on the message they asked in,
+// named with --message and proved as a setting (a message that already gave an
+// approval or another decision does not also stand for one), or on their own
+// command (`theirs`: the setter's own settingTheirs reading), a named message
+// that does not prove included; never on an unattended run's, whatever
+// presence bypass is in force, and with the presence check off on nothing
+// named. `name` is the setting as the refusals say it, `recovery` the step
+// they end with. In a terminal an AI tool runs for its agent, with no message
+// named, the refusal is the host line (guardSwitchRefusal), saying `host`, what
+// the person asks for, and the chat to ask in. Their words and message for the
+// setting's row, null when it stands on none, or the refusal for the setter to
+// print.
+export function settingAskedIn(
+  pd: string,
+  name: string,
+  message: string | undefined,
+  { lowers = false, recovery = "", theirs, host }: {
+    lowers?: boolean; recovery?: string; theirs?: () => boolean; host?: string;
+  } = {},
+): { asked: { words: string | null; message: string } | null } | { refusal: string } {
+  const then = recovery === "" ? "" : ` ${recovery}`;
+  if (process.env.AIDLC_UNATTENDED === "1") {
+    return { refusal: `An unattended run does not change ${name}: it changes when the person asks for it.${then}` };
+  }
+  if (humanPresenceGuardDisabled()) return { asked: null };
+  if (message !== undefined) {
+    const proof = proveMessage(pd, message, "setting", { request: true, lowers });
+    if ("message" in proof) {
+      return { asked: { words: personsWordsText(proof.message.words ?? proof.message.text), message: proof.message.id } };
+    }
+    return theirs?.() === true ? { asked: null } : { refusal: proof.refusal };
+  }
+  if (theirs?.() === true) return { asked: null };
+  if (host !== undefined && agentTerminalHost() !== null) return { refusal: guardSwitchRefusal({ check: name, what: host }, pd) };
+  return {
+    refusal: requestMessageStep(pd, `No message of the person's that asks to change ${name} is named. Change it only ` +
+      "when they ask for it, never to clear a refusal or on your own.", "setting") + then,
+  };
 }
 
 // The message a reading step kept the person's words under, when no turn on

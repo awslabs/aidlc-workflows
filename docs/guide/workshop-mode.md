@@ -70,7 +70,8 @@ for a person or a team to take; when that is asked for later, the Units not star
 started stays with this session. Team approvals come after every stage (`per-stage`)
 unless the lead asks for one approval at the end of each Unit
 (`set-unit-gate-rhythm unit-end`) before the first team approval question;
-the first team step offers it. On the claim flow, while nobody has
+the first team step offers it. That change is made only when the lead asks for it; the agent cannot
+make it on its own, and a run with nobody there never does, because it means fewer approvals. On the claim flow, while nobody has
 taken a Unit, that step also says once that this session builds the Units
 here, starting with the first DAG Unit (the walking skeleton, when the scope
 runs one). With a shared remote, the step that would start a Unit here asks
