@@ -817,6 +817,23 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     expect(missing).toEqual([]);
   });
 
+  // The person approves a depth with the plan, so the plan line names it, from
+  // the validator's summary in the words the engine's dispatch gives.
+  test("the plan line names the depth the work is created at, as the dispatch print words it", () => {
+    const missing = skills.flatMap((rel) => {
+      const composer = readFileSync(join(REPO_ROOT, rel.replace(/SKILL\.md$/, "composer.md")), "utf-8");
+      return [
+        ...(composer.includes("\"Plan: <scopeName>, <N> stages, <G> approval questions, <depth> depth (<detail>)\"")
+          ? [] : [`${rel}: the plan line's depth`]),
+        ...(composer.includes("\"A custom plan based on <baseScope>, <N> stages, <G> approval questions, <depth> depth (<detail>)\"")
+          ? [] : [`${rel}: the custom plan line's depth`]),
+        ...(composer.includes("with <depth> the summary's `depth` and <detail> its words as the dispatch print's plan line gives them; where that line names no depth, leave both out")
+          ? [] : [`${rel}: where the depth and its words come from`]),
+      ];
+    });
+    expect(missing).toEqual([]);
+  });
+
   test("Codex conductor guidance uses its native $aidlc invocation", () => {
     const body = ["SKILL.md", "composer.md"]
       .map((file) => readFileSync(join(REPO_ROOT, "harness/codex/skills/aidlc", file), "utf-8"))
