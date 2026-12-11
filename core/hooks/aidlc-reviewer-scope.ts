@@ -44,6 +44,7 @@
 // decision.
 
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { readHookInput } from "../tools/aidlc-hook-input.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   hookOutsideGate,
@@ -1300,5 +1301,5 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
 if (import.meta.main) {
   // A TTY means no harness JSON is coming (test / debug contexts) - allow.
   if (process.stdin.isTTY) process.exit(0);
-  process.exit(await run(await Bun.stdin.text()));
+  process.exit(await run(await readHookInput()));
 }
