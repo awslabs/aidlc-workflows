@@ -688,6 +688,15 @@ describe("intent add-repo clones a repo that is not here yet", () => {
     expect(r.out).toContain(`To clone it yourself, run git clone --branch release -- "${missing}" "${join(proj, "payments")}", then add it again.`);
   });
 
+  // cmd.exe reads & | < > ^ inside double quotes as they are, as PowerShell,
+  // bash and zsh do, and the pasted line runs git itself.
+  test("a failed clone of an address with an & in a folder name prints it in double quotes, which every shell reads whole", () => {
+    const missing = join(gitHome, "R&D", "payments.git");
+    const r = utility(["intent", "add-repo", "payments", "--url", missing]);
+    expect(r.rc).not.toBe(0);
+    expect(r.out).toContain(`To clone it yourself, run git clone -- "${missing}" "${join(proj, "payments")}", then add it again.`);
+  });
+
   // The words a shell makes of the command to run by hand: bash (Git Bash on
   // Windows) sets them as its arguments and prints them, and PowerShell, on
   // Windows, hands them to a script of the case's own in place of git, which

@@ -555,8 +555,12 @@ export function quoteCommandArgument(
   // Inside double quotes Git Bash reads a backslash as itself, as PowerShell
   // and cmd.exe do, unless another backslash or the closing quote follows it,
   // so a Windows path's own backslashes pass.
-  const alikeInDoubleQuotes = !/\\(?:\\|$)/.test(value) && readsAlikeInDoubleQuotes(value.replaceAll("\\", ""));
-  if (form === "pasted" && alikeInDoubleQuotes) return `"${value}"`;
+  const backslashesPass = !/\\(?:\\|$)/.test(value);
+  const alikeInDoubleQuotes = backslashesPass && readsAlikeInDoubleQuotes(value.replaceAll("\\", ""));
+  // A pasted line runs its program itself, never a .cmd that PowerShell hands
+  // the word on to, so cmd.exe's & | < > ^ inside the double quotes are read
+  // as they are there, as in every other shell.
+  if (form === "pasted" && backslashesPass && readsAlikeInDoubleQuotes(value.replaceAll("\\", "").replace(/[&|<>^]/g, ""))) return `"${value}"`;
   // PowerShell reads a bare word that starts with "@" as splatting a variable.
   if (form === "plain" && /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) && !(shell !== "posix" && value.startsWith("@"))) return value;
   // The two shells quote an apostrophe differently, so it is double-quoted
