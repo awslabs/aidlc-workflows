@@ -758,6 +758,68 @@ describe("intent add-repo clones a repo that is not here yet", () => {
     expect(audit()).not.toContain("INTENT_REPOS_CHANGED");
   });
 
+  // The folder holds the project's own files (here standing for the tools a
+  // harness folder carries): the add writes the generated files as
+  // workspace-sync does, so the managed .gitignore block never hides them. A
+  // place with nothing there keeps its entry.
+  test("a repo the list puts where a folder that is no checkout holds its place stays out of the .gitignore block and aidlc.code-workspace when another repo is cloned", () => {
+    const bare = bareRepo("acme", "payments");
+    mkdirSync(join(proj, ".claude", "tools"), { recursive: true });
+    writeFileSync(join(proj, ".claude", "tools", "aidlc-x.ts"), "export const x = 1;\n");
+    writeFileSync(join(proj, "repos.json"), `${JSON.stringify({
+      repos: [
+        { name: "app-a" },
+        { name: "payments", url: bare },
+        { name: "tools", url: bare, path: ".claude/tools" },
+        { name: "docs", url: bare, path: ".kiro/docs" },
+      ],
+    })}\n`);
+    const r = utility(["intent", "add-repo", "payments"]);
+    expect(r.rc, r.out).toBe(0);
+    expect(existsSync(join(proj, "payments", ".git"))).toBe(true);
+    expect(readdirSync(join(proj, ".claude", "tools"))).toEqual(["aidlc-x.ts"]);
+    const ignore = readFileSync(join(proj, ".gitignore"), "utf-8");
+    expect(ignore).toContain("/payments/\n");
+    expect(ignore).not.toContain("/.claude/tools/");
+    expect(ignore).toContain("/.kiro/docs/\n");
+    const folders = (JSON.parse(readFileSync(join(proj, "aidlc.code-workspace"), "utf-8")) as { folders: Array<{ path: string }> }).folders;
+    expect(folders.map((folder) => folder.path)).toEqual([".", "app-a", "payments", ".kiro/docs"]);
+  });
+
+  test("a repo the list puts where a folder that is no checkout holds its place stays out of the .gitignore block and aidlc.code-workspace when another repo is added by its folder", () => {
+    mkdirSync(join(proj, ".claude", "tools"), { recursive: true });
+    writeFileSync(join(proj, ".claude", "tools", "aidlc-x.ts"), "export const x = 1;\n");
+    writeFileSync(join(proj, "repos.json"), `${JSON.stringify({ repos: [{ name: "app-a" }, { name: "tools", path: ".claude/tools" }] })}\n`);
+    mkdirSync(join(proj, "vendor", "lib"), { recursive: true });
+    git(join(proj, "vendor", "lib"), ["init", "-q"]);
+    const r = utility(["intent", "add-repo", "lib", "--path", "vendor/lib"]);
+    expect(r.rc, r.out).toBe(0);
+    expect(repos()).toEqual(["app-a", "lib"]);
+    const ignore = readFileSync(join(proj, ".gitignore"), "utf-8");
+    expect(ignore).toContain("/vendor/lib/\n");
+    expect(ignore).not.toContain("/.claude/tools/");
+    const folders = (JSON.parse(readFileSync(join(proj, "aidlc.code-workspace"), "utf-8")) as { folders: Array<{ path: string }> }).folders;
+    expect(folders.map((folder) => folder.path)).toEqual([".", "app-a", "vendor/lib"]);
+  });
+
+  // A place that cannot be looked at (here a file where its folder would be)
+  // never stops the add: its entry stays, as for a place with nothing there.
+  test("a repo the list puts below a file instead of a folder keeps its entry, and adding another repo still clones and installs it", () => {
+    const bare = bareRepo("acme", "payments");
+    writeFileSync(join(proj, ".claude"), "not a folder\n");
+    writeFileSync(join(proj, "repos.json"), `${JSON.stringify({
+      repos: [{ name: "app-a" }, { name: "payments", url: bare }, { name: "tools", url: bare, path: ".claude/tools" }],
+    })}\n`);
+    const r = utility(["intent", "add-repo", "payments"]);
+    expect(r.rc, r.out).toBe(0);
+    expect(existsSync(join(proj, "payments", ".git"))).toBe(true);
+    expect(repos()).toEqual(["app-a", "payments"]);
+    expect(stagingLeft()).toEqual([]);
+    const ignore = readFileSync(join(proj, ".gitignore"), "utf-8");
+    expect(ignore).toContain("/payments/\n");
+    expect(ignore).toContain("/.claude/tools/\n");
+  });
+
   // x2783-f3: a workspace that keeps its repos under src/; the person says to
   // clone notify from an address into src/notify. The add clones it there and
   // repos.json keeps the address with the folder, so a teammate's clone gets it.
