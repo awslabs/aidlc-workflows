@@ -2,6 +2,7 @@
 // function:splitSlugList, function:composedPlanLabel, function:PLAN_NAME_PATTERN,
 // function:savedScopeNameRefusal,
 // function:firstPlannedStageOfPhase, function:customPlanBase, function:customPlanStart, function:matchedPlanStart,
+// function:composedPlanDepth,
 // function:guardPolicyAtLeast,
 // function:composerScoresPath, function:openComposerScores, function:takeComposerScores,
 // function:approvedComposerPlan, function:planApprovalCreationAsked,
@@ -1536,7 +1537,7 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
   const SETTINGS = { sensors: "on", learnings: "on", summary_confirmation: "off", plan_approval: "on", collaborators: "off", review_cap: "advisory" };
   const engineDir = (proj: string) => join(proj, "aidlc", "spaces", "default", "intents", ".aidlc-engine");
   type Validated = {
-    base_scope?: string; plan_changes?: { skip: string[]; add: string[] }; creation_depth?: string; summary?: { shown: number };
+    base_scope?: string; plan_changes?: { skip: string[]; add: string[] }; creation_depth?: string; summary?: { shown: number; depth?: string };
     creation_settings?: Record<string, string>; guard_policy?: string;
   };
   type Printed = { kind: string; message: string; narration: string };
@@ -1984,5 +1985,116 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
     expect(junk).not.toContain("--depth");
     expect(junk).not.toContain("--learnings");
     expect(junk).not.toContain("--guard-policy");
+  });
+
+  // The plan line the person approves names the depth the work is created at:
+  // the validator hands it in its summary, read from the plan creation reads,
+  // and the dispatch print gives the words. A depth the person named
+  // themselves is not always the one used, so the line names none then.
+  const RECORDED = { minimal: "Minimal", standard: "Standard", comprehensive: "Comprehensive" } as const;
+  const depthOf = (state: string): string | undefined => /^- \*\*Depth\*\*: (\w+)\s*$/m.exec(state)?.[1];
+  const DEPTH_SLOT = "approval questions, <depth> depth (<detail>)\"";
+  const GLOSSES = [
+    "\"the least detail in each document\" for minimal",
+    "\"a balanced amount of detail in each document\" for standard",
+    "\"the most detail in each document\" for comprehensive",
+  ];
+  const NO_DEPTH = "\"Plan: <scopeName>, <shown> stages, <gates> approval questions\",";
+
+  test("a tailored plan's own depth is the one its summary names and the one the work is created at", () => {
+    const proj = installedProject();
+    const id = compose(proj);
+    const echoed = validate(proj, { stages: plannedGrid(), scopeSettings: SETTINGS, guardPolicy: "off", depth: "comprehensive" }, ["--custom"]);
+    const base = echoed.base_scope as string;
+    // No stock scope a plan with Guard Policy off runs on is comprehensive, so
+    // the plan names its own depth.
+    expect(echoed.creation_depth).toBe("comprehensive");
+    expect(echoed.summary?.depth).toBe("comprehensive");
+    // On Approve the agent typed a stage list that leaves one out, with no
+    // depth; the plan's own approval the step names carries it.
+    const approved = echoed.plan_changes as { skip: string[]; add: string[] };
+    expect(approved.add.length).toBeGreaterThan(0);
+    const typed = { skip: approved.skip, add: approved.add.slice(1) };
+    const printed = next(proj, approvalOf(next(proj, ["--scope", base, ...lists(typed), "--request", id])));
+    const created = runCreation(proj, printed);
+    expect(created.status, created.out).toBe(0);
+    expect(depthOf(stateOf(proj))).toBe(RECORDED.comprehensive);
+  });
+
+  test("each depth a tailored plan names is the one its summary names and the work is created at, its base's or not", () => {
+    const onBase = new Set<boolean>();
+    for (const depth of ["minimal", "standard", "comprehensive"] as const) {
+      const proj = installedProject();
+      const id = compose(proj);
+      const echoed = validate(proj, { stages: plannedGrid(), scopeSettings: SETTINGS, guardPolicy: "off", depth }, ["--custom"]);
+      const base = echoed.base_scope as string;
+      const baseDepth = withEnvAndFreshCaches(POLICY_ENV, () => loadScopeMapping()[base].depth.toLowerCase());
+      onBase.add(baseDepth === depth);
+      expect(echoed.creation_depth, depth).toBe(baseDepth === depth ? undefined : depth);
+      expect(echoed.summary?.depth, depth).toBe(depth);
+      // The approval as composer.md has the agent run it.
+      const printed = next(proj, [
+        "--scope", base, ...lists(echoed.plan_changes as { skip: string[]; add: string[] }),
+        ...(echoed.creation_depth ? ["--depth", echoed.creation_depth] : []), "--request", id,
+      ]);
+      const created = runCreation(proj, printed);
+      expect(created.status, created.out).toBe(0);
+      expect(depthOf(stateOf(proj)), depth).toBe(RECORDED[depth]);
+    }
+    // Both ways a plan carries its depth are met: its own, and its base's.
+    expect([...onBase].sort()).toEqual([false, true]);
+  });
+
+  test("a matched plan's summary names its stock scope's own depth, the one the work is created at", () => {
+    const proj = installedProject();
+    const id = compose(proj, "fix the flaky date parser");
+    const bugfix = withEnvAndFreshCaches(POLICY_ENV, () => ({
+      settings: scopeSettingsOf("bugfix")!, policy: scopeGuardPolicyDefault("bugfix"), depth: loadScopeMapping().bugfix.depth,
+    }));
+    // The composer's screening run names no plan yet, so no depth.
+    expect(validate(proj, { stages: stockGrid("bugfix") }, []).summary?.depth).toBeUndefined();
+    const echoed = validate(proj, { stages: stockGrid("bugfix"), scopeSettings: bugfix.settings, guardPolicy: bugfix.policy }, ["--matched", "bugfix"]);
+    expect(echoed.summary?.depth).toBe(bugfix.depth.toLowerCase());
+    const created = runCreation(proj, next(proj, ["--scope", "bugfix", "--request", id]));
+    expect(created.status, created.out).toBe(0);
+    expect(depthOf(stateOf(proj))).toBe(bugfix.depth);
+  });
+
+  test("the offer's plan line names the depth and what it means, and none when the person typed one with the request", () => {
+    const plain = nextDirective(installedProject(), ["compose", TASK]).message;
+    expect(plain).toContain(DEPTH_SLOT);
+    for (const gloss of GLOSSES) expect(plain).toContain(gloss);
+    // The note on how final the composer's plan is comes before the line, not after its depth clause.
+    expect(plain).toContain("in plain words (the composer's mode is FINAL for the grid it returned:");
+    expect(plain.indexOf("in plain words (the composer's mode is FINAL")).toBeLessThan(plain.indexOf(DEPTH_SLOT));
+    const typed = nextDirective(installedProject(), ["compose", "--depth", "minimal", TASK]).message;
+    expect(typed).toContain("This request carries --depth minimal");
+    expect(typed).toContain(NO_DEPTH);
+    expect(typed).not.toContain("<depth> depth");
+  });
+
+  test("the offer's plan line names no depth in the chat that set one before the work existed", () => {
+    const proj = installedProject();
+    const first = nextInChat(proj, ["compose", TASK]);
+    expect(first.kind, first.message).toBe("print");
+    expect(first.message).toContain(DEPTH_SLOT);
+    const id = /--request ([0-9a-f]{8})/.exec(first.message)?.[1] as string;
+    // Set with no work selected ("make it comprehensive"), kept by the setter for this request.
+    recordCeremoniesAtCreation(proj, CHAT, { depth: "comprehensive" }, false);
+    const again = nextInChat(proj, ["compose", "--request", id]);
+    expect(again.kind, again.message).toBe("print");
+    expect(again.message).toContain(NO_DEPTH);
+    expect(again.message).not.toContain("<depth> depth");
+  });
+
+  test("a compose over running work names no depth: the work keeps its own", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    seedAidlcMemory(proj);
+    seedStateFile(proj, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const d = nextDirective(proj, ["compose", "drop team-formation"]);
+    expect(d.message).toContain("RUNNING workflow");
+    expect(d.message).toContain(NO_DEPTH);
+    expect(d.message).not.toContain("<depth> depth");
   });
 });
