@@ -400,6 +400,16 @@ a workflow. It does not change which AI-DLC checkpoints stop for you.
   `/permissions` → **Policies**, where Kiro offers it: **approve for me** works
   as in Kiro IDE, Kiro keeps the choice for this project, and the status line
   shows **approve for me** while it is on.
+- A command Approve for me blocks does not run, and Kiro shows no card for
+  it. For example, when a team rule says to push after every commit, the
+  agent runs `git push` as its own step, and Kiro can block that push to a
+  shared branch. When the blocked command also held other steps, such as an
+  edit or a commit, the `aidlc` agent runs those on their own, then names the
+  blocked command and stops. To let it through, run it yourself in a terminal
+  in the project folder, or switch to Accept file changes or Supervised (in
+  Kiro CLI 2.36 or later, turn approve for me off under `/permissions` →
+  **Policies**) and ask the agent to try again: Kiro then asks you to
+  **Allow** it.
 - In Supervised and Accept file changes (Autopilot), Kiro asks you to **Allow**
   any command that the `aidlc` agent does not already allow, such as your
   project's test command, a `git push` or a recursive delete. Your own commands

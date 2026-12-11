@@ -84,6 +84,26 @@ describe("t327 refusal narration contract", () => {
     expect([...clauses.values()].map((names) => names.sort())).toHaveLength(1);
   });
 
+  test("the Kiro skill tells the person how to get past a command Kiro's Approve for me blocked", () => {
+    // Kiro CLI 3.10 and Kiro IDE 1.6 hand the agent a blocked call's result as
+    // "Kiro blocked this action: <reason>. Find a safer approach; don't try to
+    // work around this." The person reads only the agent's words, so the skill
+    // names the command and both ways past it, then stops.
+    const body = read("harness/kiro-ide/skills/aidlc/SKILL.md");
+    const start = body.indexOf("**When Kiro blocks a command.**");
+    expect(start, "the Kiro skill lacks the blocked-command paragraph").toBeGreaterThan(-1);
+    const clause = body.slice(start).split("\n\n")[0];
+    expect(clause).toContain('A command whose result starts "Kiro blocked this action:" did not run');
+    expect(clause).toContain("Never run what Kiro blocked again, or try it another way, until the person asks.");
+    // A push chained with a commit blocks the commit too: that part still runs.
+    expect(clause).toContain(
+      "When that command also held other steps (an edit or a commit chained with a push), run those steps on their own first.",
+    );
+    expect(clause).toContain(
+      "Then **SAY:** \"Kiro's Approve for me blocked `[the part it blocked]`. You can run it yourself in a terminal in this project folder, or turn Approve for me off (in Kiro IDE, pick Accept file changes in the mode menu at the bottom right of the chat box; in Kiro CLI, `/permissions`, then Policies) and ask me to try again.\" and end the turn.",
+    );
+  });
+
   test("only harnesses whose hook relays the error into the transcript stop without restating it", () => {
     // The skill row follows the code: a harness may drop the model's own copy
     // only when the rebuild-stage-graph hook relays the message there. opencode
