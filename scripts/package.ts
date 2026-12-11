@@ -111,7 +111,13 @@ import {
 import { BUN_LAUNCH_CONFIG, copyLaunchPrefix } from "../core/tools/aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "../core/tools/aidlc-version.ts";
 import { BUILD_VERSION_ENV, releaseBuildVersion } from "../core/tools/aidlc-channel.ts";
-import { copyStartsWithout, harnessChoiceTextIsPlain, sha256Bytes, writtenRootIntegration } from "../core/tools/aidlc-distribution.ts";
+import {
+  copyStartsWithout,
+  harnessChoiceTextIsPlain,
+  releaseBlocksPath,
+  sha256Bytes,
+  writtenRootIntegration,
+} from "../core/tools/aidlc-distribution.ts";
 import { kiroIdeSteering } from "../core/tools/aidlc-includes.ts";
 import { AIDLC_SETTINGS_SCHEMA } from "../core/tools/aidlc-settings.ts";
 
@@ -692,6 +698,27 @@ function writeSettingsSchemaData(treeRoot: string): void {
   writeFileSync(dst, `${JSON.stringify(AIDLC_SETTINGS_SCHEMA, null, 2)}\n`);
 }
 
+// Every harness's authored part of a shared (union) root file, by harness,
+// read from all manifests so a one-harness build ships the same list. Config
+// uses it to recognize a part a harness that is not installed wrote (a fresh
+// clone of a project whose harness folder is not committed).
+const releaseUnionBlockCache = new Map<string, Record<string, string>>();
+function releaseUnionBlocks(path: string): Record<string, string> {
+  const cached = releaseUnionBlockCache.get(path);
+  if (cached) return cached;
+  const blocks: Record<string, string> = {};
+  for (const name of discoverHarnessNames()) {
+    const manifest = loadManifest(name);
+    const shared = manifest.rootIntegrations.some((integration) =>
+      integration.path === path && integration.policy === "managed-block" && integration.shared === "union"
+    );
+    const file = manifest.harnessFiles.find((candidate) => candidate.projectRoot && candidate.dst === path);
+    if (shared && file) blocks[manifest.name] = readFileSync(join(HARNESS_ROOT, name, file.src), "utf-8");
+  }
+  releaseUnionBlockCache.set(path, blocks);
+  return blocks;
+}
+
 function writeProjectionData(outRoot: string, treeRoot: string, m: HarnessManifest): void {
   if (!harnessChoiceTextIsPlain(m)) {
     throw new Error(`[${m.name}] choiceName or choiceNote is not text the harness lists can show`);
@@ -757,6 +784,15 @@ function writeProjectionData(outRoot: string, treeRoot: string, m: HarnessManife
     );
     mkdirSync(dirname(dst), { recursive: true });
     writeFileSync(dst, bytes);
+    if (integration.shared === "union") {
+      const blocks = releaseUnionBlocks(integration.path);
+      if (Object.keys(blocks).length > 0) {
+        writeFileSync(
+          releaseBlocksPath(treeRoot, integration.marker || basename(integration.path)),
+          `${JSON.stringify(blocks, null, 2)}\n`,
+        );
+      }
+    }
     const currentHash = sha256Bytes(bytes);
     return {
       ...integration,
