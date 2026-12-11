@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
 import { buildStartListing, remoteBranchCopies, unitSourceManifests } from "./aidlc-brought-files.ts";
+import { withPlacesLinkedLate } from "./aidlc-places-linked-late.ts";
 import {
   approvalDispositionField,
   findingNeverShown,
@@ -5641,6 +5642,18 @@ function verifyReviewerPrecondition(
       content,
       action,
     );
+  const resolutionForReconciliation = perUnit ? resolveBoltDag(pd) : null;
+  const applicableReconciliationUnits =
+    resolutionForReconciliation?.state === "ok"
+      ? resolutionForReconciliation.units.filter(
+          (unit) =>
+            filterProducesByKind(
+              stage.produces_kinds,
+              stage.produces ?? [],
+              resolutionForReconciliation.unitKinds?.get(unit) ?? null,
+            ).length > 0,
+        )
+      : [];
   // A tightly bounded reconciliation handles the one intentional exception to
   // the global outer boundary: after an unclaimed addition is reverted, the
   // current baseline delta can be fully covered by fresh modern unit bindings
@@ -5656,7 +5669,7 @@ function verifyReviewerPrecondition(
   ) {
     baselineChanged = new Set<string>();
     const baseline = recordedSourceListingUnderCurrentBoundary(
-      receipts.sourceBaseline.listing,
+      withPlacesLinkedLate(pd, receipts.sourceBaseline.listing, receipts.currentSourceListing, applicableReconciliationUnits),
       receipts.currentSourceListing,
     );
     for (const [pathKey, oid] of baseline) {
@@ -5682,18 +5695,6 @@ function verifyReviewerPrecondition(
       (pathKey) => claimModels.some((claims) => sourceClaimCovers(pathKey, claims)),
     ).paths;
   }
-  const resolutionForReconciliation = perUnit ? resolveBoltDag(pd) : null;
-  const applicableReconciliationUnits =
-    resolutionForReconciliation?.state === "ok"
-      ? resolutionForReconciliation.units.filter(
-          (unit) =>
-            filterProducesByKind(
-              stage.produces_kinds,
-              stage.produces ?? [],
-              resolutionForReconciliation.unitKinds?.get(unit) ?? null,
-            ).length > 0,
-        )
-      : [];
   const baselineReversionReconciled =
     receipts.sourceStale &&
     perUnit &&

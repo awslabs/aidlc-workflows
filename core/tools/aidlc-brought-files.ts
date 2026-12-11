@@ -535,6 +535,17 @@ function unitStartListing(projectDir: string, start: WorkspaceSourceListing, uni
   return takenListing(projectDir, unitListingName(start, unit), false, () => null);
 }
 
+export function unitStartListings(projectDir: string, units: readonly string[]): WorkspaceSourceListing[] {
+  try {
+    const rows = readAuditShardEvents(projectDir);
+    const brought = broughtListing(projectDir, rows, false, false);
+    const start = brought === null ? null : attemptStart(projectDir, rows, brought);
+    return start === null ? [] : units.flatMap((unit) => unitStartListing(projectDir, start, unit) ?? []);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The files as this build found them, for the paths it changed since
  * (`lookup source-changes`): a Unit's own listing when this machine took it,

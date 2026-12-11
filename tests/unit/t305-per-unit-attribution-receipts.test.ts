@@ -12,6 +12,8 @@
 // covers: function:sourceBaselineAuditFields
 // covers: function:sourceListingEntriesEqual
 // covers: audit:SWARM_SOURCE_MERGED
+// covers: function:withPlacesLinkedLate
+// covers: function:unitStartListings
 //
 // t305 - focused #662 substrate and guard-contract coverage. End-to-end receipt,
 // recovery, shielding, baselines, aggregate swarm authority, and multi-repo
@@ -29,6 +31,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { broughtFileNames, buildStartListing } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
 import { quoteCommandArgument } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import {
   boltName,
@@ -1980,6 +1983,53 @@ describe("t305 real receipt and guard flows", () => {
     mkdirSync(join(nested.project, "pkg"), { recursive: true });
     writeFileSync(join(nested.project, "pkg", "aidlc.settings.json"), "{}\n");
     expect(workspaceSourceState(nested.project)?.fingerprint).not.toBe(nestedBefore);
+  }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
+
+  test("a repo linked after the work started is read from the Units' own starts: its files are no change, an unclaimed edit in it still refuses", () => {
+    const linked = (): { project: string; record: string; repo: string; take: (unit: string) => void } => {
+      const made = runtimeFixture();
+      const repo = `${made.project}-orders`;
+      dirs.push(repo);
+      mkdirSync(repo);
+      writeFileSync(join(repo, "orders.ts"), "export const orders = 1;\n");
+      writeFileSync(join(repo, "refunds.ts"), "export const refunds = 1;\n");
+      symlinkSync(repo, join(made.project, "orders"));
+      const take = (unit: string): void => {
+        broughtFileNames(made.project, readFileSync(join(made.record, "aidlc-state.md"), "utf-8"), false, unit);
+        expect(buildStartListing(made.project, unit)?.since).toBe("unit");
+      };
+      return { ...made, repo, take };
+    };
+
+    const clean = linked();
+    clean.take("alpha"); clean.take("beta");
+    review(clean.project, clean.record, "alpha", [{ path: "app.ts" }]); review(clean.project, clean.record, "beta", []);
+    const approved = approve(clean.project);
+    expect(approved.out).not.toContain("no Unit's review covers");
+    expect(approved.rc, approved.out).toBe(0);
+
+    const edited = linked();
+    edited.take("alpha"); edited.take("beta");
+    writeFileSync(join(edited.repo, "orders.ts"), "export const orders = 2;\n");
+    review(edited.project, edited.record, "alpha", [{ path: "app.ts" }]); review(edited.project, edited.record, "beta", []);
+    expect(approve(edited.project).out).toContain("1 change made during Code Generation that no Unit's review covers (orders@target/orders.ts)");
+
+    const between = linked();
+    between.take("alpha");
+    writeFileSync(join(between.repo, "refunds.ts"), "export const refunds = 2;\n");
+    between.take("beta");
+    review(between.project, between.record, "alpha", [{ path: "app.ts" }]); review(between.project, between.record, "beta", []);
+    expect(approve(between.project).out).toContain("1 change made during Code Generation that no Unit's review covers (orders@target/refunds.ts)");
+
+    const unlinked = linked();
+    unlinked.take("alpha"); unlinked.take("beta");
+    rmSync(join(unlinked.project, "orders"));
+    review(unlinked.project, unlinked.record, "alpha", [{ path: "app.ts" }]); review(unlinked.project, unlinked.record, "beta", []);
+    expect(approve(unlinked.project).rc).toBe(0);
+
+    const untaken = linked();
+    review(untaken.project, untaken.record, "alpha", [{ path: "app.ts" }]); review(untaken.project, untaken.record, "beta", []);
+    expect(approve(untaken.project).out).toContain("no Unit's review covers (orders, orders@target/orders.ts, orders@target/refunds.ts)");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   test("rejection never launders an unclaimed path into the next attempt baseline", () => {
