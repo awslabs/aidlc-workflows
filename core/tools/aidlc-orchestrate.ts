@@ -26512,13 +26512,13 @@ function deleteStep(pd: string, name: string, rest: readonly string[]): Directiv
   // Delete it, where deleting loses something for good and no message of the
   // person's stands behind it yet: the agent names the one they picked it in.
   // With none of theirs to name, the question again.
-  if (shown !== undefined && shown === read.shown && requestMessages(pd).length > 0) {
+  if (shown !== undefined && shown === read.shown && requestMessages(pd, "intent-delete").length > 0) {
     return printDirective(requestMessageStep(
       pd,
       `Nothing was deleted: deleting \`${label}\` loses work for good, so only the person can say yes to it. Show them ` +
         `the question again: run \`${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)}\` ` +
         "and act on their pick.",
-      "any",
+      "intent-delete",
       `\`${again}\``,
     ));
   }

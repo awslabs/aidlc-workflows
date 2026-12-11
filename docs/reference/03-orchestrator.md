@@ -1205,8 +1205,12 @@ command as given would delete, the step runs it; otherwise the step is `ask_type
 comes back through `next` bound to what was shown (`--expect-shown`), so a changed fact is said and asked again,
 and whose Not now runs nothing. Where deleting would lose something for good and the command carries a sign of an
 agent's host (a chat's id on it, or a host's mark on its environment: `carriesAgentHostSign` in
-`aidlc-record-core.ts`), the yes is the person's own (`personsYesRefusal` in `aidlc-utility.ts`): a Delete it that
-comes back with no message of theirs named gets a step naming the messages of theirs the agent can name
+`aidlc-record-core.ts`), the yes is the person's own (`personsYesRefusal` in `aidlc-utility.ts`), and a message the
+agent names is their yes only as their answer to the question shown: named on the question's own command, with its
+`--expect-shown`, and sent since the question was last shown, by its turn's place in this clone's record or, with no
+turn of it there, by its own time (`answersEngineAsk` in `aidlc-message-store.ts`), so an earlier request does not
+stand in for it where the record can tell. A Delete it that comes back with no message of theirs named gets a step
+naming the messages of theirs the agent can name
 (`requestMessageStep`), to come back with `--message <id>`, and the question again when none can, led by a line
 saying no answer of theirs is on record; a typed `--yes` skips the question when it is the chat's latest line, and
 any other `--yes` is asked about. With neither sign (a terminal of their own, cron, CI, a script), `--yes` deletes.

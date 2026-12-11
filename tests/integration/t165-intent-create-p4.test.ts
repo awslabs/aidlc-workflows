@@ -1779,18 +1779,115 @@ describe("t165 intent delete", () => {
 
   test("with a message of theirs to name, the refusal gives the person's line first and the step for the agent after it", () => {
     const { a, files } = setAsideWithUnsaved();
-    // Their own line in the chat t165-delete-chat, kept as the prompt hook keeps it: a message that can stand.
+    // Their own line in the chat t165-delete-chat before any question, and the agent's own --yes in that chat
+    // (chat id t165-delete-chat, no host mark): no message named beside a --yes is a yes, so none is offered.
     said("Could you tidy up the old spike work?");
+    const early = util(["intent", "delete", a, "--yes"], proj, inChat());
+    expect(early.status).toBe(1);
+    expect(refusalOf(early)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+    // The question shown, then their reply in that chat, kept as the prompt hook keeps it: a message that can stand.
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { choices?: { command?: string }[] };
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    said("Delete it");
     const kept = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
     expect(kept).not.toBeNull();
-    // The agent's own --yes in that chat (chat id t165-delete-chat, no host mark).
-    const refused = util(["intent", "delete", a, "--yes"], proj, inChat());
+    // The question's own command with no message named: their reply alone is offered, after their line.
+    const refused = util(["intent", "delete", a, "--expect-shown", shown], proj, inChat());
     expect(refused.status).toBe(1);
     expect(refusalOf(refused)).toBe(
       `${refusalLine(UNSAVED_DRAFT, COMMIT_FIRST)} If their message ${kept?.id} (sent ${kept?.at}) asked for it, ` +
         "run the same command with --message <id>.",
     );
     expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("a standing message of theirs named with --yes and no token of a question shown is no yes: the question is put", () => {
+    const { a, files } = setAsideWithUnsaved();
+    // Their own vague line in the chat t165-delete-chat, before any delete question was shown for this work.
+    said("Could you tidy up the old spike work?");
+    const kept = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    expect(kept).not.toBeNull();
+    // The agent names it with its own --yes (chat id t165-delete-chat, no host mark).
+    const step = entryStep(["intent", "delete", a, "--yes", "--message", kept?.id as string], inChat());
+    expect(step.kind).toBe("ask");
+    expect(step.ask_type).toBe("intent-delete");
+    const refused = util(["intent", "delete", a, "--yes", "--message", kept?.id as string], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("their pick of Delete it, named with the token of the question shown for this work as it stands, deletes", () => {
+    const { a } = setAsideWithUnsaved();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    expect(ask.kind).toBe("ask");
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    // Their reply to the question in the chat t165-delete-chat, after it was shown.
+    said("Delete it");
+    const picked = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    expect(picked).not.toBeNull();
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", picked?.id as string], proj, inChat());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("their pick named with the token of another state deletes nothing, and the change is said", () => {
+    const { a, files } = setAsideWithUnsaved();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    said("Delete it");
+    const picked = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    // The work changes after the question was shown: a second unsaved file, inside the case's own project.
+    writeFileSync(join(recordPath(a), "more.md"), "written after the question\n");
+    const refused = util(["intent", "delete", a, "--expect-shown", shown, "--message", picked?.id as string], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(refused.out).toContain("Nothing was deleted: `first-spike` changed since you were asked (");
+    expect(existsSync(join(recordPath(a), "draft.md"))).toBe(true);
+    expect(snapshot(recordPath(a))).toEqual({ ...files, "more.md": "written after the question\n" });
+  });
+
+  test("a message from before the question was shown, named with its token, is no yes: the question is put again", () => {
+    const { a, files } = setAsideWithUnsaved();
+    // Their vague line, then the question shown; no reply of theirs after it.
+    said("Could you tidy up the old spike work?");
+    const early = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    const again = entryStep(["intent", "delete", a, "--expect-shown", shown, "--message", early?.id as string], inChat());
+    expect(again.kind).toBe("ask");
+    const refused = util(["intent", "delete", a, "--expect-shown", shown, "--message", early?.id as string], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(snapshot(recordPath(a))).toEqual(files);
+  });
+
+  test("on finished work, which keeps no turn of theirs, a line from before the question is no yes, and their reply after it deletes", () => {
+    const { a, files } = setAsideWithUnsaved();
+    // The work the chat is on, `second-feature`, finished: the question still goes on its record, a message of theirs
+    // gets no turn there, so its own time is what says it came after the question.
+    const b = activeIntent(proj) as string;
+    const statePath = join(recordPath(b), "aidlc-state.md");
+    writeFileSync(statePath, setField(readFileSync(statePath, "utf-8"), "Status", "Completed"), "utf-8");
+    expect(updateIntentStatus(proj, b, "complete")).toBe(true);
+    // A turn on the finished work's record names its message by id.
+    const turnOf = (id: string): boolean => readdirSync(join(recordPath(b), "audit")).filter((n) => n.endsWith(".md"))
+      .some((n) => readFileSync(join(recordPath(b), "audit", n), "utf-8").includes(`**Message Id**: ${id}`));
+    said("Could you tidy up the old spike work?");
+    const early = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    expect(ask.kind).toBe("ask");
+    const asked = new Date().toISOString().slice(0, 19);
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    const refused = util(["intent", "delete", a, "--expect-shown", shown, "--message", early?.id as string], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(turnOf(early?.id as string)).toBe(false);
+    expect(snapshot(recordPath(a))).toEqual(files);
+    // Their reply in a later second than the question's, as a person's reply always is.
+    while (new Date().toISOString().slice(0, 19) === asked) Bun.sleepSync(20);
+    said("Delete it");
+    const picked = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    expect(turnOf(picked?.id as string)).toBe(false);
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", picked?.id as string], proj, inChat());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
   });
 
   test("the Delete it command run with no pick of the person's asks again, and deletes nothing", () => {
