@@ -1021,6 +1021,7 @@ import {
   ceremoniesCreationGranted,
   checksAre,
   checksNamed,
+  depthKeptAt,
   fenceMemoryLockRefusal,
   guardPolicyCreationGranted,
   guardPolicyNamed,
@@ -4296,6 +4297,9 @@ function routingSettings(carried: RoutingCarried): QuestionSettings {
 function fillStoredSettings(flags: ParsedFlags, question: StoredQuestion): boolean {
   // A routing question, or the plan proposal step's own question, keeps the
   // settings typed with the request; a plan offer carries them on its commands.
+  // A request typed straight to compose keeps only its depth; a bare answer
+  // takes the depth from requestDepth, which reads the root too and leaves a
+  // depth set in this chat since the request to creation.
   if (!question.settings) return true;
   const existing = flags.continue === true || flags.compose === true;
   const kept = parseNextFlags(existing ? question.settings.existingWork : question.settings.newWork);
@@ -4363,6 +4367,35 @@ function openQuestionSettings(projectDir: string, open: StoredQuestion): ParsedF
   const root = open.settings ? open : open.composedFrom ? readQuestion(projectDir, open.composedFrom) : null;
   const kept = root?.settings ? parseNextFlags(root.settings.newWork) : null;
   return kept && !kept.parseError ? kept : null;
+}
+
+// A request typed straight to compose has no plan question to keep what was
+// typed with it, so its own record keeps the depth.
+function typedDepthKept(flags: ParsedFlags): QuestionSettings | undefined {
+  return flags.depth === undefined ? undefined : { newWork: ["--depth", flags.depth], existingWork: [] };
+}
+
+// The depth the person typed with the request an approval names, as the
+// request's record keeps it: its question's settings or its root's
+// (openQuestionSettings), or a report-only or task-less composition's entry.
+// The later word wins: a depth set in this chat after the request was said
+// (depthKeptAt, against the createdAt of the request's root, where its words
+// were said) is left for creation, which applies it from the setter's record.
+// That record keeps whole seconds, so one kept in the request's own second
+// reads as the earlier word.
+function requestDepth(projectDir: string, request: string | undefined): string | undefined {
+  if (request === undefined) return undefined;
+  const asked = readQuestion(projectDir, request) ?? readComposeEntry(projectDir, request);
+  const typed = asked === null ? undefined : openQuestionSettings(projectDir, asked)?.depth;
+  if (asked === null || typed === undefined) return undefined;
+  let session: string | null = null;
+  try {
+    session = resolveInvokingSessionId(projectDir);
+  } catch {
+    session = null;
+  }
+  const said = (asked.composedFrom ? readQuestion(projectDir, asked.composedFrom) : null) ?? asked;
+  return Date.parse(depthKeptAt(projectDir, session, request) ?? "") > Date.parse(said.createdAt) ? undefined : typed;
 }
 
 /**
@@ -8211,6 +8244,7 @@ export interface ParsedFlags {
   planName?: string; // --plan-name <name>: the tailored plan's name, as the person saw it at the gate
   saveAs?: string; // --save-as <name>: Approve and save as scope, saved by the creation
   storedPlanChanges?: boolean; // planChanges came from the request's stored settings, not from this command
+  storedDepth?: boolean; // depth came from the request's record (requestDepth), not from this command
   readOnly?: string; // the matched read-only flag, if any
   readOnlyArgs?: string[]; // allowlisted trailing args for the read-only flag (e.g. --doctor --export --output <dir>)
   config?: boolean; // --config [section]: terminal in-session project configuration alias
@@ -9288,9 +9322,11 @@ function unseenComposedPlanStep(
 // Whether a depth, review level, Guard Policy or switch typed here is not the
 // plan's own: its kept value, or its scope's where the record keeps none
 // (it keeps only what differs from that scope; composedPlanDepth for the depth).
+// A depth read back from the request's record was typed with the request, not
+// here, so it is no reason to name another plan.
 function typedOffPlan(flags: ParsedFlags, plan: KeptComposerPlan): boolean {
   const stock = scopeSettingsOf(plan.scope);
-  if (flags.depth !== undefined && flags.depth.toLowerCase() !== composedPlanDepth(plan)) return true;
+  if (flags.depth !== undefined && !flags.storedDepth && flags.depth.toLowerCase() !== composedPlanDepth(plan)) return true;
   if (flags.review !== undefined && flags.review !== (plan.settings?.review ?? stock?.review_cap)) return true;
   if (flags.changeControl !== undefined && flags.changeControl !== (plan.guardPolicy ?? scopeGuardPolicyDefault(plan.scope))) {
     return true;
@@ -9320,7 +9356,8 @@ const stageChangesListed = (changes: PlanChanges): string =>
 // lists, depth, review level, ceremonies and Guard Policy from the record, never
 // those typed here (which typed value is the person's is the agent's reading of
 // their reply; a setting they asked for earlier in this chat still comes from
-// their words), and the other flags typed with this creation, the same request.
+// their words, and a depth typed with the request from its record, in place of
+// the plan's), and the other flags typed with this creation, the same request.
 function composedApprovalCommand(
   flags: ParsedFlags,
   scope: string,
@@ -9328,7 +9365,9 @@ function composedApprovalCommand(
   projectDir: string,
   described: boolean,
 ): string {
-  const asShown: ParsedFlags = { ...flags, depth: undefined, review: undefined, changeControl: undefined, ceremony: undefined };
+  const asShown: ParsedFlags = {
+    ...flags, depth: requestDepth(projectDir, flags.request), review: undefined, changeControl: undefined, ceremony: undefined,
+  };
   fillApprovedPlanSettings(asShown, shown, projectDir);
   const carried = carriedRoutingFlags({ ...asShown, planChanges: shown.changes });
   return `${aidlcToolInvocation("orchestrate")} next --scope ${scopeArg(scope)}` +
@@ -15573,6 +15612,11 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       emit(step);
       return;
     }
+    // The depth typed with the composition rides from its entry, which is spent here.
+    if (flags.depth === undefined) {
+      flags.depth = requestDepth(questionDir, composition.id);
+      flags.storedDepth = flags.depth !== undefined || undefined;
+    }
     const described = saveQuestion(questionDir, flags.intent, flags.scope ?? "", "front", undefined, false, composition.id);
     deleteQuestion(questionDir, composition.id);
     flags.request = described.id;
@@ -15604,9 +15648,16 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // --request` an open stage question hands on) gets the stored settings; the
     // ask's own commands already carry theirs.
     const bare = !flags.newIntent && !flags.continue && !flags.compose && flags.record === undefined;
+    const depthTyped = flags.depth !== undefined;
     if (bare && !fillStoredSettings(flags, found)) {
       emit(errorDirective(QUESTION_UNAVAILABLE));
       return;
+    }
+    // The depth typed with the request comes from its one reader, which also
+    // reads the root a derived question keeps it on; a depth on this command wins.
+    if (bare && !depthTyped) {
+      flags.depth = requestDepth(questionDir, found.id);
+      flags.storedDepth = flags.depth !== undefined || undefined;
     }
     question = found;
     if (found.origin === "routing" && flags.compose && flags.markedWords && flags.intent?.trim()) {
@@ -16719,15 +16770,23 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     if (flags.intent && !flags.request && !inFlight) {
       splitSaid = documentSplitSentence(flags.intent);
       flags.request = saveQuestion(
-        pd, flags.intent, flags.scope ?? "", "front", undefined, false, undefined, undefined, undefined, undefined, undefined,
-        false,
+        pd, flags.intent, flags.scope ?? "", "front", undefined, false, undefined, undefined, typedDepthKept(flags), undefined,
+        undefined, false,
       ).id;
       newestRequestReplaces(pd, flags.request, flags.intent);
     } else if (!flags.request && !inFlight) {
       // A report-only or task-less composition is described only on approval,
       // and its approval names this entry, so words said at its gate (plan
       // approval off) reach the work it creates and no other.
-      flags.request = saveQuestion(pd, "", flags.scope ?? "", "compose").id;
+      flags.request = saveQuestion(pd, "", flags.scope ?? "", "compose", undefined, false, undefined, undefined, typedDepthKept(flags)).id;
+    } else if (!inFlight && flags.depth === undefined) {
+      // Composed again for its request without the flag: the depth typed with
+      // the request still stands, so the dispatch says it as it did before.
+      const stored = requestDepth(pd, flags.request);
+      if (stored !== undefined) {
+        flags.depth = stored;
+        flags.storedDepth = true;
+      }
     }
     // The plan's creation for this request records the composer's scores, and
     // tells the type the composer planned for from the one the scan found now.

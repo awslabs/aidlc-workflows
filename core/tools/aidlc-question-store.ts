@@ -93,7 +93,9 @@ export interface StoredQuestion {
   /**
    * For a routing question: the settings typed with the request, as `next`
    * flags, for an answer that starts new work and for one that acts on the
-   * work it names. A reply that only names an option replays them.
+   * work it names. A reply that only names an option replays them. A request
+   * typed straight to compose, and a composition's entry, keep only the depth
+   * typed with them, which the tailored plan's approval takes.
    */
   settings?: QuestionSettings;
   /**

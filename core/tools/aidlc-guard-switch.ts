@@ -1723,6 +1723,20 @@ export function levelsKeptForNextWork(
 }
 
 /**
+ * When the depth levelsKeptForNextWork reads for `request` was kept: the time
+ * its record keeps, which is the setter's latest run for this chat, whichever
+ * setting that run kept. Null when it reads no depth.
+ */
+export function depthKeptAt(projectDir: string, sessionId: string | null, request: string | null): string | null {
+  if (!sessionId || levelsKeptForNextWork(projectDir, sessionId, request).depth === undefined) return null;
+  try {
+    return readCeremoniesCreationGrant(projectDir, sessionId)?.recordedAt ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * What this chat kept for the work it picks up or starts next, for work it
  * picks: everything its line typed (the ceremonies record holds it all), as
  * the person's, when it was typed with no new-work question open, in this
