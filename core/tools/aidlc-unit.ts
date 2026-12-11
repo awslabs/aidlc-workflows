@@ -15647,12 +15647,23 @@ function planRepoNames(pd: string, build: UnitBuild): Set<string> | null {
 export function forkOfferOf(pd: string, build: UnitBuild, branch: string):
   (NonNullable<ReturnType<typeof forkPlaceOf>> & { from: string; exists: boolean; own: boolean }) | null {
   const place = forkPlaceOf(pd, build);
-  if (place === null) return null;
+  if (place === null || forkPushesToPlan(place.dir, place.fork, place.address).length > 0) return null;
   const main = planMainIn(place.dir, place.name, place.address, place.branch);
   const exists = git(place.dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).ok;
   const own = exists && (main.remote === undefined ||
     git(place.dir, ["rev-list", "--count", `refs/heads/${branch}`, "--not", `refs/remotes/${main.remote}/${main.branch}`]).stdout.trim() !== "0");
   return { ...place, from: main.named, exists, own };
+}
+
+// The push destinations of a clone's fork remote (git's own, pushurl and
+// pushInsteadOf applied) that reach the plan's repository by its address. Any
+// one means a push to the fork publishes there too, so neither the offer nor
+// the push goes ahead. Other remotes' push addresses are not read: the plan
+// remote's is often the person's own fork, kept there so a stray push to it
+// lands somewhere safe.
+export function forkPushesToPlan(dir: string, fork: string, planAddress: string): string[] {
+  return git(dir, ["remote", "get-url", "--push", "--all", fork]).stdout.split(/\r?\n/).map((url) => url.trim())
+    .filter((url) => url !== "" && sameGitAddress(url, planAddress));
 }
 
 // The empty commit's message where the person gives none.
@@ -15704,6 +15715,12 @@ function pushToFork(pd: string, args: string[], build: UnitBuild, branch: string
     return;
   }
   const { name, dir, fork } = forkPlace;
+  const toPlan = forkPushesToPlan(dir, fork, forkPlace.address);
+  if (toPlan.length > 0) {
+    fail(`${fork} in ${name} pushes to ${joinNames(toPlan.map(withoutCredentials))}, the plan's repository for it, ` +
+      `so nothing was pushed. Point ${fork}'s push address at your fork alone; ` +
+      `\`git -C ${shellArg(dir)} remote get-url --push --all ${fork}\` shows where it pushes now.`);
+  }
   const given = givenCommitMessage(pd, args, "push");
   const main = planMainOf(dir, name, forkPlace.address, forkPlace.branch);
   if ("said" in main) fail(main.said);

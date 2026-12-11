@@ -20,7 +20,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { auditBlockField, noteEngineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, noteEngineAskMark, readAuditShardEvents, shellArg } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
@@ -214,6 +214,41 @@ describe("the push of a Unit's branch early to the person's fork", () => {
     expect(onFork(fork)).not.toBe(0);
   });
 
+  test("a fork whose push URL is the plan's repository: refused before anything is made, and nothing reaches either", () => {
+    const { alice, api, fork, hosts } = forked("fork-only");
+    git(api, ["config", "--replace-all", "remote.origin.pushurl", hosts["checkout-api"]]);
+    offered(alice);
+    const refused = run(UNIT, ["push", "--to-fork"], alice);
+    expect(refused.status).not.toBe(0);
+    expect(String(refused.json?.error), refused.out).toBe(`origin in checkout-api pushes to ${hosts["checkout-api"]}, the plan's ` +
+      `repository for it, so nothing was pushed. Point origin's push address at your fork alone; \`git -C ${shellArg(api)} remote get-url ` +
+      "--push --all origin` shows where it pushes now.");
+    expect(onFork(hosts["checkout-api"])).not.toBe(0);
+    expect(onFork(fork)).not.toBe(0);
+  });
+
+  test("a fork that pushes to both itself and the plan's repository: refused, and the fork gets nothing either", () => {
+    const { alice, api, fork, hosts } = forked();
+    git(api, ["config", "--replace-all", "remote.origin.pushurl", fork]);
+    git(api, ["config", "--add", "remote.origin.pushurl", `${hosts["checkout-api"]}/`]);
+    offered(alice);
+    const refused = run(UNIT, ["push", "--to-fork"], alice);
+    expect(refused.status).not.toBe(0);
+    expect(String(refused.json?.error), refused.out).toStartWith(`origin in checkout-api pushes to ${hosts["checkout-api"]}/, the plan's repository`);
+    expect(onFork(hosts["checkout-api"])).not.toBe(0);
+    expect(onFork(fork)).not.toBe(0);
+  });
+
+  test("the plan's remote pushing to the person's fork does not stop the push to the fork", () => {
+    const { alice, api, fork, hosts } = forked();
+    git(api, ["remote", "set-url", "--push", "upstream", fork]);
+    offered(alice);
+    const yes = run(UNIT, ["push", "--to-fork"], alice);
+    expect(yes.status, yes.out).toBe(0);
+    expect(onFork(fork)).toBe(0);
+    expect(onFork(hosts["checkout-api"])).not.toBe(0);
+  });
+
   test("an agent with no offer behind the switch pushes nothing", () => {
     const { alice, fork } = forked();
     const said = run(UNIT, ["push", "--to-fork"], alice);
@@ -327,6 +362,12 @@ describe("the push of a Unit's branch early to the person's fork", () => {
     expect(git(fork, ["rev-parse", "refunds~1"])).toBe(planMain);
     expect(git(fork, ["log", "-1", "--format=%s", "refunds"])).toBe("refunds: start");
     expect(existsSync(join(alice, ...String(offer?.commit_message_file).split("/")))).toBe(false);
+  });
+
+  test("no offer where the fork's push URL is the plan's repository, whose yes would be refused", () => {
+    const { alice, api, hosts } = forked("github", "access");
+    git(api, ["config", "--add", "remote.origin.pushurl", `${hosts["checkout-api"]}/`]);
+    expect(toForkStep(alice)).toBeNull();
   });
 
   test("where the Unit's branch is there with a commit of its own, the offer says it pushes that branch as it is", () => {
