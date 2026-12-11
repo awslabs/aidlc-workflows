@@ -19761,6 +19761,7 @@ function activePerUnitWave(
     const entries: RunStageWaveEntry[] = [];
     let firstPendingIndex = -1;
     for (const unit of batch) {
+      if (ledger.skipped.has(unit)) continue;
       const unitKind = resolution.unitKinds?.get(unit) ?? null;
       // Match unitCovered and the approval guard: a kind with no applicable
       // required produce is vacuously covered and owes neither work nor review.
