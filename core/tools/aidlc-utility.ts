@@ -55,6 +55,7 @@ import {
   CONFIG_KEYS,
   type ConfigKey,
   ceremoniesCreationGranted,
+  checksNamed,
   consumeCeremoniesCreationGrant,
   consumeFencesOffCreationGrant,
   consumeGuardPolicyCreationGrant,
@@ -75,6 +76,7 @@ import {
   resolvePlanApprovalSetting,
   RETIRED_CONFIG_KEYS,
   type ReviewOverride,
+  scopeReviewLevel,
   settingTheirs,
   storedReviewOverride,
   VALID_DEPTHS,
@@ -215,6 +217,7 @@ import {
   checkInState,
   checkInStatus,
   homeLocation,
+  planSettingName,
   PROJECT_TYPE_SOURCE_FIELD,
   PROJECT_TYPE_SOURCE_HOME,
   recordsNoReposFromHere,
@@ -263,6 +266,10 @@ import {
   guardSwitchRefusal,
   guardFenceFromConfigKey,
   guardPolicyStateField,
+  GUARDS_OFF_FIELD,
+  GUARDS_ON_FIELD,
+  parseGuardsOffLine,
+  parseGuardsOnLine,
   resolveFences,
   fenceCheckName,
   fenceSourceLabel,
@@ -587,7 +594,7 @@ import {
   worktreesDir,
 } from "./aidlc-record-core.ts";
 import { forgetRecordQuestions } from "./aidlc-questions.ts";
-import { GUARD_POLICY_GLOSS, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
+import { GUARD_POLICY_GLOSS, isSwitchableGuardFence, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
 import { validateStageFrontmatter } from "./aidlc-stage-schema.ts";
 import { isRuleStale } from "./aidlc-rule-schema.ts";
 import {
@@ -8740,16 +8747,20 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // Settings kept for this work as a command's, not the person's: applied as
   // kept, and written as the command's (keptSettingsNotTheirs).
   const keptAsCommands = keptSettingsNotTheirs(projectDir, initialSelection.sessionId);
+  // A Unit's build (createUnitBuild in aidlc-unit.ts, the one caller of
+  // --take-request) gets what this chat kept for its next work once the lead's
+  // plan is written on it (config-kept), so creating it spends none of it.
+  const spends = flags["take-request"] === undefined;
   // Guard Policy relaxed or off the person typed in this chat with this work,
   // or before it existed: the human-turn hook kept their words for it.
   const guardPolicyAsked = preflightMemoryStrict === null
     ? guardPolicyCreationGranted(projectDir, initialSelection.sessionId, questionId ?? null) : null;
-  consumeGuardPolicyCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumeGuardPolicyCreationGrant(projectDir, initialSelection.sessionId);
   // So are the checks they turned off with it, or before it.
   const fencesAsked = preflightMemoryStrict === null
     ? fencesOffCreationGranted(projectDir, initialSelection.sessionId, questionId ?? null) : [];
   const fencesGranted = [...fencesAsked];
-  consumeFencesOffCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumeFencesOffCreationGrant(projectDir, initialSelection.sessionId);
   const wantedChangeControl = flaggedChangeControl ?? guardPolicyAsked;
   // Kept before the work existed: their call already made, so no lowering check
   // asks again. Whose it reads as is separate (guardPolicySetByPerson).
@@ -8765,7 +8776,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   const planApprovalAsked = planApprovalCreationAsked(projectDir, initialSelection.sessionId, questionId ?? null);
   // The words cover the next piece of work this chat creates, and no later one:
   // a rejected plan, another request, or a failed attempt leaves nothing behind.
-  consumePlanApprovalCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumePlanApprovalCreationGrant(projectDir, initialSelection.sessionId);
   if (planApprovalAsked && requestedCeremony.plan_approval === undefined && preflightMemoryStrict === null) {
     requestedCeremony.plan_approval = "off";
   }
@@ -8775,7 +8786,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // A ceremony the person typed with this request, or before it, at the value
   // the creation sets: their words, so the work says they set it.
   const ceremoniesAsked = ceremoniesCreationGranted(projectDir, initialSelection.sessionId, questionId ?? null);
-  consumeCeremoniesCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumeCeremoniesCreationGrant(projectDir, initialSelection.sessionId);
   // Whose a setting this creation carries reads as: the one rule the setter
   // uses (settingTheirs), on their own terminal, their own typed line or the
   // message of theirs the agent names; a creation that names no request takes
@@ -9898,7 +9909,7 @@ function handleIntent(
       recordSessionIntentSwitch(projectDir, sid, priorUuid, recordIntentKey(space, match.dirName));
     }
   }
-  const kept = sid ? applyKeptToPickedWork(projectDir, sid, space, match.dirName) : [];
+  const kept = sid ? applyKeptToPickedWork(projectDir, sid, space, match.dirName).lines : [];
   if (quiet) {
     if (sid && kept.length > 0 && !addPendingPersonLines(projectDir, sid, kept)) process.stdout.write(`${kept.join("\n")}\n`);
     return;
@@ -12148,7 +12159,7 @@ function handleSpace(projectDir: string, positional: string[], flags: Record<str
   // only moves AIDLC's own resolver).
   refreshActiveMemory(projectDir, target);
   // Landing on the space's one piece of work is the chat picking it up.
-  const kept = sessionId && loneIntent ? applyKeptToPickedWork(projectDir, sessionId, target, loneIntent) : [];
+  const kept = sessionId && loneIntent ? applyKeptToPickedWork(projectDir, sessionId, target, loneIntent).lines : [];
   // The person's words for the move, as the intent switch says it.
   process.stdout.write(`Now working in space \`${target}\`.\n`);
   if (kept.length > 0) process.stdout.write(`${kept.join("\n")}\n`);
@@ -15750,21 +15761,89 @@ function writeSettings(
 // it just picked (keptForPickedWork): through the setter's one transaction, as
 // the person's own setting where it was kept as theirs, as creation takes it for
 // new work, and as the command's where it was kept as one. Spent either way, so
-// new work started later does not get it too. A team's strict Guard Policy set
-// since keeps the check on, and its line is what is said.
-function applyKeptToPickedWork(projectDir: string, sessionId: string, space: string, intent: string): string[] {
+// new work started later does not get it too. When the setter will not apply
+// them (a team's strict Guard Policy set since, say), nothing of them is, and
+// its line is what is said (`refused`). `kept`: the settings the chat kept, by
+// setting key.
+function applyKeptToPickedWork(
+  projectDir: string, sessionId: string, space: string, intent: string,
+): { lines: string[]; kept: string[]; refused: boolean } {
   const kept = keptForPickedWork(projectDir, sessionId);
-  if (kept === null) return [];
+  if (kept === null) return { lines: [], kept: [], refused: false };
   let lines: string[];
+  let refused = false;
   try {
     lines = writeSettings(projectDir, intent, space, kept, {
       sessionId, typedByPerson: true, notTheirs: keptSettingsNotTheirs(projectDir, sessionId),
     }).lines;
   } catch (e) {
     lines = [errorMessage(e)];
+    refused = true;
   }
   consumeKeptSettings(projectDir, sessionId);
-  return lines;
+  return { lines, kept: Object.keys(kept), refused };
+}
+
+// `config-kept --intent <record> --space <space>`: what this chat kept for the
+// work it picks up or starts next, put on that work (applyKeptToPickedWork) by
+// a Unit's take, whose build has the lead's plan written on it only after
+// intent create made it, and by its carry-on (keptOnBuild in aidlc-unit.ts,
+// which may not load the setter's module). One JSON line for the take:
+// `kept`, the keys kept, so the plan is never said to have turned the
+// person's own setting off;
+// `became`, each setting the work reads otherwise after the setter's
+// transaction than before it, named as a person reads it; `refused`, the
+// setter's line when it would not apply them.
+function handleConfigKept(projectDir: string, flags: Record<string, string>): void {
+  const selection = resolveWorkflowSelection(projectDir, { intent: flags.intent, space: flags.space });
+  const where = { intent: selection.intent ?? undefined, space: selection.space };
+  if (!selection.sessionId || selection.intent === null || !existsSync(stateFilePath(projectDir, where.intent, where.space))) {
+    process.stdout.write(`${JSON.stringify({ kept: [], became: [] })}\n`);
+    return;
+  }
+  // `guard.plan-approval` reads as `plan-approval`: one setting.
+  const keys = CONFIG_KEYS.filter((key) => key !== "guard.plan-approval");
+  // Each setting as the work reads it, and the work's own line for it: a check by the work's own off and on lists,
+  // so a check the Guard Policy alone moves is not one the setter wrote.
+  const read = (): { values: Record<string, string>; lines: Record<string, string>; scope: string | null } => {
+    const content = readConfigState(projectDir, where);
+    const line = (key: string): string => {
+      const fence = guardFenceFromConfigKey(key);
+      if (fence !== null) {
+        return parseGuardsOffLine(getField(content, GUARDS_OFF_FIELD)).includes(fence) ? "off"
+          : parseGuardsOnLine(getField(content, GUARDS_ON_FIELD)).includes(fence) ? "on" : "";
+      }
+      const field = key === "guard-policy" ? guardPolicyStateField(content) : configFieldForKey(key);
+      return field === null ? "" : getField(content, field) ?? "";
+    };
+    return {
+      values: Object.fromEntries(keys.map((key) => [key, readConfigField(projectDir, content, configFieldForKey(key)!, where)])),
+      lines: Object.fromEntries(keys.map((key) => [key, line(key)])),
+      scope: getField(content, "Scope"),
+    };
+  };
+  const before = read();
+  const put = applyKeptToPickedWork(projectDir, selection.sessionId, selection.space, selection.intent);
+  const after = read();
+  // A value as the line says it: its first word, the reviews' none as off. Where the work held no review class line
+  // before, `was` is empty: the reviews ran as the scope gives them (its cap, or each stage's own class), which the
+  // line does not name.
+  const word = (key: string, raw: string): string => {
+    const value = raw.trim().split(/\s/)[0].toLowerCase();
+    return key === "review" && value === "none" ? "off" : value;
+  };
+  // The setter stores a review class equal to the scope's own level as no line (storedReviewOverride), so a class line
+  // it emptied is that level now.
+  const now = (key: string): string => key === "review" && after.lines.review === "" && before.lines.review !== ""
+    ? word(key, scopeReviewLevel(after.scope)) : word(key, after.values[key]);
+  const became = keys.filter((key) => before.lines[key] !== after.lines[key] &&
+    word(key, before.values[key]) !== now(key)).map((key) => {
+    const fence = guardFenceFromConfigKey(key);
+    const name = fence !== null && isSwitchableGuardFence(fence) ? `the ${checksNamed([fence])}`
+      : planSettingName(configFieldForKey(key) ?? key);
+    return { name, now: now(key), was: word(key, before.values[key]) };
+  });
+  process.stdout.write(`${JSON.stringify({ kept: put.kept, became, ...(put.refused ? { refused: put.lines.join(" ") } : {}) })}\n`);
 }
 
 
@@ -16407,6 +16486,9 @@ export async function main(argv: string[]): Promise<void> {
       break;
     case "config-list":
       handleConfigList(projectDir, flags);
+      break;
+    case "config-kept":
+      handleConfigKept(projectDir, flags);
       break;
     case "set-status":
       handleSetStatus(projectDir, flags);

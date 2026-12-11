@@ -777,7 +777,8 @@ when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
 where ana is the lead), and names any check the plan has off that you normally
 have on, such as plan approval, and that you can turn it back on
 (`/aidlc --plan-approval on`, or say so in the chat). A check that a strict
-Guard Policy in your team's rules keeps on is not named: it stays on. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
+Guard Policy in your team's rules keeps on is not named: it stays on. A check you
+turned off yourself for your next work is not named either. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
 yet. The lead's Inception shows as done there and does not run again, and its
 approvals stay the lead's. Your team approves its Unit the way the lead's
 work does: after every stage, or once at its end.
@@ -1267,7 +1268,11 @@ as the result arrives ("refunds came back from bea: ... Sign it off?"),
 and the Unit counts as done only once it is signed off and every repo it
 changed has merged; the board says "waiting for your sign-off" meanwhile. The
 answer counts: after a **Not now** the question is not put again, and the board
-offers **Sign it off** once in each later chat. When solo work switches to
+offers **Sign it off** once in each later chat. When the team built the Unit
+with a setting your plan has otherwise (their own, for the work they took, or
+one they changed while building it), the question says so ("bea built it with
+sensors off, even though your plan has them on."); with the sign-off off, you
+hear it once in each chat until the Unit is merged. When solo work switches to
 teams because a teammate took a Unit, the one line the lead hears says they can
 ask for this; asked in their own words ("I want to sign off Bob's part myself"),
 AI-DLC switches it on, and the record keeps their words whole

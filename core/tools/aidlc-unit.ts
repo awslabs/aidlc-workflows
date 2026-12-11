@@ -110,15 +110,22 @@ import {
   setOrInsertField,
   CEREMONY_FIELDS,
   CEREMONY_FLAGS,
+  CEREMONY_KEYS,
+  scopeCeremonyDefault,
   formatCeremony,
   parseCeremonyStateLine,
   resolveCeremony,
   AUTONOMY_MODE_FIELD,
   defaultScope,
+  fencesLoweredByPolicy,
   formatGuardPolicy,
   GUARD_POLICY_FIELD,
   guardPolicyAtLeast,
   type GuardPolicy,
+  GUARDS_OFF_FIELD,
+  GUARDS_ON_FIELD,
+  parseGuardsOffLine,
+  parseGuardsOnLine,
   parseGuardPolicy,
   resolveGuardPolicy,
   scopeGuardPolicyDefault,
@@ -288,6 +295,8 @@ import {
   planCommitOf,
   PLAN_FORMAT,
   PLAN_SETTINGS,
+  OWN_SETTING_VALUES,
+  planSettingName,
   planJsonOf,
   soleRemote,
   namesRepoOfItsOwn,
@@ -332,6 +341,7 @@ import {
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { readRequestFile } from "./aidlc-log.ts";
+import { SWITCHABLE_GUARD_FENCES, type SwitchableGuardFence } from "./aidlc-guard-fences.ts";
 import { settingPurpose } from "./aidlc-settings.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import {
@@ -11822,7 +11832,7 @@ function createUnitBuild(
   gateRhythm?: UnitClaimPayload["gate_rhythm"],
   // An early take's starts (its row's Early On), which its record holds once written.
   earlyOn?: UnitClaimPayload["early_on"],
-): { space: string; dirName: string; turnedOff: ChecksOff } {
+): { space: string; dirName: string; turnedOff: ChecksOff; kept: KeptOnBuild } {
   const scope = plan.settings.Scope ?? "";
   const grid = loadScopeMapping()[scope];
   if (!grid) fail(`The lead's plan names a scope this install does not have: ${scope}.`);
@@ -11925,12 +11935,190 @@ function createUnitBuild(
     }, projectDir, dirName, space);
   });
   recordTakeTree(projectDir, record, intentRepos(projectDir, dirName, space));
-  const turnedOff = plan.planRepo === null ? NO_CHECKS_OFF : checksTurnedOff(projectDir, { dirName, space }, graph.filter((stage) => wanted.has(stage.slug)));
-  return { space, dirName, turnedOff };
+  // What the chat kept for its next work goes on the build over the lead's plan just written on it; a word of the
+  // person's that the setter applied is never named as the plan's.
+  const kept = keptOnBuild(projectDir, { dirName, space });
+  const turnedOff = plan.planRepo === null ? NO_CHECKS_OFF
+    : checksTurnedOff(projectDir, { dirName, space }, graph.filter((stage) => wanted.has(stage.slug)), kept.refused === null ? kept.keys : []);
+  return { space, dirName, turnedOff, kept };
+}
+
+// What the chat kept for the work it picks up or starts next, put on a build by the setter's own step (config-kept,
+// which owns which of it counts, how it is applied and how each setting is named): the setting keys kept, each setting
+// the build reads otherwise after the setter wrote it (`became`), and the setter's line when it would not apply them.
+// Nothing when that cannot be done: the take is already on its record, so it is made.
+interface KeptOnBuild { keys: string[]; became: Array<{ name: string; now: string; was: string }>; refused: string | null }
+const NOTHING_KEPT: KeptOnBuild = { keys: [], became: [], refused: null };
+
+function keptOnBuild(projectDir: string, build: { dirName: string; space: string }): KeptOnBuild {
+  try {
+    const put = runEngineUtility(projectDir, [...(isCompiledExecutable() ? ["config", "kept"] : ["config-kept"]),
+      "--intent", build.dirName, "--space", build.space]);
+    if (!put.ok) return NOTHING_KEPT;
+    const said = JSON.parse(put.stdout.trim().split(/\r?\n/).at(-1) ?? "") as { kept?: unknown; became?: unknown; refused?: unknown };
+    const keys = Array.isArray(said.kept) ? said.kept.filter((key): key is string => typeof key === "string") : [];
+    const became = (Array.isArray(said.became) ? said.became : []).filter((entry: unknown): entry is KeptOnBuild["became"][number] => {
+      const setting = entry as Record<string, unknown> | null;
+      return typeof setting?.name === "string" && typeof setting.now === "string" && typeof setting.was === "string";
+    });
+    return { keys, became, refused: typeof said.refused === "string" ? said.refused : null };
+  } catch {
+    return NOTHING_KEPT;
+  }
+}
+
+// Settings a line names, as it names them (keptWords, ownSettingsWords): each as "<name> <value>", a level as "<name>
+// set to <value>"; `one`, the setting said with both its values (a switch, on or off, or a Guard Policy) when it is
+// the only one, since a level's own words are not on and off; `plan`, what the plan has, after "has it" or "has
+// them": the one setting's own value (a level as "set to" it), or set differently for several or where the plan holds
+// no value of its own (`was` empty); and it or them for what is named.
+export type SettingSaid = { name: string; now: string; was: string };
+function settingsNamed(settings: readonly SettingSaid[]): { had: string; one: SettingSaid | null; plan: string; them: "it" | "them" } {
+  const switched = (value: string): boolean => value === "on" || value === "off";
+  const sole = settings.length === 1 ? settings[0] : null;
+  const one = sole !== null && (sole.name === "Guard Policy" || (switched(sole.now) && switched(sole.was))) ? sole : null;
+  return {
+    had: joinNames(settings.map((setting) =>
+      switched(setting.now) || setting.name === "Guard Policy" ? `${setting.name} ${setting.now}` : `${setting.name} set to ${setting.now}`)),
+    one,
+    plan: one !== null ? one.was : sole === null || sole.was === "" ? "set differently"
+      : switched(sole.was) ? sole.was : `set to ${sole.was}`,
+    // Said as them for several, and for one whose name is plural (sensors, the reviews).
+    them: sole !== null && !sole.name.endsWith("s") ? "it" : "them",
+  };
+}
+
+// The take's words for what the chat kept that the build now has otherwise (keptOnBuild), or the setter's own line
+// when it would not apply it. A build carried on (`carriedOn`) had its own value until now, which need not be the
+// plan's, and was taken before the setting was kept. `leadSees`: the build was taken from a lead's shared plan, so
+// its pushed result goes to a lead who reads it (ownSettingsLine).
+function keptWords(unit: string, kept: KeptOnBuild, carriedOn = false, leadSees = false): string {
+  if (kept.refused !== null) return ` ${kept.refused}`;
+  if (kept.became.length === 0) return "";
+  const { had, one, plan, them } = settingsNamed(kept.became);
+  if (carriedOn) {
+    return ` You had ${had} for your next work, so from here on ${unit} is built ` +
+      (one === null ? `that way; ${them === "it" ? "it was" : "they were"} set differently until now.`
+        : `with ${them} ${one.now}; ${unit} had ${them} ${one.was} until now.`) +
+      `${leadSees ? ` The lead will see that when your work on ${unit} reaches them.` : ""}` +
+      ` Tell me if you want ${unit} to carry on as it was instead.`;
+  }
+  return ` You had ${had} for your next work when you took ${unit}, so ${unit} is being built ` +
+    `${one === null ? "that way" : `with ${them} ${one.now}`}, even though the lead's plan has ${them} ${plan}.` +
+    `${leadSees ? ` The lead will see that when your work on ${unit} reaches them.` : ""}` +
+    ` Tell me if you want ${unit} built the plan's way instead.`;
+}
+
+// A plan's setting as its build reads it: the plan's own line, else what its scope gives a ceremony or a Guard
+// Policy; nothing for a level or a review class the plan does not hold.
+function planValueOf(settings: Readonly<Record<string, string>>, field: string): string | undefined {
+  if (settings[field] !== undefined) return settings[field];
+  const scope = settings.Scope ?? "";
+  if (field === GUARD_POLICY_FIELD) return scopeGuardPolicyDefault(scope);
+  const ceremony = CEREMONY_KEYS.find((key) => CEREMONY_FIELDS[key] === field);
+  return ceremony === undefined ? undefined : scopeCeremonyDefault(ceremony, scope);
+}
+
+// The checks a build's own off and on lists switch the other way from what a plan's Guard Policy gives each
+// (fencesLoweredByPolicy): those it has off where the policy has them on, and on where the policy has them off. Plan
+// approval is its own plan setting, never one of these.
+function checksSwitchedFrom(policy: GuardPolicy, off: readonly SwitchableGuardFence[], on: readonly SwitchableGuardFence[]):
+  { off: SwitchableGuardFence[]; on: SwitchableGuardFence[] } {
+  const lowered = fencesLoweredByPolicy(policy);
+  const checks = SWITCHABLE_GUARD_FENCES.filter((fence) => fence !== "plan-approval");
+  return {
+    off: checks.filter((fence) => off.includes(fence) && !lowered.includes(fence)),
+    on: checks.filter((fence) => on.includes(fence) && lowered.includes(fence)),
+  };
+}
+
+// The plan's Guard Policy as its build reads it (planValueOf), strict when it reads as none.
+const planPolicyOf = (settings: Readonly<Record<string, string>>): GuardPolicy =>
+  parseGuardPolicy(planValueOf(settings, GUARD_POLICY_FIELD) ?? "") ?? "strict";
+
+// The plan settings this build ran with otherwise than the plan it was taken from (plan.json at the take's commit),
+// both read as planSettings reads a state (a review class the plan holds and the build holds no line for, as the level
+// its scope runs), and the checks its own lists switch from what the plan's Guard Policy gives
+// them (under the state's Guards Off and Guards On names, listed as those lines list them), for its result's
+// own_settings. Null when nothing differs, or the plan is not readable here (a solo take reads the lead's record).
+function ownSettingsOf(pd: string, state: string, baseOid: string): Record<string, string> | null {
+  if (!OID.test(baseOid)) return null;
+  const plan = planJsonOf(localGit(pd, ["show", `${baseOid}:plan.json`, "--"]).stdout).plan;
+  if (plan === null) return null;
+  const built = planSettings(state);
+  const own: Record<string, string> = Object.fromEntries(Object.keys(OWN_SETTING_VALUES).flatMap((field) => {
+    const was = planValueOf(plan.settings, field);
+    // The setter stores a review class equal to the scope's own level as no line, so a build holding none where its
+    // plan held one runs the reviews at that level: the class a stage of the highest class gets in its scope.
+    const now = built[field] ?? (field === "Review Override" && was !== undefined
+      ? resolveReviewClass("adversarial", built.Scope ?? "") : undefined);
+    // A review class the plan does not hold reads as none set; a level it does not hold says nothing.
+    if (now === undefined || (was === undefined && field !== "Review Override")) return [];
+    return now.trim().toLowerCase() === (was ?? "").trim().toLowerCase() ? [] : [[field, now]];
+  }));
+  const checks = checksSwitchedFrom(planPolicyOf(plan.settings),
+    parseGuardsOffLine(getField(state, GUARDS_OFF_FIELD)), parseGuardsOnLine(getField(state, GUARDS_ON_FIELD)));
+  if (checks.off.length > 0) own[GUARDS_OFF_FIELD] = checks.off.join(", ");
+  if (checks.on.length > 0) own[GUARDS_ON_FIELD] = checks.on.join(", ");
+  return Object.keys(own).length > 0 ? own : null;
+}
+
+// What a team's pushed result says its build ran with otherwise (own_settings), as the lead reads it beside their
+// plan's own settings: only the settings and values OWN_SETTING_VALUES knows, since anyone who can push to the
+// record's repository writes the field; a value said as a line says it (lowercased; the reviews' none as off). `was`
+// is empty where the plan holds no review class: the reviews then run as the scope gives them (its cap, or each
+// stage's own class), which the line does not name.
+// A check (Guards Off, Guards On) is said only by a name the check lists know, only where it is the other way from
+// what the lead's plan's Guard Policy gives it, and only by `checkName`, the setter's name for a check.
+export function ownSettingsSaid(
+  own: unknown, plan: Readonly<Record<string, string>>, checkName?: (fence: SwitchableGuardFence) => string,
+): SettingSaid[] {
+  if (own === null || typeof own !== "object" || Array.isArray(own)) return [];
+  const read = own as Record<string, unknown>;
+  const said = (field: string, value: string | undefined): string => {
+    const word = (value ?? "").trim().toLowerCase();
+    return field === "Review Override" && word === "none" ? "off" : word;
+  };
+  const settings = Object.entries(OWN_SETTING_VALUES).flatMap(([field, values]) => {
+    const value = read[field];
+    if (typeof value !== "string" || !values.includes(value.trim().toLowerCase())) return [];
+    const now = said(field, value);
+    const was = said(field, planValueOf(plan, field));
+    return now === was || (was === "" && field !== "Review Override") ? [] : [{ name: planSettingName(field), now, was }];
+  });
+  if (checkName === undefined) return settings;
+  const listed = (field: string): string | null => (typeof read[field] === "string" ? read[field] as string : null);
+  const checks = checksSwitchedFrom(planPolicyOf(plan), parseGuardsOffLine(listed(GUARDS_OFF_FIELD)), parseGuardsOnLine(listed(GUARDS_ON_FIELD)));
+  return [
+    ...settings,
+    ...checks.off.map((fence) => ({ name: `the ${checkName(fence)}`, now: "off", was: "on" })),
+    ...checks.on.map((fence) => ({ name: `the ${checkName(fence)}`, now: "on", was: "off" })),
+  ];
+}
+
+// The lead's words for what a team's build ran with otherwise (ownSettingsSaid), where they judge the Unit: "<who>
+// built <what> with ..., even though your plan has ...", with the plan's own value for one setting (a level as "set
+// to" it), and as set differently for several or where the plan holds no value of its own. Empty when nothing is said.
+export function ownSettingsWords(own: readonly SettingSaid[], who: string, what: string): string {
+  if (own.length === 0) return "";
+  const { had, plan, them } = settingsNamed(own);
+  return `${who} built ${what} with ${had}, even though your plan has ${them} ${plan}.`;
+}
+
+// ownSettingsWords for a team's claim as the lead's project holds it, beside the lead's own plan; nothing when the
+// result names nothing, or the lead's own copy of the plan does not read here.
+export function ownSettingsLine(
+  projectDir: string, claim: UnitClaimView, what: string, checkName?: (fence: SwitchableGuardFence) => string,
+): string {
+  const own = claim.payload.result?.own_settings;
+  if (own === undefined) return "";
+  const plan = keptPlan(resolveProjectDir(projectDir), claim.payload.intent_id8)?.plan.settings;
+  return plan === undefined ? "" : ownSettingsWords(ownSettingsSaid(own, plan, checkName), builderOf(claim), what);
 }
 
 // The checks a team's build has off, as the lead's plan set them, that new work of the person's would have on, and
-// the Guard Policy where the plan's is lower than theirs.
+// the Guard Policy where the plan's is lower than theirs. A setting the chat kept for its next work (`kept`, by
+// setting key) is the person's, never named as the plan's.
 type ChecksOff = { off: Array<{ words: string; plural: boolean }>; guard: { plan: GuardPolicy; own: GuardPolicy } | null };
 const NO_CHECKS_OFF: ChecksOff = { off: [], guard: null };
 
@@ -11940,7 +12128,9 @@ const NO_CHECKS_OFF: ChecksOff = { off: [], guard: null };
 // reader may not be imported by a tool the agent runs (the runtime guard refuses one that names its module). Its
 // machine-switch trust is the one part new work's side does not read, and it can only leave plan approval unnamed.
 // Learnings and collaborators are not checks. Nothing is named when anything cannot be read: the take is made.
-function checksTurnedOff(projectDir: string, build: { dirName: string; space: string }, stages: readonly StageEntry[]): ChecksOff {
+function checksTurnedOff(
+  projectDir: string, build: { dirName: string; space: string }, stages: readonly StageEntry[], kept: readonly string[],
+): ChecksOff {
   try {
     const listed = runEngineUtility(projectDir, [...(isCompiledExecutable() ? ["config", "list"] : ["config-list"]), "--json",
       "--intent", build.dirName, "--space", build.space]);
@@ -11952,7 +12142,9 @@ function checksTurnedOff(projectDir: string, build: { dirName: string; space: st
     // A default scope this install does not have says nothing of what new work gets.
     if (loadScopeMapping()[scope.trim().toLowerCase()] === undefined) return NO_CHECKS_OFF;
     const own = `- **Scope**: ${scope}\n- **${GUARD_POLICY_FIELD}**: ${formatGuardPolicy(scopeGuardPolicyDefault(scope), `scope ${scope}`)}\n`;
+    const ownKey = (key: string): boolean => kept.includes(key) || (key === "plan-approval" && kept.includes("guard.plan-approval"));
     const off = (["sensors", "summary_confirmation", "plan_approval"] as const)
+      .filter((key) => !ownKey(CEREMONY_FLAGS[key].slice(2)))
       .filter((key) => resolveCeremony(key, scope, own, process.env, projectDir).value === "on" && value(CEREMONY_FLAGS[key].slice(2)) === "off")
       .map((key) => {
         const label = CEREMONY_FIELDS[key].toLowerCase();
@@ -11960,9 +12152,9 @@ function checksTurnedOff(projectDir: string, build: { dirName: string; space: st
       });
     const reviewed = (content: string): boolean => stages.some((stage) =>
       stage.reviewer !== undefined && resolveReviewClass(stage.review_class ?? "adversarial", getField(content, "Scope") ?? "", content) !== "none");
-    if (reviewed(own) && !reviewed(state)) off.push({ words: "the reviews", plural: true });
+    if (!ownKey("review") && reviewed(own) && !reviewed(state)) off.push({ words: "the reviews", plural: true });
     const ownPolicy = resolveGuardPolicy(projectDir, own, { selection: { intent: build.dirName, space: build.space } }).value;
-    const planPolicy = parseGuardPolicy(value("guard-policy"));
+    const planPolicy = ownKey("guard-policy") ? null : parseGuardPolicy(value("guard-policy"));
     return { off, guard: planPolicy !== null && !guardPolicyAtLeast(planPolicy, ownPolicy) ? { plan: planPolicy, own: ownPolicy } : null };
   } catch {
     return NO_CHECKS_OFF;
@@ -12809,8 +13001,12 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     // fetched it, while it is taken: a claim given back or freed names nobody.
     const claim = buildClaimHere(pd, found);
     const whose = claim?.status !== "claimed" ? "its" : claimIsMine(pd, claim) ? "your" : `${builderOf(claim)}'s`;
+    // Their own build picked up again gets what the chat kept for the work it picks up, as a take's does; a shared
+    // plan's lead reads it when the result comes back.
+    const kept = whose === "your" ? keptWords(unit, keptOnBuild(pd, found), true, fromPlan) : "";
     const then = typeof after === "string" ? { said: after } : after();
-    const carrying = `${before}Carrying on ${unit}, ${whose} build${found.space === DEFAULT_SPACE ? " here" : spaceWords(found.space)}.${then.said}${rest ? ` ${rest}` : ""}`;
+    const carrying = `${before}Carrying on ${unit}, ${whose} build${found.space === DEFAULT_SPACE ? " here" : spaceWords(found.space)}.` +
+      `${kept}${then.said}${rest ? ` ${rest}` : ""}`;
     console.log(JSON.stringify({
       taken: true,
       resumed: true,
@@ -13004,8 +13200,10 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     `${src.moved === undefined ? "" : `${src.moved} `}${rulesOn === null ? "" : `Your ${rulesWhy}, so I've switched you to that branch to build ${unit}. `}` +
     `${unit} is yours. You build it${spaceWords(build.space)} under your team's rules${leadsToo}, from what the lead approved` +
     `${changedSinceClause((src.copy.changed ?? []).filter((path) => plan.inputs.includes(path)))}.` +
-    // Whose change of the shared plan this build copies, and the checks it has off that the person normally has on.
-    `${lastChange === null ? "" : ` ${lastChange.name} last changed the plan on ${lastChange.day}.`}${checksOffWords(unit, build.turnedOff)}` +
+    // Whose change of the shared plan this build copies, what the person set for their next work that it has instead
+    // of the plan's, and the checks it has off that the person normally has on.
+    `${lastChange === null ? "" : ` ${lastChange.name} last changed the plan on ${lastChange.day}.`}${keptWords(unit, build.kept, false, plan.planRepo !== null)}` +
+    `${checksOffWords(unit, build.turnedOff)}` +
     // The way back (release, run in this build), said once with the take.
     " If it is not yours to build, tell me and I will hand it back." +
     earlyLines.map((line) => ` ${line}`).join("") +
@@ -15003,9 +15201,11 @@ function pushUnit(args: string[], projectDir?: string,
   const outputs = unitOutputsHomeReads(unit, getField(state, "Scope") ?? "")
     .filter((rel) => existsSync(join(activeRecordDir(pd), ...rel.split("/"))));
   const kept = inputsKeptOverNewer(recordDir(pd) ?? "");
+  const own = ownSettingsOf(pd, state, claim?.payload.base_oid ?? "");
   const result: UnitResult = {
     by: git(pd, ["config", "user.name"]).stdout.trim() || NO_GIT_NAME, repos: results, outputs,
     ...(kept.length > 0 ? { kept_edits: kept } : {}),
+    ...(own !== null ? { own_settings: own } : {}),
   };
   // The result on the Unit's record, with the Unit outputs the lead's later
   // stages read under result/.

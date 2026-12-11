@@ -20,6 +20,7 @@ import {
   engineDir,
   filterProducesByKind,
   getField,
+  GUARD_POLICY_VALUES,
   hasAnyUnitClaimRefs,
   intentDisplayLabel,
   intentRepos,
@@ -49,6 +50,7 @@ import {
   removeRecordFileNoFollow,
   repoDir,
   REQUEST_TEXT_DIR,
+  REVIEW_CLASSES,
   shellArg,
   sourceCheckoutListingRel,
   sourceWalkReach,
@@ -456,6 +458,24 @@ export const PLAN_SETTINGS = [
   "Sensors", "Learnings", "Summary Confirmation", "Plan Approval", "Collaborators",
   "Project Type", UNIT_GATE_RHYTHM_FIELD, "Lead Sign-off",
 ] as const;
+
+// The plan settings a team's build can run with otherwise than the plan (a setting of the person's, kept for the work
+// they take or changed on the build), each with the values it takes, lowercased: all the plan settings a pushed
+// result's own_settings may name, beside the checks under Guards Off and Guards On (named by the check lists). Anyone
+// who can push to the record's repository writes that field, so the lead's side says nothing else.
+const SWITCH_VALUES = ["on", "off"] as const;
+const LEVEL_VALUES = ["minimal", "standard", "comprehensive"] as const;
+export const OWN_SETTING_VALUES: Readonly<Record<string, readonly string[]>> = {
+  Depth: LEVEL_VALUES, "Test Strategy": LEVEL_VALUES, "Review Override": REVIEW_CLASSES, "Guard Policy": GUARD_POLICY_VALUES,
+  Sensors: SWITCH_VALUES, Learnings: SWITCH_VALUES, "Summary Confirmation": SWITCH_VALUES, "Plan Approval": SWITCH_VALUES,
+  Collaborators: SWITCH_VALUES,
+};
+
+// A plan setting as a person reads its name: Guard Policy by its own name, the review override as the reviews, the
+// rest lowercased (sensors, depth, plan approval).
+export function planSettingName(field: string): string {
+  return field === "Guard Policy" ? field : field === "Review Override" ? "the reviews" : field.toLowerCase();
+}
 
 // The one reading of plan.json: the format its text carries (0 when it has
 // none or does not read), and the plan, null above PLAN_FORMAT or when any
@@ -1424,6 +1444,12 @@ export interface UnitResult {
   // Shared inputs the team's own edit was kept for, made on the version before
   // the home's change (record-relative).
   kept_edits?: string[];
+  // The plan settings the build ran with otherwise than the plan it was taken
+  // from, by name (OWN_SETTING_VALUES), as the build reads them (ownSettingsOf),
+  // and under Guards Off and Guards On the checks its own lists switch from
+  // what the plan's Guard Policy gives them; said to the lead where they judge
+  // the Unit.
+  own_settings?: Record<string, string>;
 }
 
 function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {

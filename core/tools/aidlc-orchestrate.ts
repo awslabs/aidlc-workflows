@@ -642,6 +642,7 @@ import {
   buildCloneOffer,
   submoduleOverOwnCode,
   leadSignOffOn,
+  ownSettingsLine,
   signOffAskName,
   waitsForSignOffLine,
   switchSoloToTeams,
@@ -1019,6 +1020,7 @@ import {
 import {
   ceremoniesCreationGranted,
   checksAre,
+  checksNamed,
   fenceMemoryLockRefusal,
   guardPolicyCreationGranted,
   guardPolicyNamed,
@@ -20817,10 +20819,15 @@ function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable
   };
 }
 
-// The board's offer of a Unit's sign-off: the question once more in the board's words, with its command.
-function signOffOffer(claim: UnitClaimView): StepOffer {
+// A check as the take line names it: the setter's own name for it.
+const checkNamed = (fence: Parameters<typeof checksNamed>[0][number]): string => checksNamed([fence]);
+
+// The board's offer of a Unit's sign-off: the question once more in the board's words, with what the build ran with
+// otherwise than the plan (ownSettingsLine), and its command.
+function signOffOffer(projectDir: string, claim: UnitClaimView): StepOffer {
+  const own = ownSettingsLine(projectDir, claim, "it", checkNamed);
   return {
-    question: `${claim.unit} came back from ${builderOf(claim)}. Sign it off?`,
+    question: `${claim.unit} came back from ${builderOf(claim)}.${own === "" ? "" : ` ${own}`} Sign it off?`,
     choices: [
       { label: "Sign it off", command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(claim.unit)} ${unitWordsArg("sign-off", claim.unit)}` },
       { label: "Not now" },
@@ -20863,14 +20870,17 @@ function leadSignOffAsk(
     const mark = engineAskMark(projectDir, askName);
     if (mark !== null && engineAskAnswered(projectDir, mark, "unit-signoff")) continue;
     noteEngineAskMark(projectDir, askName);
-    offersOnce(projectDir, [signOffOffer(toSignOff)]);
+    offersOnce(projectDir, [signOffOffer(projectDir, toSignOff)]);
     // Joined as the board's row is where a repo is not read here.
     const unread = resultReposNotHere(projectDir, toSignOff.payload, reading.verdicts);
+    // What the build ran with otherwise than the plan, said where the lead judges the Unit.
+    const own = ownSettingsLine(projectDir, toSignOff, "it", checkNamed);
     return {
       kind: "ask",
       ask_type: "unit-signoff",
       response_route: "command",
-      question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ${mergedOrNotHere(reading.verdicts, unread)}. Sign it off?`,
+      question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ` +
+        `${mergedOrNotHere(reading.verdicts, unread)}.${own === "" ? "" : ` ${own}`} Sign it off?`,
       choices: [
         {
           label: "Sign it off",
@@ -21326,6 +21336,7 @@ function emitTeamUnitMajorRunStage(
       }
     }
   }
+  const signOffAsks = teamHome && leadSignOffOn(stateContent, projectDir);
   // A team's result built on its own edit of a shared input, made on the
   // version before the lead's change: said once.
   for (const claim of teamHome && !isReadOnlyEngineProbe() ? overview?.claims.values() ?? [] : []) {
@@ -21333,6 +21344,12 @@ function emitTeamUnitMajorRunStage(
       sayWithStepOnce(projectDir, `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
         "made on the version before your change, and they kept it: what they built uses theirs.");
     }
+    // What a team's build ran with otherwise than the plan, where the lead's sign-off is off (with it on, the sign-off
+    // question says it): once in each chat until the Unit is merged. The step whose look first finds the merge still
+    // says it, beside the merge, so a Unit merged before the lead looks is said too.
+    const merged = claim.payload.done === true || claim.landed === true;
+    const own = claim.status === "claimed" && !merged && !signOffAsks ? ownSettingsLine(projectDir, claim, claim.unit, checkNamed) : "";
+    if (own !== "") sayWithStepOnce(projectDir, `${own} It is your call whether ${claim.unit} is fine as it is.`);
   }
   // A team checkout that is no home walks only the Units it holds (unitsHeldHere).
   const held = scopeStamp || teamHome ? null : teamWalkHeldUnits(projectDir);
@@ -21569,7 +21586,7 @@ function emitTeamUnitMajorRunStage(
     const answers = [...(planChange === null ? [] : [planChangeOffer(planChange)]), ...[...(overview?.claims.values() ?? [])]
       .filter((claim) => claim.status === "claimed").flatMap((claim) => [
         ...proposalsWaiting(claim).map((entry) => amendOffer(projectDir, claim, entry)),
-        ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(claim)] : []),
+        ...(signOffReading(claim, signOffOn)?.waits === true ? [signOffOffer(projectDir, claim)] : []),
       ])];
     // The rhythm is the lead's to choose, asked until they answer: each choice
     // runs the setter, so their answer is on the record and not asked again.

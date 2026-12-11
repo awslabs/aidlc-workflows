@@ -11,13 +11,14 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { auditBlockField, nextInScopeStage, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, getField, nextInScopeStage, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { AIDLC_SRC, fixtureIntentId8, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import { builtHere, oneRepoTeams } from "../harness/own-repo-teams.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, stateOf, tempDir, UNIT, UTILITY } from "../harness/team-build.ts";
+import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { claimPayload, cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, stateOf, tempDir, UNIT, UTILITY } from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -1124,5 +1125,206 @@ describe("a Unit on the workspace's own repository", () => {
       expect(off.status, off.out).toBe(0);
       expect(leadSignOff(home.dir)).toBe("off");
     });
+  });
+});
+
+// A teammate who built their Unit with a setting the lead's plan has otherwise (set for their next work before the
+// take, or changed during the build): the result they push says so, and the lead hears it where they judge the Unit.
+describe("the lead sees the settings a Unit was built with that the plan has otherwise", () => {
+  const says = (dir: string, session: string, words: string): void => {
+    const said = hook(dir, personsChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words });
+    expect(said.status, said.out).toBe(0);
+  };
+  const shown = (d: Record<string, unknown>): string => JSON.stringify(d).slice(0, 1500);
+  // refunds built by alice, with each setting changed on her build before the push.
+  const pushedWith = (home: ReturnType<typeof makeHome>, settings: string[]): void => {
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    if (settings.length > 0) {
+      const changed = run(UTILITY, ["config-change", ...settings], alice);
+      expect(changed.status, changed.out).toBe(0);
+    }
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+  };
+  const resultOf = (home: ReturnType<typeof makeHome>): Record<string, unknown> =>
+    (claimPayload(home.remote, fixtureIntentId8(home.dir, undefined, "default"), "refunds")?.result ?? {}) as Record<string, unknown>;
+
+  test("the pushed result names the settings the build had otherwise, and the sign-off question says them", () => {
+    const home = oneRepoTeams();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, ["--sensors", "off"]);
+    expect(resultOf(home).own_settings).toEqual({ Sensors: "off" });
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-signoff";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with sensors off, " +
+      "even though your plan has them on. Sign it off?");
+  });
+
+  test("several settings are said in one sentence in the sign-off question", () => {
+    const home = oneRepoTeams();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, ["--sensors", "off", "--learnings", "off"]);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-several";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with sensors off and " +
+      "learnings off, even though your plan has them set differently. Sign it off?");
+  });
+
+  const SAID_OFF = "alice built refunds with sensors off, even though your plan has them on. It is your call whether refunds is fine as it is.";
+  const stepIn = (home: ReturnType<typeof makeHome>, session: string, words: string): Record<string, unknown> => {
+    says(home.dir, session, words);
+    return next(home.dir, personsChat(session));
+  };
+  const timesSaid = (step: Record<string, unknown>): number => JSON.stringify(step).split(SAID_OFF).length - 1;
+
+  test("with the sign-off off, the lead hears it once in each chat and with the merge, then no more", () => {
+    const home = oneRepoTeams();
+    pushedWith(home, ["--sensors", "off"]);
+    const first = stepIn(home, "t-unit-own-settings-said-once", "/aidlc");
+    expect(timesSaid(first), shown(first)).toBe(1);
+    const again = stepIn(home, "t-unit-own-settings-said-once", "carry on");
+    expect(timesSaid(again), shown(again)).toBe(0);
+    const second = stepIn(home, "t-unit-own-settings-second-chat", "/aidlc");
+    expect(timesSaid(second), shown(second)).toBe(1);
+    mergeOnHost(home.remote, "refunds", "merge");
+    // The step that finds the merge says it once more, beside the merge; after that the Unit is done.
+    const third = stepIn(home, "t-unit-own-settings-third-chat", "/aidlc");
+    expect(timesSaid(third), shown(third)).toBe(1);
+    const fourth = stepIn(home, "t-unit-own-settings-fourth-chat", "/aidlc");
+    expect(timesSaid(fourth), shown(fourth)).toBe(0);
+  });
+
+  test("with the sign-off off, a Unit merged before the lead looks is said once, with its merge", () => {
+    const home = oneRepoTeams();
+    pushedWith(home, ["--sensors", "off"]);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const first = stepIn(home, "t-unit-own-settings-merged-first", "/aidlc");
+    expect(timesSaid(first), shown(first)).toBe(1);
+    const later = stepIn(home, "t-unit-own-settings-merged-later", "/aidlc");
+    expect(timesSaid(later), shown(later)).toBe(0);
+  });
+
+  test("a push with nothing set otherwise carries no such field, and the sign-off question is as before", () => {
+    const home = oneRepoTeams();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, []);
+    expect(Object.hasOwn(resultOf(home), "own_settings")).toBe(false);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-none";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. Sign it off?");
+  });
+
+  test("a name or a value the lead's side does not know is never said, and nothing fails on it", () => {
+    const plan = { Sensors: "on", "Guard Policy": "strict", Depth: "Standard" };
+    expect(unitTool.ownSettingsSaid({ Sensors: "off", Colour: "red", "Guard Policy": "maybe `rm`", Depth: "Minimal\"; x" }, plan))
+      .toEqual([{ name: "sensors", now: "off", was: "on" }]);
+    for (const odd of [null, "Sensors: off", ["Sensors", "off"], { Sensors: 1 }, { Sensors: { now: "off" } }]) {
+      expect(unitTool.ownSettingsSaid(odd, plan)).toEqual([]);
+    }
+  });
+
+  // The lead's plan with Guard Policy strict, so every check is on by the plan: shared again after the lead sets it.
+  const strictPlan = (): ReturnType<typeof makeHome> => {
+    const home = oneRepoTeams();
+    const strict = run(UTILITY, ["config-change", "--guard-policy", "strict"], home.dir);
+    expect(strict.status, strict.out).toBe(0);
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    return home;
+  };
+
+  test("a check switched off on the build is in the pushed result and said in the sign-off question", () => {
+    const home = strictPlan();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, ["--guard.review-freeze", "off"]);
+    expect(resultOf(home).own_settings).toEqual({ "Guards Off": "review-freeze" });
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-check-signoff";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with the review " +
+      "freeze check off, even though your plan has it on. Sign it off?");
+  });
+
+  test("a check switched off on the build is said once with the sign-off off", () => {
+    const home = strictPlan();
+    pushedWith(home, ["--guard.review-freeze", "off"]);
+    const session = "t-unit-own-settings-check-once";
+    const line = "alice built refunds with the review freeze check off, even though your plan has it on. It is your call " +
+      "whether refunds is fine as it is.";
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, personsChat(session));
+    expect(JSON.stringify(first).split(line).length - 1, shown(first)).toBe(1);
+    says(home.dir, session, "carry on");
+    expect(JSON.stringify(next(home.dir, personsChat(session)))).not.toContain(line);
+  });
+
+  test("a check the plan's Guard Policy already has off is not listed in the pushed result", () => {
+    // The fixture's plan runs Guard Policy off, which has the review freeze check off already. The build runs strict and
+    // has the check on its own off list, so only its Guard Policy is the plan's other way.
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    const record = builtHere(alice, "refunds", "refunds.ts");
+    for (const settings of [["--guard-policy", "strict"], ["--guard.review-freeze", "off"]]) {
+      const changed = run(UTILITY, ["config-change", ...settings], alice);
+      expect(changed.status, changed.out).toBe(0);
+    }
+    expect(getField(readFileSync(join(record, "aidlc-state.md"), "utf-8"), "Guards Off") ?? "").toContain("review-freeze");
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(resultOf(home).own_settings).toEqual({ "Guard Policy": "strict" });
+  });
+
+  test("reviews built at the level the scope runs them, where the plan has a class, are in the pushed result and said", () => {
+    const home = oneRepoTeams();
+    const advisory = run(UTILITY, ["config-change", "--review", "advisory"], home.dir);
+    expect(advisory.status, advisory.out).toBe(0);
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    // The feature scope runs the reviews adversarial with no class of its own, so the build's setter clears the plan's.
+    pushedWith(home, ["--review", "adversarial"]);
+    expect(resultOf(home).own_settings).toEqual({ "Review Override": "adversarial" });
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-reviews";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with the reviews set " +
+      "to adversarial, even though your plan has them set to advisory. Sign it off?");
+  });
+
+  test("a check name the lead's side does not know is never said, and nothing fails on it", () => {
+    const named = (fence: string): string => `${fence.replaceAll("-", " ")} check`;
+    const plan = { "Guard Policy": "strict" };
+    expect(unitTool.ownSettingsSaid({ "Guards Off": "review-freeze, no-such-check, `rm`" }, plan, named))
+      .toEqual([{ name: "the review freeze check", now: "off", was: "on" }]);
+    // A check the plan's own Guard Policy already has off is not said either, whatever the result lists.
+    expect(unitTool.ownSettingsSaid({ "Guards Off": "review-freeze" }, { "Guard Policy": "off" }, named)).toEqual([]);
+    expect(unitTool.ownSettingsSaid({ "Guards Off": 7, "Guards On": ["review-freeze"] }, plan, named)).toEqual([]);
+  });
+
+  test("one Guard Policy, one level, a review class and a level among several are each said as the lead reads them", () => {
+    const words = (own: Array<{ name: string; now: string; was: string }>): string => unitTool.ownSettingsWords(own, "alice", "it");
+    expect(words([{ name: "Guard Policy", now: "relaxed", was: "strict" }]))
+      .toBe("alice built it with Guard Policy relaxed, even though your plan has it strict.");
+    expect(words([{ name: "depth", now: "minimal", was: "standard" }]))
+      .toBe("alice built it with depth set to minimal, even though your plan has it set to standard.");
+    expect(words([{ name: "the reviews", now: "advisory", was: "adversarial" }]))
+      .toBe("alice built it with the reviews set to advisory, even though your plan has them set to adversarial.");
+    expect(words([{ name: "the reviews", now: "off", was: "advisory" }]))
+      .toBe("alice built it with the reviews off, even though your plan has them set to advisory.");
+    expect(words([{ name: "the reviews", now: "advisory", was: "off" }]))
+      .toBe("alice built it with the reviews set to advisory, even though your plan has them off.");
+    expect(words([{ name: "the reviews", now: "off", was: "" }]))
+      .toBe("alice built it with the reviews off, even though your plan has them set differently.");
+    expect(words([{ name: "sensors", now: "off", was: "on" }, { name: "depth", now: "minimal", was: "standard" }]))
+      .toBe("alice built it with sensors off and depth set to minimal, even though your plan has them set differently.");
   });
 });
