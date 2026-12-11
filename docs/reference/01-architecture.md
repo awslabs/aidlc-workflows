@@ -1058,11 +1058,14 @@ readers read the rows they share once (`copiedAuditBlocks` in
 
 A team shares its work through git. What AI-DLC keeps about the work (the
 approvals, the settings, the list of repositories, the plugins that are on) is
-committed in the workspace's repository, under `aidlc/` and in the harness
-folder, and the plan and each Unit's claim (who took it, and the work they
-sent) are pushed as refs of their own. AI-DLC believes what it reads there: it
-checks what it reads for the right shape (a name is a plain name, a path does
-not lead outside its folder) and, where it can, against the files it names,
+committed in the workspace's repository, under `aidlc/`, in the harness folder
+and at the workspace's root, and the plan and each Unit's claim (who took it,
+and the work they sent) are pushed as refs of their own. AI-DLC believes what
+it reads there: it checks what it reads for the right shape (a name is a plain
+name, and a path the plan gives for an input stays inside the piece of work's
+folder; a path in the repo list is not held to the workspace, since a team may
+keep a repository beside it or anywhere else on the computer) and, where it
+can, against the files it names,
 but never for who wrote it. It adds no signature of its own (the person's own
 git signing, where they set it up, applies to the commits it makes), and none
 of the checks below looks for one. So whoever can push to a shared repository
@@ -1075,9 +1078,10 @@ The records the checks below read:
 | --- | --- | --- | --- |
 | The plan | `refs/aidlc/plans/<id8>` in the plan's repository, or the branch `aidlc/plans/<id8>-<label>` | the lead's computer | AI-DLC when a teammate takes a Unit: it copies the plan's inputs (what the Unit is built from), the lead's approvals of them, the stages already done and the settings (among them Guard Policy, Plan Approval and the other ceremony switches, Depth, Test Strategy, Review Override); and AI-DLC each time it checks where a Unit stands: it reads from the plan what the lead decided about it (merged, signed off, done, turned down, an answer to a proposed change, a changed input) |
 | A Unit's claim | `refs/aidlc/claims/<id8>/<unit>` in the Unit's repository, or the branch `aidlc/claims/<id8>/<unit>`; the branch `claim/<id8>/<unit>` for work begun on the workspace's own repository before teams took Units their own way | the computer of whoever takes the Unit, when they take it and as their work goes on | the board (who holds the Unit) and the check that the Unit's work is merged (the pushed work the claim names) |
-| Audit shards | `aidlc/spaces/<space>/intents/<record>/audit/` and `aidlc/spaces/<space>/intents/audit/` | each clone of the repository, in a shard of its own | every check that looks for a gate approval or a Plan Approval, which counts from any shard, whichever computer wrote it |
+| Audit shards | `aidlc/spaces/<space>/intents/<record>/audit/` and `aidlc/spaces/<space>/intents/audit/` | each clone of the repository, in a shard of its own | every check that looks for a gate approval or a Plan Approval, which counts from any shard, whichever computer wrote it (one kind of Plan Approval does not: see below) |
 | State files | each piece of work's `aidlc-state.md`, the `intents.json` list of the work in a space, and a Unit build's `aidlc-intent.json` | AI-DLC on each computer | every step, which takes the settings it finds there (Guard Policy, the ceremony switches, Lead Sign-off) as they are |
 | The repo list | `aidlc/repos.json`, or `repos.json` at the root | `/aidlc intent add-repo`, `aidlc system workspace-sync --write-manifest`, or the team by hand | `aidlc system workspace-sync` and `/aidlc intent add-repo`, which clone each repository from the address it lists into the folder it names, but never into a folder whose name starts with a dot or at a place that is not on this computer (a person's own `aidlc/repos.local.json` can put their copy there) |
+| The project settings file | `aidlc.settings.json` at the root of the workspace | `aidlc config` at first setup (the model preset), `aidlc config models` and `aidlc config flags` with `--project`, or the team by hand | AI-DLC on every computer: the agents' models and efforts where the tool lets AI-DLC set them, the default scope, and each check the file switches off (among them plan approval, review freeze and human presence), which stays off for everyone who pulls it while any settings file lists its switch: a person's own file can add switches but never turns one back on, and only a tool started with that switch's own variable set otherwise keeps the check on |
 | The plugin selection | `plugins` in `<harness-dir>/tools/data/harness.json`, and the `plugin-compose-<key>.json` and `plugin-held-<key>.json` files beside it, in the harness folder the team commits | `aidlc engine plugin select`, `aidlc config project --plugins`, and AI-DLC as it composes a plugin into the project (`aidlc engine plugin sync`, or at a session start) | AI-DLC, which runs the stages and scopes of the plugins they name; and `aidlc engine plugin list`, `sync` and doctor |
 | A plugin's rules and templates | `aidlc/plugin-rules/<key>.json` and `aidlc/plugin-templates/<key>.json` | AI-DLC, when it adds a plugin's rules and templates to each space's `memory/` | AI-DLC each time it adds or takes out a plugin's rules and templates: the rules file says which rule file holds the plugin's section, and the templates file says which template files are still the plugin's own, by their hash, so AI-DLC updates them, and removes them when the plugin is turned off ([Plugin Mechanism](18-plugin-mechanism.md#7-methodrules-agents-knowledge-scopes-and-activation)) |
 
@@ -1087,9 +1091,11 @@ The records the checks below read:
   any shard counts on every computer, for the same plan, the same files and the
   same run of the stage, so a fresh clone does not ask again what was approved
   on another; a changed plan or a redo still asks
-  ([Authority invariants](12-state-machine.md#authority-invariants)). An
-  approval that arrives in a commit counts the same as one given on this
-  computer.
+  ([Authority invariants](12-state-machine.md#authority-invariants)), and so
+  does a plan the person asked to have built anyway (its row records
+  `Override`), which counts only in the copy of the project where they asked.
+  Any other approval that arrives in a commit counts the same as one given on
+  this computer.
 - **The lead's decisions on the plan.** A teammate's computer believes the
   plan as it was pushed: its inputs, approvals and settings become the ones the
   teammate builds with (except that a setting the teammate chose for their next
