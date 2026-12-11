@@ -2431,6 +2431,28 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(readFileSync(seededStateFile(p), "utf-8")).toBe(before);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("a jump preview names the current stage before it skips approved Unit checkpoints", () => {
+    const p = fixture({ current: "code-generation", scope: "classic", stance: "on" });
+    const checkpoints = [["alpha", "skeleton"], ["beta", "unit"]] as const;
+    for (const [unit, kind] of checkpoints) {
+      cover(p, unit);
+      approve(p, unit, kind);
+    }
+    const status = (unit: string, kind: string) => JSON.parse(tool(p, "bolt", [
+      "checkpoint", "--unit", unit, "--kind", kind, "--action", "status",
+    ]).stdout);
+    for (const [unit, kind] of checkpoints) expect(status(unit, kind).approved).toBe(true);
+    const preview = JSON.parse(tool(p, "jump", ["resolve", "--stage", "build-and-test"]).stdout);
+    expect(preview.notice).toContain("This jump disables Construction Checkpoints");
+    for (const [unit, kind] of checkpoints) expect(status(unit, kind).approved).toBe(true);
+    const jump = JSON.parse(tool(p, "jump", [
+      "execute", "--target", "build-and-test", "--direction", "forward", "--scope", "classic",
+    ]).stdout);
+    expect(jump.stages_skipped).toEqual(["code-generation"]);
+    for (const [unit, kind] of checkpoints) expect(status(unit, kind).enabled).toBe(false);
+    expect(preview.affected_stages).toEqual(jump.stages_skipped);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a forward jump that drops no Unit's work, and a stage-major forward jump, still jump", () => {
     // Unit by unit, the jump's own line says what it skips for each Unit
     // (#3530), so there is nothing to say or run around it: the `next` makes
@@ -2455,6 +2477,17 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(jump.stage).toBe("code-generation");
     expect(jumped(stageMajor)).toBe(1);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a jump preview leaves open team stages out of the skipped list", () => {
+    const p = fixture();
+    const file = seededStateFile(p);
+    writeFileSync(file, setField(readFileSync(file, "utf-8"), "Unit Ownership", "team"));
+    const preview = JSON.parse(tool(p, "jump", ["resolve", "--stage", "build-and-test"]).stdout);
+    expect(preview.affected_stages).toEqual([]);
+    expect(preview.notice).toBeUndefined();
+    const jump = JSON.parse(tool(p, "jump", ["execute", "--target", "build-and-test", "--direction", "forward"]).stdout);
+    expect(jump.stages_skipped).toEqual(preview.affected_stages);
+  });
 
   test("unit start records the Unit's stage and a new chat names it", () => {
     const p = betaBuilding();
