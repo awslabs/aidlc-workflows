@@ -5745,14 +5745,14 @@ function unitPlanChangingStage(state: string): string | null {
 // One approval at the Unit's end, where it would be approved after every stage
 // (`otherwise`), is fewer approvals: the claim takes it on the person's own
 // word, by the rule of the approval setting for the Units (settingAskedIn, as
-// handleSetUnitGateRhythm asks it): the message they asked in, or this claim
-// typed whole as their own command (its two options in either order) or run at
-// their own terminal. Asked before anything is written.
+// handleSetUnitGateRhythm asks it): the message they asked in, or a claim of
+// this Unit with that option that they typed themselves, however they wrote it
+// (UNIT_CLAIM_ONCE_AT_END), or this one run at their own terminal. Asked before
+// anything is written.
 function claimOnceAtEndAsked(
   pd: string,
   unit: string,
   flags: Record<string, string>,
-  team: string | undefined,
   otherwise: UnitClaimPayload["gate_rhythm"],
 ): void {
   if (flags.rhythm !== "unit-end" || otherwise === "unit-end") return;
@@ -5762,16 +5762,14 @@ function claimOnceAtEndAsked(
   } catch {
     // No chat to name: the work's one chat is read (saidInChat).
   }
-  const options = [["--rhythm", "unit-end"], ...(team === undefined ? [] : [["--team", team]])];
-  const spellings = new Set([options, [...options].reverse()].map((order) => ["claim", unit, ...order.flat()].join(" ")));
-  const { settingAskedIn, settingTheirs, UNIT_COMMAND_SETTING } =
+  const { settingAskedIn, settingTheirs, UNIT_CLAIM_ONCE_AT_END } =
     require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
   const asked = settingAskedIn(pd, "the approval setting for the Units", flags.message, {
     lowers: true,
     // No question waits on a claim, so its refusal never says the person has not answered or that a reply of theirs
     // was lost; the steps for an unattended run, their own terminal and hooks that never ran still follow.
     recovery: () => unattendedHumanPresenceHint(pd, { missedReply: false }).trim(),
-    theirs: () => [...spellings].some((words) => settingTheirs(pd, chat, UNIT_COMMAND_SETTING, words) !== null),
+    theirs: () => settingTheirs(pd, chat, UNIT_CLAIM_ONCE_AT_END, unit) !== null,
     host: `take the ${unit} Unit with one approval at its end`,
   });
   if ("refusal" in asked) fail(asked.refusal);
@@ -5814,7 +5812,7 @@ function claimUnit(args: string[], projectDir?: string): void {
     const selected = resolveWorkflowSelection(pd);
     if (selected.intent !== null && unitBuildOf(state) === null && planMadeElsewhere(pd)) {
       takeFromLeadsPlan(pd, state, [unit], flags.rhythm as UnitClaimPayload["gate_rhythm"] | undefined, [],
-        (otherwise) => claimOnceAtEndAsked(pd, unit, flags, team, otherwise));
+        (otherwise) => claimOnceAtEndAsked(pd, unit, flags, otherwise));
       spend();
       return;
     }
@@ -5908,7 +5906,7 @@ function claimUnit(args: string[], projectDir?: string): void {
     flags.rhythm === "unit-end" || flags.rhythm === "per-stage"
       ? flags.rhythm
       : readUnitGateRhythm(state);
-  claimOnceAtEndAsked(pd, unit, flags, team, readUnitGateRhythm(state));
+  claimOnceAtEndAsked(pd, unit, flags, readUnitGateRhythm(state));
   const payload: UnitClaimPayload = {
     version: 1,
     status: "claimed",
