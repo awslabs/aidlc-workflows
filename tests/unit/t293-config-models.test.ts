@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import {
   activeModelGroups,
@@ -863,7 +864,8 @@ describe("t293 config models CLI", () => {
     // Hooks find aidlc and bun, so nothing is left for the person to do.
     const ready = change("xhigh", hookPath(["aidlc", "bun"]));
     expect(ready.trimEnd().split("\n").at(-1)).toBe(
-      "  Recorded Reviewing effort xhigh in aidlc.settings.json. To undo: bun .claude/tools/aidlc.ts config models --reset --project --yes",
+      "  Recorded Reviewing effort xhigh in aidlc.settings.json. To undo: " +
+        withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --reset --project --yes"),
     );
     expect(ready).not.toContain("configured model policy");
     expect(ready).not.toContain("Outstanding actions:");

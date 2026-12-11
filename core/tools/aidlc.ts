@@ -40,7 +40,7 @@ import {
   enclosingProjectDir,
   isCompiledExecutable,
   kiroTreeLayout,
-  packagedDistributionRoot,
+  packagedHarnessRoot,
   discoverableRuntimeHarness,
   keepRuntimeHarnessPin,
   pinRuntimeHarness,
@@ -1352,19 +1352,6 @@ function adapterFile(harness: AdapterHarness): string {
 function kasAdapter(action: Extract<Action, { type: "adapter" }>): boolean {
   if (action.harness === "kiro-ide") return true;
   return action.harness === "kiro" && kiroTreeLayout(dirname(dirname(action.path))) === "kas";
-}
-
-// The distribution name can come from project metadata and the harness
-// directory from the environment, so the packaged path counts only when each is
-// one directory inside the executable's runtime/ tree. Anything else resolves
-// to no file, which the callers report as not available.
-function packagedHarnessRoot(runtimeLeaf: string, harness?: AdapterHarness): string {
-  const runtimeDir = join(dirname(process.execPath), "runtime");
-  const distributionRoot = packagedDistributionRoot(runtimeLeaf, harness);
-  const harnessRoot = join(distributionRoot, runtimeLeaf);
-  return dirname(distributionRoot) === runtimeDir && dirname(harnessRoot) === distributionRoot
-    ? harnessRoot
-    : "";
 }
 
 function packagedHookPath(file: string, runtimeLeaf: string, harness?: AdapterHarness): string {

@@ -432,7 +432,19 @@ directly with Bun, no shell, with `AIDLC_PROJECT_DIR`, `AIDLC_HARNESS_DIR`, and
 `AIDLC_PLUGIN_NAME` set. On a native install that Bun is the `aidlc` binary
 run with `BUN_BE_BUN=1`; the preload shipped beside the binary
 (`aidlc-plugin-script-preload.ts`) takes the variable out before the script
-runs, so an `aidlc` command the script runs reaches the engine. The launch is
+runs, so an `aidlc` command the script runs reaches the engine. On both
+installs the script starts with Bun's `--no-env-file`, so the project's `.env`
+files are not loaded, and with `--config=` naming AI-DLC's own
+`aidlc-bunfig.toml`, which holds no settings (in the harness folder's `tools/`
+on a copy install, beside the binary on a native one), so the project's
+`bunfig.toml` is not read. A `preload` in the project's `bunfig.toml` would
+otherwise run a file of the project's before the script. Both options cover the
+script's own start only: a doctor run or plugin command typed with plain `bun`
+on a copy install has already loaded the project's `.env` and run that
+`preload` in the dispatcher's own process, and the script inherits that
+process's environment, so the `.env` values reach it, except the names AI-DLC
+drops from a project file, which [Hooks and Tools](06-hooks-and-tools.md)
+lists. The launch is
 one function, `pluginScriptLaunch` in `aidlc-plugin-script.ts`, which plugin
 commands use too (below). A disabled plugin's script remains inert. When
 `harness.json` has no `plugins` selection, every installed plugin is eligible:

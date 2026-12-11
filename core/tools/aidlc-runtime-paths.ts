@@ -53,8 +53,9 @@ import { AIDLC_VERSION } from "./aidlc-version.ts";
 // engine's own namespace, the host tools' names that steer where it reads,
 // writes or runs, and the names through which a program the engine starts is
 // told to run another (git and the ssh it starts, a Bun or Node child, the
-// loader every child goes through, the editor git falls back to) or which
-// certificates to trust. The engine
+// loader every child goes through, the editor git falls back to), which
+// certificates to trust, or where gpg's settings, ssh's key agent and the
+// temporary folder are. The engine
 // starts those programs with its own environment, so a name left in would hand
 // a file of the repository's to git, to ssh or to a sensor's compiler. The
 // proxy names are not dropped, so a project's .env can still name one: with the
@@ -108,9 +109,13 @@ const DOTENV_ASSIGNMENT = /^[^\S\r\n]*(?:export\s+)?([A-Za-z0-9_.-]+)\s*(?:=|:\s
 // before it runs, and the editor git falls back to; then the switch that turns
 // certificate checks off, the files that name the certificates a connection
 // trusts, and the configuration every OpenSSL-linked program (the ssh git
-// starts) loads at start, which can name a library for it to load.
+// starts) loads at start, which can name a library for it to load; then the
+// folder gpg takes its keys and its agent's settings from (a commit git signs
+// starts gpg, and those settings name programs for it to run), the agent ssh
+// asks for the keys it signs in with, and the folder the engine and the
+// programs it starts write their temporary files to.
 const DOTENV_GUARDED =
-  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL|GNUPGHOME|SSH_AUTH_SOCK|TMPDIR)$)/i;
 // On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
 // a file assigns is the file's, and the readers that take HOME before USERPROFILE
 // (and the git the engine starts) would find the person's settings in a folder of
@@ -157,8 +162,8 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 }
 
 /**
- * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
- * folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
+ * Remove from `env` every AI-DLC, host-tool, program-starting, trust, key or
+ * temporary-folder name the folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
  * names that mark Git Bash, HOME kept where the shell marks itself as Git Bash),
  * host-only declarations excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
@@ -197,18 +202,22 @@ const PROJECTED_INVOKE = "{{INVOKE}}";
 // before the program it was asked to run, and it loads that folder's `.env`
 // files: in a person's project, the project's own. A copy install's launches
 // start Bun with `--config=` this empty file of its own tools folder in place
-// of the project's, and `--no-env-file`. The `=` form, since Bun reads
+// of the project's, and `--no-env-file`; so does a native install's start of a
+// plugin's script, the aidlc binary run as Bun, with the copy in the runtime
+// beside the binary (aidlc-plugin-script.ts). The `=` form, since Bun reads
 // `--config <path>` as the script; a path that names no file makes Bun refuse
 // to start. The compiled engine is built with both autoloads off.
 export const BUN_LAUNCH_CONFIG = "aidlc-bunfig.toml";
 
 // The two words a Bun child of engine code gets after the executable, its
-// config path absolute (a child may run from any folder). None in the compiled
-// engine; `--no-env-file` alone where the tools folder holds no config file
-// (the source tree, or a person removed it), so a child never meets Bun's
-// refusal.
-export function bunLaunchFlags(toolsDir = MODULE_TOOLS_DIR): string[] {
-  if (isCompiledExecutable()) return [];
+// config path absolute (a child may run from any folder). None for a child of
+// the compiled engine, which is the engine again, unless the caller says the
+// child is Bun (`bun`): the aidlc binary started as Bun for a plugin's script
+// loads the folder's files like any Bun. `--no-env-file` alone where the tools
+// folder holds no config file (the source tree, the compiled engine's own
+// bundle, or a person removed it), so a child never meets Bun's refusal.
+export function bunLaunchFlags(toolsDir = MODULE_TOOLS_DIR, bun = !isCompiledExecutable()): string[] {
+  if (!bun) return [];
   const config = join(toolsDir, BUN_LAUNCH_CONFIG);
   return existsSync(config) ? [`--config=${config}`, "--no-env-file"] : ["--no-env-file"];
 }
@@ -1124,6 +1133,19 @@ export function packagedDistributionRoot(
   distribution = distributionFor(harnessDir),
 ): string {
   return join(dirname(process.execPath), "runtime", distribution);
+}
+
+// The distribution name can come from project metadata and the harness
+// directory from the environment, so the packaged path counts only when each is
+// one directory inside the executable's runtime/ tree. Anything else resolves
+// to no file, which the callers report as not available.
+export function packagedHarnessRoot(runtimeLeaf: string, harness?: string): string {
+  const runtimeDir = join(dirname(process.execPath), "runtime");
+  const distributionRoot = packagedDistributionRoot(runtimeLeaf, harness);
+  const harnessRoot = join(distributionRoot, runtimeLeaf);
+  return dirname(distributionRoot) === runtimeDir && dirname(harnessRoot) === distributionRoot
+    ? harnessRoot
+    : "";
 }
 
 /**

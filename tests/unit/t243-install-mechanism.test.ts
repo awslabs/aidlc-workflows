@@ -150,7 +150,7 @@ const KIRO_RELEASES = [
 // What `--harness kiro --quiet` says first on a Kiro CLI (V2) project (t-kiro-typed-harness-names).
 const KIRO_NAME_NOTE_QUIET =
   "Warning: `--harness kiro` now means Kiro (Kiro IDE and Kiro CLI v3), so on a Kiro CLI (V2) project like this one it " +
-  "means switching .kiro to Kiro in place; to keep Kiro CLI (V2), run `bun .kiro/tools/aidlc.ts config --harness kiro-v2` instead.\n";
+  "means switching .kiro to Kiro in place; to keep Kiro CLI (V2), run `" + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness kiro-v2") + "` instead.\n";
 const NEXT_VERSION = (() => {
   const [major, minor, patch] = AIDLC_VERSION.split(".").map(Number);
   return `${major}.${minor}.${patch + 1}`;
@@ -4080,7 +4080,7 @@ describe("t243 project initialization", () => {
     expect(moved.status, moved.stdout + moved.stderr).toBe(0);
     expect(moved.stdout).toContain(`Updated. Your open work (default/${dirName}) carries on.`);
     expect(moved.stdout).toMatch(new RegExp(`To go back: get \\S*aidlc-copy-runtime-${AIDLC_VERSION.replaceAll(".", "\\.")}\\.tar\\.gz and its \\.sha256 into one folder, then run `));
-    expect(moved.stdout).toContain("then run `bun .claude/tools/aidlc.ts config --from <that file> --yes`.");
+    expect(moved.stdout).toContain("then run `" + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --from <that file> --yes") + "`.");
     expect(moved.stdout).not.toContain("--pin");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -4206,7 +4206,7 @@ describe("t243 project initialization", () => {
       `Kiro CLI (.kiro) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: get `,
     );
     expect(payload.data.changes?.[1]).toEndWith(
-      "and its .sha256 into one folder, then run `bun .claude/tools/aidlc.ts config --harness kiro-v2 --from <that file>`.",
+      "and its .sha256 into one folder, then run `" + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness kiro-v2 --from <that file>") + "`.",
     );
     expect(JSON.parse(
       readFileSync(join(project, ".claude", "tools", "data", "aidlc-stamp.json"), "utf-8"),
@@ -4317,7 +4317,7 @@ describe("t243 project initialization", () => {
     expect(moved.status, moved.stdout + moved.stderr).toBe(0);
     expect(moved.stdout).toContain(
       `Kiro CLI (.kiro) is still on ${AIDLC_VERSION}. To bring it to ${NEXT_VERSION}: ` +
-        `\`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}\`.`,
+        `\`${withCopyLaunchOptions(`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}`)}\`.`,
     );
     const caughtUp = run(join(".claude", "tools", "aidlc.ts"), ["config", "--harness", "kiro-v2", "--from", next], project, env);
     expect(caughtUp.status, caughtUp.stdout + caughtUp.stderr).toBe(0);
@@ -4330,7 +4330,7 @@ describe("t243 project initialization", () => {
     expect(back.status, back.stdout + back.stderr).toBe(0);
     expect(back.stdout).toContain(`Claude Code (.claude) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: get `);
     expect(back.stdout).toContain(
-      "and its .sha256 into one folder, then run `bun .kiro/tools/aidlc.ts config --harness claude --from <that file>`.",
+      "and its .sha256 into one folder, then run `" + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude --from <that file>") + "`.",
     );
 
     // When the plain command takes that release, it is the one named. A copied
@@ -4339,7 +4339,7 @@ describe("t243 project initialization", () => {
     const plain = run(INIT, ["config", "--project-dir", project, "--from", KIRO_RELEASES[0], "--harness", "kiro-v2", "--yes"], project, runtimeEnv);
     expect(plain.status, plain.stdout + plain.stderr).toBe(0);
     expect(plain.stdout).toContain(
-      `Claude Code (.claude) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: \`bun .kiro/tools/aidlc.ts config --harness claude\`.`,
+      `Claude Code (.claude) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: \`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude")}\`.`,
     );
     // This tree's own tool is the native one, and natively a plain refresh
     // never takes down a tree a newer release set up: it says so instead.
@@ -4354,16 +4354,16 @@ describe("t243 project initialization", () => {
     const unrecorded = run(INIT, ["config", "--project-dir", project, "--from", next, "--harness", "claude", "--yes"], project, env);
     expect(unrecorded.status, unrecorded.stdout + unrecorded.stderr).toBe(0);
     expect(unrecorded.stdout).toContain(
-      `To bring it to ${NEXT_VERSION}: \`bun .claude/tools/aidlc.ts config --harness kiro-v2 --download\`, then ` +
-        `\`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}\`.`,
+      `To bring it to ${NEXT_VERSION}: \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness kiro-v2 --download")}\`, then ` +
+        `\`${withCopyLaunchOptions(`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}`)}\`.`,
     );
     // The same goes for the plain command.
     rmSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"));
     const plainUnrecorded = run(INIT, ["config", "--project-dir", project, "--from", KIRO_RELEASES[0], "--harness", "kiro-v2", "--yes"], project, runtimeEnv);
     expect(plainUnrecorded.status, plainUnrecorded.stdout + plainUnrecorded.stderr).toBe(0);
     expect(plainUnrecorded.stdout).toContain(
-      `To bring it to ${AIDLC_VERSION}: \`bun .kiro/tools/aidlc.ts config --harness claude --download\`, then ` +
-        "`bun .kiro/tools/aidlc.ts config --harness claude`.",
+      `To bring it to ${AIDLC_VERSION}: \`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude --download")}\`, then ` +
+        `\`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude")}\`.`,
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -4641,7 +4641,7 @@ describe("t243 project initialization", () => {
     const MIRROR = "https://user:tok@mirror.example/releases";
     // A copy of Bun under the name aidlc stands in for the compiled executable.
     const channels = [
-      { name: "copied", tool: BUN, from: ["--from", CLAUDE_RELEASE], named: ["bun", ".claude/tools/aidlc.ts", "config", "--from", CLAUDE_RELEASE, "--force"] },
+      { name: "copied", tool: BUN, from: ["--from", CLAUDE_RELEASE], named: [...withCopyLaunchOptions("bun .claude/tools/aidlc.ts").split(" "), "config", "--from", CLAUDE_RELEASE, "--force"] },
       { name: "native", tool: launcher, from: [], named: ["aidlc", "config", "--force"] },
       { name: "mirror", tool: launcher, from: ["--download", "--release-base-url", MIRROR], named: ["aidlc", "config", "--download", "--force"] },
     ];

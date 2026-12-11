@@ -840,7 +840,9 @@ describe("t295 flags section", () => {
     // One way back everywhere: the no-layer clear (at the person's own terminal
     // it clears every file that records the switch), the form every other line
     // and the skills name.
-    expect(mine.stdout).toContain("To undo: bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes");
+    expect(mine.stdout).toContain(
+      `To undo: ${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes")}`,
+    );
     expect(mine.stdout).not.toContain("--clear-bypass AIDLC_DISABLE_SENSORS --local --yes");
     expect(bypasses("aidlc.settings.local.json")).toEqual(["AIDLC_DISABLE_SENSORS"]);
     expect(bypasses("aidlc.settings.json")).toBeUndefined();
@@ -922,7 +924,7 @@ describe("t295 flags section", () => {
     expect(said[0]).toStartWith(
       "The review freeze check (it stops edits to work you already approved) is still off: " +
         "the switch is recorded in aidlc.settings.local.json. To clear it there: " +
-        "bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes",
+        withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes"),
     );
     expect(aimed.stdout).not.toContain("stays on");
     expect(existsSync(shared)).toBe(false);
@@ -970,7 +972,7 @@ describe("t295 flags section", () => {
 
   const STILL_OFF_LOCALLY = "The review freeze check (it stops edits to work you already approved) is still off: " +
     "the switch is recorded in aidlc.settings.local.json. To clear it there: " +
-    "bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes";
+    withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes");
 
   test("a clear aimed at the shared file with the message it was asked in says the file that keeps the check off", () => {
     const { flags, local, shared, recorded } = heldOffLocally();
