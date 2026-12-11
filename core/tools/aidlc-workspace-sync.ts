@@ -1018,7 +1018,7 @@ function leftAsItIs(root: string, name: string): boolean {
 // entry, as a repo with no url does, and so does one this computer cannot look
 // at (a parent that is a file, or a folder it may not enter): the block stays
 // the reading of repos.json except where it would hide a folder.
-function generatedList(root: string, manifest: WorkspaceManifest): WorkspaceManifest {
+export function generatedList(root: string, manifest: WorkspaceManifest): WorkspaceManifest {
   const held = (dir: string): boolean => {
     try {
       return pathEntryExists(dir) && !isEmptyDirectory(dir);

@@ -29,6 +29,7 @@ import type { ProjectionDescriptor } from "./aidlc-distribution.ts";
 import { committedRecordIgnoreConflicts, untrackedSetupLine } from "./aidlc-gitignore.ts";
 import { onlyOwnLookRows } from "./aidlc-record-core.ts";
 import { discoverProjectHarnesses, workspaceSyncInvocation } from "./aidlc-runtime-paths.ts";
+import { generatedList } from "./aidlc-workspace-sync.ts";
 import {
   parseWorkspaceManifest,
   readWorkspaceRepos,
@@ -342,13 +343,15 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
       }
 
       // W3 - Stale .gitignore managed block. The block between the frozen
-      // markers is regenerated from repos.json by aidlc-workspace-sync; if it
-      // doesn't match the manifest, it needs regeneration.
+      // markers is read against generatedList, the list workspace-sync and
+      // add-repo write it from, so a repo they leave out is not one the block
+      // lacks, and a block that differs is one the next sync rewrites.
       const gitignorePath = join(projectDir, ".gitignore");
       const gi = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf-8") : "";
       const b = gi.indexOf(GATE_BEGIN);
       const e = gi.indexOf(GATE_END);
-      const expected = workspaceGitignoreEntries(manifest).sort();
+      const listed = generatedList(projectDir, manifest);
+      const expected = workspaceGitignoreEntries(listed).sort();
       if (b === -1 || e === -1 || e < b) {
         results.push({
           pass: true,
@@ -374,7 +377,7 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
         results.push({
           pass: true,
           label: inSync
-            ? `Workspace .gitignore: managed block matches repos.json (${manifestNames.length} repo dir(s))`
+            ? `Workspace .gitignore: managed block matches repos.json (${listed.repos.length} repo dir(s))`
             : `Workspace .gitignore: managed block stale vs repos.json (advisory - run \`${syncCmd}\` to regenerate it)`,
         });
       }
