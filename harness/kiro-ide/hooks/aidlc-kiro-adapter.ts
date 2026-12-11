@@ -83,7 +83,8 @@
 //   - record-human-turn: Kiro IDE 1.1.14 runs no SessionStart hook when a chat
 //     starts, so a prompt whose session_id is not the retained one, or was
 //     never started, runs the core session-start first and prints its context
-//     ahead of its own.
+//     after its own; inside the message card, after the first step of an
+//     `/aidlc` line and before the answer to a typed command.
 //   - stop: prefer the event-local modern session_id; use retained identity for
 //     the legacy channel and broken modern payloads.
 //   - session-end: read retained identity without probing payload.
@@ -1663,6 +1664,21 @@ function steersTypedThisTurn(sessionId: string, handedOnOnly = true): KiroCliSte
   }
 }
 
+// The session context a chat's first message card carries, held by the
+// outermost card (catch-up runs a card inside it) from the record-human-turn
+// member: Kiro CLI 3.10.2 hands the agent only the head of a hook's output over
+// 3000 characters, so the first step of an `/aidlc` line goes ahead of it, and
+// it is written out before a typed command's answer, so the lines it says once,
+// at its own head, stay in what Kiro keeps. Null while no card runs.
+let heldSessionContext: string[] | null = null;
+
+// Writes the held session context out now, in the member that runs.
+function writeHeldSessionContext(): void {
+  if (heldSessionContext === null || heldSessionContext.length === 0) return;
+  process.stdout.write(`${heldSessionContext.join("\n")}\n`);
+  heldSessionContext.length = 0;
+}
+
 // One registration, several targets (KIRO_HOOK_GROUPS). A member runs for the
 // tools its own registration selected. Every member runs, in order, even after
 // one refuses, as Kiro ran every hook; the call is refused when any member
@@ -1680,8 +1696,12 @@ async function runHookGroup(
   const refusals: string[] = [];
   const failures: string[] = [];
   // What each member gives the agent (Kiro reads a message card's stdout), one
-  // after the other on lines of their own, as Kiro joined separate cards.
+  // after the other on lines of their own, as Kiro joined separate cards; a
+  // chat's session context, held by the outermost card, comes where
+  // heldSessionContext says.
   const printed: string[] = [];
+  const outermost = heldSessionContext === null;
+  if (outermost) heldSessionContext = [];
   for (const member of members) {
     if (toolName !== null && !new RegExp(member.matcher).test(toolName)) continue;
     standsOutsideMemo = undefined;
@@ -1714,6 +1734,10 @@ async function runHookGroup(
       if (code === 0) code = memberCode;
       if (said && !failures.includes(said)) failures.push(said);
     }
+  }
+  if (outermost) {
+    if (heldSessionContext !== null && heldSessionContext.length > 0) printed.push(heldSessionContext.join("\n"));
+    heldSessionContext = null;
   }
   if (printed.length > 0) {
     process.stdout.write(printed.map((out, at) => at < printed.length - 1 && !out.endsWith("\n") ? `${out}\n` : out).join(""));
@@ -2717,6 +2741,8 @@ if (target === "verb-intercept") {
     if (step !== "") process.stdout.write(`${step}\n`);
     return 0;
   }
+  // A typed command's answer follows the chat's session context, as it did.
+  writeHeldSessionContext();
   // Read before the command runs, as the engine's print for it is built
   // before the agent runs it: a command can queue a line it also prints
   // (`plugin sync`).
@@ -3228,11 +3254,12 @@ function buildForward(): Forward {
           // verb-intercept, beside this hook, runs a command the person typed
           // and hands the agent its output itself.
           relays_terminal_output: true,
-          // Kiro IDE draws a card in the chat for every command hook it runs,
-          // and whether the card shows this hook's output to the person is not
-          // measured, so the hook keeps its message-id line to itself here;
-          // the reply steps of `next` name the ids instead.
-          context_may_reach_person: true,
+          // No context_may_reach_person: Kiro adds a prompt hook's output to
+          // the agent's context, so the id of the person's message reaches the
+          // agent here, and a setting they ask for names it on the first call.
+          // Kiro CLI on its v3 engine shows the person none of a hook's output;
+          // Kiro IDE shows it only inside the card's Command output fold, which
+          // the person opens on purpose.
         },
       };
     }
@@ -4174,7 +4201,7 @@ if (
 // A prompt that starts its chat's session runs session-start first, as
 // SessionStart would have: the core hook binds the session, records its process
 // ancestry, and returns the `AIDLC Runtime Session:` line or the workflow
-// context, which go ahead of the prompt hook's own text. A session this adapter
+// context, which follow the prompt hook's own text. A session this adapter
 // started before resumes, and so does one a SessionStart started before this
 // record existed: it left a binding, or on older releases only an intent stamp,
 // which the core hook follows only on resume.
@@ -4225,10 +4252,15 @@ if (target === "session-start" || target === "record-human-turn") {
       return stdout ? sanitizeHarnessPlainText(stdout) : "";
     }
   };
-  const texts = [sessionStartResult?.stdout ?? "", result.stdout]
-    .map(contextText)
-    .filter((text) => text !== "");
-  process.stdout.write(texts.join("\n"));
+  // The prompt hook's own lines first: Kiro CLI 3.10.2 hands the agent a hook's
+  // output whole only up to 3000 characters and keeps the head of a longer one,
+  // so the id of the person's message stays in what it keeps. Inside a card the
+  // session context is the card's to place (heldSessionContext).
+  const own = contextText(result.stdout);
+  const session = contextText(sessionStartResult?.stdout ?? "");
+  const held = heldSessionContext !== null && session !== "";
+  if (held) heldSessionContext?.push(session);
+  process.stdout.write([own, held ? "" : session].filter((text) => text !== "").join("\n"));
   return 0;
 }
 
