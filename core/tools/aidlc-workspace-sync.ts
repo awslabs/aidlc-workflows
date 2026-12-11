@@ -100,12 +100,6 @@ interface ReconcilePlan {
   branchWarnings: string[];
   // Repos left as they are, each with the line that says why and what to do.
   notCloned: string[];
-  // Repos left out where a folder that is no checkout already holds the place
-  // the shared list gives: the generated files leave them out too, so the
-  // managed .gitignore block never hides what is in that folder. A refused
-  // place with nothing there keeps its entry, as a repo with no url does: the
-  // block stays the reading of repos.json except where it would hide a folder.
-  leftOut: string[];
 }
 
 interface Move {
@@ -921,22 +915,18 @@ function preflight(
   const needForce: string[] = [];
   const branchWarnings: string[] = [];
   const notCloned: string[] = [];
-  const leftOut: string[] = [];
 
   for (const declared of manifest.repos) {
     // The person's own path, url and branch (repos.local.json) win for their disk.
     const repo = resolved.get(declared.name) ?? declared;
     const dir = repoDir(root, repo.name);
-    // A place the shared list gives where AI-DLC makes no clone, with no checkout
-    // there: that repo is said and left as it is, before its url is asked
-    // about, and the rest of the list syncs. A checkout already there is used.
-    if (!repoIsWorkspace(root, repo.name) && noCloneAtSharedPlace(root, repo.name) && !existsSync(join(dir, ".git"))) {
+    // Said before its url is asked about, and the rest of the list syncs.
+    if (leftAsItIs(root, repo.name)) {
       // The sync runs in a terminal, where nobody hears "tell me": the way that needs no one comes after it.
       notCloned.push(
         repoNotThereLine(root, repo.name) +
           (placeOfAnotherComputer(root, repo.name) ? ` Or give its path on this computer in ${REPOS_LOCAL_PLACE}.` : ""),
       );
-      if (pathEntryExists(dir) && !isEmptyDirectory(dir)) leftOut.push(repo.name);
       continue;
     }
     if (!repoIsWorkspace(root, repo.name) && (!pathEntryExists(dir) || isEmptyDirectory(dir))) {
@@ -1011,7 +1001,32 @@ function preflight(
     }
     return null;
   }
-  return { toClone, toKeep, toRemove, branchWarnings, notCloned, leftOut };
+  return { toClone, toKeep, toRemove, branchWarnings, notCloned };
+}
+
+// A repo the shared list puts at a place where AI-DLC makes no clone, with no
+// checkout there: the sync says it and leaves it as it is. A checkout already
+// there is used.
+function leftAsItIs(root: string, name: string): boolean {
+  return !repoIsWorkspace(root, name) && noCloneAtSharedPlace(root, name) && !existsSync(join(repoDir(root, name), ".git"));
+}
+
+// The list the managed .gitignore block and aidlc.code-workspace are written
+// from, by the sync and by add-repo alike: repos.json less each repo left as it
+// is where something that is no checkout already holds its place, so the block
+// never hides what is in that folder. A place with nothing there keeps its
+// entry, as a repo with no url does, and so does one this computer cannot look
+// at (a parent that is a file, or a folder it may not enter): the block stays
+// the reading of repos.json except where it would hide a folder.
+function generatedList(root: string, manifest: WorkspaceManifest): WorkspaceManifest {
+  const held = (dir: string): boolean => {
+    try {
+      return pathEntryExists(dir) && !isEmptyDirectory(dir);
+    } catch {
+      return false;
+    }
+  };
+  return { ...manifest, repos: manifest.repos.filter((repo) => !(leftAsItIs(root, repo.name) && held(repoDir(root, repo.name)))) };
 }
 
 // Windows refuses to rename a folder while another program has a file in it
@@ -1278,23 +1293,22 @@ function applyPlan(
 ): void {
   const before = snapshotOutputs(root);
   const staged = stagePlan(root, plan.toClone, console.log);
-  // commitPlan reads the list only to write the generated files.
-  const generated = { ...manifest, repos: manifest.repos.filter((repo) => !plan.leftOut.includes(repo.name)) };
-  const { recoveryDir, retainedRecovery } = commitPlan(
+  const { recoveryDir, retainedRecovery, listed } = commitPlan(
     root,
-    generated,
+    manifest,
     { path: manifestPath, raw: manifestRaw, next: null },
     plan,
     staged,
     before,
     (line) => console.error(yellow(line)),
   );
-  reportApplied(root, generated, plan, staged, recoveryDir, retainedRecovery);
+  reportApplied(root, listed, plan, staged, recoveryDir, retainedRecovery);
 }
 
 // Everything after the clones: the checks that nothing moved while they ran,
 // the renames into place, repos.json when `manifestFile.next` is set, the
-// generated files, and the rollback of all of it on any error.
+// generated files, and the rollback of all of it on any error. `listed` is
+// the list the generated files were written from.
 function commitPlan(
   root: string,
   manifest: WorkspaceManifest,
@@ -1303,7 +1317,7 @@ function commitPlan(
   staged: StagedClones,
   before: OutputSnapshots,
   warn: (line: string) => void,
-): { recoveryDir: string; retainedRecovery: boolean } {
+): { recoveryDir: string; retainedRecovery: boolean; listed: WorkspaceManifest } {
   const { transactionDir, stagePaths, outsideStages } = staged;
   const manifestPath = manifestFile.path;
   const manifestRaw = manifestFile.raw;
@@ -1311,9 +1325,10 @@ function commitPlan(
   const liveCodeWorkspace = join(root, CODE_WORKSPACE_NAME);
   const gitignoreBefore = before.gitignore;
   const codeWorkspaceBefore = before.codeWorkspace;
-  const gitignore = renderGitignore(gitignoreBefore.content, manifest);
+  const listed = generatedList(root, manifest);
+  const gitignore = renderGitignore(gitignoreBefore.content, listed);
   const codeWorkspace = renderCodeWorkspace(
-    manifest,
+    listed,
     codeWorkspaceBefore.exists ? codeWorkspaceBefore.content : null,
     copilotProject(root),
   );
@@ -1491,7 +1506,7 @@ function commitPlan(
       }
     }
   }
-  return { recoveryDir, retainedRecovery };
+  return { recoveryDir, retainedRecovery, listed };
 }
 
 function reportApplied(
@@ -1588,7 +1603,7 @@ export function installWorkspaceRepo(
       root,
       parsed,
       { path: reposManifestPath(root), ...manifest },
-      { toClone: [staged.repo], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [], leftOut: [] },
+      { toClone: [staged.repo], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [] },
       staged.clones,
       before,
       () => {},
@@ -1612,7 +1627,7 @@ export function installWorkspaceManifest(root: string, manifest: { raw: string |
     root,
     parsed,
     { path: reposManifestPath(root), ...manifest },
-    { toClone: [], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [], leftOut: [] },
+    { toClone: [], toKeep: [], toRemove: [], branchWarnings: [], notCloned: [] },
     stagePlan(root, [], () => {}),
     before,
     () => {},
