@@ -32,6 +32,7 @@ import { kiroLeadRulesBrief, LEAD_RULES_UNSAVED_LINE, leadRulesBrief, leadRulesB
 import { learningsCorrectionChoices, offersLearningsCorrectionChoices } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import type { UnitClaimView } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seedAidlcMemory } from "../harness/fixtures.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
@@ -805,6 +806,211 @@ describe("a team member's clone of the home's workspace", () => {
     expect(startsEarlyOnce(["given-back"], of, null)).toBeNull();
     expect(startsEarlyOnce(["freed"], of, null)).toBeNull();
     expect(startsEarlyOnce(["nobody-took-it"], of, null)).toBeNull();
+  });
+});
+
+// One approval at a Unit's end, where the lead's plan approves after every
+// stage, is fewer approvals: a claim takes it only on the person's own word
+// (the message they asked in, or the claim they typed themselves), never on an
+// unattended run's, as the approval setting for the Units does. Each command a
+// case runs itself, the fixture's setup aside, runs with a home folder the case made.
+describe("a claim for one approval at the Unit's end, in a teammate's clone", () => {
+  const ownHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const scratch = tempDir("claim-once-home");
+    return { ...env, HOME: scratch, USERPROFILE: scratch };
+  };
+  const chatOf = (session: string): NodeJS.ProcessEnv => ownHome({ ...personsChat(session), AIDLC_UNATTENDED: "0" });
+  // The person's line in their chat, as the prompt hook records it; its message id.
+  const says = (dir: string, env: NodeJS.ProcessEnv, session: string, prompt: string): string => {
+    const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", session_id: session, prompt });
+    expect(said.status, said.out).toBe(0);
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+    return auditBlockField(turn!.block, "Message Id") ?? "";
+  };
+  // A terminal of the person's own, or one an AI tool runs when `mark` names it.
+  const terminal = (mark: Record<string, string> = {}): NodeJS.ProcessEnv => {
+    const env = ownHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "", AIDLC_UNATTENDED: "0" });
+    for (const key of Object.keys(env)) {
+      if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete env[key];
+    }
+    for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete env[key];
+    return { ...env, ...mark };
+  };
+  // A teammate's clone of work whose shared plan approves each Unit after every
+  // stage (once at its end with `onceAtEnd`), the lead's work selected there.
+  const teammate = (label: string, onceAtEnd = false): { home: Home; plan: PlanHome & Home; dir: string } => {
+    const home = makeHome();
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    if (onceAtEnd) expect(run(STATE, ["set-unit-gate-rhythm", "unit-end"], home.dir).status).toBe(0);
+    asLeadsOwnCheckout(home.dir);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const plan = planShared(home);
+    const dir = cloneOf(home.remote, label);
+    expect(run(UTILITY, ["intent", "switch", HOME], dir).status).toBe(0);
+    return { home, plan, dir };
+  };
+  // A claim's request file, as the claim step `next` prints names it.
+  const stepsRequestFile = (dir: string, env: NodeJS.ProcessEnv, words: string[]): string => {
+    const step = run(ORCH, ["next", ...words], dir, env);
+    expect(step.status, step.out).toBe(0);
+    const named = /--claim refunds --request-file (\S+) --rhythm unit-end`/.exec(String(step.json?.message));
+    expect(named, String(step.json?.message)).not.toBeNull();
+    return named![1];
+  };
+  // How the build of `unit` approves: one Unit at a time with checkpoints is once at its end.
+  const approvals = (dir: string, unit = "refunds"): Array<string | undefined> => {
+    const state = readFileSync(join(buildDir(dir, "default", unit), "aidlc-state.md"), "utf-8");
+    return [field(state, "Construction Iteration"), field(state, "Construction Checkpoints")];
+  };
+  const ONCE_AT_END = ["unit-major", "enabled"];
+  const AFTER_EVERY_STAGE = ["stage-major", "disabled"];
+  const UNASKED = "No message of the person's that asks to change the approval setting for the Units is named. " +
+    "Change it only when they ask for it, never to clear a refusal or on your own.";
+
+  test("with no message of the person's named, the claim is refused and the Unit is not taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-once-unasked";
+    const chat = chatOf(session);
+    const id = says(dir, chat, session, "which Units are open?");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    const refusal = String(claimed.json?.error);
+    expect(refusal).toStartWith(`If their message ${id} (sent `);
+    expect(refusal).toEndWith(` asked for it, run the same command with --message <id>. Otherwise: ${UNASKED}`);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  test("on the person's own message, named, it is taken and approved once at its end", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-once-asked";
+    const chat = chatOf(session);
+    const id = says(dir, chat, session, "I'll take refunds, and approve it just once when it's done");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end", "--message", id], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(claimed.json).toMatchObject({ taken: true, unit: "refunds" });
+    expect(recordAt(plan, "refunds")?.json).toMatchObject({ taken_by: "ria" });
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+    // The same claim again, back on the lead's work in that chat, carries the build on: nothing is taken anew, so
+    // nothing is asked.
+    expect(run(UTILITY, ["intent", "switch", HOME], dir, chat).status).toBe(0);
+    const again = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(again.json).toMatchObject({ taken: true, resumed: true, unit: "refunds" });
+  });
+
+  // Their first line in a clone where no work is picked yet: the claim picks the work, and their word still stands.
+  test("as their first line in a new clone, their typed claim and their message named each take it once at its end", () => {
+    const { home } = teammate("ria");
+    for (const [label, unit, said, named] of [
+      ["sam", "refunds", "/aidlc --claim refunds --rhythm unit-end", false],
+      ["kim", "checkout-ui", "I'll take checkout-ui, and approve it just once when it's done", true],
+    ] as const) {
+      const mate = cloneOf(home.remote, label);
+      const session = `t-unit-take-claim-once-first-${label}`;
+      const chat = chatOf(session);
+      const hooked = hook(mate, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: said });
+      expect(hooked.status, hooked.out).toBe(0);
+      const id = listMessages(mate).findLast((message) => message.session === session)?.id;
+      expect(id).toBeDefined();
+      const claimed = run(UTILITY, ["claim", unit, "--rhythm", "unit-end", ...(named ? ["--message", id!] : [])], mate, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(mate, unit)).toEqual(ONCE_AT_END);
+    }
+  });
+
+  // The person typed the claim plainly; the option for one approval at the end is the agent's own. Nothing was
+  // asked of them, so the refusal never says they have not answered.
+  test("typed as a plain /aidlc --claim line, the claim the agent runs with one approval at the end is refused", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-once-added";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc --claim refunds");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  // Each way the guide shows to type the claim: the command the agent then runs is the person's own.
+  for (const [form, typed, tool] of [
+    ["/aidlc --claim", "/aidlc --claim refunds --rhythm unit-end", UTILITY],
+    ["/aidlc unit claim", "/aidlc unit claim refunds --rhythm unit-end", UNIT],
+  ] as const) {
+    test(`typed as their own ${form} line, it is taken once at its end with no message named`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-once-typed-${tool === UNIT ? "unit" : "flag"}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, typed);
+      const claimed = run(tool, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  // With a team label the claim step carries the label in a file, so the claim the agent runs is not the line
+  // typed; the two options typed either way round are the same claim.
+  for (const words of [
+    ["--claim", "refunds", "--team", "payments", "--rhythm", "unit-end"],
+    ["--claim", "refunds", "--rhythm", "unit-end", "--team", "payments"],
+  ]) {
+    test(`typed as their own /aidlc ${words.join(" ")} line, the claim the step names takes it once at its end`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-once-typed-team-${words[2].slice(2)}-first`;
+      const chat = chatOf(session);
+      says(dir, chat, session, `/aidlc ${words.join(" ")}`);
+      const file = stepsRequestFile(dir, chat, words);
+      const claimed = run(UTILITY, ["claim", "refunds", "--request-file", file, "--rhythm", "unit-end"], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  test("run at their own terminal, it is taken once at its end with no message named", () => {
+    const { dir } = teammate("ria");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, terminal());
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+
+  test("an unattended run never takes it, whatever presence bypass is in force", () => {
+    const { plan, dir } = teammate("ria");
+    const unattended = ownHome({ ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-take-claim-once-unattended", AIDLC_UNATTENDED: "1" });
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, unattended);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toStartWith("An unattended run does not change the approval setting for the Units: it " +
+      "changes when the person asks for it. AIDLC_UNATTENDED=1 is set, so automated prompt submissions cannot count as a human reply.");
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  test("in a terminal Cursor runs, with no message named, the line says to ask in the Cursor chat and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, terminal({ TERM_PROGRAM: "cursor" }));
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe("To take the refunds Unit with one approval at its end, ask for it in your Cursor chat.");
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  test("approvals after every stage, asked for or left to the plan, need nobody's word", () => {
+    for (const [label, rhythm] of [["ria", ["--rhythm", "per-stage"]], ["sam", []]] as const) {
+      const { dir } = teammate(label);
+      const session = `t-unit-take-claim-every-stage-${label}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, "which Units are open?");
+      const claimed = run(UTILITY, ["claim", "refunds", ...rhythm], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(AFTER_EVERY_STAGE);
+    }
+  });
+
+  test("where the plan already approves once at the end, the claim that asks for it needs nobody's word", () => {
+    const { dir } = teammate("ria", true);
+    const session = "t-unit-take-claim-once-plan";
+    const chat = chatOf(session);
+    says(dir, chat, session, "which Units are open?");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
   });
 });
 

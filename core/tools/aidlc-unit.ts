@@ -5742,6 +5742,41 @@ function unitPlanChangingStage(state: string): string | null {
   return beforePerUnitBlock(graph, stage) ? graph.find((node) => node.slug === stage)?.name ?? stage : null;
 }
 
+// One approval at the Unit's end, where it would be approved after every stage
+// (`otherwise`), is fewer approvals: the claim takes it on the person's own
+// word, by the rule of the approval setting for the Units (settingAskedIn, as
+// handleSetUnitGateRhythm asks it): the message they asked in, or this claim
+// typed whole as their own command (its two options in either order) or run at
+// their own terminal. Asked before anything is written.
+function claimOnceAtEndAsked(
+  pd: string,
+  unit: string,
+  flags: Record<string, string>,
+  team: string | undefined,
+  otherwise: UnitClaimPayload["gate_rhythm"],
+): void {
+  if (flags.rhythm !== "unit-end" || otherwise === "unit-end") return;
+  let chat: string | null = null;
+  try {
+    chat = resolveInvokingSessionId(pd);
+  } catch {
+    // No chat to name: the work's one chat is read (saidInChat).
+  }
+  const options = [["--rhythm", "unit-end"], ...(team === undefined ? [] : [["--team", team]])];
+  const spellings = new Set([options, [...options].reverse()].map((order) => ["claim", unit, ...order.flat()].join(" ")));
+  const { settingAskedIn, settingTheirs, UNIT_COMMAND_SETTING } =
+    require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
+  const asked = settingAskedIn(pd, "the approval setting for the Units", flags.message, {
+    lowers: true,
+    // No question waits on a claim, so its refusal never says the person has not answered or that a reply of theirs
+    // was lost; the steps for an unattended run, their own terminal and hooks that never ran still follow.
+    recovery: () => unattendedHumanPresenceHint(pd, { missedReply: false }).trim(),
+    theirs: () => [...spellings].some((words) => settingTheirs(pd, chat, UNIT_COMMAND_SETTING, words) !== null),
+    host: `take the ${unit} Unit with one approval at its end`,
+  });
+  if ("refusal" in asked) fail(asked.refusal);
+}
+
 function claimUnit(args: string[], projectDir?: string): void {
   const { positional, flags } = parseArgs(args);
   const unit = positional[0];
@@ -5778,7 +5813,8 @@ function claimUnit(args: string[], projectDir?: string): void {
     // names no space; a rhythm typed with it is the build's.
     const selected = resolveWorkflowSelection(pd);
     if (selected.intent !== null && unitBuildOf(state) === null && planMadeElsewhere(pd)) {
-      takeFromLeadsPlan(pd, state, [unit], flags.rhythm as UnitClaimPayload["gate_rhythm"] | undefined);
+      takeFromLeadsPlan(pd, state, [unit], flags.rhythm as UnitClaimPayload["gate_rhythm"] | undefined, [],
+        (otherwise) => claimOnceAtEndAsked(pd, unit, flags, team, otherwise));
       spend();
       return;
     }
@@ -5872,6 +5908,7 @@ function claimUnit(args: string[], projectDir?: string): void {
     flags.rhythm === "unit-end" || flags.rhythm === "per-stage"
       ? flags.rhythm
       : readUnitGateRhythm(state);
+  claimOnceAtEndAsked(pd, unit, flags, team, readUnitGateRhythm(state));
   const payload: UnitClaimPayload = {
     version: 1,
     status: "claimed",
@@ -13051,7 +13088,11 @@ export function startsEarlyOnceWords(units: readonly string[]): string {
 
 // The take of a Unit from the lead's plan, the command the Units offer gives, in a checkout that does not lead the
 // work: the first of `units` (a take is one Unit), the rest said with it. `words`: the person's words flags.
-function takeFromLeadsPlan(pd: string, state: string, units: string[], rhythm?: UnitClaimPayload["gate_rhythm"], words: string[] = []): void {
+// `onceAtEnd`: a claim's ask for its rhythm over the plan's (claimOnceAtEndAsked), for takeUnit.
+function takeFromLeadsPlan(
+  pd: string, state: string, units: string[], rhythm?: UnitClaimPayload["gate_rhythm"], words: string[] = [],
+  onceAtEnd?: (otherwise: UnitClaimPayload["gate_rhythm"]) => void,
+): void {
   const selected = resolveWorkflowSelection(pd);
   const location = homeLocation(state)!;
   const live = new Map(units.slice(1).map((unit) => [unit, leadsRecordNow(pd, unit)]));
@@ -13060,7 +13101,8 @@ function takeFromLeadsPlan(pd: string, state: string, units: string[], rhythm?: 
   const rest = [...held, ...(open.length === 0 ? [] : [`${joinNames(open)} ${open.length === 1 ? "is" : "are"} still open: a take is one ` +
     `Unit at a time, so say if you want ${open.length === 1 ? "it" : "them"} too.`])].join(" ");
   takeUnit([units[0], ...(isGitAddress(location) ? planTakeFlags(activeIdentity(pd).intentId8, location)
-    : ["--home", selected.intent!, ...(selected.space === DEFAULT_SPACE ? [] : ["--home-space", selected.space])]), ...words], pd, rhythm, rest);
+    : ["--home", selected.intent!, ...(selected.space === DEFAULT_SPACE ? [] : ["--home-space", selected.space])]), ...words], pd, rhythm, rest,
+    onceAtEnd);
 }
 
 // Take a Unit of the home's work: claim it at the home, then start its build
@@ -13068,7 +13110,11 @@ function takeFromLeadsPlan(pd: string, state: string, units: string[], rhythm?: 
 // first take wins; a Unit that waits on another is not taken yet.
 // `rhythm`: the gate rhythm the person typed with a claim (claimUnit), else the lead's plan's.
 // `rest`: a line said with the take, for the other Units of a list (takeFromLeadsPlan).
-function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload["gate_rhythm"], rest = ""): void {
+// `onceAtEnd`: the claim's ask for its rhythm, handed the plan's once the take would go ahead (claimOnceAtEndAsked).
+function takeUnit(
+  args: string[], projectDir?: string, rhythm?: UnitClaimPayload["gate_rhythm"], rest = "",
+  onceAtEnd?: (otherwise: UnitClaimPayload["gate_rhythm"]) => void,
+): void {
   const { positional, flags, bareFlags } = parseArgs(args);
   const unit = positional[0];
   if (!unit) fail(`usage: ${unitUsage("take")}`);
@@ -13184,6 +13230,7 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
           : once !== null ? `, or ${startsEarlyOnceWords(once)}.` : "."),
     );
   }
+  onceAtEnd?.(src.rhythm);
   // The Unit's own repos, as its Unit plan lists them (its likely repos; one
   // that lists none works in all of the work's): an early start branches only
   // these, never a repo a dependency pushed that this Unit does not use.

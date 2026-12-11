@@ -789,7 +789,11 @@ command AI-DLC runs for the claim carries the label in a file it writes
 (`--request-file`), so no shell on the way changes it: `O'Brien` or `Ops & QA`
 is recorded as given in PowerShell, Git Bash and cmd.exe. `--rhythm` optionally pins
 this claim to `per-stage` or `unit-end`; when omitted, the workflow's affirmed
-Unit gate rhythm is used. Claims are refused until dependencies and any required
+Unit gate rhythm is used. Where each Unit is approved after every stage, `unit-end`
+means fewer approvals, so a Unit is taken that way only when you ask for it: say
+so in the chat, type the claim there yourself, or run it at your own terminal. The
+agent cannot choose it on its own, and a run with nobody there never does.
+Claims are refused until dependencies and any required
 walking skeleton are complete, and a checkout with a live claim routes only its
 stamped Unit. While main is back at Units Generation changing the Unit plan, a
 claim still goes ahead, and its result says once that if the approved plan
