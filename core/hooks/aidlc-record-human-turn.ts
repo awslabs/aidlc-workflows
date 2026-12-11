@@ -610,7 +610,7 @@ async function run(input: string): Promise<number> {
       notes.push(handover.help);
     }
     if (notes.length > 0 || handover.firstStepNote !== null) {
-      process.stdout.write(hookContextLine(handover.event, notes.join("\n"), handover.firstStepNote ?? undefined));
+      process.stdout.write(hookContextLine(handover.event, notes.join("\n"), { firstStepNote: handover.firstStepNote ?? undefined }));
     }
   }
 }

@@ -496,9 +496,11 @@ there, so it is not recorded again.
   come first because Kiro CLI 3.10.2 hands the agent a hook's output whole only
   up to 3000 characters and keeps the head of a longer one. In the
   `person-message` card the context goes after the first step `verb-intercept`
-  names for an `/aidlc` line, and before the answer to a command the person
-  typed, so the lines the context says once, at its head, stay in what Kiro
-  keeps. The record is a
+  names for an `/aidlc` line. Around the answer to a command the person typed it
+  goes in two parts, which the adapter asks session-start for
+  (`wants_context_rest`, answered in the line's `contextRest` key): where the
+  work stands and the lines the context says once before the answer, so they
+  and the answer stay in what Kiro keeps, and the guidance after it. The record is a
   `session-started` file in the session's hashed turn/latch directory, written
   only after session-start succeeds, from this route or from a SessionStart hook
   that did run. The

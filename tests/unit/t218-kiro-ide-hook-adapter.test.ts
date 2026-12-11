@@ -1839,19 +1839,26 @@ describe("t218 Kiro IDE hook adapter (USER_PROMPT env context)", () => {
   });
 
   // On a chat's first message the first step of an `/aidlc` line goes ahead of
-  // the session context too, and the answer to a command they typed stays after
-  // it, so the lines the context says once stay in what Kiro keeps.
+  // the session context too. The answer to a command they typed comes after
+  // where the work stands and the lines the context says once, and before the
+  // guidance after them, so the answer and those lines stay in what Kiro keeps.
   const SESSION_CONTEXT = /AIDLC (?:WORKFLOW ACTIVE|Runtime Session:)/g;
   const contextAt = (said: string): number[] => [...said.matchAll(SESSION_CONTEXT)].map((match) => match.index ?? -1);
+  const GUIDANCE = /A BARE \/aidlc re-entry carries on with this work/g;
+  const guidanceAt = (said: string): number[] => [...said.matchAll(GUIDANCE)].map((match) => match.index ?? -1);
+  const HELP_ANSWER = "The command `/aidlc --help` has already run";
 
-  test("8d12e: on a chat's first message the session context comes once, before the answer to a command they typed", () => {
+  test("8d12e: on a chat's first typed command, where the work stands comes before its answer and the guidance after it", () => {
     const project = openDecisionProject();
     try {
       const said = messageCard(project, "person-message", "sess_first_command", "/aidlc --help");
       const context = contextAt(said);
       expect(context, said).toHaveLength(1);
-      const relay = said.indexOf("The command `/aidlc --help` has already run");
+      const relay = said.indexOf(HELP_ANSWER);
       expect(relay, said).toBeGreaterThan(context[0]);
+      const guidance = guidanceAt(said);
+      expect(guidance, said).toHaveLength(1);
+      expect(guidance[0], said).toBeGreaterThan(said.lastIndexOf("--- END OUTPUT"));
     } finally {
       rmSync(project.dir, { recursive: true, force: true });
     }
@@ -1868,6 +1875,9 @@ describe("t218 Kiro IDE hook adapter (USER_PROMPT env context)", () => {
       expect(line, said).toBeGreaterThan(-1);
       expect(step, said).toBeGreaterThan(line);
       expect(step, said).toBeLessThan(context[0]);
+      const guidance = guidanceAt(said);
+      expect(guidance, said).toHaveLength(1);
+      expect(guidance[0], said).toBeGreaterThan(context[0]);
     } finally {
       rmSync(project.dir, { recursive: true, force: true });
     }
@@ -1880,8 +1890,12 @@ describe("t218 Kiro IDE hook adapter (USER_PROMPT env context)", () => {
       const context = contextAt(first);
       expect(context, first).toHaveLength(1);
       expect(first.indexOf("on record as "), first).toBeLessThan(context[0]);
+      const guidance = guidanceAt(first);
+      expect(guidance, first).toHaveLength(1);
+      expect(guidance[0], first).toBeGreaterThan(context[0]);
       const later = messageCard(project, "person-message", "sess_alone", "and sqlite for the tests");
       expect(contextAt(later), later).toHaveLength(0);
+      expect(guidanceAt(later), later).toHaveLength(0);
       expect(later, later).toContain("on record as ");
     } finally {
       rmSync(project.dir, { recursive: true, force: true });
@@ -1912,6 +1926,75 @@ describe("t218 Kiro IDE hook adapter (USER_PROMPT env context)", () => {
       const step = said.indexOf("AI-DLC: this message is an AI-DLC request");
       expect(step, said).toBeGreaterThan(-1);
       expect(step, said).toBeLessThan(context[0]);
+      const guidance = guidanceAt(said);
+      expect(guidance, said).toHaveLength(1);
+      expect(guidance[0], said).toBeGreaterThan(context[0]);
+    } finally {
+      rmSync(project.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("8d12i: with a check switched off, its line still comes before the answer to a chat's first typed command", () => {
+    const project = openDecisionProject();
+    try {
+      writeFileSync(join(project.dir, "aidlc.settings.local.json"), `${JSON.stringify({
+        schemaVersion: 1,
+        flags: { schemaVersion: 1, bypasses: ["AIDLC_DISABLE_REVIEW_FREEZE_HOOK"] },
+      }, null, 2)}\n`, "utf-8");
+      // A switch set in the environment outranks the file, and the production
+      // guard profile sets this one to 0, so the file's line is read here alone.
+      const said = messageCard(project, "person-message", "sess_first_command_off", "/aidlc --help",
+        { AIDLC_DISABLE_REVIEW_FREEZE_HOOK: undefined });
+      const once = said.indexOf("CHECKS SWITCHED OFF");
+      expect(once, said).toBeGreaterThan(-1);
+      expect(said.indexOf(HELP_ANSWER), said).toBeGreaterThan(once);
+      const guidance = guidanceAt(said);
+      expect(guidance, said).toHaveLength(1);
+      expect(guidance[0], said).toBeGreaterThan(said.lastIndexOf("--- END OUTPUT"));
+    } finally {
+      rmSync(project.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("8d12j: with no work on record, a chat's first typed command gets the session line once, before its answer", () => {
+    const dir = scratchProject(false);
+    const kiroHome = join(dir, "kiro-home");
+    mkdirSync(kiroHome, { recursive: true });
+    try {
+      const said = messageCard({ dir, kiroHome }, "person-message", "sess_first_command_bare", "/aidlc --help");
+      const context = contextAt(said);
+      expect(context, said).toHaveLength(1);
+      expect(said.slice(context[0]), said).toStartWith("AIDLC Runtime Session: sess_first_command_bare\n");
+      expect(said.indexOf(HELP_ANSWER), said).toBeGreaterThan(context[0]);
+      expect(guidanceAt(said), said).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("8d12k: with another chat's command still to catch up, a chat's first typed command still gets its answer between where the work stands and the guidance", () => {
+    const project = openDecisionProject();
+    try {
+      const noted = runIdeStdin(project.dir, "guard-tool-call", JSON.stringify({
+        session_id: "sess_other_chat",
+        hook_event_name: "PreToolUse",
+        cwd: project.dir,
+        tool_name: "execute_bash",
+        tool_input: { command: "npm test", cwd: project.dir },
+      }), { ...GUARD_SWITCH_ENV, HOME: project.kiroHome, USERPROFILE: project.kiroHome });
+      expect(noted.code, noted.stderr).toBe(0);
+      const pending = join(project.dir, "aidlc", ".aidlc-engine", "sessions", "kiro-ide-pending");
+      expect(readdirSync(pending), pending).toHaveLength(1);
+      // Hook debugging makes the after-command card run whatever its front gate would skip.
+      const said = messageCard(project, "person-message", "sess_first_command_after_call", "/aidlc --help",
+        { AIDLC_HOOK_DEBUG: "1" });
+      expect(readdirSync(pending), pending).toHaveLength(0);
+      const context = contextAt(said);
+      expect(context, said).toHaveLength(1);
+      expect(said.indexOf(HELP_ANSWER), said).toBeGreaterThan(context[0]);
+      const guidance = guidanceAt(said);
+      expect(guidance, said).toHaveLength(1);
+      expect(guidance[0], said).toBeGreaterThan(said.lastIndexOf("--- END OUTPUT"));
     } finally {
       rmSync(project.dir, { recursive: true, force: true });
     }
