@@ -472,11 +472,13 @@ export type RequestKind = "any" | "setting" | "plan-approval-off" | "intent-dele
 // `askType`: it came after the row that last asked or showed that question.
 // Its turn's place in the turn's own shard says so (this clone's own order, as
 // rowsAfterMark reads the plan question's), so a teammate's clock never moves
-// it. With no turn of the message's (the work it came on finished, or its chat
-// had not joined the work), its own time against this clone's rows, a later
-// second. With no row of that question either (no work open in the chat, or
-// the row was not written), it cannot tell, and the message answers as its
-// proof alone says. Ids, times and the engine's own rows, never words.
+// it. With no turn of the message's (no work open in the chat, where the
+// question's row is in the space's own audit; the work it came on finished; or
+// its chat had not joined the work), its own time against this clone's rows, a
+// later second. With no row of that question either (the row was not written,
+// or a chat the command does not name that had not joined the one piece of
+// work a clone holds), it cannot tell, and the message answers as its proof
+// alone says. Ids, times and the engine's own rows, never words.
 export function answersEngineAsk(
   pd: string, rows: readonly AuditShardEvent[], message: Pick<StoredMessage, "id" | "at">, askType: string,
 ): boolean {

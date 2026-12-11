@@ -41,6 +41,7 @@ import {
   cleanupTestProject,
   createTestProject,
   FIXTURES_DIR,
+  proposalFollowUp,
   removeWorkspaceRecord,
   seedStateFile,
   seededStateFile,
@@ -2058,6 +2059,103 @@ describe("t165 intent delete", () => {
     expect(existsSync(recordPath(a))).toBe(false);
   });
 
+  // No work open in the chat: the only work, set aside, with a file git does not have.
+  function onlyWorkSetAside(): { a: string; files: Record<string, string> } {
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
+    const a = activeIntent(proj) as string;
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    commitAll("work so far");
+    writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+    expect(activeIntent(proj)).toBeNull();
+    return { a, files: snapshot(recordPath(a)) };
+  }
+  // What git sees as new or changed under aidlc/ in the case's project, AI-DLC's own engine folder left out.
+  const changed = (): string[] => git("status", "--porcelain", "--untracked-files=all").stdout.split("\n")
+    .filter((line) => line.slice(3).startsWith("aidlc/") && !line.slice(3).startsWith("aidlc/.aidlc-engine/"));
+  // The rows of the space's own audit that say the delete question was shown.
+  const deleteQuestionsOnRecord = (): number => {
+    const dir = join(intentsDir(proj), "audit");
+    if (!existsSync(dir)) return 0;
+    const text = readdirSync(dir).filter((n) => n.endsWith(".md")).map((n) => readFileSync(join(dir, n), "utf-8")).join("\n");
+    return text.split("**Question Type**: intent-delete").length - 1;
+  };
+  // The next clock second, as a person's reply to a question always comes after it.
+  const afterThisSecond = (): void => {
+    const now = new Date().toISOString().slice(0, 19);
+    while (new Date().toISOString().slice(0, 19) === now) Bun.sleepSync(20);
+  };
+
+  test("with no work open in the chat, a line from before the question is no yes, and their reply after it deletes", () => {
+    const { a, files } = onlyWorkSetAside();
+    said("Could you tidy up the old spike work?");
+    const early = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
+    expect(ask.kind).toBe("ask");
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    // That line named with the question's own command: the question is put again.
+    const again = entryStep(["intent", "delete", a, "--expect-shown", shown, "--message", early?.id as string], inChat());
+    expect(again.kind).toBe("ask");
+    const refused = util(["intent", "delete", a, "--expect-shown", shown, "--message", early?.id as string], proj, inChat());
+    expect(refused.status).toBe(1);
+    expect(snapshot(recordPath(a))).toEqual(files);
+    afterThisSecond();
+    said("Delete it");
+    const picked = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", picked?.id as string], proj, inChat());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
+  test("with no work open in the chat, the question goes on record in the space's own audit and nowhere else", () => {
+    const { a } = onlyWorkSetAside();
+    const before = changed();
+    expect(deleteQuestionsOnRecord()).toBe(0);
+    expect(JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()).kind).toBe("ask");
+    const after = changed().filter((line) => !before.includes(line));
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatch(/^(\?\?| M) aidlc\/spaces\/default\/intents\/audit\/[^/]+\.md$/);
+    expect(deleteQuestionsOnRecord()).toBe(1);
+    // Shown again: one row more, in the same file.
+    expect(JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()).kind).toBe("ask");
+    expect(changed().filter((line) => !before.includes(line))).toEqual(after);
+    expect(deleteQuestionsOnRecord()).toBe(2);
+  });
+
+  test("with no work open, the first question of new work writes no row", () => {
+    onlyWorkSetAside();
+    const before = changed();
+    // Their line for new work, kept as the prompt hook keeps it (the hook's own heartbeat with it), reaches the
+    // agent, which proposes a plan; the plan question follows.
+    said("fix the login bug");
+    const reading = JSON.parse(next(["fix the login bug"], proj, inChat()).stdout.trim());
+    const proposal = proposalFollowUp(reading);
+    expect(proposal, JSON.stringify(reading)).not.toBeNull();
+    const ask = JSON.parse(next(proposal as string[], proj, inChat()).stdout.trim()) as { kind: string; ask_type?: string };
+    expect(ask.ask_type).toBe("scope-confirm");
+    expect(changed().filter((line) => !before.includes(line) && line.includes("intents/audit/"))).toEqual([]);
+    expect(deleteQuestionsOnRecord()).toBe(0);
+  });
+
+  test("with no work open, the question shown again after their reply asks once more, and their next reply deletes", () => {
+    const { a, files } = onlyWorkSetAside();
+    const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { choices?: { command?: string }[] };
+    const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    afterThisSecond();
+    said("Delete it");
+    const first = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    // The question shown again before that reply is named: the reply came before this showing.
+    expect(JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()).kind).toBe("ask");
+    const again = entryStep(["intent", "delete", a, "--expect-shown", shown, "--message", first?.id as string], inChat());
+    expect(again.kind).toBe("ask");
+    expect(snapshot(recordPath(a))).toEqual(files);
+    afterThisSecond();
+    said("Delete it");
+    const second = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
+    const deleted = util(["intent", "delete", a, "--expect-shown", shown, "--message", second?.id as string], proj, inChat());
+    expect(deleted.status, deleted.out).toBe(0);
+    expect(existsSync(recordPath(a))).toBe(false);
+  });
+
   test("with no work open in the chat, the Delete it pick on record deletes", () => {
     expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
     const a = activeIntent(proj) as string;
@@ -2068,6 +2166,7 @@ describe("t165 intent delete", () => {
     const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { kind: string; choices?: { command?: string }[] };
     expect(ask.kind).toBe("ask");
     const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    afterThisSecond();
     said("Delete it");
     const named = JSON.parse(next(["intent", "delete", a, "--expect-shown", shown], proj, inChat()).stdout.trim()) as { message?: string };
     const id = /message ([0-9a-f]{8}) \(sent /.exec(named.message ?? "")?.[1] as string;
