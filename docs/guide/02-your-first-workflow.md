@@ -288,7 +288,10 @@ During Delivery Planning, the conductor proposes a real project check, such as
 completed Unit?** with the actual command and **Approve** / **Request Changes**.
 Your approval is recorded before the intent's `Construction Verification Command`
 is set. That same command is reused at every Unit/batch checkpoint; changing it
-requires another recorded human approval. If a greenfield project has no runnable
+requires another recorded human approval. In another copy of the project (a
+teammate's, yours on another computer, or another checkout of it), AI-DLC shows
+you the command and asks once before running it there, because it would run on
+that computer; you can approve it or propose another. If a greenfield project has no runnable
 check yet, you may defer selection; the first checkpoint asks before running any
 verification (on Kiro IDE and Kiro CLI v3, a side-by-side build asks once its plans
 are approved, before its workers start). The conductor never invents or auto-approves a command.

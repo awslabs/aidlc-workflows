@@ -1788,7 +1788,6 @@ validateLiveUnitScope
 validateReviewAppendix
 validateUnitSourceManifestBytes
 verificationCommandDetails
-verificationCommandRecovery
 visibleAtxHeading
 visibleH2Title
 visibleHeading

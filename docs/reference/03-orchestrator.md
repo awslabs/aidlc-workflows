@@ -1282,7 +1282,10 @@ newest question asked. Only **Approve** authorizes the receipt; an unrelated
 reply, **Request Changes**, or a reply to another question does not. Never write `--details "Approve"` unless the human chose it; only then
 run `state set-construction-verification-command --command-file verification-command.txt` to write the matching Runtime State
 field. The latest current-workflow `VERIFICATION_COMMAND_RECORDED` receipt is the
-authority, not the field alone. When `command_authorized: false`, route to that
+authority, not the field alone. In an attended run the command runs only in a copy of the
+project where the person approved it (see `VERIFICATION_COMMAND_RECORDED` in the
+[state machine reference](12-state-machine.md)); in another copy the person is
+asked once first, and `verification_command` names it. When `command_authorized: false`, route to that
 question before any `verify`, even under autonomy, then re-run `next`. Its
 `gate_note` carries that same registration and answer sequence with the current
 install's commands. Every

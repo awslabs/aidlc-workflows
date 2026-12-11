@@ -661,6 +661,38 @@ export function workspaceSyncInvocation(): string {
   return invoke.startsWith("bun ") ? aidlcToolInvocation("workspace-sync") : `${invoke} system workspace-sync`;
 }
 
+// The same sequence rides with an unauthorized checkpoint and its refusals.
+// Registering the question after showing it loses the reply to that question.
+// `unapprovedHere` is the command the work names that is approved on its record
+// but not in this copy of the project (authorizedVerificationCommand): it is
+// named, and the question says why it is asked here.
+export function verificationCommandRecovery(
+  stage = "<stage>",
+  logInvocation = aidlcToolInvocation("log"),
+  stateInvocation = aidlcToolInvocation("state"),
+  unapprovedHere?: string,
+): string {
+  const identity = `--stage ${quoteCommandArgument(stage)} --checkpoint verification-command --command-file verification-command.txt`;
+  const question = unapprovedHere === undefined
+    ? "Use this command to verify each completed Unit?"
+    : "This copy of the project holds no approval for this check command (it may have been approved in another " +
+      "copy: a teammate's, or yours on another computer), and it would run on this computer. Use it here to check " +
+      "each finished Unit?";
+  return (unapprovedHere === undefined
+    ? "If the person's Approve for this command is already recorded in this copy of the project, apply it without " +
+      "asking again. Otherwise, write the proposed command"
+    : `This copy of the project holds no approval for the check command ${JSON.stringify(unapprovedHere)} (it may ` +
+      "have been approved in another copy), so it runs here only after the person approves it here. Write that command") +
+    " to <record>/verification-command.txt with the harness file-write tool (never shell echo or a heredoc); never interpolate repo-derived command text into a shell line. " +
+    `Before showing the question, register it with \`${logInvocation} decision ${identity} ` +
+    `--decision "${question}" --options "Approve,Request Changes"\`. ` +
+    "Show the returned canonical command and the question with its choices, then end the turn and wait for the person's reply. " +
+    "If that question is already pending, keep it: do not register it again after the reply. " +
+    `Record the choice they made with \`${logInvocation} answer ${identity} --details '<their choice>'\`. ` +
+    "Both commands find the session they run in. Only an Approve receipt authorizes " +
+    `\`${stateInvocation} set-construction-verification-command --command-file verification-command.txt\`.`;
+}
+
 function explicitRuntimeProjectDir(argv: readonly string[] = process.argv.slice(1)): string | null {
   const internal = process.env.AIDLC_RUNTIME_PROJECT_DIR;
   if (internal) {
