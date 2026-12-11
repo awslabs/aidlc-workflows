@@ -245,7 +245,7 @@ const PWSH = String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command`;
 // non-login shell, which Codex runs as `-NoProfile -Command` (`-c` on POSIX).
 const PWSH_NO_PROFILE = String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command`;
 
-test("only one exact utility invocation carries the route; valid disk state cannot rescue a compound or decoy command", () => {
+test("only exact utility invocations carry the route; valid disk state cannot rescue a compound or decoy command", () => {
   for (const command of [
     `/bin/zsh -lc '${CREATE}; mkdir -p aidlc'`,
     `/bin/zsh -lc '${CREATE} && true'`,
@@ -294,6 +294,92 @@ test("the exact parser accepts Codex's own shell wrappers and plain quoting only
   expect(verify(w, withCommand(`${PWSH} '${CREATE}'`))).toEqual({ dir: w.dir, state: STATE });
   const n = fixture();
   expect(verify(n, withCommand(`${PWSH_NO_PROFILE} '${CREATE}'`))).toEqual({ dir: n.dir, state: STATE });
+});
+
+// A live Codex run of the nightly suite: the agent put two exact engine calls on
+// two lines of one command, and Codex reported them as one item. The command and
+// its two events are as captured; the session identifier is synthetic and the
+// engine's output is cut to its first two lines (no check reads it). The disk
+// state is this file's synthetic fixture, a poc in teamb, while the command made
+// a feature: no check here ties the command's words to the disk state.
+const CHAINED_STDOUT = String.raw`{"type":"thread.started","thread_id":"00000000-0000-7000-8000-000000000004"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc \"bun --config=.codex/tools/aidlc-bunfig.toml --no-env-file .codex/tools/aidlc.ts engine intent create --scope feature --request fbb9d48b --label 'repo-auth'\nbun --config=.codex/tools/aidlc-bunfig.toml --no-env-file .codex/tools/aidlc.ts engine orchestrate next\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc \"bun --config=.codex/tools/aidlc-bunfig.toml --no-env-file .codex/tools/aidlc.ts engine intent create --scope feature --request fbb9d48b --label 'repo-auth'\nbun --config=.codex/tools/aidlc-bunfig.toml --no-env-file .codex/tools/aidlc.ts engine orchestrate next\"","aggregated_output":"Intent created: 261210-repo-auth (space: default)\nState initialized: feature scope, 30 stages, Standard depth\n","exit_code":0,"status":"completed"}}
+{"type":"turn.completed"}`;
+const chainedEvents = () => CHAINED_STDOUT.split("\n").map(line => JSON.parse(line));
+const joinedByAnd = (rows: ReturnType<typeof chainedEvents>) => {
+  for (const row of rows.slice(2, 4)) row.item.command = row.item.command.replace("\nbun", " && bun");
+};
+const NEXT = "bun .codex/tools/aidlc.ts engine orchestrate next";
+const escapeDoubleQuotes = (text: string) => text.replaceAll('"', '\\"');
+
+test("two exact engine calls in one command, on two lines or joined by &&, carry the route on either call", () => {
+  const f = fixture();
+  expect(verify(f, CHAINED_STDOUT)).toEqual({ dir: f.dir, state: STATE });
+  expect(expectCliSuccess({ rc: 0, stdout: CHAINED_STDOUT }, /\bengine\s+orchestrate\s+next\b/, () => "read")).toBe("read");
+  const rows = chainedEvents();
+  joinedByAnd(rows);
+  const a = fixture();
+  expect(verify(a, jsonl(rows))).toEqual({ dir: a.dir, state: STATE });
+});
+
+test("exact engine calls joined by a line break or && carry the route inside each wrapper Codex reports", () => {
+  for (const chain of [
+    `${CREATE}\n${NEXT}`, `${NEXT}\n${CREATE}`, `${CREATE} && ${NEXT}`, `${NEXT} && ${CREATE}`,
+    `${NEXT}\n${CREATE} && ${NEXT}`,
+  ]) {
+    for (const command of [
+      `/bin/zsh -lc '${chain}'`, `/bin/bash -c "${escapeDoubleQuotes(chain)}"`, `${PWSH} '${chain}'`,
+      `${PWSH_NO_PROFILE} "${escapeDoubleQuotes(chain)}"`, chain,
+    ]) {
+      const f = fixture();
+      expect(verify(f, withCommand(command)).dir, command).toBe(f.dir);
+      // The one-invocation reader stays one invocation.
+      expect(exactCodexUtilityArgv(command), command).toBeNull();
+    }
+  }
+  // A quoted && is an argument, never a link boundary.
+  expect(exactCodexUtilityArgv("bun ./.codex/tools/aidlc.ts engine space switch '&&'"))
+    .toEqual(["engine", "space", "switch", "&&"]);
+});
+
+test("a chain carries the route only when every link is one exact engine call", () => {
+  for (const command of [
+    ...[
+      `${CREATE}\nmkdir -p aidlc`, `mkdir -p aidlc\n${CREATE}`,
+      `${CREATE} && ${NEXT} | tee out`, `${CREATE}\n${NEXT} | tee out`,
+      `${CREATE} || ${NEXT}`, `${CREATE}; ${NEXT}`, `${CREATE} & ${NEXT}`,
+      `${CREATE}\n\n${NEXT}`, `${CREATE} && && ${NEXT}`, `${CREATE} &&`, `&& ${CREATE}`, `${CREATE}\n`,
+      `${CREATE}&& ${NEXT}`, `${CREATE} &&${NEXT}`, `${CREATE} &&\n${NEXT}`, `${CREATE}\r\n${NEXT}`,
+      `echo $(${CREATE} && ${NEXT})`, `${CREATE} && ${NEXT} > out`, `${CREATE}\n# ${NEXT}`,
+      `${CREATE} && ${NEXT} *`, `${CREATE} && ${NEXT} --arguments "$HOME"`,
+      `${CREATE} && node .codex/tools/aidlc.ts engine orchestrate next`, `${CREATE} && FOO=1 ${NEXT}`,
+      'bun .codex/tools/aidlc.ts engine intent create --arguments "teamB\nonboarding flow"',
+    ].map(chain => `/bin/zsh -lc '${chain}'`),
+    `${PWSH} '${CREATE}\nNew-Item aidlc'`, `${PWSH} '${CREATE} && ${NEXT} | Out-File out'`,
+  ]) expect(() => verify(fixture(), withCommand(command)), command).toThrow(/not one exact utility invocation/);
+});
+
+test.each(brokenState)("a route before a line break cannot conceal %s", (_name, breakState) => {
+  const f = fixture();
+  breakState(f);
+  expect(() => verify(f, CHAINED_STDOUT)).toThrow();
+});
+
+const brokenChain: [string, (rows: ReturnType<typeof chainedEvents>) => void][] = [
+  ["a nonzero exit", rows => { rows[3].item.exit_code = 1; }],
+  ["a failed status", rows => { rows[3].item.status = "failed"; }],
+  ["a start without completion", rows => { rows.splice(3, 1); }],
+  ["a nonzero exit after &&", rows => {
+    joinedByAnd(rows);
+    rows[3].item.exit_code = 1;
+  }],
+];
+test.each(brokenChain)("a chain of exact engine calls cannot conceal %s", (_name, breakChain) => {
+  const rows = chainedEvents();
+  breakChain(rows);
+  expect(() => verify(fixture(), jsonl(rows))).toThrow();
 });
 
 test("a progress-tolerant beat still requires the new intent to be Running", () => {
