@@ -1381,13 +1381,14 @@ function switchBackOnFollowUps(directive: Directive): string[] {
       : []),
     ...(carried.some((line) => line.includes(SIGN_OFF_CLAUSE))
       ? [`When the person asks to sign off each taken Unit's result themselves, run \`${aidlcToolInvocation("unit")} lead-sign-off on ` +
-        `${unitWordsArg("lead-sign-off")}\` and tell them in plain words what it reports. ${UNIT_WORDS_NOTE}`]
+        "--message <id>` with the id of the message they asked in, and tell them in plain words what it reports."]
       : []),
-    // The approval offer said as a line carries its answers' commands, as the board's choices do.
+    // The approval offer said as a line carries its answers' commands, as the board's choices do. Once at the end is
+    // fewer approvals, so its command names the message the lead asked in.
     ...(carried.includes(TEAM_RHYTHM_OFFER)
       ? [`When the person asks for one approval at the end of each Unit, run \`${aidlcToolInvocation("state")} ` +
-        "set-unit-gate-rhythm unit-end` (`per-stage` when they ask to keep approvals after every stage); then tell them " +
-        "in plain words what it reports."]
+        "set-unit-gate-rhythm unit-end --message <id>` with the id of the message they asked in (`per-stage` when they " +
+        "ask to keep approvals after every stage); then tell them in plain words what it reports."]
       : []),
     ...(engineProjectDir && carried.some((line) => line.includes(SWITCH_WHEN_TOLD_CLAUSE)) ? switchWhenToldNote(engineProjectDir) : []),
   ];
@@ -6002,7 +6003,8 @@ function teamCommandsNote(projectDir?: string): string {
     `When they sign a Unit's result off, run \`${unitTool} sign-off <unit> ${unitWordsArg("sign-off")}\`; when they ` +
     `answer a builder's proposed change, run \`${unitTool} amend <unit> --input <file> --answer <approve|reject> ` +
     `${unitWordsArg("amend")}\`. ` +
-    `When they ask for their sign-off on every taken Unit's result, run \`${unitTool} lead-sign-off on\` (\`off\` to stop); ` +
+    `When they ask for their sign-off on every taken Unit's result, run \`${unitTool} lead-sign-off on --message <id>\` ` +
+    "(`off --message <id>` to stop), with the id of the message they asked in; " +
     `when they ask to free a Unit, run \`${unitTool} release <unit>\`; when they ask to build a Unit ` +
     `left open here, run \`${unitTool} assign --here <unit> ${unitWordsArg("assign")}\`. ` +
     `${UNIT_WORDS_NOTE} Say the notice line each prints.${moved}` +
@@ -6319,8 +6321,8 @@ function constructionStaffingAsk(
   // words, so they are recorded with the pick and the offer is not put to them after it.
   return Object.assign(ask, {
     board_note: "When the person picks Several teams or people and asks in the same reply for one approval at the end " +
-      `of each Unit, run \`${state} set-unit-gate-rhythm unit-end\` after that choice's command, and tell them in plain ` +
-      "words what it reports.",
+      `of each Unit, run \`${state} set-unit-gate-rhythm unit-end --message <id>\` with the id of that reply after that ` +
+      "choice's command, and tell them in plain words what it reports.",
   });
 }
 
@@ -21568,7 +21570,9 @@ function emitTeamUnitMajorRunStage(
       ])];
     // The rhythm is the lead's to choose, asked until they answer: each choice
     // runs the setter, so their answer is on the record and not asked again.
-    // With every Unit done there is no Unit left to approve, so it is not asked.
+    // Once at the end is fewer approvals, so its command names the message the
+    // lead answered in. With every Unit done there is no Unit left to approve,
+    // so it is not asked.
     const setRhythm = `${aidlcToolInvocation("state")} set-unit-gate-rhythm`;
     const rhythm = teamHome && !keepsWalk && !unitGateRhythmChosen(stateContent, () => leadsKeptPlan(projectDir)) &&
         unitGateRhythmCanBe(projectDir, stateContent, "unit-end") && !planUnitsAllDone(projectDir)
@@ -21576,7 +21580,7 @@ function emitTeamUnitMajorRunStage(
         question: TEAM_RHYTHM_OFFER,
         choices: [
           { label: "Keep approvals after every stage", recommended: true as const, command: `${setRhythm} per-stage` },
-          { label: "Approve once at the end of each Unit", command: `${setRhythm} unit-end` },
+          { label: "Approve once at the end of each Unit", command: `${setRhythm} unit-end --message <id>` },
         ],
       }]
       : [];

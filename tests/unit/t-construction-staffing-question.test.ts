@@ -90,13 +90,16 @@ const WHO_BUILDS_CHANGE_NOTE = "When the person says who builds the Units, recor
 // it: beside the offer line, and on the question whose second choice invites
 // the answer with the pick. Recording teams hands none.
 const RHYTHM = withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts set-unit-gate-rhythm");
-const RHYTHM_NOTE = `When the person asks for one approval at the end of each Unit, run \`${RHYTHM} unit-end\` ` +
-  "(`per-stage` when they ask to keep approvals after every stage); then tell them in plain words what it reports.";
+// Once at the end is fewer approvals, so each command names the message the person asked in.
+const RHYTHM_NOTE = `When the person asks for one approval at the end of each Unit, run \`${RHYTHM} unit-end --message <id>\` ` +
+  "with the id of the message they asked in (`per-stage` when they ask to keep approvals after every stage); then tell " +
+  "them in plain words what it reports.";
 const STAFFING_RHYTHM_NOTE = "When the person picks Several teams or people and asks in the same reply for one approval " +
-  `at the end of each Unit, run \`${RHYTHM} unit-end\` after that choice's command, and tell them in plain words what ` +
-  "it reports.";
+  `at the end of each Unit, run \`${RHYTHM} unit-end --message <id>\` with the id of that reply after that choice's ` +
+  "command, and tell them in plain words what it reports.";
+// The command as handed, its message left out: these cases run with the presence check off.
 const unitEndCommand = (note: unknown): string[] => {
-  const m = /`[^`]*aidlc-state\.ts (set-unit-gate-rhythm unit-end)`/.exec(String(note ?? ""));
+  const m = /`[^`]*aidlc-state\.ts (set-unit-gate-rhythm unit-end) --message <id>`/.exec(String(note ?? ""));
   expect(m, String(note)).not.toBeNull();
   return m![1].split(" ");
 };

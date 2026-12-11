@@ -1160,9 +1160,11 @@ workspace's `origin` and builds it in the home's space; it writes nothing of
 the home's state. At the start of every `next`, `switchSoloToTeams` switches
 solo unit-major work whose claim refs show a taken Unit (`lookForTakes` lists
 the work's claims at its remote once per chat and fetches them only when there
-are any): it runs `set-unit-ownership team` and, when `readUnitGateRhythm`
-reads the solo work as once per Unit (checkpoints on), `set-unit-gate-rhythm
-unit-end`, so the home and the teammate's build approve the same way; the Units
+are any): it runs `set-unit-ownership team --teammate-took`, which, when
+`readUnitGateRhythm` reads the solo work as once per Unit (checkpoints on),
+records `Unit Gate Rhythm: unit-end` in the same write (no message of the
+lead's needed: it keeps the rhythm they already had), so the home and the
+teammate's build approve the same way; the Units
 its own walk finished and approved (a `GATE_APPROVED` of their last stage) read
 as done through `unitsBuiltBeforeTeams` in the team progress model, with no
 `UNIT_MERGED` (only at a project that records Home Location: main's own team

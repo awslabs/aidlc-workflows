@@ -149,6 +149,7 @@ import {
   hasUnsafeSingleLineCharacter,
   holdsAuditLock,
   COMMAND_TURN_SENTENCE,
+  commandAtPersonsTerminal,
   commandTurnHint,
   humanRepliedSinceGate,
   humanPresenceGuardDisabled,
@@ -307,7 +308,7 @@ import {
 import { chatTookStepHere, withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
-  mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, standingPersonTurn,
+  mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
 import {
   landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, swarmSourceChangedSince,
@@ -1557,25 +1558,19 @@ function requireHumanConstructionPolicyChange(
 ): PolicyAsk | null {
   if (getField(content, "Lifecycle Phase")?.toLowerCase() !== "construction") return null;
   const receipt = constructionPolicyReceipt(pd, content, field, value);
-  // An unattended run never changes it on its own, whatever presence bypass is
-  // in force: only a choice the person recorded earlier counts there.
-  if (process.env.AIDLC_UNATTENDED === "1" && receipt === null) {
-    error(`An unattended run does not change ${field}: it changes when the person asks for it. ` + constructionPolicyRecovery());
+  // With no choice recorded earlier, the message they asked in (settingAskedIn,
+  // the one rule for a setting the person asks for); an unattended run never
+  // changes it on its own, whatever presence bypass is in force.
+  if (receipt === null) {
+    const asked = settingAskedIn(pd, field, message, {
+      lowers: field === "Construction Checkpoints" && value === "disabled", recovery: constructionPolicyRecovery(),
+    });
+    if ("refusal" in asked) error(asked.refusal);
+    return asked.asked;
   }
   if (humanPresenceGuardDisabled()) return null;
-  if (receipt !== null) {
-    const id = auditBlockField(receipt.block, PERSONS_MESSAGE_FIELD);
-    return id === null ? null : { words: auditBlockField(receipt.block, PERSONS_WORDS_FIELD), message: id };
-  }
-  if (message === undefined) {
-    error(
-      requestMessageStep(pd, `No message of the person's that asks to change ${field} is named. Change it only ` +
-        "when they ask for it, never to clear a refusal or on your own.", "setting") + ` ${constructionPolicyRecovery()}`,
-    );
-  }
-  const proof = proveMessage(pd, message, "setting", { request: true, lowers: field === "Construction Checkpoints" && value === "disabled" });
-  if ("refusal" in proof) error(proof.refusal);
-  return { words: personsWordsText(proof.message.words ?? proof.message.text), message: proof.message.id };
+  const id = auditBlockField(receipt.block, PERSONS_MESSAGE_FIELD);
+  return id === null ? null : { words: auditBlockField(receipt.block, PERSONS_WORDS_FIELD), message: id };
 }
 
 // set-skeleton-stance <on|off|scope-dependent> — record the conductor's
@@ -1856,12 +1851,22 @@ function handleSetUnitOwnership(given: string[]): void {
       : null;
     if (home !== null) content = recordHomeLocation(content, home);
     if (value === "solo") content = removeUnitProgressSection(content);
+    // A teammate's take of solo work keeps the approvals its Units already had:
+    // built one at a time with checkpoints, once at each Unit's end
+    // (readUnitGateRhythm of the solo state), so the home and the teammate's
+    // build approve the same way. The lead chose that for the solo work, so it
+    // needs no word of theirs now.
+    const keepsOnceAtEnd = teammateTook && value === "team" && current !== "team" &&
+      readUnitGateRhythm(before) === "unit-end";
+    if (keepsOnceAtEnd) content = setOrInsertField(content, "## Runtime State", UNIT_GATE_RHYTHM_FIELD, "unit-end");
     emitAudit(pd, "UNIT_OWNERSHIP_SET", { Mode: value, ...(home !== null ? { [HOME_LOCATION_FIELD]: home } : {}) });
+    if (keepsOnceAtEnd) emitAudit(pd, "UNIT_GATE_RHYTHM_SET", { Rhythm: "unit-end" });
     writeStateFile(pd, content);
     if (switches.length > 0) keepPlanQuestionOver(pd, before, content);
     // Each switch's own line, as the two setters print it. No approval-rhythm
-    // command here: run before anyone was asked, it records a choice nobody made;
-    // it goes out with the offer (switchBackOnFollowUps) and the staffing question.
+    // change here when the lead picks teams: run before anyone was asked, it
+    // would record a choice nobody made; it goes out with the offer
+    // (switchBackOnFollowUps) and the staffing question.
     // With no remote, the lead's own record of the work has no copy anywhere else.
     const onlyHere = home !== null && workspaceHomeLocation(pd) === "local"
       ? "This workspace has no remote, so AI-DLC's record of this work and your approvals are only on this computer."
@@ -1877,7 +1882,8 @@ function handleSetUnitOwnership(given: string[]): void {
   });
 }
 
-function handleSetUnitGateRhythm(args: string[]): void {
+function handleSetUnitGateRhythm(given: string[]): void {
+  const { values: args, message } = withMessageArg(given);
   const values = ["per-stage", "unit-end"];
   if (args.length < 1) {
     error(`Usage: aidlc-state.ts set-unit-gate-rhythm <${values.join("|")}>`);
@@ -1889,12 +1895,12 @@ function handleSetUnitGateRhythm(args: string[]): void {
   const pd = resolveProjectDir(projectDir);
   // Every team's take reads the rhythm from the work's shared plan, so the
   // lead's answer goes there, as their sign-off setting does. Where this
-  // checkout keeps no shared plan (before the share, or solo work a teammate's
-  // take just switched, whose step runs this setter itself) nothing is looked
-  // at or asked; where it keeps one and does not lead the work, the lead's word
-  // is asked for and nothing is written.
+  // checkout keeps no shared plan (before the share) nothing is looked at or
+  // asked; where it keeps one and does not lead the work, the lead's word is
+  // asked for and nothing is written.
   const shared = leadsKeptPlan(pd) !== null;
   const elsewhere = shared && ledFromElsewhere(pd);
+  const name = "the approval setting for the Units";
   withAuditLock(pd, () => {
     let content = readStateFile(pd);
     if (!isTeamUnitOwnership(content)) {
@@ -1907,6 +1913,18 @@ function handleSetUnitGateRhythm(args: string[]): void {
     if (!unitGateRhythmCanBe(pd, content, value as UnitGateScope)) {
       error(unitGateRhythmStaysLine(pd, content, current));
     }
+    // Once at the end of each Unit is fewer approvals than after every stage:
+    // it is set on the lead's own word (the message they asked in, or the
+    // command run at their own terminal), as a Construction setting's change
+    // is, before the who-leads question is put; in a terminal an AI tool runs,
+    // the line says to ask in its chat. Back to every stage needs nobody's word.
+    const asked = value === "unit-end" && current !== "unit-end"
+      ? settingAskedIn(pd, name, message, {
+        lowers: true, recovery: unattendedHumanPresenceHint(pd).trim(), theirs: () => commandAtPersonsTerminal(),
+        host: "have each Unit approved once at its end",
+      })
+      : { asked: null };
+    if ("refusal" in asked) error(asked.refusal);
     if (elsewhere) return;
     content = setOrInsertField(
       content,
@@ -1914,11 +1932,15 @@ function handleSetUnitGateRhythm(args: string[]): void {
       "Unit Gate Rhythm",
       value,
     );
-    emitAudit(pd, "UNIT_GATE_RHYTHM_SET", { Rhythm: value });
+    emitAudit(pd, "UNIT_GATE_RHYTHM_SET", {
+      Rhythm: value,
+      ...(asked.asked?.words ? { [PERSONS_WORDS_FIELD]: asked.asked.words } : {}),
+      ...(asked.asked ? { [PERSONS_MESSAGE_FIELD]: asked.asked.message } : {}),
+    });
     writeStateFile(pd, content);
   });
-  const again = `${aidlcToolInvocation("state")} set-unit-gate-rhythm ${value}`;
-  const name = "the approval setting for the Units";
+  const again = `${aidlcToolInvocation("state")} set-unit-gate-rhythm ${value}` +
+    (message === undefined ? "" : ` --message ${shellArg(message)}`);
   try {
     if (elsewhere) {
       askWhoLeads(pd, { name, start: "The approval setting for the Units", lead: "the lead's to change", doIt: `change ${name}`, notDone: "changed it" }, again);

@@ -17,7 +17,7 @@ import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-stor
 import { AIDLC_SRC, fixtureIntentId8, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import { builtHere, oneRepoTeams } from "../harness/own-repo-teams.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, UNIT, UTILITY } from "../harness/team-build.ts";
+import { cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, stateOf, tempDir, UNIT, UTILITY } from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -933,5 +933,196 @@ describe("a Unit on the workspace's own repository", () => {
     next(home.dir, personsChat(session));
     const id = amendsLater(home.dir, session, "refunds", "approve", "approve alice's change to the requirements");
     expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([id, "approve alice's change to the requirements"]);
+  });
+
+  // Off means a team's result no longer waits for the lead: it goes only on their message or their own command,
+  // never on an unattended run's, while turning it on needs nobody's word. Each command a case runs itself (the
+  // fixture's own setup aside) runs with a home folder the case made.
+  describe("the lead's sign-off goes off only when the lead asks", () => {
+    const leadSignOff = (dir: string): string | undefined => /^- \*\*Lead Sign-off\*\*: ?(.*)$/m.exec(stateOf(dir))?.[1]?.trim();
+    const ownHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+      const scratch = tempDir("lead-home");
+      return { ...env, HOME: scratch, USERPROFILE: scratch };
+    };
+    const asks = (dir: string, env: NodeJS.ProcessEnv, session: string, prompt: string): string => {
+      const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", session_id: session, prompt });
+      expect(said.status, said.out).toBe(0);
+      const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+      return auditBlockField(turn!.block, "Message Id") ?? "";
+    };
+    const signedOffOn = (): ReturnType<typeof makeHome> => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      expect(leadSignOff(home.dir)).toBe("on");
+      return home;
+    };
+
+    test("with no message of the lead's named, turning it off is refused and it stays on", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-unasked";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "how are the teams doing?");
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(off.status, off.out).not.toBe(0);
+      expect(String(off.json?.error)).toContain("No message of the person's that asks to change the sign-off setting is named.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("on the lead's own message it goes off, and the record keeps their words and that message", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-asked";
+      const chat = ownHome(personsChat(session));
+      const id = asks(home.dir, chat, session, "stop asking me to sign off each result");
+      const off = run(UNIT, ["lead-sign-off", "off", "--message", id], home.dir, chat);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+      const row = readAuditShardEvents(home.dir).findLast((entry) => entry.event === "LEAD_SIGN_OFF_SET")!;
+      expect(["Mode", "Message Id", "Person Words"].map((name) => auditBlockField(row.block, name)))
+        .toEqual(["off", id, "stop asking me to sign off each result"]);
+    });
+
+    test("an unattended run never turns it off, whatever presence bypass is in force", () => {
+      const home = signedOffOn();
+      const unattended = ownHome({ ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-sign-off-off-unattended", AIDLC_UNATTENDED: "1" });
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, unattended);
+      expect(off.status, off.out).not.toBe(0);
+      // The line ends with the presence step an unattended run gets wherever the person's word is needed.
+      expect(String(off.json?.error)).toStartWith("An unattended run does not change the sign-off setting: it changes when the " +
+        "person asks for it. AIDLC_UNATTENDED=1 is set, so automated prompt submissions cannot count as a human reply.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("typed as the lead's own command, it goes off with no message named", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-typed";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "/aidlc unit lead-sign-off off");
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    // The typed line carries no words of theirs, so no message proof stands behind it: named with --message it is
+    // still their own command.
+    test("typed as the lead's own command and that line named with --message, it goes off", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-typed-named";
+      const chat = ownHome(personsChat(session));
+      const typed = asks(home.dir, chat, session, "/aidlc unit lead-sign-off off");
+      expect(typed).toMatch(/^[0-9a-f]{8}$/);
+      const off = run(UNIT, ["lead-sign-off", "off", "--message", typed], home.dir, chat);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    test("run at the lead's own terminal, it goes off with no message named", () => {
+      const home = signedOffOn();
+      const terminal = ownHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "" });
+      for (const key of Object.keys(terminal)) {
+        if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete terminal[key];
+      }
+      for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete terminal[key];
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, terminal);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    test("turning it on needs nobody's word: in a chat where nothing was said, and in an unattended run", () => {
+      const home = oneRepoTeams();
+      const on = run(UNIT, ["lead-sign-off", "on"], home.dir, ownHome(personsChat("t-unit-own-repo-sign-off-on-unasked")));
+      expect(on.status, on.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("on");
+      expect(run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(ENV)).status).toBe(0);
+      const unattended = ownHome({ ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-sign-off-on-unattended", AIDLC_UNATTENDED: "1" });
+      const again = run(UNIT, ["lead-sign-off", "on"], home.dir, unattended);
+      expect(again.status, again.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("typed as the lead's own command where the command names no chat, it goes off with no message named", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-typed-no-chat";
+      asks(home.dir, ownHome(personsChat(session)), session, "/aidlc unit lead-sign-off off");
+      const unnamed = ownHome(personsChat(session));
+      for (const key of ["AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete unnamed[key];
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, unnamed);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    // Their words go on the row only from the message the agent names: an
+    // earlier reply of theirs never stands in for words they did not give.
+    test("an earlier reply of the lead's never goes on the row: on with no message named, off when already off, and a typed off", () => {
+      const home = oneRepoTeams();
+      const session = "t-unit-own-repo-sign-off-no-borrowed-words";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "Not now");
+      expect(run(UNIT, ["lead-sign-off", "on"], home.dir, chat).status).toBe(0);
+      expect(run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(ENV)).status).toBe(0);
+      expect(run(UNIT, ["lead-sign-off", "off"], home.dir, chat).status).toBe(0);
+      expect(run(UNIT, ["lead-sign-off", "on"], home.dir, ownHome(ENV)).status).toBe(0);
+      asks(home.dir, chat, session, "/aidlc unit lead-sign-off off");
+      const typed = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(typed.status, typed.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+      const rows = readAuditShardEvents(home.dir).filter((row) => row.event === "LEAD_SIGN_OFF_SET");
+      expect(rows).toHaveLength(5);
+      for (const row of rows) {
+        expect(["Message Id", "Person Words", "Person Reply"].map((name) => auditBlockField(row.block, name)), row.block)
+          .toEqual([null, null, null]);
+      }
+    });
+
+    test("turning it on with a message named that does not stand for it: on, with no words on the row", () => {
+      const home = oneRepoTeams();
+      const session = "t-unit-own-repo-sign-off-on-unproved";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "sign off each result yourself first");
+      const unknown = "deadbeef";
+      expect(listMessages(home.dir).map((message) => message.id)).not.toContain(unknown);
+      const on = run(UNIT, ["lead-sign-off", "on", "--message", unknown], home.dir, chat);
+      expect(on.status, on.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("on");
+      const row = readAuditShardEvents(home.dir).findLast((entry) => entry.event === "LEAD_SIGN_OFF_SET")!;
+      expect(["Message Id", "Person Words"].map((name) => auditBlockField(row.block, name))).toEqual([null, null]);
+    });
+
+    // A terminal an AI tool runs for its agent, or a shell that carries such a
+    // tool's variable, is no terminal of the person's own: there the line says
+    // where to ask, and a message the agent names still stands.
+    const hostTerminal = (mark: Record<string, string>): NodeJS.ProcessEnv => {
+      const env = ownHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "" });
+      for (const key of Object.keys(env)) {
+        if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete env[key];
+      }
+      for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete env[key];
+      return { ...env, ...mark };
+    };
+    for (const [where, mark, host] of [
+      ["a terminal VS Code runs", { TERM_PROGRAM: "vscode" }, "VS Code"],
+      ["a shell that carries Claude Code's variable", { CLAUDECODE: "1" }, "Claude Code"],
+    ] as const) {
+      test(`in ${where}, turning it off with no message named says to ask in the ${host} chat, and turning it on is done`, () => {
+        const home = signedOffOn();
+        const terminal = hostTerminal(mark);
+        const off = run(UNIT, ["lead-sign-off", "off"], home.dir, terminal);
+        expect(off.status, off.out).not.toBe(0);
+        expect(String(off.json?.error)).toBe(`To turn the lead's sign-off off, ask for it in your ${host} chat.`);
+        expect(leadSignOff(home.dir)).toBe("on");
+        expect(run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(ENV)).status).toBe(0);
+        const on = run(UNIT, ["lead-sign-off", "on"], home.dir, terminal);
+        expect(on.status, on.out).toBe(0);
+        expect(leadSignOff(home.dir)).toBe("on");
+      });
+    }
+
+    test("in a terminal VS Code runs, a message of the lead's the agent names still turns it off", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-host-named";
+      const id = asks(home.dir, ownHome(personsChat(session)), session, "stop asking me to sign off each result");
+      const off = run(UNIT, ["lead-sign-off", "off", "--message", id], home.dir, { ...hostTerminal({ TERM_PROGRAM: "vscode" }), AIDLC_SESSION_OVERRIDE: session });
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
   });
 });

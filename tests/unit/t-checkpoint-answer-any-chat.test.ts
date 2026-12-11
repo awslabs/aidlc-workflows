@@ -265,8 +265,11 @@ describe("t-checkpoint-answer-any-chat: a Unit checkpoint answered in a new chat
     expect(JSON.stringify(after)).not.toMatch(/[Aa]pprove (this completed )?alpha/);
     // A live run: the person then picked "Approve once at the end of each
     // Unit" for the teams, and it was refused as "already being approved
-    // after every stage", though alpha's one approval was at its end.
-    const rhythm = tool(p, "state", ["set-unit-gate-rhythm", "unit-end"]);
+    // after every stage", though alpha's one approval was at its end. Fewer
+    // approvals, so the command names the message they picked it in.
+    person(p, "Approve once at the end of each Unit", OLD);
+    const picked = auditBlockField(readAuditShardEvents(p).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id") ?? "";
+    const rhythm = tool(p, "state", ["set-unit-gate-rhythm", "unit-end", "--message", picked]);
     expect(rhythm.status, rhythm.out).toBe(0);
     expect(getField(readFileSync(seededStateFile(p), "utf-8"), "Unit Gate Rhythm")).toBe("unit-end");
   });

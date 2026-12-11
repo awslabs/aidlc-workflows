@@ -271,8 +271,10 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   "lead-sign-off": {
     name: false,
     word: "on|off",
-    options: ["request-file", "person-words"],
-    usage: "unit lead-sign-off on|off [--request-file <file> | --person-words <text>]",
+    // The two word options are taken and left unread, so a script or an older step's line still runs: the row's
+    // words come only from the message --message names.
+    options: ["message", "request-file", "person-words"],
+    usage: "unit lead-sign-off on|off [--message <id>] [--request-file <file> | --person-words <text>]",
   },
   "merge-status": { name: true, options: [], usage: "unit merge-status <unit>" },
   merged: {

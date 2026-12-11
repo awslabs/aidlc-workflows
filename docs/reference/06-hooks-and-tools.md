@@ -1850,7 +1850,8 @@ agents: orchestrator `next`/`report`/`park`, mutating state verbs including
 `unpark`, the construction setters and the `unit` receipts, jump execution,
 workflow routing/configuration mutations, project reclassification, plugin
 selection and sync (a bare selection query stays open), upgrade, the team Unit
-commands that claim, publish, pin, gate, land, or release a Unit, Bolt and swarm
+commands that claim, publish, pin, gate, land, or release a Unit, the lead's
+sign-off setting (`unit lead-sign-off`), Bolt and swarm
 lifecycle and checkpoint decisions (swarm `check`, which runs the approved tests
 and records nothing, stays open to a worker and a reviewer), question, review, and pipeline-link
 receipts, learnings persistence, runtime fragment fork and merge, audit fork and
