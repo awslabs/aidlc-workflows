@@ -241,8 +241,8 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   "catch-up": { name: false, options: [], usage: "unit catch-up" },
   claim: {
     name: true,
-    options: ["team", "request-file", "rhythm"],
-    usage: "unit claim <unit> [--team <label> | --request-file <file>] [--rhythm per-stage|unit-end]",
+    options: ["team", "request-file", "rhythm", "message"],
+    usage: "unit claim <unit> [--team <label> | --request-file <file>] [--rhythm per-stage|unit-end] [--message <id>]",
   },
   "commit-record": {
     name: false,

@@ -1001,15 +1001,18 @@ function messageProof(
 export const RETIRED_CONFIG_KEYS: Record<string, (typeof CONFIG_KEYS)[number]> = { "change-control": "guard-policy" };
 
 // The key under which `settingTheirs` reads a Unit setting the person typed
-// whole as its own command (`/aidlc unit lead-sign-off off`), its value the
-// Unit tool's words as the dispatcher routes them.
+// whole as its own command (`/aidlc unit lead-sign-off off`, or the claim
+// `/aidlc --claim <unit> ...`), its value the Unit tool's words as the
+// dispatcher routes them.
 export const UNIT_COMMAND_SETTING = "unit-command";
 
 // The same setting typed as this engine's own setter command carries none of
 // `next`'s flags for the message record to hold, so the dispatcher that owns
 // the command's shape is asked what their line named: `config set <key> <value>
 // [--key value]` is the setter's own `--key value` arguments, and a Unit
-// command (UNIT_COMMAND_SETTING) is the Unit tool's words, exactly. Any other
+// command (UNIT_COMMAND_SETTING) is the Unit tool's words, exactly: the
+// dispatcher hands `--claim` to the utility's `claim`, which hands the same
+// words on to the Unit tool's claim. Any other
 // line, and any line the dispatcher will not resolve, names nothing: where a
 // setting only reads whose it is, that costs the person nothing; where their
 // own command is their word for a lowering, the setter's refusal says what to
@@ -1026,7 +1029,7 @@ function setterCommandNames(text: string, key: string, value: string): boolean {
     const action = resolveAction(splitKiroCommandArgs(words));
     const args = action.args ?? [];
     if (action.type !== "delegate") return false;
-    if (key === UNIT_COMMAND_SETTING) return action.tool === "aidlc-unit.ts" && args.join(" ") === value;
+    if (key === UNIT_COMMAND_SETTING) return (action.tool === "aidlc-unit.ts" || (action.tool === "aidlc-utility.ts" && args[0] === "claim")) && args.join(" ") === value;
     if (action.tool !== "aidlc-utility.ts" || args[0] !== "config-change") return false;
     // A retired spelling names the setting it was renamed to, as the setter reads it.
     return args.some((arg, index) => {
