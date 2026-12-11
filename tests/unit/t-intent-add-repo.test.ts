@@ -35,6 +35,8 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { reposCommitOffer } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { extMarkerAddress } from "../harness/git-ext-marker.ts";
+import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
 
 const UTIL = join(AIDLC_SRC, "tools", "aidlc-utility.ts");
 const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
@@ -684,6 +686,70 @@ describe("intent add-repo clones a repo that is not here yet", () => {
     const r = utility(["intent", "add-repo", "payments"]);
     expect(r.rc).not.toBe(0);
     expect(r.out).toContain(`To clone it yourself, run git clone --branch release -- "${missing}" "${join(proj, "payments")}", then add it again.`);
+  });
+
+  // cmd.exe reads & | < > ^ inside double quotes as they are, as PowerShell,
+  // bash and zsh do, and the pasted line runs git itself.
+  test("a failed clone of an address with an & in a folder name prints it in double quotes, which every shell reads whole", () => {
+    const missing = join(gitHome, "R&D", "payments.git");
+    const r = utility(["intent", "add-repo", "payments", "--url", missing]);
+    expect(r.rc).not.toBe(0);
+    expect(r.out).toContain(`To clone it yourself, run git clone -- "${missing}" "${join(proj, "payments")}", then add it again.`);
+  });
+
+  // The words a shell makes of the command to run by hand: bash (Git Bash on
+  // Windows) sets them as its arguments and prints them, and PowerShell, on
+  // Windows, hands them to a script of the case's own in place of git, which
+  // prints the words it got. Nothing runs the line. The address holds a space
+  // and a variable's name, which nothing may expand.
+  test.skipIf(gitBashSkipReason() !== null)("the command to clone by hand reaches git as its words in bash and PowerShell, an address with a $ and a space in it", () => {
+    const missing = join(gitHome, "no where $AIDLC_UNSET_NAME", "payments.git");
+    const r = utility(["intent", "add-repo", "payments", "--url", missing]);
+    expect(r.rc).not.toBe(0);
+    const command = /To clone it yourself, run git (clone .*), then add it again\./.exec(r.out)?.[1];
+    expect(command, r.out).toBeDefined();
+    const words = ["clone", "--", missing, join(proj, "payments")];
+    const bash = spawnSync(process.platform === "win32" ? gitBashPath() : "bash", ["-c", `set -- ${command}; printf '%s\\0' "$@"`], { encoding: "utf-8" });
+    expect(bash.stdout.split("\0").slice(0, -1), command).toEqual(words);
+    if (process.platform === "win32") {
+      const echo = join(mkdtempSync(join(gitHome, "echo-")), "words.ts");
+      writeFileSync(echo, "console.log(JSON.stringify(process.argv.slice(2)));\n");
+      const powershell = spawnSync("powershell", ["-NoProfile", "-Command", `& '${process.execPath}' '${echo}' ${command}`], { encoding: "utf-8" });
+      expect(JSON.parse(powershell.stdout.trim() || "null"), command).toEqual(words);
+    }
+  });
+
+  // git's ext transport runs the command its address names: GIT_ALLOW_PROTOCOL
+  // naming ext, or the person's own protocol.ext.allow with no
+  // GIT_ALLOW_PROTOCOL, never lets the clone run it.
+  test.each([
+    ["GIT_ALLOW_PROTOCOL naming ext", { GIT_ALLOW_PROTOCOL: "file:ext" }],
+    ["the person's own protocol.ext.allow", { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.ext.allow", GIT_CONFIG_VALUE_0: "always" }],
+  ])("a repo repos.json lists at an address git would run a command for is not cloned, with %s, and the command never runs", (_allows, env) => {
+    const ext = extMarkerAddress(mkdtempSync(join(gitHome, "ext-")));
+    const raw = `${JSON.stringify({ repos: [{ name: "app-a" }, { name: "payments", url: ext.address }] })}\n`;
+    writeFileSync(join(proj, "repos.json"), raw);
+    // The runner's own GIT_ALLOW_PROTOCOL would refuse ext before the person's setting is read.
+    const runners = process.env.GIT_ALLOW_PROTOCOL;
+    if (!("GIT_ALLOW_PROTOCOL" in env)) delete process.env.GIT_ALLOW_PROTOCOL;
+    let r: { rc: number; out: string };
+    try {
+      r = utility(["intent", "add-repo", "payments"], env);
+    } finally {
+      if (runners === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+      else process.env.GIT_ALLOW_PROTOCOL = runners;
+    }
+    expect(r.rc).not.toBe(0);
+    expect(existsSync(ext.marker), r.out).toBe(false);
+    expect(r.out).toContain("Could not clone payments from ext::");
+    expect(r.out).toContain("transport 'ext' not allowed");
+    // The command git just refused is not handed to the person to run by hand.
+    expect(r.out).toContain("Nothing was changed.");
+    expect(r.out).not.toContain("To clone it yourself");
+    expect(repos()).toEqual(["app-a"]);
+    expect(readFileSync(join(proj, "repos.json"), "utf-8")).toBe(raw);
+    expect(existsSync(join(proj, "payments"))).toBe(false);
+    expect(stagingLeft()).toEqual([]);
   });
 
   test("no repos.json and no --url: one line says what to give, and nothing changes", () => {

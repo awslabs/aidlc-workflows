@@ -862,7 +862,6 @@ import {
   resolveHarnessPath,
   resolveHarnessRoot,
   runtimeHarnessName,
-  shellSingleQuote,
   workspaceSyncInvocation,
   typedHarnessName,
   workspaceEngineFile,
@@ -10359,14 +10358,16 @@ function leadAddressStep(projectDir: string, address: string, options: { theirWo
     if ((looked.movedAtAddress ?? []).length > 0) return lineEndingTurn(looked.movedAtAddress!.join(" "));
     const unreadable = looked.unreadableAtAddress ?? [];
     const gone = looked.goneAtAddress ?? [];
-    if (unreadable.length > 0) return lineEndingTurn([...new Set(unreadable)].map(planUnreadableLine).join(" "));
+    if (unreadable.length > 0) return lineEndingTurn([...new Set(unreadable)].join(" "));
     if (looked.readAtAddress === 0 && gone.length > 0) return lineEndingTurn(gone.map(planGoneLine).join(" "));
     const nothing = nothingToTakeLine(looked.passed.filter((entry) => sameGitAddress(entry.address, address)));
     if (nothing !== null) return lineEndingTurn(nothing);
     return looked.readAtAddress === 0 ? lineEndingTurn(`${maskUserinfo(address)} has no plan shared in it yet.`) : null;
   }
   const offer = takeOfferOf(looked);
-  return options.theirWords === true ? offerOnTheirWords(projectDir, offer, `next --lead-address ${shellSingleQuote(address)}`, address) : offer;
+  return options.theirWords === true
+    ? offerOnTheirWords(projectDir, offer, `next --lead-address ${quoteCommandArgument(address, undefined, "always")}`, address)
+    : offer;
 }
 
 // The person asked what they can take with no address (--units): the Units of
@@ -10676,7 +10677,7 @@ type LookedHome = {
 // What a look read beyond the plans it offers: the repositories the person's
 // ask read and could not read (for the ask when none holds a plan), the plans
 // at the address said that are gone from there or do not read, and the plans of
-// work here whose copy does not read.
+// work here whose copy does not read (each of those two as its line to say).
 type LookedBeyond = {
   read?: string[]; unread?: Array<{ name: string; said: string | null }>;
   goneAtAddress?: PlanJson[]; unreadableAtAddress?: string[]; unreadable: string[];
@@ -10801,7 +10802,8 @@ function plansLooked(projectDir: string, now: boolean, asked?: { address?: strin
       const there = found.plans.filter((read) => sameGitAddress(read.kind === "read" ? read.plan.place.address : read.place.address, asked.address!));
       readAtAddress = there.length;
       beyond.goneAtAddress = found.saidGone ?? [];
-      beyond.unreadableAtAddress = there.flatMap((read) => (read.kind === "unreadable" ? [read.place.repo] : []));
+      beyond.unreadableAtAddress = there.flatMap((read) =>
+        (read.kind === "unreadable" ? [planUnreadableLine(read.place.repo, textAt(projectDir, read.place.copy, "plan.json"))] : []));
       if (there.some((read) => read.kind === "read")) keepSaidPlan(projectDir, asked.address);
     }
     for (const { from, built: told, held, follow } of found.moved) {
@@ -10886,7 +10888,8 @@ function plansLooked(projectDir: string, now: boolean, asked?: { address?: strin
     }
     const others = unread.filter((entry) => !atPlan(entry));
     if (others.length > 0) beyond.recordsUnreached.push({ repos: [...new Set(others.map((entry) => entry.repo))], said: others[0].said });
-    if (read.kind === "unreadable" && onDisk === null && textAt(projectDir, place.copy, "plan.json") !== null) beyond.unreadable.push(place.repo);
+    const text = read.kind === "unreadable" && onDisk === null ? textAt(projectDir, place.copy, "plan.json") : null;
+    if (text !== null) beyond.unreadable.push(planUnreadableLine(place.repo, text));
     if (read.kind !== "read") continue;
     const plan = read.plan.plan;
     homes.push({
@@ -10974,7 +10977,7 @@ function unitTakeLook(
   const waits = { units: new Set<string>(), sets: [] as WaitSet[], early: [] as string[][] };
   const looked = plansLooked(projectDir, now, asked);
   // A build's plan that does not read, or whose repository did not answer: said once, and the rest offered.
-  for (const repo of new Set(looked.unreadable)) sayWithStepOnce(projectDir, planUnreadableLine(repo));
+  for (const line of new Set(looked.unreadable)) sayWithStepOnce(projectDir, line);
   for (const line of looked.moved) sayWithStepOnce(projectDir, line);
   for (const { plan, built } of looked.gone) {
     sayWithStepOnce(projectDir, built

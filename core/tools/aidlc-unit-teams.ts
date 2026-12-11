@@ -472,7 +472,11 @@ export interface PlanPointer {
 }
 
 // `moved`: the text is a moved plan's pointer (plan is null then).
-export function planJsonOf(text: string): { format: number; plan: PlanJson | null; moved?: PlanPointer } {
+// `refusedLeftOut`: a plan an older AI-DLC wrote with an address its readers
+// now refuse is read with each listed one left out and its own repository's as
+// it is, so the lead's own write carries the lead's decisions, and the line
+// for such a plan can say which address it was (planRefusedAddress).
+export function planJsonOf(text: string, options: { refusedLeftOut?: true } = {}): { format: number; plan: PlanJson | null; moved?: PlanPointer } {
   let read: unknown;
   try {
     read = JSON.parse(text);
@@ -480,11 +484,16 @@ export function planJsonOf(text: string): { format: number; plan: PlanJson | nul
     return { format: 0, plan: null };
   }
   const value = read as Record<string, unknown> | null;
+  const tolerant = options.refusedLeftOut === true;
+  if (tolerant && value !== null && Array.isArray(value.repos)) {
+    value.repos = value.repos.map((repo) =>
+      isObject(repo) && isString(repo.address) && !isAddress(repo.address) ? { ...repo, address: null } : repo);
+  }
   const format = typeof value?.format === "number" && Number.isInteger(value.format) ? value.format : 0;
-  if (format >= 1 && format <= PLAN_FORMAT && value !== null && pointerShaped(value)) {
+  if (format >= 1 && format <= PLAN_FORMAT && value !== null && pointerShaped(value, tolerant)) {
     return { format, plan: null, moved: value as unknown as PlanPointer };
   }
-  if (!(format >= 1 && format <= PLAN_FORMAT && value !== null && planShaped(value))) return { format, plan: null };
+  if (!(format >= 1 && format <= PLAN_FORMAT && value !== null && planShaped(value, tolerant))) return { format, plan: null };
   const plan = value as PlanJson;
   // An amendment's text is written at its input in a build: kept only for one
   // of this plan's own inputs, by its full object id.
@@ -496,6 +505,28 @@ export function planJsonOf(text: string): { format: number; plan: PlanJson | nul
     }
   }
   return { format, plan };
+}
+
+// Why a plan's text reads as no plan, where the one reason is an address with
+// a quote mark in it, which an older AI-DLC wrote: whose it is (the plan's own
+// repository, a listed one, or where a moved plan's note points), the address
+// and the mark. Null for a plan that reads, or one that does not for any other reason.
+export function planRefusedAddress(text: string | null):
+  { whose: "own" | "listed" | "moved"; repo: string; address: string; mark: string } | null {
+  if (text === null) return null;
+  const strict = planJsonOf(text);
+  if (strict.plan !== null || strict.moved !== undefined) return null;
+  const read = planJsonOf(text, { refusedLeftOut: true });
+  const marked = (whose: "own" | "listed" | "moved", repo: string, address: string) => {
+    const mark = quoteMarkIn(address);
+    return mark === null ? null : { whose, repo, address, mark };
+  };
+  if (read.moved !== undefined) return marked("moved", read.moved.moved_to.name, read.moved.moved_to.address);
+  if (read.plan === null) return null;
+  if (!isAddress(read.plan.plan_repo.address)) return marked("own", read.plan.plan_repo.name, read.plan.plan_repo.address);
+  const listed = (JSON.parse(text) as { repos: Array<{ name: string; address: unknown }> }).repos
+    .find((repo) => isLine(repo.address) && quoteMarkIn(repo.address) !== null);
+  return listed === undefined ? null : marked("listed", listed.name, listed.address as string);
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
@@ -521,7 +552,17 @@ export const isRecordName = (value: unknown): value is string => isLine(value) &
 const isRepo = (value: unknown): value is string => isString(value) && isValidRepoName(value);
 const isUnit = (value: unknown): value is string => isString(value) && validateUnitName(value) === null;
 const isStage = (value: unknown): value is string => isString(value) && /^[a-z0-9][a-z0-9-]*$/.test(value);
-const isAddress = (value: unknown): value is string => isLine(value) && value !== "" && !value.startsWith("-");
+// A repository's address as a plan or a record gives it: one line git would not
+// read as an option, with no quote mark, which would end the quotes of a
+// command printed with it in one shell or another (PowerShell reads the
+// typographic ones as quotes). A local path's backslashes, colons and spaces stay.
+export const isAddress = (value: unknown): value is string =>
+  isLine(value) && value !== "" && !value.startsWith("-") && quoteMarkIn(value) === null;
+
+// The first quote mark an address holds, as isAddress reads one, or null.
+export function quoteMarkIn(address: string): string | null {
+  return /['"`\u{2018}-\u{201f}]/u.exec(address)?.[0] ?? null;
+}
 const isOid = (value: unknown): boolean => isString(value) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
 
 // The lead's word on a Unit as UnitWord holds it: each field
@@ -556,19 +597,20 @@ const isWork = (work: unknown): boolean =>
   isObject(work) && isLine(work.id) && isLine(work.label) && isString(work.space) && SPACE_NAME_REGEX.test(work.space);
 
 // Exactly a pointer's three keys, so no plan reads as one and no pointer as a plan.
-function pointerShaped(value: Record<string, unknown>): boolean {
+// `refusedTaken`: an address its readers refuse is taken as it is.
+function pointerShaped(value: Record<string, unknown>, refusedTaken = false): boolean {
   const to = value.moved_to;
   return Object.keys(value).sort().join(",") === "format,moved_to,work" && isWork(value.work) &&
-    isObject(to) && Object.keys(to).sort().join(",") === "address,name" && isRepo(to.name) &&
-    isAddress(to.address) && withoutCredentials(to.address) === to.address;
+    isObject(to) && Object.keys(to).sort().join(",") === "address,name" && isRepo(to.name) && isString(to.address) &&
+    (refusedTaken ? isLine(to.address) && to.address !== "" : isAddress(to.address)) && withoutCredentials(to.address) === to.address;
 }
 
-function planShaped(plan: Record<string, unknown>): boolean {
+function planShaped(plan: Record<string, unknown>, refusedTaken = false): boolean {
   const work = plan.work;
   const home = plan.plan_repo;
   return Number.isInteger(plan.version) &&
     isWork(work) &&
-    isObject(home) && isRepo(home.name) && isAddress(home.address) &&
+    isObject(home) && isRepo(home.name) && (refusedTaken ? isLine(home.address) && home.address !== "" : isAddress(home.address)) &&
     Array.isArray(plan.repos) && plan.repos.every((repo) => isObject(repo) && isRepo(repo.name) &&
       (repo.address === null || isAddress(repo.address)) && (repo.branch === null || isPlainBranch(repo.branch))) &&
     Array.isArray(plan.units) && plan.units.every((unit) => isObject(unit) && isUnit(unit.name) &&

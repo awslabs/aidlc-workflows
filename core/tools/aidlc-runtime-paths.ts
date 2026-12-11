@@ -548,32 +548,40 @@ const POWERSHELL_SINGLE_QUOTE = /['\u2018-\u201b]/;
 // expand, else single-quoted so no shell substitutes into it. It stays one
 // line of plain text: a control character is shown as "?", never emitted.
 // "windows" is the agent's shell on Windows, which may be PowerShell or Git Bash
-// (Claude Code's).
+// (Claude Code's). `form` "always" never leaves it bare: an address in a
+// command the agent runs, whose "@" a shell other than POSIX may split or
+// refuse bare (AI-DLC's opencode plugin refuses it under PowerShell and
+// cmd.exe). "pasted" is for a line a person pastes into a terminal we do not
+// know, cmd.exe as likely as any: in double quotes where every shell reads it
+// alike inside them, else as "always".
 export function quoteCommandArgument(
   value: string,
   shell: "posix" | "powershell" | "windows" = process.platform === "win32" ? "windows" : "posix",
+  form: "plain" | "always" | "pasted" = "plain",
 ): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: replacing them is the point
   value = value.replace(/[\u0000-\u001f\u007f]/g, "?");
+  // Inside double quotes Git Bash reads a backslash as itself, as PowerShell
+  // and cmd.exe do, unless another backslash or the closing quote follows it,
+  // so a Windows path's own backslashes pass.
+  const backslashesPass = !/\\(?:\\|$)/.test(value);
+  const alikeInDoubleQuotes = backslashesPass && readsAlikeInDoubleQuotes(value.replaceAll("\\", ""));
+  // A pasted line runs its program itself, never a .cmd that PowerShell hands
+  // the word on to, so cmd.exe's & | < > ^ inside the double quotes are read
+  // as they are there, as in every other shell.
+  if (form === "pasted" && backslashesPass && readsAlikeInDoubleQuotes(value.replaceAll("\\", "").replace(/[&|<>^]/g, ""))) return `"${value}"`;
   // PowerShell reads a bare word that starts with "@" as splatting a variable.
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value) && !(shell !== "posix" && value.startsWith("@"))) return value;
+  if (form === "plain" && /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) && !(shell !== "posix" && value.startsWith("@"))) return value;
   // The two shells quote an apostrophe differently, so it is double-quoted
-  // when both read that alike. Inside double quotes Git Bash reads a backslash
-  // as itself, as PowerShell does, unless another backslash or the closing
-  // quote follows it, so a Windows path's own backslashes pass.
-  if (
-    shell === "windows" && POWERSHELL_SINGLE_QUOTE.test(value) && !/\\(?:\\|$)/.test(value) &&
-    readsAlikeInDoubleQuotes(value.replaceAll("\\", ""))
-  ) return `"${value}"`;
+  // when both read that alike.
+  if (shell === "windows" && POWERSHELL_SINGLE_QUOTE.test(value) && alikeInDoubleQuotes) return `"${value}"`;
   return shell !== "posix"
     ? `'${value.replaceAll(new RegExp(POWERSHELL_SINGLE_QUOTE.source, "g"), "$&$&")}'`
     : shellSingleQuote(value);
 }
 
-// One argument always in POSIX single quotes, whatever it holds: for a value
-// a shell other than POSIX may split or refuse bare (an address's @ under
-// cmd.exe or PowerShell), so each harness's skill has a quote to turn into
-// its own form.
+// One argument always in POSIX single quotes, whatever it holds:
+// quoteCommandArgument's POSIX form, and a word of a POSIX shell script.
 export function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }

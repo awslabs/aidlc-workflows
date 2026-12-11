@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoCopyKey } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import { AIDLC_SRC, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
+import { extMarkerAddress } from "../harness/git-ext-marker.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { asLeadsOwnCheckout } from "../harness/team-unit-merge.ts";
 import {
@@ -868,6 +869,38 @@ describe("followPlan reads where a moved plan is now, and only the plan itself",
     }
   });
 
+  // git's ext transport runs the command its address names. The look runs in
+  // this process, so the person's git setup is this process's env for the call.
+  test("a note pointing at an address git would run a command for is never followed into it, whatever the person's git allows", async () => {
+    const allows: Array<Record<string, string | undefined>> = [
+      { GIT_ALLOW_PROTOCOL: "file:ext" },
+      { GIT_ALLOW_PROTOCOL: undefined, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.ext.allow", GIT_CONFIG_VALUE_0: "always" },
+    ];
+    for (const allowed of allows) {
+      const home = makePlanHome();
+      const ext = extMarkerAddress(tempDir("ext-marker"));
+      pointerTo(home, home.hosts["checkout-api"], "billing", ext.address);
+      const { follow } = await lookedAtOld(home);
+      const before = Object.fromEntries(Object.keys(allowed).map((name) => [name, process.env[name]]));
+      const set = (vars: Record<string, string | undefined>): void => {
+        for (const [name, value] of Object.entries(vars)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      };
+      set(allowed);
+      let unread: Record<string, unknown>;
+      try {
+        unread = await follow(true);
+      } finally {
+        set(before);
+      }
+      expect(existsSync(ext.marker), JSON.stringify(allowed)).toBe(false);
+      expect(unread).toMatchObject({ kind: "unread", repo: "billing" });
+      expect(String(unread.said)).toContain("transport 'ext' not allowed");
+    }
+  });
+
   test("where it points does not hold it: a pointer back and a plan naming another repository hold something else; no plan there holds nothing", async () => {
     const back = makePlanHome();
     movePlan(back, "billing");
@@ -932,6 +965,45 @@ describe("followPlan reads where a moved plan is now, and only the plan itself",
       expect(t.lookAt(pay, home.hosts["checkout-api"], [planRefOf(home.id8)]).ok).toBe(true);
       expect(t.planAtCopy(pay, copyName(home.hosts["checkout-api"], home.id8)).kind).toBe("unreadable");
     }
+  });
+});
+
+// The person's git setup for a call that runs in this process: `vars` in this
+// process's env for that call, the env put back after it.
+async function underProcessEnv<T>(vars: Record<string, string | undefined>, work: () => T | Promise<T>): Promise<T> {
+  const before = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
+  const set = (values: Record<string, string | undefined>): void => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  set(vars);
+  try {
+    return await work();
+  } finally {
+    set(before);
+  }
+}
+
+describe("an address from a plan or a record that git would run a command for is never run", () => {
+  test("the claims fetch and the plan's look at a Home Location that is such an address", async () => {
+    const home = makePlanHome();
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    const ext = extMarkerAddress(tempDir("ext-marker"));
+    const t = await tools();
+    await underProcessEnv({ GIT_ALLOW_PROTOCOL: "file:ext" }, () => t.refreshHomeClaims(pay, { home: { id8: home.id8, location: ext.address }, now: true }));
+    expect(existsSync(ext.marker)).toBe(false);
+  });
+
+  test("the plan's main asked of the plan's address, where no remote of the clone is at it", async () => {
+    const home = makePlanHome();
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    const ext = extMarkerAddress(tempDir("ext-marker"));
+    const t = await tools();
+    const main = await underProcessEnv({ GIT_ALLOW_PROTOCOL: "file:ext" }, () => t.remoteMainOf(join(pay, "billing"), ext.address));
+    expect(existsSync(ext.marker)).toBe(false);
+    expect(main).toBe("main");
   });
 });
 
@@ -1712,7 +1784,8 @@ describe("a teammate's clone made before the planner's record reached the branch
       const message = String(step.message);
       expect(message).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
       const here = /If they only ask what is here, run `([^`]+)` with nothing after it/.exec(message)?.[1];
-      expect(here, message).toContain(" next --lead-address ");
+      // The address always quoted (a test folder holds no apostrophe, so one form on every platform).
+      expect(here, message).toEndWith(` next --lead-address '${home.remote}'`);
       const offer = next(pay, personsChat("pay-chat"), ["--lead-address", home.remote]);
       expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
     });
