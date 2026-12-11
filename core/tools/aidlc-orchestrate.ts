@@ -2542,12 +2542,14 @@ function prepareEmission(directive: Directive): PreparedEmission {
   transported = withPersonsWordsFirst(transported);
   // A question for the person goes out with its id on the record (aidlc-questions.ts).
   // The AI-DLC update question has none: the record it is about is one this build cannot read, or
-  // the project's files are a newer release's.
+  // the project's files are a newer release's. The delete question has one with no work selected
+  // too; askState stays null for it, so no open-question marker goes over another step.
   if (
-    transported.kind === "ask" && transported.question_id === undefined && askState !== null && engineProjectDir &&
+    transported.kind === "ask" && transported.question_id === undefined && engineProjectDir &&
+    (askState !== null || deleteAskOnSpaceRecord(engineProjectDir, transported)) &&
     transported.ask_type !== AI_DLC_UPDATE_ASK_TYPE
   ) {
-    const id = askQuestionId(engineProjectDir, transported, askState);
+    const id = askQuestionId(engineProjectDir, transported, askState ?? "");
     if (id !== null) transported.question_id = id;
   }
   const result = validateDirective(transported);
@@ -3732,16 +3734,29 @@ function askQuestionId(projectDir: string, ask: AskDirective, state: string): st
   }
 }
 
+// The delete question asked with no work selected at all (neither the step's
+// nor the project's default selection names any): its QUESTION_ASKED goes in
+// the space's own audit, the file the deletion's own row uses, so a message
+// sent before it is told from the person's reply (answersEngineAsk). Each
+// showing writes a row of its own: with no state its id is fresh every time.
+function deleteAskOnSpaceRecord(projectDir: string, step: { kind: string; ask_type?: string }): boolean {
+  return step.kind === "ask" && step.ask_type === "intent-delete" && recordDir(projectDir) === null;
+}
+
 // What the step asks, or shows again, goes on the record (aidlc-questions.ts):
 // an engine question's QUESTION_ASKED, or QUESTION_SHOWN in a chat that had not
 // seen it; the open gate, or a question the agent asked, shown again; and, for
 // the human-turn hook's stamp, the questions file of the stage handed out. The
-// code plan question is recorded where it is published. Record-only: never in
-// a probe, and a failure costs only the record.
+// code plan question is recorded where it is published. With no work selected,
+// only the delete question goes on the record (deleteAskOnSpaceRecord).
+// Record-only: never in a probe, and a failure costs only the record.
 function recordQuestionStep(prepared: PreparedEmission): void {
   const projectDir = prepared.projectDir ?? engineProjectDir;
-  if (!projectDir || isReadOnlyEngineProbe() || !existsSync(engineStateFilePath(projectDir))) return;
   const step = prepared.transported;
+  if (
+    !projectDir || isReadOnlyEngineProbe() ||
+    (!existsSync(engineStateFilePath(projectDir)) && !deleteAskOnSpaceRecord(projectDir, step))
+  ) return;
   const chat = engineSessionId ?? null;
   try {
     if (step.kind === "ask" && step.question_id !== undefined && step.ask_type !== PLAN_APPROVAL_ASK_TYPE) {

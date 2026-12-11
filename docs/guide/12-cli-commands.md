@@ -458,7 +458,9 @@ the revived intent with `/aidlc intent <name>` when you want to continue it.
 - If it stops part way, delete it again.
 - `delete` is a reserved name: no new piece of work or space can be named that.
 - The deletion is written in the space's own audit as `INTENT_DELETED`, which
-  is how unarchive puts it back.
+  is how unarchive puts it back. With no work open, the delete question is
+  noted there too each time it is shown, so that file can be there before
+  anything is deleted.
 
 ### `/aidlc intent add-repo <name>`: add a sibling repo to work already under way
 
