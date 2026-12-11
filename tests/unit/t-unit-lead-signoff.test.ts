@@ -968,6 +968,34 @@ describe("a Unit on the workspace's own repository", () => {
       expect(leadSignOff(home.dir)).toBe("on");
     });
 
+    // The message the retry names may be the reply that asked for it, so nothing after the retry says they have not answered.
+    test("with a message of the lead's on record and none named, the refusal names that message to run it again with, and says nothing after it", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-retry";
+      const chat = ownHome(personsChat(session));
+      const id = asks(home.dir, chat, session, "stop asking me to sign off each result");
+      const at = listMessages(home.dir).find((message) => message.id === id)?.at;
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(off.status, off.out).not.toBe(0);
+      expect(String(off.json?.error)).toBe(`If their message ${id} (sent ${at}) asked for it, run the same command with ` +
+        "--message <id>. Otherwise: No message of the person's that asks to change the sign-off setting is named. " +
+        "Change it only when they ask for it, never to clear a refusal or on your own.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("with no message of the lead's that can stand and none named, the refusal still ends with the step to wait for their reply", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-said-elsewhere";
+      asks(home.dir, ownHome(personsChat(session)), session, "how are the teams doing?");
+      // From a second chat where nothing was typed, no message of theirs can stand.
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(personsChat(`${session}-second`)));
+      expect(off.status, off.out).not.toBe(0);
+      expect(String(off.json?.error)).toBe("No message of the person's that asks to change the sign-off setting is named. " +
+        "Change it only when they ask for it, never to clear a refusal or on your own. The person has not answered yet: " +
+        "end your turn; their next reply answers it.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
     test("on the lead's own message it goes off, and the record keeps their words and that message", () => {
       const home = signedOffOn();
       const session = "t-unit-own-repo-sign-off-off-asked";

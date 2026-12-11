@@ -18802,7 +18802,7 @@ function leadSignOffSetting(args: string[], projectDir?: string): void {
     }
     const asked = settingAskedIn(pd, "the sign-off setting", flags.message, {
       lowers: true,
-      recovery: unattendedHumanPresenceHint(pd).trim(),
+      recovery: (hint) => unattendedHumanPresenceHint(pd, hint).trim(),
       theirs: () => settingTheirs(pd, chat, UNIT_COMMAND_SETTING, "lead-sign-off off") !== null,
       host: "turn the lead's sign-off off",
     });

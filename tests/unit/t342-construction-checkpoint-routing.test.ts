@@ -1196,6 +1196,30 @@ describe("t342 Construction checkpoint routing", () => {
     expect(auditBlockField(policySetRows(p)[0].block, "Person Reply")).toBe("A");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // Its own step is for when the person asks, never for a reply not given yet, so it ends the refusal either way.
+  test("with no message named, a Construction setting's refusal names their message when one can stand and ends with the step for when they ask, never a step to wait for their reply", () => {
+    const p = fixture();
+    const refusal = (): string => {
+      const refused = policyCli(p, "state", ["set-construction-checkpoints", "disabled"]);
+      expect(refused.status, `${refused.stdout}${refused.stderr}`).not.toBe(0);
+      return String(JSON.parse(refused.stderr.trim().split("\n").at(-1) ?? "{}").error);
+    };
+    const unasked = "No message of the person's that asks to change Construction Checkpoints is named. Change it only " +
+      "when they ask for it, never to clear a refusal or on your own. When the person asks for this Construction change, run ";
+    const step = " set-construction-checkpoints, set-construction-execution, or set-construction-iteration with the value " +
+      "they asked for and --message <id>, the id of the message they asked in, then say its notice line to them. Do not " +
+      "ask them to confirm it, and never change it on your own.";
+    const none = refusal();
+    expect(none).toStartWith(unasked);
+    expect(none).toEndWith(step);
+    const id = policyHuman(p, "turn checkpoints off");
+    const named = refusal();
+    expect(named).toStartWith(`If their message ${id} (sent ${readMessage(p, id)?.at}) asked for it, run the same command ` +
+      `with --message <id>. Otherwise: ${unasked}`);
+    expect(named).toEndWith(step);
+    expect(named).not.toContain("The person has not answered yet");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("the person's own request changes a Construction setting at once, with their words and one line", () => {
     const p = fixture();
     const id = policyHuman(p, "from here on, turn checkpoints off");
