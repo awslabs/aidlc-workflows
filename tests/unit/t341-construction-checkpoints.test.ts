@@ -924,6 +924,30 @@ describe("t341 verification command consent", () => {
     expect(fs.existsSync(marker2)).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("a command with dollar signs replaces an earlier command byte for byte", () => {
+    const dir = project();
+    const stateFile = seededStateFile(dir);
+    // An earlier command is on record, so the setter replaces the line instead of adding it.
+    const earlier = "- **Construction Verification Command**: exit 0";
+    writeFileSync(stateFile, readFileSync(stateFile, "utf-8").replace("- **Unit Ownership**: solo", `- **Unit Ownership**: solo\n${earlier}`));
+    expect(readFileSync(stateFile, "utf-8")).toContain(earlier);
+    const command = "printf '%s' \"$1\" \"$&\" \"$`\" \"$'\" $$ $(true)";
+    writeFileSync(join(seededRecordDir(dir), "verification-command.txt"), `${command}\n`);
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command-file", "verification-command.txt", "--session", "t341-dollar-command"];
+    const decided = cli(dir, "log", ["decision", ...identity, "--decision", "Use this command?", "--options", "Approve,Request Changes"]);
+    expect(decided.code, decided.out).toBe(0);
+    submitCommandChoice(dir, "t341-dollar-command", "Approve");
+    const answered = cli(dir, "log", ["answer", ...identity, "--details", "Approve"]);
+    expect(answered.code, answered.out).toBe(0);
+
+    const recorded = cli(dir, "state", ["set-construction-verification-command", "--command-file", "verification-command.txt"]);
+    expect(recorded.code, recorded.out).toBe(0);
+
+    const authorization = authorizedVerificationCommand(dir, readFileSync(stateFile, "utf-8"))!;
+    expect(authorization.command).toBe(command);
+    expect(authorization.sha256).toBe(createHash("sha256").update(command).digest("hex"));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a trailing file newline has the same authorization as a direct command", () => {
     const dir = project();
     writeFileSync(join(seededRecordDir(dir), "verification-command.txt"), "bun test\n");

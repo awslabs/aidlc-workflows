@@ -3147,13 +3147,14 @@ export function isTeamUnitOwnership(stateContent: string | null): boolean {
 export function setField(content: string, field: string, value: string): string {
   // [ \t]* instead of \s* so an empty value doesn't let the regex eat the
   // following line. .* with the m flag does not cross lines on its own, but
-  // \s* preceding it would consume the trailing \n.
+  // \s* preceding it would consume the trailing \n. The replacement is a
+  // function so a `$1`, `$&` or `$'` in the value is written as typed.
   const regex = new RegExp(
     `^(- \\*\\*${escapeRegex(field)}\\*\\*:)[ \\t]*.*$`,
     "m"
   );
   if (regex.test(content)) {
-    return content.replace(regex, `$1 ${value}`);
+    return content.replace(regex, (_line, label: string) => `${label} ${value}`);
   }
   return content;
 }

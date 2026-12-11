@@ -31078,7 +31078,7 @@ export function setFieldStrict(content: string, field: string, value: string): s
       `Field not found in state file: "${field}". Cannot update - refusing to silently no-op.`
     );
   }
-  return content.replace(regex, `$1 ${value}`);
+  return setField(content, field, value);
 }
 
 // setPhaseProgress: flip one `- **<Phase>**: <status>` row in the state
@@ -31113,7 +31113,7 @@ export function setOrInsertField(
     "m"
   );
   if (regex.test(content)) {
-    return content.replace(regex, `$1 ${value}`);
+    return setField(content, field, value);
   }
   return appendUnderHeading(content, heading, `- **${field}**: ${value}\n`);
 }
