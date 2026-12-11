@@ -1,6 +1,13 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
-import { hasStoredMessages, proveMessage, requestMessageLead, requestMessageStep, type StoredMessage } from "./aidlc-message-store.ts";
+import {
+  answersEngineAsk,
+  hasStoredMessages,
+  proveMessage,
+  requestMessageLead,
+  requestMessageStep,
+  type StoredMessage,
+} from "./aidlc-message-store.ts";
 import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -10982,26 +10989,31 @@ function forgetWorkRuntime(pd: string, space: string, dirName: string, uuid: str
 // command with no sign of an agent's host on it (carriesAgentHostSign: their
 // own terminal, cron, CI, a script), as the documented --yes; their own typed
 // `/aidlc intent delete <this work> --yes` as this chat's latest line; or the
-// message the agent named (--message), as proveMessage's request form proves
-// it. Otherwise nothing is deleted, and one line says why to whoever reads it
-// (notTheirsLine), then for the agent the messages of theirs it can name, so a
-// person reads their own line before any id: in a terminal an AI tool runs, or
-// a shell with its mark, a person's own line cannot be told from the agent's.
-// It reads ids, times and the structure of a typed line, never what their
-// words mean, and a message proves a message of theirs that still stands, not
-// that they saw this question.
+// message the agent named (--message) as their answer to the question shown
+// for this work as it stands: the command carries that question's token
+// (`--expect-shown`), proveMessage's request form proves the message, and it
+// came after the question was shown (answersEngineAsk), so an earlier request
+// of theirs never stands in for it where the record can tell. Otherwise
+// nothing is deleted, and one line says why to whoever reads it
+// (notTheirsLine), then, on the question's own command, for the agent the
+// messages of theirs it can name, so a person reads their own line before any
+// id: in a terminal an AI tool runs, or a shell with its mark, a person's own
+// line cannot be told from the agent's. It reads ids, times, the record's
+// order and the structure of a typed line, never what their words mean.
 function personsYesRefusal(
   pd: string, sessionId: string | null, target: string, found: DeleteTarget, flags: Record<string, string>, look: DeleteLook,
 ): string | null {
   if (!carriesAgentHostSign()) return null;
   const message = flags.message;
   if (flags.yes === "true" && sessionId !== null && typedTheirYes(pd, sessionId, target, found)) return null;
+  const asked = flags["expect-shown"] === shownToken(look);
   if (message !== undefined) {
     const proof = proveMessage(pd, message, "request", { request: true });
-    return "refusal" in proof ? proof.refusal : null;
+    if ("refusal" in proof) return proof.refusal;
+    if (asked && answersEngineAsk(pd, readAuditShardEvents(pd), proof.message, "intent-delete")) return null;
   }
   const line = notTheirsLine(look);
-  const lead = requestMessageLead(pd);
+  const lead = asked ? requestMessageLead(pd, "intent-delete") : null;
   return lead === null ? line : `${line} ${lead}`;
 }
 

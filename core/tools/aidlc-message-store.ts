@@ -25,6 +25,7 @@ import {
   rowsAfterMark,
   mainCheckoutHeldByTeam,
   MESSAGE_SPENDING_EVENTS,
+  ownShardRows,
   type PersonsWords,
   personsWordsText,
   promptHookRanRecently,
@@ -44,6 +45,7 @@ import {
   writeRecordFileNoFollow,
 } from "./aidlc-lib.ts";
 import { stateShowsCompletion } from "./aidlc-doctor-bundle.ts";
+import { QUESTION_ASKED, QUESTION_SHOWN, QUESTION_TYPE_FIELD } from "./aidlc-questions.ts";
 
 export { MESSAGE_SPENDING_EVENTS, type PersonsWords };
 
@@ -54,7 +56,7 @@ export { MESSAGE_SPENDING_EVENTS, type PersonsWords };
 // typed `/aidlc` line, and the words after them. Nothing is applied here: the
 // agent reads the line and runs the setter the engine names. Which question a
 // message answers is never written here: the conductor says that when it
-// records a decision, and the engine then proves only that a message of the
+// records a decision, and the engine then proves that a message of the
 // person's stands behind it.
 //
 // Each record is its own file in the gitignored session directory
@@ -461,8 +463,29 @@ export function chatsSince(rows: readonly AuditShardEvent[], pd: string, spentAt
 }
 
 // What a request is for, as the messages that can stand behind it go: any
-// request, a setting, or turning plan approval off (planApprovalOffStands).
-export type RequestKind = "any" | "setting" | "plan-approval-off";
+// request, a setting, turning plan approval off (planApprovalOffStands), or
+// the yes to a delete, which only their answer to its question gives
+// (answersEngineAsk).
+export type RequestKind = "any" | "setting" | "plan-approval-off" | "intent-delete";
+
+// Whether the person's message can be their answer to the engine question of
+// `askType`: it came after the row that last asked or showed that question.
+// Its turn's place in the turn's own shard says so (this clone's own order, as
+// rowsAfterMark reads the plan question's), so a teammate's clock never moves
+// it. With no turn of the message's (the work it came on finished, or its chat
+// had not joined the work), its own time against this clone's rows, a later
+// second. With no row of that question either (no work open in the chat, or
+// the row was not written), it cannot tell, and the message answers as its
+// proof alone says. Ids, times and the engine's own rows, never words.
+export function answersEngineAsk(
+  pd: string, rows: readonly AuditShardEvent[], message: Pick<StoredMessage, "id" | "at">, askType: string,
+): boolean {
+  const asks = (row: AuditShardEvent): boolean =>
+    (row.event === QUESTION_ASKED || row.event === QUESTION_SHOWN) && auditBlockField(row.block, QUESTION_TYPE_FIELD) === askType;
+  const turn = rows.find((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
+  if (turn === undefined) return ownShardRows(pd).mine.filter(asks).every((row) => row.timestamp < message.at);
+  return rows.filter((row) => row.shardIndex === turn.shardIndex && asks(row)).every((row) => row.pos < turn.pos);
+}
 
 // Which rows came since the waiting code plan question was shown, by their
 // place on this clone's record after the question's own mark (the one its
@@ -539,7 +562,9 @@ export function planApprovalOffWaitsStep(messageId?: string): string {
 // that already gave an approval or a decision; for turning plan approval off,
 // only what can stand for it (planApprovalOffStands). Any other request still
 // is offered such a message (going back to the plan their approval was for).
-// With `after`, only a message whose turn comes after that point is offered.
+// For the yes to a delete, only what can be their answer to its question
+// (answersEngineAsk). With `after`, only a message whose turn comes after that
+// point is offered.
 export function requestMessages(
   pd: string, kind: RequestKind = "any", after?: (row: AuditShardEvent) => boolean,
 ): Array<{ id: string; at: string }> {
@@ -554,9 +579,11 @@ export function requestMessages(
       sent === null || sent.has(message.id) || spentAt === null || message.at >= spentAt;
     const planApprovalOff = kind === "plan-approval-off";
     const sentAfter = after === undefined ? null : messagesSince(rows, after);
+    const proves = kind === "any" || kind === "intent-delete" ? "request" : "setting";
     return listMessages(pd)
       .filter((message) => message.session === chat && offered(message) && (sentAfter === null || sentAfter.has(message.id)) &&
-        "message" in messageProof(pd, message.id, kind === "any" ? "request" : "setting", { request: true, planApprovalOff }))
+        (kind !== "intent-delete" || answersEngineAsk(pd, rows, message, kind)) &&
+        "message" in messageProof(pd, message.id, proves, { request: true, planApprovalOff }))
       .map((message) => ({ id: message.id, at: message.at }))
       .reverse();
   } catch {
