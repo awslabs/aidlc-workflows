@@ -1014,6 +1014,148 @@ describe("a claim for one approval at the Unit's end, in a teammate's clone", ()
   });
 });
 
+// A claim the person typed is their own word for one approval at the Unit's end when the Unit tool's own parser reads
+// from it a claim of the same Unit with that option: written `--name=value` or `--name value`, in any order, before or
+// after the Unit's name, whatever team it names. Each command a case runs itself, the fixture's setup aside, runs
+// with a home folder the case made.
+describe("a claim typed with one approval at the Unit's end, however its options are written, in a teammate's clone", () => {
+  const ownHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const scratch = tempDir("claim-equals-home");
+    return { ...env, HOME: scratch, USERPROFILE: scratch };
+  };
+  const chatOf = (session: string): NodeJS.ProcessEnv => ownHome({ ...personsChat(session), AIDLC_UNATTENDED: "0" });
+  // The person's line in their chat, as the prompt hook records it.
+  const says = (dir: string, env: NodeJS.ProcessEnv, session: string, prompt: string): void => {
+    const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", session_id: session, prompt });
+    expect(said.status, said.out).toBe(0);
+  };
+  // A teammate's clone of work whose shared plan approves each Unit after every stage, the lead's work selected there.
+  const teammate = (label: string): { plan: PlanHome & Home; dir: string } => {
+    const home = makeHome();
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    asLeadsOwnCheckout(home.dir);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const plan = planShared(home);
+    const dir = cloneOf(home.remote, label);
+    expect(run(UTILITY, ["intent", "switch", HOME], dir).status).toBe(0);
+    return { plan, dir };
+  };
+  // How the build of refunds approves: one Unit at a time with checkpoints is once at its end.
+  const approvals = (dir: string): Array<string | undefined> => {
+    const state = readFileSync(join(buildDir(dir, "default", "refunds"), "aidlc-state.md"), "utf-8");
+    return [field(state, "Construction Iteration"), field(state, "Construction Checkpoints")];
+  };
+  const ONCE_AT_END = ["unit-major", "enabled"];
+  const UNASKED = "No message of the person's that asks to change the approval setting for the Units is named. " +
+    "Change it only when they ask for it, never to clear a refusal or on your own.";
+
+  // `/aidlc unit claim` is run as typed, so the claim the agent runs is the line itself.
+  for (const [form, label, words] of [
+    ["equals", "the rhythm spelled --rhythm=unit-end", ["refunds", "--rhythm=unit-end"]],
+    ["equals-team", "a team whose name holds an = and the rhythm, both spelled so", ["refunds", "--team=ops=qa", "--rhythm=unit-end"]],
+    ["before-name", "the rhythm before the Unit's name", ["--rhythm", "unit-end", "refunds"]],
+    ["order", "the rhythm before the team", ["refunds", "--rhythm", "unit-end", "--team", "payments"]],
+    ["team-dashes", "a team whose name starts with -- written --team=--ops", ["refunds", "--team=--ops", "--rhythm", "unit-end"]],
+  ] as const) {
+    test(`typed as their own /aidlc unit claim line with ${label}, it is taken once at its end with no message named`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-typed-${form}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, `/aidlc unit claim ${words.join(" ")}`);
+      const claimed = run(UNIT, ["claim", ...words], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  // `next` does not take the option in that spelling, so the agent runs `next` again with the one it takes and then the
+  // claim that step names.
+  test("typed as their own /aidlc --claim line with --rhythm=unit-end, the claim the step names takes it once at its end with no message named", () => {
+    const { dir } = teammate("ria");
+    const session = "t-unit-take-claim-equals-flag";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc --claim refunds --rhythm=unit-end");
+    const untaken = run(ORCH, ["next", "--claim", "refunds", "--rhythm=unit-end"], dir, chat);
+    expect(untaken.status, untaken.out).toBe(0);
+    expect(String(untaken.json?.message)).toContain("`--rhythm=unit-end`");
+    const step = run(ORCH, ["next", "--claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(String(step.json?.message), step.out).toContain("--claim refunds --rhythm unit-end`");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+
+  // The team lowers nothing, so it is not compared: the claim the agent runs may name it otherwise.
+  for (const [form, label, typed, ran] of [
+    ["several-words", "a team of several words typed without quotes", "refunds --team Payments Team --rhythm unit-end",
+      ["refunds", "--team", "Payments Team", "--rhythm", "unit-end"]],
+    ["other-team", "one team, the claim run with another", "refunds --team alpha --rhythm unit-end",
+      ["refunds", "--team", "beta", "--rhythm", "unit-end"]],
+  ] as const) {
+    test(`typed as their own /aidlc unit claim line with ${label}, it is taken once at its end with no message named`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-typed-${form}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, `/aidlc unit claim ${typed}`);
+      const claimed = run(UNIT, ["claim", ...ran], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  // `next` takes a label that starts with two dashes as the team, and its step hands it on in a file.
+  test("typed as their own /aidlc --claim line with a team that starts with two dashes, the claim the step names takes it once at its end with no message named", () => {
+    const { dir } = teammate("ria");
+    const session = "t-unit-take-claim-typed-team-dashes-space";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc --claim refunds --team --ops --rhythm unit-end");
+    const step = run(ORCH, ["next", "--claim", "refunds", "--team", "--ops", "--rhythm", "unit-end"], dir, chat);
+    expect(step.status, step.out).toBe(0);
+    const named = /--claim refunds --request-file (\S+) --rhythm unit-end`/.exec(String(step.json?.message));
+    expect(named, String(step.json?.message)).not.toBeNull();
+    const claimed = run(UTILITY, ["claim", "refunds", "--request-file", named![1], "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+
+  // The Unit is compared: their word for another Unit is no word for this one.
+  test("typed for another Unit with one approval at its end, the claim of this Unit run with it is refused and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-typed-another-unit";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc unit claim checkout-ui --rhythm unit-end");
+    const claimed = run(UNIT, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  // A team typed in quotes is a team of that name, whatever words it holds: that line asks for no rhythm.
+  test("typed with a quoted team that holds the words of the rhythm option, the claim run with one approval at the end is refused and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-typed-quoted-team";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc unit claim refunds --team \"payments --rhythm unit-end\"");
+    const claimed = run(UNIT, ["claim", "refunds", "--team", "payments", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  // The spelling is read, never the value: one approval at the end stays theirs to ask for.
+  test("typed with --rhythm=per-stage, the claim run with one approval at the end is refused and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-equals-per-stage";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc unit claim refunds --rhythm=per-stage");
+    const claimed = run(UNIT, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+});
+
 describe("the lead who says so in a clone that did not make the plan", () => {
   // The lead's own checkout made the plan and shared it in app; `moved`: then
   // moved it to web, after this second clone of theirs was made.
