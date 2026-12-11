@@ -621,7 +621,9 @@ import {
   constructionCheckpointKind,
   type ConstructionCheckpointKind,
   type ConstructionEvidence,
+  skeletonUnitWalkedAlone,
   unitReceiptsRequired,
+  waveSettlesUnit,
 } from "./aidlc-construction-checkpoints.ts";
 import { broughtFileNames, broughtFilesNote, ownFilesToCommit, unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
 import { newChatStep } from "./aidlc-new-chat.ts";
@@ -19178,8 +19180,9 @@ function unitReceiptOnlyStep(
   if (stateContent === null) return null;
   if (!ledger.inUse || ledger.receipts.has(unit) || ledger.skipped.has(unit)) return null;
   if (kindVacuous(node, unitKind) || ledger.mode === "wave" || ledger.mode === "mixed") return null;
-  const unitMajor = getField(stateContent, "Construction Iteration")?.trim() === "unit-major";
-  if (!unitMajor && waveEligible(node) && ledger.mode === "none" && ledger.checkpoint === null) return null;
+  if (waveSettlesUnit(projectDir, stateContent, node, unit, scope, {
+    mode: ledger.mode, evidence: routingEvidenceFor(projectDir, stateContent),
+  })) return null;
   const own = ledger.open.find((entry) => entry.unit === unit);
   if (own?.state === "paused" && !pausedCounts) return null;
   if (ledger.checkpoint !== null && ledger.checkpoint.unit !== unit) return null;
@@ -23479,20 +23482,13 @@ function emitForSlug(
   }
   if (node && isPerUnit(node)) {
     if (
-      stateContent && checkpointPolicyEnabled(stateContent) &&
-      !isTeamUnitOwnership(stateContent) && constructionSkeletonOn(stateContent) &&
-      !usesStageLevelPerUnitArtifacts(scope, stateContent)
+      stateContent &&
+      skeletonUnitWalkedAlone(projectDir, stateContent, scope, { evidence: routingEvidenceFor(projectDir, stateContent) }) !== null
     ) {
-      const dag = resolveBoltBatches(projectDir, routingEvidenceFor(projectDir, stateContent));
-      if (
-        dag.state === "ok" && dag.units.length > 0 &&
-        !approvedConstructionUnits(projectDir, stateContent, routingEvidenceFor(projectDir, stateContent)).has(dag.batches.flat()[0])
-      ) {
-        emitUnitMajorRunStage(
-          node, projectType, scope, stateContent, recordPrefix, codekbCtx, projectDir, true,
-        );
-        return;
-      }
+      emitUnitMajorRunStage(
+        node, projectType, scope, stateContent, recordPrefix, codekbCtx, projectDir, true,
+      );
+      return;
     }
     // Unit-major iteration (opt-in) covers EVERY per-unit Construction stage,
     // code-generation included (the swarm never fires under unit-major - see
