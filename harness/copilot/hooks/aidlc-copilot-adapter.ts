@@ -139,6 +139,7 @@ import {
   validSessionId,
   writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { appendCoordinationStoodAside, appendSubagentPromptUnmatched } from "../tools/aidlc-audit.ts";
 import { patchTargets } from "./review-freeze-command.ts";
 import { keptRestartRun } from "../tools/aidlc-question-store.ts";
@@ -2395,7 +2396,7 @@ export async function run(
         // per-call id are no chat to put.
         if (coreSessionId && !inSubagentSession()) {
           try {
-            writeSessionPidAncestry(projectDir, coreSessionId, undefined, { unlessNamed: true });
+            writeChatUnlessNamed(projectDir, coreSessionId, writeSessionPidAncestry);
           } catch {
             // The record stays as it was; the call goes on either way.
           }

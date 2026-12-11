@@ -1110,6 +1110,17 @@ export function resolveSessionIdFromAncestry(projectDir: string): string | null 
   return resolved;
 }
 
+// The hook before each of the agent's shell commands writes the chat that
+// command belongs to (`write`: writeSessionPidAncestry) unless the nearest
+// entry already names it, so a window with one chat gets no write, and no null
+// entry in the way of a command reading it. The writer is handed in: it lives
+// in aidlc-lib.ts, which loads this file.
+export function writeChatUnlessNamed(
+  projectDir: string, chat: string, write: (projectDir: string, chat: string) => void,
+): void {
+  if (resolveSessionIdFromAncestry(projectDir) !== chat) write(projectDir, chat);
+}
+
 // The session process the walk finds, for the pinned release check, which
 // counts it only with a known start time (releaseCheckHolds).
 export function nearestSessionProcess(projectDir: string): SessionProcess | null {
@@ -1311,7 +1322,7 @@ function hostNamedChat(projectDir: string): string | null {
 // (Kiro CLI v3 runs its tree) find a command's chat only through the process
 // tree, which the chats of one window share; on Cursor and Copilot the hook
 // before each of the agent's shell commands writes that command's chat there
-// unless the tree already names it (writeSessionPidAncestry).
+// unless the tree already names it (writeChatUnlessNamed).
 export const CHAT_NAMING_HOSTS: ReadonlySet<string> = new Set(["claude", "codex", "kiro", "opencode"]);
 
 // Whether the host itself names the chat this command runs in (its own

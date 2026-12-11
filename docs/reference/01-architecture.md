@@ -974,7 +974,7 @@ headless automation seam when set on the harness process.
 The entries have one writer, `writeSessionPidAncestry`: SessionStart calls it,
 and on Cursor and Copilot so does the hook before each of the agent's shell
 commands, for the chat that command belongs to, unless the nearest entry
-already names that chat (its `unlessNamed` option), so a window with one chat gets no
+already names that chat (`writeChatUnlessNamed` in `aidlc-record-core.ts`), so a window with one chat gets no
 write there. Each write retires each visited PID's previous session with a record whose
 `sessionId` is null until its identity is verified. POSIX writes that barrier
 before lookup. Windows first checks the parent edge: a verified newer or

@@ -206,6 +206,7 @@ function scratch(): Scratch {
   writeFileSync(join(toolsDir, "aidlc-audit.ts"), AUDIT_TOOL_STUB, "utf-8");
   writeFileSync(join(toolsDir, "aidlc-question-store.ts"), QUESTION_STORE_STUB, "utf-8");
   writeFileSync(join(toolsDir, "aidlc-lib.ts"), LIB_TOOL_STUB, "utf-8");
+  writeFileSync(join(toolsDir, "aidlc-record-core.ts"), "export function writeChatUnlessNamed(): void {}\n", "utf-8");
   copyFileSync(RUNTIME_PATHS_SRC, join(toolsDir, "aidlc-runtime-paths.ts"));
   writeFileSync(join(toolsDir, "aidlc-launcher-voucher.ts"), `export * from ${JSON.stringify(LAUNCHER_VOUCHER_SRC)};\n`, "utf-8");
   for (const source of DISPATCHER_SRCS) copyFileSync(source, join(toolsDir, basename(source)));

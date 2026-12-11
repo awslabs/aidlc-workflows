@@ -70,6 +70,7 @@ import {
   writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { aidlcDispatcherInvocation, aidlcInvocation, bunLaunchFlags, CURSOR_WITNESS_DIR, knownActiveSpace, workspaceEnginePath } from "../tools/aidlc-runtime-paths.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1843,7 +1844,7 @@ export async function run(
       // it; a Task helper or a background agent has no chat of its own to put.
       if (toolName === "Bash" && sessionId && isKnownMain(cursor.conversation_id ?? "") && !isBackground()) {
         try {
-          writeSessionPidAncestry(projectDir, sessionId, undefined, { unlessNamed: true });
+          writeChatUnlessNamed(projectDir, sessionId, writeSessionPidAncestry);
         } catch {
           // The record stays as it was; the call goes on either way.
         }
