@@ -26450,7 +26450,7 @@ function deleteStep(pd: string, name: string, rest: readonly string[]): Directiv
     ["engine", "intent", "delete", name, "--dry-run", ...carried, "--project-dir", pd],
     carriesAgentHostSign() ? engineChildEnv() : process.env,
   );
-  let read: { name?: string; label?: string; question?: string | null; shown?: string; changed?: string } = {};
+  let read: { name?: string; label?: string; question?: string | null; shown?: string; changed?: string; archived?: boolean } = {};
   try {
     read = look.ok ? JSON.parse(look.stdout.trim()) : {};
   } catch {
@@ -26492,7 +26492,7 @@ function deleteStep(pd: string, name: string, rest: readonly string[]): Directiv
     question: lead ? `${lead}\n\n${read.question}` : read.question,
     choices: [
       { label: "Delete it", detail: `Deletes \`${label}\` now, with what is said above.`, command: again },
-      { label: "Not now", detail: `Nothing is deleted; \`${label}\` stays set aside.` },
+      { label: "Not now", detail: read.archived === false ? "Nothing is deleted." : `Nothing is deleted; \`${label}\` stays set aside.` },
     ],
   } as Directive;
 }
