@@ -24,10 +24,12 @@ export function withPlacesLinkedLate(
   const late = [...current.keys()].filter((key) => linkPlace(current, key) === key && !start.has(key));
   if (late.length === 0) return start;
   const unitStarts = unitStartListings(projectDir, units);
+  if (unitStarts.length === 0 || unitStarts.length !== units.length) return start;
   const joined = new Map(start);
   for (const place of late) {
-    const found = unitStarts.filter((listing) => linkPlace(listing, place) === place).map((listing) => placeEntries(listing, place));
-    for (const [key, entry] of found[0] ?? []) {
+    if (!unitStarts.every((listing) => linkPlace(listing, place) === place)) continue;
+    const found = unitStarts.map((listing) => placeEntries(listing, place));
+    for (const [key, entry] of found[0]) {
       if (found.every((entries) => sourceListingEntriesEqual(entries.get(key), entry))) joined.set(key, entry);
     }
   }

@@ -2027,6 +2027,14 @@ describe("t305 real receipt and guard flows", () => {
     review(unlinked.project, unlinked.record, "alpha", [{ path: "app.ts" }]); review(unlinked.project, unlinked.record, "beta", []);
     expect(approve(unlinked.project).rc).toBe(0);
 
+    const midway = linked();
+    rmSync(join(midway.project, "orders"));
+    midway.take("alpha");
+    symlinkSync(midway.repo, join(midway.project, "orders"));
+    midway.take("beta");
+    review(midway.project, midway.record, "alpha", [{ path: "app.ts" }]); review(midway.project, midway.record, "beta", []);
+    expect(approve(midway.project).out).toContain("no Unit's review covers (orders, orders@target/orders.ts, orders@target/refunds.ts)");
+
     const untaken = linked();
     review(untaken.project, untaken.record, "alpha", [{ path: "app.ts" }]); review(untaken.project, untaken.record, "beta", []);
     expect(approve(untaken.project).out).toContain("no Unit's review covers (orders, orders@target/orders.ts, orders@target/refunds.ts)");
