@@ -276,6 +276,55 @@ describe("t10 session-start SessionStart hook (mechanism cli — spawned hook + 
     }
   });
 
+  // The Kiro IDE adapter's message card puts the answer to a command typed as a
+  // chat's first message after where the work stands and the lines said once,
+  // and before the guidance that follows them, so it asks for that guidance
+  // apart (wants_context_rest). No other caller asks.
+  const STARTUP_SESSION = "01995000-7a11-7000-8000-0000000051c1";
+  const startup = (dir: string, ask: boolean): string => JSON.stringify({
+    hook_event_name: "SessionStart",
+    session_id: STARTUP_SESSION,
+    source: "startup",
+    cwd: dir,
+    ...(ask ? { wants_context_rest: true } : {}),
+  });
+  const lineOf = (context: string): string =>
+    `${JSON.stringify({ additionalContext: context, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } })}\n`;
+
+  test("a caller that does not ask gets the context line as it was, with its two keys and nothing more", () => {
+    seedStateFile(proj, MID_IDEATION);
+    const r = fire(proj, startup(proj, false));
+    expect(r.exitCode, r.stderr).toBe(0);
+    const context = String(JSON.parse(r.stdout.trim()).additionalContext);
+    expect(context).toContain("A BARE /aidlc re-entry carries on with this work");
+    expect(r.stdout).toBe(lineOf(context));
+  });
+
+  test("an adapter that asks gets the guidance after the lines said once in its own key, and the same line beside it", () => {
+    seedStateFile(proj, MID_IDEATION);
+    const r = fire(proj, startup(proj, true));
+    expect(r.exitCode, r.stderr).toBe(0);
+    const { contextRest, ...line } = JSON.parse(r.stdout.trim()) as { additionalContext: string; contextRest?: unknown };
+    expect(`${JSON.stringify(line)}\n`).toBe(lineOf(line.additionalContext));
+    expect(typeof contextRest, r.stdout).toBe("string");
+    const rest = String(contextRest);
+    expect(rest).toStartWith("A BARE /aidlc re-entry carries on with this work");
+    expect(line.additionalContext.endsWith(rest)).toBe(true);
+    const head = line.additionalContext.slice(0, line.additionalContext.length - rest.length);
+    expect(head).toStartWith("AIDLC WORKFLOW ACTIVE\n");
+    expect(head).toContain("Current Stage: ");
+    expect(head).toEndWith("\n");
+  });
+
+  test("with no work yet, an adapter that asks gets the short line alone: there is no guidance to hand apart", () => {
+    const r = fire(proj, startup(proj, true));
+    expect(r.exitCode, r.stderr).toBe(0);
+    const parsed = JSON.parse(r.stdout.trim()) as { additionalContext: string; contextRest?: unknown };
+    expect(parsed.additionalContext).toContain(`AIDLC Runtime Session: ${STARTUP_SESSION}`);
+    expect(parsed.contextRest).toBeUndefined();
+    expect(r.stdout).toBe(lineOf(parsed.additionalContext));
+  });
+
   test("work created but not started gets the same carry-on rule, with no menu", () => {
     // Intent Capture is current and nothing has run: the first call starts it.
     seedStateFile(proj, join(FIXTURES_DIR, "state-initialization-done.md"));

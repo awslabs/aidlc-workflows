@@ -84,7 +84,8 @@
 //     starts, so a prompt whose session_id is not the retained one, or was
 //     never started, runs the core session-start first and prints its context
 //     after its own; inside the message card, after the first step of an
-//     `/aidlc` line and before the answer to a typed command.
+//     `/aidlc` line, and around the answer to a typed command: where the work
+//     stands and the lines said once before it, the guidance after it.
 //   - stop: prefer the event-local modern session_id; use retained identity for
 //     the legacy channel and broken modern payloads.
 //   - session-end: read retained identity without probing payload.
@@ -1666,17 +1667,21 @@ function steersTypedThisTurn(sessionId: string, handedOnOnly = true): KiroCliSte
 
 // The session context a chat's first message card carries, held by the
 // outermost card (catch-up runs a card inside it) from the record-human-turn
-// member: Kiro CLI 3.10.2 hands the agent only the head of a hook's output over
-// 3000 characters, so the first step of an `/aidlc` line goes ahead of it, and
-// it is written out before a typed command's answer, so the lines it says once,
-// at its own head, stay in what Kiro keeps. Null while no card runs.
-let heldSessionContext: string[] | null = null;
+// member, in the two parts session-start hands this adapter (contextRest):
+// where the work stands with the lines said once, and the guidance after them.
+// Kiro CLI 3.10.2 hands the agent only the head of a hook's output over 3000
+// characters, so the first step of an `/aidlc` line goes ahead of both, and a
+// typed command's answer between them, so the lines said once and the answer
+// stay in what Kiro keeps. Null while no card runs.
+let heldSessionContext: { head: string; rest: string } | null = null;
 
-// Writes the held session context out now, in the member that runs.
-function writeHeldSessionContext(): void {
-  if (heldSessionContext === null || heldSessionContext.length === 0) return;
-  process.stdout.write(`${heldSessionContext.join("\n")}\n`);
-  heldSessionContext.length = 0;
+// Writes where the work stands and the lines said once now, in the member that
+// runs; the guidance stays for the card's end.
+function writeHeldSessionHead(): void {
+  if (heldSessionContext === null || heldSessionContext.head === "") return;
+  const { head } = heldSessionContext;
+  process.stdout.write(head.endsWith("\n") ? head : `${head}\n`);
+  heldSessionContext.head = "";
 }
 
 // One registration, several targets (KIRO_HOOK_GROUPS). A member runs for the
@@ -1701,7 +1706,7 @@ async function runHookGroup(
   // heldSessionContext says.
   const printed: string[] = [];
   const outermost = heldSessionContext === null;
-  if (outermost) heldSessionContext = [];
+  if (outermost) heldSessionContext = { head: "", rest: "" };
   for (const member of members) {
     if (toolName !== null && !new RegExp(member.matcher).test(toolName)) continue;
     standsOutsideMemo = undefined;
@@ -1736,7 +1741,10 @@ async function runHookGroup(
     }
   }
   if (outermost) {
-    if (heldSessionContext !== null && heldSessionContext.length > 0) printed.push(heldSessionContext.join("\n"));
+    // The two parts back in one piece, as session-start wrote them, or the
+    // guidance alone after a typed command's answer.
+    const held = heldSessionContext === null ? "" : `${heldSessionContext.head}${heldSessionContext.rest}`;
+    if (held !== "") printed.push(held);
     heldSessionContext = null;
   }
   if (printed.length > 0) {
@@ -2741,8 +2749,9 @@ if (target === "verb-intercept") {
     if (step !== "") process.stdout.write(`${step}\n`);
     return 0;
   }
-  // A typed command's answer follows the chat's session context, as it did.
-  writeHeldSessionContext();
+  // A typed command's answer follows where the work stands and the lines the
+  // chat's session context says once; its guidance follows the answer.
+  writeHeldSessionHead();
   // Read before the command runs, as the engine's print for it is built
   // before the agent runs it: a command can queue a line it also prints
   // (`plugin sync`).
@@ -4204,7 +4213,8 @@ if (
 // context, which follow the prompt hook's own text. A session this adapter
 // started before resumes, and so does one a SessionStart started before this
 // record existed: it left a binding, or on older releases only an intent stamp,
-// which the core hook follows only on resume.
+// which the core hook follows only on resume. It hands the guidance after the
+// lines said once apart too, for the message card to place.
 const sessionStartResult = promptSessionStart
   ? runCore("aidlc-session-start.ts", {
       hook_event_name: "SessionStart",
@@ -4215,6 +4225,7 @@ const sessionStartResult = promptSessionStart
           ? "resume"
           : "startup",
       session_id: promptSessionStart,
+      wants_context_rest: true,
     })
   : null;
 if (sessionStartResult?.code === 0) markSessionStarted(promptSessionStart);
@@ -4255,12 +4266,23 @@ if (target === "session-start" || target === "record-human-turn") {
   // The prompt hook's own lines first: Kiro CLI 3.10.2 hands the agent a hook's
   // output whole only up to 3000 characters and keeps the head of a longer one,
   // so the id of the person's message stays in what it keeps. Inside a card the
-  // session context is the card's to place (heldSessionContext).
+  // session context is the card's to place (heldSessionContext), in its two
+  // parts when its guidance is the exact end of the whole, else in one.
   const own = contextText(result.stdout);
   const session = contextText(sessionStartResult?.stdout ?? "");
-  const held = heldSessionContext !== null && session !== "";
-  if (held) heldSessionContext?.push(session);
-  process.stdout.write([own, held ? "" : session].filter((text) => text !== "").join("\n"));
+  let rest = "";
+  try {
+    const handed = (JSON.parse(sessionStartResult?.stdout ?? "") as { contextRest?: unknown }).contextRest;
+    if (typeof handed === "string") rest = sanitizeHarnessPlainText(handed);
+  } catch {
+    // Not a context line: the whole stays one part.
+  }
+  if (!session.endsWith(rest)) rest = "";
+  if (heldSessionContext !== null && session !== "") {
+    heldSessionContext.head = session.slice(0, session.length - rest.length);
+    heldSessionContext.rest = rest;
+  }
+  process.stdout.write([own, heldSessionContext !== null ? "" : session].filter((text) => text !== "").join("\n"));
   return 0;
 }
 

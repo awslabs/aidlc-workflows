@@ -369,6 +369,9 @@ const projectDir = resolveProjectDirFromHook(import.meta.url);
 // session to the new record without inventing session ownership in the tool.
 let source = "startup";
 let rebindCheckOnly = false;
+// The Kiro IDE adapter's message card asks for the guidance after the lines
+// said once apart (contextRest), to put a typed command's answer between them.
+let wantsContextRest = false;
 // The conversation id Claude Code stamps on every hook input. Used to key the
 // per-session→intent record (resume rebind below); "" when absent (a TTY/empty
 // invocation) — the rebind logic no-ops without it.
@@ -398,6 +401,7 @@ if (!process.stdin.isTTY) {
             rolloutPath = rawObj.rollout_path;
           }
           rebindCheckOnly = rawObj.rebind_check === true;
+          wantsContextRest = rawObj.wants_context_rest === true;
         } else {
           source = "unknown";
         }
@@ -965,7 +969,7 @@ const firstCommandLine = ["claude", "codex", "kiro-ide", "kiro"].includes(runtim
 // Where the tool hides the Stop note from the person, the agent says its line.
 // The lines said once come right after where the work stands, ahead of what every chat hears: a host may keep
 // only the start of a hook's context, and a line said once is never said again.
-const context = `AIDLC WORKFLOW ACTIVE
+const contextHead = `AIDLC WORKFLOW ACTIVE
 ${rebindOffer}Scope: ${scope}
 Runtime Session: ${sessionId || "(unavailable)"}
 Lifecycle Phase: ${phase}
@@ -974,14 +978,17 @@ Status: ${status}
 Active Agent: ${agent}
 Last Completed: ${last}
 Next Action: ${next}
-${unitLine}${driftNote}${switchOffContext(projectDir).trimStart()}${trackedSteeringAsk ? `${trackedSteeringAsk}\n\n` : ""}A BARE /aidlc re-entry carries on with this work, with no resume menu. Then follow the recovery protocol's Session resume, including its one SAY line. When the person asks to redo, jump, or start fresh (at an approval gate too, where it is that request and not the gate's answer), report it with \`report --result resumed --choice <redo|jump|fresh>\` (add \`--target <stage slug>\` for the stage they named, and \`--unit <unit>\` or \`--every-unit\` when they named a Unit or said every Unit) and follow the print it returns. Check the active intent's aidlc-state.md for full context.
+${unitLine}${driftNote}${switchOffContext(projectDir).trimStart()}${trackedSteeringAsk ? `${trackedSteeringAsk}\n\n` : ""}`;
+// What every chat hears after them. An adapter that puts a typed command's
+// answer between the two asks for it apart (wants_context_rest).
+const contextRest = `A BARE /aidlc re-entry carries on with this work, with no resume menu. Then follow the recovery protocol's Session resume, including its one SAY line. When the person asks to redo, jump, or start fresh (at an approval gate too, where it is that request and not the gate's answer), report it with \`report --result resumed --choice <redo|jump|fresh>\` (add \`--target <stage slug>\` for the stage they named, and \`--unit <unit>\` or \`--every-unit\` when they named a Unit or said every Unit) and follow the print it returns. Check the active intent's aidlc-state.md for full context.
 
 - The engine route (\`aidlc engine orchestrate\`) is the ONLY authority on the next move. You run it, you do EXACTLY what its one directive says, and you report stage-work outcomes. Repeat only when the directive calls for continuation; a terminal directive or required human wait ends the turn. You never re-derive routing yourself.
 ${firstCommandLine}- When the reply names a command to run (e.g. \`aidlc engine jump execute ...\`, a scope/config change, or \`init\`): that named command is your IMMEDIATE next tool call. Run THAT EXACT command FIRST. Do NOT run \`next\` again, do NOT read more files, do NOT plan a stage until the named command has run.
 - After the named command, obey the message's ending. If it says "then stop", print the command's output and END THE TURN: no \`next\`, \`report\`, or stage work. In particular, \`/aidlc space default\` and other terminal workspace navigation stop even when the destination has an unfinished intent. Selecting it does not request resuming it. Continue only when the directive explicitly says to continue.
-- Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, AI-DLC answers with one line, "AI-DLC is carrying on with <stage>." It is from AI-DLC, not the person: never record it as their answer, and say nothing about it. If you just asked the person a question you have not recorded, record it with \`log decision\` and end the turn without asking it again or saying anything else; if the person asked to stop or pause, run \`${aidlcToolInvocation("orchestrate")} park --person-asked\` and end the turn; if you were doing the work of a \`run-stage\` you still hold, finish its steps and run the \`report\` built from it (its stage, plus \`--unit\` in team-owned Unit work); otherwise \`continue\` with the rules receipt you hold, or run \`next\`, and follow the step it returns.`;
+- Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, AI-DLC answers with one line, "AI-DLC is carrying on with <stage>." It is from AI-DLC, not the person: never record it as their answer, and say nothing about it. If you just asked the person a question you have not recorded, record it with \`log decision\` and end the turn without asking it again or saying anything else; if the person asked to stop or pause, run \`${aidlcToolInvocation("orchestrate")} park --person-asked\` and end the turn; if you were doing the work of a \`run-stage\` you still hold, finish its steps and run the \`report\` built from it (its stage, plus \`--unit\` in team-owned Unit work); otherwise \`continue\` with the rules receipt you hold, or run \`next\`, and follow the step it returns.${memoryHandoff}`;
 
-process.stdout.write(hookContextLine("SessionStart", `${context}${memoryHandoff}`));
+process.stdout.write(hookContextLine("SessionStart", `${contextHead}${contextRest}`, wantsContextRest ? { contextRest } : {}));
 return 0;
 }
 
