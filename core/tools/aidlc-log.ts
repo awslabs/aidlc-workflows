@@ -356,6 +356,7 @@ import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { chatTookStepHere } from "./aidlc-record-core.ts";
 import { namesRepoOfItsOwn, ownRepoStep, unitPastCodeGeneration } from "./aidlc-unit-teams.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
+import { reviewReadsPath, type UnreadFile, unreadReviewInputs } from "./aidlc-review-reads.ts";
 import {
   APPROVAL_GATE_CHOICES,
   recommendedChoices,
@@ -4129,6 +4130,26 @@ function swarmWorktreeParentRecord(projectDir: string, unit: string | undefined)
   return join(meta.parent, meta.intentRecord);
 }
 
+function reviewerDispatchPaths(projectDir: string, unit: string | undefined, intent?: string, space?: string): string[] {
+  const parent = swarmWorktreeParentRecord(projectDir, unit);
+  const own = reviewerDispatchPath(projectDir, intent, space);
+  return parent === null ? [own] : [own, join(engineDirFor(parent), "reviewer-dispatch.json")];
+}
+
+function unreadRefusal(projectDir: string, stage: string, unread: readonly UnreadFile[]): string {
+  const named = unread.map(({ path, lines, read }) => {
+    const shown = toPosix(relative(projectDir, path));
+    return read.length === 0
+      ? `${shown} (not opened)`
+      : `${shown} (lines ${read.map(([from, to]) => `${from}-${Math.min(to, lines)}`).join(", ")} of ${lines})`;
+  });
+  return (
+    `Refusing READY for "${stage}": the reviewer did not read all of what this review covers: ` +
+    `${named.join(", ")}. Have the reviewer read each of these in full with Read (a long file in windows of ` +
+    "offset and limit), then record its verdict again, or record --verdict NOT-READY."
+  );
+}
+
 /**
  * The main workspace's reviewer dispatch record, removed when `projectDir` is a
  * swarm Unit's worktree and the record names this review (same reviewer, stage
@@ -4146,6 +4167,7 @@ function removeParentReviewerDispatch(
     const record = JSON.parse(readFileSync(path, "utf-8")) as { reviewer?: unknown; stage?: unknown; unit?: unknown };
     if (record.reviewer === review.reviewer && record.stage === review.stage && record.unit === review.unit) {
       rmSync(path, { force: true });
+      rmSync(reviewReadsPath(path), { force: true });
     }
   } catch {
     // Unreadable provenance or record: leave it to the hook's TTL.
@@ -5509,6 +5531,19 @@ function handleReview(args: string[]): void {
           )}`,
         );
       }
+      if (verdict === "READY") {
+        const unread = unreadReviewInputs(
+          pd,
+          reviewerDispatchPaths(pd, flags.unit, intent, space),
+          { reviewer: flags.reviewer, stage: flags.stage, unit: flags.unit },
+          node,
+          manifest,
+          { boltDag: unitResolution ?? undefined, mergedBoltUnits },
+          intent,
+          space,
+        );
+        if (unread.length > 0) refuseReview(unreadRefusal(pd, flags.stage, unread));
+      }
 
       // This request's own slot: a review left in another request's slot (one
       // it replaced) is never this one's.
@@ -6109,6 +6144,7 @@ function handleReview(args: string[]): void {
   // by the scope hook's TTL as before.
   try {
     rmSync(reviewerDispatchPath(pd, intent, space), { force: true });
+    rmSync(reviewReadsPath(reviewerDispatchPath(pd, intent, space)), { force: true });
   } catch {
     // Best effort: the verdict is recorded either way.
   }
