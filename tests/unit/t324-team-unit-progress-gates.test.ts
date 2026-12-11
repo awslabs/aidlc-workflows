@@ -53,6 +53,7 @@ import {
   readReviewFindingDispositions,
 } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
 // (completionChecksStep, t-checks-before-review); this file's fixture documents
@@ -1917,6 +1918,35 @@ describe("t324 once at the end of each Unit is the lead's to ask for", () => {
     const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], chat);
     expect(once.rc, once.out).not.toBe(0);
     expect(once.out).toContain("No message of the person's that asks to change the approval setting for the Units is named.");
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    expect(rhythmRows(proj)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The message the retry names may be the reply that asked for it, so nothing after the retry says they have not answered.
+  test("asked with a message of the lead's on record and none named, the refusal names that message to run it again with, and says nothing after it", () => {
+    const proj = seedProject({ ownership: "team" });
+    const chat = leadsChat();
+    const id = says(proj, chat, "approve each Unit once at its end instead");
+    const at = readMessage(proj, id)?.at;
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], chat);
+    expect(once.rc, once.out).not.toBe(0);
+    expect(once.out).toContain(`"error":${JSON.stringify(`If their message ${id} (sent ${at}) asked for it, run the same ` +
+      "command with --message <id>. Otherwise: No message of the person's that asks to change the approval setting for " +
+      "the Units is named. Change it only when they ask for it, never to clear a refusal or on your own.")}`);
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    expect(rhythmRows(proj)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("asked in a chat with no message of the lead's and none named, the refusal still ends with the step to wait for their reply", () => {
+    const proj = seedProject({ ownership: "team" });
+    says(proj, leadsChat(), "how many Units are left?");
+    // From a second chat where nothing was typed, no message of theirs can stand.
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"],
+      { ...leadsChat(), AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-0000000324ad" });
+    expect(once.rc, once.out).not.toBe(0);
+    expect(once.out).toContain(`"error":${JSON.stringify("No message of the person's that asks to change the approval " +
+      "setting for the Units is named. Change it only when they ask for it, never to clear a refusal or on your own. " +
+      "The person has not answered yet: end your turn; their next reply answers it.")}`);
     expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
     expect(rhythmRows(proj)).toEqual([]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);

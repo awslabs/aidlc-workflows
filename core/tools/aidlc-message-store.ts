@@ -1109,22 +1109,29 @@ export function saidInChat(
 // that does not prove included; never on an unattended run's, whatever
 // presence bypass is in force, and with the presence check off on nothing
 // named. `name` is the setting as the refusals say it, `recovery` the step
-// they end with. In a terminal an AI tool runs for its agent, with no message
-// named, the refusal is the host line (guardSwitchRefusal), saying `host`, what
-// the person asks for, and the chat to ask in. Their words and message for the
-// setting's row, null when it stands on none, or the refusal for the setter to
-// print.
+// they end with. Where the retry names a message of theirs, a reply that
+// reached AI-DLC, that step is asked for with missedReply false, which leaves
+// out the has-not-answered step, the missed-reply line and the reply-hook-off
+// line about the very answer it names; the step for hooks that never ran here
+// is decided before that option and still follows. In a terminal an AI tool
+// runs for its agent, with no message named, the refusal is the host line
+// (guardSwitchRefusal), saying `host`, what the person asks for, and the chat
+// to ask in. Their words and message for the setting's row, null when it
+// stands on none, or the refusal for the setter to print.
 export function settingAskedIn(
   pd: string,
   name: string,
   message: string | undefined,
-  { lowers = false, recovery = "", theirs, host }: {
-    lowers?: boolean; recovery?: string; theirs?: () => boolean; host?: string;
+  { lowers = false, recovery = () => "", theirs, host }: {
+    lowers?: boolean; recovery?: (hint: { missedReply?: boolean }) => string; theirs?: () => boolean; host?: string;
   } = {},
 ): { asked: { words: string | null; message: string } | null } | { refusal: string } {
-  const then = recovery === "" ? "" : ` ${recovery}`;
+  const then = (hint: { missedReply?: boolean } = {}): string => {
+    const step = recovery(hint);
+    return step === "" ? "" : ` ${step}`;
+  };
   if (process.env.AIDLC_UNATTENDED === "1") {
-    return { refusal: `An unattended run does not change ${name}: it changes when the person asks for it.${then}` };
+    return { refusal: `An unattended run does not change ${name}: it changes when the person asks for it.${then()}` };
   }
   if (humanPresenceGuardDisabled()) return { asked: null };
   if (message !== undefined) {
@@ -1136,10 +1143,10 @@ export function settingAskedIn(
   }
   if (theirs?.() === true) return { asked: null };
   if (host !== undefined && agentTerminalHost() !== null) return { refusal: guardSwitchRefusal({ check: name, what: host }, pd) };
-  return {
-    refusal: requestMessageStep(pd, `No message of the person's that asks to change ${name} is named. Change it only ` +
-      "when they ask for it, never to clear a refusal or on your own.", "setting") + then,
-  };
+  const unasked = `No message of the person's that asks to change ${name} is named. Change it only ` +
+    "when they ask for it, never to clear a refusal or on your own.";
+  const step = requestMessageStep(pd, unasked, "setting");
+  return { refusal: step + then(step === unasked ? {} : { missedReply: false }) };
 }
 
 // The message a reading step kept the person's words under, when no turn on

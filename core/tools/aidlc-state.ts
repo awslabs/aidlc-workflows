@@ -1564,7 +1564,7 @@ function requireHumanConstructionPolicyChange(
   // changes it on its own, whatever presence bypass is in force.
   if (receipt === null) {
     const asked = settingAskedIn(pd, field, message, {
-      lowers: field === "Construction Checkpoints" && value === "disabled", recovery: constructionPolicyRecovery(),
+      lowers: field === "Construction Checkpoints" && value === "disabled", recovery: constructionPolicyRecovery,
     });
     if ("refusal" in asked) error(asked.refusal);
     return asked.asked;
@@ -1921,7 +1921,7 @@ function handleSetUnitGateRhythm(given: string[]): void {
     // the line says to ask in its chat. Back to every stage needs nobody's word.
     const asked = value === "unit-end" && current !== "unit-end"
       ? settingAskedIn(pd, name, message, {
-        lowers: true, recovery: unattendedHumanPresenceHint(pd).trim(), theirs: () => commandAtPersonsTerminal(),
+        lowers: true, recovery: (hint) => unattendedHumanPresenceHint(pd, hint).trim(), theirs: () => commandAtPersonsTerminal(),
         host: "have each Unit approved once at its end",
       })
       : { asked: null };
