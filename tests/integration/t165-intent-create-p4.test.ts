@@ -31,6 +31,7 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2401,6 +2402,122 @@ describe("t165 intent delete", () => {
       const finished = util(["intent", "delete", a]);
       expect(finished.status, finished.out).toBe(0);
       expect(finished.stdout).toStartWith("`first-spike` was already gone from this project, so only its place in your list was left; that is gone now too.\n");
+    });
+  });
+
+  // Work in the list whose folder lost its state file (aidlc-state.md) but still
+  // holds files: deleting it asks what any delete asks, only when a file of the
+  // person's would be lost. Every file is the case's own, in its own project.
+  describe("a folder that lost its state file", () => {
+    const ask = (dir: string, env: Record<string, string>): { kind: string; ask_type?: string; question?: string; choices?: { label: string; detail?: string; command?: string }[] } =>
+      JSON.parse(next(["intent", "delete", dir], proj, env).stdout.trim());
+    function lostItsState(inGit = true): string {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      if (inGit) commitAll("work so far");
+      unlinkSync(join(recordPath(a), "aidlc-state.md"));
+      return a;
+    }
+    const GONE = "Deleted `first-spike`: its files and its place in your list of work are gone from this project.\n";
+    const UNSAVED = "Nothing is deleted yet: `first-spike` has work that is not saved in git (`draft.md`), and deleting it loses that work for good. ";
+
+    test("with a file git does not have, it asks the question any delete asks, and deletes nothing", () => {
+      const a = lostItsState();
+      writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+      const row = rowOf(a);
+      const files = snapshot(recordPath(a));
+      const asked = ask(a, CHAT);
+      expect(asked.kind).toBe("ask");
+      expect(asked.ask_type).toBe("intent-delete");
+      expect(asked.question).toBe(`${UNSAVED}To keep a way back, commit it first (or ask me to), then delete it again.`);
+      expect(asked.choices?.map((c) => [c.label, c.detail])).toEqual([
+        ["Delete it", "Deletes `first-spike` now, with what is said above."],
+        ["Not now", "Nothing is deleted; `first-spike` stays set aside."],
+      ]);
+      const typed = util(["intent", "delete", a], proj, TERMINAL);
+      expect(typed.status).not.toBe(0);
+      expect(typed.out).toContain(`${UNSAVED}To keep a way back, commit it first, then delete it again.`);
+      expect(rowOf(a)).toEqual(row);
+      expect(snapshot(recordPath(a))).toEqual(files);
+    });
+
+    test("its Delete it deletes, and the result says what went and which file git did not have", () => {
+      const a = lostItsState();
+      const full = git("rev-parse", "HEAD").stdout.trim();
+      writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+      const asked = ask(a, unsigned());
+      expect(asked.kind).toBe("ask");
+      const shown = (asked.choices?.[0].command ?? "").split(" ").at(-1) as string;
+      const step = entryStep(["intent", "delete", a, "--expect-shown", shown], unsigned());
+      expect(step.kind).toBe("print");
+      expect(step.message ?? "").toMatch(runStep(a, ` --expect-shown ${shown}`));
+      const deleted = util(["intent", "delete", a, "--expect-shown", shown], proj, unsigned());
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toStartWith(`${GONE}The commit \`${full.slice(0, 7)}\` still has it, as it was when that commit was made.`);
+      expect(deleted.stdout).toEndWith("That commit does not have your latest `draft.md`, so it is gone.\n");
+      expect(existsSync(recordPath(a))).toBe(false);
+      expect(rowOf(a)).toBeUndefined();
+    });
+
+    test("an agent's --yes there asks the person, and deletes nothing", () => {
+      const a = lostItsState();
+      writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+      const files = snapshot(recordPath(a));
+      expect(entryStep(["intent", "delete", a, "--yes"], inChat()).kind).toBe("ask");
+      const refused = util(["intent", "delete", a, "--yes"], proj, inChat());
+      expect(refused.status).toBe(1);
+      expect(refusalOf(refused)).toBe(refusalLine(UNSAVED_DRAFT, COMMIT_FIRST));
+      expect(snapshot(recordPath(a))).toEqual(files);
+    });
+
+    test("with every file of theirs in git, it asks nothing, and the deletion names the commit that has it", () => {
+      const { a } = createTwo();
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      writeFileSync(join(recordPath(a), "draft.md"), "committed with the rest\n");
+      commitAll("work so far");
+      unlinkSync(join(recordPath(a), "aidlc-state.md"));
+      const full = git("rev-parse", "HEAD").stdout.trim();
+      const step = entryStep(["intent", "delete", a], inChat());
+      expect(step.kind).toBe("print");
+      expect(step.message ?? "").toMatch(runStep(a));
+      const deleted = util(["intent", "delete", a], proj, inChat());
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toStartWith(`${GONE}The commit \`${full.slice(0, 7)}\``);
+      expect(existsSync(recordPath(a))).toBe(false);
+      // The deletion's record in the space's own audit carries that commit.
+      const spaceAudit = join(intentsDir(proj), "audit");
+      const recorded = readdirSync(spaceAudit).filter((n) => n.endsWith(".md")).map((n) => readFileSync(join(spaceAudit, n), "utf-8")).join("\n");
+      expect(recorded.slice(recorded.lastIndexOf("INTENT_DELETED"))).toContain(full);
+    });
+
+    test("with no git, it asks only once a file of theirs is left there, and their own yes deletes it", () => {
+      const a = lostItsState(false);
+      // With its description from creation gone too, only the work's own
+      // bookkeeping and empty folders are left: nothing to ask.
+      unlinkSync(join(recordPath(a), "project-description.json"));
+      mkdirSync(join(recordPath(a), "notes"));
+      expect(JSON.parse(util(["intent", "delete", a, "--dry-run"], proj, unsigned()).stdout.trim()).reasons).toEqual([]);
+      writeFileSync(join(recordPath(a), "draft.md"), "never in git\n");
+      expect(ask(a, CHAT).question).toBe("Nothing is deleted yet: this project is not in git, so deleting `first-spike` loses it for good.");
+      const deleted = typedYes(a);
+      expect(deleted.status, deleted.out).toBe(0);
+      expect(deleted.stdout).toBe(`${GONE}It was not in git, so it cannot be brought back.\n`);
+      expect(existsSync(recordPath(a))).toBe(false);
+    });
+
+    // Work in progress there was never set aside, and cannot be: archive does not find it.
+    test("work in progress there is not said to stay set aside", () => {
+      const { a } = createTwo();
+      commitAll("work so far");
+      unlinkSync(join(recordPath(a), "aidlc-state.md"));
+      writeFileSync(join(recordPath(a), "draft.md"), "never committed\n");
+      const asked = ask(a, CHAT);
+      expect(asked.kind).toBe("ask");
+      expect(asked.choices?.map((c) => [c.label, c.detail])).toEqual([
+        ["Delete it", "Deletes `first-spike` now, with what is said above."],
+        ["Not now", "Nothing is deleted."],
+      ]);
+      expect(existsSync(join(recordPath(a), "draft.md"))).toBe(true);
     });
   });
 

@@ -10365,6 +10365,29 @@ function ownBookkeeping(relInFolder: string): boolean {
   return parts[0] === "audit" || parts.some((part) => part === ENGINE_DIR || part.startsWith(".aidlc-"));
 }
 
+// Whether a work's folder holds a file or a link of the person's: anything but
+// its own bookkeeping, by the "/"-joined path ownBookkeeping reads. An empty
+// folder holds nothing, and a link is counted, never entered; a folder that is
+// not there, is a file or cannot be read holds nothing.
+function holdsTheirFiles(folder: string, rel = ""): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(rel === "" ? folder : join(folder, rel));
+  } catch {
+    return false;
+  }
+  return names.some((name) => {
+    const inFolder = rel === "" ? name : `${rel}/${name}`;
+    if (ownBookkeeping(inFolder)) return false;
+    try {
+      const stat = lstatSync(join(folder, inFolder));
+      return stat.isDirectory() && !stat.isSymbolicLink() ? holdsTheirFiles(folder, inFolder) : true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 type GitFacts =
   | { kind: "no-git" }
   | { kind: "git-failed"; said: string }
@@ -10672,6 +10695,9 @@ interface DeleteLook {
   underWay: Array<{ unit: string; by: string }>;
   // Their build's Unit, still taken by it or out of reach, which the delete hands back first.
   unit: { name: string; repo: string; build: NonNullable<ReturnType<typeof unitBuildOf>> } | null;
+  // A row whose folder lost its state file still holds files of the person's,
+  // which the delete takes: git is looked at for them as for any work's folder.
+  leftFiles: boolean;
   // The reasons to ask, each its clause and tail, in the question's order.
   // `forGood`: deleting loses something nothing can bring back, so the yes
   // must stand as personsYesRefusal decides it (the person's own, where the
@@ -10685,6 +10711,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
   const folderRel = toPosix(relative(pd, join(intentsDir(pd, space), target.dirName)));
   // Nothing behind a link in place of the work's folder is read.
   const own = target.kind === "record" && !target.linked;
+  const leftFiles = target.kind === "row-only" && !target.linked && holdsTheirFiles(join(intentsDir(pd, space), target.dirName));
   const folderThere = !target.linked && existsSync(join(intentsDir(pd, space), target.dirName, "aidlc-state.md"));
   let state = "";
   try {
@@ -10693,7 +10720,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
     state = "";
   }
   const stage = (getField(state, "Current Stage") ?? "").trim() || "none";
-  const git = own ? gitFacts(pd, folderRel, target.dirName, space) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
+  const git = own || leftFiles ? gitFacts(pd, folderRel, target.dirName, space) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
   const id8 = target.uuid ? idSuffix(target.uuid) : "";
   const bolts = own && id8 ? boltTries(pd, target.dirName, space, id8, state) : [];
   const documents = target.kind === "record" ? documentsOfWork(pd, space, target.uuid) : [];
@@ -10792,7 +10819,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
     .update(JSON.stringify(reasons.map((reason) => [reason.code, reason.facts])))
     .digest("hex")
     .slice(0, 16);
-  return { target, state, stage, git, bolts, documents, plan, underWay, unit, reasons, digest };
+  return { target, state, stage, git, bolts, documents, plan, underWay, unit, leftFiles, reasons, digest };
 }
 
 // A file's size and change time: what the question showed of it.
@@ -10871,6 +10898,10 @@ function printDeletionLook(
     reasons: look.reasons.map((reason) => reason.code),
     question: deletes ? null : deletionQuestion(look),
     shown,
+    // Whether Not now can say it stays set aside: a record is asked about only
+    // once set aside (requireDeletable); a row whose folder lost its state file
+    // is asked about as its row is, and archive cannot set that one aside.
+    archived: target.kind !== "row-only" || (target.row !== null && isArchivedIntent(target.row)),
     ...(before !== undefined && before !== shown
       ? { changed: `Nothing was deleted: \`${target.label}\` changed since you were asked (${whatChanged(before, look)}), so I checked it again.` }
       : {}),
@@ -11166,7 +11197,7 @@ function handleIntentDelete(
   const lines: string[] = [];
   if (found.linked) {
     lines.push(`Deleted \`${name}\`. Its folder in this project was only a link to another folder, so I removed just the link and did not touch that other folder or anything in it.`);
-  } else if (found.kind === "row-only") {
+  } else if (found.kind === "row-only" && !look.leftFiles) {
     lines.push(`\`${name}\` was already gone from this project, so only its place in your list was left; that is gone now too.`);
   } else if (found.kind === "leftovers") {
     lines.push(`Deleted \`${name}\`: what was left of it is gone from this project now.`);
