@@ -1212,7 +1212,10 @@ turn of it there, by its own time (`answersEngineAsk` in `aidlc-message-store.ts
 stand in for it where the record can tell. A Delete it that comes back with no message of theirs named gets a step
 naming the messages of theirs the agent can name
 (`requestMessageStep`), to come back with `--message <id>`, and the question again when none can, led by a line
-saying no answer of theirs is on record; a typed `--yes` skips the question when it is the chat's latest line, and
+saying no answer of theirs is on record; when none of those messages is their pick, the step has the agent run
+`next intent delete <name> --asked-again`, whose question is led by a line saying their answer could not be found
+in this chat (a changed fact's own line leads instead; with nothing to ask, it deletes as without the flag); a
+typed `--yes` skips the question when it is the chat's latest line, and
 any other `--yes` is asked about. With neither sign (a terminal of their own, cron, CI, a script), `--yes` deletes.
 Any other word after the name goes to the agent.
 A change on the plan the lead's checkout did not write (`planChangeAt`) makes the home's step `ask_type:

@@ -679,7 +679,7 @@ export function helperSessionRoot(projectDir: string, threadId: string): string 
 }
 
 export interface SessionPidEntry {
-  // A null session stops ancestry fallback while SessionStart refreshes a PID.
+  // A null session stops ancestry fallback while writeSessionPidAncestry refreshes a PID.
   sessionId: string | null;
   startTime: string | null;
 }
@@ -774,7 +774,7 @@ function macProcessTable(deadlineMs: number): ProcessTable | null {
 // engine command walks the chain many times (hundreds on the late-question
 // scope run), and the chain of a running process does not change while it
 // runs. Liveness is still checked per hop and the PID entries are read fresh
-// each walk; a SessionStart write clears it, so the next walk reads anew.
+// each walk; a write of the entries clears it, so the next walk reads anew.
 let sessionProcessTableCache: { table: ProcessTable; readAt: number } | null = null;
 
 export function clearSessionProcessTable(): void {
@@ -1007,8 +1007,8 @@ function pidEntryStale(
 // the entry of the session process the walk found; later calls of that chat in
 // that process leave out only the hashing (aidlc-lifecycle.ts
 // resolvePinnedDispatch). The record counts only while the live entry names the
-// same chat and the same, known start time. Session-start keeps the entry's one
-// writer; this file has its own.
+// same chat and the same, known start time. The entry has one writer
+// (writeSessionPidAncestry); this file has its own.
 
 export interface SessionProcess {
   pid: number;
@@ -1108,6 +1108,17 @@ export function resolveSessionIdFromAncestry(projectDir: string): string | null 
     sessionAncestryCache.delete(projectDir);
   }
   return resolved;
+}
+
+// The hook before each of the agent's shell commands writes the chat that
+// command belongs to (`write`: writeSessionPidAncestry) unless the nearest
+// entry already names it, so a window with one chat gets no write, and no null
+// entry in the way of a command reading it. The writer is handed in: it lives
+// in aidlc-lib.ts, which loads this file.
+export function writeChatUnlessNamed(
+  projectDir: string, chat: string, write: (projectDir: string, chat: string) => void,
+): void {
+  if (resolveSessionIdFromAncestry(projectDir) !== chat) write(projectDir, chat);
 }
 
 // The session process the walk finds, for the pinned release check, which
@@ -1309,7 +1320,9 @@ function hostNamedChat(projectDir: string): string | null {
 // Code, Codex and Kiro CLI through hostNamedChat's variables, opencode through
 // the override its plugin hands each command. Cursor, Copilot and Kiro IDE
 // (Kiro CLI v3 runs its tree) find a command's chat only through the process
-// tree, which the chats of one window share.
+// tree, which the chats of one window share; on Cursor and Copilot the hook
+// before each of the agent's shell commands writes that command's chat there
+// unless the tree already names it (writeChatUnlessNamed).
 export const CHAT_NAMING_HOSTS: ReadonlySet<string> = new Set(["claude", "codex", "kiro", "opencode"]);
 
 // Whether the host itself names the chat this command runs in (its own

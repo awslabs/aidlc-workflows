@@ -26533,18 +26533,21 @@ function namesNoChoiceStep(
 // something for good and the command carries a sign of an agent's host, that
 // yes is the person's own, so the agent names the message they picked it in
 // (`--message`) and comes back here once more, and a `--yes` that is not
-// theirs is asked about (personsYesRefusal decides it). A changed fact is
-// said, and the question asked again. Any other word after the name is the
-// agent's to read: nothing runs.
+// theirs is asked about (personsYesRefusal decides it). When none of the
+// messages named is their pick, the agent comes back with `--asked-again`,
+// and the question comes back with a line at its head saying so. A changed
+// fact is said, and the question asked again. Any other word after the name
+// is the agent's to read: nothing runs.
 function deleteStep(pd: string, name: string, rest: readonly string[]): Directive {
   const at = rest.indexOf("--expect-shown");
   const shown = at >= 0 ? rest[at + 1] : undefined;
   const yes = rest.includes("--yes");
+  const askedAgain = rest.includes("--asked-again");
   const said = rest.indexOf("--message");
   const message = said >= 0 ? rest[said + 1] : undefined;
   const flag = (i: number): boolean =>
     (at >= 0 && (i === at || i === at + 1)) || (message !== undefined && (i === said || i === said + 1));
-  const theirs = rest.filter((token, i) => token !== "--yes" && !flag(i));
+  const theirs = rest.filter((token, i) => token !== "--yes" && token !== "--asked-again" && !flag(i));
   const word = (value: string): string => quoteCommandArgument(value);
   const runIt = (tail: string): Directive => printDirective(
     `Run \`${aidlcDispatcherInvocation(`intent delete ${word(name)}`)}${tail}\`, print its output verbatim, then stop. ` +
@@ -26585,24 +26588,30 @@ function deleteStep(pd: string, name: string, rest: readonly string[]): Directiv
   const again = `${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)} --expect-shown ${read.shown}`;
   // Delete it, where deleting loses something for good and no message of the
   // person's stands behind it yet: the agent names the one they picked it in.
-  // With none of theirs to name, the question again.
-  if (shown !== undefined && shown === read.shown && requestMessages(pd, "intent-delete").length > 0) {
+  // With none of theirs to name, or none of them their pick, the question again.
+  if (!askedAgain && shown !== undefined && shown === read.shown && requestMessages(pd, "intent-delete").length > 0) {
     return printDirective(requestMessageStep(
       pd,
       `Nothing was deleted: deleting \`${label}\` loses work for good, so only the person can say yes to it. Show them ` +
-        `the question again: run \`${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)}\` ` +
-        "and act on their pick.",
+        `the question again: run \`${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)} ` +
+        "--asked-again` and act on their pick.",
       "intent-delete",
       `\`${again}\``,
     ));
   }
-  // The same yes with no answer of theirs to name: the question again, said
-  // as such, with the ways that need no answer here.
-  const lead = read.changed ?? (shown !== undefined && shown === read.shown
+  // The same yes with no answer of theirs to name, or with their pick among
+  // none of the messages named: the question again, said as such, with the
+  // ways that need no answer here. A changed fact's own line says more, and
+  // leads instead.
+  const typed = `\`${aidlcDispatcherInvocation(`intent delete ${word(read.name ?? name)}`)} --yes\``;
+  const lead = read.changed ?? (askedAgain
+    ? "I could not find your answer in this chat, so nothing was deleted and here is the question again. If picking " +
+      "Delete it brings it back again, keep a way back first, where the question below shows one, and then ask me " +
+      `again; or type ${typed} yourself in a terminal outside your AI tool.`
+    : shown !== undefined && shown === read.shown
     ? "Nothing was deleted: I have no answer from you to this question, so I am asking it now. If you already " +
       "answered and it keeps coming back, keep a way back first where the question gives one and delete it again, " +
-      `or type \`${aidlcDispatcherInvocation(`intent delete ${word(read.name ?? name)}`)} --yes\` yourself in a ` +
-      "terminal outside your AI tool."
+      `or type ${typed} yourself in a terminal outside your AI tool.`
     : undefined);
   return {
     kind: "ask",
