@@ -647,25 +647,40 @@ describe("at the home", () => {
     expect(offer?.choices[0].command).toEndWith(`intent add-repo ledger --url ${shellSingleQuote(ledger)}`);
   });
 
-  // An address in a result that git would read as an option is no address to
-  // clone by: no offer, and nothing refused.
-  test("a result whose address for that repository starts with a dash: no clone is offered, and the board says nothing more", () => {
-    const { home } = ledgerPushed();
+  // The ledger's address in refunds's result, as `address`: one commit on the record by someone with push access.
+  function resultAddressed(home: ReturnType<typeof ledgerPushed>["home"], address: string): void {
     const host = recordHostOf(home, "refunds");
     const ref = `refs/aidlc/claims/${home.id8}/refunds`;
     const tip = git(host, ["rev-parse", ref]);
     const json = JSON.parse(git(host, ["show", `${tip}:unit.json`])) as { result: { repos: Array<{ repo: string; address?: string }> } };
-    json.result.repos.find((repo) => repo.repo === "ledger")!.address = "-oProxyCommand=touch-it";
+    json.result.repos.find((repo) => repo.repo === "ledger")!.address = address;
     const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: host, input: `${JSON.stringify(json, null, 2)}\n`, encoding: "utf-8" }).stdout.trim();
     const tree = spawnSync("git", ["mktree"], {
       cwd: host, encoding: "utf-8",
       input: `${git(host, ["ls-tree", tip]).split("\n").map((line) => line.endsWith("\tunit.json") ? line.replace(/blob [0-9a-f]+/, `blob ${blob}`) : line).join("\n")}\n`,
     }).stdout.trim();
-    const commit = git(host, ["-c", "user.name=lead", "-c", "user.email=lead@example.test", "commit-tree", tree, "-p", tip, "-m", "an address that reads as an option"]);
+    const commit = git(host, ["-c", "user.name=lead", "-c", "user.email=lead@example.test", "commit-tree", tree, "-p", tip, "-m", "an address by hand"]);
     git(host, ["update-ref", ref, commit]);
+  }
+
+  // An address in a result that git would read as an option is no address to
+  // clone by: no offer, and nothing refused.
+  test("a result whose address for that repository starts with a dash: no clone is offered, and the board says nothing more", () => {
+    const { home } = ledgerPushed();
+    resultAddressed(home, "-oProxyCommand=touch-it");
     const said = JSON.stringify(boardOffers(home.dir));
     expect(said).not.toContain("ledger is not here yet");
     expect(said).not.toContain("-oProxyCommand");
+  });
+
+  // A command printed with an address that holds a quote mark would end its
+  // quotes there in one shell or another: no such address is read from a record.
+  test("a result whose address for that repository holds a quote mark: no clone is offered, and the board says nothing more", () => {
+    const { home } = ledgerPushed();
+    resultAddressed(home, join(tempDir("quote-mark"), "O'Brien", "ledger.git"));
+    const said = JSON.stringify(boardOffers(home.dir));
+    expect(said).not.toContain("ledger is not here yet");
+    expect(said).not.toContain("O'Brien");
   });
 
   // The board's offer to clone the repos a team's build is in, where this

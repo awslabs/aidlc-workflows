@@ -272,6 +272,9 @@ import {
   spaceWords,
   clearLeadWaitsOnTeams,
   findUnitBuildOfWork,
+  isAddress,
+  planRefusedAddress,
+  quoteMarkIn,
   isGitAddress,
   leadWorkHere,
   takenFromPlan,
@@ -297,7 +300,7 @@ import {
 import { gitOperationUnderWay, rebaseUnderWay, recordChanged, recordCommitBlock, recordPaths, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 import { ownFilesToCommit } from "./aidlc-brought-files.ts";
 import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
-import { maskUserinfo, workspaceCloneUrl } from "./aidlc-workspace-sync.ts";
+import { gitConfigAfter, maskUserinfo, withoutExtTransport, workspaceCloneUrl } from "./aidlc-workspace-sync.ts";
 import { gitAddressKey } from "./aidlc-workspace-repos.ts";
 import { loadGraph } from "./aidlc-graph.ts";
 import {
@@ -328,7 +331,6 @@ import {
   isCompiledExecutable,
   quoteCommandArgument,
   runtimeHarnessName,
-  shellSingleQuote,
   WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { readRequestFile } from "./aidlc-log.ts";
@@ -392,9 +394,15 @@ const targetEnv = new Map<string, NodeJS.ProcessEnv>();
 
 function gitBytes(projectDir: string, args: string[], env?: NodeJS.ProcessEnv, input?: string): GitBytesResult {
   const named = targetEnv.size === 0 ? undefined : args.find((arg) => targetEnv.has(arg));
+  const merged = { ...process.env, ...(quiet ? quietEnv(projectDir) : {}), ...(named === undefined ? {} : targetEnv.get(named)), ...env };
+  // A repository given by its address (a plan's, a record's, Home Location's,
+  // one the person said), never one of the person's remotes by its name, is
+  // reached without git's ext transport. Every transport call here names its
+  // repository first after the verb.
+  const repository = ["fetch", "push", "ls-remote"].includes(args[0]) ? args.slice(1).find((arg) => !arg.startsWith("-")) : undefined;
   const result = spawnSync("git", args, {
     cwd: projectDir,
-    env: { ...process.env, ...(quiet ? quietEnv(projectDir) : {}), ...(named === undefined ? {} : targetEnv.get(named)), ...env },
+    env: repository !== undefined && isGitAddress(repository) ? withoutExtTransport(merged) : merged,
     maxBuffer: 512 * 1024 * 1024,
     // A quiet call is a process group of its own, so its time limit ends git's transport (ssh, the http helper) too.
     ...(quiet
@@ -1359,8 +1367,8 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
     ...(typeof read.taken_by === "string" ? { taken_by: named(read.taken_by) } : {}),
     ...(earlyOn !== undefined ? { early_on: earlyOn } : {}),
     ...(read.lead_builds === true ? { lead_builds: true as const } : {}),
-    // A pushed repository's address is read only where it is a git address git
-    // would not take as an option, with no sign-in in it.
+    // A pushed repository's address is read only where a plan could hold it
+    // (isAddress) and it is a git address, with no sign-in in it.
     ...(result !== undefined && result !== null && typeof result === "object" && Array.isArray(result.repos) ? {
       result: {
         ...result,
@@ -1369,7 +1377,7 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
           ((repo as RepoResult).base === "" || OID.test(String((repo as RepoResult).base))))
           .map((repo) => {
             const { address, ...rest } = repo as RepoResult & { address?: unknown };
-            return typeof address === "string" && isGitAddress(address) && !address.startsWith("-") ? { ...rest, address: withoutCredentials(address) } : rest;
+            return isAddress(address) && isGitAddress(address) ? { ...rest, address: withoutCredentials(address) } : rest;
           }),
         outputs: Array.isArray(result.outputs) ? result.outputs.filter(recordRelativePath) : [],
       },
@@ -7846,11 +7854,14 @@ function writeSharedPlan(pd: string, message?: string, named?: string, carry?: C
   // Once the plan is shared, the way on is where it is.
   const later = planUnitsKept(pd) !== null;
   if (!("ref" in place)) fail(planNoRemoteLine(place.repo, later));
+  // Before a move or a branch push: planCommit stops the same plan later.
+  if (!isAddress(place.address)) fail(planPlaceUnreadLine({ name: place.repo, address: place.address }));
   // Once the plan is shared, naming another repository is the move, so the
   // way on is the same at every share.
   const retry = "Say when to try again, or name another repository everyone who takes a Unit can read.";
-  // Another repository named once the plan is shared: the plan moves there.
-  const kept = named === undefined ? null : keptPlan(pd, place.id8);
+  // Another repository named once the plan is shared: the plan moves there,
+  // also from a place an older AI-DLC shared it at that its readers now refuse.
+  const kept = named === undefined ? null : keptPlan(pd, place.id8, { refusedLeftOut: true });
   if (kept !== null && repoCopyKey(kept.plan.plan_repo.address) !== repoCopyKey(place.address)) {
     return movePlan(pd, { ...place, repo: kept.plan.plan_repo.name, address: kept.plan.plan_repo.address,
       copy: copyOf(kept.plan.plan_repo.address, place.ref) }, place, message, visible);
@@ -7950,6 +7961,7 @@ function writeSharedPlan(pd: string, message?: string, named?: string, carry?: C
   const changedLine = written.kind === "written" ? changedSharedLine(pd, before, keptPlan(pd, place.id8)?.plan ?? null) : null;
   // The work's Home Location is the plan's repository, where the lead put it.
   if (written.kind === "written" || written.kind === "unchanged") planHomeHere(pd, went?.place.address ?? place.address);
+  const leftOut = written.kind === "written" ? addressesLeftOutLines(pd, keptPlan(pd, place.id8)?.plan ?? null) : [];
   if (carryRun.now !== null && (written.kind === "unchanged" || written.kind === "written")) {
     const { written: put, kept, list, open } = carryRun.now;
     // Each word written by name, ten then how many more: the lead may not have the list in front of them.
@@ -7962,7 +7974,8 @@ function writeSharedPlan(pd: string, message?: string, named?: string, carry?: C
     const still = carryOpenLine(repo, list, open, said.length === 0);
     // A carry that says nothing leaves the share's own line, for a write made for another reason too.
     if (said.length > 0 || still.said.length > 0) {
-      return { repo, address, commit: written.commit, said: [...followedLine, ...said, ...still.said, ...(changedLine === null ? [] : [changedLine])].join(" "),
+      return { repo, address, commit: written.commit,
+        said: [...followedLine, ...said, ...still.said, ...(changedLine === null ? [] : [changedLine]), ...leftOut].join(" "),
         ...(still.step === null ? {} : { step: still.step }) };
     }
   }
@@ -7995,8 +8008,8 @@ function writeSharedPlan(pd: string, message?: string, named?: string, carry?: C
             ...(released !== null ? [`The plan in ${repo} has your answer now${stillWaitedOn(released) ? "." : `: no Unit in it waits on ${released}.`}`] : [])].join(" ")
           : sharedIn;
     const told = (line: string): string =>
-      [...followedLine, line, ...(written.back === undefined ? [] : [planBackLine(repo, written.back)]), ...(changedLine === null ? [] : [changedLine])]
-        .filter((part) => part !== "").join(" ");
+      [...followedLine, line, ...(written.back === undefined ? [] : [planBackLine(repo, written.back)]), ...(changedLine === null ? [] : [changedLine]),
+        ...leftOut].filter((part) => part !== "").join(" ");
     return { repo, address, commit: written.commit, said: told(said), afterShared: told(said.startsWith(sharedIn) ? said.slice(sharedIn.length).trimStart() : said) };
   }
   if (written.kind === "unreached") {
@@ -8274,8 +8287,14 @@ type MoveTip = { kind: "none" } | { kind: "plan"; commit: string; plan: PlanJson
 function moveTipAt(pd: string, place: PlanPlace, tip: string | null): MoveTip {
   if (tip === null) return { kind: "none" };
   const read = planAtCopy(pd, place.copy, { commit: tip });
-  return read.kind === "read" ? { kind: "plan", commit: tip, plan: read.plan } : read.kind === "moved" ? { kind: "note", commit: tip }
-    : read.kind === "newer" ? { kind: "newer" } : { kind: "other", commit: tip };
+  if (read.kind === "moved") return { kind: "note", commit: tip };
+  if (read.kind === "newer") return { kind: "newer" };
+  // A plan an older AI-DLC wrote naming an address its readers refuse is still
+  // this work's plan to the lead's own move (a repository moved off such a
+  // folder holds it), read as the lead's own write reads it: its own address
+  // as it is, a listed one left out.
+  const plan = read.kind === "read" ? read : planAtCopy(pd, place.copy, { commit: tip, refusedLeftOut: true });
+  return plan.kind === "read" ? { kind: "plan", commit: tip, plan: plan.plan } : { kind: "other", commit: tip };
 }
 
 // The note a moved plan leaves: plan.json alone, the pointer, on `parent`.
@@ -8551,16 +8570,17 @@ function movePlan(pd: string, start: PlanPlace, to: PlanPlace, message: string |
         "Its earlier versions stay readable in both.");
     const readAccess = `Everyone who takes a Unit needs read access to ${to.repo}; AI-DLC sends no notice of the move.`;
     const addressLine = `${to.repo}'s address: ${address}`;
+    const leftOut = addressesLeftOutLines(pd, planJsonOf(localGit(pd, ["show", `${moved}:plan.json`, "--"]).stdout).plan);
     // The share rides the move only as the yes of the open share question.
     if (!shareQuestionOpen(pd, step, added)) {
       const notYet = added.length === 0 ? [] : [`${namesInProse(added)} ${added.length === 1 ? "is" : "are"} not on it yet: say when to share it.`];
-      return { repo: to.repo, address, commit: moved, said: [...followedLines, moveLine, readAccess, ...notYet, addressLine].join(" ") };
+      return { repo: to.repo, address, commit: moved, said: [...followedLines, moveLine, readAccess, ...notYet, addressLine, ...leftOut].join(" ") };
     }
     const shared = writePlan(pd, to, {
       what: `${added.join(", ")} added`, ...(message === undefined ? {} : { message }),
       stopIf: (tip) => tip === null ? undefined : planChangeAt(pd, tip.commit, tip.plan).change ?? undefined,
     });
-    const said = [...followedLines, moveLine, readAccess, addressLine];
+    const said = [...followedLines, moveLine, readAccess, addressLine, ...leftOut];
     // The lead's question first, with the move said: once they answer, the same command shares.
     if (shared.kind === "stopped") {
       const ask = planChangeQuestion(shared.detail as PlanChange);
@@ -8577,7 +8597,8 @@ function movePlan(pd: string, start: PlanPlace, to: PlanPlace, message: string |
     // AI-DLC there by now): the move-only line, which says the Units are not on it.
     if (shareLine === null) {
       return { repo: to.repo, address, commit: moved,
-        said: [...followedLines, moveLine, readAccess, `${names} ${added.length === 1 ? "is" : "are"} not on it yet: say when to share it.`, addressLine].join(" ") };
+        said: [...followedLines, moveLine, readAccess, `${names} ${added.length === 1 ? "is" : "are"} not on it yet: say when to share it.`, addressLine,
+          ...leftOut].join(" ") };
     }
     return { repo: to.repo, address, commit: shared.kind === "written" || shared.kind === "unchanged" ? shared.commit : moved, said: [...said, shareLine].join(" ") };
   }
@@ -9667,9 +9688,10 @@ export function planTakeFlags(id8: string, address: string): string[] {
   return ["--plan", id8, "--from", address];
 }
 
-// The same flags as a printed command writes them, the address always quoted.
+// The same flags as a printed command writes them, the address always quoted,
+// for the shell of the computer that runs it.
 export function planTakeWords(id8: string, address: string): string {
-  return planTakeFlags(id8, address).map((word) => (word === address ? shellSingleQuote(word) : word)).join(" ");
+  return planTakeFlags(id8, address).map((word) => (word === address ? quoteCommandArgument(word, undefined, "always") : word)).join(" ");
 }
 
 // The command that takes (or carries on) a Unit of a build's lead's work:
@@ -9853,13 +9875,56 @@ export interface PlanPlace {
 function planRepoEntry(pd: string, name: string): PlanJson["repos"][number] {
   const dir = repoDir(pd, name);
   const remote = isGitRepoDir(dir) ? soleRemote(dir) : null;
-  const listed = readWorkspaceRepos(pd).entries.get(name);
-  const url = (remote === null ? "" : git(dir, ["remote", "get-url", remote]).stdout.trim()) || listed?.url || "";
+  const { url } = planRepoAddress(pd, name);
   return {
     name,
     address: url === "" ? null : withoutCredentials(url),
-    branch: remote !== null ? repoIntegration(dir, remote).slice(remote.length + 1) : listed?.branch ?? null,
+    branch: remote !== null ? repoIntegration(dir, remote).slice(remote.length + 1) : readWorkspaceRepos(pd).entries.get(name)?.branch ?? null,
   };
+}
+
+// The address the lead's workspace gives a repository of the work, and where
+// it was read: its own clone's remote, else repos.json's url ("" with neither).
+function planRepoAddress(pd: string, name: string): { url: string; from: "remote" | "repos.json" } {
+  const dir = repoDir(pd, name);
+  const remote = isGitRepoDir(dir) ? soleRemote(dir) : null;
+  const url = remote === null ? "" : git(dir, ["remote", "get-url", remote]).stdout.trim();
+  return url !== "" ? { url, from: "remote" } : { url: readWorkspaceRepos(pd).entries.get(name)?.url ?? "", from: "repos.json" };
+}
+
+// The line for each repository the plan just written lists with no address
+// where the lead's workspace gives one its readers refuse (the share left it
+// out): why, what it means for whoever takes a Unit, the way on, and each Unit
+// noted there that could be taken twice (not done, not built by the lead's project).
+function addressesLeftOutLines(pd: string, plan: PlanJson | null): string[] {
+  if (plan === null) return [];
+  const built = unitsLeadsProjectBuilds(readAuditShardEvents(pd), plan.skeleton);
+  return plan.repos.flatMap((repo) => {
+    if (repo.address !== null) return [];
+    const given = planRepoAddress(pd, repo.name);
+    if (given.url === "" || isAddress(given.url)) return [];
+    const opening = `The plan is shared, but it has no address for ${repo.name}:`;
+    const offered = `Whoever takes a Unit won't be offered ${repo.name}, so tell them where to get it`;
+    const mark = quoteMarkIn(given.url);
+    if (mark === null) {
+      return given.from === "repos.json"
+        ? [`${opening} its url in repos.json can't be put in a plan as it is. ${offered}, or correct its url in repos.json and share again.`]
+        : [];
+    }
+    const named = quoteMarkWords(mark);
+    const point = given.from === "remote" ? `set the git remote of your copy of ${repo.name} to the new place` : "change its url in repos.json to the new place";
+    const noted = plan.units.filter((unit) => unit.record === repo.name && (unit.word as UnitWord).done !== true && !built.has(unit.name))
+      .map((unit) => unit.name);
+    const twice = noted.length === 0 ? ""
+      : noted.length === 1
+        ? ` Until then, ${noted[0]} shows as open even if someone took it before now, because that was noted in ${repo.name}, so check ` +
+          "with your team before anyone else takes it."
+        : ` Until then, ${joinNames(noted)} show as open even if someone took them before now, because that was noted in ${repo.name}, ` +
+          "so check with your team before anyone else takes one.";
+    return [`${opening} ${maskUserinfo(withoutCredentials(given.url))} has ${named} in it, and AI-DLC can't put an address like that in a ` +
+      `plan. ${offered}. To put it on the plan, move ${repo.name} somewhere with no apostrophe, quote mark or backtick in its path, ${point}, ` +
+      `and share again.${twice}`];
+  });
 }
 
 // The way on after git's words for an address whose repository asks for a
@@ -9944,11 +10009,12 @@ export function planSharedAtHome(projectDir: string, dirName?: string, space?: s
 
 // This workspace's copy of its own work's plan, as last written or read: the
 // one at the work's Home Location, never another repository's copy of the ref.
-function keptPlan(pd: string, id8: string): { ref: string; commit: string; plan: PlanJson } | null {
+// `refusedLeftOut`: as the lead's own write reads a plan an older AI-DLC wrote (planJsonOf).
+function keptPlan(pd: string, id8: string, options: { refusedLeftOut?: true } = {}): { ref: string; commit: string; plan: PlanJson } | null {
   const location = homeLocation(stateHere(pd) ?? "");
   if (location === null || !isGitAddress(location)) return null;
   const ref = copyOf(location, planRecordRef(id8));
-  const read = planAtCopy(pd, ref);
+  const read = planAtCopy(pd, ref, options);
   return read.kind === "read" ? { ref, commit: read.oid, plan: read.plan } : null;
 }
 
@@ -10047,12 +10113,7 @@ export function gitTargetFor(projectDir: string, address: string, use: "fetch" |
   const url = spelled?.url ?? address;
   const shown = withoutCredentials(url);
   if (shown === url) return { target: url, env: {} };
-  const configured = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10);
-  const index = Number.isSafeInteger(configured) && configured > 0 ? configured : 0;
-  return {
-    target: shown,
-    env: { GIT_CONFIG_COUNT: String(index + 1), [`GIT_CONFIG_KEY_${index}`]: `url.${url}.insteadOf`, [`GIT_CONFIG_VALUE_${index}`]: shown },
-  };
+  return { target: shown, env: gitConfigAfter(process.env, `url.${url}.insteadOf`, shown) };
 }
 
 // The address as a record keeps it (Home Location; the said list): the
@@ -10300,20 +10361,20 @@ export function planAt(projectDir: string, place: PlanPlace, commit?: string): P
 // is no plan. One at a place the person named is the plan as read there,
 // however they spelled the address (an ssh host alias, a port). `moved`: this
 // work's plan moved, and its pointer says where (followPlan reads it).
-export function planAtCopy(pd: string, copy: string, options: { commit?: string; found?: boolean } = {}):
+export function planAtCopy(pd: string, copy: string, options: { commit?: string; found?: boolean; refusedLeftOut?: true } = {}):
   { kind: "read"; oid: string; plan: PlanJson } | { kind: "moved"; oid: string; pointer: PlanPointer } | { kind: "newer"; format: number } |
   { kind: "unreadable"; format: number } {
   if (homeCopyOf(copy)?.kind !== "plan") return { kind: "unreadable", format: 0 };
   const oid = options.commit ?? localGit(pd, ["rev-parse", "--verify", "--quiet", copy]).stdout.trim();
   const shown = oid === "" ? null : localGit(pd, ["show", `${oid}:plan.json`, "--"]);
-  return planReadOf(copy, oid, shown?.ok ? shown.stdout : null, options.found);
+  return planReadOf(copy, oid, shown?.ok ? shown.stdout : null, options.found, options.refusedLeftOut);
 }
 
 // plan.json's text at `oid` of `copy`, read as planAtCopy reads it.
-function planReadOf(copy: string, oid: string, text: string | null, found?: boolean): ReturnType<typeof planAtCopy> {
+function planReadOf(copy: string, oid: string, text: string | null, found?: boolean, refusedLeftOut?: true): ReturnType<typeof planAtCopy> {
   const named = homeCopyOf(copy);
   if (named?.kind !== "plan" || text === null) return { kind: "unreadable", format: 0 };
-  const parsed = planJsonOf(text);
+  const parsed = planJsonOf(text, refusedLeftOut === undefined ? {} : { refusedLeftOut });
   if (parsed.moved !== undefined && idSuffix(parsed.moved.work.id) === named.id8) return { kind: "moved", oid, pointer: parsed.moved };
   if (parsed.plan === null) return parsed.format > PLAN_FORMAT ? { kind: "newer", format: parsed.format } : { kind: "unreadable", format: parsed.format };
   if (idSuffix(parsed.plan.work.id) !== named.id8) return { kind: "unreadable", format: parsed.format };
@@ -10327,8 +10388,28 @@ export function planGoneLine(plan: PlanJson): string {
 }
 
 // A plan whose plan.json this AI-DLC does not read, or that names another work.
-export function planUnreadableLine(repo: string): string {
-  return `The plan in ${repo} could not be read: what is there is not a plan this AI-DLC can read.`;
+// `text`, the plan.json read there: where the one reason is an address an older
+// AI-DLC wrote with a quote mark in it, why, and the way on.
+export function planUnreadableLine(repo: string, text: string | null = null): string {
+  const refused = planRefusedAddress(text);
+  if (refused === null) return `The plan in ${repo} could not be read: what is there is not a plan this AI-DLC can read.`;
+  return `The plan in ${repo} could not be read: ${refusedAddressWhy(refused)} Ask whoever shared the plan to share it again, after ` +
+    `updating AI-DLC if theirs is older; it will tell them what to change${refused.whose === "listed" ? "" : ", and you will need the plan's new address from them"}.`;
+}
+
+// Why a plan names an address its readers refuse, in the words a teammate and the lead read alike.
+function refusedAddressWhy(refused: NonNullable<ReturnType<typeof planRefusedAddress>>): string {
+  const address = maskUserinfo(refused.address);
+  const mark = quoteMarkWords(refused.mark);
+  return refused.whose === "listed"
+    ? `it lists ${refused.repo} at ${address}, and this AI-DLC no longer reads a plan that has an address with ${mark} in it.`
+    : `the address it ${refused.whose === "moved" ? "moved to" : "is kept at"}, ${address}, has ${mark} in it, and this AI-DLC no longer ` +
+      "reads a plan kept at an address like that.";
+}
+
+// A quote mark as a person reads it named.
+function quoteMarkWords(mark: string): string {
+  return mark === "'" ? "an apostrophe (')" : mark === '"' ? 'a double quote (")' : mark === "`" ? "a backtick (`)" : `a curly quote (${mark})`;
 }
 
 // Where a moved plan is now, from its pointer at `from`, the one reader of a
@@ -10961,6 +11042,9 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
   for (const name of new Set([...unitRepos.values()].flat())) {
     if (!repos.some((repo) => repo.name === name)) repos.push(planRepoEntry(pd, name));
   }
+  // Left out before a record's place is chosen by it, and so a share with
+  // nothing new still writes nothing (planCommit leaves them out too).
+  repos.splice(0, repos.length, ...addressesLeftOut(repos));
   // A record goes where it can be written: the first of the Unit's
   // repositories with an address, else the plan's own. A Unit the plan lists
   // keeps the record place it has, wherever the plan is now (a move, a later
@@ -11062,11 +11146,31 @@ function planTree(pd: string, parent: string | null, plan: PlanJson, files: Reco
   }
 }
 
-// The plan's commit on `parent` (none at the first), as the person's own commit.
+// The plan's commit on `parent` (none at the first), as the person's own
+// commit. Every plan write comes here, so no plan is written that its own
+// readers would not read (isAddress): the plan's own repository at such an
+// address stops it, and a listed repository's address is left out.
 export function planCommit(projectDir: string, parent: string | null, plan: PlanJson, files: Record<string, string | null>,
   what: string, message?: string): string {
-  return commitAsPerson(projectDir, planTree(projectDir, parent, plan, files), parent === null ? [] : [parent],
+  if (!isAddress(plan.plan_repo.address)) fail(planPlaceUnreadLine(plan.plan_repo));
+  const written = { ...plan, repos: addressesLeftOut(plan.repos) };
+  return commitAsPerson(projectDir, planTree(projectDir, parent, written, files), parent === null ? [] : [parent],
     message ?? `aidlc plan ${plan.work.label} ${plan.version}: ${what}`);
+}
+
+// The plan's repositories with each address its readers would not read left
+// out, as a plan lists a repository with no remote.
+function addressesLeftOut(repos: PlanJson["repos"]): PlanJson["repos"] {
+  return repos.map((repo) => (repo.address === null || isAddress(repo.address) ? repo : { ...repo, address: null }));
+}
+
+// The stop for a plan whose own repository is at such an address.
+function planPlaceUnreadLine(place: { name: string; address: string }): string {
+  const mark = quoteMarkIn(place.address);
+  return `I didn't share the plan in ${place.name}: its address, ${maskUserinfo(place.address)}, ` +
+    `${mark === null ? "can't be put in a plan as it is" : `has a quote mark (${mark}) in it`}, and AI-DLC can't read a plan kept at ` +
+    `an address like that, on your computer or a teammate's. Tell me another repository to share it in, or move ${place.name} to a ` +
+    "place with no quote mark or apostrophe anywhere in its path and tell me where it is now.";
 }
 
 // The plan's branch at `place` where the plan is on it, as the look counted
@@ -11391,13 +11495,16 @@ function planBackLine(repo: string, back: { count: number; name: string }): stri
 // The newest plan of this work (`id`) that reads under a tip that does not:
 // what was pushed on top of the plan keeps it in its history, so the lead's
 // decisions on its Units are carried over it. Null when the history holds none.
+// The tip itself first, and each commit, read as the lead's own write reads one
+// an older AI-DLC wrote with an address its readers now refuse (refusedLeftOut).
 // It reads the 50 newest commits below the tip, one read each, so the look stays
 // small: a plan further down, under a longer run of commits that are no plan, is
 // not found, and nothing is carried over from it.
 function planBelow(projectDir: string, tip: string, id: string): { commit: string; plan: PlanJson } | null {
-  for (const commit of localGit(projectDir, ["rev-list", "--max-count=50", `${tip}^@`]).stdout.split("\n").filter(Boolean)) {
+  const below = localGit(projectDir, ["rev-list", "--max-count=50", `${tip}^@`]).stdout.split("\n").filter(Boolean);
+  for (const commit of [tip, ...below]) {
     const shown = localGit(projectDir, ["show", `${commit}:plan.json`]);
-    const plan = shown.ok ? planJsonOf(shown.stdout).plan : null;
+    const plan = shown.ok ? planJsonOf(shown.stdout, { refusedLeftOut: true }).plan : null;
     if (plan !== null && plan.work.id === id) return { commit, plan };
   }
   return null;
@@ -12651,7 +12758,7 @@ function planTakeSource(pd: string, id8: string, from: string, unit: string): Ta
   }
   const read = planAt(pd, place, tip);
   if (read.kind === "newer") fail(newerPlanStep(pd));
-  if (read.kind === "unreadable") fail(planUnreadableLine(place.repo));
+  if (read.kind === "unreadable") fail(planUnreadableLine(place.repo, textAt(pd, tip ?? place.copy, "plan.json")));
   const snapshot = read.plan;
   const plan = snapshot.plan;
   // The work's repositories are the plan's with an address (a Unit may name a
@@ -16087,10 +16194,10 @@ function checkTeamResultsQuietly(
     else if (sent.kind !== "unshared" && sent.kind !== "stopped" && sent.kind !== "led-elsewhere") {
       const merge = `The merge of ${joinNames(named)} could not be written on the plan in ${to}`;
       const words = (said: string): string => said.trim().replace(/[.!?]+$/, "");
-      const over = sent.kind === "unreadable" && sent.format <= PLAN_FORMAT;
+      const unread = sent.kind === "unreadable" ? unreadablePlanSay(pd, sent.format, true) : null;
       unsent?.push({
-        ...(over ? { shareAgain: true as const } : {}),
-        line: sent.kind === "unreadable" ? `${unreadablePlanLine(pd, sent.format)}${over ? ` ${SHARE_AGAIN_OVER}` : ""}`
+        ...(unread?.offer ? { shareAgain: true as const } : {}),
+        line: unread !== null ? unread.line
           : sent.kind === "refused" && sent.byRule
             ? `${merge}: ${words(sent.words)}. If it is the commit message, tell me the one to use, and I will write it with that.`
           : sent.kind === "refused" ? `${merge}: ${words(sent.words)}. I'll try again in your next chat.`
@@ -17584,7 +17691,7 @@ export function sendLeadsApprovedChanges(projectDir: string): string[] {
       // offer to share it again, which needs its command, is the merge write's.
       if (sent.kind === "unfollowed" && sent.follow.kind === "not-followed") return lines;
       const what = changed.length === 1 ? `the change to the ${inputName(changed[0])}` : `the changes to the ${joinNames(changed.map(inputName))}`;
-      return [sent.kind === "unreadable" ? unreadablePlanLine(pd, sent.format)
+      return [sent.kind === "unreadable" ? unreadablePlanSay(pd, sent.format, false).line
         : sent.kind === "unfollowed" ? planUnfollowedSay(pd, sent.follow, what, false).line : planWriteRefusedLine(pd, sent, what, false)];
     }
     // In the plan's order, as the board lists them.
@@ -17928,8 +18035,9 @@ function failUnlessWritten(pd: string, written: LeadWrite, what: string, message
     shareFirst(said.line, said.repo);
   }
   if (written.kind === "unreadable") {
-    if (written.format > PLAN_FORMAT) stop(unreadablePlanLine(pd, written.format));
-    shareFirst(`${unreadablePlanLine(pd, written.format)} ${SHARE_AGAIN_OVER}`);
+    const said = unreadablePlanSay(pd, written.format, true);
+    if (!said.offer) stop(said.line);
+    shareFirst(said.line);
   }
   if (written.kind === "unshared") {
     if (written.gone !== undefined) shareFirst(planGoneOffer(written.gone));
@@ -18032,7 +18140,7 @@ export function planWriteNote(
     return { line: ask.question, again, ask };
   }
   if (written.kind === "unreadable") {
-    return { line: written.format > PLAN_FORMAT ? newerPlanStep(pd) : `${unreadablePlanLine(pd, written.format)} ${SHARE_AGAIN_OVER}`, again };
+    return { line: unreadablePlanSay(pd, written.format, true).line, again };
   }
   if (written.kind === "unfollowed") {
     const said = planUnfollowedSay(pd, written.follow, what, false);
@@ -18042,11 +18150,22 @@ export function planWriteNote(
 }
 
 // A plan tip that does not read: written by a newer AI-DLC (the update
-// offer), or not a plan at all.
-function unreadablePlanLine(pd: string, format: number): string {
-  if (format > PLAN_FORMAT) return newerPlanStep(pd);
+// offer), one naming an address with a quote mark in it (why, and the way on),
+// or not a plan at all. With `offer`, the share again is offered where it can
+// go, and `offer` says back whether it was; where the plan's own place has the
+// mark, the share would stop, so the way on is another place.
+function unreadablePlanSay(pd: string, format: number, offer: boolean): { line: string; offer: boolean } {
+  if (format > PLAN_FORMAT) return { line: newerPlanStep(pd), offer: false };
   const place = planPlaceForShare(pd);
-  return `The plan in ${"repo" in place ? place.repo : "the plan's repository"} could not be read: what is there is not a plan this AI-DLC can read.`;
+  const opening = `The plan in ${"repo" in place ? place.repo : "the plan's repository"} could not be read:`;
+  const refused = planRefusedAddress("copy" in place ? textAt(pd, place.copy, "plan.json") : null);
+  if (refused === null) return { line: `${opening} what is there is not a plan this AI-DLC can read.${offer ? ` ${SHARE_AGAIN_OVER}` : ""}`, offer };
+  const why = `${opening} ${refusedAddressWhy(refused)}`;
+  if (refused.whose !== "listed") {
+    return { line: `${why} Tell me another repository to share it in, or move ${refused.repo} somewhere with no apostrophe, quote mark or ` +
+      "backtick in its path and tell me where it is now.", offer: false };
+  }
+  return { line: `${why} ${offer ? SHARE_AGAIN_OVER : "Ask me to share the plan again to put it right."}`, offer };
 }
 
 const NO_NOTICE_LINE = "AI-DLC sends no notice of it.";
@@ -18524,11 +18643,11 @@ function likelyReposNotHere(
           ...cloneable.map((repo) => ({ label: `Clone ${repo}`, command: `${aidlcToolInvocation("utility")} intent add-repo ${shellArg(repo)}` })),
           ...fromLead.map((repo) => ({
             label: `Clone ${repo}`,
-            command: `${aidlcToolInvocation("utility")} intent add-repo ${shellArg(repo)} --url ${shellSingleQuote(leadAddresses.get(repo)!)}`,
+            command: `${aidlcToolInvocation("utility")} intent add-repo ${shellArg(repo)} --url ${quoteCommandArgument(leadAddresses.get(repo)!, undefined, "always")}`,
           })),
           ...fromPush.map((repo) => ({
             label: `Clone ${repo}`,
-            command: `${aidlcToolInvocation("utility")} intent add-repo ${shellArg(repo)} --url ${shellSingleQuote(pushedAt.get(repo)!.address)}`,
+            command: `${aidlcToolInvocation("utility")} intent add-repo ${shellArg(repo)} --url ${quoteCommandArgument(pushedAt.get(repo)!.address, undefined, "always")}`,
           })),
           { label: "Not now" },
         ],
@@ -18773,7 +18892,7 @@ export function leadsSettingOnPlan(pd: string, setting: { field: string; name: s
   }
   if (sent.kind === "stopped" || (sent.kind === "unfollowed" && sent.follow.kind === "not-followed")) failUnlessWritten(pd, sent, setting.name, undefined, again);
   const here = `${setting.name.charAt(0).toUpperCase()}${setting.name.slice(1)} is changed here only; the plan gets it with my next write to it.`;
-  if (sent.kind === "unreadable") return { line: unreadablePlanLine(pd, sent.format), changed: false };
+  if (sent.kind === "unreadable") return { line: unreadablePlanSay(pd, sent.format, false).line, changed: false };
   if (sent.kind === "unfollowed") return { line: `${planUnfollowedSay(pd, sent.follow, setting.name, false).line} ${here}`, changed: false };
   if (sent.kind !== "written" && sent.kind !== "unchanged" && sent.kind !== "unshared") {
     return { line: `${planWriteRefusedLine(pd, sent, setting.name, false)} ${here}`, changed: false };

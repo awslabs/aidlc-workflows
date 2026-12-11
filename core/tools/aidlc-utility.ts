@@ -171,6 +171,7 @@ import {
   discardStagedWorkspaceRepo,
   installWorkspaceManifest,
   installWorkspaceRepo,
+  isExtAddress,
   workspaceCloneUrl,
   maskUserinfo,
   originUrl,
@@ -11302,10 +11303,14 @@ function handleIntentRepos(
       const url = clone.address;
       const address = maskUserinfo(url);
       const why = err instanceof CloneFailure ? err.reason : maskUserinfo(errorMessage(err));
-      // The clone stageWorkspaceRepo makes, with the credential left for the person to put back.
-      const byHand = `git clone ${clone.repo.branch ? `--branch ${clone.repo.branch} ` : ""}-- ` +
-        `${address === url ? `"${url}"` : "<the address with its credential>"} "${target}"`;
-      die(`Could not clone ${name} from ${address}: ${why}. ${nothingChanged()}. To clone it yourself, run ${byHand}, then add it again.`);
+      // The clone stageWorkspaceRepo makes, with the credential left for the
+      // person to put back; none for an address git's ext transport would
+      // take, which the clone just refused.
+      const pasted = (value: string): string => quoteCommandArgument(value, undefined, "pasted");
+      const byHand = `git clone ${clone.repo.branch ? `--branch ${quoteCommandArgument(clone.repo.branch)} ` : ""}-- ` +
+        `${address === url ? pasted(url) : "<the address with its credential>"} ${pasted(target)}`;
+      const yourself = isExtAddress(url) ? "" : ` To clone it yourself, run ${byHand}, then add it again.`;
+      die(`Could not clone ${name} from ${address}: ${why}. ${nothingChanged()}.${yourself}`);
     }
   }
   // A repos.json the add makes is noted by what it wrote, so the offer to list

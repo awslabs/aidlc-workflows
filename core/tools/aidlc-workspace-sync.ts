@@ -134,11 +134,12 @@ interface RemoteObjectProof {
   candidates: RemoteObjectCandidate[];
 }
 
-function git(dir: string, args: string[], input?: string): GitResult {
+function git(dir: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): GitResult {
   const result = spawnSync("git", args, {
     cwd: dir,
     encoding: "utf-8",
     ...(input === undefined ? {} : { input }),
+    ...(env === undefined ? {} : { env }),
   });
   return {
     status: result.status,
@@ -196,6 +197,33 @@ export function workspaceCloneUrl(repo: WorkspaceRepoEntry): string | null {
 // transcript; git still gets the address as written.
 export function maskUserinfo(text: string): string {
   return text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#]*@/g, "$1***@");
+}
+
+// One more command-scope git setting, after the ones `env` holds (git reads
+// GIT_CONFIG_COUNT and its numbered KEY and VALUE pairs), so it never takes
+// the place of the person's own.
+export function gitConfigAfter(env: NodeJS.ProcessEnv, key: string, value: string): NodeJS.ProcessEnv {
+  const configured = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+  const index = Number.isSafeInteger(configured) && configured > 0 ? configured : 0;
+  return { GIT_CONFIG_COUNT: String(index + 1), [`GIT_CONFIG_KEY_${index}`]: key, [`GIT_CONFIG_VALUE_${index}`]: value };
+}
+
+// git's ext transport runs the command an address names: in this env git
+// never uses it, whatever the person's git setup allows. GIT_ALLOW_PROTOCOL
+// outranks every protocol setting, so ext leaves that list too; a list of only
+// ext stays set, and empty, so it still refuses what it refused.
+export function withoutExtTransport(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const allowed = env.GIT_ALLOW_PROTOCOL;
+  return {
+    ...env,
+    ...gitConfigAfter(env, "protocol.ext.allow", "never"),
+    ...(allowed === undefined ? {} : { GIT_ALLOW_PROTOCOL: allowed.split(":").filter((name) => name !== "ext").join(":") }),
+  };
+}
+
+// An address git's ext transport would take.
+export function isExtAddress(address: string): boolean {
+  return /^ext::/i.test(address);
 }
 
 function unique(values: string[]): string[] {
@@ -1081,7 +1109,7 @@ function cloneIntoStage(
     const args = ["clone"];
     if (repo.branch) args.push("--branch", repo.branch);
     args.push("--", url, destination);
-    const result = git(root, args);
+    const result = git(root, args, undefined, withoutExtTransport(process.env));
     if (result.status !== 0) {
       const reason = maskUserinfo(
         result.stderr.split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("Cloning into ")).join(" ").trim(),

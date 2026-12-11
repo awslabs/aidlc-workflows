@@ -50,7 +50,8 @@ import { basename, delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveAction } from "../../core/tools/aidlc.ts";
 import { parseWorkspaceManifest } from "../../core/tools/aidlc-workspace-manifest.ts";
-import { maskUserinfo, renameRetryingOnWindows } from "../../core/tools/aidlc-workspace-sync.ts";
+import { maskUserinfo, renameRetryingOnWindows, withoutExtTransport } from "../../core/tools/aidlc-workspace-sync.ts";
+import { extMarkerAddress } from "../harness/git-ext-marker.ts";
 
 // Real git repos + bare remotes + a shimmed sleep 1 per case exceed bun's 5s default under load.
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -2140,5 +2141,55 @@ describe("t255 workspace-sync - its own flags", () => {
     const result = runSync(ws, ["", "--force"]);
     expect(result.status, result.out).toBe(0);
     expect(existsSync(join(ws, "checkout-api", ".git"))).toBe(true);
+  });
+});
+
+describe("t255 workspace-sync - git's ext transport is never used", () => {
+  // git reads GIT_ALLOW_PROTOCOL over every protocol setting, so ext leaves
+  // that list too; the rest of the person's setup is kept as it is.
+  test("the person's command-scope settings and protocol list are kept, and ext is set to never after them", () => {
+    const theirs = {
+      PATH: "p",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "a.b",
+      GIT_CONFIG_VALUE_0: "1",
+      GIT_CONFIG_KEY_1: "c.d",
+      GIT_CONFIG_VALUE_1: "2",
+    };
+    expect(withoutExtTransport({ ...theirs, GIT_ALLOW_PROTOCOL: "file:ext:https:codecommit" })).toEqual({
+      ...theirs,
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_2: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_2: "never",
+      GIT_ALLOW_PROTOCOL: "file:https:codecommit",
+    });
+    expect(withoutExtTransport({ PATH: "p" })).toEqual({
+      PATH: "p",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_0: "never",
+    });
+    // A list of only ext stays set, and empty: it refuses every transport, as it refused all but ext.
+    expect(withoutExtTransport({ GIT_ALLOW_PROTOCOL: "ext" }).GIT_ALLOW_PROTOCOL).toBe("");
+  });
+
+  test("git then refuses an ext address and runs nothing, reads a local repository, and hands a named helper's address to that helper", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-t255-ext-"));
+    tmpRoots.push(root);
+    const ext = extMarkerAddress(root);
+    const bare = join(root, "plans.git");
+    expect(spawnSync("git", ["init", "-q", "--bare", bare], { env: GIT_ENV }).status).toBe(0);
+    const env = withoutExtTransport({ ...GIT_ENV, GIT_ALLOW_PROTOCOL: "file:ext:aidlcnone" });
+    const lsRemote = (address: string) => spawnSync("git", ["ls-remote", address], { cwd: root, env, encoding: "utf-8" });
+    const refused = lsRemote(ext.address);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("transport 'ext' not allowed");
+    expect(existsSync(ext.marker)).toBe(false);
+    const local = lsRemote(bare);
+    expect(local.status, local.stderr).toBe(0);
+    // No helper of that name is installed: git looks for one, which it never does for a transport it refuses.
+    const helper = lsRemote("aidlcnone::x");
+    expect(helper.stderr).not.toContain("not allowed");
+    expect(helper.stderr).toContain("remote-aidlcnone");
   });
 });

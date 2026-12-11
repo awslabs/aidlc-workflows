@@ -877,7 +877,23 @@ Each choice runs `unit take <unit> --plan
 <id8> --from <address>`, which reads the plan at that commit
 (`planTakeSource`), then starts the build in the active space; a build of it
 already here is carried on. An address that starts with `-` is refused before
-any git call (`refuseOptionAddress`). After the take each step reads the plan
+any git call (`refuseOptionAddress`). Every fetch, push and ls-remote of the
+team flow whose repository is an address, not a remote's name, runs without
+git's `ext` transport (`gitBytes` through `withoutExtTransport`:
+`protocol.ext.allow=never` after the person's own command-scope settings, and
+`ext` out of a `GIT_ALLOW_PROTOCOL` list, which git reads over every protocol
+setting; a `GIT_CONFIG_PARAMETERS` setting inherited from a git command that
+runs AI-DLC is read after them and still wins); a remote by its name is left as
+the person's git has it. The plan's reader takes no address with a quote mark
+(`isAddress`, for a plan and a moved plan's note), nor does a record's reader
+for a pushed repository's address (`recordPayloadAt`). The share stops before
+it writes when the plan's own repository has an address `isAddress` refuses
+(`writeSharedPlan`, and `planCommit` for every plan write), and leaves such a
+listed repository's address out with one line (`planFilesNow`, before a Unit's
+record place is chosen, and `planCommit`). The take, clone and
+`--lead-address` commands always quote the address, in the form the computer's
+shell reads (`quoteCommandArgument`'s `always` form): the opencode plugin
+refuses a bare `@` under PowerShell and cmd.exe. After the take each step reads the plan
 from the build's own `Home Location`, `Home Work` and `Home Label`
 (`planHomeOfBuild`), and `refreshHomeClaims` brings the plan's copy with the
 claims, quietly, once per chat and at a build's new stage, so a later

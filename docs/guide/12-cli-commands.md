@@ -476,7 +476,9 @@ under `## Mandated` in its space memory.
 
 When the repo is not in the workspace yet, it is cloned first, beside the other
 repos, with the same code `aidlc system workspace-sync` uses and your own git
-setup (your credential helpers and `insteadOf` rules apply as at your own shell). The
+setup (your credential helpers and `insteadOf` rules apply as at your own shell).
+The one thing it never uses is git's `ext` transport, which runs a command
+written in the address, whatever your git setup allows. The
 address is the one you give with `--url`, else the `url` of the repo's
 `repos.json` entry. A repo that `repos.json` lists by name alone, with no `url`,
 is not cloned: the line says to add its `url` there or give it with `--url`.
@@ -494,7 +496,11 @@ and the line says so; the next step offers once to commit it with AI-DLC's
 record (`unit commit-record`). A local path, or
 an address of another shape, adds the repo without creating the file. When the
 clone fails, nothing is recorded or changed, and the line gives git's reason
-and the `git clone` command to run by hand. A repo no `repos.json` lists, added
+and the `git clone` command to run by hand, the address and the folder in
+double quotes where every shell reads them alike, and otherwise quoted for this
+computer's shell;
+for an `ext` address, which git refused, it gives no command. A repo no
+`repos.json` lists, added
 without `--url`, is not cloned: the line asks for its address.
 
 When the repo is already cloned somewhere else, beside the workspace say, and
@@ -847,7 +853,12 @@ own sign-in, into a copy in your workspace's own repository. Nothing is added
 to a code clone, no remote is added and no setting changes. The build records
 the plan's repository as its `Home Location` and the plan's commit, and each
 later step reads the plan from there. An address that starts with `-` is
-refused before any git call. `--home <record>` (with `--home-space <space>`)
+refused before any git call. Git's `ext` transport runs a command written in
+the address, so AI-DLC never uses it for the address you give, or one the plan,
+a record or your build names, whatever your git setup allows. A remote of
+yours, by its name, works as you set it up. A plan that names an address with a
+quote mark in it is not read: ask whoever shared it to share it again, and their
+AI-DLC says what to change. `--home <record>` (with `--home-space <space>`)
 takes a Unit of solo work whose record is in this clone, for a second person
 building it one Unit at a time; for work whose Units are taken from a plan it is refused with the
 way to the plan.
