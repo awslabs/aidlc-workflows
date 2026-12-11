@@ -23,7 +23,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { auditBlockField, hooksHealthDir, readAuditShardEvents, readIntentRegistry, writeSessionPidEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, hooksHealthDir, planApprovalRuntimeFile, readAuditShardEvents, readIntentRegistry, writeSessionPidEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { shellSingleQuote } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { leadsPlanNotHere } from "../../dist/claude/.claude/tools/aidlc-unit-holders.ts";
 import { planMadeElsewhere } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
@@ -68,6 +68,7 @@ import {
   sharePlan,
   DEPENDENCIES,
   run,
+  type RunResult,
   STATE,
   tempDir,
   UNIT,
@@ -1909,6 +1910,181 @@ describe("a take of a shared plan says who last changed it and what it has off",
     expect(String(took.json?.notice)).toContain(`from what the lead approved. dana dee lee last changed the plan on ${lastDay(home)}. `);
     expect(String(took.json?.notice)).not.toContain("\"dee\"");
     expect(String(took.json?.notice)).not.toContain("`lee`");
+  });
+});
+
+// A teammate who sets something for their next work before any work of theirs is here (the setter keeps it for the
+// piece of work the chat starts next) and then takes a Unit: the Unit is built with it, over what the lead's plan has.
+describe("what a teammate set for their next work goes to the Unit they take", () => {
+  const SESSION = "pay-kept-chat";
+  const OFF_BY_PLAN = "because the lead's plan has";
+
+  // The person's chat with AI-DLC's hooks running: their line comes through the prompt hook, then the setter runs as
+  // the agent runs it, with nothing of theirs selected in the space the take builds in.
+  function setForNextWork(dir: string, line: string, flags: string[]): { chat: NodeJS.ProcessEnv; said: string } {
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0", AIDLC_UNATTENDED: "0", AIDLC_SESSION_OVERRIDE: SESSION };
+    mkdirSync(hooksHealthDir(dir), { recursive: true });
+    writeFileSync(join(hooksHealthDir(dir), "record-human-turn.last"), new Date().toISOString());
+    const turn = hook(dir, chat, { hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: line });
+    expect(turn.status, turn.out).toBe(0);
+    const kept = run(UTILITY, ["config-change", ...flags], dir, chat);
+    expect(kept.status, kept.out).toBe(0);
+    return { chat, said: kept.out };
+  }
+
+  // The take's words, said with the take or with the build's first step after it.
+  function takeSaid(dir: string, chat: NodeJS.ProcessEnv, took: RunResult): string {
+    return [String(took.json?.notice ?? ""), ...((next(dir, chat).change_notices ?? []) as string[])].join(" ");
+  }
+
+  const stateOfBuild = (dir: string, space: string): string => readFileSync(join(buildDir(dir, space, "refunds"), "aidlc-state.md"), "utf-8");
+
+  test("a check set off for the next work is off on the Unit taken, over the plan, and the take says so", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: on (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat, said } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    expect(said).toContain("Sensors will be off for the piece of work you start now (set by you).");
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
+    const words = takeSaid(pay, chat, took);
+    expect(words).toContain("You had sensors off for your next work when you took refunds, so refunds is being built with " +
+      "them off, even though the lead's plan has them on. That goes to the lead with your work on refunds. " +
+      "Tell me if you want refunds built the plan's way instead.");
+    expect(words).not.toContain(OFF_BY_PLAN);
+    // Spent by the Unit it went to: no later work of this chat gets it too.
+    expect(existsSync(planApprovalRuntimeFile(pay, `ceremonies-at-creation-${SESSION}.json`))).toBe(false);
+  });
+
+  test("a Guard Policy set for the next work is the Unit's, over the plan's", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: strict (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat, said } = setForNextWork(pay, "/aidlc --guard-policy relaxed", ["--guard-policy", "relaxed"]);
+    expect(said).toContain("is relaxed for the piece of work you start now (set by you).");
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Guard Policy")).toBe("relaxed (set by you)");
+    expect(takeSaid(pay, chat, took)).toContain("You had Guard Policy relaxed for your next work when you took refunds, so " +
+      "refunds is being built with it relaxed, even though the lead's plan has it strict.");
+  });
+
+  test("a check turned off for the next work is off on the Unit taken, named as the setter names it", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: strict (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --guard.review-freeze off", ["--guard.review-freeze", "off"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Guards Off") ?? "").toContain("review-freeze");
+    expect(takeSaid(pay, chat, took)).toContain("You had the review freeze check off for your next work when you took " +
+      "refunds, so refunds is being built with it off, even though the lead's plan has it on.");
+  });
+
+  test("a depth and a review class set for the next work are named as typed, and said as set differently", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --depth minimal --review advisory", ["--depth", "minimal", "--review", "advisory"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    const state = stateOfBuild(pay, "payments");
+    expect(field(state, "Depth")).toBe("Minimal");
+    expect(field(state, "Review Override")).toBe("advisory");
+    expect(takeSaid(pay, chat, took)).toContain("You had depth set to minimal and the reviews set to advisory for your next " +
+      "work when you took refunds, so refunds is being built that way, even though the lead's plan has them set differently.");
+  });
+
+  test("a depth alone set for the next work is said beside the depth the lead's plan has", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --depth minimal", ["--depth", "minimal"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(takeSaid(pay, chat, took)).toContain("You had depth set to minimal for your next work when you took refunds, so " +
+      "refunds is being built that way, even though the lead's plan has it set to standard.");
+  });
+
+  test("reviews set for the next work at the level the scope runs them are said with that level, beside the plan's class", () => {
+    const home = makePlanHome({ state: homeState(["- **Review Override**: advisory"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --review adversarial", ["--review", "adversarial"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    // The feature scope runs the reviews adversarial with no class of its own, so the setter clears the plan's class.
+    expect(field(stateOfBuild(pay, "payments"), "Review Override") ?? "").toBe("");
+    expect(takeSaid(pay, chat, took)).toContain("You had the reviews set to adversarial for your next work when you took " +
+      "refunds, so refunds is being built that way, even though the lead's plan has them set to advisory.");
+  });
+
+  test("a check the plan and the person both have off is the person's, never said as the plan's", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
+    const words = takeSaid(pay, chat, took);
+    expect(words).not.toContain(OFF_BY_PLAN);
+    // Nothing changed for them: the plan already had it their way.
+    expect(words).not.toContain("for your next work when you took refunds");
+  });
+
+  test("a setting kept in another sitting is neither put on the Unit nor spent, and nothing is said of it", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: on (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    // Kept two hours ago: older than the sitting the setter keeps a word for.
+    const record = planApprovalRuntimeFile(pay, `ceremonies-at-creation-${SESSION}.json`);
+    const kept = JSON.parse(readFileSync(record, "utf-8")) as { recordedAt: string };
+    writeFileSync(record, `${JSON.stringify({ ...kept, recordedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() })}\n`);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("on (from the lead's plan)");
+    // Not spent by the take either: making the Unit's build leaves what the chat kept to the take.
+    expect(existsSync(record)).toBe(true);
+    expect(takeSaid(pay, chat, took)).not.toContain("for your next work when you took refunds");
+  });
+
+  test("a build the take carries on gets what was set for the next work, and says so", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: on (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const first = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(first.status, first.out).toBe(0);
+    // Their prompts on the build left its own hooks heartbeat, as the prompt hook leaves one on the work it is on.
+    const beat = hooksHealthDir(pay, basename(buildDir(pay, "payments", "refunds")), "payments");
+    mkdirSync(beat, { recursive: true });
+    writeFileSync(join(beat, "record-human-turn.last"), new Date().toISOString());
+    // Back in their own space, where nothing is selected, the build waiting in payments.
+    expect(run(UTILITY, ["space", "default"], pay).status).toBe(0);
+    const { chat } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    const again = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(again.json).toMatchObject({ taken: true, resumed: true });
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
+    expect(takeSaid(pay, chat, again)).toContain("Carrying on refunds, your build in the payments space. You had sensors off " +
+      "for your next work, so from here on refunds is built with them off; refunds had them on until now. That goes to the " +
+      "lead with your work on refunds. Tell me if you want refunds to carry on as it was instead.");
+  });
+
+  test("a team's strict Guard Policy keeps the Unit strict at the take, and says why once", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    expect(run(UTILITY, ["space-create", "payments"], pay).status).toBe(0);
+    expect(run(UTILITY, ["space", "default"], pay).status).toBe(0);
+    guardPolicyInMemory(pay, "payments", "strict");
+    const { chat } = setForNextWork(pay, "/aidlc --guard-policy relaxed", ["--guard-policy", "relaxed"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home), "--space", "payments"], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Guard Policy")).not.toBe("relaxed (set by you)");
+    const words = takeSaid(pay, chat, took);
+    expect(words.split("Your team set Guard Policy to strict in").length - 1, words).toBe(1);
+    expect(words).not.toContain("You had Guard Policy relaxed");
   });
 });
 

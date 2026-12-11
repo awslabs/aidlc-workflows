@@ -1133,6 +1133,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LIB}#sayOnceNoteLine`]: { use: "keeps", why: "the say-once note's own read: hands the setter's lines to the model as written, or drops them; it takes the note by its chat and message id, never by its text" },
   "core/tools/aidlc-utility.ts#handleIntent": { use: "keeps", why: "prints the lines of the settings kept for the work they pick" },
   "core/tools/aidlc-utility.ts#handleSpace": { use: "keeps", why: "as above, for the space they pick" },
+  "core/tools/aidlc-utility.ts#handleConfigKept": { use: "keeps", why: "prints the setter's refusal of the settings kept for the Unit they take" },
   "core/tools/aidlc-utility.ts#handleRecompose": { use: "keeps", why: "prints the setter's lines with the plan change" },
   "core/tools/aidlc-utility.ts#handleScopeChange": { use: "decides", why: "prints the setter's lines, each ended with a full stop when it has none (the line's last character) for the person's next line" },
   "core/tools/aidlc-utility.ts#handleReclassify": { use: "keeps", why: "the audit writer: the reclassify row's Person Reply, the named message's words" },

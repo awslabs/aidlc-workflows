@@ -954,7 +954,13 @@ would only repeat the message the commit was given.
 The push's result rides the Unit's record (`result` in its `unit.json`: per repo
 the branch, base, heads, changed blobs and patch-id, and the address of a repo the
 plan does not list; the outputs the home's later stages read, as files under
-`result/` in the record commit's tree). A Unit's record is in the repository the
+`result/` in the record commit's tree; and `own_settings`, the plan settings the
+build ran with otherwise than the plan it was taken from, and under `Guards Off`
+and `Guards On` the checks its own lists switch from what the plan's Guard
+Policy gives them, which the lead's
+project reads only by the names and values it knows (`ownSettingsSaid`) and
+says in the sign-off question, or once in each chat until the Unit is merged
+where the sign-off is off). A Unit's record is in the repository the
 plan names for it (`units[].record`), written only by its builder (`recordView`
 is the one place a record becomes a view; `createRecordCommit` writes only the
 record's own keys). A home with `Home Location`, and a Unit's build, run

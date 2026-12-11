@@ -953,6 +953,7 @@ export const ROUTES: readonly Route[] = [
       "set guard.reviewer-scope",
       "get",
       "list",
+      "kept",
     ],
     custom: "config",
     ...PUBLIC_ENGINE,
@@ -975,6 +976,8 @@ export const ROUTES: readonly Route[] = [
       "set guard.reviewer-scope": "config-change",
       get: "config-get",
       list: "config-list",
+      // A Unit's take and carry-on only (keptOnBuild in aidlc-unit.ts): what the chat kept for its next work, put on the build.
+      kept: "config-kept",
     },
     human: [
       { command: "config get <key>", summary: "print supported project configuration" },
@@ -2105,7 +2108,7 @@ function handleWorkspace(argv: string[]): Action {
 
 function handleConfig(route: Route, argv: string[]): Action {
   const verb = argv[1];
-  if (verb === "get" || verb === "list") {
+  if (verb === "get" || verb === "list" || verb === "kept") {
     const target = route.targets?.[verb];
     if (target) return { type: "delegate", tool: TOOLS.utility, args: [target, ...argv.slice(2)] };
   }

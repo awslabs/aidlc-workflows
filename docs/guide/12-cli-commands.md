@@ -872,7 +872,8 @@ with who builds it and where. The take says its way back once: `/aidlc unit
 release <unit>` in the Unit's build gives it back, open again, and sets the
 build aside with the engine's archive, nothing deleted; you stay in your space.
 It also says who last changed the plan and when, and names any check the plan
-has off that you normally have on.
+has off that you normally have on, unless you turned it off yourself for your
+next work.
 A Unit that
 waits on another is refused until that Unit is done at the lead's project. The build
 records the lead's repos. The build copies what the lead approved at its pushed commit,
@@ -2177,6 +2178,9 @@ starts next: `Guard Policy relaxed for the piece of work you start now (set by y
 Where other work is there to pick up, it goes to whichever work the chat picks
 up or starts next (`... for the work you pick up or start next (set by you).`);
 a later `strict` takes back a check typed off before it.
+A Unit the chat takes from a lead's plan is built with that setting too, even
+where the plan says otherwise; you are told when you take it, and it goes to the
+lead with the Unit.
 Typed with a request, it goes with that request
 (`Guard Policy relaxed for the work you are asking for (set by you).`): new work
 takes it at creation, and continuing open work applies it there; the message
