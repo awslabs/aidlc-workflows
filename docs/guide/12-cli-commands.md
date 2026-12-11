@@ -2168,8 +2168,8 @@ Where other work is there to pick up, it goes to whichever work the chat picks
 up or starts next (`... for the work you pick up or start next (set by you).`);
 a later `strict` takes back a check typed off before it.
 A Unit the chat takes from a lead's plan is built with that setting too, even
-where the plan says otherwise; you are told when you take it, and the lead is
-told when the Unit comes back.
+where the plan says otherwise; you are told when you take it, and it goes to the
+lead with the Unit.
 Typed with a request, it goes with that request
 (`Guard Policy relaxed for the work you are asking for (set by you).`): new work
 takes it at creation, and continuing open work applies it there; the message

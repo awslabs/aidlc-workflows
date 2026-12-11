@@ -11991,7 +11991,8 @@ function settingsNamed(settings: readonly SettingSaid[]): { had: string; one: Se
 // The take's words for what the chat kept that the build now has otherwise (keptOnBuild), or the setter's own line
 // when it would not apply it. A build carried on (`carriedOn`) had its own value until now, which need not be the
 // plan's, and was taken before the setting was kept. `leadSees`: the build was taken from a lead's shared plan, so
-// its pushed result goes to a lead who reads it (ownSettingsLine).
+// what it ran with goes to the lead in its pushed result (own_settings), which a lead on an older release does not
+// read: the line says what goes, never what the lead will see.
 function keptWords(unit: string, kept: KeptOnBuild, carriedOn = false, leadSees = false): string {
   if (kept.refused !== null) return ` ${kept.refused}`;
   if (kept.became.length === 0) return "";
@@ -12000,12 +12001,12 @@ function keptWords(unit: string, kept: KeptOnBuild, carriedOn = false, leadSees 
     return ` You had ${had} for your next work, so from here on ${unit} is built ` +
       (one === null ? `that way; ${them === "it" ? "it was" : "they were"} set differently until now.`
         : `with ${them} ${one.now}; ${unit} had ${them} ${one.was} until now.`) +
-      `${leadSees ? ` The lead will see that when your work on ${unit} reaches them.` : ""}` +
+      `${leadSees ? ` That goes to the lead with your work on ${unit}.` : ""}` +
       ` Tell me if you want ${unit} to carry on as it was instead.`;
   }
   return ` You had ${had} for your next work when you took ${unit}, so ${unit} is being built ` +
     `${one === null ? "that way" : `with ${them} ${one.now}`}, even though the lead's plan has ${them} ${plan}.` +
-    `${leadSees ? ` The lead will see that when your work on ${unit} reaches them.` : ""}` +
+    `${leadSees ? ` That goes to the lead with your work on ${unit}.` : ""}` +
     ` Tell me if you want ${unit} built the plan's way instead.`;
 }
 
@@ -13001,8 +13002,8 @@ function takeUnit(args: string[], projectDir?: string, rhythm?: UnitClaimPayload
     // fetched it, while it is taken: a claim given back or freed names nobody.
     const claim = buildClaimHere(pd, found);
     const whose = claim?.status !== "claimed" ? "its" : claimIsMine(pd, claim) ? "your" : `${builderOf(claim)}'s`;
-    // Their own build picked up again gets what the chat kept for the work it picks up, as a take's does; a shared
-    // plan's lead reads it when the result comes back.
+    // Their own build picked up again gets what the chat kept for the work it picks up, as a take's does; from a
+    // shared plan, what it ran with goes to the lead with its pushed result.
     const kept = whose === "your" ? keptWords(unit, keptOnBuild(pd, found), true, fromPlan) : "";
     const then = typeof after === "string" ? { said: after } : after();
     const carrying = `${before}Carrying on ${unit}, ${whose} build${found.space === DEFAULT_SPACE ? " here" : spaceWords(found.space)}.` +

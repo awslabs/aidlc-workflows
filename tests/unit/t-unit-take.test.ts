@@ -1950,7 +1950,7 @@ describe("what a teammate set for their next work goes to the Unit they take", (
     expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
     const words = takeSaid(pay, chat, took);
     expect(words).toContain("You had sensors off for your next work when you took refunds, so refunds is being built with " +
-      "them off, even though the lead's plan has them on. The lead will see that when your work on refunds reaches them. " +
+      "them off, even though the lead's plan has them on. That goes to the lead with your work on refunds. " +
       "Tell me if you want refunds built the plan's way instead.");
     expect(words).not.toContain(OFF_BY_PLAN);
     // Spent by the Unit it went to: no later work of this chat gets it too.
@@ -2068,8 +2068,8 @@ describe("what a teammate set for their next work goes to the Unit they take", (
     expect(again.json).toMatchObject({ taken: true, resumed: true });
     expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
     expect(takeSaid(pay, chat, again)).toContain("Carrying on refunds, your build in the payments space. You had sensors off " +
-      "for your next work, so from here on refunds is built with them off; refunds had them on until now. The lead will see " +
-      "that when your work on refunds reaches them. Tell me if you want refunds to carry on as it was instead.");
+      "for your next work, so from here on refunds is built with them off; refunds had them on until now. That goes to the " +
+      "lead with your work on refunds. Tell me if you want refunds to carry on as it was instead.");
   });
 
   test("a team's strict Guard Policy keeps the Unit strict at the take, and says why once", () => {
