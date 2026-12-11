@@ -8131,7 +8131,7 @@ process.exit(0);
     expect(runtimeHuman.stdout).not.toContain(runtimeFiles[5]);
     expect(runtimeHuman.stdout).toContain(
       `... and ${runtimeFiles.length - 5} more ` +
-        "(bun .claude/tools/aidlc.ts config runtime --show --json lists all)",
+        `(${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show --json")} lists all)`,
     );
 
     const dataPath = join(project, ".claude", "tools", "data", "harness.json");
@@ -8249,7 +8249,7 @@ process.exit(0);
     expect(human.stdout).not.toContain(files[5]);
     expect(human.stdout).toContain(
       `... and ${files.length - 5} more ` +
-        "(bun .kiro/tools/aidlc.ts config trust --show --json lists all)",
+        `(${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config trust --show --json")} lists all)`,
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 

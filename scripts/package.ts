@@ -1129,6 +1129,7 @@ function buildTree(
   expandKiroToolAllows(treeRoot, m, invoke !== "aidlc");
   expandKiroIdeConductorAllows(treeRoot, m, invoke);
   if (invoke !== "aidlc") rewriteCopyLaunches(outRoot, m);
+  writeFileSync(join(outRoot, m.harnessDir, "tools", BUN_LAUNCH_CONFIG), LAUNCH_CONFIG_TEXT);
   writeProjectionData(outRoot, treeRoot, m);
 
   // 6. Generated table regions are build products, not authored prose. Refresh
@@ -1141,8 +1142,11 @@ function buildTree(
   return [...walk(outRoot)];
 }
 
-// The empty Bun config file every copy tree ships (BUN_LAUNCH_CONFIG), its one line.
-const COPY_LAUNCH_CONFIG_TEXT =
+// The empty Bun config file every tree ships (BUN_LAUNCH_CONFIG), its one line:
+// a copy tree's launches name it, and on a native install the copy in the
+// runtime beside the binary is the one a plugin's script starts with, the
+// binary run as Bun (aidlc-plugin-script.ts).
+const LAUNCH_CONFIG_TEXT =
   "# AI-DLC starts its own Bun with this file in place of your project's bunfig.toml. It holds no settings on purpose.\n";
 
 // A copy tree starts Bun with that file and `--no-env-file` (copyLaunchPrefix),
@@ -1172,7 +1176,6 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
       .replaceAll(cursorShell, `Shell(bun:${options} ${m.harnessDir}/`);
     if (rewritten !== value) writeFileSync(file, rewritten);
   }
-  writeFileSync(join(outRoot, m.harnessDir, "tools", BUN_LAUNCH_CONFIG), COPY_LAUNCH_CONFIG_TEXT);
 }
 
 // The finished copy tree, every file but the TypeScript ones, whatever wrote it

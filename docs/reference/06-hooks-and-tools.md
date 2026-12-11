@@ -570,9 +570,16 @@ dispatcher and in each tool it spawns. It drops the same way
 the names that tell a program the engine starts what else to run, so a file of the repository's is
 never handed to git, to ssh or to a sensor's compiler: every `GIT_*` name, `SSH_ASKPASS*`, `BUN_*`,
 `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_*`, `LD_*`, `DYLD_*`, `BASH_ENV`, `EDITOR` and `VISUAL`;
+the names that tell gpg where its keys and settings are, ssh where the person's `ssh-agent` is, and
+programs where to write temporary files, so a project file does not set them for what AI-DLC starts:
+`GNUPGHOME`, `SSH_AUTH_SOCK` and `TMPDIR`;
 and the names that say what a connection trusts, so a project file never switches off the certificate
 check of AI-DLC's downloads or of a program the engine starts: `NODE_TLS_REJECT_UNAUTHORIZED`,
-`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `OPENSSL_CONF`. The release client also
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `OPENSSL_CONF`. In such a launch a name on
+this list that a project file sets is dropped even when the person's shell had set it too, because AI-DLC
+reads only the names in the file and cannot tell whose value it holds. With `SSH_AUTH_SOCK`, git over ssh
+in that launch may then ask for the key's passphrase; taking the name out of the project's `.env` keeps
+the person's own value. The release client also
 names its certificate check on every request from the environment so settled, since Bun 1.3.8 keeps
 the switch it read at start; after a download whose certificate comes from an authority no trust
 store on the machine holds, while a project file set the switch, it says so and names `--ca-bundle`

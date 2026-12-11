@@ -24,7 +24,14 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { harnessArgsAsIds, harnessIdFromTyped, harnessNameFor, typedHarnessHosts, typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
+import {
+  harnessArgsAsIds,
+  harnessIdFromTyped,
+  harnessNameFor,
+  typedHarnessHosts,
+  typedHarnessName,
+  withoutBunLaunchOptions,
+} from "../../core/tools/aidlc-runtime-paths.ts";
 import { escapeRegex } from "../../core/tools/aidlc-markdown.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS } from "../harness/test-budget.ts";
@@ -605,7 +612,7 @@ describe("Kiro harness names a person types", () => {
     // What the person reads keeps this release's names; only the command for the older tool uses its ids.
     expect(handed.out).toContain("switching .kiro to kiro lets Kiro run hook files AI-DLC does not own");
     // Paths in it may be quoted (always on Windows), so it is read word by word.
-    const printed = printedWords(/^fix: (bun .* --harness kiro-ide --yes --dry-run)$/m.exec(handed.out)?.[1] ?? "");
+    const printed = printedWords(/^fix: (bun .* --harness kiro-ide --yes --dry-run)$/m.exec(withoutBunLaunchOptions(handed.out))?.[1] ?? "");
     expect(printed.slice(0, 5), handed.out).toEqual(["bun", tool, "config", "--project-dir", dir]);
     const planned = spawnSync(process.execPath, [tool, "config", ...printed.slice(3)], {
       cwd: dir,
@@ -643,7 +650,7 @@ describe("Kiro harness names a person types", () => {
     const handed = config(dir, ["--harness", "kiro", "--yes"], { env: { AIDLC_CONFIG_HANDOFF: tool } });
     expect(handed.status, handed.out).toBe(0);
     expect(stamp(dir)).toBe("kiro");
-    const note = /once switched, review it again with `bun (\S+) config (trust --harness [^`]+)`/.exec(handed.out);
+    const note = /once switched, review it again with `bun (\S+) config (trust --harness [^`]+)`/.exec(withoutBunLaunchOptions(handed.out));
     expect(note?.[2].split(" ").slice(0, 3), handed.out).toEqual(["trust", "--harness", "kiro-v2"]);
     const reviewed = spawnSync(process.execPath, [note![1], "config", ...note![2].split(" "), "--acknowledge", "--yes"], {
       cwd: dir,
@@ -698,7 +705,7 @@ describe("Kiro harness names a person types", () => {
     expect(handed.status, `${handed.stdout}${handed.stderr}`).toBe(0);
     expect(stamp(dir)).toBe("kiro");
     expect(handed.stdout).toContain("To go back: get ");
-    expect(handed.stdout).toContain("then run `bun .claude/tools/aidlc.ts config --from <that file> --yes --harness kiro`.");
+    expect(handed.stdout).toContain("then run `" + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --from <that file> --yes --harness kiro") + "`.");
   });
 
   // A copied tool from before these names hands `--harness kiro` over as
@@ -716,12 +723,12 @@ describe("Kiro harness names a person types", () => {
       `nothing changed; .kiro stays on Kiro. \`--harness kiro\` now means Kiro, but the tool you ran is from an older release and reads it ` +
         "as Kiro CLI (V2); to switch .kiro to Kiro CLI (V2) in place, run `",
     );
-    const again = printedWords(/to switch \.kiro to Kiro CLI \(V2\) in place, run `([^`]*)`\. To keep Kiro:/.exec(plain.out)?.[1] ?? "");
+    const again = printedWords(/to switch \.kiro to Kiro CLI \(V2\) in place, run `([^`]*)`\. To keep Kiro:/.exec(withoutBunLaunchOptions(plain.out))?.[1] ?? "");
     expect(again.slice(0, 3), plain.out).toEqual(["bun", tool, "config"]);
     expect(again[again.indexOf("--harness") + 1]).toBe("kiro");
     expect(again).toContain("--yes");
     // The way to keep Kiro is the same run with Kiro named as that tool reads it, from the same files.
-    const keep = printedWords(/^usage: (.*)$/m.exec(plain.out)?.[1] ?? "");
+    const keep = printedWords(/^usage: (.*)$/m.exec(withoutBunLaunchOptions(plain.out))?.[1] ?? "");
     expect(keep.slice(0, 3), plain.out).toEqual(["bun", tool, "config"]);
     expect(keep[keep.indexOf("--harness") + 1]).toBe("kiro-ide");
     expect(keep[keep.indexOf("--from") + 1]).toBe(RELEASE);
