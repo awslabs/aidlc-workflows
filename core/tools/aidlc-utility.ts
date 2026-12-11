@@ -1,6 +1,7 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
-import { hasStoredMessages, proveMessage, requestMessageStep, type StoredMessage } from "./aidlc-message-store.ts";
+import { hasStoredMessages, proveMessage, requestMessageLead, requestMessageStep, type StoredMessage } from "./aidlc-message-store.ts";
+import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   constants as fsConstants,
@@ -196,6 +197,7 @@ import {
   localUnitClaimOverviewForIntent,
   archiveEndLines,
   archivesWithSharedPlan,
+  chatLatestMessage,
   dayOf,
   handBackUnit,
   type HandBack,
@@ -568,10 +570,15 @@ import {
   pathContainedBy,
   replaceWithStaged,
   sameDirectory,
+  splitKiroCommandArgs,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
 import {
+  agentHostMark,
+  atATerminal,
   auditShardName,
+  carriesAgentHostSign,
+  chatIdOnCommand,
   chatTookStep,
   readListedIntents,
   RECORD_ENTRY_FILE,
@@ -10666,7 +10673,11 @@ interface DeleteLook {
   // Their build's Unit, still taken by it or out of reach, which the delete hands back first.
   unit: { name: string; repo: string; build: NonNullable<ReturnType<typeof unitBuildOf>> } | null;
   // The reasons to ask, each its clause and tail, in the question's order.
-  reasons: { code: string; clause: string; tail: string | null; facts: string }[];
+  // `forGood`: deleting loses something nothing can bring back, so the yes
+  // must stand as personsYesRefusal decides it (the person's own, where the
+  // command carries a sign of an agent's host). Not in the digest: the token a
+  // question showed stays the same.
+  reasons: { code: string; clause: string; tail: string | null; facts: string; forGood: boolean }[];
   digest: string;
 }
 
@@ -10709,11 +10720,11 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
   const name = target.label;
   const reasons: DeleteLook["reasons"] = [];
   if (git.kind === "no-git") {
-    reasons.push({ code: "R3", clause: `this project is not in git, so deleting \`${name}\` loses it for good`, tail: null, facts: "no-git" });
+    reasons.push({ code: "R3", clause: `this project is not in git, so deleting \`${name}\` loses it for good`, tail: null, facts: "no-git", forGood: true });
   } else if (git.kind === "git-failed") {
-    reasons.push({ code: "R4", clause: `I could not check git here (${git.said}), so I cannot tell whether \`${name}\` could be brought back`, tail: null, facts: "git-failed" });
+    reasons.push({ code: "R4", clause: `I could not check git here (${git.said}), so I cannot tell whether \`${name}\` could be brought back`, tail: null, facts: "git-failed", forGood: true });
   } else if (git.commit === null && git.allIgnored) {
-    reasons.push({ code: "R2", clause: `your git ignore rules keep \`${name}\` out of git, so deleting it loses it for good`, tail: null, facts: "ignored" });
+    reasons.push({ code: "R2", clause: `your git ignore rules keep \`${name}\` out of git, so deleting it loses it for good`, tail: null, facts: "ignored", forGood: true });
   } else if (git.unsaved.length > 0) {
     const lost = git.ignored.length > 0
       ? `; \`${git.ignored[0].split("/").at(-1)}\` would still be lost, because your git ignore rules keep it out.`
@@ -10723,6 +10734,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
       clause: `\`${name}\` has work that is not saved in git (${namedFiles(git.unsaved)}), and deleting it loses that work for good`,
       tail: `To keep a way back, commit it first${askMe(" (or ask me to)", chat)}, then delete it again${lost}`,
       facts: git.unsaved.map((file) => `${file}:${fileStamp(join(pd, folderRel, file))}`).join(","),
+      forGood: true,
     });
   }
   if (plan.team && !plan.closed) {
@@ -10731,6 +10743,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
       clause: `the team's plan in \`${plan.repo ?? "its repository"}\` could not be marked closed just now (${plan.reason}), and once \`${name}\` is deleted it can no longer be closed from here, so your teammates would keep seeing it as open`,
       tail: "Delete it again once that is sorted out, and I will close the plan first.",
       facts: plan.kind,
+      forGood: false,
     });
   }
   const lostCode = bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
@@ -10747,6 +10760,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
       clause: `the code \`${name}\` was building for ${forWhat}${also} is on no branch of yours, so deleting it loses that code for good`,
       tail: `To keep that code, ${askMe("ask me to ", chat)}save it on a branch first.`,
       facts: lostCode.map((bolt) => `${bolt.repo ?? "."}/${bolt.slug}/${bolt.stamp ?? "live"}`).join(","),
+      forGood: true,
     });
   }
   // A build's Unit, read on its record through the build's own work: only one
@@ -10762,6 +10776,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
       clause: `\`${unit.name}\` is still marked as taken by you in the team's plan at \`${unit.repo}\`, and deleting your build of it hands it back to the team, so someone else can take it`,
       tail: null,
       facts: "taken",
+      forGood: false,
     });
   } else if (unit !== null && take?.kind === "unreached") {
     // Its own code, so a yes shown one of the two R9s is told which way it changed.
@@ -10770,6 +10785,7 @@ function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: b
       clause: `\`${unit.name}\` is still marked as taken by you in the team's plan at \`${unit.repo}\`, which could not be reached just now (${take.why.trim().replace(/[.!?]+$/, "")}), so deleting your build now would leave it taken, and only the lead could open it again`,
       tail: "Delete it again once it can be reached, and I will hand it back first.",
       facts: "unreached",
+      forGood: false,
     });
   }
   const digest = createHash("sha256")
@@ -10802,10 +10818,14 @@ function keptPlanSaysClosed(pd: string, uuid: string): { closed: boolean; repo: 
 }
 
 function deletionQuestion(look: DeleteLook): string {
-  const said = look.reasons.map((reason) => `${reason.clause}.${reason.tail ? ` ${reason.tail}` : ""}`);
-  if (said.length === 1) return `Nothing is deleted yet: ${said[0]}`;
+  return reasonsSaid("Nothing is deleted yet", look.reasons.map((reason) => `${reason.clause}.${reason.tail ? ` ${reason.tail}` : ""}`));
+}
+
+// The reasons after their lead: one in the lead's own sentence, several as a list.
+function reasonsSaid(lead: string, said: readonly string[]): string {
+  if (said.length === 1) return `${lead}: ${said[0]}`;
   const count = said.length === 2 ? "two" : said.length === 3 ? "three" : String(said.length);
-  return `Nothing is deleted yet, for ${count} reasons:\n${said.map((line) => `- ${line[0].toUpperCase()}${line.slice(1)}`).join("\n")}`;
+  return `${lead}, for ${count} reasons:\n${said.map((line) => `- ${line[0].toUpperCase()}${line.slice(1)}`).join("\n")}`;
 }
 
 // The person's yes, bound to what the question showed: a short code per reason
@@ -10834,15 +10854,22 @@ function whatChanged(before: string, look: DeleteLook): string {
 // It refuses as the run would (not archived, unknown), in the same words.
 // With the token a question showed, it also says what changed since, in the
 // person's line, so the engine can put it ahead of the question it asks again.
-function printDeletionLook(pd: string, space: string, target: DeleteTarget, before: string | undefined, chat: boolean): void {
+// `question` is the one this exact command would put: none when its yes (`--yes`,
+// or the token the question showed) would delete, the person's own where
+// deleting loses something for good (`notTheirs`).
+function printDeletionLook(
+  pd: string, space: string, target: DeleteTarget, before: string | undefined, chat: boolean, yes: boolean,
+  notTheirs: (look: DeleteLook) => string | null,
+): void {
   requireDeletable(pd, space, target);
   const look = lookAtDeletion(pd, space, target, chat);
   const shown = shownToken(look);
+  const deletes = look.reasons.length === 0 || ((yes || before === shown) && notTheirs(look) === null);
   process.stdout.write(`${JSON.stringify({
     name: target.commandName,
     label: target.label,
     reasons: look.reasons.map((reason) => reason.code),
-    question: look.reasons.length === 0 ? null : deletionQuestion(look),
+    question: deletes ? null : deletionQuestion(look),
     shown,
     ...(before !== undefined && before !== shown
       ? { changed: `Nothing was deleted: \`${target.label}\` changed since you were asked (${whatChanged(before, look)}), so I checked it again.` }
@@ -10916,6 +10943,101 @@ function forgetWorkRuntime(pd: string, space: string, dirName: string, uuid: str
   }
 }
 
+// Whether the yes on this delete stands, for work that deleting would lose for
+// good (a reason marked `forGood`): the delete's sibling of settingTheirs and
+// saidInChat (aidlc-guard-switch.ts), which hold the same facts for a setting,
+// with its own window (the chat's latest line only). Null when it stands: a
+// command with no sign of an agent's host on it (carriesAgentHostSign: their
+// own terminal, cron, CI, a script), as the documented --yes; their own typed
+// `/aidlc intent delete <this work> --yes` as this chat's latest line; or the
+// message the agent named (--message), as proveMessage's request form proves
+// it. Otherwise nothing is deleted, and one line says why to whoever reads it
+// (notTheirsLine), then for the agent the messages of theirs it can name, so a
+// person reads their own line before any id: in a terminal an AI tool runs, or
+// a shell with its mark, a person's own line cannot be told from the agent's.
+// It reads ids, times and the structure of a typed line, never what their
+// words mean, and a message proves a message of theirs that still stands, not
+// that they saw this question.
+function personsYesRefusal(
+  pd: string, sessionId: string | null, target: string, found: DeleteTarget, flags: Record<string, string>, look: DeleteLook,
+): string | null {
+  if (!carriesAgentHostSign()) return null;
+  const message = flags.message;
+  if (flags.yes === "true" && sessionId !== null && typedTheirYes(pd, sessionId, target, found)) return null;
+  if (message !== undefined) {
+    const proof = proveMessage(pd, message, "request", { request: true });
+    return "refusal" in proof ? proof.refusal : null;
+  }
+  const line = notTheirsLine(look);
+  const lead = requestMessageLead(pd);
+  return lead === null ? line : `${line} ${lead}`;
+}
+
+// The refusal, for the person and the agent alike: what would be lost, in the
+// question's own words (each reason's clause), that the command may have been
+// an agent's, and what works. Keeping a way back first is named only where it
+// takes the question away with nothing lost: not with no git, git that could
+// not be read, or a file the ignore rules keep out, which would still be lost.
+function notTheirsLine(look: DeleteLook): string {
+  const lost = look.reasons.filter((reason) => reason.forGood);
+  const codes = new Set(lost.map((reason) => reason.code));
+  const ignored = look.git.kind === "git" && look.git.ignored.length > 0;
+  const keep = ignored || codes.has("R2") || codes.has("R3") || codes.has("R4")
+    ? null
+    : codes.has("R1") && codes.has("R7")
+    ? "commit its work and save its code on a branch first"
+    : codes.has("R1")
+    ? "commit its work first"
+    : codes.has("R7")
+    ? "save its code on a branch first"
+    : null;
+  return `${reasonsSaid("Nothing was deleted", lost.map((reason) => `${reason.clause}.`))}${lost.length === 1 ? " " : "\n"}` +
+    "I cannot tell from here whether you or an AI agent ran this command. To delete it, ask for it in your AI tool's " +
+    `chat, or ${terminalWay()}${keep === null ? "" : `; or ${keep}, and then \`--yes\` deletes it`}.`;
+}
+
+// The terminal way, worded here alone. At a terminal with no chat id on the
+// command (the readers commandAtPersonsTerminal asks) the mark is the person's
+// own: a terminal program an AI tool runs is named as agentHostMark names it,
+// so they leave that program; otherwise each variable their shell carries
+// that a mark is read from, often from their profile, is named as agentHostMark
+// reads each variable alone, so they know what to unset. Through a pipe or with
+// a chat id the tool set its marks itself: the plain form.
+function terminalWay(env: NodeJS.ProcessEnv = process.env): string {
+  const outside = "run the same command in a terminal outside that tool, ";
+  const plain = `${outside}in a shell that carries none of its settings`;
+  if (!atATerminal(env) || chatIdOnCommand(env)) return plain;
+  const program = agentHostMark({ TERM_PROGRAM: env.TERM_PROGRAM });
+  if (program !== null) return `run the same command in a terminal outside ${program}`;
+  const named = Object.keys(env).filter((key) => key !== "TERM_PROGRAM" && agentHostMark({ [key]: env[key] }) !== null)
+    .sort().map((key) => `\`${key}\``);
+  if (named.length === 0) return plain;
+  if (named.length === 1) return `${outside}with ${named[0]} not set (your shell profile may set it)`;
+  return `${outside}with none of ${named.slice(0, -1).join(", ")} or ${named.at(-1)} set (your shell profile may set them)`;
+}
+
+// This chat's latest message (chatLatestMessage, as entryTokens reads it) is the
+// person's own typed line for this delete with its `--yes`: a prompt kept whole
+// with no words of theirs beside the command, read as setterCommandNames reads
+// a typed setter line, by the dispatcher's own parse of it, and naming this
+// work by the name given, its folder or the name a printed command gives it.
+function typedTheirYes(pd: string, sessionId: string, target: string, found: DeleteTarget): boolean {
+  const message = chatLatestMessage(pd, sessionId);
+  if (message === null || message.source !== "prompt" || message.cut === true || message.words !== null) return false;
+  const typed = aidlcEntryWords(personsWordsText(message.text));
+  if (typed === null) return false;
+  try {
+    const { resolveAction } = require("./aidlc.ts") as typeof import("./aidlc.ts");
+    const action = resolveAction(["engine", ...splitKiroCommandArgs(typed)]);
+    return action.type === "delegate" && action.tool === "aidlc-utility.ts" && action.args.length === 4 &&
+      action.args[0] === "intent" && action.args[1] === "delete" && action.args[3] === "--yes" &&
+      [target, found.dirName, found.commandName].includes(action.args[2]);
+  } catch {
+    // The dispatcher is not readable from here: the yes is asked about, never taken.
+    return false;
+  }
+}
+
 function handleIntentDelete(
   projectDir: string,
   target: string | undefined,
@@ -10923,7 +11045,10 @@ function handleIntentDelete(
   flags: Record<string, string>,
   missingValueFlags: ReadonlySet<string>,
 ): void {
-  if (!target || target.startsWith("--") || extra.length > 0 || missingValueFlags.has("expect-shown")) {
+  if (
+    !target || target.startsWith("--") || extra.length > 0 || missingValueFlags.has("expect-shown") ||
+    missingValueFlags.has("message")
+  ) {
     die(`Usage: ${aidlcDispatcherInvocation("intent delete")} <name>`);
   }
   const selection = resolveWorkflowSelection(projectDir);
@@ -10933,8 +11058,10 @@ function handleIntentDelete(
   refuseLinkOnTheWay(projectDir, intentsDir(projectDir, space));
   const found = resolveDeleteTarget(projectDir, space, target, selection.intent);
   const chat = ranInChat(selection);
+  const notTheirs = (look: DeleteLook): string | null =>
+    look.reasons.some((reason) => reason.forGood) ? personsYesRefusal(projectDir, selection.sessionId, target, found, flags, look) : null;
   if (flags["dry-run"] === "true") {
-    printDeletionLook(projectDir, space, found, flags["expect-shown"], chat);
+    printDeletionLook(projectDir, space, found, flags["expect-shown"], chat, flags.yes === "true", notTheirs);
     return;
   }
   requireDeletable(projectDir, space, found);
@@ -10947,6 +11074,8 @@ function handleIntentDelete(
       die(`Nothing was deleted: \`${name}\` changed since you were asked (${whatChanged(shown, look)}), so I checked it again.`);
     }
   }
+  const refused = look.reasons.length > 0 ? notTheirs(look) : null;
+  if (refused !== null) die(refused);
   const pd = projectDir;
   const folder = join(intentsDir(pd, space), found.dirName);
   const folderRel = toPosix(relative(pd, folder));

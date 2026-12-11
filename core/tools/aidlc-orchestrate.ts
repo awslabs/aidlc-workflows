@@ -138,7 +138,7 @@ import {
 } from "./aidlc-question-store.ts";
 import {
   latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, noReplySince, personTurnStands, readMessage,
-  REQUEST_MAX_BYTES, requestMessageStep, standingPersonTurn, type StoredMessage, wholeMessageText,
+  REQUEST_MAX_BYTES, requestMessages, requestMessageStep, standingPersonTurn, type StoredMessage, wholeMessageText,
 } from "./aidlc-message-store.ts";
 import {
   aidlcEntryWords,
@@ -608,7 +608,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { canonicalPathKey, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -3812,10 +3812,10 @@ interface ToolRun {
   stderr: string;
 }
 
-function runTool(toolFile: string, args: string[]): ToolRun {
+function runTool(toolFile: string, args: string[], env: Record<string, string | undefined> = engineChildEnv()): ToolRun {
   const proc = Bun.spawnSync({
     cmd: toolCommand(toolFile, args),
-    env: engineChildEnv(),
+    env,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -26410,17 +26410,26 @@ function namesNoChoiceStep(
     );
 }
 
-// `intent delete <name>`: the delete handler's own look (`--dry-run`) says
-// whether deleting would lose something for good or leave the team's plan open.
-// Nothing to say, or the person's typed `--yes`: the agent runs the delete. Else
-// the one question, whose yes comes back here bound to what it showed
-// (`--expect-shown`); a changed fact is said, and the question asked again. Any
-// other word after the name is the agent's to read: nothing runs.
+// `intent delete <name>`: the delete handler's own look (`--dry-run`), given the
+// yes this command carries, says whether it would delete or what it would ask:
+// deleting loses something for good, or leaves the team's plan open. Nothing to
+// ask: the agent runs the delete. Else the one question, whose yes comes back
+// here bound to what it showed (`--expect-shown`); where deleting loses
+// something for good and the command carries a sign of an agent's host, that
+// yes is the person's own, so the agent names the message they picked it in
+// (`--message`) and comes back here once more, and a `--yes` that is not
+// theirs is asked about (personsYesRefusal decides it). A changed fact is
+// said, and the question asked again. Any other word after the name is the
+// agent's to read: nothing runs.
 function deleteStep(pd: string, name: string, rest: readonly string[]): Directive {
   const at = rest.indexOf("--expect-shown");
   const shown = at >= 0 ? rest[at + 1] : undefined;
   const yes = rest.includes("--yes");
-  const theirs = rest.filter((token, i) => token !== "--yes" && !(at >= 0 && (i === at || i === at + 1)));
+  const said = rest.indexOf("--message");
+  const message = said >= 0 ? rest[said + 1] : undefined;
+  const flag = (i: number): boolean =>
+    (at >= 0 && (i === at || i === at + 1)) || (message !== undefined && (i === said || i === said + 1));
+  const theirs = rest.filter((token, i) => token !== "--yes" && !flag(i));
   const word = (value: string): string => quoteCommandArgument(value);
   const runIt = (tail: string): Directive => printDirective(
     `Run \`${aidlcDispatcherInvocation(`intent delete ${word(name)}`)}${tail}\`, print its output verbatim, then stop. ` +
@@ -26434,27 +26443,57 @@ function deleteStep(pd: string, name: string, rest: readonly string[]): Directiv
         "what it returns; if you cannot tell what they meant, ask them once in plain words.",
     );
   }
-  if (yes) return runIt(" --yes");
-  const look = runTool("aidlc.ts", [
-    "engine", "intent", "delete", name, "--dry-run", ...(shown === undefined ? [] : ["--expect-shown", shown]), "--project-dir", pd,
-  ]);
+  const carried = [
+    ...(yes ? ["--yes"] : []), ...(shown === undefined ? [] : ["--expect-shown", shown]),
+    ...(message === undefined ? [] : ["--message", message]),
+  ];
+  // The look reads the yes as the run would: a command with no sign of an
+  // agent's host is not handed the engine's chat, which would be one.
+  const look = runTool(
+    "aidlc.ts",
+    ["engine", "intent", "delete", name, "--dry-run", ...carried, "--project-dir", pd],
+    carriesAgentHostSign() ? engineChildEnv() : process.env,
+  );
   let read: { name?: string; label?: string; question?: string | null; shown?: string; changed?: string } = {};
   try {
     read = look.ok ? JSON.parse(look.stdout.trim()) : {};
   } catch {
     read = {};
   }
-  // A refusal, or a look that could not be read: the run says it in its own words.
-  if (!look.ok || typeof read.shown !== "string") return runIt("");
-  if (!read.question) return runIt("");
-  if (shown !== undefined && shown === read.shown) return runIt(` --expect-shown ${read.shown}`);
+  // A refusal, or a look that could not be read: the run, with what this
+  // command carries, says it in its own words and decides the yes itself.
+  // Nothing to ask: the same run deletes.
+  if (!look.ok || typeof read.shown !== "string" || !read.question) {
+    return runIt(carried.map((arg) => ` ${word(arg)}`).join(""));
+  }
   const label = read.label ?? name;
   const again = `${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)} --expect-shown ${read.shown}`;
+  // Delete it, where deleting loses something for good and no message of the
+  // person's stands behind it yet: the agent names the one they picked it in.
+  // With none of theirs to name, the question again.
+  if (shown !== undefined && shown === read.shown && requestMessages(pd).length > 0) {
+    return printDirective(requestMessageStep(
+      pd,
+      `Nothing was deleted: deleting \`${label}\` loses work for good, so only the person can say yes to it. Show them ` +
+        `the question again: run \`${aidlcToolInvocation("orchestrate")} next intent delete ${word(read.name ?? name)}\` ` +
+        "and act on their pick.",
+      "any",
+      `\`${again}\``,
+    ));
+  }
+  // The same yes with no answer of theirs to name: the question again, said
+  // as such, with the ways that need no answer here.
+  const lead = read.changed ?? (shown !== undefined && shown === read.shown
+    ? "Nothing was deleted: I have no answer from you to this question, so I am asking it now. If you already " +
+      "answered and it keeps coming back, keep a way back first where the question gives one and delete it again, " +
+      `or type \`${aidlcDispatcherInvocation(`intent delete ${word(read.name ?? name)}`)} --yes\` yourself in a ` +
+      "terminal outside your AI tool."
+    : undefined);
   return {
     kind: "ask",
     ask_type: "intent-delete",
     response_route: "command",
-    question: read.changed ? `${read.changed}\n\n${read.question}` : read.question,
+    question: lead ? `${lead}\n\n${read.question}` : read.question,
     choices: [
       { label: "Delete it", detail: `Deletes \`${label}\` now, with what is said above.`, command: again },
       { label: "Not now", detail: `Nothing is deleted; \`${label}\` stays set aside.` },

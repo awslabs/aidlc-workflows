@@ -4,8 +4,6 @@ ACTIVE_DIRECTIVE_MAX_BYTES
 ACTIVE_DIRECTIVE_MESSAGE_MAX_BYTES
 ACTIVE_DIRECTIVE_RELEASE_HELD
 ACTIVE_DIRECTIVE_TRANSACTIONS
-AGENT_HOST_PREFIXES
-AGENT_HOST_TERMINALS
 AIDLC_AGENT_KEYS
 AIDLC_ROOT_SETTINGS_FILES
 AIDLC_SENSOR_CACHE_GLOBS
@@ -551,8 +549,6 @@ addedStagesPassedOver
 advanceContinuationCursor
 afterSummaryFloor
 agentFileText
-agentHostMark
-agentTerminalHost
 agentsDir
 aidlcAgentClaim
 aidlcOwnedSourceKey
@@ -583,7 +579,6 @@ asksForHelp
 assertChangeControlLedgerWritable
 assertRecordPathNoFollow
 assumptionExclusionStart
-atATerminal
 attemptEventAfterFrontier
 attemptEventIsCrossShardTied
 auditBlockFieldNamesOnce
@@ -684,7 +679,6 @@ coerceScalar
 collectHookOutput
 collectStalePlanApprovalReceipts
 commandArgSpans
-commandAtPersonsTerminal
 commandTurnHint
 commitPlanApprovalBatch
 committedTextSha256
