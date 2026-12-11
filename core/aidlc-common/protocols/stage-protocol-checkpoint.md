@@ -18,7 +18,10 @@ display label. Use the exact Unit and kind the engine emitted:
 `verify` runs the intent's recorded, human-authorized **Construction Verification
 Command**, reused at every Unit/batch checkpoint. If
 `construction_checkpoint.command_authorized` is false (no recorded command, no
-matching receipt, or a changed state field), **do not run `verify`**. Propose a
+matching receipt, a changed state field, or a command approved in another copy
+of the project), **do not run `verify`**. When
+`construction_checkpoint.verification_command` holds a command, ask about it
+with the question the step gives; otherwise propose a
 real project check from the project scan, such as `bun test`, `pytest`, or
 `make check`. It must demonstrate the skeleton's integrated slice end to end and
 check completed Units' working results, and it must run every test level the

@@ -67,6 +67,7 @@ import {
   singleOrSyncUploadLinked,
   singleOrSyncUploadLinkedArtifact,
   typedHarnessName,
+  verificationCommandRecovery,
   WORKSPACE_ENGINE_DIR,
   workspaceEngineFile,
   workspaceEnginePath,
@@ -82,6 +83,7 @@ export {
   repoNameProblem,
   repoNameRefusal,
   SPACE_NAME_REGEX,
+  verificationCommandRecovery,
   WORKSPACE_ENGINE_DIR,
   workspaceEngineFile,
   workspaceEnginePath,
@@ -12909,6 +12911,8 @@ export function authorizedVerificationCommand(
   projectDir: string,
   stateContent: string,
   rows?: AuditShardEvent[],
+  // "elsewhere": the command when it is approved on the record but not in this copy, so a step can name it.
+  approval: "here" | "elsewhere" = "here",
 ): VerificationCommand | null {
   const field = getField(stateContent, VERIFICATION_COMMAND_CHECKPOINT);
   if (!field || !activeIntentUuid(projectDir)) return null;
@@ -12928,30 +12932,17 @@ export function authorizedVerificationCommand(
   const receipts = maximalAttemptEvents(events.filter((row) => row.event === "VERIFICATION_COMMAND_RECORDED"));
   if (receipts.length !== 1) return null;
   const receipt = receipts[0];
-  return attemptEventDefinitelyBefore(workflows[0], receipt) &&
+  if (!(attemptEventDefinitelyBefore(workflows[0], receipt) &&
     auditBlockField(receipt.block, "Checkpoint") === VERIFICATION_COMMAND_CHECKPOINT &&
     auditBlockField(receipt.block, "Command SHA-256") === command.sha256 &&
-    auditBlockField(receipt.block, "User Input") === "Approve"
-    ? command : null;
-}
-
-// The same sequence rides with an unauthorized checkpoint and its refusals.
-// Registering the question after showing it loses the reply to that question.
-export function verificationCommandRecovery(
-  stage = "<stage>",
-  logInvocation = aidlcToolInvocation("log"),
-  stateInvocation = aidlcToolInvocation("state"),
-): string {
-  const identity = `--stage ${quoteCommandArgument(stage)} --checkpoint verification-command --command-file verification-command.txt`;
-  return "If this command already has a current approval receipt, apply it without asking again. Otherwise, " +
-    "write the proposed command to <record>/verification-command.txt with the harness file-write tool (never shell echo or a heredoc); never interpolate repo-derived command text into a shell line. " +
-    `Before showing the question, register it with \`${logInvocation} decision ${identity} ` +
-    '--decision "Use this command to verify each completed Unit?" --options "Approve,Request Changes"`. ' +
-    "Show the returned canonical command and the question with its choices, then end the turn and wait for the person's reply. " +
-    "If that question is already pending, keep it: do not register it again after the reply. " +
-    `Record the choice they made with \`${logInvocation} answer ${identity} --details '<their choice>'\`. ` +
-    "Both commands find the session they run in. Only an Approve receipt authorizes " +
-    `\`${stateInvocation} set-construction-verification-command --command-file verification-command.txt\`.`;
+    auditBlockField(receipt.block, "User Input") === "Approve")) return null;
+  // Nobody is asked in an unattended run: the approval on the record stands.
+  if (!humanTurnMintAllowed()) return approval === "here" ? command : null;
+  // A row that came with the project, its shard's name included, says nothing of where it was approved: the command
+  // runs in this copy once the person approved it here, which this copy's own list keeps.
+  const here = (require("./aidlc-construction-checkpoints.ts") as typeof import("./aidlc-construction-checkpoints.ts"))
+    .commandApprovedHere(projectDir, command.sha256);
+  return here === (approval === "here") ? command : null;
 }
 
 export const CONSTRUCTION_POLICY_CHECKPOINT = "Construction Policy";

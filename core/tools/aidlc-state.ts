@@ -1389,7 +1389,8 @@ function handleSetConstructionVerificationCommand(args: string[]): void {
       ? command.command : command.command.replaceAll("$", "$$$$");
     const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, value);
     if (!authorizedVerificationCommand(pd, updated)) {
-      error("No current VERIFICATION_COMMAND_RECORDED with matching Command SHA-256 and User Input: Approve authorizes this command. " + verificationCommandRecovery());
+      error("No current VERIFICATION_COMMAND_RECORDED with matching Command SHA-256 and User Input: Approve authorizes this command. " +
+        verificationCommandRecovery(undefined, undefined, undefined, authorizedVerificationCommand(pd, updated, undefined, "elsewhere")?.command));
     }
     writeStateFile(pd, updated);
     // The command sets how each Unit is checked, not which step it is: the plan

@@ -6,7 +6,7 @@ import { EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { spawn, spawnSync } from "node:child_process";
 import type { Writable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readSync, rmdirSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import { proveMessage, readMessage } from "./aidlc-message-store.ts";
 import { askedQuestionFields, QUESTION_ID_FIELD, questionShows } from "./aidlc-questions.ts";
-import { aidlcEngineCommand, aidlcToolInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcEngineCommand, aidlcToolInvocation, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
 import { APPROVAL_GATE_CHOICES } from "./aidlc-reply-reader.ts";
 import {
   activeIntentUuid,
@@ -73,6 +73,7 @@ import {
   maximalAttemptEvents,
   personMayApproveOverUnfinishedReview,
   parseCheckboxes,
+  readAtomicReplacedFileNoFollowOrThrow,
   readAuditShardEvents,
   readRegularFileNoFollowOrThrow,
   readStateFile,
@@ -537,6 +538,8 @@ export interface ConstructionEvidence {
   rows: AuditShardEvent[];
   allRows: AuditShardEvent[];
   verificationCommand: VerificationCommand | null;
+  // The command approved on the record but not in this copy: the step names it to ask about here.
+  approvedElsewhere: VerificationCommand | null;
   source: WorkspaceSourceState | null;
   listing: WorkspaceSourceListing | null;
   scope: string;
@@ -562,10 +565,13 @@ export function loadConstructionEvidence(projectDir: string, stateContent?: stri
   const source = workspaceSourceState(projectDir);
   // A skeleton has unit-major evidence windows even under a stage-major cursor.
   const evidenceState = setField(state, "Construction Iteration", "unit-major");
+  const verificationCommand = authorizedVerificationCommand(projectDir, state, rows);
   return {
     state, root, intent, allRows, rows, scope, source, listing: source?.listing ?? null,
     dag: resolveBoltDag(projectDir),
-    verificationCommand: authorizedVerificationCommand(projectDir, state, rows),
+    verificationCommand,
+    approvedElsewhere: verificationCommand === null
+      ? authorizedVerificationCommand(projectDir, state, rows, "elsewhere") : null,
     stages: checkpointStageSlugs(projectDir, scope, state, evidenceState, rows),
     workflow: onlyLatest(rows.filter((row) => row.event === "WORKFLOW_STARTED")),
     grant: onlyLatest(rows.filter((row) => row.event === "AUTONOMY_MODE_SET" || row.event === "WORKFLOW_STARTED")),
@@ -645,6 +651,74 @@ function proofFileAbsent(root: string, path: string): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+}
+
+// This copy's own list of the check commands the person approved in it: one
+// SHA-256 per line, in the engine folder, whose own ignore file keeps it out of
+// every commit. keepCommandApprovedHere is its one writer, at the person's
+// Approve; commandApprovedHere its one reader, for authorizedVerificationCommand.
+const APPROVED_CHECK_COMMANDS_FILE = "approved-check-commands";
+
+function approvedListRel(projectDir: string): string {
+  return relative(projectDir, workspaceEngineFile(projectDir, APPROVED_CHECK_COMMANDS_FILE));
+}
+
+// The hashes on the list; null while this copy has none. A list that does not
+// read approves nothing.
+function approvedHashes(projectDir: string): Set<string> | null {
+  let text: string;
+  try {
+    const path = recordFileTargetOrThrow(projectDir, approvedListRel(projectDir));
+    // The reader waits out the moment the one writer swaps the list in, and so also waits on a list never
+    // written: a copy with none is told at once.
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return null;
+    text = readAtomicReplacedFileNoFollowOrThrow(path, "approved check commands").toString("utf-8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : new Set();
+  }
+  return new Set(text.split("\n").map((line) => line.trim()).filter((line) => /^[a-f0-9]{64}$/.test(line)));
+}
+
+// The commands the active piece of work's Unit checks ran in this copy: verify
+// writes a proof only once the command's approval holds, and the proof folder
+// is ignored too. A copy from a release before the list has only these.
+function provenHashes(projectDir: string): Set<string> {
+  const hashes = new Set<string>();
+  const root = recordDir(projectDir);
+  let units: string[];
+  try {
+    units = root ? readdirSync(join(root, PROOF_DIR)) : [];
+  } catch {
+    return hashes;
+  }
+  for (const unit of units) {
+    for (const kind of ["unit", "skeleton"] as const) {
+      try {
+        const sha256 = readProof(root!, proofRelativePath(unit, kind))?.command_sha256;
+        if (sha256) hashes.add(sha256);
+      } catch {
+        // A proof that does not read stands for nothing.
+      }
+    }
+  }
+  return hashes;
+}
+
+/** Whether the person approved the check command `sha256` in this copy of the project. */
+export function commandApprovedHere(projectDir: string, sha256: string): boolean {
+  return (approvedHashes(projectDir) ?? provenHashes(projectDir)).has(sha256);
+}
+
+/**
+ * Keep the person's Approve of the check command `sha256` in this copy, before
+ * its receipt is written: a list that cannot be written then leaves no receipt,
+ * and the question and their reply stand for the same answer. A list started
+ * here takes the commands the active piece of work's Unit checks already ran.
+ */
+export function keepCommandApprovedHere(projectDir: string, sha256: string): void {
+  const hashes = approvedHashes(projectDir) ?? provenHashes(projectDir);
+  hashes.add(sha256);
+  writeRecordFileNoFollow(projectDir, approvedListRel(projectDir), `${[...hashes].sort().join("\n")}\n`);
 }
 
 type CommittedCheckpointProof = Pick<ConstructionCheckpointProof, "id" | "kind" | "unit" | "fingerprint" |
@@ -1505,7 +1579,7 @@ function snapshot(
     result: {
       kind, unit, stages, fingerprint, verified, approved,
       human_required: humanRequired, enabled, ready, errors,
-      verification_command: shared.verificationCommand?.label ?? null,
+      verification_command: (shared.verificationCommand ?? shared.approvedElsewhere)?.label ?? null,
       command_authorized: shared.verificationCommand !== null,
       ...(unfinishedStages.length > 0 ? {
         review_not_finished: notFinished.length > 0
@@ -1794,7 +1868,8 @@ async function verifyOnce(
     const notices = recordAcceptedChanges(projectDir, changes);
     const authorization = current.verificationCommand;
     if (!authorization) {
-      throw new Error("Construction verification requires the state's command and a matching current VERIFICATION_COMMAND_RECORDED receipt. " + verificationCommandRecovery());
+      throw new Error("Construction verification requires the state's command and a matching current VERIFICATION_COMMAND_RECORDED receipt. " +
+        verificationCommandRecovery(undefined, undefined, undefined, current.result.verification_command ?? undefined));
     }
     const proof: ConstructionCheckpointProof = {
       version: 4, id: randomUUID(), kind, unit, fingerprint: current.result.fingerprint,

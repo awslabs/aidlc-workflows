@@ -2742,6 +2742,12 @@ function handleAnswer(args: string[]): void {
         choice: flags.details,
       }, namedProtectedReply(pd, flags.stage, fields.Session, flags.message));
       Object.assign(fields, protectedPersonsWords(pd, fields.Session));
+      // This copy keeps the person's Approve before its receipt (keepCommandApprovedHere): a list that cannot be
+      // written leaves no receipt, and the question and their reply stand for the same answer.
+      if (flags.details === "Approve") {
+        (require("./aidlc-construction-checkpoints.ts") as typeof import("./aidlc-construction-checkpoints.ts"))
+          .keepCommandApprovedHere(pd, verificationCommand.sha256);
+      }
       const emitted = flags.details === "Approve" ? "VERIFICATION_COMMAND_RECORDED" : "QUESTION_ANSWERED";
       if (flags.details === "Approve") emitAudit(pd, "VERIFICATION_COMMAND_RECORDED", { ...fields, ...personGitNameField(pd) });
       else emitAudit(pd, "QUESTION_ANSWERED", fields);

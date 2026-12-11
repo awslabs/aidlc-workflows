@@ -461,6 +461,23 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(resolveSwarmCheckpoint(pd, 1, BATCH).approved).toBe(true);
   });
 
+  // A copy that holds no approval of the command, as a teammate's clone: the
+  // case's own list of approved check commands holds another one only.
+  test("an approved batch stays approved in a copy that holds no approval of the command, and a new check asks first", () => {
+    const pd = fixture(true);
+    converge(pd);
+    const approved = approveSwarmCheckpoint(pd, 1, BATCH);
+    expect(approved.approved).toBe(true);
+    writeFileSync(join(pd, "aidlc", ".aidlc-engine", "approved-check-commands"), `${"0".repeat(64)}\n`);
+    expect(authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))).toBeNull();
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({
+      ready: true, approved: true, fingerprint: approved.fingerprint, errors: [],
+    });
+    const checked = tool(pd, "swarm", ["check", "alpha"]);
+    expect(checked.code).not.toBe(0);
+    expect(checked.out).toContain("This copy of the project holds no approval for the check command");
+  });
+
   // A batch that landed under an earlier command and was not approved cannot be
   // approved, but the person can still send it back, so it is checked again
   // with the current command (#4097).
