@@ -31,6 +31,7 @@ import {
   tipLabel,
 } from "./aidlc-color.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
+import { readStdinText } from "./aidlc-stdin.ts";
 import {
   aidlcInvocation,
   bunLaunchFlags,
@@ -2905,7 +2906,7 @@ async function runDelegateInProcess(tool: string, args: string[]): Promise<numbe
 let bufferedStdin: string | null = null;
 
 async function readStdin(): Promise<string> {
-  if (bufferedStdin === null) bufferedStdin = await Bun.stdin.text();
+  if (bufferedStdin === null) bufferedStdin = await readStdinText();
   return bufferedStdin;
 }
 
@@ -2971,6 +2972,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
   // project code cannot import a public run(input) function and forge a host
   // UserPromptSubmit payload.
   if (action.name === "record-human-turn") {
+    const input = await readStdin();
     const processToken = crypto.randomUUID();
     const dispatcher = isCompiledExecutable()
       ? [process.execPath]
@@ -2988,7 +2990,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
         AIDLC_INTERNAL_HUMAN_TURN_TOKEN: processToken,
       },
     });
-    child.stdin.write(await readStdin());
+    child.stdin.write(input);
     child.stdin.end();
     hookTrace("hook-child-started", { childPid: child.pid });
     const childCode = await child.exited;
