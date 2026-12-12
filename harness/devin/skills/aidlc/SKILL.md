@@ -33,7 +33,7 @@ All stages follow `{{HARNESS_DIR}}/aidlc-common/protocols/stage-protocol.md` for
 
 ### Audit Event Naming
 
-All audit events MUST use event types from `{{HARNESS_DIR}}/knowledge/aidlc-shared/audit-format.md`. Do not invent new event names. State transitions are tool-owned: never emit audit events from prose - the engine's `report` step and the stage tools (`aidlc-state.ts`, `aidlc-log.ts`, `aidlc-bolt.ts`, `aidlc-learnings.ts`, `aidlc-utility.ts`) own every emission. The canonical reference for the workflow / phase / stage machines, the audit-event taxonomy, and the audit-first atomicity rules lives at `docs/reference/12-state-machine.md`.
+All audit events MUST use event types from `{{HARNESS_DIR}}/knowledge/aidlc-shared/audit-format.md`. Do not invent new event names. State transitions are tool-owned: never emit audit events from prose - the engine's `report` step and the stage tools (`aidlc-state.ts`, `aidlc-log.ts`, `aidlc-bolt.ts`, `aidlc-learnings.ts`, `aidlc-utility.ts`) own every emission. See the [state machine reference](https://awslabs.github.io/aidlc-workflows/reference/12-state-machine/) for the workflow / phase / stage machines, audit-event taxonomy, and audit-first atomicity rules.
 
 ---
 
