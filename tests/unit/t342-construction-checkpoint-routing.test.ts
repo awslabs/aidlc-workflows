@@ -4169,6 +4169,9 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
       const started = tool(p, "state", ["unit", "start", "--stage", "code-generation", "--unit", "alpha"]);
       expect(started.status, started.out).toBe(0);
       const plan = planApproved(p, "alpha");
+      // The build starts on the approved plan before its review is requested.
+      const begun = tool(p, "testing-posture", ["begin", "--unit", "alpha"]);
+      expect(begun.status, begun.out).toBe(0);
       writeFileSync(plan, readFileSync(plan, "utf-8").replaceAll("- [ ] Step", "- [x] Step"));
       const built = join(seededRecordDir(p), "construction", "alpha", "code-generation");
       for (const name of ["code-summary", "traceability"]) writeFileSync(join(built, artifactFilename(name)), `# alpha ${name}\n`);

@@ -2574,6 +2574,52 @@ function stepHeadings(steps: PlanStep[]): string[] | null {
 }
 
 /**
+ * Whether starting this build clears the plan's ticks: a fresh approval, or an
+ * approval the person's change request carried into this attempt and not yet
+ * started in it. A worktree delegation and a swarm batch keep their own
+ * continuation rule. The one rule `beginCodeGenerationBatch` applies and
+ * `log review` checks before it binds the plan.
+ */
+function startClearsPlanTicks(
+  receipt: PlanApprovalRuntimeReceipt,
+  authority: CodeGenerationAuthority,
+  carried: boolean,
+  swarm: boolean,
+): boolean {
+  if (receipt.delegation !== undefined || swarm) return false;
+  return receipt.status !== "generation" || (carried && receipt.carriedInto !== authority.runFloor);
+}
+
+/**
+ * The routed solo Code Generation Unit has an approval its build has not
+ * started on yet. That start clears the plan's ticks, so a review must not
+ * bind the plan's bytes beforehand.
+ */
+export function approvedUnitBuildHasNotStarted(
+  projectDir: string,
+  unit: string,
+  state: string,
+): boolean {
+  // A team Unit is built in its teammate's own checkout; this record does not
+  // see that start, so the check is for the target this chat builds itself.
+  if ((getField(state, "Unit Ownership")?.trim() || "solo") === "team") return false;
+  const marker = readActiveDirectiveMarker(projectDir, state);
+  if (
+    marker?.stage !== CODE_GENERATION_STAGE ||
+    (marker.kind !== "run-stage" && marker.kind !== "load-steering") ||
+    marker.unit !== unit
+  ) return false;
+
+  try {
+    const earlier = earlierPlanApproval(projectDir, { unit });
+    return earlier !== null &&
+      startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, underSwarmDirective(projectDir));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Where an interrupted build of this target stands, or null when there is
  * nothing to pick up: the build has not started on the plan and instructions as
  * they are now, the active directive is a swarm batch, or nothing is ticked.
@@ -6652,8 +6698,7 @@ export function beginCodeGenerationBatch(
           // steps unticked, so the ticks a later resume reads are this build's
           // own (see "Picking up an interrupted build"). They are cleared before
           // the start is published. A swarm batch and a worktree delegation keep
-          // their own continuation rule.
-          const pickUp = started.receipt.delegation === undefined && !swarm;
+          // their own continuation rule (startClearsPlanTicks).
           // An approval the person's change request carried into this attempt
           // was already spent by the build their rejection closed, so its
           // receipt stands at `generation` with that build's ticks on the plan.
@@ -6665,7 +6710,7 @@ export function beginCodeGenerationBatch(
           // build has made since.
           const carriedFresh = started.continuation?.carried === true &&
             started.receipt.carriedInto !== started.authority.runFloor;
-          if ((started.receipt.status !== "generation" || carriedFresh) && pickUp) {
+          if (startClearsPlanTicks(started.receipt, started.authority, started.continuation?.carried === true, swarm)) {
             clearPlanFileTicks(projectDir, started.authority.stageDir);
           }
           if (carriedFresh) {

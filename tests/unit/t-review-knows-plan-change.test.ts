@@ -307,6 +307,66 @@ describe("the review of an approved plan that changed and built without asking a
   });
 });
 
+test("a Unit review waits until the newly approved build has started", () => {
+  const proj = project("strict");
+  approvedPlan(proj);
+  build(proj);
+  writeFileSync(planPath(proj), planText(proj, [
+    ...STEPS.slice(0, 3),
+    "Step 4: Clarify the cart comment",
+  ], true), "utf-8");
+  approve(proj);
+  expect(next(proj).plan_approval?.status).toBe("approved");
+
+  const before = readFileSync(planPath(proj), "utf-8");
+  const args = [
+    LOG, "review", "--stage", "code-generation", "--reviewer", REVIEWER,
+    "--iteration", "1", "--unit", UNIT, "--project-dir", proj,
+  ];
+  let result = run(proj, args);
+  if (String(result.stdout).includes('"kind":"print"')) result = run(proj, args);
+  const out = `${result.stdout}${result.stderr}`;
+  expect(result.status, out).not.toBe(0);
+  expect(out).toContain("Start the approved build");
+  expect(out).not.toContain("REVIEW_REQUESTED");
+  expect(readFileSync(planPath(proj), "utf-8")).toBe(before);
+
+  build(proj);
+  expect(requestReview(proj).reviewFile).toBeTruthy();
+});
+
+test("a Unit review waits for the build an approval carried into a change request's attempt", () => {
+  const proj = project("strict", UNIT, "\n- **Guards Off**: plan-approval (set by you)");
+  approvedPlan(proj);
+  build(proj);
+  writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8").replace(/^- \[ \] Step/gm, "- [x] Step"), "utf-8");
+  say(proj, "Request changes: say there is one test per part");
+  const rejected = run(proj, [
+    ORCHESTRATE, "report", "--result", "rejected", "--stage", "code-generation", "--unit", UNIT,
+    "--reason", "say there is one test per part", "--project-dir", proj,
+  ]);
+  expect(rejected.status, `${rejected.stdout}${rejected.stderr}`).toBe(0);
+  next(proj);
+  writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8")
+    .replace("- Tests: 3 unit tests", "- Tests: 3 unit tests, one per part"), "utf-8");
+  expect(next(proj).plan_approval?.status).toBe("approved");
+
+  const before = readFileSync(planPath(proj), "utf-8");
+  const args = [
+    LOG, "review", "--stage", "code-generation", "--reviewer", REVIEWER,
+    "--iteration", "1", "--unit", UNIT, "--project-dir", proj,
+  ];
+  let result = run(proj, args);
+  if (String(result.stdout).includes('"kind":"print"')) result = run(proj, args);
+  const out = `${result.stdout}${result.stderr}`;
+  expect(result.status, out).not.toBe(0);
+  expect(out).toContain("Start the approved build");
+  expect(readFileSync(planPath(proj), "utf-8")).toBe(before);
+
+  build(proj);
+  expect(requestReview(proj).reviewFile).toBeTruthy();
+});
+
 describe("every other review request carries the folder line and nothing more", () => {
   test("strict, the person approved the changed plan when asked again: only the folder line", () => {
     const proj = project("strict");
