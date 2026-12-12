@@ -419,4 +419,3 @@ export function porcelainChanges(bytes: Uint8Array): Array<{ status: string; pat
   }
   return changes;
 }
-

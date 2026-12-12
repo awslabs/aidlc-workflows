@@ -9625,6 +9625,7 @@ describe("t243 projection channel", () => {
           "sha256:868e1d383dd57fe7f103d626e1db27b61ec65d67a1c9c4d7a56ecae9e398edb2",
           "sha256:07122ee7d74669b22d693783f07053b9562e53978e73f15df5305fea06ac69c3",
           "sha256:c146d9268a379667d040075e6df9c1a76872c5e983daf7ce0766a4b8b128e686",
+          "sha256:fbe547d10f8d341484a4f6f11c9e48fac3c0a4a8bf34abd9a0fe171e2d23f84a",
         ],
         "AGENTS.md": [
           "sha256:30a9f5f43d87cd29b63e75333b8ef6695f8f4e11909fd6af64e2b6cf0b8cb292",

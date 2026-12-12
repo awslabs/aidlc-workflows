@@ -60,6 +60,7 @@ import {
   auditBlockField,
   hooksHealthDir,
   personsWordsText,
+  planApprovalRuntimeFile,
   readAuditShardEvents,
   readPlanApprovalChallenge,
   readPlanApprovalResponse,
@@ -429,10 +430,12 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
 
   // --- continue-workflow: verbatim passthrough ---
 
+  const unattended = { AIDLC_UNATTENDED: "1" };
+
   test("3: continue-workflow blocks with a reason while the workflow has pending work (verbatim passthrough)", () => {
     const dir = scratchProject(true);
     try {
-      const r = runAdapter(dir, "continue-workflow", withCwd(FIXTURES.stop as Record<string, unknown>, dir));
+      const r = runAdapter(dir, "continue-workflow", withCwd(FIXTURES.stop as Record<string, unknown>, dir), unattended);
       expect(r.code).toBe(0);
       const out = JSON.parse(r.stdout) as { decision?: string; reason?: string };
       expect(out.decision).toBe("block");
@@ -765,10 +768,8 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
       expect(r.code).toBe(0);
       const after = readAudit(dir).split("**Event**: HUMAN_TURN").length - 1;
       expect(after).toBe(before + 1);
-      // The Plan Approval response file must be written. The runtime dir lives
-      // under <projectDir>/aidlc/.aidlc-sessions/plan-approval/ and the response
-      // file is named response-<session-segment>.json.
-      const runtimeDir = join(dir, "aidlc", ".aidlc-sessions", "plan-approval");
+      // The Plan Approval response file is named response-<session-segment>.json.
+      const runtimeDir = planApprovalRuntimeFile(dir, "");
       const responseFiles = readdirSync(runtimeDir).filter(
         (n) => n.startsWith("response-") && n.endsWith(".json"),
       );
@@ -921,7 +922,7 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
   }
 
   function approvalRuntimeFiles(dir: string, prefix: string): string[] {
-    const runtimeDir = join(dir, "aidlc", ".aidlc-sessions", "plan-approval");
+    const runtimeDir = planApprovalRuntimeFile(dir, "");
     return existsSync(runtimeDir)
       ? readdirSync(runtimeDir).filter((name) => name.startsWith(prefix))
       : [];
@@ -1069,13 +1070,7 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
         expect(receiptNames.length).toBe(1);
         const receipt = JSON.parse(
           readFileSync(
-            join(
-              dir,
-              "aidlc",
-              ".aidlc-sessions",
-              "plan-approval",
-              receiptNames[0],
-            ),
+            planApprovalRuntimeFile(dir, receiptNames[0]),
             "utf-8",
           ),
         ) as {
@@ -2031,7 +2026,7 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
         cwd: opts.cwd,
         input: typeof payload === "string" ? payload : JSON.stringify(payload),
         encoding: "utf-8",
-        env: opts.env,
+        env: target === "continue-workflow" ? { ...opts.env, ...unattended } : opts.env,
         timeout: 30_000,
       },
     );
@@ -2148,10 +2143,10 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
     const projB = scratchProject(true);
     try {
       // Run continue-workflow against projA — should block (state in projA).
-      const rA = runAdapter(projA, "continue-workflow", withCwd(FIXTURES.stop as Record<string, unknown>, projA));
+      const rA = runAdapter(projA, "continue-workflow", withCwd(FIXTURES.stop as Record<string, unknown>, projA), unattended);
       expect(didBlock(rA.stdout)).toBe(true);
       // Run continue-workflow against projB — should also block (state in projB).
-      const rB = runAdapter(projB, "continue-workflow", withCwd(FIXTURES.stop as Record<string, unknown>, projB));
+      const rB = runAdapter(projB, "continue-workflow", withCwd(FIXTURES.stop as Record<string, unknown>, projB), unattended);
       expect(didBlock(rB.stdout)).toBe(true);
       // Verify projA's audit is not contaminated by projB's run (no cross-talk).
       // Both have state; the key invariant is that each run resolves to its own project.
@@ -2524,7 +2519,7 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
         ),
       );
       expect(r.code).toBe(2);
-      expect(r.stderr).toContain("Cannot load required stage rule");
+      expect(r.stderr).toContain("aidlc/spaces/default/memory/org.md is missing");
       expect(r.stdout).toBe("");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -3324,10 +3319,10 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
       expect(rooted.code).toBe(2);
       // grep {pattern} alone: the adapter forwards no glob/path, so the core
       // judges the implied "." search root — which sweeps construction/ — and
-      // blocks with the defaulted wording ("names no path").
+      // blocks with the defaulted wording.
       const implied = childCall(dir, "grep", { pattern: "x" });
       expect(implied.code).toBe(2);
-      expect(implied.stderr).toContain("names no path");
+      expect(implied.stderr).toContain("the folder this call starts in when it names none");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -4001,6 +3996,8 @@ describe("t332 devin-hook-payloads fixture hygiene", () => {
 //     (R3b: later PreToolUse entries still run after an earlier denial).
 
 describe("t332 devin adapter — 3000.11.3 failed starts and foreground child Stop", () => {
+  const unattended = { AIDLC_UNATTENDED: "1" };
+
   const NATIVE_11_3 = JSON.parse(
     readFileSync(
       join(
@@ -4156,7 +4153,7 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
       ...(FIXTURES.stop as Record<string, unknown>),
       session_id: session,
       cwd: dir,
-    });
+    }, unattended);
   }
 
   test("1: a foreground failed start mints no completion and leaves a trace line", () => {
@@ -4279,6 +4276,7 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
           }),
           dir,
         ),
+        unattended,
       );
       expect(childStop.code).toBe(0);
       expect(childStop.stdout.trim()).toBe("");
@@ -4314,6 +4312,7 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
           }),
           dir,
         ),
+        unattended,
       );
       expect(parent.code).toBe(0);
       const out = JSON.parse(parent.stdout) as { decision?: string };
