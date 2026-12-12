@@ -78,6 +78,7 @@ import {
   toPortablePath,
 } from "../harness/fixtures.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { OPEN_QUESTIONS_FIELD, turnQuestionFields } from "../../dist/claude/.claude/tools/aidlc-questions.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -245,6 +246,12 @@ async function pass(project: string, kind: "unit" | "skeleton" = "unit", unit = 
 
 function approvals(project: string) {
   return readAuditShardEvents(project).filter((row) => row.event === "GATE_APPROVED");
+}
+
+// Audit rows keep whole seconds, so rows written in one second have no order between them (in two copies of the
+// project, or a reply and the decision that used it); the next step waits for a later second.
+function afterSecondOf(timestamp: string): void {
+  while (new Date().toISOString().replace(/\.\d{3}Z$/, "Z") <= timestamp) Bun.sleepSync(50);
 }
 
 describe("t341 Construction checkpoint verification and evidence", () => {
@@ -1334,6 +1341,151 @@ describe("t341 verification command consent", () => {
     expect(cli(dir, "log", ["answer", ...identity, "--details", "Approve"], env).code).not.toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // "yes, but use npm run test:ci instead": the agent writes the command their yes names into the file and records
+  // an Approve. The command stands in their reply exactly, so that reply approves it: nothing is asked again.
+  // No case here runs a check command; the commands are only recorded.
+  const SHOWN = "npm test";
+  const NAMED = "npm run test:ci";
+  const YES_BUT = `yes, but use ${NAMED} instead`;
+  const COMMAND_CHAT = "t341-command";
+  const commandIdentity = ["--stage", "code-generation", "--checkpoint", "verification-command",
+    "--command-file", "verification-command.txt", "--session", COMMAND_CHAT];
+  const NOT_PENDING = "No matching pending DECISION_RECORDED with the same Command SHA-256";
+  const personEnv = (): NodeJS.ProcessEnv => {
+    const env = { ...process.env };
+    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    return env;
+  };
+  const handIn = (dir: string, command: string) =>
+    writeFileSync(join(seededRecordDir(dir), "verification-command.txt"), `${command}\n`);
+  // The question's id on the record.
+  function askAbout(dir: string, command: string, env: NodeJS.ProcessEnv): string {
+    handIn(dir, command);
+    const asked = cli(dir, "log", ["decision", ...commandIdentity, "--decision", "Use this command to verify each completed Unit?",
+      "--options", "Approve,Request Changes"], env);
+    expect(asked.code, asked.out).toBe(0);
+    return JSON.parse(asked.out).question_id;
+  }
+  const openHere = (dir: string) => turnQuestionFields(dir, COMMAND_CHAT)[OPEN_QUESTIONS_FIELD] ?? "";
+  const commandRows = (dir: string, event: string) => readAuditShardEvents(dir).filter((row) => row.event === event &&
+    auditBlockField(row.block, "Checkpoint") === "Construction Verification Command");
+  const labels = (dir: string, event: string) => commandRows(dir, event).map((row) => auditBlockField(row.block, "Command Label"));
+
+  test("a yes that names another command approves that command in one step, with their reply kept beside it", () => {
+    const dir = project();
+    const env = personEnv();
+    const question = askAbout(dir, SHOWN, env);
+    expect(openHere(dir)).toContain(question);
+    submitCommandChoice(dir, COMMAND_CHAT, YES_BUT, env);
+    handIn(dir, NAMED);
+    const answered = cli(dir, "log", ["answer", ...commandIdentity, "--details", "Approve"], env);
+    expect(answered.code, answered.out).toBe(0);
+    expect(JSON.parse(answered.out).emitted).toBe("VERIFICATION_COMMAND_RECORDED");
+    const receipts = commandRows(dir, "VERIFICATION_COMMAND_RECORDED");
+    expect(receipts.map((row) => auditBlockField(row.block, "Command Label"))).toEqual([NAMED]);
+    expect(auditBlockField(receipts[0].block, "User Input")).toBe("Approve");
+    expect(auditBlockField(receipts[0].block, "Person Reply")).toBe(YES_BUT);
+    expect(readMessage(dir, auditBlockField(receipts[0].block, "Message Id") ?? "")).not.toBeNull();
+    // The one question they were asked is the one their reply answered: none asked again, none left open.
+    expect(labels(dir, "DECISION_RECORDED")).toEqual([SHOWN]);
+    expect(commandRows(dir, "QUESTION_ANSWERED")).toEqual([]);
+    expect(readProtectedQuestion(dir, COMMAND_CHAT)).toBeNull();
+    expect(openHere(dir)).not.toContain(question);
+    const set = cli(dir, "state", ["set-construction-verification-command", "--command-file", "verification-command.txt"]);
+    expect(set.code, set.out).toBe(0);
+    expect(authorizedVerificationCommand(dir, readFileSync(seededStateFile(dir), "utf-8"))?.command).toBe(NAMED);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A reply that names no command, a command not in their words letter for letter, no reply yet, or a change request:
+  // the answer is refused as it always was, nothing is recorded, and the question stays open to ask about it.
+  test("a command their reply does not name exactly is refused as before, and the question stays open", () => {
+    const env = personEnv();
+    for (const [reply, handedIn, details] of [
+      ["yes, but use the CI script instead", NAMED, "Approve"],
+      [YES_BUT, `${NAMED} --coverage`, "Approve"],
+      [YES_BUT, NAMED.toUpperCase(), "Approve"],
+      [null, NAMED, "Approve"],
+      [YES_BUT, NAMED, "Request Changes"],
+    ] as const) {
+      const dir = project();
+      const where = `${JSON.stringify(reply)} ${handedIn} ${details}`;
+      askAbout(dir, SHOWN, env);
+      if (reply !== null) submitCommandChoice(dir, COMMAND_CHAT, reply, env);
+      handIn(dir, handedIn);
+      const refused = cli(dir, "log", ["answer", ...commandIdentity, "--details", details], env);
+      expect(refused.code, where).not.toBe(0);
+      expect(refused.out, where).toContain(NOT_PENDING);
+      expect(commandRows(dir, "VERIFICATION_COMMAND_RECORDED"), where).toEqual([]);
+      expect(commandRows(dir, "QUESTION_ANSWERED"), where).toEqual([]);
+      expect(readProtectedQuestion(dir, COMMAND_CHAT), where).not.toBeNull();
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a plain Approve records the command shown; that reply, once used, names no command for the next question", () => {
+    const dir = project();
+    const env = personEnv();
+    askAbout(dir, SHOWN, env);
+    submitCommandChoice(dir, COMMAND_CHAT, YES_BUT, env);
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN")!;
+    const message = auditBlockField(turn.block, "Message Id")!;
+    afterSecondOf(turn.timestamp);
+    // The agent read their reply as an Approve of the command shown: that question used it.
+    const shown = cli(dir, "log", ["answer", ...commandIdentity, "--details", "Approve"], env);
+    expect(shown.code, shown.out).toBe(0);
+    expect(labels(dir, "VERIFICATION_COMMAND_RECORDED")).toEqual([SHOWN]);
+    // A new question about another command has no reply of theirs yet: refused as before. With that message named,
+    // it is refused too, as a reply already used (which refusal says so is the reply's own check).
+    askAbout(dir, "bun test", env);
+    handIn(dir, NAMED);
+    const unnamed = cli(dir, "log", ["answer", ...commandIdentity, "--details", "Approve"], env);
+    expect(unnamed.code, unnamed.out).not.toBe(0);
+    expect(unnamed.out).toContain(NOT_PENDING);
+    const named = cli(dir, "log", ["answer", ...commandIdentity, "--details", "Approve", "--message", message], env);
+    expect(named.code, named.out).not.toBe(0);
+    expect(labels(dir, "VERIFICATION_COMMAND_RECORDED")).toEqual([SHOWN]);
+    expect(readProtectedQuestion(dir, COMMAND_CHAT)).not.toBeNull();
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Another question asked in the same chat after the command question takes their next reply, whatever command it
+  // names: the answer for that command is refused and nothing is recorded.
+  test("a reply to another question asked after it approves no command it names", () => {
+    const dir = project();
+    const env = personEnv();
+    askAbout(dir, SHOWN, env);
+    const policy = cli(dir, "log", ["decision", "--stage", "code-generation", "--checkpoint", "construction-policy",
+      "--field", "Construction Iteration", "--value", "stage-major", "--session", COMMAND_CHAT,
+      "--decision", "Build the Units stage by stage?", "--options", "Approve,Request Changes"], env);
+    expect(policy.code, policy.out).toBe(0);
+    submitCommandChoice(dir, COMMAND_CHAT, `yes, and use ${NAMED}`, env);
+    handIn(dir, NAMED);
+    const refused = cli(dir, "log", ["answer", ...commandIdentity, "--details", "Approve"], env);
+    expect(refused.code, refused.out).not.toBe(0);
+    expect(commandRows(dir, "VERIFICATION_COMMAND_RECORDED")).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The tool checks only that the command's characters are in the reply that answers the question; which run of
+  // them is the command is the agent's reading. So a part of what they typed, their command in the first of two
+  // replies to the question, and a reply typed before the question was logged each approve the command handed in.
+  test("the command handed in stands in any reply that answers the question, as the agent read it", () => {
+    const env = personEnv();
+    for (const [replies, handedIn, typedFirst] of [
+      [[YES_BUT], "npm run test", false],
+      [[`would ${NAMED} work instead?`, "yes, go with that"], NAMED, false],
+      [[YES_BUT], NAMED, true],
+    ] as const) {
+      const dir = project();
+      const where = `${JSON.stringify(replies)} ${handedIn}${typedFirst ? " typed first" : ""}`;
+      if (typedFirst) for (const reply of replies) submitCommandChoice(dir, COMMAND_CHAT, reply, env);
+      askAbout(dir, SHOWN, env);
+      if (!typedFirst) for (const reply of replies) submitCommandChoice(dir, COMMAND_CHAT, reply, env);
+      handIn(dir, handedIn);
+      const answered = cli(dir, "log", ["answer", ...commandIdentity, "--details", "Approve"], env);
+      expect(answered.code, `${where}: ${answered.out}`).toBe(0);
+      expect(labels(dir, "VERIFICATION_COMMAND_RECORDED"), where).toEqual([handedIn]);
+      expect(labels(dir, "DECISION_RECORDED"), where).toEqual([SHOWN]);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("canonical command bytes survive dollar substitutions without abbreviating the label", async () => {
     const dir = project();
     recordCommand(dir, "exit 0");
@@ -1511,11 +1663,6 @@ describe("t341 a check command approved in another copy of the project", () => {
     return { here, there, command, marker };
   }
 
-  // Rows written in one second in two copies have no order between them; a teammate asks later than that.
-  function afterSecondOf(timestamp: string): void {
-    while (new Date().toISOString().replace(/\.\d{3}Z$/, "Z") <= timestamp) Bun.sleepSync(50);
-  }
-
   function commandQuestions(project: string): number {
     return readAuditShardEvents(project).filter((row) => row.event === "DECISION_RECORDED" &&
       auditBlockField(row.block, "Checkpoint") === "Construction Verification Command").length;
@@ -1575,6 +1722,36 @@ describe("t341 a check command approved in another copy of the project", () => {
     expect((await verifyConstructionCheckpoint(there, "alpha", "unit")).verified).toBe(true);
     expect(runs(marker)).toBe(2);
     expect(commandQuestions(there)).toBe(questions);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Asked about the command that came with the project, the person says yes and names another one: their reply
+  // approves the one they named, here, with no second question. Nothing runs in this case.
+  test("in another copy a yes that names another command approves that command here in one step", () => {
+    const { there, command, marker } = approvedThenCloned();
+    const receipt = readAuditShardEvents(there).findLast((row) => row.event === "VERIFICATION_COMMAND_RECORDED")!;
+    afterSecondOf(receipt.timestamp);
+    const named = "npm run test:ci";
+    const file = join(seededRecordDir(there), "verification-command.txt");
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command",
+      "--command-file", "verification-command.txt", "--session", CHAT];
+    const bypass = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" };
+    const questions = commandQuestions(there);
+    writeFileSync(file, `${command}\n`);
+    const asked = cli(there, "log", ["decision", ...identity, "--decision", ELSEWHERE_QUESTION,
+      "--options", "Approve,Request Changes"], bypass);
+    expect(asked.code, asked.out).toBe(0);
+    submitCommandChoice(there, CHAT, `yes, but use ${named} instead`);
+    writeFileSync(file, `${named}\n`);
+    const answered = cli(there, "log", ["answer", ...identity, "--details", "Approve"], bypass);
+    expect(answered.code, answered.out).toBe(0);
+    const set = cli(there, "state", ["set-construction-verification-command", "--command-file", "verification-command.txt"]);
+    expect(set.code, set.out).toBe(0);
+    expect(JSON.parse(set.out).notice).toBe(`Using \`${named}\` from here on.`);
+    expect(listed(there)).toEqual([verificationCommandDetails(named).sha256]);
+    expect(authorizedVerificationCommand(there, readFileSync(seededStateFile(there), "utf-8"))?.command).toBe(named);
+    // The one question asked here, the one their reply answered.
+    expect(commandQuestions(there)).toBe(questions + 1);
+    expect(runs(marker)).toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("a side-by-side check in another copy names the command to ask about, and runs nothing", () => {
