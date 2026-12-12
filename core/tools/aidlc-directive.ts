@@ -121,10 +121,8 @@ export type DirectiveKind =
   | "parked"
   | "notice";
 
-// load-steering - one bounded part of the active stage's deterministic rule
-// bundle, emitted ONLY when the rules and the run-stage directive together do
-// not fit one directive (a bundle a team's memory files pushed past the
-// transport cap). The conductor applies rules_content in order and immediately
+// load-steering - one bounded part of the active stage's rules, persona or
+// recovered answers. The conductor applies rules_content in order and immediately
 // runs the ready `next` command, which carries the 8-character `receipt` for
 // this part; the final continuation emits the run-stage directive. Chunking is
 // an engine transport detail and is not surfaced as conversational progress.
@@ -156,6 +154,8 @@ export interface LoadSteeringDirective {
    * question itself stays the run-stage's (construction_policy_note).
    */
   offer_autonomy?: true;
+  /** Stage history, never rules. The path indexes a field such as replies[2]. */
+  kept_replies_part?: Array<{ path: string; text: string }>;
   rules_content: Array<{ path: string; text: string }>;
 }
 
@@ -1297,6 +1297,7 @@ const LOAD_STEERING_FIELDS = [
   "next",
   "conductor_persona",
   "offer_autonomy",
+  "kept_replies_part",
   "rules_content",
 ] as const;
 
@@ -2313,6 +2314,7 @@ export function validateDirective(obj: unknown): ValidationResult {
         }
       }
       checkPathTextArray(o, "rules_content", kind, errors);
+      if ("kept_replies_part" in o) checkPathTextArray(o, "kept_replies_part", kind, errors);
       checkOptionalString(o, "conductor_persona", kind, errors);
       if (
         typeof o.part === "number" &&

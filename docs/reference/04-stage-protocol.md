@@ -505,7 +505,13 @@ short follow-up.
 - A resumed stage whose questions file still has a blank answer carries
   `kept_replies` on its `run-stage`: every reply of the person's since the
   stage started that no decision has used yet, in order, beside the stage's
-  questions and answers on record, unpaired. The agent reads which reply
+  questions and answers on record, unpaired. When the history would make
+  the step too large, it arrives first in `load-steering.kept_replies_part`
+  and the final note says to use it in place of the three empty lists.
+  Each entry names a field such as `replies[2]`. Concatenate text for
+  each field in order, without a separator. Replies arriving during a
+  delivery wait for the next fresh `next`. A receipt records delivery
+  only. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again
 - A stage resumed where the work was parked carries `parked_reply` on its

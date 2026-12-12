@@ -1181,8 +1181,15 @@ continuation at all: one `next`, one directive, `rules_content` inline. The
 cursor below governs the fallback, a bundle a team's memory files pushed past the
 cap, which arrives as `load-steering` parts of up to 20 KiB of rule text each.
 
+A resumed stage can also send [question history](04-stage-protocol.md) in
+`kept_replies_part` before the step. These parts have empty `rules_content`
+and never count as reusable rules. The receipt covers the complete step
+before splitting. For a history delivered in parts it also binds the count
+of replies and a digest of those replies, questions and answers. A new
+reply alone does not restart a delivery already under way.
+
 **Rules the chat already holds (#2023).** A run-stage carries `rules_held` (the
-bundle's digest) instead of `rules_content`, with no parts before it, when the
+bundle's digest) instead of `rules_content`, with no rule text ahead, when the
 chat that runs the command provably holds that exact text
 (`core/tools/aidlc-rules-held.ts`). The proof differs by tool, as measured live:
 

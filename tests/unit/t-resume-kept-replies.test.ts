@@ -178,6 +178,33 @@ describe("a stage resumed with blank answers hands back what the person already 
     expect((directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "1"]);
   });
 
+  test("a resumed stage too large for one step delivers all three lists apart from the rules", () => {
+    const replies = ["1", "雪".repeat(7800), "Café \"A\" \n".repeat(720).trim(), "B, every year counts on its own"];
+    for (const reply of replies.slice(1)) says(proj, reply);
+    log(proj, ["answer", "--stage", STAGE, "--details", "Q1: A"]);
+    inflateRules(proj);
+    const snapshot = readAuditShardEvents(proj);
+    const result = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: env(LATER) });
+    expect(result.directive?.kind, result.out).toBe("run-stage");
+    expect(result.directive?.stage).toBe(STAGE);
+    const fields: Record<string, string> = {};
+    for (const part of result.steering) {
+      expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThanOrEqual(28 * 1024);
+      if (!part.kept_replies_part) continue;
+      expect(part.rules_content).toEqual([]);
+      for (const { path, text } of part.kept_replies_part as { path: string; text: string }[]) {
+        fields[path] = (fields[path] ?? "") + text;
+      }
+    }
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(28 * 1024);
+    expect(fields).toEqual({
+      "questions[0]": "How would you like to answer the questions?",
+      "answers[0]": "Guide me", "answers[1]": "Q1: A",
+      ...Object.fromEntries(replies.map((reply, index) => [`replies[${index}]`, reply])),
+    });
+    expect(readAuditShardEvents(proj)).toEqual(snapshot);
+  });
+
   test("several replies come back in the order the person gave them", () => {
     says(proj, "1");
     says(proj, "B, every year counts on its own though");

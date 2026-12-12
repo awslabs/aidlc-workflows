@@ -3373,6 +3373,13 @@ function withKeptReplies(directive: Directive): Directive {
       ...(directive.phase === "construction" && directive.unit ? { unit: directive.unit } : {}),
     });
     if (kept === null) return directive;
+    // A reply arriving during an oversized delivery belongs to the next
+    // snapshot. Only reuse the prefix while it still matches in full.
+    const snapshot = requestedSteeringContinuation?.R;
+    if (snapshot && kept.replies.length > snapshot.count) {
+      const prefix = kept.replies.slice(0, snapshot.count);
+      if (replyDigest(kept, prefix) === snapshot.digest) kept.replies = prefix;
+    }
     directive.kept_replies = {
       questions: kept.questions, answers: kept.answers, replies: kept.replies, note: KEPT_REPLIES_NOTE,
     };
@@ -12360,6 +12367,8 @@ type SteeringTokenPayload = {
   m?: true;
   // A wave Unit's questions, asked before its build (questions_only).
   Q?: true;
+  // Only for replies sent ahead of the stage. No words on the marker.
+  R?: { count: number; digest: string };
   h: string | null;
   // How the rules were cut into parts (steeringLayout). A part cut under one
   // limit is never continued with parts cut under another.
@@ -12373,6 +12382,7 @@ type SteeringTokenPayload = {
 };
 
 const runStageRoutes = new WeakMap<RunStageDirective, RunStageRoute>();
+const replySnapshots = new WeakMap<RunStageDirective, SteeringTokenPayload["R"]>();
 // The stage's `<slug>-questions.md` a run-stage is about, from the project, for
 // the human-turn hook's Questions Digest (noteQuestionsFile).
 const runStageQuestionsFiles = new WeakMap<RunStageDirective, string>();
@@ -13765,6 +13775,30 @@ function steeringChunks(content: RuleContent[], targetBytes: number): RuleConten
   return chunks;
 }
 
+type SteeringChunk = Pick<LoadSteeringDirective, "rules_content" | "kept_replies_part">;
+
+function replyDigest(history: { questions: string[]; answers: string[] }, replies: string[]): string {
+  return sha256(JSON.stringify([history.questions, history.answers, replies]));
+}
+
+// Keep the full step in the receipt digest. Split only its wire copy, using
+// the same UTF-8 and JSON budget as the rules but never treating a person's
+// words as rules or including them in the chat's reusable rule bundle.
+function repliesSentAhead(directive: RunStageDirective, targetBytes: number): SteeringChunk[] {
+  const kept = directive.kept_replies;
+  if (!kept || Buffer.byteLength(JSON.stringify(directive)) <= directiveMaxBytes() - INLINE_RULES_MARGIN_BYTES) return [];
+  replySnapshots.set(directive, { count: kept.replies.length, digest: replyDigest(kept, kept.replies) });
+  const records = (["questions", "answers", "replies"] as const).flatMap((key) =>
+    kept[key].map((text, index) => ({ path: `${key}[${index}]`, text })));
+  directive.kept_replies = {
+    questions: [], answers: [], replies: [],
+    note: "Use the kept_replies_part entries sent ahead in place of these empty lists. " +
+      "Join text with the same indexed path in part order without a separator. " + kept.note,
+  };
+  const budget = targetBytes - Buffer.byteLength(',"kept_replies_part":[]');
+  return steeringChunks(records, budget).map((part) => ({ rules_content: [], kept_replies_part: part }));
+}
+
 type SteeringTokenKeyResult = {
   key: Buffer | null;
   error: string | null;
@@ -13883,7 +13917,7 @@ function probeMatchedPayload(
   route: RunStageRoute,
   bundle: string,
   directiveHash: string,
-  chunks: RuleContent[][],
+  chunks: SteeringChunk[],
 ): SteeringTokenPayload | null {
   const layout = steeringLayout(chunks);
   for (let part = 1; part <= chunks.length; part++) {
@@ -14010,14 +14044,14 @@ function listLeadPersonaUnlessItFits(directive: RunStageDirective): void {
 
 // One load-steering part: the receipt and ready command first, so a host that
 // cuts long output still keeps them, then the persona on the part that carries
-// it, then the rule text.
+// it, then either rule text or question history.
 function steeringPart(
   directive: RunStageDirective,
   bundle: string,
   part: number,
   parts: number,
   receipt: string,
-  rules: RuleContent[],
+  chunk: SteeringChunk,
   persona: string | null,
 ): LoadSteeringDirective {
   return {
@@ -14032,7 +14066,7 @@ function steeringPart(
     // The Stop hook's own probe restarts the rules at part 1, so the offer the
     // run-stage carries has to ride on every part for the hook to see it.
     ...(directive.construction_policy?.offer_autonomy === true ? { offer_autonomy: true as const } : {}),
-    rules_content: rules,
+    ...chunk,
   };
 }
 
@@ -14075,6 +14109,7 @@ function markerSteeringPayload(
     (p.t !== undefined && p.t !== true) ||
     (p.m !== undefined && p.m !== true) ||
     (p.Q !== undefined && p.Q !== true) ||
+    (p.R !== undefined && (!p.R || !Number.isSafeInteger(p.R.count) || p.R.count < 1 || typeof p.R.digest !== "string")) ||
     (p.h !== null && typeof p.h !== "string") ||
     (p.l !== undefined && typeof p.l !== "string") ||
     (p.N !== undefined && (!Array.isArray(p.N) || !p.N.every((line) => typeof line === "string")))
@@ -14087,8 +14122,9 @@ function markerSteeringPayload(
 // Where each part of a delivery starts and ends. The bundle digest covers the
 // rule text, so the paths and lengths of the pieces fix the cut, which the
 // directive limit decides; an update that changes the limit changes it.
-function steeringLayout(chunks: RuleContent[][]): string {
-  return sha256(JSON.stringify(chunks.map((chunk) => chunk.map((entry) => [entry.path, entry.text.length]))));
+function steeringLayout(chunks: SteeringChunk[]): string {
+  return sha256(JSON.stringify(chunks.map((chunk) =>
+    (chunk.kept_replies_part ?? chunk.rules_content).map((entry) => [entry.path, entry.text.length]))));
 }
 
 function steeringTokenPayload(
@@ -14127,6 +14163,7 @@ function steeringTokenPayload(
     t: directive.build_settled === true ? true : undefined,
     m: directive.approve_together !== undefined ? true : undefined,
     Q: directive.questions_only === true ? true : undefined,
+    R: replySnapshots.get(directive),
     h: route.stateHash,
     l: layout,
     ...(settledNotices.length > 0 ? { N: [...settledNotices] } : {}),
@@ -14161,7 +14198,7 @@ function retainedTransportForCurrentState(
   route: RunStageRoute,
   bundle: string,
   directiveHash: string,
-  chunks: RuleContent[][],
+  chunks: SteeringChunk[],
   content: RuleContent[],
   persona: string | null,
   rulesRide: boolean,
@@ -14209,7 +14246,7 @@ function retainedTransportForCurrentState(
     // cannot show it holds them (a new chat, a compacted context, a resume), so
     // delivery restarts at part one. Only the Stop-hook probe and a lost race,
     // which read the step in hand, get the run-stage.
-    if (persona === null && attachRulesIfTheyFit(directive, content)) return directive;
+    if (persona === null && !replySnapshots.has(directive) && attachRulesIfTheyFit(directive, content)) return directive;
     if (!isStopHookProbe() && !continuationLoserReadsMarker) return null;
     if (rulesRide) attachRulesIfTheyFit(directive, content);
     return directive;
@@ -14317,11 +14354,14 @@ function transportRunStage(
   const directiveHash = sha256(JSON.stringify(directive));
   const persona = personaSentAhead(directive);
   if (persona !== null) delete directive.conductor_persona;
-  const ruleChunks = steeringChunks(content, steeringTextTargetBytes(directive));
-  // With the persona gone ahead the run-stage may now carry its rules itself,
-  // which saves the rules parts: the delivery is then the persona part alone.
-  const rulesRide = persona !== null && rulesFitBeside(directive, content);
-  const chunks = persona === null ? ruleChunks : rulesRide ? [[]] : [[], ...ruleChunks];
+  const targetBytes = steeringTextTargetBytes(directive);
+  const chunks: SteeringChunk[] = persona === null ? [] : [{ rules_content: [] }];
+  chunks.push(...repliesSentAhead(directive, targetBytes));
+  // With the persona or replies gone ahead the stage may now carry its rules.
+  const rulesRide = chunks.length > 0 && rulesFitBeside(directive, content);
+  if (!rulesRide) {
+    for (const rules of steeringChunks(content, targetBytes)) chunks.push({ rules_content: rules });
+  }
   const layout = steeringLayout(chunks);
   // A run-stage that cannot fit even alone is refused before any rules part is
   // sent, so the person hears it at once and every later ask, the Stop hook's
@@ -14400,7 +14440,7 @@ function transportRunStage(
       if (rulesRide) attachRulesIfTheyFit(directive, content);
       return directive;
     }
-  } else if (persona === null && attachRulesIfTheyFit(directive, content)) {
+  } else if (persona === null && !replySnapshots.has(directive) && attachRulesIfTheyFit(directive, content)) {
     // One message: the rules ride inside the run-stage directive. This is the
     // ordinary case for every shipped stage; the chunked delivery below is the
     // fallback for a bundle that does not fit beside its run-stage. The payload
