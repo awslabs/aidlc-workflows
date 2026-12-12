@@ -116,6 +116,7 @@ import {
   seededStateFile,
 } from "../harness/fixtures.ts";
 import {
+  planApprovalRuntimeFile,
   writePlanApprovalChallenge,
   writeSessionPidEntry,
   stateDigest,
@@ -2679,7 +2680,7 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect(r.out).toBe("");
     expect(existsSync(join(proj, ".probe-env-witness.json"))).toBe(false);
     // The challenge file must survive the hook (the probe did not delete it).
-    const runtimeDir = join(proj, "aidlc", ".aidlc-sessions", "plan-approval");
+    const runtimeDir = planApprovalRuntimeFile(proj, "");
     const challengeFiles = readdirSync(runtimeDir).filter(
       (n) => n.startsWith("challenge-") && n.endsWith(".json"),
     );
