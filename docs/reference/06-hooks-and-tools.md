@@ -1181,6 +1181,15 @@ continuation at all: one `next`, one directive, `rules_content` inline. The
 cursor below governs the fallback, a bundle a team's memory files pushed past the
 cap, which arrives as `load-steering` parts of up to 20 KiB of rule text each.
 
+Within each part, adjacent sections from the same rule file share one
+`rules_content` entry: their text is concatenated in order before measuring
+serialized size. This avoids repeating the file path and JSON wrapper without
+changing the rule text, its order, or the output limit. Different files remain
+separate entries. Continuation receipts bind the resulting layout, so a receipt
+from an older layout restarts delivery instead of mixing parts. This packing
+does not establish rules-held eligibility or discharge recovery, sensor or
+approval requirements.
+
 **Rules the chat already holds (#2023).** A run-stage carries `rules_held` (the
 bundle's digest) instead of `rules_content`, with no parts before it, when the
 chat that runs the command provably holds that exact text
