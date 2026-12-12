@@ -5054,7 +5054,7 @@ describe("t265b hook lifecycle", () => {
       expect(crossSession.stderr).toContain(
         "no prompt was recorded for session",
       );
-      const runtimeDir = join(proj, "aidlc", ".aidlc-sessions", "plan-approval");
+      const runtimeDir = dirname(planApprovalRuntimeFile(proj, "receipt.json"));
       expect(
         existsSync(runtimeDir) &&
           readdirSync(runtimeDir).some((name) => name.startsWith("receipt-")),
