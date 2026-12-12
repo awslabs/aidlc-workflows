@@ -138,6 +138,8 @@ Everything above is mechanism. The irreducible knowledge-work — how to run a s
 
 ## Routing
 
+**The plan by its address.** When the person gives the address of the repository the lead's plan is shared in, to take a Unit from it, however they say it, run step 1 as `{{INVOKE}} engine orchestrate next --lead-address '<that address>'`, the address as one single-quoted argument, with nothing else of their words. When they ask in their own words what they can take, or to take a Unit, and give no address, run step 1 as `{{INVOKE}} engine orchestrate next --units`, with nothing else of their words. If `next` answers that it does not take `--lead-address` or `--units`, AI-DLC on this computer is older than this project needs: do not run `next` again with their words, **SAY:** "AI-DLC on this computer is older than this project needs. Want me to update AI-DLC now and carry on?" once and end the turn; their yes is the ask: run `aidlc update`, then step 1 again as this paragraph says for what they asked, and follow what it returns; any other answer leaves it as it is.
+
 Each step names the stage protocol and the modules it runs by. Two protocols no step names are loaded at these moments:
 
 - `{{HARNESS_DIR}}/aidlc-common/protocols/stage-protocol-recovery.md` - load on session resume, or when a change event is detected mid-stage.
