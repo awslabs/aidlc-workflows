@@ -100,6 +100,7 @@ import {
   validSessionId,
   writeHookStatusFile,
 } from "../tools/aidlc-lib.ts";
+import { bunLaunchFlags } from "../tools/aidlc-runtime-paths.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -508,11 +509,12 @@ export function coreCommand(
     : authorityToken
       ? [
           process.execPath,
+          ...bunLaunchFlags(),
           join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
           "--internal-aidlc-record-human-turn",
           join(HOOKS_DIR, hookFile),
         ]
-      : [process.execPath, join(HOOKS_DIR, hookFile)];
+      : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
   return { command, authorityToken };
 }
 
