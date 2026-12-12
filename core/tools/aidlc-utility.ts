@@ -5730,7 +5730,7 @@ export async function collectDoctorReport(
             pass: false,
             severity: "warn",
             label:
-              `Devin compatibility imports: ${userConfigPath} enables ${overrides.map((k) => `\`${k}\``).join(", ")} — on Devin CLI before 3000.11.92 the user config overrides the project file for this setting` +
+              `Devin compatibility imports: ${userConfigPath} enables ${overrides.map((k) => `\`${k}\``).join(", ")}. On Devin CLI before 3000.11.92 the user config overrides the project file for this setting` +
               (overrides.includes("claude")
                 ? "; `claude` also loads .claude/settings.json hooks, so a Claude Code install of AI-DLC in this project runs its hooks too"
                 : ""),
