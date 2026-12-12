@@ -13871,9 +13871,9 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   // timestamp written for it: does its scope block parse, and does its
   // fingerprint match the source now.
   if (flags.check !== undefined) {
-    const checkPath = flags.check;
-    if (!checkPath || checkPath === "true" || !existsSync(checkPath)) {
-      die(`codekb-scope-diff --check: file not found: ${checkPath && checkPath !== "true" ? checkPath : "(missing path)"}`);
+    const checkPath = flags.check && flags.check !== "true" ? resolve(projectDir, flags.check) : "";
+    if (!checkPath || !existsSync(checkPath)) {
+      die(`codekb-scope-diff --check: file not found: ${checkPath || "(missing path)"}`);
     }
     const checked = parseReScope(readFileSync(checkPath, "utf-8"));
     if (!checked.ok) {
@@ -13915,7 +13915,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   let removed: { draft_removed?: true } = {};
   let removedLine = "";
   if (flags.compare !== undefined) {
-    const incomingPath = flags.compare;
+    const incomingPath = flags.compare && flags.compare !== "true" ? resolve(projectDir, flags.compare) : "";
     if (!incomingPath || !existsSync(incomingPath)) {
       die(`codekb-scope-diff --compare: file not found: ${incomingPath || "(missing path)"}`);
     }
