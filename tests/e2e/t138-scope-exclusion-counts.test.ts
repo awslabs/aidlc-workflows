@@ -56,7 +56,7 @@ import {
   cleanupTestProject,
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
-import { T138_SEED, seedLiveWork } from "../harness/live-work-seed.ts";
+import { LIVE_LEG_LINE, T138_SEED, seedLiveWork } from "../harness/live-work-seed.ts";
 import {
   driveAidlc,
   readAuditText,
@@ -141,10 +141,11 @@ describe("t138 scope-exclusion counts (metamorphic invariant, sdk)", () => {
 
       const proj = setupIntegrationProject({ noAidlcDocs: true });
       try {
-        // The work is created up front, with the words the drive types: on
-        // 2026-09-13 a model-driven `/aidlc --init --scope security-patch` asked
-        // twice for the patch target and failed the run before the workflow
-        // began. The invariant remains the full-workflow audit check below.
+        // The work is created up front, with the person's request as its
+        // description: on 2026-09-13 a model-driven `/aidlc --init --scope
+        // security-patch` asked twice for the patch target and failed the run
+        // before the workflow began. The invariant remains the full-workflow
+        // audit check below.
         seedLiveWork(proj, T138_SEED, remainingWorkMs());
         expect(readFileSync(stateFilePathFor(proj), "utf8")).toContain(
           `- **Scope**: ${SCOPE}`,
@@ -153,7 +154,7 @@ describe("t138 scope-exclusion counts (metamorphic invariant, sdk)", () => {
         // The questions and gates are answered by the driver's menus, as a
         // person answers them: answers chosen up front would be the agent's.
         const r = await driveAidlc(
-          `/aidlc ${T138_SEED.scope} ${T138_SEED.request}`,
+          LIVE_LEG_LINE,
           {
             projectDir: proj,
             timeoutMs: remainingWorkMs(),

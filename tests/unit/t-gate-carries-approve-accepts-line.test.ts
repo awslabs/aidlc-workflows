@@ -5,12 +5,15 @@
 // the gate and `next` showing it again carry it last in their change_notices, under their note. The Review brief,
 // which an agent may retell in its own words, no longer carries it, so it is said once. Approve then records as
 // Accepted risk the finding the carried line named, and the brief its record names is kept with the line after it;
-// a gate with no open finding carries no line and records none.
+// a gate with no open finding carries no line and records none. The brief lists no choices of its own there: the
+// gate's question does. A gate opened before an update, whose kept brief still ends with that list, is shown again
+// and approved as before; only the digest its approval records follows the brief shown last.
 //
 // Mechanism: cli, over the answers corpus Requirements Analysis gate, the real human-turn hook, the real report,
 // next and review brief.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { STAGE } from "../harness/aidlc-answers-corpus.ts";
@@ -119,7 +122,7 @@ describe("the gate carries the line that says what Approve accepts", () => {
     const shown = await brief(proj);
     expect(shown).toContain("| R-01 | Medium |");
     expect(shown).not.toContain("Approve accepts");
-    expect(shown).toContain("- **Approve** - continue.\n");
+    expect(shown).not.toContain("**Decision options:**");
   });
 
   test("a gate with no open finding carries no line, and Approve records no accepted risk", async () => {
@@ -127,8 +130,75 @@ describe("the gate carries the line that says what Approve accepts", () => {
     const opened = await report(proj, "awaiting-approval");
     expect(opened.directive?.kind, opened.out).toBe("print");
     expect((opened.directive?.change_notices ?? []).filter((line) => line.startsWith("Approve accepts")), opened.out).toEqual([]);
-    expect(await brief(proj)).toContain("- **Approve** - continue; no findings are open.");
+    expect(await brief(proj)).not.toContain("**Decision options:**");
     await approve(proj);
+    expect(recorded(proj)).toEqual([]);
+  });
+});
+
+// A gate opened before an update kept, beside its review, the brief AI-DLC
+// printed then, which ended with its own list of the gate's choices; the
+// approval names the brief it records by its digest.
+const OLDER_LIST = [
+  "**Decision options:**",
+  "- **Approve** - continue; no findings are open.",
+  "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
+].join("\n");
+
+function keepOlderBrief(proj: string, shown: string): string {
+  const older = `${shown.split("\n\n**Decision options:**")[0].trimEnd()}\n\n${OLDER_LIST}\n`;
+  const digest = createHash("sha256").update(older).digest("hex");
+  const dir = join(seededRecordDir(proj), ".aidlc-engine", "reviews", STAGE, "stage", "briefs");
+  writeFileSync(join(dir, `${digest}.md`), older);
+  writeFileSync(join(dir, "latest.json"), `${JSON.stringify({ digest, why: "first", at: "2026-01-01T00:00:00Z" })}\n`);
+  return digest;
+}
+
+function rows(proj: string, event: string): string[] {
+  return readAuditShardEvents(proj)
+    .filter((row) => row.event === event && auditBlockField(row.block, "Stage") === STAGE)
+    .map((row) => row.block);
+}
+
+function keptBrief(proj: string, digest: string): string {
+  return readFileSync(join(seededRecordDir(proj), ".aidlc-engine", "reviews", STAGE, "stage", "briefs", `${digest}.md`), "utf-8");
+}
+
+describe("a gate opened before an update is approved after it as before", () => {
+  test("shown again, it keeps its question, says nothing changed, and Approve records the brief shown last", async () => {
+    const proj = await reviewed([]);
+    const opened = await report(proj, "awaiting-approval");
+    expect(opened.directive?.kind, opened.out).toBe("print");
+    keepOlderBrief(proj, await brief(proj));
+
+    const asked = (opened.directive as { question_id?: string }).question_id;
+    expect(asked, opened.out).toBeString();
+    const again = await next(proj, []);
+    expect(again.directive?.gate_only, again.out).toBe(true);
+    expect(again.directive?.question_id, again.out).toBe(asked);
+    const said = [...((again.directive?.change_notices as string[] | undefined) ?? []), String(again.directive?.narration ?? "")];
+    expect(said.join("\n"), again.out).not.toContain("changed after");
+    const shown = await brief(proj);
+    await approve(proj);
+
+    expect(rows(proj, "STAGE_AWAITING_APPROVAL")).toHaveLength(1);
+    const approved = rows(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    const digest = createHash("sha256").update(shown).digest("hex");
+    expect(auditBlockField(approved[0], "Brief Digest")).toBe(`sha256:${digest}`);
+    expect(keptBrief(proj, digest)).toBe(shown);
+    expect(recorded(proj)).toEqual([]);
+  });
+
+  test("approved straight away, it records the brief it kept", async () => {
+    const proj = await reviewed([]);
+    expect((await report(proj, "awaiting-approval")).directive?.kind).toBe("print");
+    const older = keepOlderBrief(proj, await brief(proj));
+    await approve(proj);
+    const approved = rows(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0], "Brief Digest")).toBe(`sha256:${older}`);
+    expect(keptBrief(proj, older)).toEndWith(`${OLDER_LIST}\n`);
     expect(recorded(proj)).toEqual([]);
   });
 });

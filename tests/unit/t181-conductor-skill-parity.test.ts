@@ -238,6 +238,15 @@ describe("an approved code plan is built as it is", () => {
 describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () => {
   const skills = harnessSkills();
   const CLAUDE_SKILL = "harness/claude/skills/aidlc/SKILL.md";
+  const CODEX_SKILL = "harness/codex/skills/aidlc/SKILL.md";
+  const KIRO_IDE_SKILL = "harness/kiro-ide/skills/aidlc/SKILL.md";
+  const KIRO_SKILL = "harness/kiro/skills/aidlc/SKILL.md";
+  // The skills whose first command is `next --entry`: their prompt hook keeps the typed line for the engine to read.
+  const ENTRY_SKILLS = [CLAUDE_SKILL, CODEX_SKILL, KIRO_IDE_SKILL, KIRO_SKILL];
+  // Kiro CLI on V2 hands its prompt hook the skill body with `$ARGUMENTS` replaced, never the typed line, so that
+  // skill writes it once, on a line of its own that no command carries.
+  const KIRO_TYPED_LINE = "What they typed after `/aidlc`, which AI-DLC keeps on record and which goes on no command: " +
+    "<aidlc-typed>$ARGUMENTS</aidlc-typed>";
   const FIRST_COMMAND_CARRIES_NONE = "The first `next --entry` carries none of the person's words, which AI-DLC reads " +
     "from its own record.";
 
@@ -354,6 +363,49 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     expect(missing).toEqual([]);
   });
 
+  // An older AI-DLC answers the address paragraph's two commands with "`next` does not take ..." and tells the agent
+  // the flag may be its own, to run again with the person's words. No tool of a newer release runs on that computer:
+  // the skill committed in the clone is the one text of it the chat reads, so the skill says what that answer means
+  // and offers the update. One sentence, the same in every skill, ending the address paragraph.
+  const OLDER_ENGINE = "If `next` answers that it does not take `--lead-address` or `--units`, AI-DLC on this computer " +
+    "is older than this project needs: do not run `next` again with their words, **SAY:** \"AI-DLC on this computer " +
+    "is older than this project needs. Want me to update AI-DLC now and carry on?\" once and end the turn; their yes is the " +
+    "ask: run `aidlc update`, then step 1 again as this paragraph says for what they asked, and follow what it " +
+    "returns; any other answer leaves it as it is.";
+
+  test("every shipped conductor SKILL sends an ask of which Units they can take, with no address, to next --units, in the same words", () => {
+    // A teammate who asks, inside their own build, which Units they can take (as the board line in a Unit's build
+    // tells them to) reaches the Units only by this sentence; without it a stage of the build reads their words as
+    // part of that work or new work. One sentence in every skill, in the paragraph that holds the address route,
+    // with only the sentence for an older AI-DLC after it.
+    const route = "When they ask in their own words what they can take, or to take a Unit, and give no address, run step 1 as " +
+      "`{{INVOKE}} engine orchestrate next --units`, with nothing else of their words.";
+    const wrong: string[] = [];
+    for (const rel of skills) {
+      const body = readConductorSurface(rel);
+      const lines = body.split("\n").filter((line) => line.includes("next --units"));
+      const times = body.split(route).length - 1;
+      if (times !== 1 || lines.length !== 1) {
+        wrong.push(`${rel}  carries the sentence ${times} times and next --units on ${lines.length} lines`);
+      } else if (!lines[0].endsWith(`${route} ${OLDER_ENGINE}`) || !lines[0].includes("next --lead-address '<that address>'")) {
+        wrong.push(`${rel}  the sentence does not end the address paragraph`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test("every shipped conductor SKILL offers the update once when next does not take the address or the Units flag, in the same words", () => {
+    const wrong: string[] = [];
+    for (const rel of skills) {
+      const body = readConductorSurface(rel);
+      const times = body.split(OLDER_ENGINE).length - 1;
+      const line = body.split("\n").find((text) => text.includes("next --lead-address '<that address>'")) ?? "";
+      if (times !== 1) wrong.push(`${rel}  carries the sentence ${times} times`);
+      else if (!line.endsWith(OLDER_ENGINE)) wrong.push(`${rel}  the sentence does not end the address paragraph`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
   test("every shipped conductor SKILL sends --help through the loop's first step, not the command-line help", () => {
     // A live agent sometimes answered /aidlc --help with `aidlc --help`, the
     // terminal tool's help. The clause sits on step 1 itself, so a harness's
@@ -363,8 +415,8 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     for (const rel of skills) {
       const body = readConductorSurface(rel);
       const step = body.split("\n").find((line) => line.trimStart().startsWith("1. directive = the JSON printed by running"));
-      // Claude Code's step 1 takes no argument at all: what they typed, `--help` included, the engine reads.
-      const help = rel === CLAUDE_SKILL
+      // The step 1 of Claude Code, Codex and Kiro IDE takes no argument at all: what they typed, `--help` included, the engine reads.
+      const help = ENTRY_SKILLS.includes(rel)
         ? "whatever they typed: `{{INVOKE}} --help` is the command-line tool's own help"
         : "`--help` goes here too, like every other argument: `{{INVOKE}} --help` is the command-line tool's own help";
       if (!step?.includes(help)) missing.push(rel);
@@ -375,10 +427,9 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
 
   // Kiro IDE's agent quoted "/aidlc classic: ..." whole as one argument, so the
   // person was asked which plan to use after naming it. Every SKILL that passes
-  // the request on verbatim has the agent give a named plan its own argument;
-  // Codex already forwards the words as separate arguments. On Claude Code the
-  // first command carries none of their words, so the engine reads the plan
-  // they named from their typed line.
+  // the request on verbatim has the agent give a named plan its own argument.
+  // On Claude Code, Codex and Kiro the first command carries none of their
+  // words, so the engine reads the plan they named from their typed line.
   test("every shipped conductor SKILL gives a plan the person named its own argument", () => {
     const passOn = "Pass `$ARGUMENTS` through to the first `next` verbatim - the engine parses flags";
     const named = "The one thing you read first is whether the request opens with the name of a plan, as in " +
@@ -387,10 +438,8 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       "when the opening word is part of what they want built (`/aidlc classic car rental website`), it stays in the request.";
     const missing = skills.flatMap((rel) => {
       const body = readConductorSurface(rel);
-      if (rel === CLAUDE_SKILL) return body.includes(FIRST_COMMAND_CARRIES_NONE) ? [] : [`${rel}: no first-command rule`];
-      if (!body.includes(passOn)) {
-        return body.includes("as separate arguments, never re-quoted into one string") ? [] : [`${rel}: no pass-on rule`];
-      }
+      if (ENTRY_SKILLS.includes(rel)) return body.includes(FIRST_COMMAND_CARRIES_NONE) ? [] : [`${rel}: no first-command rule`];
+      if (!body.includes(passOn)) return [`${rel}: no pass-on rule`];
       return body.includes(named) ? [] : [rel];
     });
     expect(missing).toEqual([]);
@@ -400,18 +449,24 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
   // reads their typed line from its own record. Only step 1 and the sentence
   // that says what it carries name the flag, which is never offered to the
   // person (the description and the argument hint list what they type).
-  test("the Claude skill's first command carries none of the person's words", () => {
-    const body = readFileSync(join(REPO_ROOT, CLAUDE_SKILL), "utf-8");
-    const lines = body.split("\n");
-    const step = lines.find((line) => line.trimStart().startsWith("1. directive = the JSON printed by running"));
-    expect(step).toContain("running `{{INVOKE}} engine orchestrate next --entry` bare (no shell capture, no pipe), whatever they typed:");
-    expect(body).toContain(FIRST_COMMAND_CARRIES_NONE);
-    // One command with no exception: no sentence sends anything of theirs after `next`.
-    expect(body).not.toContain("goes after `next`");
-    expect(body).not.toContain("in place of `--entry`");
-    expect(body).not.toContain("$ARGUMENTS");
-    expect(lines.filter((line) => line.includes("--entry"))).toEqual([step as string, lines.find((line) => line.includes(FIRST_COMMAND_CARRIES_NONE)) as string]);
-    for (const rel of skills.filter((r) => r !== CLAUDE_SKILL)) {
+  test("the Claude, Codex and Kiro skills' first command carries none of the person's words", () => {
+    for (const rel of ENTRY_SKILLS) {
+      const body = readFileSync(join(REPO_ROOT, rel), "utf-8");
+      const lines = body.split("\n");
+      const step = lines.find((line) => line.trimStart().startsWith("1. directive = the JSON printed by running"));
+      // The Kiro CLI (V2) step keeps a comma before "bare": an older V2 hook reads the words of a step line that
+      // closes "` bare (no shell capture" as the person's, and so would take `--entry` for them.
+      const bare = rel === KIRO_SKILL ? "`, bare" : "` bare";
+      expect(step, rel).toContain(`running \`{{INVOKE}} engine orchestrate next --entry${bare} (no shell capture, no pipe), whatever they typed:`);
+      expect(body, rel).toContain(FIRST_COMMAND_CARRIES_NONE);
+      // One command with no exception: no sentence sends anything of theirs after `next`.
+      expect(body, rel).not.toContain("goes after `next`");
+      expect(body, rel).not.toContain("in place of `--entry`");
+      expect(lines.filter((line) => line.includes("$ARGUMENTS")), rel).toEqual(rel === KIRO_SKILL ? [KIRO_TYPED_LINE] : []);
+      expect(body, rel).not.toContain("as separate arguments, never re-quoted into one string");
+      expect(lines.filter((line) => line.includes("--entry")), rel).toEqual([step as string, lines.find((line) => line.includes(FIRST_COMMAND_CARRIES_NONE)) as string]);
+    }
+    for (const rel of skills.filter((r) => !ENTRY_SKILLS.includes(r))) {
       expect(readConductorSurface(rel), rel).not.toContain("--entry");
     }
   });
@@ -757,6 +812,23 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
         ...(composer.split(line).length === 2 ? [] : [`${rel}: the skipped_inputs line, once`]),
         ...(composer.includes("Apart from the `skipped_inputs` line, the composer's stage-decision table")
           ? [] : [`${rel}: the tables stay on request apart from that line`]),
+      ];
+    });
+    expect(missing).toEqual([]);
+  });
+
+  // The person approves a depth with the plan, so the plan line names it, from
+  // the validator's summary in the words the engine's dispatch gives.
+  test("the plan line names the depth the work is created at, as the dispatch print words it", () => {
+    const missing = skills.flatMap((rel) => {
+      const composer = readFileSync(join(REPO_ROOT, rel.replace(/SKILL\.md$/, "composer.md")), "utf-8");
+      return [
+        ...(composer.includes("\"Plan: <scopeName>, <N> stages, <G> approval questions, <depth> depth (<detail>)\"")
+          ? [] : [`${rel}: the plan line's depth`]),
+        ...(composer.includes("\"A custom plan based on <baseScope>, <N> stages, <G> approval questions, <depth> depth (<detail>)\"")
+          ? [] : [`${rel}: the custom plan line's depth`]),
+        ...(composer.includes("with <depth> the summary's `depth` and <detail> its words as the dispatch print's plan line gives them; where that line names no depth, leave both out")
+          ? [] : [`${rel}: where the depth and its words come from`]),
       ];
     });
     expect(missing).toEqual([]);

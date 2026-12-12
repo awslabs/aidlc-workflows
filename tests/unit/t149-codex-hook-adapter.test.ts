@@ -58,11 +58,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createIntent,
   engineDir,
+  helperSessionRoot,
   humanActedSinceGate,
   humanTurnMarkerPath,
   humanTurnState,
@@ -108,7 +109,7 @@ const FIXTURES = JSON.parse(
 // default record (so the cursor resolves) + the resolved audit SHARD (pinned
 // clone-id so audit reads are deterministic).
 // The Codex adapter's session heartbeat lives with the core session stamps at
-// aidlc/.aidlc-sessions/, independent of the active-intent cursor. That lets a
+// aidlc/.aidlc-engine/sessions/, independent of the active-intent cursor. That lets a
 // new session reconcile its predecessor after a second intent became active.
 const PINNED_CLONE_ID = "testcloneid149";
 function pinnedShardName(): string {
@@ -171,7 +172,8 @@ function scratchProject(withState: boolean): string {
       seededStateFile(dir),
       readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-brownfield-feature.md"), "utf-8"),
     );
-    writeFileSync(join(dir, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
     const auditDir = seededAuditDir(dir);
     mkdirSync(auditDir, { recursive: true });
     writeFileSync(join(auditDir, pinnedShardName()), "# AI-DLC Audit Log\n");
@@ -1531,8 +1533,8 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  // P9: the adapter resolves an apply_patch Add/Update File path relative to the
-  // project dir (harness/codex/hooks/aidlc-codex-adapter.ts patchedFiles) and
+  // P9: the adapter resolves an apply_patch Add/Update File path from the payload's
+  // cwd, the project dir here (harness/codex/hooks/aidlc-codex-adapter.ts patchedFiles) and
   // forwards it to the core write-audit-log, which now logs a write ONLY when the
   // path is under the active intent's record root (docsRoot()). The captured
   // fixture is a verbatim pre-workspace run whose paths are `aidlc-docs/<rel>`;
@@ -1631,7 +1633,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  test("9b: the replay cache lives in the project's own aidlc/.aidlc-sessions/, keeps at most 64 slots under 5 minutes old, and writes nothing in the OS temp folder", () => {
+  test("9b: the replay cache lives in the project's own aidlc/.aidlc-engine/sessions/, keeps at most 64 slots under 5 minutes old, and writes nothing in the OS temp folder", () => {
     const dir = scratchProject(true);
     const temp = realpathSync(mkdtempSync(join(tmpdir(), "t149-temp-")));
     try {
@@ -1908,7 +1910,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     // `source`, so the core hook's P8 stamp/rebind path is reachable. Proof:
     // create an intent (so the live cursor resolves a uuid), fire startup with
     // the fixture session_id, and assert the per-session stamp file
-    // aidlc/.aidlc-sessions/<session_id> was WRITTEN with that uuid. Without
+    // aidlc/.aidlc-engine/sessions/<session_id> was WRITTEN with that uuid. Without
     // the forwarded session_id the core hook's `if (sessionId)` block is inert
     // and no stamp file appears.
     const dir = scratchProject(true);
@@ -1917,7 +1919,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       const sid = String(FIXTURES.sessionStart.session_id);
       const r = runAdapter(dir, "session-start", withCwd(FIXTURES.sessionStart, dir));
       expect(r.code).toBe(0);
-      const stampPath = join(dir, "aidlc", ".aidlc-sessions", sid);
+      const stampPath = join(dir, "aidlc", ".aidlc-engine", "sessions", sid);
       expect(existsSync(stampPath)).toBe(true);
       expect(readFileSync(stampPath, "utf-8").trim()).toBe(created.uuid);
     } finally {
@@ -1937,7 +1939,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       // Stamp the session to A via a startup fire (the core hook stamps the
       // live cursor's uuid — currently A).
       runAdapter(dir, "session-start", withCwd({ ...FIXTURES.sessionStart, source: "startup" }, dir));
-      const stampPath = join(dir, "aidlc", ".aidlc-sessions", sid);
+      const stampPath = join(dir, "aidlc", ".aidlc-engine", "sessions", sid);
       expect(readFileSync(stampPath, "utf-8").trim()).toBe(a.uuid);
       // Move the live cursor to B in another space (the drift the resume must
       // detect). Cross-space correction must remain two skill invocations;
@@ -2522,6 +2524,103 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// Since Codex CLI 0.166.0 a shell call's hook payload carries the call's own
+// working folder as cwd (a repository beside the project, a repo inside a
+// workspace), while Codex still starts the hook in the session's folder. The
+// project is that start folder: the call is judged against the person's work,
+// and nothing of AI-DLC's is written into the other folder.
+describe("t149 Codex: a shell call run in another folder is judged in the project", () => {
+  const ROOT_SESSION = "01a12051-e539-79b1-b035-e277202dc7e9";
+  const HELPER_THREAD = "01a12051-f83f-7e91-8a6c-9025a2eb68e2";
+  const besideFolder = (): string => realpathSync(mkdtempSync(join(tmpdir(), "t149-beside-")));
+
+  test("1: a write into the project's code from a folder beside it waits for the plan as from the project, and leaves nothing beside it", () => {
+    const dir = scratchProject(true);
+    const beside = besideFolder();
+    try {
+      seedUnapprovedCodeGeneration(dir, "todo-core");
+      const write = `printf blocked > ../${basename(dir)}/src/blocked.ts`;
+      const fromBeside = runAdapter(dir, "guard-tool-call", shellCall(beside, write));
+      const fromProject = runAdapter(dir, "guard-tool-call", shellCall(dir, write));
+      expect(codexRefusal(fromProject)).toContain("Code generation cannot");
+      expect(codexRefusal(fromBeside)).toBe(codexRefusal(fromProject));
+      expect(existsSync(join(beside, "aidlc"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+
+  test("1b: with plan approval off for the work, the write from beside gets the project's own words, which never ask the person", () => {
+    const dir = scratchProject(true);
+    const beside = besideFolder();
+    try {
+      seedUnapprovedCodeGeneration(dir, "todo-core");
+      const state = readFileSync(seededStateFile(dir), "utf-8")
+        .replace(/(- \*\*Scope\*\*:[^\n]*\n)/, "$1- **Plan Approval**: off (set by you)\n");
+      writeFileSync(seededStateFile(dir), state, "utf-8");
+      writeActiveDirectiveMarker(dir, {
+        kind: "run-stage",
+        stage: "code-generation",
+        unit: "todo-core",
+        state_sha256: stateDigest(state),
+      });
+      const write = `printf blocked > ../${basename(dir)}/src/blocked.ts`;
+      const fromBeside = runAdapter(dir, "guard-tool-call", shellCall(beside, write));
+      const fromProject = runAdapter(dir, "guard-tool-call", shellCall(dir, write));
+      expect(codexRefusal(fromProject)).toContain("plan approval is off for this work, so it starts the build without asking anyone");
+      expect(codexRefusal(fromBeside)).toBe(codexRefusal(fromProject));
+      expect(codexRefusal(fromBeside)).not.toContain("asks the person");
+      expect(existsSync(join(beside, "aidlc"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+
+  test("2: a helper's shell call in a folder beside the project notes the helper in the project", () => {
+    const dir = scratchProject(true);
+    const beside = besideFolder();
+    try {
+      const r = runAdapter(
+        dir,
+        "guard-tool-call",
+        shellCall(beside, "git status --short", { session_id: ROOT_SESSION, agent_id: HELPER_THREAD }),
+      );
+      expect(r.code, r.stderr).toBe(0);
+      expect(helperSessionRoot(dir, HELPER_THREAD)).toBe(ROOT_SESSION);
+      expect(existsSync(join(beside, "aidlc"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "3: on Windows a payload that writes the project's drive letter in the other case names the same project",
+    () => {
+      const dir = scratchProject(true);
+      try {
+        seedUnapprovedCodeGeneration(dir, "todo-core");
+        const drive = dir.slice(0, 1);
+        const spelled = `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}${dir.slice(1)}`;
+        const patch = runAdapter(dir, "guard-tool-call", {
+          hook_event_name: "PreToolUse",
+          cwd: spelled,
+          session_id: "codex-command-session",
+          tool_name: "apply_patch",
+          tool_input: { command: "*** Begin Patch\n*** Add File: src/blocked.ts\n+blocked\n*** End Patch\n" },
+        });
+        const shell = runAdapter(dir, "guard-tool-call", shellCall(spelled, "git diff --output=src/blocked.diff"));
+        expect(codexRefusal(patch)).toContain("Code generation cannot");
+        expect(codexRefusal(shell)).toContain("Code generation cannot");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 // On Windows Codex runs a call whose PreToolUse hook exits 2 (measured on Codex

@@ -65,6 +65,7 @@ import {
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
+import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import {
   checkpointGateStages,
   constructionCheckpointKind,
@@ -1480,29 +1481,34 @@ interface GateFinding {
 // per-stage rhythm; at the end-of-Unit gate every active per-Unit Construction
 // stage of the Unit's walk, in order, the gate's own last. The approval records
 // these stages' open findings (aidlc-state.ts teamGateContext) and the gate's
-// brief shows them, both from this one list.
+// brief shows them, both from this one list. A Unit the lead built alone before
+// teams, its checkpoint still open, has its one gate at its end, whatever the
+// rhythm (unitsBuiltHereGateOpen).
 export function teamUnitGateStages(
   projectDir: string,
   stateContent: string,
   stage: StageEntry,
+  unit?: string,
 ): { scope: UnitGateScope; stages: StageEntry[] } {
-  if (effectiveUnitGateRhythm(projectDir, stateContent) === "per-stage") {
-    return { scope: "per-stage", stages: [stage] };
-  }
   const stages = unitMajorConstructionStageSlugs(getField(stateContent, "Scope") ?? "", stateContent, true)
     .map((slug) => findStageBySlug(slug))
     .filter((entry): entry is StageEntry => entry !== undefined);
+  const builtAlone = unit !== undefined && stages.length > 0 &&
+    unitsBuiltHereGateOpen(projectDir, stateContent, stages[stages.length - 1].slug).has(unit);
+  if (!builtAlone && effectiveUnitGateRhythm(projectDir, stateContent) === "per-stage") {
+    return { scope: "per-stage", stages: [stage] };
+  }
   return { scope: "unit-end", stages };
 }
 
 // The stages a team Unit's end-of-Unit gate decides when this stage's gate is
 // that gate; null at any other gate, or with no state to read.
-function endOfUnitGateStages(projectDir: string, stage: ReviewFingerprintStage): StageEntry[] | null {
+function endOfUnitGateStages(projectDir: string, stage: ReviewFingerprintStage, unit: string): StageEntry[] | null {
   try {
     const state = readFileSync(stateFilePath(projectDir), "utf-8");
     const entry = findStageBySlug(stage.slug);
     if (!isTeamUnitOwnership(state) || entry === undefined) return null;
-    const gate = teamUnitGateStages(projectDir, state, entry);
+    const gate = teamUnitGateStages(projectDir, state, entry, unit);
     return gate.scope === "unit-end" && gate.stages.at(-1)?.slug === stage.slug ? gate.stages : null;
   } catch {
     return null;
@@ -1793,7 +1799,7 @@ function gateReviewScope(
   const checkpoint = Array.isArray(own) && own.at(-1) === stage.slug
     ? own.flatMap((slug) => findStageBySlug(slug) ?? [])
     : null;
-  const endOfUnit = contextUnit === undefined ? null : endOfUnitGateStages(projectDir, stage) ?? checkpoint;
+  const endOfUnit = contextUnit === undefined ? null : endOfUnitGateStages(projectDir, stage, contextUnit) ?? checkpoint;
   const openOrUnfinished = ({ context }: ReviewedContext): boolean =>
     context.incompleteReview === true || context.findings.some(findingIsOpen);
   const earlier = endOfUnit === null
@@ -2108,9 +2114,22 @@ export function renderFindingsContext(
   if (contexts.length === 0) return "_No review findings were recorded._";
   const reviewer = audience === "reviewer";
   const lines: string[] = reviewer ? [PRIOR_FINDINGS_AS_DATA, ""] : [];
-  for (const context of contexts) {
-    lines.push(`**Review artifact:** \`${context.artifact}\``);
-    lines.push("");
+  // At the gate the file a review is filed under (Code Generation's is its
+  // plan, not the code it read) heads only a review that lists findings: there
+  // it tells the tables apart and is the name the finding flags take. A review
+  // that found nothing asks nothing of the person, so it shows no table of its
+  // own; when none lists anything, one No findings table says so.
+  const listsFindings = (context: ReviewArtifactContext): boolean =>
+    context.findings.length > 0 || context.findingsText !== undefined;
+  const shown = audience !== "gate"
+    ? contexts
+    : contexts.some(listsFindings)
+      ? contexts.filter(listsFindings)
+      : contexts.slice(0, 1);
+  for (const context of shown) {
+    if (audience !== "gate" || listsFindings(context)) {
+      lines.push(`**Review artifact:** \`${context.artifact}\``, "");
+    }
     if (reviewer) {
       const open = context.findings.filter((finding) =>
         finding.status === "New" || finding.status === "Unresolved"
@@ -2797,36 +2816,34 @@ export function renderReviewBrief(
       );
     }
   }
-  // Approve says what it records: the open findings accepted, and those on
-  // work changed after its review as that change. At the stage's gate and at a
-  // team Unit's end-of-Unit gate the step that shows the gate says the line
-  // naming the ones it accepts (gateApproveAcceptsLine), so neither the option
-  // nor the brief says it again: an agent retelling the brief in its own words
-  // lost it. A Unit's Construction checkpoint (its command takes no finding
-  // flag) and a per-stage team Unit gate keep the option as it was.
+  // The gate's own question lists the choices, so the brief lists them too
+  // only where Approve records what no other line says: open findings when
+  // the step names none of them, and those on work changed after its review
+  // as that change. At the stage's gate and at a team Unit's end-of-Unit gate
+  // the step that shows the gate says the line naming the ones it accepts
+  // (gateApproveAcceptsLine), so the brief does not say it again: an agent
+  // retelling the brief in its own words lost it. A Unit's Construction
+  // checkpoint and a per-stage team Unit gate keep the list.
   const acceptsLine = gateApproveAcceptsLine(projectDir, stage, unit);
   const openChanged = shown.flatMap((context) =>
     context.findings.filter(findingIsOpen).map((finding) => context.changedAfterReview?.includes(finding.id) === true)
   );
   const accepted = openChanged.includes(false) && acceptsLine === null;
   const changed = openChanged.includes(true);
-  const approve = accepted && changed
-    ? "continue with the open findings accepted and the work as changed after review."
-    : accepted
-      ? "continue with the open findings accepted."
-      : changed
-        ? "continue with the work as changed after review."
-        : acceptsLine !== null
-          ? "continue."
-          : "continue; no findings are open.";
-  lines.push(
-    "",
-    renderFindingsContext(shown),
-    "",
-    "**Decision options:**",
-    `- **Approve** - ${approve}`,
-    "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
-  );
+  lines.push("", renderFindingsContext(shown));
+  if (accepted || changed) {
+    const approve = accepted && changed
+      ? "continue with the open findings accepted and the work as changed after review."
+      : accepted
+        ? "continue with the open findings accepted."
+        : "continue with the work as changed after review.";
+    lines.push(
+      "",
+      "**Decision options:**",
+      `- **Approve** - ${approve}`,
+      "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
+    );
+  }
   return lines.join("\n");
 }
 

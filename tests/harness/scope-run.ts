@@ -24,6 +24,7 @@ import { basename, dirname, join } from "node:path";
 import type { AuditShardEvent } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { cleanupTestProject, proposalFollowUp, REPO_ROOT, setupIntegrationProject } from "./fixtures.ts";
+import { COPY_LAUNCH_CONFIG } from "./copy-launch.ts";
 import { PersonTurnLedger } from "./person-turns.ts";
 import { testGuardEnvironment } from "./runner-profile.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
@@ -37,6 +38,7 @@ export type Directive = Record<string, unknown> & { kind?: string };
 type AuditReader = Pick<
   typeof import("../../dist/claude/.claude/tools/aidlc-lib.ts"),
   "auditBlockField" | "readAuditShardEvents" | "classifyRuntimeCompileCommand" | "findStageBySlug" | "summaryConfirmationOwed"
+  | "personsWordsText"
 >;
 let reader: AuditReader | undefined;
 function lib(): AuditReader {
@@ -44,6 +46,13 @@ function lib(): AuditReader {
   return reader;
 }
 export const field = (block: string, name: string): string | null => lib().auditBlockField(block, name);
+
+type MessageStore = Pick<typeof import("../../dist/claude/.claude/tools/aidlc-message-store.ts"), "listMessages">;
+let store: MessageStore | undefined;
+function messageStore(): MessageStore {
+  store ??= require("../../dist/claude/.claude/tools/aidlc-message-store.ts") as MessageStore;
+  return store;
+}
 
 // ---------------------------------------------------------------------------
 // Expectations, read from the source
@@ -344,9 +353,20 @@ export class ScopeHost {
     rmSync(abs, { force: true });
   }
 
+  /**
+   * The words a tree's command starts with before its script: `bun` with the
+   * copy launch's two options when the tree holds its config file, as the
+   * tree prints its commands.
+   */
+  bunWords(): string[] {
+    return existsSync(join(this.proj, this.dir, "tools", COPY_LAUNCH_CONFIG))
+      ? ["bun", `--config=${this.dir}/tools/${COPY_LAUNCH_CONFIG}`, "--no-env-file"]
+      : ["bun"];
+  }
+
   /** `bun <dir>/tools/aidlc.ts engine <args>`, the skill's dispatcher form, or `aidlc engine <args>` on an installed project. */
   engine(...args: string[]): RunResult {
-    const head = this.launcher === null ? ["bun", `${this.dir}/tools/aidlc.ts`] : ["aidlc"];
+    const head = this.launcher === null ? [...this.bunWords(), `${this.dir}/tools/aidlc.ts`] : ["aidlc"];
     return this.bash([...head, "engine", ...args].map(shellQuote).join(" "));
   }
 
@@ -658,6 +678,14 @@ export interface StandInOptions {
   afterApproval?: (stage: string, agent: AgentStandIn) => Directive | undefined;
   /** Extra writes during a Unit's code generation; returns the paths to claim in its manifest. */
   onCode?: (unit: string, agent: AgentStandIn) => string[];
+  /**
+   * The code repos a Unit's code goes in: each repo's name in repos.json and
+   * its folder relative to the project (the name, unless mapped elsewhere).
+   * Unset writes the code in the workspace.
+   */
+  codeRepo?: (unit: string) => Array<{ repo: string; folder?: string }> | undefined;
+  /** The manifest gives each repo's files by their path from the workspace (a live agent's slip), not from the repo. */
+  manifestFromWorkspace?: boolean;
   /** After the person approves a Unit's checkpoint. */
   afterCheckpoint?: (unit: string, kind: string, agent: AgentStandIn) => void;
   /** After a stage's review verdict is recorded, before its completion. */
@@ -713,7 +741,7 @@ export class AgentStandIn {
   readonly units: string[];
   answers: PersonAnswers;
   readonly afterApproval?: StandInOptions["afterApproval"];
-  readonly hooks: Pick<StandInOptions, "onCode" | "afterCheckpoint" | "afterReview" | "beforePlanAnswer" | "atGate" | "artifactText">;
+  readonly hooks: Pick<StandInOptions, "onCode" | "codeRepo" | "manifestFromWorkspace" | "afterCheckpoint" | "afterReview" | "beforePlanAnswer" | "atGate" | "artifactText">;
   /** Each time an engine step sent the agent to repair the units block: where, and how many questions came before. */
   readonly unitsBlockRepairs: { where: string; asked: number }[] = [];
   // Each time the stage's checks handed the agent their findings first.
@@ -739,7 +767,8 @@ export class AgentStandIn {
     this.units = options.units ?? ["core"];
     this.afterApproval = options.afterApproval;
     this.hooks = {
-      onCode: options.onCode, afterCheckpoint: options.afterCheckpoint,
+      onCode: options.onCode, codeRepo: options.codeRepo, manifestFromWorkspace: options.manifestFromWorkspace,
+      afterCheckpoint: options.afterCheckpoint,
       afterReview: options.afterReview, beforePlanAnswer: options.beforePlanAnswer, atGate: options.atGate,
       artifactText: options.artifactText,
     };
@@ -754,13 +783,16 @@ export class AgentStandIn {
    * project up.
    */
   private named(dev: string, installed = dev): RegExp {
-    const [prefix, rest] = this.host.launcher === null ? [`bun ${this.host.dir}/tools/`, dev] : ["aidlc ", installed];
-    return new RegExp(`\`(${prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${rest})\``);
+    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    const prefix = this.host.launcher === null
+      ? `bun (?:--config=\\S+ --no-env-file )?${literal(`${this.host.dir}/tools/`)}${dev}`
+      : `${literal("aidlc ")}${installed}`;
+    return new RegExp(`\`(${prefix})\``);
   }
 
   /** One of the agent's own tool calls, as the stage names it: the tool's file on a tree, its dispatcher route on an install. */
   private tool(file: string, route: string, args: string): RunResult {
-    const head = this.host.launcher === null ? `bun ${this.host.dir}/tools/${file}` : `aidlc engine ${route}`;
+    const head = this.host.launcher === null ? `${this.host.bunWords().join(" ")} ${this.host.dir}/tools/${file}` : `aidlc engine ${route}`;
     return this.host.bash(args ? `${head} ${args}` : head);
   }
 
@@ -931,12 +963,20 @@ export class AgentStandIn {
   /** The directive a `next` printed, after its load-steering continuations. */
   private follow(first: RunResult): Directive {
     let res = first;
+    let drafted = false;
     for (let i = 0; i < 50; i++) {
       const d = parseJson(res.stdout) as Directive | null;
       if (!d) this.fail(`next printed no directive (${res.status}): ${clip(res.stdout + res.stderr, 1200)}`);
       if (d.kind !== "load-steering") {
         this.directives.push(d);
         this.heard(d);
+        // The agent's draft of a commit message, said to nobody, before the question that ends in the
+        // commit: it leaves the message the file holds and runs next, as the step says.
+        if (d.kind === "print" && typeof d.commit_message_file === "string" && !drafted) {
+          drafted = true;
+          res = this.host.engine("orchestrate", "next");
+          continue;
+        }
         return d;
       }
       const cont = typeof d.next === "string" ? d.next : null;
@@ -1151,7 +1191,10 @@ export class AgentStandIn {
     const unit = typeof d.unit === "string" ? d.unit : null;
     if (!this.started.includes(stage)) this.started.push(stage);
     const policy = d.construction_policy as Record<string, unknown> | undefined;
-    if (d.unit_gate) this.fail("a team-owned Unit gate is outside what the scope run drives", d);
+    if (d.unit_gate) {
+      this.unitGate(d);
+      return;
+    }
     if (d.swarm_checkpoint) this.fail("a swarm checkpoint is outside what the scope run drives", d);
     if (d.construction_checkpoint) {
       this.checkpoint(d);
@@ -1263,7 +1306,10 @@ export class AgentStandIn {
       // What this entry wrote, for the matrix's changes: an entry reads as the Unit's own body.
       this.worked.push({ ...d, unit, produces, wave: undefined });
       if (entry.build_required === true) {
-        const questions = produces.find((p) => p.endsWith(`${stage}-questions.md`));
+        // As for a stage run alone: a stage that requires summary confirmation
+        // interviews the person even when produces does not list the file.
+        const questions = produces.find((p) => p.endsWith(`${stage}-questions.md`)) ??
+          (sourceStage(stage)?.summaryConfirmation === true && produces[0] ? `${dirname(produces[0])}/${stage}-questions.md` : undefined);
         if (questions) this.askQuestions({ ...d, unit, wave: undefined }, questions);
         for (const p of produces) {
           if (p === questions || existsSync(join(this.host.proj, p))) continue;
@@ -1418,15 +1464,38 @@ export class AgentStandIn {
     const path = join(this.host.proj, questions);
     if (existsSync(path) && /^\[Answer\]:[ \t]*\S/m.test(readFileSync(path, "utf-8"))) return;
     this.host.write(questions, questionsText(stage, ""));
-    this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
-      "--options", "Guide me,I'll edit the file,Chat", ...unit);
-    const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
-      ["Guide me", "I'll edit the file", "Chat"], this.answers.questionMode(stage));
-    this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
-    this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
-    const answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
-    this.host.write(questions, questionsText(stage, answer));
-    this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+    let answer: string;
+    if (String(d.answer_mode_note ?? "").includes("choosing for them")) {
+      // The person left the questions to the agent for the later stages too:
+      // the step says to choose for them, and the answer stands on that.
+      answer = "A";
+      this.host.write(questions, questionsText(stage, answer));
+      this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+    } else {
+      this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
+        "--options", "Guide me,I'll edit the file,Chat", ...unit);
+      const words = this.answers.questionMode(stage);
+      const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
+        ["Guide me", "I'll edit the file", "Chat"], words);
+      // The stand-in's reading of their own words, where a live agent reads
+      // them: words that name the later stages leave the questions to it.
+      if (/later stages/i.test(words)) {
+        const theirs = messageStore().listMessages(this.host.proj)
+          .filter((message) => lib().personsWordsText(message.words ?? message.text) === words).at(-1);
+        if (!theirs) this.fail(`no message record holds the person's words: ${words}`, d);
+        this.must("log", "answer", "--stage", stage, "--details", "Use your recommendations", "--later-stages",
+          "--on-instruction", "--message", theirs.id, ...unit);
+        answer = "A";
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+      } else {
+        this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
+        this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
+        answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+      }
+    }
     const ceremony = d.ceremony as Record<string, string> | undefined;
     if (ceremony?.summary_confirmation === "on" && sourceStage(stage)?.summaryConfirmation) {
       this.host.write(questions, questionsText(stage, answer, ""));
@@ -1564,6 +1633,22 @@ export class AgentStandIn {
   }
 
   /**
+   * A team-owned Unit gate (`unit_gate`), as stage-protocol-construction.md
+   * says: the body and its review are settled, so learnings when listed, then
+   * the approval, each report naming the Unit.
+   */
+  unitGate(d: Directive): void {
+    const stage = String(d.stage);
+    const unit = String(d.unit);
+    if ((d.protocol_modules as string[] | undefined)?.includes("learnings")) this.learnings(d);
+    this.report(stage, "--result", "awaiting-approval", "--unit", unit);
+    const choice = this.askPerson("approval", stage, `${stage} for ${unit} is ready for your review. How would you like to proceed?`,
+      ["Approve", "Request Changes"], this.answers.approve(stage, unit));
+    if (choice !== "Approve") this.fail(`the person chose ${choice} at ${stage} for ${unit}; the scope run only approves`, d);
+    this.report(stage, "--result", "approved", "--user-input", choice, "--unit", unit);
+  }
+
+  /**
    * The person stops for the day: the agent parks, `meanwhile` runs while no
    * one is in the work, and a new chat picks it up with `/aidlc --resume`.
    */
@@ -1623,13 +1708,16 @@ export class AgentStandIn {
     const produces = (d.produces as string[] | undefined) ?? [];
     const unit = typeof d.unit === "string" ? d.unit : null;
     const name = unit ?? "scope-run";
+    const repos = (unit ? this.hooks.codeRepo?.(unit) : undefined) ?? [];
     const source = `src/${name}.ts`;
     const test = `test/${name}.test.ts`;
-    this.host.write(source, `export const ${camel(name)} = (): number => 42;\n`);
-    this.host.write(
-      test,
-      `import { expect, test } from "bun:test";\nimport { ${camel(name)} } from "../${source}";\n\ntest("${name}", () => expect(${camel(name)}()).toBe(42));\n`,
-    );
+    for (const at of repos.length > 0 ? repos.map((entry) => `${entry.folder ?? entry.repo}/`) : [""]) {
+      this.host.write(`${at}${source}`, `export const ${camel(name)} = (): number => 42;\n`);
+      this.host.write(
+        `${at}${test}`,
+        `import { expect, test } from "bun:test";\nimport { ${camel(name)} } from "../${source}";\n\ntest("${name}", () => expect(${camel(name)}()).toBe(42));\n`,
+      );
+    }
     const summary = produces.find((p) => p.endsWith("code-summary.md"));
     const trace = produces.find((p) => p.endsWith("traceability.json"));
     if (summary) this.host.write(summary, `# Code Summary\n\n## Files\n\n- ${source} (created)\n- ${test} (created)\n`);
@@ -1643,7 +1731,11 @@ export class AgentStandIn {
     if (unit) {
       const extra = this.hooks.onCode?.(unit, this) ?? [];
       const { intent, space } = activeRecord(this.host.proj);
-      const writes = [source, test, ...extra].map((path) => ({ path }));
+      const paths = [source, test, ...extra];
+      const writes = repos.length > 0
+        ? repos.flatMap(({ repo, folder }) =>
+          paths.map((path) => ({ repo, path: this.hooks.manifestFromWorkspace ? `${folder ?? repo}/${path}` : path })))
+        : paths.map((path) => ({ path }));
       this.host.write(
         `aidlc/spaces/${space}/intents/${intent}/construction/${unit}/code-generation/source-manifest.json`,
         `${JSON.stringify({ stage: "code-generation", unit, version: 1, writes }, null, 2)}\n`,

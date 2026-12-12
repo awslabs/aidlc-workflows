@@ -273,7 +273,7 @@ Verifies the orchestrator's structural correctness without invoking the LLM. If 
 - Scope-stage mapping, graph consistency, stage I/O contract chains, protocol compliance (integration)
 - Stage output-to-step validation: all declared outputs referenced in instruction steps (integration, deterministic via the `aidlc-validate.ts` CLI tool)
 - Scope runs: every shipped scope driven from the person's first request to done (integration, `tests/integration/t-scope-run-*`; see below)
-- Scope-host runs: one classic journey on every harness tree (Claude, Codex, Copilot CLI, Kiro CLI, Kiro IDE, Cursor, opencode), through each tree's own hooks (integration, `tests/integration/t-scope-host-*`; see below)
+- Scope-host runs: one classic journey on every harness tree (Claude, Codex, Copilot CLI, Kiro CLI, Kiro IDE, Cursor, opencode), through each tree's own hooks, and the teams journey with a team on every tree (integration, `tests/integration/t-scope-host-*`; see below)
 - Guard matrix: what the person meets when files change under approved work, per Guard Policy, review cap and plan approval (integration, `tests/integration/t-guard-matrix-*`; see below)
 
 No test in the deterministic tiers may depend on a harness CLI being installed on the machine that runs it — a host binary is shimmed on `PATH` in the test (the t150 `codex` and t331 `devin` shims) or reached only behind an `AIDLC_*_LIVE` gate that skips cleanly without it.
@@ -362,7 +362,21 @@ check, plus two audit shards, two chats, each Unit's checkpoint asked once,
 no detour the person should not meet (such as being told to resume work they
 just picked up), and no state-transition guard standing aside for one of the
 stand-in's own steps (classic runs with its guards off, so a step a helper may
-not take shows only there). CI runs them as their
+not take shows only there).
+
+`t-scope-host-team-journey.test.ts` is one piece of work built by teams, with a
+team on every tree: the home is the lead's clone on Claude Code, and each team
+works in its own clone with its own tree laid in, through that tree's hooks. Each
+team is offered its Unit at `/aidlc`, takes it, builds it with the stand-in
+(Functional Design and Code Generation, each gate and the code plan approved by
+the person), and pushes it; its repos merge by squash, merge commit or rebase
+(`mergeOnHost`, `tests/harness/team-build.ts`), and one team keeps its repos
+outside the workspace in its own `repos.local.json`. The home sees every merge
+with no fetch by the lead, records each Unit done, opens the Unit that waited
+and runs Build and Test. `tests/integration/t-unit-teams-scenarios.test.ts` runs
+the RFC's scenarios at the engine level, each team on another tree (the
+repos side by side, the monorepo beside and inside the workspace, a team's own
+workspace repo, solo then a second person, and what goes wrong), in the ordinary integration tier. CI runs the scope-host files as their
 own integration job (`scope-hosts`): Linux on pull requests and in the merge
 queue, and Linux, macOS and Windows in the nightly Full Suite (its `scope_runs`
 job) and in a `full_verification` Full Suite.
@@ -2405,17 +2419,13 @@ Kiro's agent-v1 prompt hook has a default `max_output_size` of 10 KiB,
 independent of the shell tool's output budget. The adapter counts the complete
 UTF-8 pre-dispatch packet, including its explanatory text, before injecting a
 non-steering directive. Oversized packets and every `load-steering` directive
-use the existing exact-argument forwarding latch so the engine's full JSON is
-returned through the actual tool call. `--single` skips hook pre-dispatch
+go to the agent's own first call, the skill's `next --entry`, which reads the
+recorded line, so the engine's full JSON is returned through the actual tool
+call. `--single` skips hook pre-dispatch
 entirely, leaving its first issuance to that tool call. Only a line the engine
 reads exactly is pre-dispatched at all (`readNextLine`): anything it would hand
 to the agent goes to the agent untouched, so this seam never acts on the
-person's words before anyone has read them. When the human-turn hook gives
-its first-step note (a line too long for the message record, kept whole beside
-it, under the rules `firstStepNote` owns), the line is neither pre-dispatched
-nor forwarded: the adapter says the note, which has the agent run `next` with
-nothing after it to read the kept copy, and holds no call for the guard to
-match (`t-long-message-note.test.ts`).
+person's words before anyone has read them.
 
 `t147-kiro-hook-adapter.test.ts` checks the 10 KiB boundary with multibyte
 content, native shell aliases, retained terminal guards, and a real multipart

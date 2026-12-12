@@ -5,12 +5,13 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry } from "./aidlc-audit.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
+import { jumpDirection } from "./aidlc-record-core.ts";
 import { beforePerUnitBlock, withStageProgressRow } from "./aidlc-graph.ts";
 import { keptSinceFinished } from "./aidlc-message-store.ts";
 import { isNonAnswer } from "./aidlc-reply-reader.ts";
 import { readReviewArtifactContexts } from "./aidlc-review-brief.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { isCompiledExecutable } from "./aidlc-runtime-paths.ts";
+import { bunLaunchFlags, isCompiledExecutable } from "./aidlc-runtime-paths.ts";
 import { stageLabel } from "./aidlc-validity.ts";
 import {
   addedStagesPassedOver,
@@ -62,7 +63,6 @@ import {
   claimAttemptFields,
   effectiveUnitGateRhythm,
   isTeamUnitOwnership,
-  cachedClaimFanoutActive,
   unitMajorConstructionStageSlugs,
 } from "./aidlc-lib.js";
 
@@ -530,14 +530,10 @@ function handleResolve(args: string[]): void {
 
   const currentIdx = stageIndex(currentStage.slug);
   const targetIdx = stageIndex(targetStage.slug);
-
-  let direction: "forward" | "backward" | "redo";
-  if (targetIdx > currentIdx) direction = "forward";
-  else if (targetIdx < currentIdx) direction = "backward";
-  else direction = "redo";
+  const graph = loadStageGraph();
+  const direction = jumpDirection(graph, currentStage.slug, targetStage.slug);
 
   // Compute affected stages (against the EFFECTIVE plan, not the static grid)
-  const graph = loadStageGraph();
   const affectedSlugs: string[] = [];
 
   if (direction === "forward") {
@@ -838,32 +834,39 @@ async function handleExecute(args: string[]): Promise<void> {
   // add's own line said what changed or an update added it (the person sees it
   // start), so the move says nothing.
   const addedBack = direction === "backward" && addedStagesPassedOver(content, pd).includes(targetSlug);
-  // Under team ownership, once a team has taken a Unit, a move past the Unit
-  // stages leaves them to the Units' claims, as going back before them does:
-  // each Unit still lands into them as it finishes. The teams' claims are read
-  // as the remote has them now (the board's own one fetch of the claim refs).
+  // Under team ownership a move past the Unit stages leaves them open while one
+  // is still open, as going back before them does, whether or not a team has
+  // taken a Unit yet: the Units are the teams', and each still lands into them
+  // as it finishes. With every Unit stage done the move is like any other. The
+  // teams' claims are fetched first only so the line names who has each Unit.
   const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
-  const pastUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
-    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]);
-  if (pastUnitStages) {
+  const keepsUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
+    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]) &&
+    unitMajorConstructionStageSlugs(scope, content).length > 0;
+  if (keepsUnitStages) {
     try {
-      (await import("./aidlc-unit.ts")).refreshClaimRefs(pd);
+      // This work's claims, by the one quiet fetch the board reads.
+      (await import("./aidlc-unit.ts")).refreshHomeClaims(pd, { now: true });
     } catch {
       // The claims as this checkout last saw them.
     }
   }
-  const keepsUnitStages = pastUnitStages && cachedClaimFanoutActive(pd);
   // A Construction that runs one unit at a time: what this jump does to each
   // unit, read before the jump writes the state, for the jump's own line.
   // The orchestrator owns the walk; it is loaded only here, so the jump's
   // other commands start without it (a compiled build takes no require() of it).
   let unitSteps: ForwardJumpUnitSteps | null = null;
   let stillOpen: string | null = null;
+  // Through the lead's plan (a Home Location) going back after a kept move is an ordinary jump.
+  let ordinaryWayBack = false;
   if (direction === "forward") {
     try {
       const { forwardJumpUnitSteps, unitsStillOpenLine } = await import("./aidlc-orchestrate.ts");
       unitSteps = forwardJumpUnitSteps(pd, scope, content, targetSlug);
-      if (keepsUnitStages) stillOpen = unitsStillOpenLine(pd);
+      if (keepsUnitStages) {
+        stillOpen = unitsStillOpenLine(pd);
+        ordinaryWayBack = (await import("./aidlc-unit-teams.ts")).homeLocation(content) !== null;
+      }
     } catch {
       // The line names the stages instead; the jump never fails for it.
     }
@@ -992,9 +995,11 @@ async function handleExecute(args: string[]): Promise<void> {
   let notice: string | undefined;
   if (direction === "forward") {
     const skipped = graph.filter((node) => stagesSkipped.includes(node.slug));
-    // Going back after a move that kept the Unit stages reopens only the Units
-    // this checkout builds (teamRedoNarrowed), so the line names no way back.
-    notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages) +
+    // With the teams' claims as refs in this repository, a move that kept the
+    // Unit stages names no way back: once a team has taken a Unit, going back
+    // reopens only the Units this checkout builds (teamRedoNarrowed). Through
+    // the lead's plan going back is an ordinary jump, so the line names it.
+    notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages || ordinaryWayBack) +
       (stillOpen ? ` ${stillOpen}` : "");
   } else if (direction === "redo" && targetSlug === "reverse-engineering" && from && from.slug !== targetSlug) {
     notice = reverseEngineeringRedoNotice(from);
@@ -1004,7 +1009,9 @@ async function handleExecute(args: string[]): Promise<void> {
   if (notice !== undefined) {
     try {
       const session = resolveWorkflowSelection(pd).sessionId;
-      if (session && addPendingPersonLines(pd, session, [notice])) notice = undefined;
+      // The move forward's line (what it passed over and the way back) is one a
+      // hook may show the person itself, under the call that made the move.
+      if (session && addPendingPersonLines(pd, session, [notice], { tool: direction === "forward" })) notice = undefined;
     } catch {
       // No chat to hold it: the output carries it.
     }
@@ -1100,7 +1107,7 @@ function executeUnitsForward(
 function runStateTool(pd: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
   const command = isCompiledExecutable()
     ? [process.execPath, "engine", "state", ...args, "--project-dir", pd]
-    : [process.execPath, join(TOOLS_DIR, "aidlc-state.ts"), ...args, "--project-dir", pd];
+    : [process.execPath, ...bunLaunchFlags(), join(TOOLS_DIR, "aidlc-state.ts"), ...args, "--project-dir", pd];
   const result = spawnSync(command[0], command.slice(1), {
     encoding: "utf-8",
     cwd: pd,

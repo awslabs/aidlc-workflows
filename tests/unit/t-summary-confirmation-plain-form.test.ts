@@ -22,10 +22,12 @@ import { quoteCommandArgument } from "../../dist/claude/.claude/tools/aidlc-runt
 import {
   auditBlockField,
   checkSummaryConfirmationEvidence,
+  formatGuardPolicy,
   isSummaryConfirmationChoice,
   isSummaryConfirmationOptions,
   loadStageGraphAll,
   readAuditShardEvents,
+  setGuardPolicyLine,
   summaryConfirmationCommands,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
@@ -294,6 +296,63 @@ describe("t-summary-confirmation-plain-form: the plain form is refused where it 
     expect(auditBlockField(receipt[0].block, "Details")).toBe("Request changes");
     expect(auditBlockField(receipt[0].block, "Feedback")).toBe(words);
     expect(rows(proj, "DECISION_RECORDED")).toHaveLength(prompts);
+  });
+
+  // The summary's question stays the stage's latest one after it is answered.
+  // Once the person has confirmed it, a later answer for the stage that names
+  // neither summary choice is another question's. A live run met the person's
+  // next words at the stage's gate refused as the summary's answer.
+  function confirmedSummary(proj: string, questions: string, choice = "Looks correct"): void {
+    presentSummary(proj, questions);
+    writeFileSync(questions, readFileSync(questions, "utf-8").replace("[Answer]:\n", `[Answer]: ${choice.split(":")[0]}\n`));
+    const answered = run(
+      ["answer", "--checkpoint", "summary-confirmation", "--stage", STAGE, "--questions-file", questions, "--details", choice],
+      proj,
+    );
+    expect(answered.status, answered.stderr).toBe(0);
+    appendAuditEntry("HUMAN_TURN", {}, proj);
+  }
+
+  test("after the summary is confirmed, an answer that names neither choice is another question's and is recorded", () => {
+    const { proj, questions } = project();
+    confirmedSummary(proj, questions);
+    const result = run(["answer", "--stage", STAGE, "--details", "Keep the login flow as it is"], proj);
+    expect(result.status, result.error).toBe(0);
+    expect(rows(proj, "QUESTION_ANSWERED").map((row) => auditBlockField(row.block, "Details")))
+      .toContain("Keep the login flow as it is");
+  });
+
+  test("after a change request at the summary, an answer in other words is still led to the checkpoint form", () => {
+    const { proj, questions } = project();
+    confirmedSummary(proj, questions, "Request changes: the date is wrong, it should be Q3");
+    const result = run(["answer", "--stage", STAGE, "--details", "Keep the login flow as it is"], proj);
+    expect(result.status).toBe(1);
+    expect(result.error).toContain("The summary question is already recorded and answered");
+    expect(rows(proj, "QUESTION_ANSWERED")).toHaveLength(0);
+  });
+
+  // Under Guard Policy relaxed the gate carries on over questions changed since
+  // their confirmation, with a notice; an answer then is still led to the
+  // checkpoint form.
+  test("after the summary is confirmed, an answer is still led to the checkpoint form once the questions changed", () => {
+    const { proj, questions } = project();
+    const state = seededStateFile(proj);
+    writeFileSync(state, setGuardPolicyLine(readFileSync(state, "utf-8"), formatGuardPolicy("relaxed", "you")));
+    confirmedSummary(proj, questions);
+    writeFileSync(questions, readFileSync(questions, "utf-8").replace("- Keep the login flow.", "- Keep the login and logout flow."));
+    const result = run(["answer", "--stage", STAGE, "--details", "Keep the login flow as it is"], proj);
+    expect(result.status).toBe(1);
+    expect(result.error).toContain("The summary question is already recorded and answered");
+    expect(rows(proj, "QUESTION_ANSWERED")).toHaveLength(0);
+  });
+
+  test("a summary choice named after the confirmation is still led to the checkpoint form", () => {
+    const { proj, questions } = project();
+    confirmedSummary(proj, questions);
+    const result = run(["answer", "--stage", STAGE, "--details", "Looks correct"], proj);
+    expect(result.status).toBe(1);
+    expect(result.error).toContain("The summary question is already recorded and answered");
+    expect(rows(proj, "QUESTION_ANSWERED")).toHaveLength(0);
   });
 
   test("an ordinary question on the same stage is still recorded in the plain form", () => {

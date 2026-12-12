@@ -175,7 +175,7 @@ function handoff(proj: string): { code: number; stderr: string } {
 
 /** The status of each Plan Approval receipt this checkout holds. */
 function receipts(proj: string): string[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "plan-approval");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "plan-approval");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.startsWith("receipt-"))
     .map((name) => (JSON.parse(readFileSync(join(dir, name), "utf-8")) as { status: string }).status);
@@ -245,7 +245,7 @@ describe("what still asks on the clone", () => {
     const bob = bobsClone(alice);
     says(bob, "/aidlc --stage code-generation", BOB);
     const named = JSON.stringify(next(bob, ["--stage", "code-generation"]));
-    const jump = /bun \.claude\/tools\/aidlc-jump\.ts (execute[^`"]*)/.exec(named)?.[1];
+    const jump = /bun --config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file \.claude\/tools\/aidlc-jump\.ts (execute[^`"]*)/.exec(named)?.[1];
     expect(jump, named).toBeDefined();
     const ran = engine(bob, BOB, "aidlc-jump.ts", (jump as string).trim().split(/\s+/));
     expect(ran.code, ran.out).toBe(0);

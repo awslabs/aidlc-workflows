@@ -56,17 +56,23 @@ import {
   missingJsonEntries,
   ownTitleLine,
   readJsonFile,
+  refreshedTablesRel,
   removeJsonEntries,
   type RootIntegration,
   rootBlockPath,
   rootIntegrationTarget,
   sha256Matching,
+  unbaselinedGenerated,
   withoutBom,
   withSpace,
 } from "./aidlc-distribution.ts";
 import { DEVIN_MIN_VERSION_STRING } from "./aidlc-devin-version.ts";
+// Read by the install record's readers below aidlc-lib.ts too, so they live there.
+export { aidlcSkillRel, aidlcSkillsDirs, refreshedTablesRel, SHARED_SURFACE_DIRS, unbaselinedGenerated } from "./aidlc-distribution.ts";
 import {
   aidlcInvocation,
+  bunLaunchFor,
+  copyLaunchPrefix,
   discoverProjectHarnesses,
   inHostShell,
   kiroTreeLayout,
@@ -85,7 +91,7 @@ import { installedExecutablePath } from "./aidlc-install-paths.ts";
 import { cmdScriptLaunch, isCmdScript, pathEntries, resolveExecutableOnPath } from "./aidlc-executable-path.ts";
 import { personaTwinRels } from "./aidlc-plugin.ts";
 import { readBoundedRegularFile } from "./aidlc-inline-context.ts";
-import { KIRO_IDE_STEERING } from "./aidlc-includes.ts";
+import { sameDirectory } from "./aidlc-lib.ts";
 import {
   HARNESS_HONESTY,
   HARNESS_PRODUCT_NAMES,
@@ -228,7 +234,17 @@ export type ConfigDiagnosticOverrides = {
 function invocationForHarness(harnessDir: string): string {
   return aidlcInvocation() === "aidlc"
     ? "aidlc"
-    : `bun ${harnessDir}/tools/aidlc.ts`;
+    : `${bunLaunchFor(harnessDir)} ${harnessDir}/tools/aidlc.ts`;
+}
+
+// The fixes doctor and config print are written for the project folder ("run
+// `aidlc config`", "move the file", git commands), so a run from another folder
+// names that folder once, above them. It states the fact only: a fix's own
+// words say where it runs (one runs git outside the project).
+export function otherFolderLine(projectDir: string, command: "doctor" | "config"): string | null {
+  if (sameDirectory(projectDir, process.cwd())) return null;
+  const folder = resolve(projectDir).replace(/\p{Cc}/gu, "?");
+  return `Project folder for this report: ${folder} (not the folder you ran ${command} from).`;
 }
 
 // The one command that rebuilds a missing workspace shell: an explicit
@@ -783,6 +799,10 @@ function walkTextFiles(root: string): string[] {
   return files.sort();
 }
 
+export function devinRegistrationFiles(harnessRoot: string): string[] {
+  return [join(harnessRoot, "config.json"), join(harnessRoot, "hooks.v1.json")];
+}
+
 export function runtimeCommandFiles(
   projectDir: string,
   harnessDir: string,
@@ -798,17 +818,22 @@ export function runtimeCommandFiles(
     join(projectDir, harnessDir, "settings.json"),
     join(projectDir, harnessDir, "hooks.json"),
     join(projectDir, harnessDir, "cli.json"),
+    ...(harnessDir === ".devin" ? devinRegistrationFiles(join(projectDir, harnessDir)) : []),
   ].filter(existsSync);
   return [...new Set([...direct, ...roots.flatMap(walkTextFiles)])].sort();
 }
 
-function runtimeRequirements(files: readonly string[]): {
+// What a projection's commands run on: Bun (the copy channel) or the installed
+// `aidlc` command. Doctor's runtime rows (probeRuntime) and its native command
+// trust row both ask it. A skill only names commands for the agent.
+export function runtimeRequirements(files: readonly string[]): {
   bun: boolean;
   aidlc: boolean;
 } {
   let bun = false;
   let aidlc = false;
   for (const file of files) {
+    if (file.replaceAll("\\", "/").includes("/skills/")) continue;
     let text = "";
     try {
       text = readFileSync(file, "utf-8");
@@ -1139,11 +1164,7 @@ export function probeRuntime(
   const baselinePath = deriveNonInteractivePath(options);
   const interactivePath = options.interactivePath ?? env.PATH ?? "";
   const commandFiles = runtimeCommandFiles(projectDir, harnessDir);
-  const requirements = runtimeRequirements(
-    commandFiles.filter((file) =>
-      !file.replaceAll("\\", "/").includes("/skills/")
-    ),
-  );
+  const requirements = runtimeRequirements(commandFiles);
   return {
     baselinePath,
     commandFiles,
@@ -2345,15 +2366,19 @@ export function completionInstruction(
   harnessDir: string,
   shell: Exclude<CompletionShell, "none">,
 ): string {
-  const usesBun = runtimeCommandFiles(projectDir, harnessDir).some((file) => {
-    if (file.replaceAll("\\", "/").includes("/skills/")) return false;
+  // The tree's files name its launch, with a copy launch's two Bun options or (an older tree) without.
+  const launches = runtimeCommandFiles(projectDir, harnessDir).flatMap((file) => {
+    if (file.replaceAll("\\", "/").includes("/skills/")) return [];
     try {
-      return readFileSync(file, "utf-8").includes(`bun ${harnessDir}/tools/aidlc.ts`);
+      const text = readFileSync(file, "utf-8");
+      const flagged = `${copyLaunchPrefix(harnessDir)} ${harnessDir}/tools/aidlc.ts`;
+      if (text.includes(flagged)) return [flagged];
+      return text.includes(`bun ${harnessDir}/tools/aidlc.ts`) ? [`bun ${harnessDir}/tools/aidlc.ts`] : [];
     } catch {
-      return false;
+      return [];
     }
   });
-  const invoke = usesBun ? `bun ${harnessDir}/tools/aidlc.ts` : "aidlc";
+  const invoke = launches[0] ?? "aidlc";
   if (shell === "fish") {
     return `${invoke} system completions fish | source`;
   }
@@ -4252,45 +4277,6 @@ export function workspaceSiblingDoctorCheck(
       };
 }
 
-// The folders outside the harness dir where a harness keeps the skills and
-// agents the engine generates and a plugin composes: Codex's `.agents/`, and
-// Copilot's `.github/` (its skills and agent files both live there).
-export const SHARED_SURFACE_DIRS = [".agents", ".github"] as const;
-
-// The skills folders a refresh looks in for the /aidlc skill, the harness's
-// own first.
-export function aidlcSkillsDirs(harnessDir: string): string[] {
-  return [`${harnessDir}/skills`, ...SHARED_SURFACE_DIRS.map((dir) => `${dir}/skills`)];
-}
-
-// Written by the engine from project state, so never recorded as shipped: a
-// refresh writes the staged copy over whatever is there, and never reports it
-// as a local change. Kiro IDE's steering file carries the project's memory text
-// (aidlc-includes.ts kiroIdeSteering).
-export function unbaselinedGenerated(harnessDir: string): string[] {
-  return [
-    ...["harness.json", "stage-graph.json", "scope-grid.json"].map((name) => `${harnessDir}/tools/data/${name}`),
-    ...(harnessDir === ".kiro" ? [KIRO_IDE_STEERING] : []),
-  ];
-}
-
-// The /aidlc skill: in the first skills folder that holds it. Config asks of
-// the staged tree; doctor asks of this install's record, so another harness's
-// skill folder in the project does not move its pick.
-export function aidlcSkillRel(harnessDir: string, present: (rel: string) => boolean): string {
-  const dirs = aidlcSkillsDirs(harnessDir);
-  return `${dirs.find((dir) => present(`${dir}/aidlc/SKILL.md`)) ?? dirs[0]}/aidlc/SKILL.md`;
-}
-
-// The scope and stage tables beside that skill, when they are there. They are
-// recorded as shipped, and a refresh renders them again from the compiled
-// graph, a plugin's rows included, so it stops on them only when they are not
-// a regular file.
-export function refreshedTablesRel(harnessDir: string, present: (rel: string) => boolean): string | undefined {
-  const rel = aidlcSkillRel(harnessDir, present).replace(/SKILL\.md$/, "tables.md");
-  return present(rel) ? rel : undefined;
-}
-
 // The AI-DLC files a refresh refuses to replace: each one config recorded that
 // now differs from what it wrote (line endings aside, #2057). The onboarding
 // file is the instruction row's; files config merges or writes again itself
@@ -4372,6 +4358,28 @@ function changedFrameworkFiles(
   return changed.sort();
 }
 
+// The first release that marks a record written from its own files as
+// shipped-only, by the version a release build writes into the record.
+const FIRST_MARKED_RECORD = "2.10.1-preview.20261003.2";
+
+// A record such a release wrote without the mark was written from the
+// project's own files, by a config line that only records an answer on a
+// copied tree, so it can name files of the person's own. An older record is
+// read as its release's. config's refresh and doctor share it; config's
+// baseline write in aidlc-init.ts sets the mark.
+export function recordReadProjectFiles(record: unknown): boolean {
+  if (typeof record !== "object" || record === null) return false;
+  const { shippedOnly, frameworkVersion } = record as { shippedOnly?: unknown; frameworkVersion?: unknown };
+  if (shippedOnly === true || typeof frameworkVersion !== "string" || !VERSION_ID.test(frameworkVersion)) return false;
+  try {
+    return compareVersions(frameworkVersion, FIRST_MARKED_RECORD) >= 0;
+  } catch {
+    return false;
+  }
+}
+
+const NO_RECORD_ROW = "AI-DLC files: not checked, no record of what AI-DLC wrote";
+
 export function frameworkFilesDoctorCheck(
   projectDir: string,
   harnessDirHint?: string,
@@ -4386,8 +4394,11 @@ export function frameworkFilesDoctorCheck(
     ));
   } catch {
     // The instruction row reports a missing or unreadable record.
-    return { pass: true, label: "AI-DLC files: not checked, no record of what AI-DLC wrote" };
+    return { pass: true, label: NO_RECORD_ROW };
   }
+  // Such a record says what the project held, not what AI-DLC wrote, and
+  // config keeps a file of the person's it names.
+  if (recordReadProjectFiles(baseline)) return { pass: true, label: NO_RECORD_ROW };
   const differ = changedFrameworkFiles(projectDir, selected.harnessDir, selected.harness, baseline);
   // An agent file Kiro upgraded for its 3.0 engine is not the person's change.
   const upgraded = differ.filter((rel) => kiroUpgradedAgentFile(projectDir, rel));

@@ -26,7 +26,9 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { ensureWorkspaceEngineFolder } from "../../core/tools/aidlc-runtime-paths.ts";
 import { workspaceManifestChecks } from "../../core/tools/aidlc-workspace-doctor.ts";
+import { workspaceManifestChecks as nativeManifestChecks } from "../../dist-release/claude/.claude/tools/aidlc-workspace-doctor.ts";
 import {
   REPO_ROOT,
   seedAuditFile,
@@ -63,6 +65,32 @@ function makeSibling(root: string, name: string): void {
 
 function writeManifest(root: string, body: string): void {
   writeFileSync(join(root, "repos.json"), body, "utf-8");
+}
+
+// repos.json puts tools in .claude/tools, where AI-DLC makes no clone. "held":
+// a folder that is not its checkout already sits there (a Claude Code
+// project's own tools), so the sync and add-repo leave tools out of the block.
+// "unreadable": .claude is a file, so the place cannot be looked at.
+function leftOutWorkspace(tools: "held" | "empty" | "absent" | "unreadable"): string {
+  const ws = freshGitWorkspace();
+  writeManifest(ws, '{ "repos": [{ "name": "checkout-api" }, { "name": "tools", "path": ".claude/tools" }] }');
+  makeSibling(ws, "checkout-api");
+  if (tools === "held" || tools === "empty") mkdirSync(join(ws, ".claude", "tools"), { recursive: true });
+  if (tools === "held") writeFileSync(join(ws, ".claude", "tools", "aidlc-x.ts"), "export const x = 1;\n", "utf-8");
+  if (tools === "unreadable") writeFileSync(join(ws, ".claude"), "not a folder\n", "utf-8");
+  return ws;
+}
+
+function writeManagedBlock(root: string, lines: string[]): void {
+  writeFileSync(
+    join(root, ".gitignore"),
+    "# >>> aidlc workspace-sync managed (do not edit inside; regenerated from repos.json) >>>\n" +
+      "/.aidlc-workspace-sync-recovery-*/\n" +
+      "/.aidlc-workspace-sync-txn-*/\n" +
+      lines.map((line) => `${line}\n`).join("") +
+      "# <<< aidlc workspace-sync managed <<<\n",
+    "utf-8",
+  );
 }
 
 // Assert the load-bearing invariant on rows that represent healthy or skipped state.
@@ -238,6 +266,16 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
     expect(request?.fix).toMatch(/^add the line `aidlc\/\.aidlc-request-text\/` to the project folder's \.gitignore, .*, then in the project folder, take the tracked ones out of git, keeping the files: `git rm --cached -r -f -- aidlc\/\.aidlc-request-text\/`/);
   });
 
+  test("a request in the engine folder is kept out of git by the folder itself, so no row names it", () => {
+    const ws = freshGitWorkspace();
+    ensureWorkspaceEngineFolder(ws);
+    mkdirSync(join(ws, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+    writeFileSync(join(ws, "aidlc", ".aidlc-engine", "request-text", "request.txt"), "my words\n", "utf-8");
+    const rows = workspaceManifestChecks(ws);
+    expect(rows.some((r) => r.label.startsWith("Request folder:"))).toBe(false);
+    expect(rows[0].label).toContain("no uncommitted changes under aidlc/");
+  });
+
   test("a project below its repository root, and a request named with a space and Korean, are never asked to be committed", () => {
     const repo = freshGitWorkspace();
     const project = join(repo, "app");
@@ -374,6 +412,18 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
     expect(after.status, after.stdout + after.stderr).toBe(before.status);
     expect(after.stdout).toContain(row!.label);
   }, 60_000);
+
+  test("a repos.local.json that cannot be read is a warning, not a passing row", () => {
+    const ws = freshGitWorkspace();
+    writeManifest(ws, MANIFEST);
+    mkdirSync(join(ws, "aidlc"), { recursive: true });
+    writeFileSync(join(ws, "aidlc", "repos.local.json"), '{ "repos": [ { "name": "checkout-api", "path": "../mine" }, ] }\n', "utf-8");
+    const row = workspaceManifestChecks(ws).find((result) => result.label.startsWith("Your repos.local.json:"));
+    expect(row?.pass).toBe(false);
+    expect(row?.severity).toBe("warn");
+    expect(row?.label).toContain("repos.local.json is not valid JSON");
+    expect(row?.label).toContain("Your own paths in it are not used until it reads.");
+  });
 
   test("visibility ignores negated rules but checks tracked records and nested ignore sources", () => {
     const ws = freshGitWorkspace();
@@ -512,6 +562,41 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
     expect(gi?.label).toContain("matches repos.json");
   });
 
+  test("W3: the block the sync writes matches where it leaves out a repo whose place holds a folder that is not its checkout", () => {
+    const ws = leftOutWorkspace("held");
+    writeManagedBlock(ws, ["/checkout-api/"]);
+    const rows = workspaceManifestChecks(ws);
+    expectAllAdvisory(rows);
+    const gi = rows.find((r) => r.label.includes("Workspace .gitignore"));
+    expect(gi?.label).toContain("matches repos.json (1 repo dir(s))");
+    expect(gi?.label).not.toContain("aidlc-workspace-sync.ts");
+  });
+
+  test("W3: a block that still lists a repo the sync leaves out is stale, and names the sync", () => {
+    const ws = leftOutWorkspace("held");
+    writeManagedBlock(ws, ["/checkout-api/", "/.claude/tools/"]);
+    const gi = workspaceManifestChecks(ws).find((r) => r.label.includes("Workspace .gitignore"));
+    expect(gi?.label).toContain("stale vs repos.json");
+    expect(gi?.label).toContain("aidlc-workspace-sync.ts");
+  });
+
+  test("W3: a block that misses a repo is still stale where another repo is left out, and names the sync", () => {
+    const ws = leftOutWorkspace("held");
+    writeManagedBlock(ws, []);
+    const gi = workspaceManifestChecks(ws).find((r) => r.label.includes("Workspace .gitignore"));
+    expect(gi?.label).toContain("stale vs repos.json");
+    expect(gi?.label).toContain("aidlc-workspace-sync.ts");
+  });
+
+  test("W3: a repo whose place in a dot folder is empty, not there or cannot be looked at keeps its line, and the block with it matches", () => {
+    for (const tools of ["empty", "absent", "unreadable"] as const) {
+      const ws = leftOutWorkspace(tools);
+      writeManagedBlock(ws, ["/checkout-api/", "/.claude/tools/"]);
+      const gi = workspaceManifestChecks(ws).find((r) => r.label.includes("Workspace .gitignore"));
+      expect(gi?.label, tools).toContain("matches repos.json (2 repo dir(s))");
+    }
+  });
+
   test("W2 reports drift both ways: declared-but-not-cloned AND on-disk-but-undeclared", () => {
     const ws = freshGitWorkspace();
     writeManifest(ws, MANIFEST);
@@ -568,7 +653,7 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
 
   test("schema-invalid repos.json is not reported as synchronized", () => {
     for (const body of [
-      '{ "repos": [{ "name": "checkout-api" }] }',
+      '{ "org": 7, "repos": [{ "name": "checkout-api" }] }',
       '{ "org": "acme", "repos": [{ "name": "../escaped" }] }',
       '{ "org": "acme", "repos": [{ "name": "api", "branch": "" }] }',
       '{ "org": "acme", "repos": [{ "name": "api" }, { "name": "api" }] }',
@@ -617,8 +702,11 @@ describe("t256 workspace-doctor - doctor's own audit log entries", () => {
     return row as { pass: boolean; severity?: string; label: string };
   }
 
-  const OWN_ENTRIES_ONLY = "Workspace records: no uncommitted changes under aidlc/ other than doctor's own entries in the audit log";
+  const OWN_ENTRIES_ONLY = "Workspace records: no uncommitted changes under aidlc/ other than the entries each look adds to this clone's audit log";
   const STAGE_ROW = "\n## Stage Started\n**Timestamp**: 2026-10-20T01:00:00Z\n**Event**: STAGE_STARTED\n**Stage**: requirements-analysis\n\n---\n";
+  // A decision of the person's: its row carries their Git Name.
+  const DECISION_ROW = "\n## Gate Approved\n**Timestamp**: 2026-10-20T02:00:00Z\n**Event**: GATE_APPROVED\n**Stage**: requirements-analysis\n" +
+    "**User Input**: Approve\n**Git Name**: sam\n\n---\n";
 
   test("a clean project run through doctor twice is not told to commit doctor's own entries", () => {
     const { ws, g } = committedProject();
@@ -637,10 +725,25 @@ describe("t256 workspace-doctor - doctor's own audit log entries", () => {
     let row = workspaceManifestChecks(ws)[0];
     expect(row).toMatchObject({ pass: false, severity: "warn" });
     expect(row.label).toContain("Workspace records: 1 uncommitted change(s) under aidlc/");
-    appendFileSync(seededAuditShard(ws), STAGE_ROW, "utf-8");
+    appendFileSync(seededAuditShard(ws), DECISION_ROW, "utf-8");
     row = workspaceManifestChecks(ws)[0];
     expect(row.label).toContain("Workspace records: 2 uncommitted change(s) under aidlc/");
     expect(row.label).toContain("`git add aidlc/`, `git commit`, `git push`");
+  });
+
+  // A live run (Claude Code): right after the lead's push, doctor asked for a
+  // commit of the rows the look before it wrote.
+  test("the rows a look adds to this clone's audit log are not counted; a decision of the person's there, or a rewritten log, is", () => {
+    const { ws, g } = committedProject();
+    const shard = seededAuditShard(ws);
+    appendFileSync(shard, STAGE_ROW, "utf-8");
+    expect(workspaceManifestChecks(ws)[0]).toEqual({ pass: true, label: OWN_ENTRIES_ONLY });
+    appendFileSync(shard, DECISION_ROW, "utf-8");
+    expect(workspaceManifestChecks(ws)[0].label).toContain("Workspace records: 1 uncommitted change(s) under aidlc/");
+    // What is committed, rewritten rather than added to.
+    g("checkout", "--", shard.slice(ws.length + 1).replaceAll("\\", "/"));
+    writeFileSync(shard, readFileSync(shard, "utf-8").replace("# AI-DLC Audit Log", "# AI-DLC Audit Log, edited"), "utf-8");
+    expect(workspaceManifestChecks(ws)[0].label).toContain("Workspace records: 1 uncommitted change(s) under aidlc/");
   });
 
   test("a clone whose audit log doctor started, beside a teammate's, is not told to commit it", () => {
@@ -652,7 +755,7 @@ describe("t256 workspace-doctor - doctor's own audit log entries", () => {
     expect(g("status", "--porcelain").stdout).toContain(`?? ${seededAuditShard(ws).slice(ws.length + 1).replaceAll("\\", "/")}`);
     expect(readFileSync(seededAuditShard(ws), "utf-8")).toStartWith("# AI-DLC Audit Log\n");
     expect(workspaceManifestChecks(ws)[0], own).toEqual({ pass: true, label: OWN_ENTRIES_ONLY });
-    appendFileSync(seededAuditShard(ws), STAGE_ROW, "utf-8");
+    appendFileSync(seededAuditShard(ws), DECISION_ROW, "utf-8");
     expect(workspaceManifestChecks(ws)[0].label).toContain("Workspace records: 1 uncommitted change(s) under aidlc/");
   });
 
@@ -719,7 +822,7 @@ describe("t256 workspace-doctor - the setup git does not track", () => {
   test("a new setup: doctor shows the line config said, and the records row names no command", () => {
     const { ws } = repository();
     const said = noted(configure(ws, "claude"));
-    expect(said).toContain("for Claude Code in this project yet: .claude/, aidlc/ and .gitignore.");
+    expect(said).toContain("for Claude Code in this project yet: .claude/, aidlc/, .gitattributes and .gitignore.");
     const rows = workspaceManifestChecks(ws);
     expect(setupRows(rows)).toEqual([{ pass: false, severity: "warn", label: said }]);
     expect(rows[0].label).toMatch(RECORDS_TO_COMMIT);
@@ -741,7 +844,7 @@ describe("t256 workspace-doctor - the setup git does not track", () => {
     const rows = workspaceManifestChecks(ws);
     expect(rows[0]).toEqual({ pass: true, label: "Workspace records: no uncommitted changes under aidlc/" });
     expect(setupRows(rows).map((row) => row.label)).toEqual([
-      `${SAID} for Claude Code in this project yet: .claude/ and .gitignore. Commit them so teammates who use Claude Code get the same setup.`,
+      `${SAID} for Claude Code in this project yet: .claude/, .gitattributes and .gitignore. Commit them so teammates who use Claude Code get the same setup.`,
     ]);
     // A record of the person's work beside it: counted, with no command that leaves the setup out.
     writeFileSync(join(ws, "aidlc", "note.md"), "a record\n", "utf-8");
@@ -752,7 +855,7 @@ describe("t256 workspace-doctor - the setup git does not track", () => {
     const { ws } = repository();
     const claude = noted(configure(ws, "claude"));
     const codex = noted(configure(ws, "codex"));
-    expect(codex).toContain("for Codex CLI in this project yet: .agents/, .codex/, aidlc/, .gitignore and AGENTS.md.");
+    expect(codex).toContain("for Codex CLI in this project yet: .agents/, .codex/, aidlc/, .gitattributes, .gitignore and AGENTS.md.");
     expect(setupRows(workspaceManifestChecks(ws)).map((row) => row.label)).toEqual([claude, codex]);
   });
 
@@ -790,5 +893,47 @@ describe("t256 workspace-doctor - the setup git does not track", () => {
     expect(setupRows(rows)).toEqual([]);
     expect(rows[0].label).toContain("commit & push them so teammates get them once the request folder steps below are done)");
     expect(rows.some((row) => row.label.startsWith("Request folder:"))).toBe(true);
+  });
+});
+
+// On a native install the sync is the system command; the release tree's own
+// module names it as a native install does (its install command is `aidlc`).
+// A Bun tree keeps naming the tool file, as the W2 and W3 cases above check.
+describe("t256 workspace-doctor - the sync command a native install names", () => {
+  test("every row that sends the person to the sync names aidlc system workspace-sync", () => {
+    const drift = freshGitWorkspace();
+    writeManifest(drift, MANIFEST);
+    makeSibling(drift, "checkout-api");
+    const none = freshGitWorkspace();
+    writeManifest(none, '{ "org": "acme", "repos": [] }');
+    const missing = freshGitWorkspace();
+    writeManifest(missing, MANIFEST);
+    makeSibling(missing, "checkout-api");
+    makeSibling(missing, "checkout-web");
+    const stale = freshGitWorkspace();
+    writeManifest(stale, MANIFEST);
+    makeSibling(stale, "checkout-api");
+    makeSibling(stale, "checkout-web");
+    writeFileSync(
+      join(stale, ".gitignore"),
+      "# >>> aidlc workspace-sync managed (do not edit inside; regenerated from repos.json) >>>\n" +
+        "/.aidlc-workspace-sync-recovery-*/\n" +
+        "/checkout-api/\n" +
+        "# <<< aidlc workspace-sync managed <<<\n",
+      "utf-8",
+    );
+    const rows: Array<[string, string, string]> = [
+      ["drift", "Workspace repos", "declared but not cloned"],
+      ["no block yet", "Workspace .gitignore", "no managed block yet"],
+      ["missing", "Workspace .gitignore", "managed block missing"],
+      ["stale", "Workspace .gitignore", "managed block stale"],
+    ];
+    const workspaces: Record<string, string> = { drift, "no block yet": none, missing, stale };
+    for (const [name, row, says] of rows) {
+      const label = nativeManifestChecks(workspaces[name]).find((r) => r.label.includes(row))?.label ?? "";
+      expect(label, name).toContain(says);
+      expect(label, name).toContain("run `aidlc system workspace-sync`");
+      expect(label, name).not.toContain("aidlc engine workspace-sync");
+    }
   });
 });

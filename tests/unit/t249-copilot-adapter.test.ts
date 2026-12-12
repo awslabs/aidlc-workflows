@@ -57,6 +57,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -76,6 +77,7 @@ import {
   personsGateReply,
   readAuditShardEvents,
   readSessionIntentUuid,
+  resolveSessionIdFromAncestry,
   subagentInflightMarkerPath,
   stateDigest,
   releaseAuditLock,
@@ -103,6 +105,7 @@ import {
 } from "../harness/fixtures.ts";
 import { writeActiveDirectiveMarker } from "../../core/tools/aidlc-lib.ts";
 import { saveRestartRequest } from "../../core/tools/aidlc-question-store.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -265,7 +268,8 @@ function scratchProject(withState: boolean): string {
       seededStateFile(dir),
       readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-brownfield-feature.md"), "utf-8"),
     );
-    writeFileSync(join(dir, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
     const auditDir = seededAuditDir(dir);
     mkdirSync(auditDir, { recursive: true });
     writeFileSync(join(auditDir, pinnedShardName()), "# AI-DLC Audit Log\n");
@@ -706,7 +710,7 @@ function keptWords(dir: string): string {
 
 // The text of every message record the human-turn hook kept.
 function messageRecordTexts(dir: string): string[] {
-  const messages = join(dir, "aidlc", ".aidlc-sessions", "messages");
+  const messages = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages");
   return existsSync(messages)
     ? readdirSync(messages).map((name) => String((JSON.parse(readFileSync(join(messages, name), "utf-8")) as { text?: unknown }).text))
     : [];
@@ -714,7 +718,7 @@ function messageRecordTexts(dir: string): string[] {
 
 // The record of the last Stop note the adapter sent to a chat.
 function stopNotePath(dir: string, session: string): string {
-  return join(dir, "aidlc", ".aidlc-sessions", `${session}.copilot-stop-note`);
+  return join(dir, "aidlc", ".aidlc-engine", "sessions", `${session}.copilot-stop-note`);
 }
 
 // A Stop that blocks in this chat; its reason is what Copilot sends back. The
@@ -1079,7 +1083,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     };
     expect(output.hookSpecificOutput?.permissionDecision).toBe("deny");
     expect(output.hookSpecificOutput?.permissionDecisionReason).toContain(
-      "Cannot load required stage rule",
+      "AI-DLC can't go on with",
     );
   });
 
@@ -1850,6 +1854,65 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     runAdapter(dir, "session-start", { hook_event_name: "SessionStart", session_id: chatA, cwd: dir, source: "resume" });
     const left = JSON.parse(readFileSync(ledgerPath(dir), "utf-8")) as Array<{ hostSessionId: string; name: string }>;
     expect(left.map((entry) => [entry.hostSessionId, entry.name])).toEqual([[chatB, "aidlc-product-agent"]]);
+  });
+
+  // The chats of one VS Code window share its processes, and an AI-DLC command
+  // finds its chat by the nearest of them on record (this test process stands
+  // for the window). A shell call of a chat names that chat there before the
+  // command runs; a CLI helper's own call and a per-call id name nobody.
+  const FIRST_CHAT = "af25255d-230f-496a-8443-25ae723908c0";
+  const SECOND_CHAT = "44444444-5555-4666-8777-888888888888";
+  const chatStarts = (dir: string, chat: string): void => {
+    expect(runAdapter(dir, "session-start", { ...withCwd(FIXTURES.sessionStart, dir), session_id: chat }).code).toBe(0);
+  };
+  const vscodeShellCall = (dir: string, chat: string) => ({
+    hook_event_name: "PreToolUse", session_id: chat, cwd: dir,
+    tool_name: "run_in_terminal", tool_input: { command: "echo two-chats", explanation: "probe", goal: "probe", mode: "sync" },
+  });
+  const cliShellCall = (dir: string, chat: string) => ({ ...withCwd(FIXTURES.preToolUse_bash, dir), session_id: chat });
+  // Each record of whose window process is whose, with its last write and its bytes.
+  function windowRecords(dir: string): Record<string, string> {
+    const pids = join(dir, "aidlc", ".aidlc-engine", "sessions", "pids");
+    if (!existsSync(pids)) return {};
+    return Object.fromEntries(readdirSync(pids).sort().map((name) => {
+      const path = join(pids, name);
+      return [name, `${statSync(path).mtimeMs} ${readFileSync(path, "utf-8")}`];
+    }));
+  }
+
+  test("20h: in a window with two chats, a shell call of the first names it to the command it runs, in VS Code's shape and the CLI's", () => {
+    for (const call of [vscodeShellCall, cliShellCall]) {
+      const dir = scratchProject(true);
+      chatStarts(dir, FIRST_CHAT);
+      chatStarts(dir, SECOND_CHAT);
+      expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
+      expect(runAdapter(dir, "guard-tool-call", call(dir, FIRST_CHAT)).code).toBe(0);
+      expect(resolveSessionIdFromAncestry(dir)).toBe(FIRST_CHAT);
+    }
+  });
+
+  test("20i: a CLI helper's own shell call, or one under a per-call id, leaves the window's chat as it was", () => {
+    const dir = scratchProject(true);
+    chatStarts(dir, SECOND_CHAT);
+    expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
+    for (const call of [
+      { ...cliShellCall(dir, "55555555-6666-4777-8888-999999999999"), agent_id: "fc992767-91f3-4b68-8b8e-502f9dba4f2f", agent_type: "aidlc-quality-agent" },
+      cliShellCall(dir, "toolu_01DUzXgT2Dz2YwiVg1pWgJ1d"),
+    ]) {
+      expect(runAdapter(dir, "guard-tool-call", call).code).toBe(0);
+      expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
+    }
+  });
+
+  test("20j: with one chat in the window, its shell calls leave the window's records as they were", () => {
+    const dir = scratchProject(true);
+    chatStarts(dir, SECOND_CHAT);
+    const before = windowRecords(dir);
+    expect(Object.keys(before).length).toBeGreaterThan(0);
+    expect(runAdapter(dir, "guard-tool-call", vscodeShellCall(dir, SECOND_CHAT)).code).toBe(0);
+    expect(runAdapter(dir, "guard-tool-call", cliShellCall(dir, SECOND_CHAT)).code).toBe(0);
+    expect(windowRecords(dir)).toEqual(before);
+    expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
   });
 
   test("15: fresh-session source 'new' maps to startup (SESSION_STARTED lands)", () => {
@@ -4887,7 +4950,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     const chat = String(FIXTURES.preToolUse_task.session_id);
     const agent = "aidlc-architecture-reviewer-agent";
     const messageTexts = (): string[] => {
-      const messages = join(dir, "aidlc", ".aidlc-sessions", "messages");
+      const messages = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages");
       return existsSync(messages)
         ? readdirSync(messages).map((name) => String((JSON.parse(readFileSync(join(messages, name), "utf-8")) as { text?: unknown }).text))
         : [];
@@ -5147,7 +5210,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
       expect(routed.status, routed.stderr).toBe(0);
       const message = String((JSON.parse(routed.stdout.trim()) as { message?: unknown }).message);
       const command = message.match(/^Run `([^`]+)`/)?.[1] ?? "";
-      expect(command, flag).toStartWith("bun .aidlc/tools/aidlc.ts ");
+      expect(command, flag).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts "));
       return command;
     });
     const dispatcherForms = forms.filter((form): form is "source" | "compiled" => form !== "direct");
@@ -5558,7 +5621,7 @@ describe("the subagent's id belongs to the chat, and a per-call id is no chat", 
   const SUBAGENT_CALL = "toolu_sub_0001";
   function helperOf(dir: string, id: string): string | null {
     try {
-      return readFileSync(join(dir, "aidlc", ".aidlc-sessions", `${id}.helper-of`), "utf-8").trim();
+      return readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", `${id}.helper-of`), "utf-8").trim();
     } catch {
       return null;
     }
@@ -5566,7 +5629,7 @@ describe("the subagent's id belongs to the chat, and a per-call id is no chat", 
   function heartbeat(dir: string): string | null {
     try {
       return (JSON.parse(
-        readFileSync(join(dir, "aidlc", ".aidlc-sessions", "copilot-heartbeat.json"), "utf-8"),
+        readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", "copilot-heartbeat.json"), "utf-8"),
       ) as { session_id?: string }).session_id ?? null;
     } catch {
       return null;

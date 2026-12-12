@@ -23,7 +23,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
@@ -236,6 +236,22 @@ describe("t-gate-shown-again", () => {
     const proj = project("off");
     openGate(proj);
     await personSays(proj, "where are we?");
+    expect(step(proj, ["next"])).toMatchObject({ kind: "run-stage", gate_only: true });
+  });
+
+  // The yes is to putting the rules file back, never to the stage: with the
+  // file back the gate is shown again, still waiting on the person's answer.
+  test("a yes to putting back a missing rules file at the open gate shows the gate again, not approved", async () => {
+    const proj = project("off");
+    openGate(proj);
+    const org = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
+    rmSync(org);
+    await personSays(proj, "where are we?");
+    const offered = step(proj, ["next"]);
+    expect(offered.kind).toBe("print");
+    expect(String(offered.message)).toContain("Want me to put AI-DLC's starting copy there?");
+    await personSays(proj, "yes");
+    cpSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"), org);
     expect(step(proj, ["next"])).toMatchObject({ kind: "run-stage", gate_only: true });
   });
 

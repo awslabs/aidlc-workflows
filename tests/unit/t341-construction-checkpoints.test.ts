@@ -17,7 +17,8 @@ import { afterEach, describe, expect, spyOn, test, setDefaultTimeout } from "bun
 import * as childProcess from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, normalize, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
@@ -32,6 +33,7 @@ import {
 import {
   approvedConstructionUnits,
   authorizedVerificationCommand,
+  verificationCommandRecovery,
   recordRelativeFileName,
   verificationCommandDetails,
   artifactFilename,
@@ -73,7 +75,9 @@ import {
   seededRecordDir,
   seededAuditShard,
   seededStateFile,
+  toPortablePath,
 } from "../harness/fixtures.ts";
+import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -143,9 +147,11 @@ function complete(project: string, unit: string): void {
   }
 }
 
-function project(autonomous = false, iteration = "unit-major"): string {
+// `before` runs on the bare folder before anything the evidence is bound to is written.
+function project(autonomous = false, iteration = "unit-major", before?: (dir: string) => void): string {
   const dir = createTestProject();
   projects.push(dir);
+  before?.(dir);
   seedAidlcMemory(dir);
   writeFileSync(seededStateFile(dir), state(autonomous, iteration));
   seedBoltDag(dir, ["alpha", "beta"]);
@@ -1442,6 +1448,277 @@ describe("t341 verification command consent", () => {
     expect(refused.code).not.toBe(0);
     expect(refused.out).toContain("reserved");
     expect(readAuditShardEvents(dir).some((row) => row.event === "VERIFICATION_COMMAND_RECORDED")).toBe(false);
+  });
+});
+
+// Another copy of the project, made the way a teammate gets one: a git clone of
+// what was committed. It has the state's command and every audit shard, and
+// none of the engine folder, where a copy keeps the person's own messages. Git
+// reads the runner's config file (or the case's), and every folder is the case's own.
+describe("t341 a check command approved in another copy of the project", () => {
+  const ELSEWHERE_QUESTION = "This copy of the project holds no approval for this check command (it may have been " +
+    "approved in another copy: a teammate's, or yours on another computer), and it would run on this computer. " +
+    "Use it here to check each finished Unit?";
+  const NOT_HERE = "This copy of the project holds no approval for the check command";
+  const CHAT = "t341-teammate";
+
+  function folder(): string {
+    const dir = toPortablePath(realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-"))));
+    projects.push(dir);
+    return dir;
+  }
+
+  // The runner's own git config file (signing off, long paths on Windows), else one of the case's own; who commits
+  // comes from the environment, so no config file needs a name in it.
+  function gitEnv(root: string): NodeJS.ProcessEnv {
+    let config = process.env.GIT_CONFIG_GLOBAL;
+    if (!config) {
+      config = join(root, "gitconfig");
+      if (!fs.existsSync(config)) {
+        writeFileSync(config, `[commit]\n\tgpgsign = false\n${process.platform === "win32" ? "[core]\n\tlongpaths = true\n" : ""}`);
+      }
+    }
+    const who = { name: "A Teammate", email: "teammate@example.invalid" };
+    return {
+      ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
+      GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email,
+    };
+  }
+
+  function git(root: string, cwd: string, args: string[]): void {
+    const result = childProcess.spawnSync("git", args, {
+      cwd, encoding: "utf-8", env: gitEnv(root), timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  }
+
+  // How many times the case's check ran: it passes and adds one line to the case's own marker file.
+  function runs(marker: string): number {
+    return fs.existsSync(marker) ? readFileSync(marker, "utf-8").split("\n").filter(Boolean).length : 0;
+  }
+
+  // The command approved and committed in one copy, then that copy cloned into another folder of the case's.
+  function approvedThenCloned(): { here: string; there: string; command: string; marker: string } {
+    const root = folder();
+    const here = project(false, "unit-major", (dir) => git(root, dir, ["init", "-q"]));
+    const marker = join(root, "runs.txt");
+    const command = writeCheck(here, `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");\n`);
+    recordCommand(here, command);
+    git(root, here, ["add", "-A"]);
+    git(root, here, ["commit", "-q", "-m", "the approved check command"]);
+    const there = join(root, "clone");
+    git(root, root, ["clone", "-q", here, there]);
+    return { here, there, command, marker };
+  }
+
+  // Rows written in one second in two copies have no order between them; a teammate asks later than that.
+  function afterSecondOf(timestamp: string): void {
+    while (new Date().toISOString().replace(/\.\d{3}Z$/, "Z") <= timestamp) Bun.sleepSync(50);
+  }
+
+  function commandQuestions(project: string): number {
+    return readAuditShardEvents(project).filter((row) => row.event === "DECISION_RECORDED" &&
+      auditBlockField(row.block, "Checkpoint") === "Construction Verification Command").length;
+  }
+
+  // This copy's own list of the check commands approved in it, in its engine folder, which no commit carries.
+  function approvedList(project: string): string {
+    return join(project, "aidlc", ".aidlc-engine", "approved-check-commands");
+  }
+
+  function listed(project: string): string[] {
+    return fs.existsSync(approvedList(project))
+      ? readFileSync(approvedList(project), "utf-8").split(/\r?\n/).filter(Boolean) : [];
+  }
+
+  // The answer, as recordCommand gives it, after the question and the person's reply through the hook.
+  function askAndReply(project: string, command: string, reply: string): string[] {
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", command,
+      "--session", "t341-command"];
+    const asked = cli(project, "log", ["decision", ...identity, "--decision", "Use this command to verify each completed Unit?",
+      "--options", "Approve,Request Changes"], { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" });
+    expect(asked.code, asked.out).toBe(0);
+    submitCommandChoice(project, "t341-command", reply);
+    return ["answer", ...identity, "--details", reply];
+  }
+
+  test("in another copy the command is shown and asked about once, then runs", async () => {
+    const { there, command, marker } = approvedThenCloned();
+    const content = () => readFileSync(seededStateFile(there), "utf-8");
+    await expect(verifyConstructionCheckpoint(there, "alpha", "unit")).rejects.toThrow(NOT_HERE);
+    expect(runs(marker)).toBe(0);
+    expect(authorizedVerificationCommand(there, content())).toBeNull();
+    // The receipt that came with the project put nothing on this copy's list.
+    expect(fs.existsSync(approvedList(there))).toBe(false);
+    const step = resolveConstructionCheckpoint(there, "alpha", "unit");
+    expect(step.command_authorized).toBe(false);
+    expect(step.verification_command).toBe(command);
+    // Asked once: the question, the person's Approve through the hook, the answer, then the setter.
+    const receipt = readAuditShardEvents(there).findLast((row) => row.event === "VERIFICATION_COMMAND_RECORDED")!;
+    afterSecondOf(receipt.timestamp);
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", command,
+      "--session", CHAT];
+    const bypass = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" };
+    const asked = cli(there, "log", ["decision", ...identity, "--decision", ELSEWHERE_QUESTION,
+      "--options", "Approve,Request Changes"], bypass);
+    expect(asked.code, asked.out).toBe(0);
+    submitCommandChoice(there, CHAT, "Approve");
+    const answered = cli(there, "log", ["answer", ...identity, "--details", "Approve"], bypass);
+    expect(answered.code, answered.out).toBe(0);
+    const set = cli(there, "state", ["set-construction-verification-command", command]);
+    expect(set.code, set.out).toBe(0);
+    expect(listed(there)).toEqual([verificationCommandDetails(command).sha256]);
+    expect(authorizedVerificationCommand(there, content())?.command).toBe(command);
+    const questions = commandQuestions(there);
+    expect((await verifyConstructionCheckpoint(there, "alpha", "unit")).verified).toBe(true);
+    expect(runs(marker)).toBe(1);
+    expect((await verifyConstructionCheckpoint(there, "alpha", "unit")).verified).toBe(true);
+    expect(runs(marker)).toBe(2);
+    expect(commandQuestions(there)).toBe(questions);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a side-by-side check in another copy names the command to ask about, and runs nothing", () => {
+    const { there, marker } = approvedThenCloned();
+    const checked = cli(there, "swarm", ["check", "alpha"]);
+    expect(checked.code).not.toBe(0);
+    expect(checked.out).toContain(NOT_HERE);
+    expect(runs(marker)).toBe(0);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a run nobody attends uses the approval that came with the project", () => {
+    const { there, command } = approvedThenCloned();
+    const content = readFileSync(seededStateFile(there), "utf-8");
+    const before = process.env.AIDLC_UNATTENDED;
+    process.env.AIDLC_UNATTENDED = "1";
+    try {
+      expect(authorizedVerificationCommand(there, content)?.command).toBe(command);
+    } finally {
+      if (before === undefined) delete process.env.AIDLC_UNATTENDED;
+      else process.env.AIDLC_UNATTENDED = before;
+    }
+    expect(authorizedVerificationCommand(there, content)).toBeNull();
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("an approval given here runs with no question, also once its message is gone: this copy's list holds it", async () => {
+    const dir = project();
+    const command = writeCheck(dir, "process.exit(0);\n");
+    // As recordCommand records it, with the answer a second after the reply: in one second the store reads the
+    // reply as not yet used by any decision, and keeps it for that.
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", command,
+      "--session", "t341-command"];
+    const bypass = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" };
+    const asked = cli(dir, "log", ["decision", ...identity, "--decision", "Use this command to verify each completed Unit?",
+      "--options", "Approve,Request Changes"], bypass);
+    expect(asked.code, asked.out).toBe(0);
+    submitCommandChoice(dir, "t341-command", "Approve");
+    afterSecondOf(readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN")!.timestamp);
+    const answered = cli(dir, "log", ["answer", ...identity, "--details", "Approve"], bypass);
+    expect(answered.code, answered.out).toBe(0);
+    const set = cli(dir, "state", ["set-construction-verification-command", command]);
+    expect(set.code, set.out).toBe(0);
+    const receipt = readAuditShardEvents(dir).findLast((row) => row.event === "VERIFICATION_COMMAND_RECORDED")!;
+    const id = auditBlockField(receipt.block, "Message Id")!;
+    expect(readMessage(dir, id)).not.toBeNull();
+    expect(listed(dir)).toEqual([verificationCommandDetails(command).sha256]);
+    // Two days on, with no Unit check run here, the message the approval names is older than the store keeps a
+    // message, and the next one prunes it: the list still holds the approval.
+    const record = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages", `${id}.json`);
+    const stored = JSON.parse(readFileSync(record, "utf-8")) as Record<string, unknown>;
+    writeFileSync(record, `${JSON.stringify({ ...stored, at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString() })}\n`);
+    submitCommandChoice(dir, "t341-command", "Thanks, carry on");
+    expect(readMessage(dir, id)).toBeNull();
+    expect(authorizedVerificationCommand(dir, readFileSync(seededStateFile(dir), "utf-8"))?.command).toBe(command);
+    expect((await verifyConstructionCheckpoint(dir, "alpha", "unit")).verified).toBe(true);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A copy from a release before the list: it has none, and its Unit checks' proofs stand in for it.
+  test("a copy with no list yet counts its own Unit check with the command, and its first approval here starts the list with it", async () => {
+    const dir = project();
+    const first = writeCheck(dir, "process.exit(0);\n");
+    recordCommand(dir, first);
+    const checked = await verifyConstructionCheckpoint(dir, "alpha", "unit");
+    expect(checked.verified).toBe(true);
+    fs.renameSync(approvedList(dir), `${approvedList(dir)}.set-aside`);
+    expect(authorizedVerificationCommand(dir, readFileSync(seededStateFile(dir), "utf-8"))?.command).toBe(first);
+    // A proof of another command does not stand in for this one.
+    const other = "0".repeat(64);
+    const proof = JSON.parse(readFileSync(checked.proof_path, "utf-8")) as Record<string, unknown>;
+    writeFileSync(checked.proof_path, `${JSON.stringify({ ...proof, command_sha256: other }, null, 2)}\n`);
+    expect(authorizedVerificationCommand(dir, readFileSync(seededStateFile(dir), "utf-8"))).toBeNull();
+    recordCommand(dir, "exit 0");
+    expect(listed(dir).sort()).toEqual([verificationCommandDetails("exit 0").sha256, other].sort());
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a teammate's newer approval of the same command does not ask here again", () => {
+    const dir = project();
+    recordCommand(dir, "exit 0");
+    const content = readFileSync(seededStateFile(dir), "utf-8");
+    const rows = readAuditShardEvents(dir);
+    const receipt = rows.findLast((row) => row.event === "VERIFICATION_COMMAND_RECORDED")!;
+    const theirs = {
+      ...receipt, shard: "teammate.md", shardIndex: rows.length, timestamp: "2099-01-01T00:00:00Z",
+      block: receipt.block.replace(/^\*\*Message Id\*\*: .*$/m, "**Message Id**: 0badc0de")
+        .replace(/^\*\*Session\*\*: .*$/m, "**Session**: their-chat"),
+    };
+    expect(authorizedVerificationCommand(dir, content, [...rows, theirs])?.command).toBe("exit 0");
+    // Their approval in a copy that never approved the command: not approved there.
+    expect(authorizedVerificationCommand(project(), content, [...rows.filter((row) => row !== receipt), theirs])).toBeNull();
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("an approval counts here only when its command's hash is on this copy's list", () => {
+    const dir = project();
+    recordCommand(dir, "exit 0");
+    const content = readFileSync(seededStateFile(dir), "utf-8");
+    const sha256 = verificationCommandDetails("exit 0").sha256;
+    expect(authorizedVerificationCommand(dir, content)?.command).toBe("exit 0");
+    // The receipt's message, chat and words are all this copy's; with another hash only on the list, it is not.
+    writeFileSync(approvedList(dir), `${"0".repeat(64)}\n`);
+    expect(authorizedVerificationCommand(dir, content)).toBeNull();
+    writeFileSync(approvedList(dir), "not a hash\n");
+    expect(authorizedVerificationCommand(dir, content)).toBeNull();
+    // A list saved with Windows line ends still reads.
+    writeFileSync(approvedList(dir), `${"0".repeat(64)}\r\n${sha256}\r\n`);
+    expect(authorizedVerificationCommand(dir, content)?.command).toBe("exit 0");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a Request Changes adds nothing to this copy's list", () => {
+    const dir = project();
+    const answer = askAndReply(dir, "exit 0", "Request Changes");
+    const answered = cli(dir, "log", answer, { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" });
+    expect(answered.code, answered.out).toBe(0);
+    expect(fs.existsSync(approvedList(dir))).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The list line is written before the receipt: one the list cannot take records no approval, and the question
+  // and the person's reply stay for the same answer.
+  test("an answer whose list cannot be written records no approval, and the same answer records it once it can", () => {
+    const dir = project();
+    const answer = askAndReply(dir, "exit 0", "Approve");
+    const bypass = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" };
+    // A folder of the case's own where the list goes: no file can be written there.
+    mkdirSync(approvedList(dir));
+    const refused = cli(dir, "log", answer, bypass);
+    expect(refused.code).not.toBe(0);
+    expect(readAuditShardEvents(dir).some((row) => row.event === "VERIFICATION_COMMAND_RECORDED")).toBe(false);
+    // Put back: the folder moved aside inside the case's own project.
+    fs.renameSync(approvedList(dir), `${approvedList(dir)}.set-aside`);
+    const answered = cli(dir, "log", answer, bypass);
+    expect(answered.code, answered.out).toBe(0);
+    expect(listed(dir)).toEqual([verificationCommandDetails("exit 0").sha256]);
+    expect(commandQuestions(dir)).toBe(1);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the step's note names a command approved elsewhere and carries the question about it", () => {
+    const named = verificationCommandRecovery("code-generation", "aidlc log", "aidlc state", "npm test");
+    expect(named).toContain(`${NOT_HERE} "npm test" (it may have been approved in another copy), so it runs here ` +
+      "only after the person approves it here.");
+    expect(named).toContain(`--decision "${ELSEWHERE_QUESTION}"`);
+    expect(named).not.toContain("apply it without asking again");
+    const plain = verificationCommandRecovery("code-generation", "aidlc log", "aidlc state");
+    expect(plain).toContain(
+      "If the person's Approve for this command is already recorded in this copy of the project, apply it without asking again.",
+    );
+    expect(plain).toContain('--decision "Use this command to verify each completed Unit?"');
   });
 });
 
