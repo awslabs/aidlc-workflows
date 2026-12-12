@@ -73,7 +73,7 @@ it would be without it. The rows that carry it:
   with `Source: you`.
 - `CHANGE_ACCEPTED` that carries the person's `Message Id`.
 
-## Event Registry (145 events, 27 categories)
+## Event Registry (146 events, 27 categories)
 
 ### Workflow Lifecycle (10 events)
 
