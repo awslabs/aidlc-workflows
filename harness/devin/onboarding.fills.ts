@@ -19,7 +19,7 @@ For a build or change request, read \`{{HARNESS_DIR}}/skills/aidlc/SKILL.md\` an
 
 Ask in the person's language; preserve meaning and Plan Approval labels. Follow wait or stop directions. Name work artifacts and settings, not instruction files unless asked.`,
 
-    prereq_bullets: `- **Runtime:** Keep \`aidlc\` and its runtime available.
+    prereq_bullets: `- **Runtime**: Keep \`aidlc\` and its runtime available.
 - **Model & environment:** Set model, environment, and effort in user config. With \`model: inherit\`, shipped subagents use the session's model and effort. Otherwise the organization's **Default subagent model** applies (**None** disables subagents). Pin with \`aidlc config models --agent <name> --model <id>\` using \`devin models list\`. Doctor checks model pins, but does not inspect the effective organization setting/model.
 - **Optional MCP:** All five MCP servers are disabled by default. Check prerequisites, then enable selected entries with \`disabled: false\`. Context7 reads \`\${env:CONTEXT7_API_KEY}\`; use gitignored \`.devin/mcp_config.local.json\` locally; never commit credentials. AWS requires \`uvx\`, Python, and AWS credentials and permissions. Enabled tools are subject to their \`allowed-tools\` lists and host permissions. MCP tool calls are not blanket-pre-approved.`,
 
