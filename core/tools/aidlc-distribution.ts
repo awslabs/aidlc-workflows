@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { VERSION_ID } from "./aidlc-channel.ts";
+import { withoutBunLaunchOptions } from "./aidlc-runtime-paths.ts";
 
 export type ProjectionStamp = {
   schemaVersion: 1;
@@ -116,10 +117,12 @@ export const LEGACY_AIDLC_HOOK_TARGETS: ReadonlySet<string> = new Set([
 export const AIDLC_HOOK_ENTRY_PREFIX = "hooksAidlc:";
 
 export function aidlcDispatcherTarget(
-  command: string,
+  launch: string,
   allowTrailingContent = false,
   projectDir?: string,
 ): string | null {
+  // A copy launch's two Bun options are AI-DLC's own, in either spelling.
+  const command = withoutBunLaunchOptions(launch);
   const match = (allowTrailingContent ? AIDLC_HOOK_COMMAND_PREFIX : AIDLC_HOOK_COMMAND)
     .exec(command);
   const target = match?.[1] ?? match?.[2];
@@ -781,11 +784,20 @@ function linesAboveOwnSection(text: string, nextBody: string, newline: string): 
   return above && !nextBody.includes(above) ? above : "";
 }
 
+// AI-DLC's part of .gitattributes only marks its record for the hosts' request
+// diffs, so a file config cannot merge it into (not a regular file, not UTF-8,
+// broken markers, a part the person edited) is left as it is and never stops
+// config; planRootIntegrations reads this beside mergeBlock's placement of the
+// same file.
+export function leftAsIsWhenUnmergeable(path: string): boolean {
+  return path === ".gitattributes";
+}
+
 // The one rule for AI-DLC's part of a team file: replace the text between its
 // markers, adopt an unmarked file that is exactly a release's, and otherwise
-// add the marked part after the team's content (a missing file gets only that
-// part). Used by config and by the engine for a copy that was never
-// configured.
+// add the marked part after the team's content, or before it in .gitattributes
+// (a missing file gets only that part). Used by config and by the engine for a
+// copy that was never configured; withoutBlock is its inverse.
 export function mergeBlock(
   path: string,
   current: string,
@@ -822,9 +834,10 @@ export function mergeBlock(
   // recorded from LF), so a refresh never rewrites the record for it. The
   // records are matched in order, this harness's own first, so another
   // harness's record of the same part in other line endings never stands in.
+  // A part no record matches is recorded in its LF form (sha256Lf).
   const firstMatching = (text: string, known: readonly (string | undefined)[]): string =>
     known.find((hash): hash is string => hash !== undefined && sha256Matching(text, [hash]) === hash) ??
-      sha256Bytes(text);
+      sha256Lf(text);
   const blockHash = firstMatching(block, recorded);
   if (beginAt >= 0) {
     if (endAt < beginAt) return { error: "managed end marker precedes its begin marker" };
@@ -859,12 +872,32 @@ export function mergeBlock(
     };
   }
   // Any other unmarked text is the team's, whatever it says about AI-DLC: it
-  // stays as it is, and the marked part goes after it.
+  // stays as it is, and the marked part goes after it. In .gitattributes git
+  // takes the last line that matches a path, so there the part goes first,
+  // after a byte order mark, and a line of the team's for the same paths wins.
+  if (path === ".gitattributes") {
+    const bom = current.startsWith(BOM) ? BOM : "";
+    const team = current.slice(bom.length);
+    return { value: `${bom}${block}${newline}${team ? `${newline}${team}` : ""}`, nextHash: blockHash };
+  }
   const prefix = current.length === 0 || current.endsWith(newline) ? current : `${current}${newline}`;
   return {
     value: `${prefix}${prefix ? newline : ""}${block}${newline}`,
     nextHash: blockHash,
   };
+}
+
+// The file with AI-DLC's part taken out, for a release that no longer ships it:
+// mergeBlock's placement undone. A part that stands first in .gitattributes
+// goes with its line end and the blank line mergeBlock put after it; elsewhere
+// in that file, with its line end alone. Every other byte stays. Other files
+// keep the trim they have always had.
+export function withoutBlock(path: string, text: string, beginAt: number, blockEnd: number): string {
+  const before = text.slice(0, beginAt);
+  const after = text.slice(blockEnd);
+  if (path !== ".gitattributes") return `${before}${after}`.replace(/^\r?\n/, "").replace(/\r?\n\r?\n$/, "\n");
+  const ownLine = after.replace(/^\r?\n/, "");
+  return `${before}${before === "" || before === BOM ? ownLine.replace(/^\r?\n/, "") : ownLine}`;
 }
 
 // The onboarding's title line: this release's, then the one earlier releases
@@ -951,7 +984,7 @@ export function sha256File(path: string): string {
 export function sha256Matching(value: string | Buffer, known: readonly (string | undefined)[]): string {
   const own = sha256Bytes(value);
   if (known.length === 0 || known.includes(own)) return own;
-  const lf = Buffer.from(value).toString("latin1").replaceAll("\r\n", "\n");
+  const lf = lfForm(value);
   for (const form of [lf, lf.replaceAll("\n", "\r\n")]) {
     const hash = sha256Bytes(Buffer.from(form, "latin1"));
     if (known.includes(hash)) return hash;
@@ -966,6 +999,19 @@ export function sha256Matching(value: string | Buffer, known: readonly (string |
 export function holdsRecordedWrite(content: string | Buffer, hash: string): boolean {
   const text = typeof content === "string" ? content : content.toString("utf-8");
   return sha256Matching(content, [hash]) === hash || sha256Matching(withSpace(text, "default"), [hash]) === hash;
+}
+
+// The bytes with every CRLF made LF (latin1 keeps each byte as it is).
+function lfForm(value: string | Buffer): string {
+  return Buffer.from(value).toString("latin1").replaceAll("\r\n", "\n");
+}
+
+// The hash config records for a file or part it writes: its LF form's, the
+// form git commits from a CRLF checkout and an LF one alike, so two machines
+// that refresh the same project write the same record. Readers match it
+// through sha256Matching.
+export function sha256Lf(value: string | Buffer): string {
+  return sha256Bytes(Buffer.from(lfForm(value), "latin1"));
 }
 
 export function sha256FileMatching(path: string, known: readonly (string | undefined)[]): string {
@@ -1059,7 +1105,8 @@ const kiroFieldsHash = (agent: Record<string, unknown>, keep: (key: string) => b
 
 // Kiro CLI 2.34.2 also stamps its upgrade with `kiroUpgrade`: hashes of
 // `canonical` JSON over the fields it wrote (`fingerprint`) and over the ones
-// it kept (`source`), revision 2. The stamp Kiro writes on `agent`.
+// it kept (`source`), revision 2; Kiro CLI 3.6.1 stamps revision 3 with the
+// same two hashes. The stamp Kiro writes on `agent`, at revision 2.
 export function kiroUpgradeStamp(agent: Record<string, unknown>): { revision: 2; fingerprint: string; source: string } {
   return {
     revision: 2,
@@ -1070,12 +1117,12 @@ export function kiroUpgradeStamp(agent: Record<string, unknown>): { revision: 2;
 
 // Kiro reads a fingerprint that no longer matches as the person's edit and
 // leaves that file alone; this reads either hash the same way. Whether
-// `upgraded` carries Kiro's stamp and is Kiro's upgrade of `backup` with
-// nothing changed since.
+// `upgraded` carries Kiro's stamp, at a revision whose hashes are these, and
+// is Kiro's upgrade of `backup` with nothing changed since.
 export function kiroUpgradeUntouched(upgraded: unknown, backup: unknown): boolean {
   if (!plainObject(upgraded) || !plainObject(backup)) return false;
   const stamp = upgraded.kiroUpgrade;
-  if (!plainObject(stamp) || stamp.revision !== 2) return false;
+  if (!plainObject(stamp) || (stamp.revision !== 2 && stamp.revision !== 3)) return false;
   const own = kiroUpgradeStamp(upgraded);
   return stamp.fingerprint === own.fingerprint && stamp.source === own.source &&
     stamp.source === kiroFieldsHash(backup, (key) => !KIRO_WROTE.has(key));
@@ -1591,6 +1638,7 @@ function entryAddress(id: string): { path: string[]; item?: string } | null {
 function aidlcOwnEntry(entry: Pick<JsonEntry, "path" | "item">): boolean {
   return [...entry.path, ...(entry.item === undefined ? [] : [entry.item])].some((part) =>
     part.includes(".aidlc/") || part.startsWith("aidlc/spaces/") || part.startsWith("aidlc/active-memory/") ||
+    part.startsWith("aidlc/.aidlc-engine/") ||
     part.startsWith("aidlc ")
   );
 }
@@ -1884,3 +1932,67 @@ export function missingJsonEntries(current: string, shippedText: string, under: 
     })
     .map((entry) => entry.id);
 }
+
+// The Kiro IDE steering file AI-DLC writes the active space's memory text into
+// (aidlc-includes.ts kiroIdeSteering).
+export const KIRO_IDE_STEERING = ".kiro/steering/aidlc-active-memory.md";
+
+// The folders outside the harness dir where a harness keeps the skills and
+// agents the engine generates and a plugin composes: Codex's `.agents/`, and
+// Copilot's `.github/` (its skills and agent files both live there).
+export const SHARED_SURFACE_DIRS = [".agents", ".github"] as const;
+
+// The skills folders a refresh looks in for the /aidlc skill, the harness's
+// own first.
+export function aidlcSkillsDirs(harnessDir: string): string[] {
+  return [`${harnessDir}/skills`, ...SHARED_SURFACE_DIRS.map((dir) => `${dir}/skills`)];
+}
+
+// Written by the engine from project state, so never recorded as shipped: a
+// refresh writes the staged copy over whatever is there, and never reports it
+// as a local change. Kiro IDE's steering file carries the project's memory text
+// (aidlc-includes.ts kiroIdeSteering).
+export function unbaselinedGenerated(harnessDir: string): string[] {
+  return [
+    ...["harness.json", "stage-graph.json", "scope-grid.json"].map((name) => `${harnessDir}/tools/data/${name}`),
+    ...(harnessDir === ".kiro" ? [KIRO_IDE_STEERING] : []),
+  ];
+}
+
+// The /aidlc skill: in the first skills folder that holds it. Config asks of
+// the staged tree; doctor asks of this install's record, so another harness's
+// skill folder in the project does not move its pick.
+export function aidlcSkillRel(harnessDir: string, present: (rel: string) => boolean): string {
+  const dirs = aidlcSkillsDirs(harnessDir);
+  return `${dirs.find((dir) => present(`${dir}/aidlc/SKILL.md`)) ?? dirs[0]}/aidlc/SKILL.md`;
+}
+
+// The scope and stage tables beside that skill, when they are there. They are
+// recorded as shipped, and a refresh renders them again from the compiled
+// graph, a plugin's rows included, so it stops on them only when they are not
+// a regular file.
+export function refreshedTablesRel(harnessDir: string, present: (rel: string) => boolean): string | undefined {
+  const rel = aidlcSkillRel(harnessDir, present).replace(/SKILL\.md$/, "tables.md");
+  return present(rel) ? rel : undefined;
+}
+
+// Keys the installed source owns: a refresh takes them from the new tree, not
+// the project's copy. `name` and `kiroLayout` belong here with `distribution`:
+// a project moved to another row that kept its old name or layout would still
+// read as the old row to every reader that keys on them.
+export const HARNESS_IDENTITY_KEYS = new Set([
+  "schemaVersion",
+  "distribution",
+  "name",
+  "kiroLayout",
+  "productName",
+  "configNextStep",
+  "hookActivation",
+  "newChatStep",
+  "directiveMaxBytes",
+  "harnessDir",
+  "rulesSubdir",
+  "statusLine",
+  "agentFinishRecorded",
+  "hostShell",
+]);

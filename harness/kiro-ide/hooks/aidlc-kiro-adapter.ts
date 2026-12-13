@@ -83,7 +83,9 @@
 //   - record-human-turn: Kiro IDE 1.1.14 runs no SessionStart hook when a chat
 //     starts, so a prompt whose session_id is not the retained one, or was
 //     never started, runs the core session-start first and prints its context
-//     ahead of its own.
+//     after its own; inside the message card, after the first step of an
+//     `/aidlc` line, and around the answer to a typed command: where the work
+//     stands and the lines said once before it, the guidance after it.
 //   - stop: prefer the event-local modern session_id; use retained identity for
 //     the legacy channel and broken modern payloads.
 //   - session-end: read retained identity without probing payload.
@@ -167,6 +169,7 @@ import {
   ORCHESTRATOR_LAUNCHER_OPTIONS,
   readOrchestratorLauncherOptions,
   REQUEST_TEXT_DIR,
+  REQUEST_TEXT_DIRS,
   tailText,
   pendingPersonLines,
   resolveWorkflowSelection,
@@ -189,7 +192,7 @@ import {
 } from "../tools/aidlc-testing-posture.ts";
 import { normalizeRetiredGuardPolicyField } from "../tools/aidlc-guard-switch.ts";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { aidlcEngineCommand, aidlcInvocation } from "../tools/aidlc-runtime-paths.ts";
+import { aidlcEngineCommand, aidlcInvocation, bunLaunchFlags, bunLaunchOptionWords, withoutBunLaunchOptions } from "../tools/aidlc-runtime-paths.ts";
 import { aidlcEntryWords } from "../tools/aidlc-reply-reader.ts";
 import { kiroChatRecordPaths, kiroDefaultAgentName } from "../tools/aidlc-kiro-chat-record.ts";
 import { terminalDispatcherArgv } from "../tools/aidlc.ts";
@@ -567,7 +570,7 @@ function isGuardAdmittedRecordWrite(projectDir: string, normalizedPath: string):
     if (same(memoryFilePath(projectDir, "construction", "code-generation")) || same(composerProposalPath(projectDir))) {
       return true;
     }
-    if (dirname(path) === normalizeDriveLetter(resolve(join(projectDir, REQUEST_TEXT_DIR)))) return true;
+    if (REQUEST_TEXT_DIRS.some((dir) => dirname(path) === normalizeDriveLetter(resolve(join(projectDir, dir))))) return true;
     return ENGINE_TEXT_DIRS.some((dir) => {
       const inside = relative(normalizeDriveLetter(resolve(join(docsRoot(projectDir), dir))), path);
       return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
@@ -1364,7 +1367,9 @@ function posixReading(tool: string, command: string): string | null {
 // plain `aidlc version` or `aidlc doctor` printed to a file is the person's
 // business and passes.
 function isEngineCommand(segment: string): boolean {
-  const words = segment.trim().replace(/^[&.]\s+/, "").split(/\s+/).map((word) => word.replace(/^["']|["']$/g, ""));
+  const all = segment.trim().replace(/^[&.]\s+/, "").split(/\s+/).map((word) => word.replace(/^["']|["']$/g, ""));
+  // A copy launch's two Bun options read as the launch without them.
+  const words = [all[0] ?? "", ...all.slice(1 + bunLaunchOptionWords(all, 1))];
   const [program = "", first = "", second = ""] = words;
   if (/(?:^|[\\/])aidlc(?:\.cmd|\.exe)?$/i.test(program)) return first.toLowerCase() === "engine";
   if (!/(?:^|[\\/])bun(?:\.exe)?$/i.test(program)) return false;
@@ -1534,6 +1539,7 @@ function copyChannelCommandArgs(words: PowerShellWord[]): PowerShellWord[] | nul
   const program = words[start];
   if (program === undefined || program.opaque || !/(?:^|[\\/])bun(?:\.exe)?$/i.test(program.value)) return null;
   let at = start + 1;
+  if (words.slice(at, at + 2).every((word) => !word.opaque)) at += bunLaunchOptionWords(words.map((word) => word.value), at);
   if (words[at] !== undefined && !words[at].opaque && words[at].value === "run") at++;
   const script = words[at];
   if (
@@ -1659,6 +1665,25 @@ function steersTypedThisTurn(sessionId: string, handedOnOnly = true): KiroCliSte
   }
 }
 
+// The session context a chat's first message card carries, held by the
+// outermost card (catch-up runs a card inside it) from the record-human-turn
+// member, in the two parts session-start hands this adapter (contextRest):
+// where the work stands with the lines said once, and the guidance after them.
+// Kiro CLI 3.10.2 hands the agent only the head of a hook's output over 3000
+// characters, so the first step of an `/aidlc` line goes ahead of both, and a
+// typed command's answer between them, so the lines said once and the answer
+// stay in what Kiro keeps. Null while no card runs.
+let heldSessionContext: { head: string; rest: string } | null = null;
+
+// Writes where the work stands and the lines said once now, in the member that
+// runs; the guidance stays for the card's end.
+function writeHeldSessionHead(): void {
+  if (heldSessionContext === null || heldSessionContext.head === "") return;
+  const { head } = heldSessionContext;
+  process.stdout.write(head.endsWith("\n") ? head : `${head}\n`);
+  heldSessionContext.head = "";
+}
+
 // One registration, several targets (KIRO_HOOK_GROUPS). A member runs for the
 // tools its own registration selected. Every member runs, in order, even after
 // one refuses, as Kiro ran every hook; the call is refused when any member
@@ -1676,8 +1701,12 @@ async function runHookGroup(
   const refusals: string[] = [];
   const failures: string[] = [];
   // What each member gives the agent (Kiro reads a message card's stdout), one
-  // after the other on lines of their own, as Kiro joined separate cards.
+  // after the other on lines of their own, as Kiro joined separate cards; a
+  // chat's session context, held by the outermost card, comes where
+  // heldSessionContext says.
   const printed: string[] = [];
+  const outermost = heldSessionContext === null;
+  if (outermost) heldSessionContext = { head: "", rest: "" };
   for (const member of members) {
     if (toolName !== null && !new RegExp(member.matcher).test(toolName)) continue;
     standsOutsideMemo = undefined;
@@ -1710,6 +1739,13 @@ async function runHookGroup(
       if (code === 0) code = memberCode;
       if (said && !failures.includes(said)) failures.push(said);
     }
+  }
+  if (outermost) {
+    // The two parts back in one piece, as session-start wrote them, or the
+    // guidance alone after a typed command's answer.
+    const held = heldSessionContext === null ? "" : `${heldSessionContext.head}${heldSessionContext.rest}`;
+    if (held !== "") printed.push(held);
+    heldSessionContext = null;
   }
   if (printed.length > 0) {
     process.stdout.write(printed.map((out, at) => at < printed.length - 1 && !out.endsWith("\n") ? `${out}\n` : out).join(""));
@@ -2039,7 +2075,8 @@ function promptTerminalInvocation(prompt: string): TerminalInvocation {
 }
 
 function toolTerminalInvocation(command: string): TerminalInvocation | null {
-  const match = command.trim().match(
+  // A copy launch's two Bun options read as the launch without them.
+  const match = withoutBunLaunchOptions(command).trim().match(
     /^(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)*(?:(?:"([^"]+)"|'([^']+)'|(\S+))\s+)?["']?\.kiro[\\/]tools[\\/]aidlc-orchestrate\.ts["']?\s+next(?:\s+([\s\S]*))?$/i,
   );
   if (match === null) return null;
@@ -2129,7 +2166,7 @@ function runTerminalCommand(command: TerminalCommand): TerminalResult | null {
     const result = Bun.spawnSync(
       executable
         ? [executable, ...terminalDispatcherArgv(command)]
-        : [process.execPath, ...sourceArgs],
+        : [process.execPath, ...bunLaunchFlags(), ...sourceArgs],
       {
         cwd: projectDir,
         stdout: "pipe",
@@ -2289,7 +2326,7 @@ function notePromptCapability(sessionId: string): void {
 function noteDefaultAgent(sessionId: string): void {
   const noted = join(terminalSessionDir(sessionId), "default-agent-noted");
   if (aidlcEntryWords(ide.prompt ?? "") === null || existsSync(noted)) return;
-  const name = kiroDefaultAgentName(ide.sessionId?.trim(), `${aidlcInvocation()} engine orchestrate next`);
+  const name = kiroDefaultAgentName(ide.sessionId?.trim(), `${aidlcInvocation()} engine orchestrate next --entry`);
   if (name === "") return;
   try {
     writeFileSync(noted, "", { flag: "wx" });
@@ -2360,7 +2397,7 @@ function nextLoweringGuardFlags(args: string[]): GuardLowering {
 function loweringGuardInvocation(
   rawCommand: string,
 ): GuardLowering {
-  const match = rawCommand.trim().match(
+  const match = withoutBunLaunchOptions(rawCommand).trim().match(
     /^(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)*(?:(?:"([^"]+)"|'([^']+)'|(\S+))\s+)?["']?(\.kiro[\\/]tools[\\/]aidlc(?:-utility)?\.ts)["']?(?:\s+([\s\S]*))?$/i,
   );
   if (match === null) return null;
@@ -2452,57 +2489,15 @@ function writeTerminalLatch(
 // the rest answer `/aidlc <words>` as a plain coding request. This member runs
 // on every typed line before the agent's first word and Kiro adds its stdout
 // to the agent's context, so when the line is AI-DLC's and no utility ran it
-// here, the agent hears the one first step: the engine's `next`, which reads
-// the recorded line (takePersonsOwnLine) and owns what follows. The entry word,
-// the words and the flags are the engine's own parse (nextArgsAreOnlyWords):
-// a line with a flag or verb stays the agent's, as today, and so does any
-// other line (`/aidlc-<runner>`, plain words). The engine reads the recorded
-// line only while no work is selected (a bare `next` with work under way is
-// the work's own continuation), so words typed while this chat's workflow
-// has a record are left to the agent as today: the aidlc agent's skill
-// passes them to `next` itself. A bare `/aidlc` is the resume gesture on
-// any path. A plan's name typed alone (`/aidlc bugfix`) is a line the bare
-// `next` does not read, so the step names the plan (nextArgsNameOnlyAPlan):
-// `next <plan>` asks what the work is for. On the aidlc agent the line
-// repeats what its skill already says.
-async function firstStepLine(prompt: string, pd: string, sessionId: string): Promise<string> {
-  const text = prompt.trim();
-  let step = "next";
-  const words = aidlcEntryWords(text);
-  if (words === null) return "";
-  if (words !== "") {
-    if (workflowRecordSelected(pd, sessionId)) return "";
-    try {
-      const { nextArgsAreOnlyWords, nextArgsNameOnlyAPlan } = await import("../tools/aidlc-orchestrate.ts");
-      const args = splitKiroCommandArgs(words);
-      if (!nextArgsAreOnlyWords(args)) {
-        const plan = nextArgsNameOnlyAPlan(args);
-        if (plan === null) return "";
-        step = `next ${plan}`;
-      }
-    } catch {
-      return "";
-    }
-  }
-  const run = `Run \`${aidlcInvocation()} engine orchestrate ${step}\` now and do only what it prints.`;
+// here, the agent hears the one first step: the skill's `next --entry`, which
+// carries none of the person's words and reads their recorded line itself
+// (entryLine), with or without work in hand. Any other line (`/aidlc-<runner>`,
+// plain words) stays the agent's. On the aidlc agent the line repeats what its
+// skill already says.
+function firstStepLine(prompt: string): string {
+  if (aidlcEntryWords(prompt.trim()) === null) return "";
+  const run = `Run \`${aidlcInvocation()} engine orchestrate next --entry\` now and do only what it prints.`;
   return `AI-DLC: this message is an AI-DLC request and AI-DLC has it on record. ${run}`;
-}
-
-// Whether the workflow this chat selects already has its record (the state
-// file the engine's bare `next` would read), judged the way the gate floor
-// judges it (enterHookWorkflow). Unreadable state counts as selected: the
-// line is then withheld rather than said where it may be wrong.
-function workflowRecordSelected(pd: string, sessionId: string): boolean {
-  try {
-    const workflow = enterHookWorkflow(pd, sessionId);
-    try {
-      return existsSync(stateFilePath(pd));
-    } finally {
-      workflow.restore();
-    }
-  } catch {
-    return true;
-  }
 }
 
 function terminalContext(result: TerminalResult): string {
@@ -2750,10 +2745,13 @@ if (target === "verb-intercept") {
   const command = classifyTerminalCommand(invocation.args, projectDir, ide.sessionId?.trim() || undefined);
   if (command === null) {
     noteDefaultAgent(sessionId);
-    const step = await firstStepLine(ide.prompt ?? "", projectDir, ide.sessionId?.trim() || sessionId);
+    const step = firstStepLine(ide.prompt ?? "");
     if (step !== "") process.stdout.write(`${step}\n`);
     return 0;
   }
+  // A typed command's answer follows where the work stands and the lines the
+  // chat's session context says once; its guidance follows the answer.
+  writeHeldSessionHead();
   // Read before the command runs, as the engine's print for it is built
   // before the agent runs it: a command can queue a line it also prints
   // (`plugin sync`).
@@ -3265,11 +3263,12 @@ function buildForward(): Forward {
           // verb-intercept, beside this hook, runs a command the person typed
           // and hands the agent its output itself.
           relays_terminal_output: true,
-          // Kiro IDE draws a card in the chat for every command hook it runs,
-          // and whether the card shows this hook's output to the person is not
-          // measured, so the hook keeps its message-id line to itself here;
-          // the reply steps of `next` name the ids instead.
-          context_may_reach_person: true,
+          // No context_may_reach_person: Kiro adds a prompt hook's output to
+          // the agent's context, so the id of the person's message reaches the
+          // agent here, and a setting they ask for names it on the first call.
+          // Kiro CLI on its v3 engine shows the person none of a hook's output;
+          // Kiro IDE shows it only inside the card's Command output fold, which
+          // the person opens on purpose.
         },
       };
     }
@@ -4088,11 +4087,11 @@ function runCore(
     : authorityToken
       ? [
           process.execPath,
-          join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+          ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
           "--internal-aidlc-record-human-turn",
           join(HOOKS_DIR, hookFile),
         ]
-      : [process.execPath, join(HOOKS_DIR, hookFile)];
+      : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
   // The core hook runs from the same payload, so hand it this adapter's project
   // rather than let it derive one from its own path.
   const env = {
@@ -4211,10 +4210,11 @@ if (
 // A prompt that starts its chat's session runs session-start first, as
 // SessionStart would have: the core hook binds the session, records its process
 // ancestry, and returns the `AIDLC Runtime Session:` line or the workflow
-// context, which go ahead of the prompt hook's own text. A session this adapter
+// context, which follow the prompt hook's own text. A session this adapter
 // started before resumes, and so does one a SessionStart started before this
 // record existed: it left a binding, or on older releases only an intent stamp,
-// which the core hook follows only on resume.
+// which the core hook follows only on resume. It hands the guidance after the
+// lines said once apart too, for the message card to place.
 const sessionStartResult = promptSessionStart
   ? runCore("aidlc-session-start.ts", {
       hook_event_name: "SessionStart",
@@ -4225,6 +4225,7 @@ const sessionStartResult = promptSessionStart
           ? "resume"
           : "startup",
       session_id: promptSessionStart,
+      wants_context_rest: true,
     })
   : null;
 if (sessionStartResult?.code === 0) markSessionStarted(promptSessionStart);
@@ -4262,10 +4263,26 @@ if (target === "session-start" || target === "record-human-turn") {
       return stdout ? sanitizeHarnessPlainText(stdout) : "";
     }
   };
-  const texts = [sessionStartResult?.stdout ?? "", result.stdout]
-    .map(contextText)
-    .filter((text) => text !== "");
-  process.stdout.write(texts.join("\n"));
+  // The prompt hook's own lines first: Kiro CLI 3.10.2 hands the agent a hook's
+  // output whole only up to 3000 characters and keeps the head of a longer one,
+  // so the id of the person's message stays in what it keeps. Inside a card the
+  // session context is the card's to place (heldSessionContext), in its two
+  // parts when its guidance is the exact end of the whole, else in one.
+  const own = contextText(result.stdout);
+  const session = contextText(sessionStartResult?.stdout ?? "");
+  let rest = "";
+  try {
+    const handed = (JSON.parse(sessionStartResult?.stdout ?? "") as { contextRest?: unknown }).contextRest;
+    if (typeof handed === "string") rest = sanitizeHarnessPlainText(handed);
+  } catch {
+    // Not a context line: the whole stays one part.
+  }
+  if (!session.endsWith(rest)) rest = "";
+  if (heldSessionContext !== null && session !== "") {
+    heldSessionContext.head = session.slice(0, session.length - rest.length);
+    heldSessionContext.rest = rest;
+  }
+  process.stdout.write([own, heldSessionContext !== null ? "" : session].filter((text) => text !== "").join("\n"));
   return 0;
 }
 

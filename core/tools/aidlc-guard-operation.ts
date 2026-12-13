@@ -2,8 +2,10 @@ import { isSwitchableGuardFence, type SwitchableGuardFence } from "./aidlc-guard
 import {
   aidlcInvocation,
   aidlcToolInvocation,
+  bunLaunchFor,
   quoteCommandArgument,
   runtimeHarnessDir,
+  withoutBunLaunchOptions,
 } from "./aidlc-runtime-paths.ts";
 
 // The step a Construction policy refusal names. Built when said, so it names
@@ -27,10 +29,12 @@ export type GuardRecoveryOperation =
   // Records the Unit's missing UNIT_COMPLETED receipt from artifacts already on
   // disk; the state tool checks them and the open ask before it writes.
   | { kind: "record-unit-completion"; stage: string; unit: string }
-  // Starts one Unit's step of a solo unit-major walk again: a new attempt for
-  // that Unit and stage only, the record a Unit checkpoint's Request Changes
-  // writes. Every other Unit keeps its finished work.
-  | { kind: "reopen-unit"; stage: string; unit: string }
+  // Starts one Unit's step again: a new attempt for that Unit and stage only,
+  // the record a Unit checkpoint's Request Changes writes. Every other Unit
+  // keeps its finished work. `via: "redo"` starts it over from scratch, its
+  // documents not offered for keeping (`jump reopen --via redo`): for a step
+  // whose questions were never asked, keeping them cannot clear the refusal.
+  | { kind: "reopen-unit"; stage: string; unit: string; via?: "redo" }
   // Sets this work's reviews to advisory, so the reviewer's open findings go to
   // the approval gate for the person instead of another review pass.
   | { kind: "review-advisory" };
@@ -86,7 +90,8 @@ export function isGuardRecoveryOperation(value: unknown): value is GuardRecovery
   }
   if (operation.kind === "review-advisory") return Object.keys(operation).length === 1;
   if (operation.kind === "record-unit-completion" || operation.kind === "reopen-unit") {
-    return Object.keys(operation).length === 3 &&
+    const via = operation.kind === "reopen-unit" && "via" in operation;
+    return Object.keys(operation).length === (via ? 4 : 3) && (!via || operation.via === "redo") &&
       identifier(operation.stage) && identifier(operation.unit);
   }
   return false;
@@ -123,7 +128,10 @@ export function guardOperationInvocation(operation: GuardRecoveryOperation): Gua
     case "reopen-unit":
       return {
         route: "jump",
-        args: ["reopen", "--target", operation.stage, "--units", operation.unit],
+        args: [
+          "reopen", "--target", operation.stage, "--units", operation.unit,
+          ...(operation.via ? ["--via", operation.via] : []),
+        ],
       };
     case "review-advisory":
       return {
@@ -162,7 +170,7 @@ export function renderEngineInvocation(
   if (!/^\.[A-Za-z0-9_.-]+$/.test(harness)) throw new Error("Invalid recovery harness directory");
   const prefix = mode === "native"
     ? `aidlc engine ${quoteArgument(invocation.route, shell)}`
-    : `bun ${quoteArgument(`${harness}/tools/aidlc-${invocation.route}.ts`, shell)}`;
+    : `${bunLaunchFor(harness)} ${quoteArgument(`${harness}/tools/aidlc-${invocation.route}.ts`, shell)}`;
   return `${prefix} ${invocation.args.map((arg) => quoteArgument(arg, shell)).join(" ")}`;
 }
 
@@ -175,13 +183,16 @@ export function guardOperationMatchesCommand(
 ): boolean {
   if (!isGuardRecoveryOperation(operation)) return false;
   // The tool stem is not pinned here: the exact comparison below renders the
-  // operation's own source tool, so any other stem fails equality.
-  const source = /^bun (\.[A-Za-z0-9_.-]+)\/tools\/aidlc-[A-Za-z0-9_-]+\.ts /.exec(command);
+  // operation's own source tool, so any other stem fails equality. A copy
+  // launch's two Bun options compare as the launch without them, so a remedy
+  // an older engine printed still matches.
+  const plain = withoutBunLaunchOptions(command);
+  const source = /^bun (\.[A-Za-z0-9_.-]+)\/tools\/aidlc-[A-Za-z0-9_-]+\.ts /.exec(plain);
   for (const shell of ["posix", "powershell"] as const) {
     if (command === renderGuardOperation(operation, { mode: "native", shell })) return true;
-    if (source && command === renderGuardOperation(operation, {
+    if (source && plain === withoutBunLaunchOptions(renderGuardOperation(operation, {
       mode: "source", harnessDir: source[1], shell,
-    })) return true;
+    }))) return true;
   }
   return false;
 }
@@ -225,9 +236,11 @@ export function sameGuardOperation(left: unknown, right: unknown): boolean {
     case "lower-fence":
       return left.fence === (right as typeof left).fence;
     case "record-unit-completion":
-    case "reopen-unit":
       return left.stage === (right as typeof left).stage &&
         left.unit === (right as typeof left).unit;
+    case "reopen-unit":
+      return left.stage === (right as typeof left).stage &&
+        left.unit === (right as typeof left).unit && left.via === (right as typeof left).via;
     case "review-advisory":
       return true;
   }
@@ -258,7 +271,7 @@ export function parseGuardRestartContinuationCommand(
   command: string,
   options: { harnessDir?: string } = {},
 ): GuardRestartContinuation | null {
-  const [executable, ...words] = command.split(" ");
+  const [executable, ...words] = withoutBunLaunchOptions(command).split(" ");
   let args: string[];
   if ((executable === "aidlc" || executable === "aidlc.exe") &&
     words[0] === "engine" && words[1] === "jump") {

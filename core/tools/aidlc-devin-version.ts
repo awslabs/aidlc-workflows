@@ -192,6 +192,7 @@ export type ModelsListExecFn = (
 export const defaultModelsListExec: ModelsListExecFn = (binary: string) => {
   try {
     const r = Bun.spawnSync([binary, "models", "list"], {
+      env: process.env,
       stdout: "pipe",
       stderr: "pipe",
       timeout: 15_000,
@@ -241,6 +242,7 @@ export function parseDevinModelsList(stdout: string): Set<string> {
 export const defaultExec: ExecFn = (binary: string) => {
   try {
     const r = Bun.spawnSync([binary, "--version"], {
+      env: process.env,
       stdout: "pipe",
       stderr: "pipe",
       timeout: 10_000,

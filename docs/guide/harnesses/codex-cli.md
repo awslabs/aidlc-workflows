@@ -125,6 +125,12 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+A project whose step 2 ran on AI-DLC 2.11.1 or later skips step 1: to move it to
+a newer release, set `RUNTIME_ROOT` to that release's extracted `runtime/` and
+run step 2. Running step 1 again replaces the plugin choices and setup answers
+the project recorded, and the setup asks its questions again. Any other copied
+project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
+
 1. Copy the distribution into your project (which must be a **git
    repository** — Codex only discovers a project `.codex/hooks.json` inside
    one):
@@ -177,7 +183,8 @@ then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
    ```
 
    It adds AI-DLC's lines to your `AGENTS.md` and `.gitignore`, after
-   everything already there (or creates them), before your first workflow:
+   everything already there, and to the top of your `.gitattributes` (or
+   creates them), before your first workflow:
    the per-clone audit shards under each intent's `audit/` are committed
    deliberately (each clone writes its own `<host>-<clone>.md`, so concurrent
    appends never git-conflict), while per-user cursors and machine-local
@@ -301,6 +308,13 @@ implicit skill matching so 37 runner descriptions don't pollute the index).
   is. To keep it closed in this project, set `network_access = false` there;
   a refresh keeps the value you set. For one session only, start Codex with
   `codex -c sandbox_workspace_write.network_access=false`.
+- **Repos beside the workspace**: `workspace-write` lets Codex write only
+  inside the folder you start it in. When a Unit you take changes repos that
+  `repos.json` (or your `repos.local.json`) puts outside the workspace, the
+  take says Codex's own step once: start Codex in the workspace with
+  `codex --add-dir ../checkout-api --add-dir ../billing` (one `--add-dir`
+  for each folder; checked against Codex CLI 0.166.0's `--help`). AI-DLC
+  writes no sandbox setting for it; you choose which folders Codex may write.
 - **Swarm floor = developer subagents**: one `aidlc-developer-agent`
   subagent per emitted Construction Unit, side by side, each working in the
   isolated worktree for that Unit's Bolt, with the same deterministic

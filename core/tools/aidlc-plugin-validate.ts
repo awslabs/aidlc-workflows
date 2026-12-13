@@ -35,7 +35,9 @@ import {
   type ValidationContext,
   validateStageFrontmatter,
 } from "./aidlc-stage-schema.ts";
+import { differentArtifactFilename, isMarkerArtifact, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabulary.ts";
 import { resolveHarnessPath } from "./aidlc-runtime-paths.ts";
+import { parseH2Headings } from "./aidlc-sensor-required-sections.ts";
 import { CORE_COMMAND_WORDS, PLUGIN_COMMAND_NAME_RE, PLUGIN_COMMAND_SCRIPT_RE } from "./aidlc-command.ts";
 
 export type PluginValidationRule =
@@ -87,7 +89,8 @@ export type PluginValidationRule =
   | "memory-level"
   | "memory-lock"
   | "memory-setting"
-  | "memory-file";
+  | "memory-file"
+  | "memory-template";
 
 export interface PluginValidationFinding {
   file: string;
@@ -426,17 +429,19 @@ function validDependencyRange(range: string): boolean {
 }
 
 // What a plugin builds on: core and at most one base plugin, which builds on
-// core alone. The one owner of that rule: validate reports what this returns,
-// and plugin sync holds a plugin on it.
+// core alone, plus any version ranges on `core`, each an engine compatibility
+// requirement. The one owner of those rules: validate reports what this
+// returns, and plugin sync holds a plugin on it.
 export function readPluginBase(
   entries: unknown,
   self?: string,
-): { base: PluginDependency | null } | { problem: PluginBaseProblem } {
-  if (entries === undefined) return { base: null };
+): { base: PluginDependency | null; coreRanges: string[] } | { problem: PluginBaseProblem } {
+  if (entries === undefined) return { base: null, coreRanges: [] };
   if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== "string" || entry.trim() === "")) {
     return { problem: { kind: "shape" } };
   }
   const bases: PluginDependency[] = [];
+  const coreRanges: string[] = [];
   for (const entry of entries as string[]) {
     const text = entry.trim();
     const at = text.indexOf("@");
@@ -450,9 +455,10 @@ export function readPluginBase(
     }
     if (name === self) return { problem: { kind: "entry", reason: `"${entry}" names this plugin itself` } };
     if (name !== "core") bases.push({ name, range });
+    else if (range !== null) coreRanges.push(range);
   }
   if (bases.length > 1) return { problem: { kind: "bases", names: bases.map((base) => base.name) } };
-  return { base: bases[0] ?? null };
+  return { base: bases[0] ?? null, coreRanges };
 }
 
 export function validatePluginName(
@@ -912,6 +918,19 @@ function validateManifest(
         ? "A plugin builds on core and at most one base plugin; keep one."
         : 'Use entries such as "core" or "other-plugin@^1.2.0".',
     );
+  } else {
+    // A core range is met by release versions, a preview build counting as the
+    // stable release it was built after; a range that names a preview version
+    // compares that way too, so one that only a preview could meet never is.
+    for (const range of read.coreRanges.filter((each) => /[\dxX*]-/.test(each))) {
+      addWarning(
+        findings,
+        displayFile,
+        "manifest-shape",
+        `manifest dependencies: "core@${range}" names a preview version, but a core range is met by release versions (a preview build counts as the stable release it was built after), so a range only a preview could meet holds the plugin everywhere`,
+        'Use release versions in a core range, such as "core@>=2.11.4".',
+      );
+    }
   }
 
   if (!isPlainRecord(manifest.aidlc)) {
@@ -987,6 +1006,87 @@ function validateManifest(
 // refused.
 const RULE_PHASE_FILES = ["ideation", "inception", "construction", "operation"].map((phase) => `phases/${phase}.md`);
 
+// The documents core stages write, by file name, with the stage's name, read
+// from the stage files beside this tool. Best-effort: a build with no stage
+// files beside it warns about none, and sync still says it where it lands.
+function coreDocumentStages(): Map<string, string> {
+  const out = new Map<string, string>();
+  const dir = join(import.meta.dir, "..", "aidlc-common", "stages");
+  if (!existsSync(dir)) return out;
+  for (const file of walkPluginFiles(dir).filter((path) => path.endsWith(".md")).sort()) {
+    try {
+      const text = readFileSync(file, "utf-8");
+      const fm = frontmatterBlock(text);
+      if (fm === null) continue;
+      const name = /^# (.+)$/m.exec(text)?.[1]?.trim() ?? basename(file, ".md");
+      for (const artifact of listField(fm, "produces")) {
+        const written = differentArtifactFilename(artifact) ?? `${artifact}.md`;
+        if (written.endsWith(".md") && !out.has(written)) out.set(written, name);
+      }
+    } catch {
+      // A stage file that does not read names no document.
+    }
+  }
+  return out;
+}
+
+// A template's `##` headings are the sections the required-sections sensor
+// requires of the artifact at the gate, and the skeleton the agent fills.
+function validateMemoryTemplate(memory: string, rel: string, display: string, findings: MutableFindings): void {
+  const parts = rel.split("/");
+  if (parts.length !== 2 || !TEMPLATE_FILE_NAME.test(parts[1])) {
+    addError(
+      findings,
+      display,
+      "memory-template",
+      "a plugin's templates are memory/templates/<artifact>.md: one flat file per artifact, lowercase letters, digits and dashes",
+      "Name the file after the output file whose shape it requires (an artifact's <name>.md), directly under memory/templates/.",
+    );
+    return;
+  }
+  const stem = rel.slice("templates/".length, -".md".length);
+  if (isMarkerArtifact(stem)) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      "questions and timestamp markers are never shape-checked, so this template is ignored at the gate",
+      "Ship templates only for the prose artifacts a stage produces.",
+    );
+    return;
+  }
+  if (parseH2Headings(readFileSync(join(memory, rel), "utf-8")).length === 0) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      "the template has no `##` headings, so it requires no section at the gate",
+      "Add the `##` headings the artifact must carry; the required-sections sensor checks exactly those.",
+    );
+  }
+  const written = differentArtifactFilename(stem);
+  if (written !== null) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      `the ${stem} artifact is written to ${written}, and a template is found by the file it writes, so this one is never used`,
+      `Name it memory/templates/${written}.`,
+    );
+    return;
+  }
+  const coreStage = coreDocumentStages().get(`${stem}.md`);
+  if (coreStage !== undefined) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      `${stem}.md is the ${coreStage} stage's own document: this template sets its whole shape in every space (the agent fills it as the skeleton, in place of the stage's own layout)`,
+      "Keep every section that stage needs in the template, or ship templates only for documents your plugin's own stages produce.",
+    );
+  }
+}
+
 function validateMemory(root: string, findings: MutableFindings): void {
   const memory = join(root, "memory");
   if (!existsSync(memory)) return;
@@ -1013,13 +1113,33 @@ function validateMemory(root: string, findings: MutableFindings): void {
   const fieldNames = [...new Set([...SETTING_FIELDS.values()].flat())];
   for (const rel of files) {
     const display = `memory/${rel}`;
+    if (rel.startsWith("templates/")) {
+      // A file the OS or an editor leaves (.DS_Store, .gitkeep) is skipped as
+      // sync skips it; any other non-Markdown file is named, since sync does
+      // not place it.
+      const name = rel.slice(rel.lastIndexOf("/") + 1);
+      if (!name.endsWith(".md")) {
+        if (!name.startsWith(".")) {
+          addWarning(
+            findings,
+            display,
+            "memory-template",
+            "only memory/templates/<artifact>.md files are templates, so sync does not place this file",
+            "Remove it, or rename it to the .md file of the artifact whose shape it sets.",
+          );
+        }
+        continue;
+      }
+      validateMemoryTemplate(memory, rel, display, findings);
+      continue;
+    }
     if (rel !== "rules.md" && !RULE_PHASE_FILES.includes(rel)) {
       addWarning(
         findings,
         display,
         "memory-file",
-        "a plugin's rules are memory/rules.md and memory/phases/<ideation|inception|construction|operation>.md; this file is not read",
-        "Move its rules into memory/rules.md or the phase file they belong to.",
+        "a plugin's rules are memory/rules.md, memory/phases/<ideation|inception|construction|operation>.md and memory/templates/<artifact>.md; this file is not read",
+        "Move its rules into memory/rules.md, the phase file they belong to, or memory/templates/.",
       );
       continue;
     }

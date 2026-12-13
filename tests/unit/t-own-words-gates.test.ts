@@ -23,7 +23,7 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   AIDLC_SRC,
@@ -152,6 +152,41 @@ function picks(proj: string, label: string, options = ["Approve", "Request Chang
   });
   expect(result.status, result.stderr).toBe(0);
 }
+
+// Claude Code's PostToolUse for its question box in the whole shape the host
+// hands it (the box's questions and annotations beside its answers); returns
+// what the hook hands the agent.
+function claudeBox(proj: string, answers: Record<string, string>, extra: Record<string, unknown> = {}): string {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    CLAUDE_PROJECT_DIR: proj,
+    AIDLC_PROJECT_DIR: proj,
+    AIDLC_UNATTENDED: "0",
+    AIDLC_SESSION_OVERRIDE: SESSION,
+  };
+  delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+  const questions = [{
+    question: "Approve this stage?", header: "Approval", multiSelect: false,
+    options: [{ label: "Approve", description: "" }, { label: "Request Changes", description: "" }],
+  }];
+  const result = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+    cwd: proj,
+    input: JSON.stringify({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", session_id: SESSION,
+      tool_input: { questions }, tool_response: { questions, answers, annotations: {}, ...extra },
+    }),
+    env,
+    encoding: "utf-8",
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
+}
+
+const keptMessages = (proj: string): string[] => {
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "messages");
+  return existsSync(dir) ? readdirSync(dir) : [];
+};
 
 describe("an exact pick is syntax, and only syntax", () => {
   const PLAN = ["Approve Plan", "Request Changes", "I'll edit the files"];
@@ -418,6 +453,36 @@ describe("the stage gate records the choice the agent read, with the person's wo
     const approved = events(proj, "GATE_APPROVED");
     expect(approved).toHaveLength(1);
     expect(auditBlockField(approved[0].block, "Person Reply")).toBe("Request Changes");
+  });
+
+  // With Claude Code's question auto-continue timeout on, a box the person left
+  // unanswered closes by itself and the agent is told to go on by its own
+  // judgment. Nobody answered it, so it is no reply of theirs to approve on.
+  test("a Claude Code box that ran out answers nothing: the approval waits for the person's own reply", () => {
+    const turns = events(proj, "HUMAN_TURN").length;
+    const kept = keptMessages(proj).length;
+    const handed = claudeBox(proj, {}, { afkTimeoutMs: 60000 });
+    expect(events(proj, "QUESTION_UNANSWERED")).toHaveLength(1);
+    expect(events(proj, "HUMAN_TURN")).toHaveLength(turns);
+    expect(keptMessages(proj)).toHaveLength(kept);
+    expect(handed).toContain("The question box closed with no answer, so nothing was answered or recorded.");
+    expect(handed).toContain("1. Approve");
+    stillOpen(() => report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]));
+    expect(events(proj, "GATE_APPROVED")).toHaveLength(0);
+    says(proj, "Approve");
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    const approved = events(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0].block, "Person Reply")).toBe("Approve");
+  });
+
+  test("a Claude Code box answered in its whole shape is the person's pick", () => {
+    claudeBox(proj, { "Approve this stage?": "Approve" });
+    expect(events(proj, "QUESTION_UNANSWERED")).toHaveLength(0);
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    expect(auditBlockField(events(proj, "GATE_APPROVED")[0].block, "Person Reply")).toBe("Approve");
   });
 
   test("an Approve picked in some other picker is not the gate's pick", () => {

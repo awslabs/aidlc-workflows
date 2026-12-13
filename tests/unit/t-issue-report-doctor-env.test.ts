@@ -1,6 +1,8 @@
-// On a native install the skill's scripts run as `BUN_BE_BUN=1 aidlc <script>`.
-// The doctor run they start must not inherit that switch, or the nested
-// `aidlc doctor` starts Bun instead of AI-DLC and the doctor findings are lost.
+// An earlier release's skill text, kept in a project until `aidlc config` runs
+// there, runs the scripts on a native install as `BUN_BE_BUN=1 aidlc <script>`
+// (the tool-call guard refuses it in a chat). The doctor run they start must not
+// inherit that switch, or the nested `aidlc doctor` starts Bun instead of AI-DLC
+// and the doctor findings are lost.
 // Also which harness tree doctor checks, and which tree's tools the skill takes
 // AI-DLC's own Kiro policy reader from.
 
@@ -8,9 +10,29 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctorEnv, importKiroPolicyReader, ownTree } from "../../core/skills/aidlc-issue-report/scripts/lib-project.ts";
+import { doctorEnv, findProjectRoot, importKiroPolicyReader, ownTree, readTrees } from "../../core/skills/aidlc-issue-report/scripts/lib-project.ts";
 
 const AIDLC_EXE = "/home/u/.local/share/aidlc/versions/2.11.2/aidlc";
+
+test("the issue report finds a Devin-only project and reads both hook registration forms", () => {
+  const project = mkdtempSync(join(tmpdir(), "issue-report-devin-"));
+  try {
+    const root = join(project, ".devin");
+    const data = join(root, "tools", "data");
+    mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "harness.json"), JSON.stringify({ name: "devin" }));
+    expect(findProjectRoot(data)).toBe(project);
+    for (const [channel, command] of [
+      ["copy", 'bun "$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts" session-start'],
+      ["native", "aidlc engine adapter devin session-start"],
+    ]) {
+      writeFileSync(join(root, "hooks.v1.json"), JSON.stringify({ SessionStart: [{ hooks: [{ command }] }] }));
+      expect(readTrees(project)).toEqual([expect.objectContaining({ dir: ".devin", row: "devin", channel })]);
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
 
 test("a native aidlc doctor does not inherit BUN_BE_BUN", () => {
   const env = doctorEnv(["/home/u/.local/bin/aidlc"], AIDLC_EXE, { BUN_BE_BUN: "1", PATH: "/usr/bin" });
@@ -68,6 +90,29 @@ test("doctor checks the harness tree the skill runs from; elsewhere, the first",
   expect(at(".github/skills/aidlc-issue-report/scripts")).toBe(".aidlc");
   expect(ownTree(trees, "/p", "/home/u/skills/aidlc-issue-report/scripts")?.dir).toBe(".claude");
   expect(at(".cursor/skills/aidlc-issue-report/scripts")).toBe(".claude");
+});
+
+// The engine runs the scripts from the copy packaged beside its program, outside the project, so the script's folder
+// names no tree there: the harness the engine runs on (AIDLC_HARNESS_DIR, which it sets for the step) does, then the
+// first tree. A script inside the project still names its own tree first.
+test("run from outside the project, doctor checks the harness the engine runs on, else the first", () => {
+  const trees = [{ dir: ".claude" }, { dir: ".kiro" }];
+  const outside = "/opt/aidlc/versions/2.11.5/runtime/kiro/.kiro/skills/aidlc-issue-report/scripts";
+  const before = process.env.AIDLC_HARNESS_DIR;
+  try {
+    process.env.AIDLC_HARNESS_DIR = ".kiro";
+    const own = ownTree(trees, "/p", outside);
+    expect(own?.dir).toBe(".kiro");
+    expect(doctorEnv(["/home/u/.local/bin/aidlc"], AIDLC_EXE, process.env, own?.dir).AIDLC_HARNESS_DIR).toBe(".kiro");
+    expect(ownTree(trees, "/p", "/p/.claude/skills/aidlc-issue-report/scripts")?.dir).toBe(".claude");
+    process.env.AIDLC_HARNESS_DIR = ".codex";
+    expect(ownTree(trees, "/p", outside)?.dir).toBe(".claude");
+    delete process.env.AIDLC_HARNESS_DIR;
+    expect(ownTree(trees, "/p", outside)?.dir).toBe(".claude");
+  } finally {
+    if (before === undefined) delete process.env.AIDLC_HARNESS_DIR;
+    else process.env.AIDLC_HARNESS_DIR = before;
+  }
 });
 
 test("Kiro CLI's policy reader comes from the harness tree the skill runs from, else from another tree that has it", async () => {

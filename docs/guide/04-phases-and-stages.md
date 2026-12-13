@@ -262,9 +262,12 @@ Generation before the next. Runtime order follows `unit-of-work-dependency.md`;
 `bolt-plan.md` records delivery grouping and rationale without replacing that DAG.
 
 With skeleton-on, the first DAG Unit is the smallest working integrated slice.
-Its code must run through a real end-to-end check, and you approve the verified
-skeleton before later Units begin. This happens even if you explicitly choose
-stage-major order. A first design-stage review alone is not a working skeleton.
+Its code must run through a real end-to-end check, and you approve the skeleton
+before later Units begin. This happens even if you explicitly choose
+stage-major order. When the check runs to its end and does not pass, you can still
+[approve the skeleton as it is](12-cli-commands.md#aidlc-engine-bolt-checkpoint-verify-and-approve-a-completed-unit),
+unless your team has locked Guard Policy to strict. A first design-stage review
+alone is not a working skeleton.
 
 The check is the intent's recorded, human-authorized `Construction Verification
 Command`, reused for every Unit/batch checkpoint. Delivery Planning proposes it
@@ -400,7 +403,7 @@ Failures always stop Construction, even in autonomous mode. The Build-and-Test l
 **Key behaviors:**
 
 - Eligible new source-producing solo Unit workflows default to unit-major and serial execution. Legacy, design-only, no-Unit, and team-owned workflows retain their existing paths.
-- The real skeleton is the first complete integrated Unit, verified and human-approved before later Units; a legacy first-stage gate is only a stage review.
+- The real skeleton is the first complete integrated Unit; its checkpoint runs the check and needs your approval before later Units, which you can give over a check that ran to its end and did not pass unless your team has locked Guard Policy to strict; a legacy first-stage gate is only a stage review.
 - Ordinary completion follows the recorded autonomy policy. `completion_only` stage directives settle existing approvals without repeating bodies, reviewers, or human completion questions.
 - An autonomy answer does not choose swarm or change iteration order. Explicit stage-major/swarm selection supports guided or automatic batch checkpoints.
 - While Plan Approval is on for the work, each Unit's plan is approved; grouping its presentation never removes individual approval receipts. Enabled summary confirmation, verification command selection, and failures still require the human.

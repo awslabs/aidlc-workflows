@@ -163,12 +163,15 @@ const manifest: HarnessManifest = {
           // The variant shipped before the block ignored aidlc/.aidlc-request-text/
           // (a request the engine has not read yet).
           "sha256:99b4560aa1bd95f26077eb69a0c6c2a40f81146a212e70d876c27bb84f2b1789",
-          // The variant shipped before the block ignored a Bolt worktree's metadata
+          // The variant shipped before the block ignored repos.local.json (one
+          // person's own repo paths) or a Bolt worktree's metadata
           // (.aidlc/worktree-meta.json, .aidlc/base-source-listing.tsv).
           "sha256:6df8b41c1c9011d8b6d386d389f96bbfa27812386f434103c260bf58641d6b5d",
           // The variant shipped before the block ignored aidlc/.aidlc-forwarding-latch
           // (the name earlier releases wrote the hook's forwarding latch under).
           "sha256:91f5070ac1b7f2effcf608447a67261ab00dd92495385bf2277b53ca1723c6f0",
+          // The variant 2.11.4 shipped, before the block ignored repos.local.json.
+          "sha256:d0d2e38fbc662a86e2c8e3047ace37df838b9652710c6d6ae01232c8a6180422",
         ],
       },
     },
@@ -201,9 +204,15 @@ const manifest: HarnessManifest = {
           "sha256:6de1298dfa4c2b6916f66d372b844faf23481c8f258eedd595c1423dab8e106d",
           // Recognize the neutral root shipped with the Devin integration.
           "sha256:5eea099e95b5cb984486a7270e1f54deb8a0cc76ca0f2bd08ece6169469b8204",
-          // The variant whose Documentation section named this repository's docs/ folder.
+          // The variant 2.11.3 shipped, whose Documentation section named this
+          // repository's docs/ folder, before AI-DLC's own files moved into aidlc/.aidlc-engine/.
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
+          // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/.
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
+          // The root shipped by the Devin fork before the 2.12 merge.
+          "sha256:689ca09d4083028df685e6ca4cb191a0d85497a6acf46b90b89f5d0818706e01",
+          // The root shipped by upstream 2.12.
+          "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
         ],
       },
     },

@@ -219,10 +219,6 @@ Review outcome: Concerns remain for your decision.
 > R-03 Required action: Human should confirm at the gate that a single integration-adoption
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
-Decision options:
-- Approve - continue.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
-
 Approve accepts the open review findings R-01 (...), R-02 (...) and R-03 (The table carries a
 single, binary success metric ("at least one real...) as risk; you can also approve and ask for
 one to be fixed, or reject one as not applying, saying why.
@@ -292,7 +288,10 @@ During Delivery Planning, the conductor proposes a real project check, such as
 completed Unit?** with the actual command and **Approve** / **Request Changes**.
 Your approval is recorded before the intent's `Construction Verification Command`
 is set. That same command is reused at every Unit/batch checkpoint; changing it
-requires another recorded human approval. If a greenfield project has no runnable
+requires another recorded human approval. In another copy of the project (a
+teammate's, yours on another computer, or another checkout of it), AI-DLC shows
+you the command and asks once before running it there, because it would run on
+that computer; you can approve it or propose another. If a greenfield project has no runnable
 check yet, you may defer selection; the first checkpoint asks before running any
 verification (on Kiro IDE and Kiro CLI v3, a side-by-side build asks once its plans
 are approved, before its workers start). The conductor never invents or auto-approves a command.
@@ -325,7 +324,11 @@ copy to put back. Built Unit by Unit, each Unit's approval names what that
 Unit changed and puts it back as that Unit found it. AI-DLC's own files, as its
 setup or a later `aidlc config` wrote them, are not among them, and neither is AI-DLC's marked part of a file
 it shares with you, such as AGENTS.md or `.gitignore`, when git holds your copy
-of it: your part of that file still is.
+of it: your part of that file still is. After a `git pull`, the files a
+teammate's commit brought, as your branch's remote branch holds them, are not
+among them either (in a submodule, once `git submodule update` checks out the
+commit that branch records for it), and neither is a change the build made once
+it is pushed to that branch; one only on your machine still is.
 
 If no autonomy choice is already recorded, the workflow then asks how to continue building the remaining work: **Continue automatically** or **Review each checkpoint**.
 

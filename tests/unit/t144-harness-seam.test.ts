@@ -73,8 +73,12 @@ const LIB_SIBLINGS = [
   "aidlc-guard-switch.ts",
   "aidlc-guard-operation.ts",
   "aidlc-reply-reader.ts",
+  "aidlc-answer-mode.ts",
   "aidlc-stage-schema.ts",
   "aidlc-version.ts",
+  "aidlc-workspace-manifest.ts",
+  "aidlc-unit-teams.ts",
+  "aidlc-workspace-repos.ts",
 ] as const;
 
 // Materialize a minimal <root>/<harness>/tools/ tree carrying the real lib

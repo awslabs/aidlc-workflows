@@ -355,6 +355,20 @@ prompt or pass `--download`. It creates the selected harness
 tree, the `aidlc/` workspace shell, root integrations, a projection stamp, and
 an ownership baseline. It does not create a workflow intent.
 
+The workspace's repo list lives in `aidlc/repos.json`, checked in with the
+team's record. A refresh that puts this release's files in moves a `repos.json`
+at the project root that git does not track there, with its contents kept (only
+a file that reads as the repo list; any other `repos.json` stays the project's).
+One git tracks stays at the root, where it is still read, with nothing staged:
+in the next chat after an update, AI-DLC's question to commit its own files also
+offers to move it into `aidlc/` in that commit, and only that yes moves it, so a
+no leaves your index and files as they were. `aidlc config` at a terminal, a
+pinned project, the copy channel and a chat that puts no question (unattended,
+or on no branch) leave it at the root.
+Running config again changes nothing. A refresh to an earlier release's files (a
+pin, `--from`) leaves it at the root, where those releases read it; with a list
+in both places, `aidlc/repos.json` is read.
+
 Every harness runtime is installed, so outside a terminal a first setup or a
 preview names its harness with `--harness <name>`; at a terminal, config uses
 the one harness it detects or asks which one.
@@ -552,7 +566,7 @@ aidlc config models --agent architect --effort xhigh --model provider/raw-id --p
 aidlc config models --check
 aidlc config models --reset --project --yes
 aidlc config models --keep --yes
-aidlc config models --session-model claude-opus-4.8   # Kiro CLI: your personal session model
+aidlc config models --session-model claude-opus-5.5   # Kiro CLI: your personal session model
 ```
 
 A change ends with what changed, its undo command and who picks it up (plus
@@ -621,8 +635,8 @@ medium, `thorough` xhigh, or the model's next level down
 
 On upgrade, an install that recorded `preset: balanced` or `preset: minimal`
 picks up these efforts the next time its projections are regenerated. After
-`aidlc update`, run `aidlc config --yes` in each project to reapply the
-recorded policy (open work carries on), or explicitly select it with
+`aidlc update`, each project reapplies the recorded policy the next time it is
+opened (open work carries on), or explicitly select it with
 `aidlc config models --preset balanced --project --yes` (substitute `minimal`
 as needed). Update changes only the machine runtime; doctor and
 `aidlc config models --check` report issues without applying changes. Installs
@@ -667,7 +681,7 @@ scopes continue to own stage criticality.
 ### Choosing a Model and Effort
 
 AI-DLC works best with a capable reasoning model; the recommended model is
-Claude Opus 4.8. Where you set the model and effort depends on the harness:
+Claude Opus 5.5. Where you set the model and effort depends on the harness:
 
 - **GitHub Copilot, Cursor, and Kiro IDE:** in the host, for the whole session.
   Every agent uses the model and effort of the chat you run `/aidlc` in, and
@@ -1152,6 +1166,13 @@ computer's, a refresh that would bring in this computer's older release files
 changes nothing and names the step instead: the update to that release, or the
 pin, which takes the project down to this computer's release.
 
+In that project, when the agent hands AI-DLC a request this computer's release
+does not know, on its own with none of your words, a native install asks once
+whether to update AI-DLC and carry on (`This project was set up with a newer
+AI-DLC, <its release>, and this computer has <yours>. Want me to update AI-DLC
+now and carry on?`), and a package manager's install says its own one step;
+everything else there runs as before.
+
 When the new release does a stage you already finished differently and nothing
 of yours changed, your work stands and nothing asks you to redo it. If the stage
 now needs a document it did not need before, your next step says so once, for
@@ -1198,15 +1219,16 @@ Refresh preserves:
   time it starts on its 3.0 engine. When the release changes what such a file
   allows (it drops an allow entry or adds a deny entry the file Kiro upgraded
   from had), the refresh puts the release's version back by itself, provided
-  Kiro upgrades it again by itself at its next 3.0 start (its auto-upgrade is
-  on: `chat.enableAutoAgentUpgrade` is true in your own Kiro settings, as
-  **Enable auto-upgrade** at Kiro's first 3.0 start saves it), that file is
-  the one AI-DLC wrote there, and nobody changed Kiro's copy since Kiro wrote it
-  (the `kiroUpgrade` stamp Kiro writes into the file still matches it; for a
-  copy Kiro did not stamp, every field but `tools`, `hooks` and `permissions`
-  is still the file's own); otherwise it keeps Kiro's copy and says, in one line,
-  that the file still allows what an older release allowed and that `--force`
-  takes the release's version. When the release no longer ships such a file,
+  `chat.enableAutoAgentUpgrade` is not `false` in your own Kiro settings (from
+  Kiro CLI 2.37 Kiro then upgrades it again by itself at its next 3.0 start; an
+  older Kiro CLI asks first), that file is the one AI-DLC wrote there, and
+  nobody changed Kiro's copy since Kiro wrote it (the `kiroUpgrade` stamp Kiro
+  writes into the file still matches it; a copy Kiro did not stamp goes back
+  only when the setting is `true` and every field but `tools`, `hooks` and
+  `permissions` is still the file's own); otherwise it keeps Kiro's copy and
+  says, in one line, that the file still allows what an older release allowed
+  and that `--force` takes the release's version. When the release no longer
+  ships such a file,
   the file Kiro upgraded from is the one AI-DLC wrote there and its stamp still
   matches, the refresh removes it like any file the release no longer ships,
   keeps Kiro's backups of it, and says so in one line
@@ -1302,6 +1324,7 @@ the entries AI-DLC wrote.
 | Surface | Harnesses | Policy |
 |---------|-----------|--------|
 | `.gitignore` | All | Own one marked AI-DLC block containing the union of installed harnesses' shipped entries; preserve every byte outside it |
+| `.gitattributes` | Claude, Codex, Cursor, OpenCode, Copilot | One marked block that marks the documents under `aidlc/spaces/*/intents/` as generated for GitHub pull requests and GitLab merge requests, and not the audit trail (each `audit/` folder there), the list of work (`intents.json`, and a build's own `aidlc-intent.json`) or each piece of work's `aidlc-state.md`, so reviews show those in full; shared (`shared: "union"`); placed first in a file the project already has, so the team's own lines after it win, and every byte outside it preserved; a file config cannot merge into (not a regular file, not UTF-8, broken markers, an edited block) is left as it is without stopping config, and `--force` does what it does for any other file |
 | `.mcp.json` / `mcpServers` | Claude | Add or remove only consented, baseline-owned entries; preserve user keys and overrides |
 | `.kiro/settings/mcp.json` / `mcpServers` | Kiro CLI | Per server, as `.mcp.json`: follow the release only for AI-DLC's servers you have not changed; keep the servers you add and a shipped server you turn on; a file the project already had at setup is merged, not refused |
 | `AGENTS.md` | Kiro CLI, Kiro IDE, Codex, Cursor, OpenCode, Copilot | One marked block; harness-neutral and shared (`shared: "identical"`) except Copilot, whose block carries its `@`-imports; preserve project instructions |
@@ -1425,10 +1448,12 @@ is exactly what a release shipped as its own. opencode's entries in
 Known unmarked files and JSON entries from historical shipped projections are
 adopted only when their exact recorded SHA-256 signature matches. Any other
 unmarked content is the team's, whatever it says about AI-DLC: config preserves
-it as a prefix and appends a fresh managed block; no rename or deletion is
+it as a prefix and appends a fresh managed block (in `.gitattributes`, the block
+goes first and the team's content follows it); no rename or deletion is
 needed. A root file that is not valid UTF-8 (`.gitignore`, `AGENTS.md` or any other
 AI-DLC merges into) remains untouched and requires an encoding conversion before
-config can merge it safely.
+config can merge it safely; a `.gitattributes` that is not is left as it is and
+config goes on.
 
 Inside a Git repository, config also checks whether a user-owned rule hides
 committed workflow records, including during `--dry-run`. A rule such as
@@ -1484,7 +1509,7 @@ step names Kiro CLI first: start `kiro-cli --v3` in this project, then run
 |---------|-----------------------------|
 | `aidlc update` | Install the newest release of the machine's channel with the complete all-harness runtime, then atomically activate. Accepts `--version <version>`, `--channel <stable\|preview>`, `--from <release-dir>`, `--release-base-url <url>`, `--release-api-url <url>`, `--ca-bundle <path>`, `--offline`, and `--dry-run`. |
 | `aidlc update --check` | Refresh update metadata for the channel without installing. Returns 5 when the channel has a release newer than the running one, 0 when current (a running release newer than the channel's newest is current), 3 when unavailable/offline, and 1 when checks are disabled. |
-| `aidlc use <version>` | Install the exact stable or preview version when it is not retained, then make it machine-active without changing project files. |
+| `aidlc use <version>` | Install the exact stable or preview version when it is not retained, or put back a retained version's files that are missing or changed, then make it machine-active without changing project files. |
 | `aidlc version` | Print the machine-active release as `aidlc X.Y.Z (runtime X.Y.Z)`. It runs on that release even in a pinned project, and there, run at a terminal, it also names the pin on stderr (`aidlc: this project is pinned to aidlc 2.10.0, which runs its workflow (machine active: 2.9.0)`); redirected or captured, it prints only that line. `--json` adds `pinnedVersion`. The stdout line is the same in every folder, because an update checks the release it activates against it. |
 | `aidlc config --channel [stable\|preview]` | Set the machine release channel, or print it when no value is given. Set from a release of the other channel, it says what the next `aidlc update` does: `aidlc update moves to <version> now` when that channel has a newer release, otherwise that it waits for one and how to go now. |
 | `aidlc config --pin <version>` | Install and validate the exact version when needed, then atomically write `.aidlc-version`, record its machine-local resolved target, and register the project pin without changing the machine-active pointer. |
@@ -1494,7 +1519,8 @@ step names Kiro CLI first: start `kiro-cli --v3` in this project, then run
 
 Human lifecycle output states each completed fact. Update reports the
 old-to-new version check, verified download, atomic switch, retained prior
-version, any pruned unprotected releases, and the project-refresh courtesy.
+version, any pruned unprotected releases, and ends with `Each project catches up
+the next time you open it.`
 A no-op says `You're on the latest version of aidlc (<version>).`; `--dry-run`
 says `Would update aidlc from <old> to <new>.`, or
 `You're on the latest version of aidlc (<version>); nothing to update.` when
@@ -1513,12 +1539,70 @@ which machine state was removed or kept. JSON and quiet messages retain their
 stable machine contracts; update JSON carries `channel` and, on a switch,
 `channelSwitch`.
 
+When the release you install, update to, switch to or pin is already on this
+computer but some of its files there are missing or changed (removed or edited;
+on Linux and macOS, also their permissions changed), the installers, `aidlc update`, `aidlc use`,
+`aidlc config --pin` and `aidlc system versions install` put that release's
+files back from the verified release, in one step that is undone whole if it
+cannot finish, and add one line after the result:
+`Some of AI-DLC <version>'s files on this computer were missing or changed, so
+they were put back.` A changed file there is replaced and a file added inside
+its `runtime` folder goes; a file beside the program that the release does not
+have stays. The JSON result of `aidlc update`, `aidlc use`, `aidlc config --pin`,
+`aidlc system versions install` and the installers' apply step then has
+`repaired: true` and `repairedFiles`, the list of files that were put back, each
+as its path inside that release's folder (for example `aidlc`, `aidlc.exe` on
+Windows, or `runtime/claude/.claude/settings.json`). A file that had been added
+inside the `runtime` folder and was removed is listed the same way. When a whole
+folder of the release, such as `runtime` or `plugins`, was missing, or was put
+back with none of its files different, the list has that folder's name in place
+of the files inside it. A release first installed another way can be put back
+with some of its own records and folders too, so the list can then also have
+`installed-files.json`, `runtime-integrity.json`, `version.json` or `plugins`
+(for example on Linux and macOS, where the installer keeps its files private to
+you and a later `aidlc update` does not). A release whose files are whole is
+left as it is, and nothing new is said.
+
 Update downloads and fully validates a candidate before changing the active
 pointer. Failed updates automatically restore the prior consistent
 installation. A successful update retains the prior active version and every
 registered project pin, then prunes older unprotected versions automatically.
 There is no separate rollback or retained-version management command; to go
 back, see [Go Back to an Earlier Version](#go-back-to-an-earlier-version).
+
+Nobody runs config after an update: each project catches up the next time it is
+opened. A native install's hooks run the machine's release, so the first chat's
+start in a project whose harness files an earlier release wrote runs the refresh
+`aidlc config` does, with no terminal and every recorded answer kept (it asks
+nothing, switches no harness and answers no Kiro question for you). When the refresh changed files git tracks, the first
+reply asks once, with each folder's count, for example "AI-DLC updated its own
+files in this project to 2.12.1: 120 files under .claude changed. Want me to
+commit them on main, as one commit of their own? Nothing is pushed.", with the
+commit message drafted in your repo's style after it (your own words replace
+it). A yes commits only AI-DLC's own files that still hold exactly what it
+wrote, with nothing of yours changed in them since your last commit, and
+the move of a `repos.json` git tracks at the root into `aidlc/` when the question
+named it, through
+your own git (hooks and signing), on your branch. The question names any file it
+leaves out, as it cannot be sure they hold only AI-DLC's changes: they are yours
+to look over and commit. A settings file the refresh merged that held your own
+uncommitted changes is one of them, and the rest is still offered. A no is not
+asked again for that release. Unattended, on no branch, or while a rebase, merge,
+cherry-pick or revert of yours is under way, it says the same line ending
+"AI-DLC did not commit them." instead; on no branch or with an operation under
+way it adds "Say when you want me to commit them.", and a yes once you are on a
+branch and the operation is over makes that commit, leaving out every settings
+file the refresh merged. opencode starts a chat without this
+context, so there the question comes with AI-DLC's next step in that chat, once a
+commit can run, and leaves out every settings file the refresh merged that git
+shows changed; the line comes with the next step too. Nothing is said when
+nothing git tracks changed (in a Unit's build, the move of a `repos.json` git
+tracks at the root is still offered on its own) or the project is not in git. A pinned
+project runs its pinned release and is left as it is. A refresh that cannot
+finish says nothing in the chat and is tried again when the next chat starts;
+`aidlc doctor` shows the project still on the earlier release, and
+`aidlc config` finishes it. A copied project (the copy channel) refreshes when you
+run config from the new release's files.
 
 ## Go Back to an Earlier Version
 
@@ -1540,6 +1624,16 @@ git add .aidlc-version
 The pin switches the project to 2.10.0; the refresh brings its files to that
 release and lists any file 2.10.0 does not ship. `aidlc config --unpin` makes
 the project follow the machine again ([Project Pins and CI](#project-pins-and-ci)).
+
+A release before 2.12 reads the repo list only from `repos.json` at the project
+root. When the list is in `aidlc/repos.json`, `aidlc use` and `aidlc config --pin`
+to such a release say so in one line, with the way to keep the list on it:
+`git mv aidlc/repos.json repos.json` (`mv` for a list git does not track).
+
+If you pin a project to a release that can't carry on work already in it,
+because that work was set up with a newer AI-DLC, the pin still goes through,
+and `aidlc config --pin` tells you so and how to take the pin off again
+(`aidlc config --unpin`).
 
 Releases before 2.8.0 have no native release, so `aidlc use` and
 `aidlc config --pin` cannot select them; they stop with `No published native
@@ -1656,7 +1750,9 @@ on later calls of that chat every check but the hashing, so damage made during a
 session is caught in the next one. `aidlc update`, `aidlc use`,
 `aidlc config --pin` and `aidlc doctor` always check in full. A missing, malformed, tampered, or
 unavailable target fails closed with `aidlc config --pin <version>` remediation, and
-`aidlc doctor` reports the same condition. Machine lifecycle commands use the
+`aidlc doctor` reports the same condition. If the project is pinned to the AI-DLC
+version this computer already runs, there is nothing to set up first: the project
+runs as it is. Machine lifecycle commands use the
 active binary; `doctor`, `config`, and `use` are never trapped behind a broken
 pin. When a teammate commits a pin to a release this machine lacks, a config
 command on the project names it, and `--download` (or a yes at the terminal)
@@ -1876,6 +1972,17 @@ yes, and the file is kept beside it as `aidlc.bak-<time>`.
 | 4 | Integrity or ownership refusal |
 | 5 | Check completed and action is required, such as an available update |
 
+Missing or changed files of a release already on this computer are not, by
+themselves, a reason for exit code 4. When you install, update to, switch to or
+pin that release, the installers, `aidlc update`, `aidlc use`,
+`aidlc config --pin` and `aidlc system versions install` put those files back
+from the release they have just checked and carry on, and each of those `aidlc`
+commands lists what it put back in `repairedFiles` in its JSON result. A
+`--dry-run` puts nothing back. Nothing is put back either when that release
+cannot be checked (it does not verify, or `--offline` is given with no `--from`)
+or Windows will not let the files be replaced: the command then stops and says
+why, with its own exit code.
+
 ## Help and Completions
 
 `aidlc --help` prints exactly the six public commands. Each public command also
@@ -1975,7 +2082,12 @@ run it twice.
 The supported manual-copy payload is the versioned `aidlc-copy-runtime-X.Y.Z.tar.gz`
 release asset. Download one exact release, extract it, and copy the complete
 `runtime/<harness>/` root so the harness tree, `aidlc/` workspace shell, and
-any project-root files the harness needs stay together. The copy runtime leaves
+any project-root files the harness needs stay together. On Kiro, install with the
+guide's manual-copy steps instead:
+[Kiro](harnesses/kiro.md#versioned-manual-copy-alternative) copies
+`runtime/kiro-ide/` and
+[Kiro CLI (V2)](harnesses/kiro.md#kiro-cli-v2-versioned-manual-copy-alternative)
+copies `runtime/kiro/`, and both say how to keep the project's own Kiro settings. The copy runtime leaves
 out files a team's editor owns, such as Copilot's `.vscode/settings.json`, so
 copying never replaces them; the [Copilot guide](harnesses/copilot.md#vs-code-request-cap)
 names the one setting to add yourself. It leaves out your `.gitignore` and
@@ -1988,12 +2100,16 @@ by default; to turn the shipped servers on, run
 `bun .claude/tools/aidlc.ts config project --harness claude --mcp defaults --yes`. It also leaves out the team's memory
 files (`aidlc/spaces/default/memory/team.md`, where Practices Discovery records
 the practices you affirmed, and `project.md`, where your project rules and
-learnings go) and your chosen space (`aidlc/active-space`). Copying a newer
-release, or a second harness, over a project therefore keeps them. In a fresh
+learnings go) and your chosen space (`aidlc/active-space`). Copying a second
+harness into a project therefore keeps them. In a fresh
 copy, AI-DLC creates the two memory files from its bundled copy the first time
 you start work. Use **Bun 1.4.4 or newer**, which includes the Brotli decoder fix
 for CVE-2026-111497; the native `aidlc` executable is not required. Updating
 a copied runtime does not update the Bun installation that runs it.
+When you install AI-DLC by copying, its own hooks and commands start Bun with
+two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`
+(with your tool's folder in place of `.claude`: `.codex`, `.kiro`, `.cursor`,
+`.aidlc` or `.devin`), so your project's `bunfig.toml` and `.env` stay your project's.
 Native installations instead need an AI-DLC release built with the fixed Bun:
 updating a separate Bun installation does not replace the runtime embedded in
 the `aidlc` executable. Markdown analysis (summary confirmation,
@@ -2025,17 +2141,34 @@ cd your-project && bun .claude/tools/aidlc.ts config --from "$RUNTIME_ROOT" --ha
 ```
 
 The last line is the copy's own setup, run once from the extracted runtime: it
-adds AI-DLC's lines to your `.gitignore` and `AGENTS.md` before the first chat
+adds AI-DLC's lines to your `.gitignore`, `.gitattributes` and `AGENTS.md` before the first chat
 and checks the rest of the setup. Without it, AI-DLC adds them when the first
 chat starts, or at the latest when you start work.
+
+To move a copied project to a newer release, run the lines above with the newer
+`tag` and leave out the `cp -R` line; on another harness, the last line names
+that harness's folder and the `--harness` name the project was set up with. That
+line, the project's own setup command, brings the project's AI-DLC files to the
+newer release and keeps what the project recorded: the setup answers, the plugin
+choices and the space's memory files, as a native refresh does. An AI-DLC file
+you changed is named for you to keep or replace. A second copy over the project
+replaces those answers and choices, and any AI-DLC file you changed, without
+saying so.
+
+This needs a project whose setup line ran on 2.11.0 or later; on 2.11.0, run
+the line twice: its own tool does the first run, and the newer release's tool
+finishes it. A project copied from an earlier release, or one whose setup line
+never ran (the line then stops on conflicts with the files AI-DLC copied), runs
+all the lines above, `cp -R` included. That copy turns every plugin back on, so
+turn off again any you had turned off.
 
 Later, a copied project fetches releases itself. When a config command needs
 files the project does not have (a teammate's newer pin, a harness you add,
 or restored files), it asks at a terminal, or accepts `--download` in a
 script, to download that exact `aidlc-copy-runtime-X.Y.Z.tar.gz`, verify its
 `.sha256` and, when `gh` is installed, its release attestation, and finish the
-command. Without network access, the error's `offline:` line names the file
-to fetch elsewhere and pass with `--from`.
+command. Without network access, the error's `To do it by hand` line names the
+file to fetch elsewhere and pass with `--from`.
 
 When a refresh (`config` with `--from` or `--download`) brings in files from a
 newer release than the project's own tool, that release's own config runs the
@@ -2206,7 +2339,8 @@ still holds what AI-DLC wrote; a value your team changed is yours, so keep it:
 |------|--------|
 | `.gitignore` | The lines from `# BEGIN AI-DLC:gitignore` to `# END AI-DLC:gitignore`, and the blank line above them. Several harnesses share this one block. |
 | `AGENTS.md` | The lines from `<!-- BEGIN AI-DLC:agents -->` to `<!-- END AI-DLC:agents -->`, and the blank line above them. |
-| `.claude/settings.json` | `companyAnnouncements`, unless your team set its own. `statusLine` when its command runs `aidlc`. Every hook group whose command runs `aidlc` (`aidlc engine hook ...`, or `bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook ...` in a copied project). The `permissions.allow` entries that name `aidlc`, and `Edit(/**)`, `Task` and `WebSearch` unless you added them. `env` keys that start with `AIDLC_` or `AWS_AIDLC_`, and any provider keys you chose in `aidlc config providers`. |
+| `.gitattributes` | The lines from `# BEGIN AI-DLC:gitattributes` to `# END AI-DLC:gitattributes`, and the blank line below them. Several harnesses share this one block. |
+| `.claude/settings.json` | `companyAnnouncements`, unless your team set its own. `statusLine` when its command runs `aidlc`. Every hook group whose command runs `aidlc` (`aidlc engine hook ...`, or `bun "--config=$CLAUDE_PROJECT_DIR/.claude/tools/aidlc-bunfig.toml" --no-env-file "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook ...` in a copied project, and the same without the two Bun options from an older copy). The `permissions.allow` entries that name `aidlc`, and `Edit(/**)`, `Task` and `WebSearch` unless you added them. `env` keys that start with `AIDLC_` or `AWS_AIDLC_`, and any provider keys you chose in `aidlc config providers`. |
 | `.claude/settings.local.json` | A `statusLine` whose command runs `aidlc`; AI-DLC's status line lands here when it is turned on. Step 1's `--statusline off` takes it out. |
 | `.mcp.json` (Claude Code), `.kiro/settings/mcp.json` (Kiro CLI) | The MCP servers AI-DLC ships (`context7`, `aws-mcp`, `aws-pricing`, `aws-iac`, `aws-serverless`), unless you set one up yourself. Kiro CLI gets them by default, turned off; Claude Code gets them when you turned them on, by answering yes when `aidlc config` asked at a terminal or with `config project --mcp defaults`. |
 | `.codex/config.toml` | `developer_instructions`, `sandbox_mode`, `suppress_unstable_features_warning` and `tool_output_token_limit`; AI-DLC's keys in `[shell_environment_policy]` (`set`, holding `AIDLC_RULES_DIR`), `[sandbox_workspace_write]` (`network_access`), `[agents]` (`max_depth`), `[features]` (`default_mode_request_user_input`), `[tools]` (`experimental_request_user_input`) and `[tui]` (`status_line`); the `#` comments directly above them; and any of those tables left empty. Keep keys you set yourself, also inside those tables. |
@@ -2226,11 +2360,11 @@ held before. Searching each shared file from step 3 for `AI-DLC` and `aidlc`
 should find nothing of AI-DLC's left:
 
 ```bash
-grep -n "AI-DLC\|aidlc" .gitignore AGENTS.md
+grep -n "AI-DLC\|aidlc" .gitignore .gitattributes AGENTS.md
 ```
 
 ```powershell
-Select-String -Path .gitignore, AGENTS.md -Pattern 'AI-DLC|aidlc'
+Select-String -Path .gitignore, .gitattributes, AGENTS.md -Pattern 'AI-DLC|aidlc'
 ```
 
 A project copied from `aidlc-copy-runtime-X.Y.Z.tar.gz` gets the manifest when
@@ -2261,7 +2395,9 @@ New installations record a full per-version `installed-files.json` inventory,
 whose hash is stored in `version.json`. Older installations use their verified
 runtime inventory where available, plus the plugin folders their release
 unpacked beside it, which carry the marker the release build wrote; other files
-without ownership evidence are kept. The plugin catalogue's own record lists
+without ownership evidence are kept. An install whose files are missing or
+changed is uninstalled the same way: what is missing is skipped, and a version
+whose `installed-files.json` cannot be verified is kept whole and listed. The plugin catalogue's own record lists
 the files its last refresh wrote: those go, and anything else you put in that
 folder is kept. A shell completion counts as AI-DLC's when
 it is exactly what an AI-DLC release renders, so the completions an earlier

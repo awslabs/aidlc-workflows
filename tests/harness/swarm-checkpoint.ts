@@ -282,12 +282,15 @@ export function fixtureWithSource(addSource: (code: string) => void, units = ["a
 // records; false for every other fixture.
 let shippedGitignore = false;
 
-export function fixtureWithShippedGitignore(units = ["alpha"]): string {
+// `addSource` as fixtureWithSource takes it.
+export function fixtureWithShippedGitignore(units = ["alpha"], addSource: ((code: string) => void) | null = null, policy = "strict"): string {
   shippedGitignore = true;
+  addSourceBeforeBaseline = addSource;
   try {
-    return fixture(units);
+    return fixture(units, CHECK, false, null, policy);
   } finally {
     shippedGitignore = false;
+    addSourceBeforeBaseline = null;
   }
 }
 

@@ -65,10 +65,13 @@ import {
   promptMovesSelection,
   recordHookDrop,
   runHookHere,
+  sessionsDir,
   takeSessionSelectionNotice,
+  writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
-import { aidlcDispatcherInvocation, aidlcInvocation, knownActiveSpace } from "../tools/aidlc-runtime-paths.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
+import { aidlcDispatcherInvocation, aidlcInvocation, bunLaunchFlags, CURSOR_WITNESS_DIR, knownActiveSpace, workspaceEnginePath } from "../tools/aidlc-runtime-paths.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -159,11 +162,11 @@ export async function run(
       : authorityToken
         ? [
             process.execPath,
-            join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+            ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
             "--internal-aidlc-record-human-turn",
             join(HOOKS_DIR, hookFile),
           ]
-        : [process.execPath, join(HOOKS_DIR, hookFile)];
+        : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
     const r = Bun.spawnSync(command, {
       stdin: Buffer.from(stdinText, "utf-8"),
       stdout: "pipe",
@@ -190,11 +193,11 @@ export async function run(
       : authorityToken
         ? [
             process.execPath,
-            join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+            ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
             "--internal-aidlc-record-human-turn",
             join(HOOKS_DIR, hookFile),
           ]
-        : [process.execPath, join(HOOKS_DIR, hookFile)];
+        : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
     const r = Bun.spawnSync(command, {
       stdin: Buffer.from(stdinText, "utf-8"),
       stdout: "pipe",
@@ -242,8 +245,8 @@ export async function run(
   const REVIEWER_DISPATCH_TTL_MS = 6 * 60 * 60 * 1000;
   const AMBIGUOUS_REVIEWER = "__aidlc_ambiguous_reviewer__";
   const REVIEW_AGENT_RE = /^aidlc-(architecture-reviewer|product-lead)-agent$/;
-  const AIDLC_RUNTIME_DIR = join(projectDir, "aidlc");
-  const LEDGER_DIR = join(projectDir, "aidlc", ".aidlc-cursor-subagents");
+  const WITNESS_DIR = workspaceEnginePath(projectDir, CURSOR_WITNESS_DIR);
+  const LEDGER_DIR = join(sessionsDir(projectDir), "cursor-subagents");
   const ledgerPrefix = "spawn-";
   const witnessPrefix = ".aidlc-cursor-subagent-";
 
@@ -270,10 +273,7 @@ export async function run(
   }
 
   function witnessFile(parent: string, task: string): string {
-    return join(
-      AIDLC_RUNTIME_DIR,
-      `${witnessPrefix}${digest(parent)}-${digest(task)}.json`,
-    );
+    return join(WITNESS_DIR, `${witnessPrefix}${digest(parent)}-${digest(task)}.json`);
   }
 
   function ledgerFiles(): string[] {
@@ -288,9 +288,9 @@ export async function run(
 
   function witnessFiles(): string[] {
     try {
-      return readdirSync(AIDLC_RUNTIME_DIR)
+      return readdirSync(WITNESS_DIR)
         .filter((name) => name.startsWith(witnessPrefix) && name.endsWith(".json"))
-        .map((name) => join(AIDLC_RUNTIME_DIR, name));
+        .map((name) => join(WITNESS_DIR, name));
     } catch {
       return [];
     }
@@ -1459,7 +1459,7 @@ export async function run(
     const reviewerDispatch = new RegExp(`${engineDirFor("").replaceAll("\\", "/").replaceAll(".", "\\.")}/+reviewer-dispatch\\.json`);
     if (
       reviewerDispatch.test(serialized) ||
-      [".aidlc-cursor-subagents", "aidlc-cursor-subagent-"].some((token) => serialized.includes(token))
+      ["cursor-subagents", ".aidlc-cursor-subagents", "aidlc-cursor-subagent-"].some((token) => serialized.includes(token))
     ) {
       return true;
     }
@@ -1836,6 +1836,19 @@ export async function run(
       // Cursor's {"permission":"deny","agent_message"} stdout JSON
       // (live-verified: the deny blocks the call and relays the reason).
       // Allow paths write {"permission":"allow"} — required under failClosed.
+      //
+      // The chats of one window share its processes, and an AI-DLC command
+      // finds its chat by the nearest of them on record. A Shell call is the
+      // last moment Cursor names the chat the command belongs to, so a
+      // top-level chat's call puts it there unless the record already names
+      // it; a Task helper or a background agent has no chat of its own to put.
+      if (toolName === "Bash" && sessionId && isKnownMain(cursor.conversation_id ?? "") && !isBackground()) {
+        try {
+          writeChatUnlessNamed(projectDir, sessionId, writeSessionPidAncestry);
+        } catch {
+          // The record stays as it was; the call goes on either way.
+        }
+      }
       if (toolName === "Task") {
         const parentAgent = activeSubagent();
         if (parentAgent) {

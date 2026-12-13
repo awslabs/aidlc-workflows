@@ -4,9 +4,13 @@
 // config flow itself (aidlc-init.ts) and by doctor's fix hints
 // (aidlc-utility.ts): never hand-roll a second spelling.
 
+import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   aidlcInvocation,
+  BUN_LAUNCH_CONFIG,
+  bunLaunchAt,
+  copyLaunchPrefix,
   discoverProjectHarnesses,
   projectedDispatcher,
   quoteCommandArgument,
@@ -72,12 +76,14 @@ export function configInvocationFor(projectDir = process.cwd()): string {
   const harnessDir = ran === null
     ? configTargetHarnessDir ?? runtimeHarnessDir()
     : basename(dirname(dirname(ran)));
-  const own = `bun ${harnessDir}/tools/aidlc.ts`;
+  const relativeIn = (root: string) =>
+    `${existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir) : "bun"} ${harnessDir}/tools/aidlc.ts`;
+  const full = (tool: string) => `${bunLaunchAt(dirname(tool))} ${quoteCommandArgument(tool)}`;
   const toolIn = (root: string) => join(root, harnessDir, "tools", "aidlc.ts");
   if (ran === null || sameFile(ran, toolIn(projectDir))) {
-    return ranFromProject(projectDir) ? own : `bun ${quoteCommandArgument(toolIn(projectDir))}`;
+    return ranFromProject(projectDir) ? relativeIn(projectDir) : full(toolIn(projectDir));
   }
-  return sameFile(ran, toolIn(process.cwd())) ? own : `bun ${quoteCommandArgument(ran)}`;
+  return sameFile(ran, toolIn(process.cwd())) ? relativeIn(process.cwd()) : full(ran);
 }
 
 // The copied tool that handed this config run over, if one did.

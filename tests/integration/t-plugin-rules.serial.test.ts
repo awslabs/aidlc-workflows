@@ -235,7 +235,7 @@ describe.each([...HARNESSES])("$name: a plugin's rules on a real install", (harn
     expect(team).toContain("### Test-first habits");
     expect(team.split("\n").filter((line) => line.startsWith("## ")).at(-1)).toBe(HEADING);
     // The chat's own copy of the rules follows at once.
-    expect(readFileSync(join(p.proj, "aidlc", "active-memory", "team.md"), "utf-8")).toContain(HEADING);
+    expect(readFileSync(join(p.proj, "aidlc", ".aidlc-engine", "active-memory", "team.md"), "utf-8")).toContain(HEADING);
     sizes(p, "default-level");
     const placed = snapshot(p);
     expect(sync(p)).not.toContain("rules are in");
@@ -243,11 +243,11 @@ describe.each([...HARNESSES])("$name: a plugin's rules on a real install", (harn
 
     // Off: out of every file and the next brief. On: back byte for byte.
     const off = select(p, "aidlc");
-    expect(off).toContain("What test-pro added to other stages and agents, and its rules, is taken out");
+    expect(off).toContain("What test-pro added to other stages and agents, and its rules and templates, is taken out");
     expect(holding(p)).toEqual([]);
     expect(briefHolding(p)).toEqual([]);
     expect(snapshot(p)).toEqual(before);
-    expect(readFileSync(join(p.proj, "aidlc", "active-memory", "team.md"), "utf-8")).not.toContain(HEADING);
+    expect(readFileSync(join(p.proj, "aidlc", ".aidlc-engine", "active-memory", "team.md"), "utf-8")).not.toContain(HEADING);
     select(p, "aidlc,test-pro");
     expect(sync(p)).not.toContain("rules are in");
     expect(snapshot(p)).toEqual(placed);
@@ -384,7 +384,7 @@ describe("two harnesses in one project", () => {
     const p = installed(HARNESSES[0]);
     sync(p);
     const out = select(p, "aidlc", "--rules-level", "test-pro=org");
-    expect(out).toContain("and its rules, is taken out");
+    expect(out).toContain("and its rules and templates, is taken out");
     expect(out).not.toContain("test-pro's rules are in");
     expect(out).toContain("test-pro's rules will be in org.md");
     expect(holding(p)).toEqual([]);

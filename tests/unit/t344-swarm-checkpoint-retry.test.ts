@@ -98,7 +98,7 @@ describe("t344 explicit swarm checkpoint re-entry", () => {
     approvePlan(pd, "alpha", "dirty-parent");
     const refused = prepare(pd);
     expect(refused.code).not.toBe(0);
-    expect(refused.err).toContain("before creating worktrees");
+    expect(refused.err).toContain("some changes in your project aren't committed");
     expect(refused.err).toMatch(/commit/i);
     expect(existsSync(wt(pd))).toBe(false);
     expect(starts(pd)).toHaveLength(0);

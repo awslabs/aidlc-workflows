@@ -114,8 +114,9 @@ const manifest: HarnessManifest = {
           // The variant shipped before the block ignored aidlc/.aidlc-request-text/
           // (a request the engine has not read yet).
           "sha256:07122ee7d74669b22d693783f07053b9562e53978e73f15df5305fea06ac69c3",
-          // The variant shipped with the Devin harness (current projection).
+          // The variants shipped with the Devin harness.
           "sha256:c146d9268a379667d040075e6df9c1a76872c5e983daf7ce0766a4b8b128e686",
+          "sha256:fbe547d10f8d341484a4f6f11c9e48fac3c0a4a8bf34abd9a0fe171e2d23f84a",
         ],
       },
     },
@@ -190,6 +191,10 @@ const manifest: HarnessManifest = {
           "sha256:5eea099e95b5cb984486a7270e1f54deb8a0cc76ca0f2bd08ece6169469b8204",
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
+          // The root shipped by the Devin fork before the 2.12 merge.
+          "sha256:689ca09d4083028df685e6ca4cb191a0d85497a6acf46b90b89f5d0818706e01",
+          // The root shipped by upstream 2.12.
+          "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
         ],
       },
     },
@@ -214,6 +219,7 @@ const manifest: HarnessManifest = {
     { src: "skills/aidlc-session-cost", dst: "skills/aidlc-session-cost" },
     { src: "skills/aidlc-replay", dst: "skills/aidlc-replay" },
     { src: "skills/aidlc-outcomes-pack", dst: "skills/aidlc-outcomes-pack" },
+    { src: "skills/aidlc-issue-report", dst: "skills/aidlc-issue-report" },
     { src: "skills/aidlc-knowledge", dst: "skills/aidlc-knowledge" },
   ],
 

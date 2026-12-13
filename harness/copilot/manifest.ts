@@ -96,6 +96,21 @@ const manifest: HarnessManifest = {
   orchestratorSkillPath: ".github/skills/aidlc/SKILL.md",
   tierFlavor: "copilot",
   rootIntegrations: [
+    // AI-DLC's part of .gitattributes for GitHub's and GitLab's request diffs;
+    // the one source is core/templates/dot-gitattributes.
+    {
+      path: ".gitattributes",
+      policy: "managed-block",
+      marker: "gitattributes",
+      shared: "union",
+      legacySignatures: {
+        wholeFileHashes: [
+          // The part 2.12.0 shipped, which folded the audit trail, the list of
+          // work and the state files too.
+          "sha256:ca91269f1b3ad2b7c6ba5b615caa1b49b052aa2f049051362734b41e07a39d79",
+        ],
+      },
+    },
     {
       path: ".gitignore",
       policy: "managed-block",
@@ -117,9 +132,12 @@ const manifest: HarnessManifest = {
           // The variant shipped before the block ignored aidlc/.aidlc-request-text/
           // (a request the engine has not read yet).
           "sha256:2091d36da7f7306179da27227857564334f3a455327f365984db6c94a4cc6412",
-          // The variant shipped before the block ignored a Bolt worktree's metadata
+          // The variant shipped before the block ignored repos.local.json (one
+          // person's own repo paths) or a Bolt worktree's metadata
           // (.aidlc/worktree-meta.json, .aidlc/base-source-listing.tsv).
           "sha256:0ece34fe64acc940324082a0ed97621ff2472ddc0e611e745a6d7388e532fcea",
+          // The variant 2.11.4 shipped, before the block ignored repos.local.json.
+          "sha256:6c5a7b3d0059a0fe5067de62e20fb2733215ee43391cdadec3206b6fd05fe6d6",
         ],
       },
     },
@@ -220,10 +238,20 @@ const manifest: HarnessManifest = {
           "sha256:b87a3ec2c39cb24074c6fa37f626e9d150d435d18069fbd0c762fdbd70719c5c",
           // Recognize the root shipped with the Devin integration.
           "sha256:874371d366720f13d36fbb912ae542b775be53424d9fe0fc71b02c79e45584b8",
-          // The variant whose Documentation section and Copilot guide line named this
-          // repository's docs/ folder.
+          // The variant 2.11.3 shipped, whose Documentation section and Copilot guide
+          // line named this repository's docs/ folder, before AI-DLC's own files moved
+          // into aidlc/.aidlc-engine/.
           "sha256:a885fe6b7137ba16e0c24ce168b30ef5c780fe9991fc2d6bdff10cc15ad83c05",
+          // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/ and before its
+          // copy commands started Bun with the copy launch's two options.
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
+          // The root shipped by the Devin fork before the 2.12 merge.
+          "sha256:41ff500357d575131cdcfebb90ad867058aaee63927807549e3cdc2e85d7877b",
+          // The root shipped by upstream 2.12.
+          "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
+          // Native projections use the installed command in the root.
+          "sha256:33db0ab9ed41422d1363b1d63398074eeca85449be4f78511497875047089797",
+          "sha256:8bb55832b8e5792286d15d82a6204d6857cab7953e3cd666db5af7effad2c250",
         ],
       },
     },

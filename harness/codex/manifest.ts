@@ -64,6 +64,21 @@ const manifest: HarnessManifest = {
   orchestratorSkillPath: ".agents/skills/aidlc/SKILL.md",
   tierFlavor: "codex",
   rootIntegrations: [
+    // AI-DLC's part of .gitattributes for GitHub's and GitLab's request diffs;
+    // the one source is core/templates/dot-gitattributes.
+    {
+      path: ".gitattributes",
+      policy: "managed-block",
+      marker: "gitattributes",
+      shared: "union",
+      legacySignatures: {
+        wholeFileHashes: [
+          // The part 2.12.0 shipped, which folded the audit trail, the list of
+          // work and the state files too.
+          "sha256:ca91269f1b3ad2b7c6ba5b615caa1b49b052aa2f049051362734b41e07a39d79",
+        ],
+      },
+    },
     {
       path: ".gitignore",
       policy: "managed-block",
@@ -86,9 +101,12 @@ const manifest: HarnessManifest = {
           // The variant shipped before the block ignored aidlc/.aidlc-request-text/
           // (a request the engine has not read yet).
           "sha256:345fbe9fe620718510ecfe9d478233ccf4a5318522884b50fc5540559ace3eed",
-          // The variant shipped before the block ignored a Bolt worktree's metadata
+          // The variant shipped before the block ignored repos.local.json (one
+          // person's own repo paths) or a Bolt worktree's metadata
           // (.aidlc/worktree-meta.json, .aidlc/base-source-listing.tsv).
           "sha256:c2b1232b28a8b5474f7ef8363452f75399366ef227c59d75fa85d7aa2edca7ac",
+          // The variant 2.11.4 shipped, before the block ignored repos.local.json.
+          "sha256:42e2a975d46b6fd2a582fa539f6df3260a1f2722dd0a113bd312dff7dc2da204",
         ],
       },
     },
@@ -126,9 +144,15 @@ const manifest: HarnessManifest = {
           "sha256:6de1298dfa4c2b6916f66d372b844faf23481c8f258eedd595c1423dab8e106d",
           // Recognize the neutral root shipped with the Devin integration.
           "sha256:5eea099e95b5cb984486a7270e1f54deb8a0cc76ca0f2bd08ece6169469b8204",
-          // The variant whose Documentation section named this repository's docs/ folder.
+          // The variant 2.11.3 shipped, whose Documentation section named this
+          // repository's docs/ folder, before AI-DLC's own files moved into aidlc/.aidlc-engine/.
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
+          // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/.
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
+          // The root shipped by the Devin fork before the 2.12 merge.
+          "sha256:689ca09d4083028df685e6ca4cb191a0d85497a6acf46b90b89f5d0818706e01",
+          // The root shipped by upstream 2.12.
+          "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
         ],
       },
     },

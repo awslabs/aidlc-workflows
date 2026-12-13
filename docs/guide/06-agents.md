@@ -324,8 +324,8 @@ at the gate until the next review replaces them.
 
 The scope can cap the class (`bugfix`, `poc`, `classic`, and `workshop` cap
 every stage to advisory; `express` caps reviews to none) and
-`/aidlc --review <class>` caps it per run. Explicit autonomy keeps the single
-pre-merge review, exempt from scope caps and per-run overrides. Either way the reviewer never blocks —
+`/aidlc --review <class>` caps it per run. Reviews of Units a swarm builds
+keep the stage's own class; neither cap applies there. Either way the reviewer never blocks —
 the human always has final say.
 
 (IMPORTANT: use plain agent names in backticks as shown — do NOT make them markdown links; per-agent reviewer doc pages do not exist yet.)

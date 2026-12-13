@@ -69,6 +69,7 @@ import {
   machineReachingTools,
 } from "../../core/tools/aidlc.ts";
 import { HARNESS_HONESTY } from "../../core/tools/aidlc-model-policy.ts";
+import { BUN_LAUNCH_CONFIG, copyLaunchPrefix } from "../../core/tools/aidlc-runtime-paths.ts";
 import { devinSubagentModelChecks } from "../../core/tools/aidlc-utility.ts";
 import {
   DEVIN_IMPORT_EXPECTED,
@@ -142,9 +143,10 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
         if (rel.split(sep).includes("data")) continue;
         const claudeTwin = join(CLAUDE_SRC, rel);
         expect(existsSync(claudeTwin)).toBe(true);
-        // Normalize the {{INVOKE}} token substitution: devin gets
-        // `bun .devin/tools/aidlc.ts`, claude gets `bun .claude/tools/aidlc.ts`.
+        // Normalize the harness-specific launch and tool paths.
         let devin = readFileSync(file, "utf-8");
+        devin = devin.replaceAll(copyLaunchPrefix(".devin"), copyLaunchPrefix(".claude"))
+          .replaceAll(`${copyLaunchPrefix(".claude")} .devin/tools/`, `${copyLaunchPrefix(".claude")} .claude/tools/`);
         devin = devin.replaceAll("bun .devin/tools/", "bun .claude/tools/");
         devin = devin.replaceAll('.replaceAll(".devin", harnessDir)', '.replaceAll(".claude", harnessDir)');
         expect(devin).toBe(readFileSync(claudeTwin, "utf-8"));
@@ -181,6 +183,9 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
         for (const h of group.hooks) {
           expect(h.command).toContain("aidlc-devin-adapter.ts");
           expect(h.command).toContain("$DEVIN_PROJECT_DIR");
+          expect(h.command).toStartWith(
+            `bun "--config=$DEVIN_PROJECT_DIR/.devin/tools/${BUN_LAUNCH_CONFIG}" --no-env-file `,
+          );
         }
       }
     }
@@ -266,8 +271,8 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     ];
     const copyAllow = [
       "Read(**)", "edit", "write", "grep", "glob",
-      ...expandedGrants("bun "),
-      ...expandedGrants("bun run "),
+      ...expandedGrants(`${copyLaunchPrefix(".devin")} `),
+      ...expandedGrants(`${copyLaunchPrefix(".devin")} run `),
       "run_subagent", "ask_user_question", "web_search", "webfetch",
     ];
     // The native projection drops every Exec(bun …) entry and runs the same
@@ -321,7 +326,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     // A machine-reaching tool is never pre-approved: running one shows the
     // host's own prompt.
     for (const tool of machineReachingTools()) {
-      for (const spelling of ["bun ", "bun run "]) {
+      for (const spelling of [`${copyLaunchPrefix(".devin")} `, `${copyLaunchPrefix(".devin")} run `]) {
         expect(
           copyAllow.includes(`Exec(${spelling}.devin/tools/${tool})`),
           `copy grants machine-reaching ${tool}`,
@@ -435,6 +440,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     // S03: the pointer names the active-space memory dir AND the default seed.
     expect(stub).toContain("aidlc/spaces/<active-space>/memory/");
     expect(stub).toContain("aidlc/spaces/default/memory/");
+    expect(stub).toContain("aidlc/.aidlc-engine/active-memory/");
     // S03: explicit always_on trigger frontmatter (Devin loads rules with this).
     expect(stub).toMatch(/^trigger:\s*always_on/m);
     // S03: the pointer is NOT an import — it names the dir but does not claim
@@ -1079,7 +1085,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     expect(coreFiles.length).toBe(14);
     expect(manifest.frontmatterAdditions!.filter(({ file }) => file.startsWith("agents/")).map(({ file }) => file.slice("agents/".length)).sort()).toEqual(coreFiles);
     for (const root of [ENGINE, join(REPO_ROOT, "dist-release", "devin", ".devin")]) {
-      const invoke = root === ENGINE ? "bun .devin/tools/aidlc.ts" : "aidlc";
+      const invoke = root === ENGINE ? `${copyLaunchPrefix(".devin")} .devin/tools/aidlc.ts` : "aidlc";
       for (const file of coreFiles) {
         const raw = readFileSync(join(root, "agents", file), "utf-8");
         const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)!;
@@ -1092,7 +1098,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
         // Every shipped Devin profile carries exactly one `model: inherit`
         // (measured: an omitted key runs the org default subagent model, not
         // the session's); no other model/effort surface may appear.
-        expect(fm["model"], `${root}/${file}`).toBe("inherit");
+        expect(fm.model, `${root}/${file}`).toBe("inherit");
         expect([...match[1].matchAll(/^model:/gm)].length).toBe(1);
         for (const key of ["tools", "effort", "variant", "max-nesting"]) expect(key in fm).toBe(false);
         const core = readFileSync(join(coreDir, file), "utf-8");
@@ -1112,7 +1118,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
           .replaceAll("{{INVOKE}}", invoke)
           // package.ts rewrites the persona memory path to the
           // engine-maintained copy, as for cursor/opencode/copilot.
-          .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/active-memory/");
+          .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/.aidlc-engine/active-memory/");
         expect(body.trimEnd()).toBe(coreBody.trimEnd());
       }
     }

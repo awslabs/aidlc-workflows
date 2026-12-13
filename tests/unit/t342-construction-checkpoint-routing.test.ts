@@ -6,7 +6,7 @@
 // covers: function:constructionPolicyChangeAuthority, function:constructionPolicyChangeAllowed
 // covers: function:hasPendingDecision
 // covers: function:guardRecoveryAskFromRefusalText, function:unitOpenCheckpoints, subcommand:aidlc-state:unit, subcommand:aidlc-log:review, hook:aidlc-session-start
-// covers: function:unitStepOwedOnlyReceipt, function:unitStepChangeReopen
+// covers: function:unitStepOwesOnlyRecords, function:unitStepChangeReopen
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -35,6 +35,7 @@ import {
 import {
   copilotAdapter, copilotRuns, copilotStep, namedCommands, SHAPES, type Step,
 } from "../harness/code-generation-states.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { guardOperationInvocation } from "../../dist/claude/.claude/tools/aidlc-guard-operation.ts";
@@ -45,7 +46,7 @@ import {
   artifactFilename, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
   reviewArtifactFingerprint, authorizedConstructionPolicyChange, auditBlockField, readAuditShardEvents, setField, unitCompletedReceipts,
   hasPendingDecision, guardRecoveryAskFromRefusalText, freshReviewReceipts, getField, REDO_REUSE_SOURCE,
-  _resetScopeMappingForTests, constructionCheckpointGaps,
+  _resetScopeMappingForTests, constructionCheckpointGaps, readAllAuditShards,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -841,8 +842,9 @@ describe("t342 Construction checkpoint routing", () => {
 
   test("a refused skip never offers to skip a stage a Unit has already done", () => {
     // The skeleton walk directs the first Unit past Current Stage in both
-    // Construction orders, so a refusal must not offer the Current Stage skip
-    // once that Unit's Current Stage work is on disk.
+    // Construction orders, so the answer to a skip of the Unit's later stage
+    // must not offer the Current Stage skip once that Unit's Current Stage work
+    // is on disk: it skips nothing and names only the stage reported.
     for (const options of [
       { stance: "on", iteration: "stage-major" },
       { stance: "on", execution: "swarm" },
@@ -854,17 +856,158 @@ describe("t342 Construction checkpoint routing", () => {
       expect(directive.stage, label).toBe("nfr-requirements");
       expect(directive.unit, label).toBe("alpha");
       const before = readFileSync(seededStateFile(p), "utf-8");
+      const auditBefore = readAllAuditShards(p);
       const refused = spawnSync(process.execPath, [
         join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), "report",
         "--stage", "nfr-requirements", "--result", "skipped",
         "--reason", "No new non-functional requirements", "--project-dir", p,
       ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
       const out = JSON.parse(refused.stdout) as { kind: string; message?: string };
-      expect(out.kind, label).toBe("error");
-      expect(out.message, label).not.toContain("--result skipped");
-      expect(out.message, label).toContain("Continue with `/aidlc` and do the step it shows");
+      expect(out.kind, label).toBe("print");
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next --skip nfr-requirements`/);
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next`/);
+      for (const word of ["functional-design", "Functional Design", "--result skipped", "leaving out --unit"]) {
+        expect(out.message, label).not.toContain(word);
+      }
       expect(readFileSync(seededStateFile(p), "utf-8"), label).toBe(before);
+      expect(readAllAuditShards(p), label).toBe(auditBefore);
     }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Stage by stage with the Units side by side and the walking skeleton on,
+  // the first Unit is handed Infrastructure Design while Current Stage stays on
+  // Functional Design. A skip report of that stage, for the Unit or for every
+  // Unit, changes nothing and names the two ways on: the person's own skip,
+  // which the plan change carries out, or the step itself. The person's skip
+  // then takes the stage off the plan, and the Unit goes on to Code Generation.
+  test("a skip of the skeleton Unit's later stage names the person's skip and the step, and the person's skip goes through", () => {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm" });
+    cover(p, "alpha", stages.slice(0, 3));
+    const handed = next(p);
+    expect(handed.stage, JSON.stringify(handed)).toBe("infrastructure-design");
+    expect(handed.unit).toBe("alpha");
+    const before = readFileSync(seededStateFile(p), "utf-8");
+    const auditBefore = readAllAuditShards(p);
+    const orchestrate = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+    // Only the person's own words in this chat send the skip on; a project
+    // rule or the agent's reading of the stage is said not to be their ask.
+    const ways = "Only a skip the person asked for in their own words in this chat goes through " +
+      `\`${orchestrate} next --skip infrastructure-design\`; a project rule or your own reading of the stage is ` +
+      `not their ask. Otherwise run \`${orchestrate} next\` and do the step it returns.`;
+    const said: Record<string, string> = {
+      "--unit alpha": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, for one ' +
+        "unit or for every unit, and sending it again returns this same step. A skip here covers every unit. " +
+        ways,
+      "": 'Nothing was skipped: this report cannot skip "infrastructure-design" at this point, and sending it ' +
+        `again returns this same step. ${ways}`,
+    };
+    for (const pin of [["--unit", "alpha"], []]) {
+      const reported = spawnSync(process.execPath, [
+        join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), "report", "--stage", "infrastructure-design", ...pin,
+        "--result", "skipped", "--reason", "No cloud resources to design", "--project-dir", p,
+      ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+      const label = `${pin.join(" ")} ${reported.stdout}`;
+      const out = JSON.parse(reported.stdout) as { kind: string; message?: string };
+      expect(out.kind, label).toBe("print");
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next --skip infrastructure-design`/);
+      expect(out.message, label).toMatch(/aidlc-orchestrate\.ts next`/);
+      expect(out.message, label).toBe(said[pin.join(" ")]);
+      for (const word of ["functional-design", "Functional Design", "--result skipped", "leaving out --unit"]) {
+        expect(out.message, label).not.toContain(word);
+      }
+      expect(readFileSync(seededStateFile(p), "utf-8"), label).toBe(before);
+      expect(readAllAuditShards(p), label).toBe(auditBefore);
+    }
+
+    const step = runOrchestrateNext(
+      join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, ["--skip", "infrastructure-design"], {},
+    ).directive as { kind: string; message?: string };
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain("engine recompose --skip infrastructure-design --reason 'the person asked to skip it'");
+    expect(step.message).toContain('"Skipped Infrastructure Design. You can undo that until the work moves past it.');
+    const recomposed = spawnSync(process.execPath, [
+      join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "recompose", "--skip", "infrastructure-design",
+      "--reason", "the person asked to skip it", "--project-dir", p,
+    ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+    expect(recomposed.status, `${recomposed.stdout}${recomposed.stderr}`).toBe(0);
+    expect(readFileSync(seededStateFile(p), "utf-8")).toMatch(/^- \[ \] infrastructure-design .*SKIP$/m);
+    const following = next(p);
+    expect(following.stage, JSON.stringify(following)).toBe("code-generation");
+    expect(following.unit).toBe("alpha");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Stage by stage with the Units side by side and the walking skeleton on,
+  // the first Unit is on NFR Requirements while Current Stage stays on
+  // Functional Design. When that step cannot go ahead (here its questions were
+  // never asked), the way on offered is that step again for that Unit: a
+  // restart of the stage would be a forward jump that skips Functional Design
+  // for every Unit. Picked, it writes the Unit's own reopen and nothing else,
+  // and the step comes back to be redone, so its documents are not offered for
+  // keeping: a Keep would close it again with its questions still unasked and
+  // bring the same question back. The Unit then goes on to its checkpoint.
+  test("a skeleton Unit's step that cannot go ahead is offered again for that Unit, and nothing is skipped", () => {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm" });
+    cover(p, "alpha", ["functional-design"]);
+    // alpha's Functional Design was finished before its summary was asked for,
+    // so it owes none; its NFR Requirements is closed with no questions file.
+    appendAuditEntry("CEREMONY_SET", { Key: "summary_confirmation", Old: "off", New: "on" }, p);
+    expect(next(p)).toMatchObject({ stage: "nfr-requirements", unit: "alpha" });
+    cover(p, "alpha", ["nfr-requirements"]);
+    const summaryChecked = { ...process.env };
+    delete summaryChecked.AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD;
+    const progress = () => {
+      const state = readFileSync(seededStateFile(p), "utf-8");
+      return [getField(state, "Current Stage"), ...state.split(/\r?\n/).filter((line) => /^- \[.\] /.test(line))];
+    };
+    const count = (event: string) => readAuditShardEvents(p).filter((row) => row.event === event).length;
+    const before = progress();
+    const started = count("STAGE_STARTED");
+    type Ask = {
+      ask_type?: string; reason_codes?: string[]; question_id?: string;
+      remedies?: Array<{ op: string; label?: string; operation?: Parameters<typeof guardOperationInvocation>[0]; command?: string }>;
+    };
+    const ask = next(p, summaryChecked) as unknown as Ask;
+    const label = JSON.stringify(ask);
+    expect(ask.ask_type, label).toBe("guard-recovery");
+    expect(ask.reason_codes, label).toContain("SUMMARY_QUESTIONS_MISSING");
+    expect(ask.remedies?.map((remedy) => remedy.op), label).toEqual(["reopen-unit-step"]);
+    expect(ask.remedies?.[0].label).toBe("Do this step again for the Unit");
+    expect(ask.remedies?.[0].operation as unknown).toEqual({ kind: "reopen-unit", stage: "nfr-requirements", unit: "alpha", via: "redo" });
+    expect(ask.remedies?.[0].command).toMatch(/ reopen --target nfr-requirements --units alpha --via redo$/);
+    expect(label).not.toContain("next --stage nfr-requirements");
+    // Asked again on the same state, it is the same question.
+    expect((next(p, summaryChecked) as unknown as Ask).question_id).toBe(ask.question_id);
+
+    const reopen = guardOperationInvocation(ask.remedies![0].operation!);
+    const run = spawnSync(process.execPath, [
+      join(AIDLC_SRC, `tools/aidlc-${reopen.route}.ts`), ...reopen.args, "--project-dir", p,
+    ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    const rejected = readAuditShardEvents(p).filter((row) => row.event === "GATE_REJECTED");
+    expect(rejected).toHaveLength(1);
+    expect(auditBlockField(rejected[0].block, "Unit")).toBe("alpha");
+    expect(auditBlockField(rejected[0].block, "Reopen")).toBe("redo");
+    const redone = readAuditShardEvents(p).filter((row) => row.event === "ARTIFACT_REUSED");
+    expect(redone.map((row) => [auditBlockField(row.block, "Decision"), auditBlockField(row.block, "Unit"),
+      auditBlockField(row.block, "Source")])).toEqual([["redo", "alpha", REDO_REUSE_SOURCE]]);
+    expect(count("STAGE_JUMPED")).toBe(0);
+    expect(count("STAGE_SKIPPED")).toBe(0);
+    expect(count("STAGE_STARTED")).toBe(started);
+    expect(progress()).toEqual(before);
+    // The step comes back to be redone: it carries the person's redo, so no Keep is put to them.
+    expect(next(p, summaryChecked)).toMatchObject({
+      kind: "run-stage", stage: "nfr-requirements", unit: "alpha", artifact_reuse: { decision: "redo", unit: "alpha" },
+    });
+
+    // alpha does the step and its later stages, and its checkpoint opens.
+    cover(p, "alpha", stages.slice(1));
+    const checkpoint = next(p);
+    expect(checkpoint.construction_checkpoint?.kind, JSON.stringify(checkpoint)).toBe("skeleton");
+    expect(checkpoint.construction_checkpoint?.unit).toBe("alpha");
+    approve(p, "alpha", "skeleton");
+    const following = next(p);
+    expect(following.construction_checkpoint, JSON.stringify(following)).toBeUndefined();
+    expect(progress()[0]).toBe("functional-design");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("reused artifacts get lifecycle receipts before the Unit checkpoint", () => {
@@ -1051,6 +1194,30 @@ describe("t342 Construction checkpoint routing", () => {
     expect(changed.status, `${changed.stdout}${changed.stderr}`).toBe(0);
     expect(readFileSync(seededStateFile(p), "utf-8")).toContain("- **Construction Checkpoints**: disabled");
     expect(auditBlockField(policySetRows(p)[0].block, "Person Reply")).toBe("A");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Its own step is for when the person asks, never for a reply not given yet, so it ends the refusal either way.
+  test("with no message named, a Construction setting's refusal names their message when one can stand and ends with the step for when they ask, never a step to wait for their reply", () => {
+    const p = fixture();
+    const refusal = (): string => {
+      const refused = policyCli(p, "state", ["set-construction-checkpoints", "disabled"]);
+      expect(refused.status, `${refused.stdout}${refused.stderr}`).not.toBe(0);
+      return String(JSON.parse(refused.stderr.trim().split("\n").at(-1) ?? "{}").error);
+    };
+    const unasked = "No message of the person's that asks to change Construction Checkpoints is named. Change it only " +
+      "when they ask for it, never to clear a refusal or on your own. When the person asks for this Construction change, run ";
+    const step = " set-construction-checkpoints, set-construction-execution, or set-construction-iteration with the value " +
+      "they asked for and --message <id>, the id of the message they asked in, then say its notice line to them. Do not " +
+      "ask them to confirm it, and never change it on your own.";
+    const none = refusal();
+    expect(none).toStartWith(unasked);
+    expect(none).toEndWith(step);
+    const id = policyHuman(p, "turn checkpoints off");
+    const named = refusal();
+    expect(named).toStartWith(`If their message ${id} (sent ${readMessage(p, id)?.at}) asked for it, run the same command ` +
+      `with --message <id>. Otherwise: ${unasked}`);
+    expect(named).toEndWith(step);
+    expect(named).not.toContain("The person has not answered yet");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("the person's own request changes a Construction setting at once, with their words and one line", () => {
@@ -1551,17 +1718,19 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(next(p)).toMatchObject({ stage: "code-generation", unit: "beta" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("stage-major control: a refusal for a stage not yet in progress still offers the restart", () => {
+  // Stage by stage, a restart of Code Generation while Current Stage is on
+  // Functional Design would be a forward jump for every Unit, so it is never
+  // offered. This work allows no review pass, so starting beta's step again
+  // cannot clear the refusal either: nothing is offered and the person is asked.
+  test("stage-major: a refusal for a stage after Current Stage offers no restart", () => {
     const p = fixture({ iteration: "stage-major" });
     for (const unit of ["alpha", "beta"]) cover(p, unit, stages.slice(0, 4));
+    const before = readFileSync(seededStateFile(p), "utf-8");
     const ask = reviewRefusalAsk(p);
-    const restart = ask.remedies.find((remedy) => remedy.op === "restart-stage");
-    expect(restart, JSON.stringify(ask)).toMatchObject({ executableNow: true, interaction: "command" });
-    expect(restart?.action).toBe(
-      "Restart this stage with /aidlc --stage code-generation; the recorded answers " +
-        "survive, and the stage will ask for confirmation again.",
-    );
-    expect(ask.remedies.map((remedy) => remedy.op)).not.toContain("redo-unit-step");
+    expect(ask.remedies, JSON.stringify(ask)).toEqual([]);
+    expect(ask.question).toMatch(/tell me how you want to proceed/i);
+    expect(JSON.stringify(ask)).not.toContain("--stage code-generation");
+    expect(readFileSync(seededStateFile(p), "utf-8")).toBe(before);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // An explicit jump goes through (#1411): the person drives. The jump's own
@@ -2826,10 +2995,13 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
   // --stage` prints for one Unit, run as that print's own command; a `next
   // --stage` that names the Unit lets only that Unit's reopen through.
   const COPILOT = SHAPES.find((shape) => shape.name === "copilot")!;
+  // The Copilot tree's own `next`, with the copy launch's two Bun options.
+  const COPILOT_ORCHESTRATE = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts");
   function copilotNext(p: string, args: string): Step {
     let step = copilotStep(p, args);
     for (let i = 0; i < 4 && step.kind === "load-steering"; i++) {
-      step = copilotStep(p, String(step.next).replace(/^bun \.aidlc\/tools\/aidlc-orchestrate\.ts /, ""));
+      const named = String(step.next);
+      step = copilotStep(p, named.startsWith(`${COPILOT_ORCHESTRATE} `) ? named.slice(COPILOT_ORCHESTRATE.length + 1) : named);
     }
     return step;
   }
@@ -2840,7 +3012,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(said.code, said.stderr).toBe(0);
   }
   const printedReopen = (step: Step) =>
-    /Run `(bun \.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
+    /Run `(bun (?:--config=\S+ --no-env-file )?\.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
 
   for (const policy of ["strict", "off"]) {
     test(`Copilot, Guard Policy ${policy}: the person's redo of a built Unit runs the reopen next --stage prints`, () => {
@@ -2871,7 +3043,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(reopen, JSON.stringify(printed)).toContain("--units alpha");
     const other = copilotRuns(p, reopen!.replace("--units alpha", "--units beta")).refused;
     expect(other, "another Unit's reopen ran on a claim for alpha").not.toBeNull();
-    expect(namedCommands(other!)).toContain("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation --unit beta");
+    expect(namedCommands(other!)).toContain(`${COPILOT_ORCHESTRATE} next --stage code-generation --unit beta`);
     expect(copilotRuns(p, reopen!).refused).toBeNull();
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -2933,7 +3105,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(one).toContain("--units beta --scope classic");
     const refused = copilotRuns(p, one!.replace("--units beta", "--units alpha,beta")).refused;
     expect(refused, "a reopen of every Unit ran on a claim that printed one").not.toBeNull();
-    expect(namedCommands(refused!)).toContain("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation --every-unit");
+    expect(namedCommands(refused!)).toContain(`${COPILOT_ORCHESTRATE} next --stage code-generation --every-unit`);
     const every = printedReopen(copilotNext(p, "next --stage code-generation --every-unit"));
     expect(every).toContain("--units alpha,beta");
     expect(copilotRuns(p, every!).refused).toBeNull();
@@ -2946,7 +3118,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
   // built Unit's step is redone as their redo. Only the reopen the print named
   // runs that way.
   const redoReopen = (step: Step) =>
-    /`(bun \.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
+    /`(bun (?:--config=\S+ --no-env-file )?\.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
   function betaBuildingUnder(policy: string): string {
     const p = betaBuilding();
     writeFileSync(seededStateFile(p), readFileSync(seededStateFile(p), "utf-8")
@@ -3773,7 +3945,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     buildReviewed(p, "alpha", alphaAt(p, 2));
     policyHuman(p, "Redo Code Generation for alpha, please.");
     const printed = tool(p, "orchestrate", ["next", "--stage", "code-generation"], chat(p));
-    const reopen = /Run `bun \S+aidlc-jump\.ts (reopen [^`]+)`/.exec(printed.stdout)?.[1];
+    const reopen = /Run `bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts (reopen [^`]+)`/.exec(printed.stdout)?.[1];
     expect(reopen, printed.out).toBeDefined();
     const reopened = tool(p, "jump", reopen!.split(" "), chat(p));
     expect(reopened.status, reopened.out).toBe(0);
@@ -3803,7 +3975,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     const stillSpent = tool(p, "log", codeReview("alpha", 2));
     expect(stillSpent.status).not.toBe(0);
     expect(stillSpent.out).toContain(SPENT);
-    const offered = /`bun \S+aidlc-jump\.ts (reopen --target code-generation --units alpha)`/.exec(stillSpent.out)?.[1];
+    const offered = /`bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts (reopen --target code-generation --units alpha)`/.exec(stillSpent.out)?.[1];
     expect(offered, stillSpent.out).toBeDefined();
     const reopened = tool(p, "jump", offered!.split(" "));
     expect(reopened.status, reopened.out).toBe(0);
@@ -3830,7 +4002,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
   function reopenCodeGeneration(p: string, unit: string, version: number) {
     policyHuman(p, `Redo Code Generation for ${unit}, please.`);
     const printed = tool(p, "orchestrate", ["next", "--stage", "code-generation", "--unit", unit], chat(p));
-    const reopen = /Run `bun \S+aidlc-jump\.ts (reopen [^`]+)`/.exec(printed.stdout)?.[1];
+    const reopen = /Run `bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts (reopen [^`]+)`/.exec(printed.stdout)?.[1];
     expect(reopen, printed.out).toBeDefined();
     const reopened = tool(p, "jump", reopen!.split(" "), chat(p));
     expect(reopened.status, reopened.out).toBe(0);
@@ -3883,7 +4055,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     const again = tool(p, "log", codeReview("alpha", 2));
     expect(again.status).not.toBe(0);
     expect(again.out).toContain(SPENT);
-    const offered = /`bun \S+aidlc-jump\.ts (reopen --target code-generation --units alpha)`/.exec(again.out)?.[1];
+    const offered = /`bun (?:--config=\S+ --no-env-file )?\S+aidlc-jump\.ts (reopen --target code-generation --units alpha)`/.exec(again.out)?.[1];
     expect(offered, again.out).toBeDefined();
     const reopened = tool(p, "jump", offered!.split(" "));
     expect(reopened.status, reopened.out).toBe(0);
@@ -4180,6 +4352,40 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
   const rejections = (p: string) => readAuditShardEvents(p).filter((row) => row.event === "GATE_REJECTED");
 
   for (const form of ["change", "rejection"] as const) {
+    for (const review of ["none", "asked"] as const) {
+      test(`${form}: the Unit live with every file written and its review ${review === "asked" ? "asked, no verdict" : "never asked"} is reopened for the change`, () => {
+        const p = betaCodeWrittenAndReviewed(review);
+        const args = ["--stage", "code-generation", "--unit", "beta"];
+        const pending = printedStep(p, args);
+        expect(pending.kind).toBe("print");
+        expect(pending.message).toContain(review === "none" ? "review was never asked for" : "verdict");
+        const words = "Change beta's Code Generation plan to cover R-11, then show me the plan before building.";
+        const id = policyHuman(p, words, "t342-plan");
+        const step = form === "change"
+          ? printedStep(p, [...args, "--change"])
+          : JSON.parse(tool(p, "orchestrate", ["report", ...args, "--result", "rejected", "--user-input", "Request Changes", "--reason", words]).stdout);
+        expect(rejections(p)).toEqual([]);
+        expect(step.message).toContain("reopen --target code-generation --stages code-generation --units beta --scope classic --via change");
+        expect(step.kind).toBe("print");
+        expect(step.message).toContain('"Making your change in Code Generation for unit beta. alpha keeps its finished work.');
+        const reopen = /aidlc-jump\.ts (reopen [^`]+)`/.exec(step.message)?.[1];
+        expect(reopen).toBeDefined();
+        guardsLetThrough(p, `aidlc engine jump ${reopen}`);
+        const ran = tool(p, "jump", reopen!.split(" "), { ...process.env, AIDLC_SESSION_OVERRIDE: "t342-plan" });
+        expect(ran.status, ran.out).toBe(0);
+        const rows = rejections(p);
+        expect(rows).toHaveLength(1);
+        for (const [field, value] of [["Unit", "beta"], ["Reopen", "change"], ["Feedback", words], ["Message Id", id]]) {
+          expect(auditBlockField(rows[0].block, field)).toBe(value);
+        }
+        expect(unitCompletedReceipts(p, "code-generation").has("alpha")).toBe(true);
+        expect(approved(p, "alpha")).toBe(true);
+        expect(next(p)).toMatchObject({ kind: "run-stage", stage: "code-generation", unit: "beta", plan_approval: { status: "revise", feedback: words } });
+      }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+    }
+  }
+
+  for (const form of ["change", "rejection"] as const) {
     for (const review of ["ready", "asked", "none"] as const) {
       test(`${form}: the Unit paused with every file written and its review ${review === "ready" ? "READY" : review === "asked" ? "asked, no verdict" : "never asked"} is reopened for the change`, () => {
         const p = betaPaused(review);
@@ -4233,7 +4439,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     }
   }
 
-  test("a change for the Unit live before its review, or not started, carries on as before; no change asked keeps the pause", () => {
+  test("a change for the Unit live with files still to write or not started carries on as before; no change asked keeps the pause", () => {
     const live = betaBuilding();
     startedBuild(live);
     expect(changeFor(live, "change")).toMatchObject({ kind: "run-stage", stage: "code-generation", unit: "beta" });
@@ -4394,5 +4600,79 @@ describe("t342 status names the Unit's step and a typed switch says where the wo
     expect(parkedLine(p)).toBe(
       "Paused at the Unit checkpoint for beta with everything saved. Pick it back up any time here, or with /aidlc --resume in a new chat.",
     );
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+describe("t342 after the walking skeleton's approval, a later Unit's verdict names its step", () => {
+  // Stage by stage with the Units built in parallel, the skeleton's first Unit
+  // is walked alone and records serial receipts, so the stage's later Units are
+  // walked one by one after its approval: each verdict names the step after it,
+  // as one Unit at a time does. A stage whose Units settle in a wave names none.
+  const NO_FURTHER_PASS = /^No further review pass follows: run `[^`]*orchestrate next` and follow the step it returns/;
+
+  function logTool(p: string, args: string[]) {
+    const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc-log.ts"), ...args, "--project-dir", p], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: process.env,
+    });
+    return { status: result.status, out: `${result.stdout}${result.stderr}`, last: result.stdout.trim().split(/\r?\n/).at(-1) ?? "" };
+  }
+
+  // One READY review of the Unit's stage through the logger; what the verdict printed.
+  function reviewed(p: string, slug: string, unit: string): Record<string, unknown> {
+    const reviewer = findStageBySlug(slug)!.reviewer!;
+    const args = ["review", "--stage", slug, "--reviewer", reviewer, "--unit", unit, "--iteration", "1"];
+    const requested = logTool(p, args);
+    expect(requested.status, requested.out).toBe(0);
+    const { reviewFile } = JSON.parse(requested.last) as { reviewFile: string };
+    mkdirSync(dirname(join(p, reviewFile)), { recursive: true });
+    writeFileSync(join(p, reviewFile), `**Verdict:** READY\n**Reviewer:** ${reviewer}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`);
+    const recorded = logTool(p, [...args, "--verdict", "READY"]);
+    expect(recorded.status, recorded.out).toBe(0);
+    return JSON.parse(recorded.last) as Record<string, unknown>;
+  }
+
+  // The skeleton's first Unit built through every stage and reviewed, with the
+  // receipts its walk records: serial ones, or a wave's.
+  function skeletonBuilt(p: string, receipts: "serial" | "wave") {
+    for (const slug of stages) {
+      cover(p, "alpha", [slug], false);
+      reviewed(p, slug, "alpha");
+      if (receipts === "wave") {
+        cover(p, "alpha", [slug]);
+        continue;
+      }
+      const floor = latestMainWorkflowStageRunFloorForProject(p, slug, true, "alpha");
+      appendAuditEntry("UNIT_STARTED", { Stage: slug, Unit: "alpha", "Run floor": floor }, p);
+      appendAuditEntry("UNIT_COMPLETED", { Stage: slug, Unit: "alpha", "Run floor": floor }, p);
+    }
+  }
+
+  function approvedSkeleton(receipts: "serial" | "wave") {
+    const p = fixture({ stance: "on", iteration: "stage-major", execution: "swarm", scope: "classic" });
+    writeFileSync(seededStateFile(p), readFileSync(seededStateFile(p), "utf-8")
+      .replace("- **Review Override**: none", "- **Review Override**: advisory"));
+    skeletonBuilt(p, receipts);
+    expect(next(p).construction_checkpoint?.kind).toBe("skeleton");
+    approve(p, "alpha", "skeleton");
+    return p;
+  }
+
+  test("a later Unit walked one by one: the step after its last verdict names next", () => {
+    const p = approvedSkeleton("serial");
+    const following = next(p) as ReturnType<typeof next> & { wave?: unknown };
+    expect(following).toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "beta" });
+    expect(following.wave).toBeUndefined();
+    cover(p, "beta", ["functional-design"], false);
+    expect(String(reviewed(p, "functional-design", "beta").agent_note)).toMatch(NO_FURTHER_PASS);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a later Unit in a wave: the verdict names no serial step", () => {
+    const p = approvedSkeleton("wave");
+    // The wave's own step: its batch, or beta's questions asked before a builder takes it.
+    const following = next(p) as ReturnType<typeof next> & { wave?: unknown; questions_only?: boolean };
+    expect(following).toMatchObject({ stage: "functional-design", unit: "beta" });
+    expect(following.wave !== undefined || following.questions_only === true, JSON.stringify(following)).toBe(true);
+    cover(p, "beta", ["functional-design"], false);
+    expect(reviewed(p, "functional-design", "beta").agent_note).toBeUndefined();
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

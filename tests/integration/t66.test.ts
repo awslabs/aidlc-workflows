@@ -52,7 +52,7 @@ import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { setDefaultTimeout, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -1200,7 +1200,10 @@ describe("t66 rules_in_context resolution (in-process + spawnSync seams)", () =>
     const env = compileEnv(graph, { AIDLC_RULES_DIR: rules });
     writeFileSync(join(rules, "org.md"), "# initial org rule\n");
     spawnSync(BUN, [GRAPH_TS, "compile"], { env, encoding: "utf8" });
-    writeFileSync(join(rules, "team.md"), "# team rule added after compile\n");
+    // A phase rule file: every compile already names team.md and project.md,
+    // which the project gets at its first piece of work.
+    mkdirSync(join(rules, "phases"), { recursive: true });
+    writeFileSync(join(rules, "phases", "inception.md"), "# inception rule added after compile\n");
     const check = spawnSync(BUN, [GRAPH_TS, "compile", "--check"], { env, encoding: "utf8" });
     expect(check.status).toBe(1);
   });

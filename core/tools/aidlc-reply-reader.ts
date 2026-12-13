@@ -43,6 +43,20 @@ export function recommendedChoices(labels: readonly string[]): string[] {
     .filter((choice) => choice !== "");
 }
 
+/**
+ * The choices a question's Options field (or the `--options` it was logged
+ * with, its `--option` choices joined in) lists, in order and trimmed. A list that starts with `|` separates
+ * its choices with `|`, so a choice may hold a comma ("|Refuse it, with a
+ * message|Save it as Untitled"); any other list is split on commas, as every
+ * list was written before, and a `|` inside it is part of its choice ("Use
+ * string | null"). Empty pieces are kept for the callers that number them; the
+ * one owner of the grammar.
+ */
+export function optionsList(text: string | null | undefined): string[] {
+  const value = (text ?? "").trimStart();
+  return (value.startsWith("|") ? value.slice(1).split("|") : value.split(",")).map((option) => option.trim());
+}
+
 const RECEIVED_REPLY_DISPLAY_LIMIT = 120;
 export function formatReceivedReply(text: string | undefined | null): string {
   const normalized = (text ?? "").trim().replace(/\s+/g, " ") || "(empty)";
@@ -169,6 +183,22 @@ export function aidlcEntryWords(prompt: string): string | null {
   const text = prompt.trim();
   const entry = /^[/$]aidlc(?:\s+|$)/i.exec(text);
   return entry === null ? null : text.slice(entry[0].length).trim();
+}
+
+// What a shortcut's line stands for as an `/aidlc` line: `/aidlc-compose <rest>`
+// is `compose <rest>`, `/aidlc-init <rest>` is `--new-intent <rest>`, and
+// `/aidlc-<name> <rest>` is `--scope <name> <rest>` when isPlan(name), the
+// arguments that shortcut's generated file runs (aidlc-runner-gen.ts). The name
+// is read as typed. Null for any other prompt, `/aidlc` included, and for a
+// shortcut typed as `$aidlc-<name>` (Codex's form).
+export function shortcutEntryWords(prompt: string, isPlan: (name: string) => boolean): string | null {
+  const text = prompt.trim();
+  const entry = /^\/aidlc-(\S+)(?:\s+|$)/i.exec(text);
+  if (entry === null) return null;
+  const name = entry[1];
+  const args = name === "compose" ? "compose" : name === "init" ? "--new-intent" : isPlan(name) ? `--scope ${name}` : null;
+  const rest = text.slice(entry[0].length).trim();
+  return args === null ? null : rest === "" ? args : `${args} ${rest}`;
 }
 
 // A gap typed between two of the person's words as their request keeps it: the

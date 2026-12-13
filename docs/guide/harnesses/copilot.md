@@ -99,6 +99,12 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+A project whose step 2 ran on AI-DLC 2.11.1 or later skips step 1: to move it to
+a newer release, set `RUNTIME_ROOT` to that release's extracted `runtime/` and
+run step 2. Running step 1 again replaces the plugin choices the project
+recorded. Any other copied project follows
+[Copy Channel](../18-install-and-lifecycle.md#copy-channel).
+
 1. Copy the distribution into your project:
 
    ```bash
@@ -271,6 +277,7 @@ then use the ignored local `dist/copilot/` output.
   one before it runs:
   - commands that throw away or merge your work: `engine worktree discard`,
     `purge`, and `merge`, `unit land`, `engine intent archive`,
+    `engine intent delete`,
     `engine swarm finalize`, and `engine bolt abort` (with or without
     `--discard`, since aborting a Bolt needs your consent);
   - commands that change which stages, gates, or reviews you see:
@@ -453,7 +460,7 @@ then use the ignored local `dist/copilot/` output.
 - **The method include rides AGENTS.md `@`-imports** (live-verified on the
   CLI; VS Code documents `@`-import expansion but it has not been verified
   live there). The `@`-lines and the `.github/agents/` persona twins read
-  `aidlc/active-memory/`, the engine's git-ignored copy of the active
+  `aidlc/.aidlc-engine/active-memory/`, the engine's git-ignored copy of the active
   space's method; `/aidlc space <name>` rewrites the copy, never the block.
 - **No statusline**; use `/aidlc --status` and the progress lines at gates.
 - **Construction swarm is subagent fan-out only** (`AIDLC_USE_SWARM=1` is a
