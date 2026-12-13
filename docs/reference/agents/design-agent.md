@@ -22,6 +22,8 @@
 
 ### Support Stages
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Name | What This Agent Contributes |
 |-------|------|-----------------------------|
 | user-stories | User Stories | Enriches stories with interaction details and UX acceptance criteria |
