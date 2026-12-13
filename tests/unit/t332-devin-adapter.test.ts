@@ -28,6 +28,7 @@
 // (Same idiom as codex's t149 and kiro's t142.)
 
 import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -316,6 +317,54 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
       }
       expect(run(copy, "../bad-session").stdout).toBe("");
       expect(run(copy, "actual-devin-chat", "0").stdout).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the copy dispatcher accepts Doctor's hook-bound session and reads its tokens", () => {
+    const dir = scratchProject(false);
+    const dbPath = join(dir, "sessions.db");
+    const session = "actual-devin-chat";
+    const usageEnv = {
+      AIDLC_DEVIN_USAGE: "1",
+      AIDLC_DISABLE_USAGE_TRACKING: "0",
+      AIDLC_DEVIN_SESSIONS_DB: dbPath,
+    };
+    try {
+      const db = new Database(dbPath);
+      try {
+        db.exec(`
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, backend_type TEXT, metadata TEXT);
+          CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT);
+          CREATE INDEX session_messages ON message_nodes(session_id);
+        `);
+        db.run("INSERT INTO sessions VALUES (?, ?, 'windsurf', '{}')", [session, dir]);
+        db.run("INSERT INTO message_nodes VALUES (?, ?)", [session, JSON.stringify({
+          role: "assistant",
+          message_id: "model-call",
+          metadata: { generation_model: "swe-2-1-low", metrics: { input_tokens: 10, output_tokens: 5 } },
+        })]);
+      } finally {
+        db.close();
+      }
+      const command = "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts --doctor --json";
+      const bound = runAdapter(dir, "bind-usage-session", {
+        hook_event_name: "PreToolUse", tool_name: "exec", session_id: session, tool_input: { command },
+      }, usageEnv);
+      expect(bound.code, bound.stderr).toBe(0);
+      const { command: updated } = JSON.parse(bound.stdout).hookSpecificOutput.updatedInput as { command: string };
+      const result = spawnSync(process.execPath, updated.split(" ").slice(1), {
+        cwd: dir,
+        env: { ...process.env, ...usageEnv, AIDLC_PROJECT_DIR: dir, AIDLC_OFFLINE: "1" },
+        encoding: "utf-8",
+        timeout: 30_000,
+      });
+      expect(result.status === 0 || result.status === 1, result.stdout + result.stderr).toBe(true);
+      expect(JSON.parse(result.stdout).data.checks).toContainEqual({
+        pass: true,
+        label: "Devin session tokens available; ACU usage unavailable; credit usage unavailable",
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

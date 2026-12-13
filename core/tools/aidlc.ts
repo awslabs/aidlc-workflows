@@ -4021,6 +4021,7 @@ export const SIMPLE_PUBLIC_GRAMMARS: Readonly<
   doctor: {
     values: new Set([
       "--ca-bundle",
+      "--devin-usage-session",
       "--output",
       "--project-dir",
       "--release-base-url",

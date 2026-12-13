@@ -3420,10 +3420,9 @@ describe("t230 dispatcher help and errors", () => {
   });
 
   test("command help names every flag either public parser accepts", () => {
-    // `--project-dir` is dispatcher plumbing for tests and hooks. Routes do
-    // spell it (`top-config`, `workspace-sync`), but no public command's help
-    // names it, so it is excluded here deliberately rather than by oversight.
-    const plumbing = new Set(["--project-dir"]);
+    // Dispatcher plumbing is not a public option: tests and hooks select the
+    // project, and the Devin exec hook binds Doctor to its payload session.
+    const plumbing = new Set(["--project-dir", "--devin-usage-session"]);
     type PublicGrammar = { values: ReadonlySet<string>; bare: ReadonlySet<string> };
     const grammars: Record<string, PublicGrammar> = {
       ...PUBLIC_LIFECYCLE_GRAMMARS,
