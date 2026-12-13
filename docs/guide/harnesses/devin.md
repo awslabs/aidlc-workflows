@@ -179,12 +179,11 @@ only on request, using the current conversation ID from Devin's hooks. A
 terminal command outside that conversation does not substitute the most recent
 session. Nothing is copied into the project or its issue reports.
 
-On Linux the database defaults to `$XDG_DATA_HOME/devin/cli/sessions.db` (or
+On Linux and macOS the database defaults to `$XDG_DATA_HOME/devin/cli/sessions.db` (or
 `~/.local/share/devin/cli/sessions.db` if `XDG_DATA_HOME` is unset). On native
 Windows it defaults to `%APPDATA%\devin\cli\sessions.db`. Set
 `AIDLC_DEVIN_SESSIONS_DB` in your own environment to an absolute local path
-to override it. Use this override on macOS, where the commercial CLI's
-default location has not been verified. The reader checks
+to override it. The reader checks
 the local session's workspace and supports the observed Devin CLI 3000.17.16
 schema; a missing, busy, or incompatible database shows usage as unavailable.
 Run `/aidlc --doctor` in the conversation to diagnose the source.

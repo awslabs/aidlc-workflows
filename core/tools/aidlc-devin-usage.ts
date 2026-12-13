@@ -86,7 +86,7 @@ export function devinSessionsDbPath(
     const appData = env.APPDATA;
     return appData && win32.isAbsolute(appData) ? win32.join(appData, "devin", "cli", "sessions.db") : null;
   }
-  if (platform !== "linux") return null;
+  if (platform !== "linux" && platform !== "darwin") return null;
   const xdg = env.XDG_DATA_HOME;
   return join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "share"), "devin", "cli", "sessions.db");
 }

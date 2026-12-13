@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   devinSessionsDbPath,
@@ -72,10 +72,18 @@ function insertCall(
 }
 
 describe("Devin local usage", () => {
-  test("Linux uses XDG; macOS and Windows without AppData require an absolute override", () => {
-    expect(devinSessionsDbPath("linux", { XDG_DATA_HOME: project })).toBe(join(project, "devin", "cli", "sessions.db"));
+  test("Linux and macOS use XDG or the home data directory", () => {
+    const homeDb = join(homedir(), ".local", "share", "devin", "cli", "sessions.db");
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(devinSessionsDbPath(platform, { XDG_DATA_HOME: project })).toBe(join(project, "devin", "cli", "sessions.db"));
+      expect(devinSessionsDbPath(platform, {})).toBe(homeDb);
+      expect(devinSessionsDbPath(platform, { XDG_DATA_HOME: "relative" })).toBe(homeDb);
+    }
+  });
+
+  test("an explicit override must be absolute, and Windows without AppData has no default", () => {
+    expect(devinSessionsDbPath("win32", { XDG_DATA_HOME: project })).toBeNull();
     for (const platform of ["darwin", "win32"] as const) {
-      expect(devinSessionsDbPath(platform, { XDG_DATA_HOME: project })).toBeNull();
       expect(devinSessionsDbPath(platform, { AIDLC_DEVIN_SESSIONS_DB: path })).toBe(path);
       expect(devinSessionsDbPath(platform, { AIDLC_DEVIN_SESSIONS_DB: "relative.db" })).toBeNull();
     }
