@@ -13,7 +13,8 @@
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   AUDIT_TRAIL_REFUSAL,
@@ -436,6 +437,57 @@ describe("t349 audit trail guard: shell commands", () => {
       aidlc_shell: "powershell",
     } as never)).toBeNull();
     expect(bash('cd C:\\proj\\aidlc\\spaces\\default\\intents\\260925-login && echo y > "$OUT"', "C:\\proj")).toBeNull();
+  });
+
+  test("a script whose comment holds an apostrophe runs when it writes nothing under an audit folder (#4388)", () => {
+    const say = `say() { printf '==> %s\\n' "$*"; }`;
+    const scripts = mkdtempSync(join(tmpdir(), "t349-"));
+    const script = (name: string, lines: string[]): string => {
+      const path = join(scripts, `${name}.sh`);
+      writeFileSync(path, ["#!/bin/sh", ...lines, ""].join("\n"));
+      return `sh ${path}`;
+    };
+    try {
+      for (const command of [
+        script("a-quotes", ["# Shows the project's records.", say, `say "Listing records (the project's)"`, "ls aidlc/spaces/"]),
+        script("a-no-comment", ["# Shows the records.", say, `say "Listing records (the project's)"`, "ls aidlc/spaces/"]),
+        script("a-no-parens", ["# Shows the project's records.", say, `say "Listing records, the project's"`, "ls aidlc/spaces/"]),
+      ]) {
+        expect(bash(command), command).toBeNull();
+      }
+      const c = script("c-writes-audit", [`echo '- note' >> ${SHARD}`]);
+      expect(bash(c)).toBe("audit");
+    } finally {
+      rmSync(scripts, { recursive: true, force: true });
+    }
+    const listing = `${say}\nsay "Listing (the project's)"\nls aidlc/spaces/`;
+    for (const command of [
+      `( # the project's\n${listing}\n)`,
+      `n=$(\n  # the project's\n  ls aidlc/spaces/ | wc -l\n)\n${listing}`,
+      `cat <<'EOF' # the project's\nbody\nEOF\n${listing}`,
+      `cat <<'EOF'\nbody\nEOF\n# the project's\n${listing}`,
+      `cat <<EOF\n# the project's\nEOF\n${listing}`,
+      `echo it\\'s # the project's\n${listing}`,
+    ]) {
+      expect(bash(command), command).toBeNull();
+    }
+  });
+
+  test("a # the shell reads as a word still counts, and a comment hides no write after it", () => {
+    for (const command of [
+      `echo "# it's" >> ${SHARD}`,
+      `echo a#b >> ${SHARD}`,
+      `x=ab; echo \${#x} >> ${SHARD}`,
+      `echo x >> ${AUDIT}/a\\ #b`,
+      `echo x >> $(echo ${AUDIT})#b`,
+      `echo x >> ${AUDIT}/a\\\n#b`,
+      `# it's\necho x >> ${SHARD}`,
+      `echo hi ># it's\necho x >> ${SHARD}`,
+      `( # it's\necho x >> ${SHARD}\n)`,
+      `cat <<'EOF' # it's\nbody\nEOF\necho x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
   });
 
   test("an unrelated directory named intents is not the AIDLC workspace", () => {

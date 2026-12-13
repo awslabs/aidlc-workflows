@@ -844,18 +844,25 @@ function protectedHeredoc(body: string, header: string, herePosition: number, st
 // execute inside double quotes, and interpreter -c/-e arguments become code.
 // Strip comments/heredoc bodies before asking the shared invocation parser
 // about executable positions. Do not search arbitrary argv text for hook names.
-function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly = false): boolean {
+function protectedShell(
+  command: string,
+  cwd: string,
+  depth = 0,
+  expansionsOnly = false,
+  skipped: Array<[number, number]> = [],
+): boolean {
   if (depth > MAX_EXECUTION_DEPTH) return false;
   let quote = "";
   let visible = "";
   // Open `${` parameter expansions: their braces are part of a word, not a group.
   let parameter = 0;
-  const heredocBodies: Array<[number, number]> = [];
+  let joined = -1;
   for (let index = 0; index < command.length; index++) {
     const ch = command[index];
     if (ch === "\\" && quote !== "'") {
       visible += command.slice(index, index + 2);
       index++;
+      joined = index;
       continue;
     }
     if (quote === "'") {
@@ -865,8 +872,10 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
     }
     if (!expansionsOnly && ch === "'" && !quote) { quote = ch; visible += ch; continue; }
     if (!expansionsOnly && ch === '"') { quote = quote ? "" : ch; visible += ch; continue; }
-    if (!quote && !expansionsOnly && ch === "#" && (index === 0 || /\s|[;|&]/.test(command[index - 1]))) {
+    if (!quote && !expansionsOnly && ch === "#" &&
+      (index === 0 || joined !== index - 1 && /[\s;|&()<>]/.test(command[index - 1]))) {
       const end = command.indexOf("\n", index);
+      skipped.push([index, end < 0 ? command.length : end]);
       index = end < 0 ? command.length : end - 1;
       continue;
     }
@@ -881,23 +890,30 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
         }
       } else end = shellSubstitutionEnd(command, index + 1);
       const body = command.slice(start, end);
-      if (protectedShell(body, cwd, depth + 1)) return true;
+      const bodySkipped: Array<[number, number]> = [];
+      if (protectedShell(body, cwd, depth + 1, false, bodySkipped)) return true;
+      skipped.push(...bodySkipped.map(([from, to]): [number, number] => [start + from, start + to]));
       const output = literalShellOutput(body) ?? "__substitution__";
       visible += quote === '"' ? output.replace(/["\\]/g, "\\$&")
         : output.split(/\s+/).map(shellQuote).join(" ");
       index = end;
+      joined = end;
       continue;
     }
     const heredoc = !quote && !expansionsOnly && ch === "<" ? heredocAt(command, index) : null;
     if (heredoc) {
       const descriptor = /(?:^|[ \t])(\d+)$/.exec(visible);
       const prefix = descriptor ? visible.slice(0, -descriptor[1].length) : visible;
-      const header = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
+      const line = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
+      const lineSkipped: Array<[number, number]> = [];
+      if (protectedShell(line, cwd, depth + 1, false, lineSkipped)) return true;
+      const comment = lineSkipped.find(([from]) => from >= prefix.length)?.[0];
+      const header = line.slice(0, comment);
       if (protectedHeredoc(heredoc.body, header, prefix.length, !descriptor || descriptor[1] === "0", cwd, depth) ||
-        protectedShell(header, cwd, depth + 1) ||
         !heredoc.quoted && protectedShell(heredoc.body, cwd, depth + 1, true)) return true;
+      if (comment !== undefined) skipped.push([heredoc.operatorEnd + comment - prefix.length, heredoc.newline]);
       const after = command.indexOf("\n", heredoc.bodyEnd);
-      heredocBodies.push([heredoc.newline, after < 0 ? command.length : after]);
+      skipped.push([heredoc.newline, after < 0 ? command.length : after]);
       visible = `${header}\n`;
       index = after < 0 ? command.length : after;
       continue;
@@ -919,10 +935,9 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
   if (expansionsOnly) return false;
   if (HARNESS_CONTROL_ASSIGNMENTS.some((pattern) => pattern.test(visible)) ||
     shellWriteTargets(visible, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
-  // A heredoc body is data; its text is not read as the command as written.
-  let withoutBodies = command;
-  for (const [from, to] of [...heredocBodies].reverse()) withoutBodies = withoutBodies.slice(0, from) + withoutBodies.slice(to);
-  if (unresolvedAuditTrailWrite(visible, withoutBodies, cwd)) {
+  let written = command;
+  for (const [from, to] of [...skipped].reverse()) written = written.slice(0, from) + written.slice(to);
+  if (unresolvedAuditTrailWrite(visible, written, cwd)) {
     auditTrailMatched = true;
     return true;
   }
@@ -1086,8 +1101,8 @@ function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string
   // The walk's `visible` text has rewritten what it evaluated (a substitution
   // as its literal output or a placeholder, a heredoc as its header, unquoted
   // parentheses and braces as separators), so words, assignments and directory
-  // changes are also read from the command as written, minus its heredoc
-  // bodies (`command` is the caller's `withoutBodies`).
+  // changes are also read from the command as written, minus its
+  // comments and heredoc bodies.
   const words: string[] = [];
   shellWriteTargets(visible, cwd, words);
   shellWriteTargets(command, cwd, words);
