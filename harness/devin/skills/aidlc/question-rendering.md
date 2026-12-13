@@ -18,15 +18,15 @@ Read and follow [Question Format]({{HARNESS_DIR}}/aidlc-common/protocols/stage-p
 the [summary protocol module]({{HARNESS_DIR}}/aidlc-common/protocols/stage-protocol-summary.md),
 and the
 [Conversation event logging checklist]({{HARNESS_DIR}}/aidlc-common/protocols/stage-protocol.md#mandatory-conversation-event-logging-checklist).
-Apply the native mapping below to its normative confirmation spec. The
-question's own text starts with the summary bullets, so the person reads what
-they confirm in the picker itself; the recorded decision stays the last line
-alone:
+Apply the native mapping below to its normative confirmation spec. Put the
+tool's decision brief (including its `**Confirming:**` line) and then the
+summary bullets in the question itself. The recorded decision stays the last
+line alone:
 
 ```
 ask_user_question({
   questions: [{
-    question: "- <each answer, as a summary bullet>\n\nDoes this all look correct before I generate the artifact?",
+    question: "<decision brief exactly as printed>\n\n- <each answer, as a summary bullet>\n\nDoes this all look correct before I generate the artifact?",
     header: "Confirm",
     multi_select: false,
     options: [
@@ -50,16 +50,29 @@ says to show before a question the person answers goes at the top of that
 question's own `question` text, then a blank line, then the question itself.
 Say it once, there, not also as chat text above the call:
 
-- **Approval gate:** the completion message (announcement and summary table),
-  then on a reviewer-backed gate the review brief exactly as its tool printed
-  it, then the `**Review:**` line, then the approval question.
+- **Approval gate:** start the picker’s `question` with “<Stage Name> Complete”
+  in the person’s language, then the completion summary table. Do this at
+  every stage approval, including reviewer-backed, revised, and reopened
+  gates. A stage label, artifact path, or review outcome is not the
+  announcement. On a reviewer-backed gate, add the review brief exactly as
+  its tool printed it, then the `**Review:**` line and the approval question.
 - **Summary confirmation:** the decision brief exactly as its tool printed it,
-  then the summary bullets, as shown above.
+  then the summary bullets and the exact confirmation prompt, as shown above.
+  Before calling the picker, check that its question includes `**Confirming:**`
+  and the named files from the brief, including at Requirements Analysis.
 - **Plan Approval:** `plan_approval.note` when present, each target's `summary`
   lines and `plan_path`, then the step's `question`; the options are exactly
-  the three choices.
+  the three choices. At Code Generation Step 3, “exactly `question`” means
+  keep the engine's question text verbatim as the final part of the picker.
+  The field is `<note if present> + <each target summary and plan_path> + <question verbatim>`,
+  separated by blank lines. Check that each literal `plan_path` is in the
+  picker text, not in chat above the picker or in an option description.
 - **Composer plan gate:** the short offer (the recommendation, the `Plan:`
   line, the Guard Policy and scope settings rows), then the gate question.
+  If the person selects **Edit the plan** without giving the changes, use
+  `ask_user_question` again: ask them to enter the changes with Other, or
+  choose **Keep the current proposal** or **Reject the plan**. Keeping the
+  proposal returns to the approval picker; it is not approval.
 
 The verification-command question and a Construction policy question keep
 exactly the `--decision` text they were logged with as their `question`: the

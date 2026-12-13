@@ -1,7 +1,7 @@
 // The AI tools a report names, and which of them a chat log showed the run in: from the transcript labels the readers
 // write (lib-transcripts.ts). A leaf module, with no imports of its own.
 
-export const TOOL_KEYS = ["kiro-ide", "kiro-cli", "claude", "codex", "copilot"] as const;
+export const TOOL_KEYS = ["kiro-ide", "kiro-cli", "claude", "codex", "copilot", "devin"] as const;
 export type ToolKey = (typeof TOOL_KEYS)[number];
 
 // Transcript `tool` labels -> the tool whose version matters for this run.

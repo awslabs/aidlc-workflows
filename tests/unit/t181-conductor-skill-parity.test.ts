@@ -828,7 +828,9 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
           ? [] : [`${rel}: the plan line's depth`]),
         ...(composer.includes("\"A custom plan based on <baseScope>, <N> stages, <G> approval questions, <depth> depth (<detail>)\"")
           ? [] : [`${rel}: the custom plan line's depth`]),
-        ...(composer.includes("with <depth> the summary's `depth` and <detail> its words as the dispatch print's plan line gives them; where that line names no depth, leave both out")
+        ...((rel.startsWith("harness/devin/")
+          ? composer.includes("Use a depth the dispatch names explicitly, not a conflicting `summary.depth`")
+          : composer.includes("with <depth> the summary's `depth` and <detail> its words as the dispatch print's plan line gives them; where that line names no depth, leave both out"))
           ? [] : [`${rel}: where the depth and its words come from`]),
       ];
     });
@@ -1484,6 +1486,9 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     for (const token of [
       "## What the person decides on goes in the question",
       "goes at the top of that",
+      "start the picker’s `question` with “<Stage Name> Complete”",
+      "every stage approval, including reviewer-backed, revised, and reopened gates",
+      "tool's decision brief (including its `**Confirming:**` line)",
       "the review brief exactly as its tool printed",
       "lines and `plan_path`, then the step's `question`",
       "exactly the `--decision` text they were logged with",

@@ -35,6 +35,7 @@ const HARNESSES: ReadonlyArray<readonly [string, string]> = [
   ["kiro", ".kiro"],
   ["kiro-ide", ".kiro"],
   ["codex", ".codex"],
+  ["devin", ".devin"],
   ["cursor", ".cursor"],
   ["opencode", ".aidlc"],
   ["copilot", ".aidlc"],

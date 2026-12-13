@@ -5,6 +5,7 @@ import { homedir, platform, release, arch } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
+import { version as shapeVersion } from "./lib-shape.ts";
 import { kiroHome, type KiroPolicyReader } from "./lib-transcripts.ts";
 import { TOOL_KEYS, type ToolKey } from "./lib-tools.ts";
 
@@ -21,7 +22,13 @@ export type SafeTools = {
 };
 export function recordPersonTool(safe: SafeTools, tool: ToolKey, version: string | null): void {
   const env = safe.environment;
-  if (version || !env.tools[tool]?.version) env.tools[tool] = { version, source: "person" };
+  if (version || !env.tools[tool]?.version) {
+    const installed = tool === "devin" && version === null ? cliVersion(tool) : null;
+    const found = shapeVersion(installed?.version);
+    env.tools[tool] = found && installed?.source
+      ? { version: found, source: installed.source }
+      : { version, source: "person" };
+  }
   env.versionsMissing = (env.versionsMissing ?? []).filter((k) => k !== tool);
   const used = env.toolsUsed ?? [];
   const named = env.toolsNamed ?? [];
@@ -221,6 +228,7 @@ export function environment(project: string, used: readonly ToolKey[] = TOOL_KEY
     claude: look("claude", () => cliVersion("claude")),
     codex: look("codex", () => cliVersion("codex")),
     copilot: look("copilot", () => cliVersion("copilot")),
+    devin: look("devin", () => cliVersion("devin")),
   };
   return {
     os: `${platform()} ${release()} ${arch()}`,

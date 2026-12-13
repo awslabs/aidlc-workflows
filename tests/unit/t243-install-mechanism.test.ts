@@ -10437,6 +10437,34 @@ describe("t243 AI-DLC's .gitattributes part", () => {
     expect(attr(project, STATE)).toBe(both(STATE, "unset"));
   });
 
+  test("Devin refresh adds request-diff attributes to an old install and leaves custom lines in charge", () => {
+    const release = join(REPO_ROOT, "dist-release", "devin");
+    const project = gitProject("aidlc-t243-ga-devin-");
+    const theirs = `* text=auto\n${TRAIL} linguist-generated gitlab-generated\n`;
+    writeFileSync(join(project, ".gitattributes"), theirs);
+    configure(project, releaseWithoutPart(release, ".devin"), "devin");
+    expect(attributes(project)).toBe(theirs);
+    configure(project, release, "devin");
+    configure(project, release, "devin");
+    expect(attributes(project)).toBe(`${part()}\n${theirs}`);
+    for (const path of [DOCUMENT, PLAN, TRAIL]) expect(attr(project, path)).toBe(both(path, "set"));
+    for (const path of [SPACE_TRAIL, LIST, ROW, STATE]) expect(attr(project, path)).toBe(both(path, "unset"));
+  });
+
+  test("Devin copy refresh restores a missing managed rule", () => {
+    const copy = join(REPO_ROOT, "dist", "devin");
+    const project = gitProject("aidlc-t243-copy-devin-");
+    cpSync(copy, project, { recursive: true });
+    const rules = ".devin/rules/aidlc.md";
+    rmSync(join(project, rules));
+    const tools = join(project, ".devin", "tools");
+    const refreshed = run(`--config=${join(tools, COPY_LAUNCH_CONFIG)}`, [
+      "--no-env-file", join(tools, "aidlc.ts"), "config", "--harness", "devin", "--from", copy, "--yes", "--mcp", "none",
+    ], project);
+    expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+    expect(readFileSync(join(project, rules))).toEqual(readFileSync(join(copy, rules)));
+  });
+
   // Written out, so a wrong hash for it in a manifest fails here.
   const PART_2_12_0 = [
     "# BEGIN AI-DLC:gitattributes",

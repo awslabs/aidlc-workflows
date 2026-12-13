@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 
 const SET = resolve(import.meta.dir, "../../core/skills/aidlc-issue-report/scripts/set-version.ts");
 
@@ -22,9 +22,9 @@ function answer(out: string, version: string, tool = "kiro-cli") {
   mkdirSync(join(out, "local"), { recursive: true });
   writeFileSync(answerFile(out, tool), JSON.stringify({ version }));
 }
-const run = (out: string, version?: string, tool = "kiro-cli") => {
+const run = (out: string, version?: string, tool = "kiro-cli", env = process.env) => {
   if (version !== undefined) answer(out, version, tool);
-  return spawnSync(process.execPath, [SET, "--out", out, "--tool", tool], { encoding: "utf8" });
+  return spawnSync(process.execPath, [SET, "--out", out, "--tool", tool], { encoding: "utf8", env });
 };
 
 test("a tool the person names without its version is recorded, its version unknown, and keeps a version given before", () => {
@@ -40,6 +40,28 @@ test("a tool the person names without its version is recorded, its version unkno
   expect(run(out, "2.33.1").status).toBe(0);
   expect(run(out).status).toBe(0);
   expect(JSON.parse(readFileSync(join(out, "safe.json"), "utf8")).environment.tools["kiro-cli"]).toEqual({ version: "2.33.1", source: "person" });
+});
+
+test("naming Devin without a version records the installed CLI version, not its build hash or a person-supplied version", () => {
+  const out = folder();
+  const win = process.platform === "win32";
+  writeFileSync(
+    join(out, win ? "devin.cmd" : "devin"),
+    win ? '@if "%1"=="--version" echo devin 3000.17.16 (fd34b432f577)\r\n' : '#!/bin/sh\n[ "$1" = "--version" ] && echo "devin 3000.17.16 (fd34b432f577)"\n',
+    { mode: 0o755 },
+  );
+  const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  const env = { ...process.env, [pathKey]: [out, process.env[pathKey]].join(delimiter) };
+  const report = () => JSON.parse(readFileSync(join(out, "safe.json"), "utf8")).environment;
+  const probed = run(out, undefined, "devin", env);
+  expect(probed.status, probed.stdout + probed.stderr).toBe(0);
+  expect(JSON.parse(probed.stdout).version).toBe("3000.17.16");
+  expect(report().tools.devin).toEqual({ version: "3000.17.16", source: "path" });
+  expect(report().toolsUsed).toEqual(["devin"]);
+  expect(JSON.parse(readFileSync(join(out, "local", "person.json"), "utf8"))).toEqual([{ tool: "devin", version: null }]);
+  expect(run(out, "3000.12.3", "devin", env).status).toBe(0);
+  expect(run(out, undefined, "devin", env).status).toBe(0);
+  expect(report().tools.devin).toEqual({ version: "3000.12.3", source: "person" });
 });
 
 test("a release, preview or pre-release number is written", () => {

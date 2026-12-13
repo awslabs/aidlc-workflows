@@ -33,6 +33,8 @@ For source development, use the checkout containing the Devin changes and run `b
 
 The project layout needs both `.devin/` and its sibling `aidlc/` workspace, plus the generated root `AGENTS.md` and `.gitignore` integration. Harness-specific onboarding lives in `.devin/rules/aidlc-onboarding.md`, loaded automatically through `trigger: always_on` frontmatter; the root `AGENTS.md` block carries only the shared neutral onboarding. Copy the whole generated copy tree only into a fresh test project. For existing projects, use the installation/refresh mechanism or carefully merge framework-owned content while preserving user configuration, local policy, and workspace records. Never overwrite an existing project's root files blindly.
 
+Setup and refresh also manage one block in `.gitattributes`: GitHub and GitLab fold intent documents in request diffs while leaving the audit trail, intent list, and workflow state visible. Your own lines stay in the file and take precedence.
+
 Apply the shipped ignore rules before running a workflow. Audit shards are deliberately versioned; personal configuration, per-user cursors, and machine-local runtime evidence are not.
 
 ## Approve hooks
@@ -161,6 +163,12 @@ runners are explicit-only: `/aidlc-domain-design`, `/aidlc-bugfix`, etc.
   and uvx commands are not blanket-pre-approved. Personal overrides live in
   `.devin/config.local.json` and `.devin/mcp_config.local.json` (both
   gitignored).
+- **Team board** — `/aidlc team-board` uses the existing trusted engine
+  route on both install channels, including when you name a space, intent,
+  or snapshot. It does not advance the workflow.
+- **Issue reports** — `/aidlc-issue-report` uses the shared redacted
+  report. A native install does not need Bun on PATH. The report includes
+  available AI-DLC records, not Devin's chat transcript or usage files.
 
 ### Permission and guard boundaries
 
