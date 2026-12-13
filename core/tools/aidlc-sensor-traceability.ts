@@ -91,12 +91,12 @@ interface UpstreamResolution {
 }
 
 const ID_PATTERNS = {
-  FR: /\bFR\d+(?:\.\d+)?\b/g,
+  FR: /\bFR\d+(?:\.\d+)?\b(?!\.\d)/g,
   NFR: /\bNFR\d+\b(?!\.\d)/g,
-  NFR_DETAIL: /\bNFR\d+\.\d+\b/g,
-  US: /\bUS\d+\.\d+\b/g,
-  AC: /\bAC\d+\.\d+\.\d+\b/g,
-  BR: /\bBR\d+\.\d+\b/g,
+  NFR_DETAIL: /\bNFR\d+\.\d+\b(?!\.\d)/g,
+  US: /\bUS\d+\.\d+\b(?!\.\d)/g,
+  AC: /\bAC\d+\.\d+\.\d+\b(?!\.\d)/g,
+  BR: /\bBR\d+\.\d+\b(?!\.\d)/g,
 };
 
 function parseFlags(argv: string[]): Flags {
