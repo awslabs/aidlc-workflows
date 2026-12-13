@@ -72,13 +72,20 @@ function insertCall(
 }
 
 describe("Devin local usage", () => {
-  test("Linux uses XDG; unverified platforms require an absolute override", () => {
+  test("Linux uses XDG; macOS and Windows without AppData require an absolute override", () => {
     expect(devinSessionsDbPath("linux", { XDG_DATA_HOME: project })).toBe(join(project, "devin", "cli", "sessions.db"));
     for (const platform of ["darwin", "win32"] as const) {
       expect(devinSessionsDbPath(platform, { XDG_DATA_HOME: project })).toBeNull();
       expect(devinSessionsDbPath(platform, { AIDLC_DEVIN_SESSIONS_DB: path })).toBe(path);
       expect(devinSessionsDbPath(platform, { AIDLC_DEVIN_SESSIONS_DB: "relative.db" })).toBeNull();
     }
+  });
+
+  test("Windows uses roaming AppData unless an explicit database path is supplied", () => {
+    const APPDATA = String.raw`C:\Users\Example User\AppData\Roaming`;
+    expect(devinSessionsDbPath("win32", { APPDATA })).toBe(String.raw`${APPDATA}\devin\cli\sessions.db`);
+    expect(devinSessionsDbPath("win32", { APPDATA: "relative" })).toBeNull();
+    expect(devinSessionsDbPath("win32", { APPDATA, AIDLC_DEVIN_SESSIONS_DB: path })).toBe(path);
   });
 
   test("opt-in and the shared kill switch take precedence over the DB", async () => {
