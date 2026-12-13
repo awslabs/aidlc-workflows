@@ -183,7 +183,7 @@ When the engine's `print` names the composer agent (a compose request, `--new-sc
 
 ## Harness notes (Devin CLI)
 
-- **No custom statusline**: Devin has no `statusLine`/`status_bar` config field. Run `/aidlc --status` on demand for the phase/stage/progress/cost readout.
+- **No custom statusline**: Devin has no `statusLine`/`status_bar` config field. Run `/aidlc --status` on demand for phase, stage, progress, and optional local-session usage.
 - **Welcome message**: delivered via the SessionStart hook's `additionalContext` at session start.
 - **Gates/questions**: structured questions render via `ask_user_question` per `question-rendering.md` beside this file.
 - **Hooks**: wired in `.devin/hooks.v1.json` (the whole file is the hooks object). Approve hooks via `/hooks` then fully restart Devin CLI.

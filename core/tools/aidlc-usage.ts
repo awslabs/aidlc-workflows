@@ -160,8 +160,8 @@ function readRatesFile(path: string): Record<string, PriceRow> {
 // Follows the AIDLC_DISABLE_* hook-flag convention (exact string "1"). Read at
 // call time, never cached - each hook/tool is a fresh process, and tests
 // toggle it mid-process.
-export function usageTrackingDisabled(): boolean {
-  return resolveProjectFlag("AIDLC_DISABLE_USAGE_TRACKING") === "1";
+export function usageTrackingDisabled(projectDir?: string): boolean {
+  return resolveProjectFlag("AIDLC_DISABLE_USAGE_TRACKING", process.env, projectDir) === "1";
 }
 
 let _rates: Record<string, PriceRow> | null = null;

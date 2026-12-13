@@ -275,6 +275,36 @@ function runAdapter(
 }
 
 describe("t332 devin adapter — stdin shim normalizes Devin payloads to core hooks", () => {
+  test("binds only opt-in read-only usage commands to the exact exec payload session", () => {
+    const dir = scratchProject(false);
+    try {
+      const run = (command: string, session = "actual-devin-chat", optedIn = "1") => runAdapter(
+        dir,
+        "bind-usage-session",
+        { hook_event_name: "PreToolUse", tool_name: "exec", session_id: session, tool_input: { command } },
+        { AIDLC_DEVIN_USAGE: optedIn, AIDLC_DISABLE_USAGE_TRACKING: "0", AIDLC_SESSION_OVERRIDE: "other-chat" },
+      );
+      const copy = "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine status";
+      for (const command of ["aidlc engine status", "aidlc doctor --verbose", copy]) {
+        const result = run(command);
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            updatedInput: { command: `${command} --devin-usage-session actual-devin-chat` },
+          },
+        });
+      }
+      for (const command of ["aidlc engine status && echo foo", "aidlc doctor --export", "aidlc engine orchestrate next"]) {
+        expect(run(command).stdout).toBe("");
+      }
+      expect(run(copy, "../bad-session").stdout).toBe("");
+      expect(run(copy, "actual-devin-chat", "0").stdout).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // --- session-start: re-wrap into hookSpecificOutput ---
 
   const MARKER_REL = join(".devin", ".aidlc-session-start.local.json");

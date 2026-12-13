@@ -119,7 +119,7 @@ runners are explicit-only: `/aidlc-domain-design`, `/aidlc-bugfix`, etc.
 
 - **No custom statusline** — Devin has no `statusLine`/`status_bar` config
   field. Run `/aidlc --status` on demand for the current phase, stage, progress,
-  and cost.
+  and optional local-session usage.
 - **Welcome message** — delivered via the SessionStart hook's
   `additionalContext` (Devin has no equivalent broadcast field).
 - **Structured gates** — render via Devin's native `ask_user_question` tool
@@ -151,7 +151,7 @@ runners are explicit-only: `/aidlc-domain-design`, `/aidlc-bugfix`, etc.
   project permission auto-approval list in `.devin/config.json`. See
   [Devin profile fields](https://docs.devin.ai/cli/subagents#frontmatter-fields).
 - **Method ambient context** — `.devin/rules/aidlc.md` has `trigger: always_on` and provides a short pointer to active-space memory. It does not import the pointed-to files. AI-DLC's resolver loads the actual method from `aidlc/spaces/<space>/memory/`.
-- **Hook wiring** — `.devin/hooks.v1.json` is the hooks object itself, without a `hooks` wrapper. Seven lifecycle kinds route through the adapter. `fold-usage` has no registration because a supported Claude-style transcript usage source was not established for Devin; do not infer complete token/cost accounting from generic reporting commands.
+- **Hook wiring** — `.devin/hooks.v1.json` is the hooks object itself, without a `hooks` wrapper. Seven lifecycle kinds route through the adapter. Devin's optional session usage does not use Claude's transcript or workflow ledger.
 - **Permissions** — `.devin/config.json` pre-approves reads, edits, writes,
   search, subagent dispatch, structured questions, web search, and web fetch.
   Copy installs pre-approve the `aidlc.ts engine` prefix, the dispatcher's
@@ -169,6 +169,35 @@ runners are explicit-only: `/aidlc-domain-design`, `/aidlc-bugfix`, etc.
 - **Issue reports** — `/aidlc-issue-report` uses the shared redacted
   report. A native install does not need Bun on PATH. The report includes
   available AI-DLC records, not Devin's chat transcript or usage files.
+
+### Optional session usage
+
+Set `AIDLC_DEVIN_USAGE=1` in your own environment **before starting Devin
+CLI**, then run `/aidlc --status` in the conversation. Usage is off by default;
+`AIDLC_DISABLE_USAGE_TRACKING=1` also turns it off. AI-DLC reads the database
+only on request, using the current conversation ID from Devin's hooks. A
+terminal command outside that conversation does not substitute the most recent
+session. Nothing is copied into the project or its issue reports.
+
+On Linux the database defaults to `$XDG_DATA_HOME/devin/cli/sessions.db` (or
+`~/.local/share/devin/cli/sessions.db` if `XDG_DATA_HOME` is unset). Set
+`AIDLC_DEVIN_SESSIONS_DB` in your own environment to an absolute local path
+to override it. Use this override on macOS and native Windows, where the
+commercial CLI's default locations have not been verified. The reader checks
+the local session's workspace and supports the observed Devin CLI 3000.17.16
+schema; a missing, busy, or incompatible database shows usage as unavailable.
+Run `/aidlc --doctor` in the conversation to diagnose the source.
+
+These totals cover the local Devin conversation up to the latest counters
+saved at the time of the check, including resumed turns and subagent calls,
+not just AI-DLC work. Cached tokens are separate from uncached input. Context
+input already includes cache reads; do not add them to it. Optional counters
+sum only reported values. AI-DLC does not assign these tokens to workflows,
+stages, or agents.
+
+**ACU usage unavailable** is not zero cost. Neither the DB's ACU nor credit
+field has been validated against an independent meter; AI-DLC does not turn
+tokens into ACUs or use them to estimate charges.
 
 ### Permission and guard boundaries
 

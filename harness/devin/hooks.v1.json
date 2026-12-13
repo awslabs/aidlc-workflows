@@ -13,6 +13,7 @@
     { "matcher": "", "hooks": [{ "type": "command", "command": "bun \"$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts\" reviewer-scope" }] },
     { "matcher": "", "hooks": [{ "type": "command", "command": "bun \"$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts\" review-freeze" }] },
     { "matcher": "", "hooks": [{ "type": "command", "command": "bun \"$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts\" plan-approval-guard" }] },
+    { "matcher": "^exec$", "hooks": [{ "type": "command", "command": "bun \"$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts\" bind-usage-session" }] },
     { "matcher": "^run_subagent$", "hooks": [{ "type": "command", "command": "bun \"$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts\" deliver-stage-rules" }] }
   ],
   "PostToolUse": [

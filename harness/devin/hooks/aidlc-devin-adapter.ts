@@ -42,8 +42,8 @@
 //   2. No D-4 session-end reconcile. Devin HAS a SessionEnd event (codex does
 //      not). The session-end target just pipes to aidlc-session-end.ts
 //      verbatim. No reconcilePriorSession, no heartbeat file.
-//   3. No bind-bash-session target. That is codex-specific (rewriting POSIX
-//      bash input). Devin has no equivalent need.
+//   3. No general bind-bash-session target. Only opt-in usage commands need
+//      the exact Devin exec hook payload, even when sessions share a daemon.
 //   4. Tool names differ (see map above). The adapter MUST translate Devin
 //      tool names to the Claude tool names the core hooks hardcode.
 //
@@ -65,7 +65,7 @@
 //   bun .devin/hooks/aidlc-devin-adapter.ts <target>
 // where <target> ∈ session-start | session-end | record-human-turn |
 //                  state-transition-guard | reviewer-scope | review-freeze |
-//                  plan-approval-guard | deliver-stage-rules | fold-usage |
+//                  plan-approval-guard | deliver-stage-rules | bind-usage-session |
 //                  audit-and-sensors | sync-workflow-state | log-subagent |
 //                  rebuild-stage-graph | validate-state | continue-workflow
 
@@ -100,7 +100,7 @@ import {
   validSessionId,
   writeHookStatusFile,
 } from "../tools/aidlc-lib.ts";
-import { bunLaunchFlags } from "../tools/aidlc-runtime-paths.ts";
+import { bunLaunchFlags, copyLaunchPrefix } from "../tools/aidlc-runtime-paths.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -1334,6 +1334,28 @@ export async function run(
   const tool = devin.tool_name ?? "";
 
   switch (target) {
+    case "bind-usage-session": {
+      if (devin.hook_event_name !== "PreToolUse" || tool !== "exec" || !payloadSessionId ||
+        process.env.AIDLC_DEVIN_USAGE !== "1" ||
+        resolveProjectFlag("AIDLC_DISABLE_USAGE_TRACKING") === "1") return 0;
+      const command = devin.tool_input?.command;
+      if (typeof command !== "string") return 0;
+      // The shell and the hook may share a daemon across conversations. Bind
+      // only complete, read-only AI-DLC commands to this exec's payload ID.
+      const copy = `${copyLaunchPrefix(".devin")} .devin/tools/aidlc.ts `;
+      const prefix = command.startsWith(copy) ? copy : "aidlc ";
+      if (!command.startsWith(prefix)) return 0;
+      const args = command.slice(prefix.length).trim();
+      if (!/^(?:engine status|--status|(?:--)?doctor(?: +--(?:verbose|json|quiet))*)$/.test(args)) return 0;
+      process.stdout.write(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          updatedInput: { command: `${prefix}${args} --devin-usage-session ${payloadSessionId}` },
+        },
+      }));
+      return 0;
+    }
+
     case "session-start": {
       // A session boundary ends any reviewer attribution the previous
       // incarnation left behind (a resumed session keeps its session_id but

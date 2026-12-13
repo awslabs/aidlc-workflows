@@ -686,6 +686,23 @@ export async function main(argv: string[]): Promise<void> {
   if (kiroTerminal) checks.push(kiroTerminal);
   checks.push(flagsDoctorCheck(projectDir, harnessDir(), switchesOffLines(projectDir, process.env, "command")));
   checks.push(providerDoctorCheck(projectDir, harnessDir()));
+  if (harnessDir() === ".devin" && !exporting) {
+    const { readDevinUsage } = await import("./aidlc-devin-usage.ts");
+    const usage = await readDevinUsage(projectDir, flags["devin-usage-session"]);
+    checks.push(usage.state === "disabled"
+      ? { pass: true, label: "Devin usage disabled (opt in with AIDLC_DEVIN_USAGE=1)" }
+      : usage.state === "unavailable"
+        ? {
+          pass: true, severity: "warn",
+          label: `Devin session usage unavailable: ${usage.reason}`,
+          fix: usage.useOverride ? "set AIDLC_DEVIN_SESSIONS_DB to the absolute path of your local sessions.db" : undefined,
+        }
+        : {
+          pass: true,
+          label: `Devin session tokens available; ${usage.acu === null ? "ACU usage unavailable" : "ACU available"}; ` +
+            `${usage.credits === null ? "credit usage unavailable" : "credits available"}`,
+        });
+  }
   checks.push(workspaceSiblingDoctorCheck(projectDir, harnessDir()));
   const folderDepth = projectFolderDepthCheck(projectDir);
   if (folderDepth) checks.push(folderDepth);
