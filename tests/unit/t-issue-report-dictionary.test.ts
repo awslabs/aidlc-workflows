@@ -42,6 +42,13 @@ test("a distinctive project name is still replaced as a word", () => {
   expect(d.skipped ?? []).toEqual([]);
 });
 
+test("the Devin harness name survives a collision with a git user's name", () => {
+  const p = project("shop", "Devin Quill");
+  const d = buildDictionary(p);
+  expect(redact(".devin/tools/aidlc-doctor-bundle.ts", d)).toBe(".devin/tools/aidlc-doctor-bundle.ts");
+  expect(redact("Devin Quill approved it.", d)).toBe("<user> approved it.");
+});
+
 test("an intent's dated folder and its bare slug share one label", () => {
   const p = project("shop", "Jordan Quill");
   const d = buildDictionary(p, { intents: ["261017-shop-checkout", "261020-table-order"] });

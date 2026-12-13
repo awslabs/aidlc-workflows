@@ -1349,6 +1349,9 @@ describe("open-gate resume liveness", () => {
   test("a reviewless gate does not acquire a reviewer from an earlier attempt", () => {
     const dir = project();
     appendAuditEntry("STAGE_JUMPED", { Target: "requirements-analysis" }, dir);
+    const health = join(seededRecordDir(dir), ".aidlc-engine", "hooks-health");
+    mkdirSync(health, { recursive: true });
+    writeFileSync(join(health, "pre-tool-use.last"), new Date().toISOString());
     writeFileSync(seededStateFile(dir),
       readFileSync(seededStateFile(dir), "utf-8").replace("## Runtime State",
         "## Runtime State\n- **Review Override**: none"));
