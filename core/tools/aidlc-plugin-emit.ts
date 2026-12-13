@@ -534,7 +534,7 @@ function composeCommand(target: PluginTarget, hostName: string): string {
   // tool in the install's own tools folder, compose in the plugin's folder
   // when the host names it.
   const projectDirExpr = target.harnessName === "devin"
-    ? `\${DEVIN_PROJECT_DIR:-\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}}`
+    ? `\${AIDLC_PROJECT_DIR:-\${DEVIN_PROJECT_DIR:-\${CLAUDE_PROJECT_DIR:-$PWD}}}`
     : `\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}`;
   const sharedToolExpr =
     `PROJECT_ROOT="${projectDirExpr}"; ` +

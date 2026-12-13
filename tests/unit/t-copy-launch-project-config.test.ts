@@ -1018,6 +1018,30 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     expect(p.dotenvSeen()).toBe(false);
   });
 
+  test.skipIf(sh === null)("devin: AIDLC_PROJECT_DIR takes precedence over DEVIN_PROJECT_DIR in plugin session-start, matching native dispatch", () => {
+    const target = pluginProject("devin");
+    const other = pluginProject("devin");
+    const plugin = join(target.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "devin"), plugin, { recursive: true });
+    target.probe(join(target.project, ".devin", "tools", "aidlc-plugin.ts"));
+    const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+    const res = spawnSync(sh!, ["-c", command], {
+      cwd: other.project,
+      encoding: "utf-8",
+      env: env(target.base, {
+        PLUGIN_ROOT: plugin,
+        AIDLC_PROJECT_DIR: target.project,
+        DEVIN_PROJECT_DIR: other.project,
+      }),
+      timeout: timeout(),
+    });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(target.composed(".devin")).toBe(true);
+    expect(other.composed(".devin")).toBe(false);
+    expect(target.preloadRuns()).toBe(0);
+    expect(target.dotenvSeen()).toBe(false);
+  });
+
   test.skipIf(sh === null)("copilot: with no plugin folder named, the line that nothing was updated, and no project preload", () => {
     const p = pluginProject("copilot");
     const plugin = join(p.base, "plug in");
