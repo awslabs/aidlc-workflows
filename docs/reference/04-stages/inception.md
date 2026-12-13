@@ -1307,8 +1307,8 @@ All Inception phase artifacts:
    propose another command. A yes that names another command in the same reply (for example
    "yes, but use npm run test:ci instead") is an **Approve** of the command they named: write it to
    `<record>/verification-command.txt`, then record the answer and set the command as above. Their reply is kept
-   with it and they are not asked again, as long as it contains the command exactly, letter for letter; if it does
-   not, ask about the new command once.
+   with it and they are not asked again, as long as it contains the command exactly, letter for letter and as whole
+   words; if it does not, ask about the new command once.
    The receipt must precede the state field; never use
    generic `state set` or auto-approve. This command is reused for all Unit/batch
    checkpoints and changes require a new receipt.

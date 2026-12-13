@@ -1396,7 +1396,8 @@ describe("t341 verification command consent", () => {
     expect(authorizedVerificationCommand(dir, readFileSync(seededStateFile(dir), "utf-8"))?.command).toBe(NAMED);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // A reply that names no command, a command not in their words letter for letter, no reply yet, or a change request:
+  // A reply that names no command, a command not in their words letter for letter and as whole words (a command cut
+  // inside a word of the one they named, or their command inside a longer word), no reply yet, or a change request:
   // the answer is refused as it always was, nothing is recorded, and the question stays open to ask about it.
   test("a command their reply does not name exactly is refused as before, and the question stays open", () => {
     const env = personEnv();
@@ -1404,6 +1405,9 @@ describe("t341 verification command consent", () => {
       ["yes, but use the CI script instead", NAMED, "Approve"],
       [YES_BUT, `${NAMED} --coverage`, "Approve"],
       [YES_BUT, NAMED.toUpperCase(), "Approve"],
+      [YES_BUT, "npm run test", "Approve"],
+      [`yes, but use p${NAMED} instead`, NAMED, "Approve"],
+      [`yes, but use ${NAMED}.sh instead`, NAMED, "Approve"],
       [null, NAMED, "Approve"],
       [YES_BUT, NAMED, "Request Changes"],
     ] as const) {
@@ -1463,13 +1467,25 @@ describe("t341 verification command consent", () => {
     expect(commandRows(dir, "VERIFICATION_COMMAND_RECORDED")).toEqual([]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // The tool checks only that the command's characters are in the reply that answers the question; which run of
-  // them is the command is the agent's reading. So a part of what they typed, their command in the first of two
-  // replies to the question, and a reply typed before the question was logged each approve the command handed in.
+  // The tool checks only that the command stands, letter for letter and as whole words, in the reply that answers the
+  // question; that the reply approves it is the agent's reading. So their command in code or quote marks, in
+  // brackets, before closing punctuation, at the start of the reply, after an occurrence inside a longer word, in the
+  // first of two replies to the question, or in a reply typed before the question was logged approves the command
+  // handed in.
   test("the command handed in stands in any reply that answers the question, as the agent read it", () => {
     const env = personEnv();
     for (const [replies, handedIn, typedFirst] of [
-      [[YES_BUT], "npm run test", false],
+      [[`yes, but use \`${NAMED}\` instead`], NAMED, false],
+      [[`yes, but use '${NAMED}' instead`], NAMED, false],
+      [[`yes, but use "${NAMED}" instead`], NAMED, false],
+      [[`yes, but use [${NAMED}] instead`], NAMED, false],
+      [[`yes, but use ${NAMED}.`], NAMED, false],
+      [[`yes, ${NAMED}, please`], NAMED, false],
+      [[`yes, ${NAMED}; it runs the CI tests`], NAMED, false],
+      [[`yes, use ${NAMED}!`], NAMED, false],
+      [[`${NAMED}? yes`], NAMED, false],
+      [[`(${NAMED}) yes`], NAMED, false],
+      [[`not ${NAMED}-old, use ${NAMED}`], NAMED, false],
       [[`would ${NAMED} work instead?`, "yes, go with that"], NAMED, false],
       [[YES_BUT], NAMED, true],
     ] as const) {

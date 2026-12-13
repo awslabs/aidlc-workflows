@@ -1997,16 +1997,21 @@ function pendingVerificationCommand(pd: string, stage: string): string | null {
 
 // A yes that names another command ("yes, but use npm run test:ci instead")
 // approves that command: the agent read that their reply approves it and hands
-// it in; the tool checks only that it stands, character for character, in the
-// reply the waiting question's answer takes (`named`, else the one the hook
-// kept for that question), never what the words mean. Returns that question's
-// command hash for requireProtectedResponse, which checks the question and the
-// reply as for any answer; null keeps the refusal, so the command is asked about.
+// it in; the tool checks only that it stands, character for character and as
+// whole words, in the reply the waiting question's answer takes (`named`, else
+// the one the hook kept for that question), never what the words mean. Whole
+// words: on each side of one occurrence is the reply's start or end,
+// whitespace, a quote mark or a bracket, or after it closing punctuation before
+// whitespace or the end, so `npm run test` inside `npm run test:ci` does not
+// count. Returns that question's command hash for requireProtectedResponse,
+// which checks the question and the reply as for any answer; null keeps the
+// refusal, so the command is asked about.
 function questionAnsweredWithCommand(
   pd: string, stage: string, session: string, named: { message: string } | undefined, command: string,
 ): string | null {
   const asked = pendingVerificationCommand(pd, stage);
-  if (asked === null) return null;
+  // An empty command is found at every place in the reply, so the search below would never end.
+  if (asked === null || command === "") return null;
   let words: string | undefined;
   if (named !== undefined) {
     const said = readMessage(pd, named.message)?.words;
@@ -2015,7 +2020,16 @@ function questionAnsweredWithCommand(
     const kept = readProtectedResponse(pd, session);
     words = kept !== null && kept.challengeId === readProtectedQuestion(pd, session)?.challengeId ? kept.words : undefined;
   }
-  return words?.includes(command) ? asked : null;
+  if (words === undefined) return null;
+  const reply = words;
+  const edge = (at: number): boolean => at < 0 || at >= reply.length || /\s/.test(reply[at]);
+  const before = (at: number): boolean => edge(at) || "`'\"([".includes(reply[at]);
+  const after = (at: number): boolean =>
+    edge(at) || "`'\")]".includes(reply[at]) || (".,;!?".includes(reply[at]) && edge(at + 1));
+  for (let at = reply.indexOf(command); at !== -1; at = reply.indexOf(command, at + 1)) {
+    if (before(at - 1) && after(at + command.length)) return asked;
+  }
+  return null;
 }
 
 function pendingConstructionPolicyDecision(pd: string, stage: string, field: string, value: string): boolean {

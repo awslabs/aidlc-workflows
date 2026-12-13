@@ -3108,7 +3108,8 @@ One case differs from the command asked about: the person says yes and names
 another command in the same reply (for example "yes, but use npm run test:ci
 instead"). They are not asked a second time: AI-DLC uses the command they named
 and keeps their reply with it. This holds when their reply contains the command
-exactly, letter for letter, so nothing they did not type runs on their computer.
+exactly, letter for letter and as whole words (`npm run test` is not found inside
+`npm run test:ci`), so nothing they did not type runs on their computer.
 If it does not (for example "yes, but use the CI script instead"), they are asked
 about the new command once. The agent writes the named command to
 `verification-command.txt` and passes `--details "Approve"`.

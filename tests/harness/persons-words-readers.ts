@@ -1018,7 +1018,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LOG}#handleReview`]: { use: "keeps", why: "the audit writer: the review request's Person Reply" },
   [`${LOG}#handleAnswers`]: { use: "keeps", why: "the audit writer: a batch of answers, blank details left out" },
   [`${LOG}#handleAnswer`]: { use: "keeps", why: "the audit writer: an answer's Person Reply, the message named or every unspent reply of this chat an earlier answer did not record" },
-  [`${LOG}#questionAnsweredWithCommand`]: { use: "decides", why: "a check command question's answer when the command handed in is not the one asked about: whether that command stands, character for character, in the reply the question's answer takes (the agent read that the reply approves it), never what the words mean" },
+  [`${LOG}#questionAnsweredWithCommand`]: { use: "decides", why: "a check command question's answer when the command handed in is not the one asked about: whether that command stands, character for character and as whole words, in the reply the question's answer takes (the agent read that the reply approves it), never what the words mean" },
   "core/tools/aidlc-jump.ts#handleReopen": { use: "keeps", why: "the audit writer: a reopen for a change keeps their words as Feedback" },
   "core/tools/aidlc-jump.ts#changeAsked": { use: "keeps", why: "a reopen's change on finished work: every message kept in this chat since the finish (keptSinceFinished), read as personsGateReply reads a gate's window, kept as Feedback" },
   "core/tools/aidlc-unit.ts#mergeGateReplyFields": { use: "keeps", why: "the audit writer: the pinned merge gate row's Person Reply and Message Id from S1's window, kept only when every reply in it came after the pin" },
