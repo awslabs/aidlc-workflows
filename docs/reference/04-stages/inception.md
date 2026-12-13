@@ -1304,7 +1304,12 @@ All Inception phase artifacts:
    only **Approve** authorizes the receipt. An unrelated reply, **Request
    Changes**, or a reply to another question does not. Never write `--details "Approve"` unless the human chose it; only then run
    `state set-construction-verification-command --command-file verification-command.txt`. **Request Changes** means
-   propose another command. The receipt must precede the state field; never use
+   propose another command. A yes that names another command in the same reply (for example
+   "yes, but use npm run test:ci instead") is an **Approve** of the command they named: write it to
+   `<record>/verification-command.txt`, then record the answer and set the command as above. Their reply is kept
+   with it and they are not asked again, as long as it contains the command exactly, letter for letter and as whole
+   words; if it does not, ask about the new command once.
+   The receipt must precede the state field; never use
    generic `state set` or auto-approve. This command is reused for all Unit/batch
    checkpoints and changes require a new receipt.
    If no runnable check exists yet (greenfield), the human may defer; the first
