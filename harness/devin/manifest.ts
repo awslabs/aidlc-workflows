@@ -117,6 +117,7 @@ const manifest: HarnessManifest = {
           // The variants shipped with the Devin harness.
           "sha256:c146d9268a379667d040075e6df9c1a76872c5e983daf7ce0766a4b8b128e686",
           "sha256:fbe547d10f8d341484a4f6f11c9e48fac3c0a4a8bf34abd9a0fe171e2d23f84a",
+          "sha256:7464ba804f6e168a648df672352e564129caab6866ae74b36f06e52fb05eab8a",
         ],
       },
     },
@@ -200,6 +201,22 @@ const manifest: HarnessManifest = {
     },
   ],
 
+  legacyManagedFileHashes: {
+    ".devin/rules/aidlc.md": [
+      "sha256:6b783f73b517920ec2e7addfdb3082c132bffd8ac6fa60e06228ab54561412c0",
+      "sha256:cd5149052a735c2a53659413d24612ab07ceb940b676f2e661247e282c4c62d7",
+      "sha256:70ce06b59c8b87a3882cacb78d3f795bb06a4271bd10ff8ed35530acc5cbb2c7",
+    ],
+    ".devin/rules/aidlc-onboarding.md": [
+      "sha256:47d6f2097ff2242e3716b1310dd54ea3311a604f3bebc46fe02842a10df73d73",
+      "sha256:6d255f240259b27ebc642507bc4b7a6a7b261ee67be2105eb0d86fa856d8497c",
+    ],
+    ".devin/skills/aidlc/SKILL.md": [
+      "sha256:c23b4ae2e114b40bbc1abb5eece0c61b809397f2005d16d3430817492bacef77",
+      "sha256:20e084a03d05bfdeea7dbd4f0f9db726dfc8adbcf956035b9de9c1c28c197b82",
+    ],
+  },
+
   // core/<src> → <harnessDir>/<dst>. Devin keeps every core dir name as-is
   // (same projection as Claude). The method ("memory") is NO LONGER a core dir
   // projected into the harness tree — it relocated to the workspace-root
@@ -235,7 +252,7 @@ const manifest: HarnessManifest = {
     { src: "config.json", dst: "config.json" },
     { src: "mcp_config.json", dst: "mcp_config.json" },
     // The AIDLC method auto-load stub: .devin/rules/aidlc.md points at the
-    // relocated method (aidlc/spaces/default/memory/*). Devin loads
+    // authored memory and the engine's active-memory copy. Devin loads
     // .devin/rules/*.md into ambient context automatically (no @-import, unlike
     // Claude). The rules/ dir is no longer a core projection — this stub is the
     // only file in it.

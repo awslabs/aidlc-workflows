@@ -42,6 +42,7 @@ This project uses AI-DLC. The standing practice files live at
 the single hand-editable source of truth. The engine's rule resolver loads them
 at runtime when a stage runs — this file is a pointer, not a copy. The same
 method text is always readable at `aidlc/.aidlc-engine/active-memory/`, the engine's
-git-ignored copy that follows the active space. Run `/aidlc`
+git-ignored copy that follows the active space. A worker receives the stage's
+rule bundle in its brief, not by preloading this pointer. Run `/aidlc`
 to start or resume a workflow; `/aidlc --status` for the current position;
 `/aidlc --doctor` to validate the setup.

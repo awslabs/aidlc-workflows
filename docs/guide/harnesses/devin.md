@@ -361,7 +361,20 @@ that Desktop launched or hosted the current session.
 
 Existing installs should update AIDLC, refresh the shipped agent profiles and
 onboarding while preserving intentional local customizations, and restart
-Devin CLI; no workflow-record migration is required.
+Devin CLI. The engine moves local session records into
+`aidlc/.aidlc-engine/sessions/` and regenerates the active-memory copy under
+`aidlc/.aidlc-engine/active-memory/`; do not copy these files by hand.
+Continue editing the space's own `memory/` files. Keep personal checkout
+paths, URLs, or branches in `aidlc/repos.local.json`, not in the shared
+`aidlc/repos.json`.
+
+| Earlier location | After refresh |
+| --- | --- |
+| `aidlc/.aidlc-sessions/`, including `questions/` | `aidlc/.aidlc-engine/sessions/`; `pin-target` stays at its old path for compatibility. |
+| `aidlc/active-memory/` | `aidlc/.aidlc-engine/active-memory/`; the engine removes obsolete generated copies, not team-authored files. |
+| `aidlc/.aidlc-clone-id` and top-level claim records | `aidlc/.aidlc-engine/clone-id` and `aidlc/.aidlc-engine/units/`. |
+| Devin's `.devin/.aidlc-session-start.local.json` | Unchanged; this is a local hook-health marker, not a session record. |
+| Devin's `.devin-plugin/` package metadata and composed plugin records in `.devin/tools/data/` | Unchanged; plugin install and refresh still own these separately from workspace session records. |
 
 Historical `devin doctor --json` checks reported CFG005 warnings for retained `display_name`, `examples`, `disallowedTools`, and `maxTurns` fields on custom profiles. These fields serve the shared AI-DLC metadata contract, not Devin-native enforcement. The native `allowed-tools` list supplies direct tool restrictions. Recheck current host diagnostics after an upgrade rather than stripping shared metadata merely to silence a warning.
 

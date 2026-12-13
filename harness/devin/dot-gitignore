@@ -1,5 +1,6 @@
 # AI-DLC: local working files
 aidlc/active-space
+aidlc/.aidlc-engine/
 aidlc/spaces/*/intents/active-intent
 aidlc/.aidlc-clone-id
 aidlc.settings.local.json

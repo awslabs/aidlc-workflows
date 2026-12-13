@@ -29,7 +29,8 @@ Ask in the person's language; preserve meaning and Plan Approval labels. Follow 
 
     agents_note: `Load profiles with \`run_subagent\`. Shipped profiles use a Devin-native \`allowed-tools\` list without \`run_subagent\`, \`read_subagent\`, or \`skill\`; the parent conductor owns delegation. The list controls tool availability, not permissions.`,
 
-    structure_extra: `- **No custom statusline**: Run \`/aidlc --status\` for phase, stage, progress, and cost.`,
+    structure_extra: `- **No custom statusline**: Run \`/aidlc --status\` for phase, stage, progress, and cost.
+- **Team repositories:** Share \`aidlc/repos.json\`; keep personal checkout paths in the ignored \`aidlc/repos.local.json\`.`,
 
     guide_pointer: "",
 
@@ -38,6 +39,7 @@ Ask in the person's language; preserve meaning and Plan Approval labels. Follow 
     sections_after_resumption: "",
 
     gitignore_extra: `- \`.devin/config.local.json\`
+- \`aidlc/.aidlc-engine/\` (local runtime records)
 - \`.devin/mcp_config.local.json\`
 - \`.devin/.aidlc-session-start.local.json\`
 - \`AGENTS.local.md\``,
