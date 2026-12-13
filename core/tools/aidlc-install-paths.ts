@@ -760,6 +760,6 @@ export function projectDirFrom(argv: readonly string[]): string {
   const index = options.indexOf("--project-dir");
   const explicit = index >= 0 ? options[index + 1] : undefined;
   const value = explicit || process.env.AIDLC_PROJECT_DIR ||
-    process.env.CLAUDE_PROJECT_DIR || process.env.KIRO_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR || process.env.KIRO_PROJECT_DIR || process.env.DEVIN_PROJECT_DIR;
   return value ? (isAbsolute(value) ? value : resolve(process.cwd(), value)) : process.cwd();
 }

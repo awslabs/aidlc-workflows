@@ -1249,4 +1249,80 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     }
   });
 
+  test("10a: positive and negative Exec(...) permission matching for Devin copy and native channels", () => {
+    const matchesDevinExec = (allow: string[], command: string): boolean =>
+      allow.some((entry) => {
+        const m = /^Exec\((.+)\)$/.exec(entry);
+        if (!m) return false;
+        const prefix = m[1]!;
+        return command === prefix || command.startsWith(`${prefix} `);
+      });
+
+    const copyAllow = (
+      JSON.parse(readFileSync(join(DEVIN_ROOT, ".devin", "config.json"), "utf-8")) as {
+        permissions: { allow: string[] };
+      }
+    ).permissions.allow;
+    const nativeAllow = (
+      JSON.parse(
+        readFileSync(join(REPO_ROOT, "dist-release", "devin", ".devin", "config.json"), "utf-8"),
+      ) as { permissions: { allow: string[] } }
+    ).permissions.allow;
+
+    const copyAllowed = [
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate next",
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file run .devin/tools/aidlc.ts engine orchestrate next",
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine issue-report collect --project .",
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts doctor",
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file run .devin/tools/aidlc-state.ts status",
+    ];
+    const copyDenied = [
+      "bun .devin/tools/aidlc.ts engine orchestrate next",
+      "bun run .devin/tools/aidlc.ts engine orchestrate next",
+      'bun -e "console.log(1)"',
+      "bun scripts/user-script.ts",
+      'sh -c "echo hi"',
+      'bash -c "echo hi"',
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc-init.ts",
+      "bun --config=./evil.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate next",
+    ];
+    for (const cmd of copyAllowed) expect(matchesDevinExec(copyAllow, cmd), `copy allow: ${cmd}`).toBe(true);
+    for (const cmd of copyDenied) expect(matchesDevinExec(copyAllow, cmd), `copy deny: ${cmd}`).toBe(false);
+
+    const nativeAllowed = [
+      "aidlc engine orchestrate next",
+      "aidlc engine issue-report collect --project .",
+      "aidlc doctor",
+      "aidlc --version",
+    ];
+    const nativeDenied = [
+      "bun .devin/tools/aidlc.ts engine orchestrate next",
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate next",
+      'bun -e "1"',
+      'sh -c "id"',
+      "aidlc init",
+      "aidlc update",
+    ];
+    for (const cmd of nativeAllowed) expect(matchesDevinExec(nativeAllow, cmd), `native allow: ${cmd}`).toBe(true);
+    for (const cmd of nativeDenied) expect(matchesDevinExec(nativeAllow, cmd), `native deny: ${cmd}`).toBe(false);
+  });
+
+  test("10b: JSON-escaped $DEVIN_PROJECT_DIR hooks quote both config and script paths in copy and stay native in dist-release", () => {
+    const rawCopy = readFileSync(join(DEVIN_ROOT, ".devin", "hooks.v1.json"), "utf-8");
+    const quotedHookRe =
+      /bun \\"--config=\$DEVIN_PROJECT_DIR\/\.devin\/tools\/aidlc-bunfig\.toml\\" --no-env-file \\"\$DEVIN_PROJECT_DIR\/\.devin\/hooks\/aidlc-devin-adapter\.ts\\"/g;
+    const matches = rawCopy.match(quotedHookRe) ?? [];
+    const totalCommands = rawCopy.match(/"command":/g)?.length ?? 0;
+    expect(totalCommands).toBeGreaterThanOrEqual(15);
+    expect(matches.length).toBe(totalCommands);
+    expect(rawCopy).not.toMatch(/\bbun\s+\\"\$DEVIN_PROJECT_DIR\/\.devin\/hooks\/aidlc/);
+
+    const rawNative = readFileSync(
+      join(REPO_ROOT, "dist-release", "devin", ".devin", "hooks.v1.json"),
+      "utf-8",
+    );
+    expect(rawNative).toContain("aidlc engine adapter devin ");
+    expect(rawNative).not.toMatch(/\bbun\b/);
+  });
+
 });

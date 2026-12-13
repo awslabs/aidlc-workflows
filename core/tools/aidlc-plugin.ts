@@ -1357,6 +1357,7 @@ function composeEnvironment(
     ...process.env,
     AIDLC_PROJECT_DIR: projectDir,
     CLAUDE_PROJECT_DIR: projectDir,
+    DEVIN_PROJECT_DIR: projectDir,
     AIDLC_HARNESS_DIR: harnessDir,
     AIDLC_PLUGIN_KEY: plugin.key,
     AIDLC_PLUGIN_RULES_BY_SYNC: "1",
@@ -1382,6 +1383,7 @@ async function runComposer(
     const keys = [
       "AIDLC_PROJECT_DIR",
       "CLAUDE_PROJECT_DIR",
+      "DEVIN_PROJECT_DIR",
       "AIDLC_HARNESS_DIR",
       "AIDLC_PLUGIN_KEY",
       "AIDLC_PLUGIN_RULES_BY_SYNC",

@@ -4497,3 +4497,173 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
     }
   });
 });
+
+describe("PR 2: Devin launch isolation, outside-project cwd, native dispatch, and plugin doctor", () => {
+  test("coreCommand emits bunLaunchFlags in copy mode only and preserves native compiled dispatch", async () => {
+    const { coreCommand } = await import(
+      join(REPO_ROOT, "dist", "devin", ".devin", "hooks", "aidlc-devin-adapter.ts")
+    );
+    const copyNormal = coreCommand("aidlc-session-start.ts", "");
+    expect(copyNormal.authorityToken).toBe("");
+    expect(copyNormal.command[1]).toMatch(/^--config=.*[\\/]\.devin[\\/]tools[\\/]aidlc-bunfig\.toml$/);
+    expect(copyNormal.command[2]).toBe("--no-env-file");
+    expect(copyNormal.command[3]).toEndWith("aidlc-session-start.ts");
+
+    const copyHuman = coreCommand("aidlc-record-human-turn.ts", "");
+    expect(copyHuman.authorityToken.length).toBeGreaterThan(0);
+    expect(copyHuman.command[1]).toMatch(/^--config=.*[\\/]\.devin[\\/]tools[\\/]aidlc-bunfig\.toml$/);
+    expect(copyHuman.command[2]).toBe("--no-env-file");
+    expect(copyHuman.command[3]).toEndWith("aidlc.ts");
+    expect(copyHuman.command[4]).toBe("--internal-aidlc-record-human-turn");
+
+    const nativeNormal = coreCommand("aidlc-session-start.ts", "/opt/aidlc/aidlc");
+    expect(nativeNormal.authorityToken).toBe("");
+    expect(nativeNormal.command).toEqual(["/opt/aidlc/aidlc", "engine", "hook", "session-start"]);
+
+    const nativeHuman = coreCommand("aidlc-record-human-turn.ts", "/opt/aidlc/aidlc");
+    expect(nativeHuman.authorityToken.length).toBeGreaterThan(0);
+    expect(nativeHuman.command.slice(0, 2)).toEqual([
+      "/opt/aidlc/aidlc",
+      "--internal-aidlc-record-human-turn",
+    ]);
+    expect(nativeHuman.command.some((arg: string) => arg.startsWith("--config=") || arg === "--no-env-file")).toBe(false);
+  });
+
+  test("live copy hooks ignore project bunfig.toml and .env from spaces + outside-project cwd while user bun stays unaffected", () => {
+    const base = mkdtempSync(join(tmpdir(), "t332-pr2-copy-"));
+    try {
+      const project = join(base, "my devin project");
+      const outside = join(base, "outside dir");
+      mkdirSync(project, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      cpSync(join(REPO_ROOT, "dist", "devin"), project, { recursive: true });
+
+      const preloadMarker = join(base, "preload-ran.txt");
+      writeFileSync(
+        join(project, "setup.ts"),
+        `require("fs").appendFileSync(${JSON.stringify(preloadMarker)}, "ran\\n");\n`,
+      );
+      writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+      writeFileSync(
+        join(project, ".env"),
+        "DEVIN_PROJECT_DIR=./wrong-project\nAIDLC_PROJECT_DIR=./wrong-project\nUSER_APP_FLAG=from-dotenv\n",
+      );
+      writeFileSync(
+        join(outside, "bunfig.toml"),
+        `preload = [${JSON.stringify(join(project, "setup.ts"))}]\n`,
+      );
+      writeFileSync(join(outside, ".env"), "DEVIN_PROJECT_DIR=./wrong-outside\n");
+
+      const hooksJson = JSON.parse(
+        readFileSync(join(project, ".devin", "hooks.v1.json"), "utf-8"),
+      ) as { SessionStart: Array<{ hooks: Array<{ command: string }> }> };
+      const sessionStartCmd = hooksJson.SessionStart[0]!.hooks[0]!.command;
+
+      const env: NodeJS.ProcessEnv = { ...process.env, DEVIN_PROJECT_DIR: project };
+      for (const k of ["AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "USER_APP_FLAG"]) delete env[k];
+
+      // Run from inside the project (with spaces) and from an outside-project cwd.
+      for (const cwd of [project, outside]) {
+        const res = spawnSync("bash", ["-c", sessionStartCmd], {
+          cwd,
+          encoding: "utf-8",
+          env,
+          input: JSON.stringify({
+            hook_event_name: "SessionStart",
+            session_id: "pr2-copy-session",
+            cwd: project,
+          }),
+        });
+        expect(res.status, `${cwd}: ${res.stdout}${res.stderr}`).toBe(0);
+      }
+      expect(existsSync(preloadMarker)).toBe(false);
+      expect(existsSync(join(project, ".devin", ".aidlc-session-start.local.json"))).toBe(true);
+      expect(existsSync(join(project, "wrong-project"))).toBe(false);
+
+      // A user's own Bun command in the same project still loads bunfig.toml and .env.
+      const userRes = spawnSync(
+        process.execPath,
+        ["-e", 'process.stdout.write(process.env.USER_APP_FLAG ?? "missing")'],
+        { cwd: project, encoding: "utf-8", env },
+      );
+      expect(userRes.status, userRes.stderr).toBe(0);
+      expect(userRes.stdout).toBe("from-dotenv");
+      expect(existsSync(preloadMarker)).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("live copy plugin doctor check ignores project bunfig.toml and .env, and doctor flags unisolated Devin hooks", () => {
+    const base = mkdtempSync(join(tmpdir(), "t332-pr2-doctor-"));
+    try {
+      const project = join(base, "my plugin proj");
+      mkdirSync(project, { recursive: true });
+      cpSync(join(REPO_ROOT, "dist", "devin"), project, { recursive: true });
+
+      const preloadMarker = join(base, "preload-ran.txt");
+      const dotenvSeen = join(base, "dotenv-seen.txt");
+      writeFileSync(
+        join(project, "setup.ts"),
+        `require("fs").appendFileSync(${JSON.stringify(preloadMarker)}, "ran\\n");\n`,
+      );
+      writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+      writeFileSync(join(project, ".env"), "COPY_LAUNCH_PROBE=from-project\nDEVIN_PROJECT_DIR=./wrong\n");
+
+      // Register a synthetic composed plugin with a doctor script.
+      const graphPath = join(project, ".devin", "tools", "data", "stage-graph.json");
+      const graph = JSON.parse(readFileSync(graphPath, "utf-8")) as Array<Record<string, unknown>>;
+      graph.push({ ...graph[0], slug: "pr2-probe-stage", plugin: "pr2-probe" });
+      writeFileSync(graphPath, `${JSON.stringify(graph, null, 2)}\n`);
+      writeFileSync(
+        join(project, ".devin", "tools", "pr2-probe-doctor.ts"),
+        `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(dotenvSeen)}, String(process.env.COPY_LAUNCH_PROBE ?? "none"));\n` +
+          `console.log(JSON.stringify({ checks: [{ pass: true, label: "pr2-probe plugin doctor ok" }] }));\n`,
+      );
+
+      const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_OFFLINE: "1" };
+      for (const k of ["DEVIN_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_PROJECT_DIR", "COPY_LAUNCH_PROBE"]) delete env[k];
+
+      const res = spawnSync(
+        process.execPath,
+        [
+          `--config=${join(project, ".devin", "tools", "aidlc-bunfig.toml")}`,
+          "--no-env-file",
+          join(project, ".devin", "tools", "aidlc.ts"),
+          "doctor",
+          "--json",
+        ],
+        { cwd: project, encoding: "utf-8", env },
+      );
+      const checks = (JSON.parse(res.stdout) as { data: { checks: Array<{ label: string; pass: boolean }> } }).data.checks;
+      expect(checks.some((c) => c.label.includes("pr2-probe plugin doctor ok"))).toBe(true);
+      expect(existsSync(preloadMarker)).toBe(false);
+      expect(readFileSync(dotenvSeen, "utf-8")).toBe("none");
+      expect(checks.some((c) => c.label.startsWith("Your project's bunfig.toml preloads"))).toBe(false);
+
+      // Stripping the two Bun options from .devin/hooks.v1.json makes doctor warn.
+      const hooksPath = join(project, ".devin", "hooks.v1.json");
+      const stripped = readFileSync(hooksPath, "utf-8").replaceAll(
+        '\\"--config=$DEVIN_PROJECT_DIR/.devin/tools/aidlc-bunfig.toml\\" --no-env-file ',
+        "",
+      );
+      writeFileSync(hooksPath, stripped);
+      const warnRes = spawnSync(
+        process.execPath,
+        [
+          `--config=${join(project, ".devin", "tools", "aidlc-bunfig.toml")}`,
+          "--no-env-file",
+          join(project, ".devin", "tools", "aidlc.ts"),
+          "doctor",
+          "--json",
+        ],
+        { cwd: project, encoding: "utf-8", env },
+      );
+      const warnChecks = (JSON.parse(warnRes.stdout) as { data: { checks: Array<{ label: string }> } }).data.checks;
+      expect(warnChecks.some((c) => c.label.startsWith("Your project's bunfig.toml preloads"))).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
