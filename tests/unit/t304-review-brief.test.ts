@@ -7,7 +7,7 @@
 // function:readFindingsTable, function:parseReviewerFindingsReport,
 // function:reviewRecordDerivedFindings, function:deriveReviewFindingsList,
 // function:renderReadableReviewCopy, function:pairedReviewCompletions,
-// function:REVIEW_FINDINGS_REPORT_RETRY_MESSAGE
+// function:REVIEW_FINDINGS_REPORT_RETRY_MESSAGE, function:findingChangedAfterReview
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -62,6 +62,7 @@ import {
   REVIEW_FINDING_DISPOSITIONS_FIELD,
   reviewFindingFingerprint,
 } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
+import { findingChangedAfterReview } from "../../dist/claude/.claude/tools/aidlc-review-finding-changed.ts";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -1556,6 +1557,94 @@ describe("t304 executable review brief scenarios", () => {
       (JSON.parse(serialized!) as { dispositions: Array<{ id: string; status: string }> })
         .dispositions.map(({ id, status }) => ({ id, status })),
     ).toEqual([{ id: "R-01", status: "Changed after review" }]);
+  });
+
+  function locatedFindingsProject() {
+    const project = requirementProject([]);
+    writeFileSync(project.artifact, "# Requirements\n\nFR-1: ship it.\n", "utf-8");
+    mkdirSync(join(project.proj, "app", "src"), { recursive: true });
+    writeFileSync(join(project.proj, "app", "src", "part.ts"), "export const part = 1;\n", "utf-8");
+    recordReviewViaRecord(
+      project.proj,
+      reviewReportMarkdown("READY", [], [
+        `| Major | ${project.relativeArtifact} > FR-1 | One | Fix one |`,
+        "| Major | app/src/part.ts:1 | Two | Fix two |",
+        "| Major | FR-3 | Three | Fix three |",
+      ]),
+      { gate: "start" },
+    );
+    const stage = findStageBySlug("requirements-analysis")!;
+    const approve = (changed: string) => {
+      appendAuditEntry(
+        "CHANGE_ACCEPTED",
+        { Stage: stage.slug, Checkpoint: "review-receipt", Changed: changed, Details: "Changed; carrying on." },
+        project.proj,
+      );
+      return (JSON.parse(approvalDispositionField(project.proj, stage, undefined, "person")!) as {
+        dispositions: Array<{ id: string; status: string }>;
+      }).dispositions.map(({ id, status }) => [id, status]);
+    };
+    return { ...project, stage, approve };
+  }
+
+  test("a change to files no finding names leaves those findings as Approve records them with no change", () => {
+    const { proj, stage, approve } = locatedFindingsProject();
+    expect(approve("app/src/other1.ts, app/src/other2.ts")).toEqual([
+      ["R-01", "Accepted risk"],
+      ["R-02", "Accepted risk"],
+      ["R-03", "Changed after review"],
+    ]);
+    const brief = renderReviewBrief(proj, stage, "first");
+    expect(brief).toContain("| R-02 | Major | part.ts:1 | New |");
+    expect(brief).toContain("| R-03 | Major | FR-3 | Changed after review |");
+  });
+
+  test.each([
+    ["the reviewed document", (artifact: string) => artifact, ["Changed after review", "Accepted risk"]],
+    ["the code file a finding names", () => "app/src/part.ts", ["Accepted risk", "Changed after review"]],
+    ["no paths", () => "(paths unavailable)", ["Changed after review", "Changed after review"]],
+    ["a cut list", () => "app/src/a.ts, app/src/b.ts (and 4 more)", ["Changed after review", "Changed after review"]],
+  ] as const)("a change to %s marks the findings it reaches", (_, changed, [first, second]) => {
+    const { relativeArtifact, approve } = locatedFindingsProject();
+    expect(approve(changed(relativeArtifact))).toEqual([
+      ["R-01", first],
+      ["R-02", second],
+      ["R-03", "Changed after review"],
+    ]);
+  });
+
+  test.each([
+    ["app/src/part.ts", true],
+    ["`app/src/part.ts:12:5`", true],
+    ["app/src/part.ts#L3-L9", true],
+    ["app\\src\\part.ts (line 4)", true],
+    ["App/Src/Part.ts", true],
+    ["part.ts > delete handler", true],
+    ["src/part.ts", true],
+    ["app/src", true],
+    ["[part](app/src/part.ts#L2)", true],
+    ["app/src/base.ts", false],
+    ["app/src/base.ts:7, app/src/part.ts:1", true],
+    ["app/src/base.ts > part.ts", false],
+    ["the delete handler", true],
+  ] as const)("a finding at %s is reached by a change to app/src/part.ts: %p", (location, reached) => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    mkdirSync(join(proj, "app", "src"), { recursive: true });
+    writeFileSync(join(proj, "app", "src", "base.ts"), "export const base = 1;\n", "utf-8");
+    const finding = { artifact: "aidlc/requirements.md", location };
+    expect(findingChangedAfterReview(proj, finding, [{ changed: ["app/src/part.ts"] }])).toBe(reached);
+  });
+
+  test("a finding at an absolute path is reached only by a change to that file", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    mkdirSync(join(proj, "app", "src"), { recursive: true });
+    writeFileSync(join(proj, "app", "src", "base.ts"), "export const base = 1;\n", "utf-8");
+    const at = (location: string) =>
+      findingChangedAfterReview(proj, { artifact: "aidlc/requirements.md", location }, [{ changed: ["app/src/part.ts"] }]);
+    expect(at(`${join(proj, "app", "src", "part.ts")}:3`)).toBe(true);
+    expect(at(`${join(proj, "app", "src", "base.ts")}:3`)).toBe(false);
   });
 
   // #2208 part 2: a stage's approval nobody gave (Construction run on its own,
