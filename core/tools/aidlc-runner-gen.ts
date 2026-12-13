@@ -15,8 +15,8 @@
 // (2) SCOPE-RUNNERS: one thin runner per shipped scope file whose frontmatter
 //     declares `runner: true`. A scope-runner is packaging, not definition:
 //     each is a shell that drives the engine (`aidlc-orchestrate next --scope
-//     <scope>`, `next --entry --scope <scope>` on Claude Code, whose first
-//     command carries none of the person's words) to `done` with a fixed scope
+//     <scope>`, `next --entry --scope <scope>` on Claude Code and Devin CLI,
+//     whose first command carries none of the person's words) to `done` with a fixed scope
 //     and no scope detection. The full
 //     set of scopes is always reachable via `/aidlc --scope <name>`; runners
 //     are typeable sugar over the high-traffic ones marked in scope metadata.
@@ -86,12 +86,13 @@ import {
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
 
-// On Claude Code a shortcut's first command is `next --entry` with the
-// shortcut's own arguments after it, and the engine reads the person's typed
-// line from its own record (shortcutEntryWords); every other tree's shortcut
-// forwards `$ARGUMENTS`.
+// On Claude Code and Devin CLI a shortcut's first command is `next --entry`
+// with the shortcut's own arguments after it, and the engine reads the
+// person's typed line from its own record (shortcutEntryWords); every other
+// tree's shortcut forwards `$ARGUMENTS`.
 function entryFirstCommand(): boolean {
-  return runtimeHarnessName() === "claude";
+  const harness = runtimeHarnessName();
+  return harness === "claude" || harness === "devin";
 }
 
 // =========================================================================
