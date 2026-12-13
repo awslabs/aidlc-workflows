@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import { validSessionId } from "./aidlc-record-core.ts";
 import { usageTrackingDisabled } from "./aidlc-usage.ts";
 
@@ -82,6 +82,10 @@ export function devinSessionsDbPath(
 ): string | null {
   const explicit = env.AIDLC_DEVIN_SESSIONS_DB;
   if (explicit !== undefined) return isAbsolute(explicit) ? explicit : null;
+  if (platform === "win32") {
+    const appData = env.APPDATA;
+    return appData && win32.isAbsolute(appData) ? win32.join(appData, "devin", "cli", "sessions.db") : null;
+  }
   if (platform !== "linux") return null;
   const xdg = env.XDG_DATA_HOME;
   return join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "share"), "devin", "cli", "sessions.db");
