@@ -221,6 +221,7 @@ export function environment(project: string, used: readonly ToolKey[] = TOOL_KEY
     claude: look("claude", () => cliVersion("claude")),
     codex: look("codex", () => cliVersion("codex")),
     copilot: look("copilot", () => cliVersion("copilot")),
+    devin: look("devin", () => cliVersion("devin")),
   };
   return {
     os: `${platform()} ${release()} ${arch()}`,

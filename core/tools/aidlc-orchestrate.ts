@@ -10158,11 +10158,7 @@ function composeDispatchDirective(
   const proposalShape = inFlight
     ? "mode in-flight, the current scopeName, an ars block (the five component scores with method codekb|fallback), an arsRationale, the preserved full effective grid, exact changes.skip and changes.add arrays, a per-change rationale, the running intent's guardPolicy value unchanged with a one-line guardPolicyRationale, a summary the strict validator computed, and two pre-rendered markdown tables (ARS scores with bands; per-stage decisions with reasoning)"
     : "mode matched|custom, scopeName (the stock scope when matched, a suggested name to save it under when custom), a nonblank creationDescription, an ars block (the five component scores with method codekb|fallback), an arsRationale, the per-stage EXECUTE/SKIP grid, ONE guardPolicy value (strict|relaxed|off: a matched proposal carries the stock scope's default or a stricter value the human asked for, a custom one starts from the classic scope's default, which the validator echoes as custom_start) with a one-line guardPolicyRationale, the six scopeSettings (sensors, learnings, summary_confirmation, plan_approval, and collaborators on|off, review_cap adversarial|advisory|none, starting from the matched scope's values, or for a custom proposal the classic scope's values in custom_start) with a one-line scopeSettingsRationale, the validator's typed creationSettings, for a custom proposal its baseScope, typed changes (changes.skip and changes.add stage slugs), and the validator's creationDepth when it names one, a per-SKIP rationale, a summary the validator computed, and two pre-rendered markdown tables (ARS scores with bands; per-stage decisions with reasoning)";
-  // The plan line names the depth the work is created at (the summary's depth)
-  // and what it means. A depth the person named themselves, typed with the
-  // request or set in this chat before the work existed (levelsKeptForNextWork,
-  // as creation reads it), is not always the one creation uses, so the line
-  // names none rather than one that may be wrong.
+  // A depth set earlier in this chat can take precedence at creation.
   let depthKept = false;
   if (!inFlight && flags.depth === undefined && flags.request !== undefined && engineProjectDir !== undefined) {
     let session: string | null = null;
@@ -10173,7 +10169,15 @@ function composeDispatchDirective(
     }
     depthKept = levelsKeptForNextWork(engineProjectDir, session, flags.request).depth !== undefined;
   }
-  const planLine = inFlight || flags.depth !== undefined || depthKept
+  const typedDevinDepth = !inFlight && engineProjectDir !== undefined && runtimeHarnessName(engineProjectDir) === "devin"
+    ? flags.depth
+    : undefined;
+  const depthDetail = typedDevinDepth === "minimal" ? "the least detail in each document"
+    : typedDevinDepth === "standard" ? "a balanced amount of detail in each document"
+    : "the most detail in each document";
+  const planLine = typedDevinDepth
+    ? `"Plan: <scopeName>, <shown> stages, <gates> approval questions, ${typedDevinDepth} depth (${depthDetail})"; use the requested depth here and on creation, even if the summary suggests another depth`
+    : inFlight || flags.depth !== undefined || depthKept
     ? '"Plan: <scopeName>, <shown> stages, <gates> approval questions"'
     : '"Plan: <scopeName>, <shown> stages, <gates> approval questions, <depth> depth (<detail>)", with <depth> the ' +
       'summary\'s depth and <detail> "the least detail in each document" for minimal, "a balanced amount of detail in ' +
@@ -16105,8 +16109,11 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     const extra = flags.orchestratorVerbArgs && flags.orchestratorVerbArgs.length > 0
       ? ` ${flags.orchestratorVerbArgs.join(" ")}`
       : "";
+    const board = runtimeHarnessName(resolveProjectDir(projectDir)) === "devin"
+      ? aidlcDispatcherInvocation("orchestrate team-board")
+      : `${aidlcInvocation()} team-board`;
     emit(turnEndingPrint(
-      `Run \`${aidlcInvocation()} team-board${extra}\`, print its output verbatim, then stop. This is a read-only board, NOT workflow work: do NOT run \`next\` and do NOT advance, resume, or run any workflow stage.`,
+      `Run \`${board}${extra}\`, print its output verbatim, then stop. This is a read-only board, NOT workflow work: do NOT run \`next\` and do NOT advance, resume, or run any workflow stage.`,
     ));
     return;
   }

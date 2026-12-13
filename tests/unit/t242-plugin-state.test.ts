@@ -911,6 +911,36 @@ await Bun.file(${JSON.stringify(removed)}).delete();
     git(folder, ["config", "commit.gpgsign", "false"]);
   }
 
+  test("Devin plugin sync leaves linked worktrees clean and ignores a project without AI-DLC", () => {
+    const project = temp("aidlc-devin-sync-");
+    const outside = temp("aidlc-devin-sync-outside-");
+    const copy = join(REPO_ROOT, "dist", "devin");
+    cpSync(copy, project, { recursive: true });
+    gitRepository(project);
+    git(project, ["add", "-A"]);
+    git(project, ["commit", "-qm", "Devin project"]);
+    const trees = ["first", "second"].map((branch) => {
+      const path = join(project, ".devin", "worktrees", branch);
+      git(project, ["worktree", "add", "-qb", branch, path]);
+      return path;
+    });
+    const before = trees.map(surfaceSnapshot);
+    const plugin = join(REPO_ROOT, "dist", "plugins", "test-pro", "devin");
+    const sync = (dir: string) => {
+      const result = spawnSync(process.execPath, [
+        `--config=${join(copy, ".devin", "tools", "aidlc-bunfig.toml")}`, "--no-env-file",
+        join(copy, ".devin", "tools", "aidlc-plugin.ts"), "sync",
+        "--project-dir", dir, "--harness-dir", ".devin", "--plugin-root", plugin, "--json",
+      ], { cwd: dir, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    expect(sync(project).data.synced).toEqual(["test-pro"]);
+    expect(trees.map(surfaceSnapshot)).toEqual(before);
+    expect(sync(outside).message).toContain("not an AI-DLC project");
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
   // The config step of a first setup, which writes the install record.
   function setUpWithConfig(project: string): void {
     const env = { ...process.env };

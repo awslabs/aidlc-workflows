@@ -1271,6 +1271,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
 
     const copyAllowed = [
       "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate next",
+      "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate team-board --space default --intent work --snapshot",
       "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file run .devin/tools/aidlc.ts engine orchestrate next",
       "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine issue-report collect --project .",
       "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts doctor",
@@ -1291,6 +1292,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
 
     const nativeAllowed = [
       "aidlc engine orchestrate next",
+      "aidlc engine orchestrate team-board --space default --intent work --snapshot",
       "aidlc engine issue-report collect --project .",
       "aidlc doctor",
       "aidlc --version",
@@ -1305,6 +1307,30 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     ];
     for (const cmd of nativeAllowed) expect(matchesDevinExec(nativeAllow, cmd), `native allow: ${cmd}`).toBe(true);
     for (const cmd of nativeDenied) expect(matchesDevinExec(nativeAllow, cmd), `native deny: ${cmd}`).toBe(false);
+  });
+
+  test("Devin routes the team board and typed composition depth through the shared engine", () => {
+    const project = mkdtempSync(join(tmpdir(), "t331-devin-entry-"));
+    try {
+      cpSync(DEVIN_ROOT, project, { recursive: true });
+      const stamp = spawnSync("git", ["init", "-q"], { cwd: project, encoding: "utf-8" });
+      expect(stamp.status, stamp.stderr).toBe(0);
+      const next = (...args: string[]) => {
+        const result = spawnSync(process.execPath, [
+          "--config=.devin/tools/aidlc-bunfig.toml", "--no-env-file", ".devin/tools/aidlc.ts", "engine", "orchestrate", "next", ...args,
+        ], { cwd: project, encoding: "utf-8" });
+        expect(result.status, result.stderr + result.stdout).toBe(0);
+        return JSON.parse(result.stdout) as { kind: string; message: string };
+      };
+      const board = next("team-board", "--space", "default", "--intent", "work", "--snapshot");
+      expect(board.kind).toBe("print");
+      expect(board.message).toContain("engine orchestrate team-board --snapshot --space default --intent work");
+      const compose = next("compose", "--depth", "comprehensive", "--", "Build a local notes app");
+      expect(compose.message).toContain('approval questions, comprehensive depth (the most detail in each document)"');
+      expect(compose.message).toContain("This request carries --depth comprehensive");
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 
   test("10b: JSON-escaped $DEVIN_PROJECT_DIR hooks quote both config and script paths in copy and stay native in dist-release", () => {

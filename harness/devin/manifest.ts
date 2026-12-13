@@ -88,6 +88,7 @@ const manifest: HarnessManifest = {
   directiveMaxBytes: 19000,
   questionOptions: 4,
   rootIntegrations: [
+    { path: ".gitattributes", policy: "managed-block", marker: "gitattributes", shared: "union" },
     {
       path: ".gitignore",
       policy: "managed-block",

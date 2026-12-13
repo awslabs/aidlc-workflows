@@ -5,7 +5,7 @@
 // it; the file is removed once applied. Without that file, or with no version in it, the person named the tool but not its
 // version: the tool is recorded, its version left null.
 //
-// Usage: set-version.ts --out <dir> --tool <kiro-ide|kiro-cli|claude|codex|copilot>
+// Usage: set-version.ts --out <dir> --tool <kiro-ide|kiro-cli|claude|codex|copilot|devin>
 //        with <dir>/local/version-<tool>.json: { "version": "<what the person read off the screen>" }
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -21,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import { keptRepliesSinceStageStart, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { readWorkspaceRepos, reposManifestPath } from "../../dist/claude/.claude/tools/aidlc-workspace-manifest.ts";
@@ -227,13 +227,13 @@ beforeAll(async () => {
   expect(built.status, built.stdout + built.stderr).toBe(0);
   const release = join(root, "release");
   mkdirSync(release);
-  // opencode and Kiro beside claude: each session start run as its own hook runs it.
+  // Each session start runs as its own hook runs it.
   writeReleaseFixture({
     root: release,
     repoRoot: REPO_ROOT,
     version: AIDLC_VERSION,
     binaryFrom: engine,
-    distributions: ["claude", "opencode", "kiro-ide"],
+    distributions: ["claude", "devin", "opencode", "kiro-ide"],
   });
   const machine = join(root, "machine");
   const bin = join(machine, "bin");
@@ -274,6 +274,77 @@ afterAll(() => {
 });
 
 describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it is opened", () => {
+  test("Devin's native hooks restore managed rules once and separate the update reply from an open stage", () => {
+    const tree = realpathSync(mkdtempSync(join(root, "devin-tree-")));
+    cpSync(join(REPO_ROOT, "dist-release", "devin"), tree, { recursive: true });
+    const stamp = ".devin/tools/data/aidlc-stamp.json";
+    const stampFile = join(tree, stamp);
+    const oldStamp = JSON.parse(readFileSync(stampFile, "utf-8")) as Record<string, unknown>;
+    writeFileSync(stampFile, JSON.stringify({ ...oldStamp, frameworkVersion: shifted(AIDLC_VERSION, -1) }));
+    const dir = realpathSync(mkdtempSync(join(root, "devin-project-")));
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.name", "lee"]);
+    git(dir, ["config", "user.email", "lee@example.test"]);
+    const configured = sh(dir, `aidlc config --harness devin --mcp none --quiet --from "${tree.replaceAll("\\", "/")}"`);
+    expect(configured.status, configured.stdout + configured.stderr).toBe(0);
+    seedWorkspaceShell(dir);
+    writeFileSync(seededStateFile(dir), readFileSync(join(FIXTURES_DIR, "state-mid-inception.md"), "utf-8"));
+    const stage = join(seededRecordDir(dir), "inception", "requirements-analysis");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "requirements-analysis-questions.md"), "# Requirements Questions\n\n## Question 1\n\nShould done tasks show a tick?\n\n[Answer]:\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "old Devin project"]);
+    const rules = ".devin/rules/aidlc.md";
+    rmSync(join(dir, rules));
+    const hooks = JSON.parse(readFileSync(join(dir, ".devin", "hooks.v1.json"), "utf-8")) as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    const hook = (event: string, prompt?: string) => sh(dir, hooks[event][0].hooks[0].command, JSON.stringify({
+      hook_event_name: event, session_id: SESSION, cwd: dir, ...(prompt === undefined ? { source: "startup" } : { prompt }),
+    }));
+    const first = hook("SessionStart");
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    expect(first.stdout).toContain(`AI-DLC updated its own files in this project to ${AIDLC_VERSION}`);
+    expect(first.stdout).toContain("Want me to commit");
+    expect(existsSync(join(dir, rules))).toBe(true);
+    for (const input of ["/aidlc", "yes"]) {
+      const reply = hook("UserPromptSubmit", input);
+      expect(reply.status, reply.stdout + reply.stderr).toBe(0);
+    }
+    expect(readAuditShardEvents(dir).filter((row) => row.event === "HUMAN_TURN").at(-1)?.block).toContain("**Open Question**: update-commit");
+    expect(keptRepliesSinceStageStart(dir, { stage: "requirements-analysis" })).toBeNull();
+    expect(hook("SessionStart").stdout).not.toContain("Want me to commit");
+    expect(git(dir, ["diff", "--cached", "--name-only"])).toBe("");
+    const settings = ".devin/tools/data/harness.json";
+    const settingsFile = join(dir, settings);
+    const value = JSON.parse(readFileSync(settingsFile, "utf-8")) as Record<string, unknown>;
+    writeFileSync(settingsFile, JSON.stringify({ ...value, productName: "Our own name" }));
+    const allowedCommit = /On yes, run `([^`]+unit commit-record --update[^`]*)`/.exec(first.stdout)?.[1];
+    expect(allowedCommit).toBeDefined();
+    const commit = sh(dir, allowedCommit!);
+    expect(commit.status, commit.stdout + commit.stderr).toBe(0);
+    expect(git(dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).split("\n")).toContain(stamp);
+    expect(git(dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).split("\n")).not.toContain(settings);
+    expect(readFileSync(settingsFile, "utf-8")).toContain("Our own name");
+
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+    const saved = env;
+    env = { ...env, [pathKey]: (env[pathKey] ?? "").split(delimiter)
+      .filter((p) => !["bun", "bun.exe"].some((name) => existsSync(join(p, name)))).join(delimiter) };
+    try {
+      expect(sh(dir, "command -v bun").status).not.toBe(0);
+      const report = sh(dir, "aidlc engine issue-report collect --project . --no-doctor");
+      expect(report.status, report.stdout + report.stderr).toBe(0);
+      const evidence = JSON.parse(report.stdout) as { out: string; safe: string; safeJsonHits: unknown[] };
+      expect(evidence.safeJsonHits).toEqual([]);
+      const safe = JSON.parse(readFileSync(evidence.safe, "utf-8")) as { knownGaps: string[]; transcripts: Array<{ tool: string }> };
+      expect(safe.knownGaps.some((gap) => gap.includes("Devin transcripts are not collected"))).toBe(true);
+      expect(safe.transcripts.some((transcript) => transcript.tool.toLowerCase().includes("devin"))).toBe(false);
+      const version = sh(dir, `aidlc engine issue-report set-version --out "${evidence.out.replaceAll("\\", "/")}" --tool devin`);
+      expect(version.status, version.stdout + version.stderr).toBe(0);
+    } finally {
+      env = saved;
+    }
+  });
+
   test("the first chat's start refreshes the files and offers the tracked list's move with them, staging nothing; after a no the next start and config change nothing, the person's own commit carries nothing of the list, and a later yes moves it", () => {
     const dir = project(earlierTree);
     expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));

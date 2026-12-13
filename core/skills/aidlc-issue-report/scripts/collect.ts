@@ -384,6 +384,7 @@ const safe = {
     "Hooks that never ran leave nothing but missing heartbeat files.",
     "Kiro CLI v3 and Kiro IDE keep hook names but not the refusal text.",
     "VS Code Copilot Chat and Cursor chat stores are not read by this version.",
+    "Devin transcripts are not collected; this report can include AI-DLC records from Devin, not its chat log.",
     "Names that are not AI-DLC's own (a plugin's or the team's stage, agent, sensor, hook) are anonymous labels.",
     // AI-DLC's words come only from the install's files its own file list vouches for (lib-vocab.ts): a tree copied by
     // hand, or one whose list is gone, gives none, and every AI-DLC name is then a label.
