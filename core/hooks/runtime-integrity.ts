@@ -857,6 +857,7 @@ function protectedShell(
   // Open `${` parameter expansions: their braces are part of a word, not a group.
   let parameter = 0;
   let joined = -1;
+  const wordParens: boolean[] = [];
   for (let index = 0; index < command.length; index++) {
     const ch = command[index];
     if (ch === "\\" && quote !== "'") {
@@ -930,6 +931,8 @@ function protectedShell(
       visible += ch;
       continue;
     }
+    if (!quote && ch === "(") wordParens.push(/[<>=@!+*?]/.test(command[index - 1] ?? ""));
+    if (!quote && ch === ")" && wordParens.pop()) joined = index;
     visible += !quote && !expansionsOnly && "(){}".includes(ch) ? ";" : ch;
   }
   if (expansionsOnly) return false;

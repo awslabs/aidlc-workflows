@@ -485,6 +485,9 @@ describe("t349 audit trail guard: shell commands", () => {
       `echo hi ># it's\necho x >> ${SHARD}`,
       `( # it's\necho x >> ${SHARD}\n)`,
       `cat <<'EOF' # it's\nbody\nEOF\necho x >> ${SHARD}`,
+      `cat <(echo)#x; echo x >> ${SHARD}`,
+      `echo >(cat)#x; echo x >> ${SHARD}`,
+      `arr=(a b)#c; echo x >> ${SHARD}`,
     ]) {
       expect(bash(command), command).toBe("audit");
     }
