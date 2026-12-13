@@ -249,15 +249,15 @@ function assertMarkerMatchesDirective(
   }
 }
 
-function raceCurrentReceipt(installed: InstalledProject, receipt: string) {
+function raceObservedReceipt(installed: InstalledProject, receipt: string) {
   const barrier = join(installed.dir, ".continuation-race");
   mkdirSync(barrier);
   const source = readFileSync(installed.tool, "utf-8");
-  const validated = "const cursor = inspectContinuationCursor(pd, liveState);";
-  expect(source.split(validated)).toHaveLength(2);
-  // A process that reads the receipt after the winner commits is a replay, not
-  // a racer. Hold both after validation so this exercises the commit race.
-  writeFileSync(installed.tool, source.replace(validated, () => `
+  const lookup = "const node = payload ? nodeForSlug(payload.s) : undefined;";
+  expect(source.split(lookup)).toHaveLength(2);
+  // Both processes must observe the original marker, even when it is missing.
+  writeFileSync(installed.tool, source.replace(lookup, () => `
+    ${lookup}
     const barrier = ${JSON.stringify(barrier)};
     writeFileSync(join(barrier, String(process.pid)), "");
     const deadline = Date.now() + ${remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS)};
@@ -265,7 +265,6 @@ function raceCurrentReceipt(installed: InstalledProject, receipt: string) {
       if (Date.now() >= deadline) throw new Error("Continuation race fixture did not rendezvous");
       Bun.sleepSync(5);
     }
-    ${validated}
   `));
   return Promise.all([
     invokeAsync(installed, "continue", receipt),
@@ -284,7 +283,7 @@ async function raceReceipt(
   const receipt = directive.receipt ?? "";
   expect(receipt, label).toMatch(RECEIPT_PATTERN);
   const results = overlap
-    ? await raceCurrentReceipt(installed, receipt)
+    ? await raceObservedReceipt(installed, receipt)
     : await Promise.all([
         invokeAsync(installed, "continue", receipt),
         invokeAsync(installed, "continue", receipt),
@@ -655,13 +654,7 @@ describe("t283 engine-owned continuation cursor", () => {
         );
       }
 
-      const survives = shape === "legacy-v2" || shape === "migrated-harness";
-      const results = survives
-        ? await raceCurrentReceipt(installed, receipt)
-        : await Promise.all([
-            invokeAsync(installed, "continue", receipt),
-            invokeAsync(installed, "continue", receipt),
-          ]);
+      const results = await raceObservedReceipt(installed, receipt);
       expect(results.map((result) => result.code), shape).toEqual([0, 0]);
       expect(
         results.filter((result) => result.directive.kind === "error"),
@@ -676,6 +669,7 @@ describe("t283 engine-owned continuation cursor", () => {
       // destroyed marker is rebuilt from scratch at part 1 (its revision
       // restarts at 1, plus at most one bump from the second racer) and both
       // racers receive that part.
+      const survives = shape === "legacy-v2" || shape === "migrated-harness";
       const expectedPart = survives ? 2 : 1;
       expect(
         results.map((result) => result.directive.part),
