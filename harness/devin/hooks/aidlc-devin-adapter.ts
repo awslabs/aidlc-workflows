@@ -1346,7 +1346,9 @@ export async function run(
       const prefix = command.startsWith(copy) ? copy : "aidlc ";
       if (!command.startsWith(prefix)) return 0;
       const args = command.slice(prefix.length).trim();
-      if (!/^(?:engine status|--status|(?:--)?doctor(?: +--(?:verbose|json|quiet))*)$/.test(args)) return 0;
+      const status = /^(?:engine status|--status)(?:[ \t]+--(?:space|intent)(?:[ \t]+|=)(?:\w[\w.-]*|'\w[\w. -]*'|"\w[\w. -]*"))*$/;
+      const doctor = /^(?:--)?doctor(?: +--(?:verbose|json|quiet))*$/;
+      if (!status.test(args) && !doctor.test(args)) return 0;
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",

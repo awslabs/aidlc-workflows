@@ -285,7 +285,15 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
         { AIDLC_DEVIN_USAGE: optedIn, AIDLC_DISABLE_USAGE_TRACKING: "0", AIDLC_SESSION_OVERRIDE: "other-chat" },
       );
       const copy = "bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine status";
-      for (const command of ["aidlc engine status", "aidlc doctor --verbose", copy]) {
+      for (const command of [
+        "aidlc engine status",
+        "aidlc engine status --space default --intent 261213-auth",
+        "aidlc --status --intent 261213-auth",
+        "aidlc --status --space=default --intent='261213-auth migration'",
+        "aidlc doctor --verbose",
+        copy,
+        `${copy} --intent 261213-auth --space default`,
+      ]) {
         const result = run(command);
         expect(result.code).toBe(0);
         expect(JSON.parse(result.stdout)).toEqual({
@@ -295,7 +303,15 @@ describe("t332 devin adapter — stdin shim normalizes Devin payloads to core ho
           },
         });
       }
-      for (const command of ["aidlc engine status && echo foo", "aidlc doctor --export", "aidlc engine orchestrate next"]) {
+      for (const command of [
+        "aidlc engine status && echo foo",
+        "aidlc engine status --space default --intent 261213-auth; echo foo",
+        "aidlc engine status --intent $(echo 261213-auth)",
+        "aidlc engine status --space --intent 261213-auth",
+        "aidlc engine status --intent 261213-auth --devin-usage-session other-chat",
+        "aidlc doctor --export",
+        "aidlc engine orchestrate next",
+      ]) {
         expect(run(command).stdout).toBe("");
       }
       expect(run(copy, "../bad-session").stdout).toBe("");
