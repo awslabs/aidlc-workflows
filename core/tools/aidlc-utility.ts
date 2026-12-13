@@ -2260,6 +2260,10 @@ async function soloUnitWalk(
 }
 
 async function handleStatus(projectDir: string, flags: Record<string, string>): Promise<void> {
+  const devinUsage = harnessDir() === ".devin" ? await import("./aidlc-devin-usage.ts") : null;
+  const usageLine = devinUsage === null ? "" : `\n${devinUsage.formatDevinUsage(
+    await devinUsage.readDevinUsage(projectDir, flags["devin-usage-session"]),
+  )}\n`;
   // --intent <record> / --space <name> target a specific intent's status
   // (vision §5); omitted -> the active record.
   const selection = resolveWorkflowSelection(projectDir, {
@@ -2272,14 +2276,14 @@ async function handleStatus(projectDir: string, flags: Record<string, string>): 
       : stateFilePath(projectDir, selection.intent, selection.space);
   if (!existsSync(sp)) {
     process.stdout.write(
-      (selection.intent === null ? workHereStatus(projectDir, selection.space) : null) ??
+      ((selection.intent === null ? workHereStatus(projectDir, selection.space) : null) ??
       `${NO_WORK_LINE}
 
 To get started:
   ${entrySkillInvocation()} "build the auth service"   Describe what to build (creates the workflow record automatically)
   ${entrySkillInvocation()} <scope>      Start a workflow by scope (e.g., ${entrySkillInvocation()} feature)
   ${entrySkillInvocation()} --help       Show all commands and scopes
-`
+`) + usageLine
     );
     return;
   }
@@ -2754,7 +2758,7 @@ Completion:     ${completed}/${total} stages (${pct}%)${skippedNote}
 Phase Progress:
 ${phaseProgress}
 ${validityOutput ? `${validityOutput}\n` : ""}${lastLine}${nextLine}${alsoOpen}${arrivedLine}${yoursLine}${checkedInLine}${notInMainLines}${upgradedLine}`;
-  process.stdout.write(board === null ? output : `${output}\n${board}\n`);
+  process.stdout.write((board === null ? output : `${output}\n${board}\n`) + usageLine);
 }
 
 // ---------------------------------------------------------------------------

@@ -3059,6 +3059,8 @@ Both verbs accept `--repo <name>`, `--space <name>`, `--intent <dir>`, and `--pr
 
 AI-DLC records per-stage token usage and (when priceable) cost, surfaces the current workflow and session in the statusline, and can emit token/cost metrics to an external collector. Everything here is **additive and off-by-default**: an untouched install writes no metrics and, on any harness other than Claude Code, produces no ledger and no statusline cost segment. On Claude Code, local tracking (ledger + statusline segment + audit rollups) is on by default; set `AIDLC_DISABLE_USAGE_TRACKING=1` to turn all of it off: the fold hooks write nothing, the statusline renders no cost segment, and completion events add no rollup fields. An already-recorded ledger is left on disk untouched, so unsetting the flag resumes history rather than restarting it. (Metrics emission is separately opt-in via `AIDLC_METRICS_ENDPOINT`, below.)
 
+Devin CLI can separately show [optional local session tokens](../guide/harnesses/devin.md#optional-session-usage) in `/aidlc --status`. This read-only source does not feed the workflow ledger, completion events, or metrics.
+
 ### The seam (`aidlc-usage.ts`)
 
 One module owns the rate table, the Claude-Code transcript readers, the pure cost math, and the durable ledger. Every consumer (the audit rollup, the statusline segment, the metrics magnitude lines) reads this module and never re-parses a transcript itself.

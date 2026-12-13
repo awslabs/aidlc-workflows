@@ -221,6 +221,10 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
 
     // Compile each named matcher and verify intended matches and nonmatches.
     const re = (m?: string) => new RegExp(m ?? "");
+    const bindUsage = pre.find((g) => g.hooks.some((h) => h.command.endsWith("bind-usage-session")));
+    expect(bindUsage).toBeDefined();
+    expect(re(bindUsage?.matcher).test("exec")).toBe(true);
+    expect(re(bindUsage?.matcher).test("run_subagent")).toBe(false);
     expect(re(audit?.matcher).test("edit")).toBe(true);
     expect(re(audit?.matcher).test("write")).toBe(true);
     expect(re(audit?.matcher).test("apply_patch")).toBe(true);
