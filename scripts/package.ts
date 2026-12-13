@@ -790,6 +790,7 @@ function writeProjectionData(outRoot: string, treeRoot: string, m: HarnessManife
         ? { onboarding: `${m.harnessDir}/${m.onboarding.dst}` }
         : {}),
     managedDirectories,
+    ...(m.legacyManagedFileHashes ? { legacyManagedFileHashes: m.legacyManagedFileHashes } : {}),
     rootIntegrations: rootIntegrations.map(writtenRootIntegration),
   };
   const stamp = {
@@ -1807,7 +1808,7 @@ function rewriteNativeInvocations(
     legacyManagedFileHashes?: Record<string, string[]>;
     retiredCopyFileHashes?: Record<string, string[]>;
   };
-  const legacyManagedFileHashes: Record<string, string[]> = {};
+  const legacyManagedFileHashes: Record<string, string[]> = { ...descriptor.legacyManagedFileHashes };
   for (const directory of descriptor.managedDirectories) {
     const releaseDirectory = join(outRoot, directory);
     if (!existsSync(releaseDirectory)) continue;
@@ -1817,7 +1818,9 @@ function rewriteNativeInvocations(
       if (!existsSync(copy) || !lstatSync(copy).isFile()) continue;
       const releaseHash = sha256Bytes(readFileSync(file));
       const copyHash = sha256Bytes(readFileSync(copy));
-      if (releaseHash !== copyHash) legacyManagedFileHashes[rel] = [copyHash];
+      if (releaseHash !== copyHash) {
+        legacyManagedFileHashes[rel] = [...new Set([...(legacyManagedFileHashes[rel] ?? []), copyHash])];
+      }
     }
   }
   // What the copy-era releases put at each path (scripts/copy-era-files.ts):

@@ -275,6 +275,8 @@ export type HarnessManifest = {
   harnessDir: string;
   /** Explicit project-root reconciliation policies consumed by `aidlc config`. */
   rootIntegrations: RootIntegration[];
+  /** Exact signatures of earlier shipped files without an install record, keyed by project-relative path. */
+  legacyManagedFileHashes?: Record<string, string[]>;
   /** Native-invocation-only project-root integrations such as host trust seeds. */
   nativeRootIntegrations?: NativeRootIntegration[];
   /**
