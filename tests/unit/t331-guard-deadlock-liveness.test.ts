@@ -1240,6 +1240,7 @@ describe("open-gate resume liveness", () => {
         AIDLC_PROJECT_DIR: dir,
         CLAUDE_PROJECT_DIR: dir,
         AIDLC_SKIP_ARTIFACT_GUARD: "0",
+        AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1",
         AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
         AIDLC_SKIP_REVIEWER_GATE_GUARD: "0",
       },
@@ -1349,9 +1350,6 @@ describe("open-gate resume liveness", () => {
   test("a reviewless gate does not acquire a reviewer from an earlier attempt", () => {
     const dir = project();
     appendAuditEntry("STAGE_JUMPED", { Target: "requirements-analysis" }, dir);
-    const health = join(seededRecordDir(dir), ".aidlc-engine", "hooks-health");
-    mkdirSync(health, { recursive: true });
-    writeFileSync(join(health, "pre-tool-use.last"), new Date().toISOString());
     writeFileSync(seededStateFile(dir),
       readFileSync(seededStateFile(dir), "utf-8").replace("## Runtime State",
         "## Runtime State\n- **Review Override**: none"));
