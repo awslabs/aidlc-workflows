@@ -100,7 +100,7 @@ with your file-writing tool, never in a command (`{ "version": "1.4.13" }`), the
 
 It accepts only a version-shaped value; when it refuses the value (`not-a-version`), or the person does not know, move
 on — do not ask twice. When it refuses the file itself, write it again and run it again.
-When they name the tool but not its version, run it without writing the file: the tool is recorded, its version unknown.
+When they name the tool but not its version, run it without writing the file. For Devin, this checks the installed CLI; if no version is found, it stays unknown.
 
 When the person names a company, customer, product or person they want kept out, hide it. Write the names to
 `<out>/local/hide-names.json` with your file-writing tool, never in a command, since a shell would read a name's `&` or
