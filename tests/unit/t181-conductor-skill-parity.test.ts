@@ -239,10 +239,11 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
   const skills = harnessSkills();
   const CLAUDE_SKILL = "harness/claude/skills/aidlc/SKILL.md";
   const CODEX_SKILL = "harness/codex/skills/aidlc/SKILL.md";
+  const DEVIN_SKILL = "harness/devin/skills/aidlc/SKILL.md";
   const KIRO_IDE_SKILL = "harness/kiro-ide/skills/aidlc/SKILL.md";
   const KIRO_SKILL = "harness/kiro/skills/aidlc/SKILL.md";
   // The skills whose first command is `next --entry`: their prompt hook keeps the typed line for the engine to read.
-  const ENTRY_SKILLS = [CLAUDE_SKILL, CODEX_SKILL, KIRO_IDE_SKILL, KIRO_SKILL];
+  const ENTRY_SKILLS = [CLAUDE_SKILL, CODEX_SKILL, DEVIN_SKILL, KIRO_IDE_SKILL, KIRO_SKILL];
   // Kiro CLI on V2 hands its prompt hook the skill body with `$ARGUMENTS` replaced, never the typed line, so that
   // skill writes it once, on a line of its own that no command carries.
   const KIRO_TYPED_LINE = "What they typed after `/aidlc`, which AI-DLC keeps on record and which goes on no command: " +

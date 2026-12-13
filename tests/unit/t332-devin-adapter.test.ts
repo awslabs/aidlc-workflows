@@ -4667,3 +4667,308 @@ describe("PR 2: Devin launch isolation, outside-project cwd, native dispatch, an
     }
   });
 });
+
+describe("PR 4: Devin first-request recording (--entry), session isolation, special literals, and answer loop", () => {
+  function runOrchestrate(
+    dir: string,
+    args: string[],
+    sessionId: string,
+  ): { code: number; stdout: string; stderr: string; json: Record<string, unknown> | null } {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      AIDLC_PROJECT_DIR: dir,
+      DEVIN_PROJECT_DIR: dir,
+      AIDLC_SESSION_OVERRIDE: sessionId,
+      AIDLC_SESSION_OVERRIDE_SOURCE: "payload",
+    };
+    for (const key of ["AIDLC_UNATTENDED", "AIDLC_SKIP_HUMAN_TURN"]) delete env[key];
+    const r = spawnSync(
+      process.execPath,
+      [join(dir, ".devin", "tools", "aidlc-orchestrate.ts"), ...args],
+      { cwd: dir, encoding: "utf-8", env, timeout: 30_000 },
+    );
+    let json: Record<string, unknown> | null = null;
+    try {
+      json = JSON.parse(r.stdout) as Record<string, unknown>;
+    } catch {
+      // non-JSON stdout
+    }
+    return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr, json };
+  }
+
+  function submitPrompt(dir: string, sessionId: string, prompt: string) {
+    return runAdapter(dir, "record-human-turn", {
+      hook_event_name: "UserPromptSubmit",
+      session_id: sessionId,
+      prompt_id: `p-${Math.random().toString(36).slice(2, 10)}`,
+      cwd: dir,
+      prompt,
+    });
+  }
+
+  function startSession(dir: string, sessionId: string) {
+    return runAdapter(dir, "session-start", {
+      hook_event_name: "SessionStart",
+      session_id: sessionId,
+      source: "startup",
+      cwd: dir,
+    });
+  }
+
+  test("1: first-turn /aidlc slash and /aidlc-bugfix shortcut feed exact request once via next --entry with no raw prose in argv", () => {
+    const dir = scratchProject(false);
+    try {
+      // Slash invocation: /aidlc <request>
+      const s1 = "pr4-slash-session-001";
+      expect(startSession(dir, s1).code).toBe(0);
+      expect(submitPrompt(dir, s1, "/aidlc Build a tiny widget with unit tests").code).toBe(0);
+      const r1 = runOrchestrate(dir, ["next", "--entry"], s1);
+      expect(r1.code, r1.stderr).toBe(0);
+      expect(r1.json?.kind).toBe("print");
+      const msg1 = String(r1.json?.message ?? "");
+      expect(msg1).toContain('The person asked for new work: "Build a tiny widget with unit tests"');
+      const reqMatch = msg1.match(/next --propose <plan> --request ([a-f0-9]+)/);
+      expect(reqMatch).not.toBeNull();
+      // The follow-up command carries only the opaque --request id, never raw user prose in argv.
+      const cmdMatch = msg1.match(/`([^`]+next --propose <plan> --request [a-f0-9]+)`/);
+      expect(cmdMatch).not.toBeNull();
+      expect(cmdMatch![1]).not.toContain("Build a tiny widget");
+
+      // Generated shortcut: /aidlc-bugfix <request> -> next --entry --scope bugfix
+      const s2 = "pr4-shortcut-session-002";
+      expect(startSession(dir, s2).code).toBe(0);
+      expect(submitPrompt(dir, s2, "/aidlc-bugfix Fix null pointer on login").code).toBe(0);
+      const r2 = runOrchestrate(dir, ["next", "--entry", "--scope", "bugfix"], s2);
+      expect(r2.code, r2.stderr).toBe(0);
+      // With --scope bugfix, the engine proceeds directly into bugfix intent flow without --entry or prose in argv.
+      const out2 = JSON.stringify(r2.json);
+      expect(out2).toContain("bugfix");
+      expect(out2).not.toContain("--entry");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("2: resumed two-session isolation — each session reads only its own prompt and an empty session fails truthfully", () => {
+    const dir = scratchProject(false);
+    try {
+      const sessA = "pr4-sess-alpha-111";
+      const sessB = "pr4-sess-beta-222";
+      const sessC = "pr4-sess-empty-333";
+
+      expect(startSession(dir, sessA).code).toBe(0);
+      expect(submitPrompt(dir, sessA, "/aidlc Build Alpha service").code).toBe(0);
+      expect(startSession(dir, sessB).code).toBe(0);
+      expect(submitPrompt(dir, sessB, "/aidlc Build Beta dashboard").code).toBe(0);
+
+      const resA = runOrchestrate(dir, ["next", "--entry"], sessA);
+      expect(resA.code, resA.stderr).toBe(0);
+      expect(resA.json?.kind).toBe("print");
+      const msgA = String(resA.json?.message ?? "");
+      expect(msgA).toContain("Build Alpha service");
+      expect(msgA).not.toContain("Build Beta dashboard");
+
+      const resB = runOrchestrate(dir, ["next", "--entry"], sessB);
+      expect(resB.code, resB.stderr).toBe(0);
+      expect(resB.json?.kind).toBe("print");
+      const msgB = String(resB.json?.message ?? "");
+      expect(msgB).toContain("Build Beta dashboard");
+      expect(msgB).not.toContain("Build Alpha service");
+
+      // Session C has no recorded prompt: must NOT guess Alpha or Beta; returns truthful recovery step.
+      expect(startSession(dir, sessC).code).toBe(0);
+      const resC = runOrchestrate(dir, ["next", "--entry"], sessC);
+      expect(resC.code, resC.stderr).toBe(0);
+      expect(resC.json?.kind).toBe("print");
+      const msgC = String(resC.json?.message ?? "");
+      expect(msgC).toContain("--request-file");
+      expect(msgC).not.toContain("Build Alpha service");
+      expect(msgC).not.toContain("Build Beta dashboard");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("3: duplicate prompt and typed settings are stored once and typed settings cannot satisfy an unrelated stage question", () => {
+    const dir = scratchProject(true);
+    try {
+      const session = "pr4-settings-dup-444";
+      expect(runAdapter(dir, "session-start", {
+        hook_event_name: "SessionStart",
+        session_id: session,
+        source: "startup",
+        cwd: dir,
+      }).code).toBe(0);
+
+      // Typed setting on /aidlc line: stored as command (not a reply to an open stage question).
+      expect(submitPrompt(dir, session, "/aidlc --guard-policy off").code).toBe(0);
+      const msgs = listMessages(dir).filter((m) => m.session === session);
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].settings).toEqual([{ key: "guard-policy", value: "off" }]);
+      expect(msgs[0].words).toBeNull();
+      const turns = readAuditShardEvents(dir).filter((e) => e.event === "HUMAN_TURN");
+      expect(auditBlockField(turns[turns.length - 1].block, "Reply")).toBe("command");
+
+      // First next --entry consumes the typed setting once; second next --entry does not re-apply it.
+      const first = runOrchestrate(dir, ["next", "--entry"], session);
+      expect(first.code, first.stderr).toBe(0);
+      const second = runOrchestrate(dir, ["next", "--entry"], session);
+      expect(second.code, second.stderr).toBe(0);
+      expect(second.stdout).not.toContain("Guard Policy set to");
+
+      // Duplicate prompt text submitted twice creates two distinct message records and latest is readable.
+      expect(submitPrompt(dir, session, "/aidlc --status").code).toBe(0);
+      expect(submitPrompt(dir, session, "/aidlc --status").code).toBe(0);
+      const afterDup = listMessages(dir).filter((m) => m.session === session && personsWordsText(m.text) === "/aidlc --status");
+      expect(afterDup).toHaveLength(2);
+      expect(afterDup[0].id).not.toBe(afterDup[1].id);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("4: special literals (PowerShell @(/ @{, quotes, multiline, non-ASCII) round-trip verbatim through UserPromptSubmit and Other picker", () => {
+    const dir = scratchProject(false);
+    try {
+      const session = "pr4-literals-555";
+      expect(startSession(dir, session).code).toBe(0);
+      const literalRequest = 'Handle @(1, 2) and @{ key = "val\'s" }\nLine 2: café 日本語';
+      expect(submitPrompt(dir, session, `/aidlc ${literalRequest}`).code).toBe(0);
+
+      const stored = listMessages(dir).find((m) => m.session === session);
+      expect(stored).toBeDefined();
+      expect(personsWordsText(stored!.text)).toBe(`/aidlc ${literalRequest}`);
+
+      const res = runOrchestrate(dir, ["next", "--entry"], session);
+      expect(res.code, res.stderr).toBe(0);
+      expect(res.json?.kind).toBe("print");
+      const msg = String(res.json?.message ?? "");
+      expect(msg).toContain(literalRequest.replace("\n", " "));
+      expect(msg).toMatch(/next --propose <plan> --request [a-f0-9]+/);
+
+      // Free-form "Other" picker answer with the same special literals stays verbatim.
+      const pickerRes = runAdapter(dir, "record-human-turn", {
+        hook_event_name: "PostToolUse",
+        session_id: session,
+        cwd: dir,
+        tool_name: "ask_user_question",
+        tool_input: {
+          questions: [
+            {
+              question: "Which option?",
+              header: "Choice",
+              multi_select: false,
+              options: [{ label: "Option A" }, { label: "Option B" }],
+            },
+          ],
+        },
+        tool_response: {
+          success: true,
+          output: `User answered your questions:\n${JSON.stringify({
+            "Which option?": { selected: ["Other"], custom_text: literalRequest, skipped: false },
+          })}`,
+          error: null,
+        },
+      });
+      expect(pickerRes.code).toBe(0);
+      const pickerMsg = listMessages(dir).find((m) => m.session === session && m.source === "picker");
+      expect(pickerMsg).toBeDefined();
+      expect(pickerMsg!.picker![0].reply).not.toBeNull();
+      expect(personsWordsText(pickerMsg!.picker![0].reply!)).toBe(literalRequest);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("5: empty, all-skipped, native timeout (afkTimeoutMs), and blank Other ask_user_question responses mint NO HUMAN_TURN and record QUESTION_UNANSWERED", () => {
+    const cases: Array<{ name: string; tool_response: unknown }> = [
+      {
+        name: "empty output string",
+        tool_response: { success: true, output: "", error: null },
+      },
+      {
+        name: "empty JSON object",
+        tool_response: { success: true, output: "{}", error: null },
+      },
+      {
+        name: "empty answers map",
+        tool_response: { success: true, output: JSON.stringify({ answers: {} }), error: null },
+      },
+      {
+        name: "native timeout (afkTimeoutMs in JSON)",
+        tool_response: {
+          success: true,
+          output: JSON.stringify({ answers: {}, afkTimeoutMs: 60000 }),
+          error: null,
+        },
+      },
+      {
+        name: "native timeout (afkTimeoutMs on envelope)",
+        tool_response: { success: true, afkTimeoutMs: 60000, output: "{}", error: null },
+      },
+      {
+        name: "all-skipped native answer",
+        tool_response: {
+          success: true,
+          output: JSON.stringify({
+            "Proceed?": { selected: [], skipped: true },
+          }),
+          error: null,
+        },
+      },
+      {
+        name: "blank Other (no custom_text)",
+        tool_response: {
+          success: true,
+          output: JSON.stringify({
+            "Proceed?": { selected: ["Other"], custom_text: "   ", skipped: false },
+          }),
+          error: null,
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      const dir = scratchProject(true);
+      try {
+        const session = "pr4-unanswered-666";
+        expect(runAdapter(dir, "session-start", {
+          hook_event_name: "SessionStart",
+          session_id: session,
+          source: "startup",
+          cwd: dir,
+        }).code).toBe(0);
+
+        const beforeTurns = readAudit(dir).split("**Event**: HUMAN_TURN").length - 1;
+        const beforeUnanswered = readAudit(dir).split("**Event**: QUESTION_UNANSWERED").length - 1;
+
+        const r = runAdapter(dir, "record-human-turn", {
+          hook_event_name: "PostToolUse",
+          session_id: session,
+          cwd: dir,
+          tool_name: "ask_user_question",
+          tool_input: {
+            questions: [
+              {
+                question: "Proceed?",
+                header: "Approval",
+                multi_select: false,
+                options: [{ label: "Approve" }, { label: "Request Changes" }],
+              },
+            ],
+          },
+          tool_response: tc.tool_response,
+        });
+        expect(r.code, tc.name).toBe(0);
+        const afterTurns = readAudit(dir).split("**Event**: HUMAN_TURN").length - 1;
+        const afterUnanswered = readAudit(dir).split("**Event**: QUESTION_UNANSWERED").length - 1;
+        expect(afterTurns, tc.name).toBe(beforeTurns);
+        expect(afterUnanswered, tc.name).toBe(beforeUnanswered + 1);
+        expect(r.stdout, tc.name).toContain("hookSpecificOutput");
+        expect(listMessages(dir).filter((m) => m.source === "picker"), tc.name).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+});

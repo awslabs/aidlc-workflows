@@ -472,7 +472,7 @@ describe("t-devin-acp-protocol — scripted fake ACP server", () => {
 
   test("11. storedPersonMessages reads and sorts planted prompt and picker records", () => {
     const dir = directory();
-    const messagesDir = join(dir, "aidlc", ".aidlc-sessions", "messages");
+    const messagesDir = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages");
     mkdirSync(messagesDir, { recursive: true });
     const base = {
       session: "s", settings: [],

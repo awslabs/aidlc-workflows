@@ -474,6 +474,23 @@ describe("t222 plugin ownership and runner naming", () => {
     expect(readFileSync(join(out, "aidlc-bugfix", "SKILL.md"), "utf-8")).toContain("next --entry --scope bugfix`");
   });
 
+  test("on Devin a plugin's scope runner forwards the words while core shortcuts start with next --entry", () => {
+    const project = tempDir("aidlc-t222-devin-entry-proj-");
+    cpSync(join(REPO_ROOT, "dist", "devin", ".devin"), join(project, ".devin"), { recursive: true });
+    const gen = join(project, ".devin", "tools", "aidlc-runner-gen.ts");
+    const scopesDir = tempDir("aidlc-t222-devin-entry-scopes-");
+    const out = tempDir("aidlc-t222-devin-entry-out-");
+    writeScope(scopesDir, "test-pro-validation", true, "test-pro");
+    writeScope(scopesDir, "bugfix", true);
+
+    const run = runRunnerGen(gen, ["scopes", "--out", out], { AIDLC_SCOPES_DIR: scopesDir });
+    expect(run.status, run.stderr).toBe(0);
+    expect(readFileSync(join(out, "test-pro-validation", "SKILL.md"), "utf-8")).toContain("next --scope test-pro-validation $ARGUMENTS`");
+    expect(readFileSync(join(out, "aidlc-bugfix", "SKILL.md"), "utf-8")).toContain("next --entry --scope bugfix`");
+    expect(readFileSync(join(project, ".devin", "skills", "aidlc-init", "SKILL.md"), "utf-8")).toContain("next --entry --new-intent");
+    expect(readFileSync(join(project, ".devin", "skills", "aidlc-compose", "SKILL.md"), "utf-8")).toContain("next --entry compose");
+  });
+
   test("malformed scope file does not prevent stage runner write", () => {
     const project = setupIntegrationProject({ noAidlcDocs: true });
     tempDirs.push(project);

@@ -321,13 +321,17 @@ function hasExplicitHumanSelection(toolResponse: unknown, toolInput?: unknown): 
       // `skipped` boolean (not an array of objects like the synthetic shape).
       if (Array.isArray(record.selected)) {
         if (record.skipped === true) return false;
+        const custom =
+          typeof record.custom_text === "string" ? record.custom_text.trim() : "";
+        const offeredOther = offeredByText.get(questionKey)?.has("Other") === true;
         const texts: string[] = [];
         for (const label of record.selected) {
-          if (typeof label === "string") texts.push(label);
+          if (typeof label !== "string") continue;
+          const trimmed = label.trim();
+          if (trimmed === "Other" && !offeredOther) continue;
+          texts.push(label);
         }
-        if (typeof record.custom_text === "string" && record.custom_text.trim().length > 0) {
-          texts.push(record.custom_text);
-        }
+        if (custom.length > 0) texts.push(custom);
         if (texts.length === 0) return false;
         return texts.every((text) => {
           if (text.trim().length === 0) return false;
@@ -342,14 +346,18 @@ function hasExplicitHumanSelection(toolResponse: unknown, toolInput?: unknown): 
       return selection.every((entry) => {
         if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
         const record = entry as Record<string, unknown>;
-        if (!Array.isArray(record.selected)) return false;
+        if (!Array.isArray(record.selected) || record.skipped === true) return false;
+        const custom =
+          typeof record.custom_text === "string" ? record.custom_text.trim() : "";
+        const offeredOther = offeredByText.get(questionKey)?.has("Other") === true;
         const texts: string[] = [];
         for (const label of record.selected) {
-          if (typeof label === "string") texts.push(label);
+          if (typeof label !== "string") continue;
+          const trimmed = label.trim();
+          if (trimmed === "Other" && !offeredOther) continue;
+          texts.push(label);
         }
-        if (typeof record.custom_text === "string" && record.custom_text.trim().length > 0) {
-          texts.push(record.custom_text);
-        }
+        if (custom.length > 0) texts.push(custom);
         if (texts.length === 0) return false;
         return texts.every((text) => {
           if (text.trim().length === 0) return false;
@@ -387,10 +395,14 @@ function pickerAnswers(
   if (answers === null || typeof answers !== "object" || Array.isArray(answers)) return [];
   const picks = answers as Record<string, unknown>;
 
+  const offeredByText = offeredOptionLabelsByText(toolInput);
+
   // Devin's native answer object: {selected: string[], custom_text?: string,
   // skipped?: boolean}. A free-text "Other" pick's words ride in custom_text —
-  // "Other" itself is the row's name, never the person's words.
-  const nativeReply = (value: unknown): string[] => {
+  // "Other" itself is the row's name, never the person's words; a blank
+  // "Other" with no custom_text (when "Other" was not explicitly offered) is
+  // no answer.
+  const nativeReply = (value: unknown, questionKey: string): string[] => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
     const record = value as Record<string, unknown>;
     if (!Array.isArray(record.selected) || record.skipped === true) return [];
@@ -400,16 +412,20 @@ function pickerAnswers(
       .filter((label) => label !== "");
     const custom =
       typeof record.custom_text === "string" ? record.custom_text.trim() : "";
-    return custom !== "" ? [...labels.filter((label) => label !== "Other"), custom] : labels;
+    if (custom !== "") {
+      return [...labels.filter((label) => label !== "Other"), custom];
+    }
+    if (offeredByText.get(questionKey)?.has("Other") === true) return labels;
+    return labels.filter((label) => label !== "Other");
   };
-  const replyOf = (value: unknown): string[] => {
+  const replyOf = (value: unknown, questionKey: string): string[] => {
     if (typeof value === "string") {
       const trimmed = value.trim();
       return trimmed !== "" ? [trimmed] : [];
     }
     if (Array.isArray(value)) {
       // Devin synthetic shape: an array of {selected, custom_text} objects.
-      return value.flatMap((entry) => nativeReply(entry));
+      return value.flatMap((entry) => nativeReply(entry, questionKey));
     }
     if (value !== null && typeof value === "object") {
       const record = value as Record<string, unknown>;
@@ -419,7 +435,7 @@ function pickerAnswers(
           .filter((answer): answer is string => typeof answer === "string" && answer.trim() !== "")
           .map((answer) => answer.trim());
       }
-      return nativeReply(record);
+      return nativeReply(record, questionKey);
     }
     return [];
   };
@@ -441,22 +457,73 @@ function pickerAnswers(
           (typeof listed.id === "string" && candidate === listed.id)),
     );
     if (key === undefined) continue;
-    const reply = replyOf(picks[key]);
+    const questionText = typeof listed.question === "string" ? listed.question : key;
+    const reply = replyOf(picks[key], questionText);
     if (reply.length === 0) continue;
     used.add(key);
     entries.push({
       key,
-      question: typeof listed.question === "string" ? listed.question : key,
+      question: questionText,
       reply,
     });
   }
   for (const [key, value] of Object.entries(picks)) {
     if (used.has(key)) continue;
-    const reply = replyOf(value);
+    const reply = replyOf(value, key);
     if (reply.length === 0) continue;
     entries.push({ key, question: key, reply });
   }
   return entries;
+}
+
+// Distinguish a known unanswered ask_user_question (empty output, timeout with
+// afkTimeoutMs, empty answers map, all-skipped, or blank "Other") from an
+// unrecognized future answer shape (the S08 fallback). Only called when
+// pickerAnswers() extracted zero answers.
+function isKnownAnswerShape(value: unknown): boolean {
+  if (typeof value === "string") return true;
+  if (Array.isArray(value)) {
+    return value.every(
+      (entry) =>
+        entry !== null &&
+        typeof entry === "object" &&
+        !Array.isArray(entry) &&
+        Array.isArray((entry as Record<string, unknown>).selected),
+    );
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return Array.isArray(record.answers) || Array.isArray(record.selected);
+  }
+  return false;
+}
+
+function isUnansweredAskUserQuestion(toolResponse: unknown): boolean {
+  if (
+    toolResponse !== null &&
+    typeof toolResponse === "object" &&
+    !Array.isArray(toolResponse) &&
+    "afkTimeoutMs" in (toolResponse as Record<string, unknown>)
+  ) {
+    return true;
+  }
+  const json = normalizeToolResponse(toolResponse);
+  if (json === null || json.trim() === "") return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const response = parsed as Record<string, unknown>;
+  if ("afkTimeoutMs" in response) return true;
+  const answers = "answers" in response ? response.answers : response;
+  if (answers === null) return true;
+  if (typeof answers !== "object" || Array.isArray(answers)) return false;
+  const entries = Object.values(answers as Record<string, unknown>);
+  if (entries.length === 0) return true;
+  return entries.every(isKnownAnswerShape);
 }
 
 // --- Core-hook subprocess plumbing ------------------------------------------
@@ -1352,10 +1419,13 @@ export async function run(
         // free-text "Other" answer stays the person's own words instead of
         // collapsing to the row label. tool_input carries only the questions,
         // with multiSelect normalized so the core's several-picks rule sees
-        // multi_select. An unknown shape with success:true still mints a
-        // HUMAN_TURN with an empty answer — {answers:{}} alone would read as
-        // an unanswered box, so it is never sent.
+        // multi_select. Known unanswered shapes (empty output, timeout with
+        // afkTimeoutMs, empty answers map, all-skipped, or blank "Other")
+        // forward {answers:{}} so core records QUESTION_UNANSWERED instead of
+        // minting HUMAN_TURN. An unrecognized future shape with success:true
+        // still forwards {answer:""} (the S08 fallback).
         const entries = pickerAnswers(devin.tool_response, devin.tool_input);
+        const unanswered = entries.length === 0 && isUnansweredAskUserQuestion(devin.tool_response);
         const asked = Array.isArray(devin.tool_input?.questions)
           ? devin.tool_input.questions
           : [];
@@ -1385,7 +1455,9 @@ export async function run(
                     answer: answerText,
                     answers: Object.fromEntries(entries.map((e) => [e.key, e.reply])),
                   }
-                : { answer: "" },
+                : unanswered
+                  ? { answers: {} }
+                  : { answer: "" },
           }),
         );
         if (turn.stdout) process.stdout.write(wrapContext(turn.stdout, "PostToolUse"));
@@ -1401,6 +1473,7 @@ export async function run(
         JSON.stringify({
           hook_event_name: "UserPromptSubmit",
           ...(devin.session_id ? { session_id: devin.session_id } : {}),
+          ...(devin.prompt_id ? { prompt_id: devin.prompt_id } : {}),
           prompt: responseText,
         }),
       );

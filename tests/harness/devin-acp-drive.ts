@@ -1076,7 +1076,7 @@ export async function driveDevinAcp(opts: DevinAcpDriveOptions): Promise<DevinAc
 }
 
 /** The person-turn message records this project stored, oldest first
- *  (`aidlc/.aidlc-sessions/messages/*.json`, sorted by `at` then file name).
+ *  (`aidlc/.aidlc-engine/sessions/messages/*.json`, sorted by `at` then file name).
  *  On disk a picker's reply is a string or null (never an array — a
  *  multi-select arrives joined ", "); the wider type only admits what a
  *  fixture could plant. */
@@ -1087,7 +1087,7 @@ export function storedPersonMessages(projectDir: string): {
   text: string;
   picker: { question: string; reply: string | string[] | null }[] | null;
 }[] {
-  const dir = join(projectDir, "aidlc", ".aidlc-sessions", "messages");
+  const dir = join(projectDir, "aidlc", ".aidlc-engine", "sessions", "messages");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
