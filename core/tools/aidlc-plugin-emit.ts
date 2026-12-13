@@ -533,8 +533,11 @@ function composeCommand(target: PluginTarget, hostName: string): string {
   // folder with none of the project's files and is handed the project: the
   // tool in the install's own tools folder, compose in the plugin's folder
   // when the host names it.
+  const projectDirExpr = target.harnessName === "devin"
+    ? `\${DEVIN_PROJECT_DIR:-\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}}`
+    : `\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}`;
   const sharedToolExpr =
-    `PROJECT_ROOT="\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}"; ` +
+    `PROJECT_ROOT="${projectDirExpr}"; ` +
     `PLUGIN_TOOL="$PROJECT_ROOT/${target.harnessLeaf}/tools/aidlc-plugin.ts"; ` +
     `[ -f "$PLUGIN_TOOL" ] && { cd "$PROJECT_ROOT/${target.harnessLeaf}/tools" && AIDLC_PROJECT_DIR="$PROJECT_ROOT" ` +
     `AIDLC_HARNESS_DIR=${target.harnessLeaf} AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "$PLUGIN_TOOL" sync; exit $?; }; `;

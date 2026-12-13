@@ -115,7 +115,7 @@ const DOTENV_ASSIGNMENT = /^[^\S\r\n]*(?:export\s+)?([A-Za-z0-9_.-]+)\s*(?:=|:\s
 // asks for the keys it signs in with, and the folder the engine and the
 // programs it starts write their temporary files to.
 const DOTENV_GUARDED =
-  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL|GNUPGHOME|SSH_AUTH_SOCK|TMPDIR)$)/i;
+  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|DEVIN_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL|GNUPGHOME|SSH_AUTH_SOCK|TMPDIR)$)/i;
 // On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
 // a file assigns is the file's, and the readers that take HOME before USERPROFILE
 // (and the git the engine starts) would find the person's settings in a folder of
@@ -705,7 +705,7 @@ function explicitRuntimeProjectDir(argv: readonly string[] = process.argv.slice(
       : resolve(process.cwd(), argv[index + 1]);
   }
   const explicit = process.env.AIDLC_PROJECT_DIR ??
-    process.env.CLAUDE_PROJECT_DIR ?? process.env.KIRO_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR ?? process.env.KIRO_PROJECT_DIR ?? process.env.DEVIN_PROJECT_DIR;
   return explicit
     ? isAbsolute(explicit) ? explicit : resolve(process.cwd(), explicit)
     : null;

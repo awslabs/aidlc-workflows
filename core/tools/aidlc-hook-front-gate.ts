@@ -147,7 +147,7 @@ function markHolds(record: string, hook: FrontGatedTarget, newest: number, now: 
 // else the working folder and the project the adapter file sits in. The gate
 // skips only when every one of them has nothing to do.
 export function frontGateProjectDirs(adapterPath: string, cwd = process.cwd()): string[] {
-  const explicit = process.env.AIDLC_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR;
+  const explicit = process.env.AIDLC_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.env.DEVIN_PROJECT_DIR;
   if (explicit) return [isAbsolute(explicit) ? explicit : resolve(cwd, explicit)];
   const dirs = [cwd];
   const hooksDir = dirname(adapterPath);
