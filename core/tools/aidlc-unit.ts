@@ -11115,12 +11115,14 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
   for (const name of LEADS_OWN_SETTINGS) {
     if (!getField(state, name)?.trim() && tip?.settings[name] !== undefined) settings[name] = tip.settings[name];
   }
-  // At a first share a Unit through its gates here is done on the plan, the walking skeleton too where its code is
-  // in main as this clone last read it (skeletonCodeInMain, no fetch: the share's question is built from here too).
-  // On the workspace's own repository the plan goes before the code it carries, so there the look writes it later.
-  const skeletonInMain = (): boolean => {
+  // At a first share a Unit through its gates here is done on the plan, by the look's own rule (writesDoneNow): the
+  // walking skeleton, and a Unit whose code is in the workspace's own repository, only where that code is in main as
+  // this clone last read it (skeletonCodeInMain, no fetch: the share's question is built from here too). On the
+  // workspace's own repository the plan goes before the code it carries, so there the look writes it later.
+  const builtHere = tip === null ? new Set(builtHereCode(pd).units) : new Set<string>();
+  const inMainAsRead = (unit: string): boolean => {
     try {
-      return skeleton !== null && skeletonCodeInMain(pd, skeleton, true);
+      return skeletonCodeInMain(pd, unit, true);
     } catch {
       return false;
     }
@@ -11134,7 +11136,7 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
     units: parsed.units.map((edge) => {
       const named = unitRepos.get(edge.name) ?? [];
       const word = tip === null
-        ? (done.has(edge.name) && (edge.name !== skeleton || skeletonInMain()) ? { done: true } : {})
+        ? (done.has(edge.name) && writesDoneNow(edge.name, skeleton, builtHere, inMainAsRead) ? { done: true } : {})
         : tip.units.find((unit) => unit.name === edge.name)?.word ?? {};
       const record = tip?.units.find((unit) => unit.name === edge.name)?.record ??
         (workspace !== null && soloTaken.has(edge.name) ? workspace.name : named.find(addressed) ?? place.repo);
@@ -16477,13 +16479,23 @@ function checkTeamResultsQuietly(
   return found;
 }
 
-// The Units the lead's own project built that are done here and the plan does
-// not say so yet: the plan says done for them, so the Units that wait on them
-// open for every team. The walking skeleton only once its code is in main
-// (skeletonCodeInMain). Done here is the step's own Unit Progress (`progress`,
-// derived as the board reads it), so the step after a Unit's last approval
-// writes it; the state's table, a step behind, where none is given. It writes
-// nothing itself: the look writes what it gives, and the board reads it.
+// Whether a Unit done here may be written done on the plan: the walking
+// skeleton, and a Unit whose code is in the workspace's own repository
+// (`builtHere`, builtHereCode), only once that code is in main (`codeInMain`,
+// skeletonCodeInMain as the caller reads it); any other Unit at once. The one
+// rule for a first share (planFilesNow) and for leadsOwnDone, which the lead's
+// step, look and board read.
+function writesDoneNow(unit: string, skeleton: string | null, builtHere: ReadonlySet<string>, codeInMain: (unit: string) => boolean): boolean {
+  return (unit !== skeleton && !builtHere.has(unit)) || codeInMain(unit);
+}
+
+// The Units the lead's own project built that are done here, that the plan
+// does not say so yet and that writesDoneNow lets it say: the plan says done
+// for them, so the Units that wait on them open for every team. Done here is
+// the step's own Unit Progress (`progress`, derived as the board reads it), so
+// the step after a Unit's last approval writes it; the state's table, a step
+// behind, where none is given. It writes nothing itself: the look writes what
+// it gives, and the board reads it.
 export function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, UnitClaimView>,
   progress?: () => string | null): Set<string> {
   const plan = keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
@@ -16496,7 +16508,7 @@ export function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<stri
   const completed = completedUnits(progress?.() ?? state);
   const builtHere = new Set(builtHereCode(pd).units);
   return new Set(open.filter((entry) => completed.has(entry.name) &&
-    ((entry.name !== plan.skeleton && !builtHere.has(entry.name)) || skeletonCodeInMain(pd, entry.name))).map((entry) => entry.name));
+    writesDoneNow(entry.name, plan.skeleton, builtHere, (unit) => skeletonCodeInMain(pd, unit))).map((entry) => entry.name));
 }
 
 // The walking skeleton's code is in main: it wrote nothing in the workspace's

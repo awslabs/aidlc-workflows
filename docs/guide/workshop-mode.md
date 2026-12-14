@@ -986,7 +986,9 @@ A Unit the lead's project builds itself reads where its Unit Progress has it:
 done once it is through its gate, the stage it is at, waiting for your
 approval while its gate is open, or not started yet. The shared plan shows it
 done from the moment you share the plan, or from your approval when that comes
-later, and the Units waiting on it open for the teams then. If the plan's
+later (where it wrote code in the workspace's own repository, once that code is
+in the branch the work merges into), and the Units waiting on it open for the
+teams then. If the plan's
 repository cannot be reached or refuses the change, or after a run of one stage
 on its own, its row says so as a team's merge does ("not recorded yet: ...")
 and the Units waiting on it read "waiting for refunds". A look at the board on its

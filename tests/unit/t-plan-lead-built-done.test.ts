@@ -12,19 +12,22 @@
 // could not be written, once, without calling it a merge, and the next step
 // writes it. With the workspace itself listed among the work's repos, the slice
 // is done on its approval alone, as across repos. On the workspace's own
-// repository the share says the slice done only once its code is in main.
+// repository the share says the slice done only once its code is in main, and a
+// Unit built there alone before teams were chosen too.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { fixtureIntentId8, REPO_ROOT } from "../harness/fixtures.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript, type StandInOptions } from "../harness/scope-run.ts";
 import {
   bashLine,
   cleanupTeamBuild,
+  cloneOf,
   codeHost,
   ENV,
   git,
@@ -222,6 +225,42 @@ describe("on the workspace's own repository, the share says the slice done only 
     };
     expect(plan.skeleton).toBe("checkout-ui");
     expect(plan.units.find((unit) => unit.name === "checkout-ui")?.word).toEqual({});
+  });
+});
+
+// With no thin slice, a Unit the lead built alone before choosing teams goes
+// with the plan's share on the workspace's own repository too: the share
+// question says the Unit waiting on it can be taken once its code is in main,
+// and the plan says the same.
+describe("on the workspace's own repository with no thin slice, a Unit built before teams is done on the plan only once its code is in main", () => {
+  test("shared by pull request right after its approval, its word stays open and the Unit waiting on it is not taken yet", () => {
+    // The walk takes each level of the plan in name order, so refunds is built first.
+    const OWN_UNITS = "# Unit dependencies\n\n```yaml\nunits:\n" +
+      "  - name: refunds\n    kind: service\n    depends_on: []\n" +
+      "  - name: web-ui\n    kind: ui\n    depends_on: []\n" +
+      "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
+    const home = makeHome({ repos: {}, dependencies: OWN_UNITS });
+    const units = ["refunds", "web-ui", "reporting"];
+    // The work's start, as every run records it, so its walk can ask and answer the check command at the first checkpoint.
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, home.dir);
+    // The lead's walk alone builds refunds through its checkpoint and stops as the next Unit starts.
+    const alone = leadsChat(home, { until: (d) => d.kind === "run-stage" && typeof d.unit === "string" && d.unit !== "refunds", units, codeRepo: () => undefined }).end;
+    expect(alone.kind === "run-stage" && alone.unit === "web-ui", JSON.stringify(alone).slice(0, 600)).toBe(true);
+    // Then the lead chooses several teams, and their next chat asks to share the plan.
+    teamsChosen(home);
+    const { end } = leadsChat(home, { until: isShare, units, codeRepo: () => undefined });
+    expect(isShare(end), JSON.stringify(end).slice(0, 600)).toBe(true);
+    expect(String(end.question)).toContain("reporting can be taken once refunds is in main.");
+    const byPullRequest = ((end.choices ?? []) as Array<{ label: string; command?: string }>).find((choice) => choice.label.includes("pull request"));
+    expect(byPullRequest?.command, JSON.stringify(end.choices)).toBeDefined();
+    const shared = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
+    expect(shared.status, `${shared.stdout}${shared.stderr}`).toBe(0);
+    const id8 = fixtureIntentId8(home.dir);
+    expect(planWords(home.remote, id8).refunds).toEqual({});
+    const bea = cloneOf(home.remote, "bea");
+    const took = run(UNIT, ["take", "reporting", "--plan", id8, "--from", home.remote], bea, { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
+    expect(took.status, took.out).not.toBe(0);
+    expect(took.out).toContain("reporting waits on refunds, which is not done yet. It opens once it is done.");
   });
 });
 

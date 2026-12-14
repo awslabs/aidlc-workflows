@@ -1014,10 +1014,10 @@ write the home makes for the teams, and the board says it once ("I've told the
 teams refunds is merged."); a look with nothing newly merged writes nothing.
 The home's Unit Progress shows a
 Unit merged that way with every stage done. The share writes the Units the
-lead's project has through their gates as done (the slice too, unless it wrote
-code in the workspace's own repository that is not yet in the branch the work
-merges into, `skeletonCodeInMain`), and the look reads the step's own Unit
-Progress. While a team still holds a Unit and
+lead's project has through their gates as done, the slice too, except a Unit
+that wrote code in the workspace's own repository that is not yet in the branch
+the work merges into (`writesDoneNow`, the rule the look writes by too), and the
+look reads the step's own Unit Progress. While a team still holds a Unit and
 none is left to the home, the step is the board (`renderUnitBoard`). A
 `turned_down` note on the claim reaches the build once, on any step. The lead's
 word that a repo merged where the check cannot see it (`unit merged <unit> --repo
