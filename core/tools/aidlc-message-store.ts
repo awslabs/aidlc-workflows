@@ -562,20 +562,21 @@ export function planApprovalOffWaitsStep(messageId?: string): string {
 // refusal on this clone's record is neither answered (their word turned plan
 // approval off since) nor seen (a plan question shown since, then a turn of
 // theirs). `shownAt`, when the plan question was last shown, stands for a
-// showing in a chat that had it already, which leaves no row: their turn then
-// counts from that second on.
+// showing in a chat that had it already, which leaves no row. It moves with
+// every fetch and keeps no earlier showing, so a turn of theirs since the
+// refusal counts once the question has been shown since: counting only a turn
+// after `shownAt` would say the line again in every box fetched after they spoke.
 export function planApprovalOffLineOwed(pd: string, shownAt?: string): boolean {
   try {
     const rows = ownShardRows(pd).mine;
     const at = rows.findLastIndex((row) =>
       row.event === "ERROR_LOGGED" && (auditBlockField(row.block, "Error") ?? "").includes(PLAN_APPROVAL_OFF_WAITS));
     const since = rows.slice(at + 1);
-    const spoke = (from: number, fromTime = ""): boolean =>
-      since.slice(from).some((row) => row.event === "HUMAN_TURN" && row.timestamp >= fromTime);
+    const spoke = (from: number): boolean => since.slice(from).some((row) => row.event === "HUMAN_TURN");
     const shown = since.findIndex((row) => showsEngineQuestion(row, PLAN_APPROVAL_ASK_TYPE));
     if (at < 0 || since.some((row) => row.event === "CEREMONY_SET" && auditBlockField(row.block, "Key") === "plan_approval" &&
       auditBlockField(row.block, "New") === "off")) return false;
-    return shown >= 0 ? !spoke(shown + 1) : !(shownAt !== undefined && shownAt >= rows[at].timestamp && spoke(0, shownAt));
+    return shown >= 0 ? !spoke(shown + 1) : !(shownAt !== undefined && shownAt >= rows[at].timestamp && spoke(0));
   } catch {
     return false;
   }

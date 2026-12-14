@@ -832,15 +832,29 @@ describe("a request to turn plan approval off refused before the plan was shown 
     expect(filled(proj, [planBox(question)])?.[0].question).toBe(expectedBox(proj, question));
   });
 
-  // The agent went on after the refusal and fetched the question only after
-  // the person's next turn, which came before that showing.
-  test("the question fetched only after the person's next turn: the box still says it", () => {
+  // The limit, written down: the agent went on after the refusal and fetched
+  // the question only after the person's next turn. The box reads the showing
+  // that fetch made, and the record keeps no earlier one, so their turn counts
+  // as read and the box has no line (planApprovalOffLineOwed).
+  test("the question fetched only after the person's next turn: the box is as before", () => {
     const proj = project();
     const question = refusedBeforeShown(proj, false);
     typed(proj, "ok go on");
     later();
     expect(next(proj).question).toBe(question);
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(expectedBox(proj, question));
+  });
+
+  // The person asks about the plan instead of picking; the agent answers and
+  // shows the question again, fetched as the step says.
+  test("asked about the plan after the box said it, the question fetched and shown again is as before", () => {
+    const proj = project();
+    const question = refusedBeforeShown(proj);
     expect(filled(proj, [planBox(question)])?.[0].question).toBe(`${expectedBox(proj, question)}\n\n${LINE}`);
+    typed(proj, "what does it touch?");
+    later();
+    expect(next(proj).question).toBe(question);
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(expectedBox(proj, question));
   });
 
   test("a question that already says it gets it once; one with no room for the plan's lines gets it alone", () => {

@@ -479,7 +479,10 @@ describe("a request refused before the plan was shown is answered in the plan qu
 
   // The agent went on in its own words after the refusal and fetched the
   // question only after the person's next turn, which came before that showing.
-  test("the question shown, a request from before it refused, and the question fetched only after their next turn: it says it until they speak after it", () => {
+  // The step reads when the question was shown before this fetch, so this fetch
+  // says it; the record keeps only the latest showing, so from the next fetch on
+  // their earlier turn counts as read (planApprovalOffLineOwed).
+  test("the question shown, a request from before it refused, and the question fetched only after their next turn: that fetch says it, once", () => {
     const proj = bugfixAtRequirements();
     const approve = said(proj, "Approve");
     approveRequirements(proj, approve);
@@ -489,7 +492,7 @@ describe("a request refused before the plan was shown is answered in the plan qu
     said(proj, "ok go on");
     later();
     expect(planQuestion(proj).plan_approval?.note).toBe(LINE);
-    expect(planQuestion(proj).plan_approval?.note).toBe(LINE);
+    expect(planQuestion(proj).plan_approval?.note).toBeUndefined();
     said(proj, "what will it change?");
     expect(planQuestion(proj).plan_approval?.note).toBeUndefined();
   });
