@@ -1807,7 +1807,9 @@ the stage produced and where ("<Stage> is ready for your review. It produced
 requirements.md and requirements-analysis-questions.md (5 questions, all
 answered), in <folder>/."), from the files on disk, so the person sees it even
 when no summary comes before the question; the gate shown again by a later
-`next` carries the same line. Words typed at an open gate that ask what the
+`next` carries the same line. On Claude Code the approval box itself also shows
+it under the agent's question (06-hooks-and-tools.md, "A stage gate's box shows
+what the stage produced"), so it does not rest on the agent saying it first. Words typed at an open gate that ask what the
 stage found are answered from those files first, then the approval question is
 asked again (the `next <words>` step says so before its new-work branch).
 
