@@ -22,7 +22,7 @@ import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts
 import { bringBranchLevel, unitBranchInTheWay, workToCommit } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { unitsStillOpenLine } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { namesRepoOfItsOwn } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
-import { AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
+import { addTeamRules, AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
 import { builtHere, oneRepoTeams, UNITS } from "../harness/own-repo-teams.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import {
@@ -2958,6 +2958,11 @@ describe("a Unit on the workspace's own repository", () => {
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-1" };
     const took = takeEarly(dana, home, true, chat);
     expect(took.status, took.out).toBe(0);
+    // A few rules of the team's own bring Functional Design's rules in parts: the
+    // continue that ends them issues the step anew, and the take's lines ride it.
+    // A step that fits one message and is asked for again unchanged is handed
+    // back as it was issued, without lines held since.
+    addTeamRules(dana, "data");
     const step = next(dana, chat);
     expect(((step.change_notices ?? []) as string[]).some((line) => line.endsWith(keptLine("main", "file src/refunds.ts"))), JSON.stringify(step).slice(0, 800)).toBe(true);
     const note = String(step.change_notices_note);

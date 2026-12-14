@@ -25,6 +25,7 @@ import {
   remainingOperationTimeoutMs,
 } from "./test-budget.ts";
 import {
+  appendFileSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -41,6 +42,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as AidlcLib from "../../core/tools/aidlc-lib.ts";
+import { extractMarkdownSection } from "../../core/tools/aidlc-markdown.ts";
 import { seedCustomHarness } from "./custom-harness.ts";
 import type { ShippedHarnessName } from "./harness-matrix.ts";
 
@@ -76,6 +78,53 @@ export const FIXTURE_CLONE_ID = "fixturecloneid01";
 // aidlc/spaces/default/memory)) finds the rule layers.
 export const AIDLC_MEMORY_SRC = join(REPO_ROOT, "dist", "claude", "aidlc");
 export const FIXTURES_DIR = join(REPO_ROOT, "tests", "fixtures");
+
+// AI-DLC's own rules for every agent: one section of the stage protocol, which
+// a step hands first and the engine's copy of org.md starts with.
+export const AGENT_RULES_HEADING = "## Rules every agent follows";
+export const STAGE_PROTOCOL_SRC = join(REPO_ROOT, "core", "aidlc-common", "protocols", "stage-protocol.md");
+
+/** The section as a step hands it: its heading, then its body, LF endings. */
+export function agentRulesText(protocol: string = readFileSync(STAGE_PROTOCOL_SRC, "utf-8")): string {
+  const body = extractMarkdownSection(protocol, AGENT_RULES_HEADING).replace(/\r\n/g, "\n").trimEnd();
+  if (body.trim() === "") throw new Error("the stage protocol has no Rules every agent follows section");
+  return `${AGENT_RULES_HEADING}\n${body}\n`;
+}
+
+/** The label the section is handed under, for a harness folder. */
+export function agentRulesLabel(harnessDir: string): string {
+  return `${harnessDir}/aidlc-common/protocols/stage-protocol.md#rules-every-agent-follows`;
+}
+
+/** The engine's copy of a memory file of `space`: its first line, then for
+ *  org.md the section and a blank line, then `text` (the file without the
+ *  copy of the section it may carry). */
+export function memoryCopyText(space: string, rel: string, text: string): string {
+  return rel === "org.md"
+    ? `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/org.md: first its own rules for its agents, ` +
+        `then that file. Edit that file for your own rules; this copy is replaced. -->\n${agentRulesText()}\n${text}`
+    : `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/${rel}. Edit that file; this copy is replaced. -->\n${text}`;
+}
+
+/** What AI-DLC writes after the authored org.md in a new project's: the note
+ *  and the copy of the section it carries for an older AI-DLC. */
+export function carriedAgentRulesText(): string {
+  const authored = readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8");
+  const shipped = readFileSync(join(AIDLC_MEMORY_SRC, "spaces", "default", "memory", "org.md"), "utf-8");
+  if (!shipped.startsWith(authored)) throw new Error("the shipped org.md does not start with the authored one");
+  const tail = shipped.slice(authored.length);
+  if (!tail.includes(agentRulesText())) throw new Error("the shipped org.md carries no copy of the section");
+  return tail;
+}
+
+/** A few rules of the team's own, about 8 KB in the space's project.md, for the
+ *  cases written for a step whose rules come in parts ahead of it: with them
+ *  the steps those cases drive no longer fit their rules beside them. A step
+ *  smaller than theirs may still take its rules in one message. */
+export function addTeamRules(proj: string, space = DEFAULT_SPACE): void {
+  const line = "- Keep every exported function documented with its failure modes and its callers.\n";
+  appendFileSync(join(proj, "aidlc", "spaces", space, "memory", "project.md"), `\n## Team practices\n\n${line.repeat(100)}`);
+}
 
 export const RETRYABLE_RM_CODES = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
 

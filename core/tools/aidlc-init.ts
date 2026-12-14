@@ -7219,9 +7219,12 @@ function prepareRefreshSource(
     previousProvider,
   );
   // Kiro IDE's steering file carries the project's own memory text, not the
-  // release's reference form.
+  // release's reference form, and AI-DLC's own rules from the release staged here.
   if (descriptor.distribution === "kiro-ide" && regularFile(join(root, KIRO_IDE_STEERING))) {
-    writeFileSync(join(root, KIRO_IDE_STEERING), kiroIdeSteering(projectDir, activeSpace(projectDir)).text);
+    writeFileSync(
+      join(root, KIRO_IDE_STEERING),
+      kiroIdeSteering(projectDir, activeSpace(projectDir), join(root, descriptor.harnessDir)).text,
+    );
   }
   for (const directory of descriptor.managedDirectories) {
     const stagedDirectory = join(root, directory);

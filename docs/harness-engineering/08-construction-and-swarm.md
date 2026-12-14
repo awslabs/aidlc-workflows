@@ -334,8 +334,8 @@ Two surfaces carry the signal:
   that encodes the acceptance criteria exists and is the file pointed at.
 
 Your harness contribution is making both real and meaningful. A check that always
-passes, or a spec that is empty, hands the swarm a rubber stamp. The
-`## Testing Posture` rule in `org.md` already combines the selected Test
+passes, or a spec that is empty, hands the swarm a rubber stamp. The Testing
+Contract AI-DLC gives Code Generation already combines the selected Test
 Strategy with additive per-scope floors (for example, `mvp`/`feature` add 80%
 coverage); authoring a stricter structured methodology/order at `team.md` is
 how you change execution cadence without discarding those floors.

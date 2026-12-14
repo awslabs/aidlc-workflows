@@ -558,6 +558,8 @@ function scratchProject(): string {
     // aidlc-log.ts reads the lead's rules for a Kiro reviewer's brief from
     // aidlc-steering.ts, which brings the stage graph and the schemas it reads.
     "aidlc-steering.ts",
+    // aidlc-steering.ts reads AI-DLC's own rules from the stage protocol through this.
+    "aidlc-includes.ts",
     "aidlc-graph.ts",
     "aidlc-plugin-rules.ts",
     "aidlc-rule-schema.ts",

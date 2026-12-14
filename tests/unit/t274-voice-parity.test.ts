@@ -29,6 +29,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { extractMarkdownSection } from "../../core/tools/aidlc-markdown.ts";
 import { readConductorSurface } from "../harness/conductor-skill.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
@@ -333,18 +334,21 @@ describe("t272 §4 Construction keeps its own voice rules", () => {
   });
 
   test("the walking-skeleton question drops the framework's own stance vocabulary", () => {
-    // "skeleton ceremony" is LOAD-BEARING in memory/org.md: the conductor's
-    // stance classifier matches on that prose (core/aidlc-common/conductor.md),
-    // so it is machine-facing by contract and stays. What must not carry it is
-    // the QUESTION built from that section.
+    // The conductor's stance classifier (core/aidlc-common/conductor.md) reads
+    // memory/org.md's Walking Skeleton for its words, so the default there leads
+    // with the one it reads as the scope's own choice, "scope-dependent". What
+    // must not carry the framework's stance vocabulary is the QUESTION built
+    // from that section.
     const practices = read(
       "core/aidlc-common/stages/inception/practices-discovery.md",
     ).toLowerCase();
     expect(practices).not.toContain("ceremony");
     // The classifier's side of the contract is still intact, so the carve-out
     // above is a real distinction rather than a phrase that vanished everywhere.
-    expect(read("core/memory/org.md")).toContain("skeleton ceremony");
-    expect(read("core/aidlc-common/conductor.md")).toContain("skeleton ceremony");
+    expect(extractMarkdownSection(read("core/memory/org.md"), "## Walking Skeleton").trim()).toMatch(/^Scope-dependent:/);
+    const conductor = read("core/aidlc-common/conductor.md");
+    expect(conductor).toContain('"scope-dependent"');
+    expect(conductor).toContain("skeleton ceremony");
   });
 });
 

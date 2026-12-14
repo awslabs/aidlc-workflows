@@ -58,7 +58,9 @@ import { CHAT_NAMING_HOSTS } from "./aidlc-record-core.ts";
 import {
   ACTIVE_MEMORY_DIR,
   activeMemoryCopyDrift,
+  agentRulesUnder,
   EARLIER_ACTIVE_MEMORY_DIR,
+  installedAgentRules,
   KIRO_IDE_STEERING,
   kiroIdeSteering,
 } from "./aidlc-includes.ts";
@@ -168,8 +170,15 @@ function sha256File(path: string): string {
   }
 }
 
+// A rule path's hash. AI-DLC's own rules are a section of the stage protocol,
+// held by a chat as the text they had, so theirs is the section's text.
+function ruleHash(projectDir: string, rel: string): string {
+  const rules = agentRulesUnder(projectDir, rel);
+  return rules === null ? sha256File(join(projectDir, rel)) : sha256Text(rules.text);
+}
+
 function fileHashes(projectDir: string, rels: string[]): Record<string, string> {
-  return Object.fromEntries(rels.map((rel) => [rel, sha256File(join(projectDir, rel))]));
+  return Object.fromEntries(rels.map((rel) => [rel, ruleHash(projectDir, rel)]));
 }
 
 // Each file of a step's rules is as the chat loaded it. The other files the
@@ -177,7 +186,7 @@ function fileHashes(projectDir: string, rels: string[]): Record<string, string> 
 // decide what this step needs.
 function filesUnchanged(projectDir: string, files: Record<string, string> | undefined, paths: string[]): boolean {
   return files !== undefined &&
-    paths.every((path) => Object.hasOwn(files, path) && files[path] === sha256File(join(projectDir, path)));
+    paths.every((path) => Object.hasOwn(files, path) && files[path] === ruleHash(projectDir, path));
 }
 
 // AI-DLC's own records are plain JSON; the team's opencode.jsonc may hold
@@ -209,7 +218,9 @@ function memoryFileFor(rel: string, space: string): string {
 // The memory files the Claude @-import stub names, as project-relative paths.
 // The stub lives at .claude/rules/aidlc.md and imports each file of the copy
 // by a path relative to itself; the copy was made the memory files of `space`
-// before this is read.
+// before this is read. A copy of org.md that is as the files make it now starts
+// with AI-DLC's own rules, so they are imported too; one the session start
+// could not write, or an import of org.md itself, holds org.md without them.
 function claudeImportedFiles(projectDir: string, harnessDir: string, space: string): string[] {
   const stub = join(projectDir, harnessDir, "rules", "aidlc.md");
   let text: string;
@@ -223,7 +234,13 @@ function claudeImportedFiles(projectDir: string, harnessDir: string, space: stri
     const match = /^@(\S+\.md)\s*$/.exec(line.trim());
     if (!match) continue;
     const rel = toPosix(relative(projectDir, resolve(dirname(stub), match[1])));
-    if (!rel.startsWith("..")) files.push(memoryFileFor(rel, space));
+    if (rel.startsWith("..")) continue;
+    files.push(memoryFileFor(rel, space));
+    const copy = [COPY_DIR_REL, EARLIER_COPY_DIR_REL].find((dir) => rel === `${dir}org.md`);
+    const rules = copy === undefined ? null : installedAgentRules(projectDir);
+    if (copy !== undefined && rules !== null && !activeMemoryCopyDrift(projectDir, space, copy.slice(0, -1)).includes("org.md")) {
+      files.push(rules.rel);
+    }
   }
   return files;
 }
@@ -609,12 +626,17 @@ function includeCovers(projectDir: string, record: LoadRecord, space: string, pa
   if (dir === "" || dir === EARLIER_COPY_DIR_REL) return false;
   const memory = memoryDirRel(space);
   if (dir === COPY_DIR_REL) {
+    // AI-DLC's own rules are in the copy of org.md, which starts with them.
     const behind = new Set(activeMemoryCopyDrift(projectDir, space));
+    const orgCopied = sha256File(join(projectDir, `${memory}org.md`)) !== "" && !behind.has("org.md");
     return paths.every((path) =>
-      path.startsWith(memory) && path.endsWith(".md") &&
-      sha256File(join(projectDir, path)) !== "" && !behind.has(path.slice(memory.length))
+      agentRulesUnder(projectDir, path) !== null
+        ? orgCopied
+        : path.startsWith(memory) && path.endsWith(".md") &&
+          sha256File(join(projectDir, path)) !== "" && !behind.has(path.slice(memory.length))
     );
   }
+  // An include of the memory files themselves holds org.md without AI-DLC's own rules.
   return paths.every((path) => path.startsWith(dir) && path.endsWith(".md"));
 }
 

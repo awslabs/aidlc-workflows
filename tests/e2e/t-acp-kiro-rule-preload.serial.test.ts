@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTuiProject, KIRO_SRC, setupTuiProject } from "../harness/tui-fixtures.ts";
+import { carriedAgentRulesText, memoryCopyText } from "../harness/fixtures.ts";
 
 function completedStartupProbe<T extends { error?: Error }>(result: T): T {
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw result.error;
@@ -113,9 +114,12 @@ async function probe(preload: boolean): Promise<string[]> {
     const effectiveController = JSON.parse(readFileSync(join(agentDir, `${CONTROLLER}.json`), "utf8"));
     expect(effectiveWorker.resources).toEqual(preload ? ["file://aidlc/.aidlc-engine/active-memory/**/*.md"] : []);
     if (preload) {
-      expect(readFileSync(join(project, "aidlc", ".aidlc-engine", "active-memory", "org.md"), "utf8"))
-        .toBe(`<!-- AI-DLC keeps this copy in step with aidlc/spaces/${SPACE}/memory/org.md. Edit that file; this copy is replaced. -->\n${
-          readFileSync(join(project, "aidlc", "spaces", SPACE, "memory", "org.md"), "utf8")}`);
+      // The worker reads AI-DLC's own rules first, then the space's org.md
+      // without the copy of them it carries.
+      expect(readFileSync(join(project, "aidlc", ".aidlc-engine", "active-memory", "org.md"), "utf8")).toBe(
+        memoryCopyText(SPACE, "org.md",
+          readFileSync(join(project, "aidlc", "spaces", SPACE, "memory", "org.md"), "utf8").replace(carriedAgentRulesText(), "")),
+      );
     }
     expect(effectiveController.resources).toEqual([]);
     expect(effectiveController.tools).toEqual(["subagent"]);

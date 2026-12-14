@@ -67,9 +67,12 @@ import {
   personsWordsText,
 } from "../../core/tools/aidlc-lib.ts";
 import {
+  agentRulesLabel,
+  agentRulesText,
   DEFAULT_RECORD_DIR,
   DEFAULT_SPACE,
   intentsDirOf,
+  memoryCopyText,
   seedAidlcMemory,
   seededAuditDir,
   seededRecordDir,
@@ -1472,7 +1475,8 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       // The skill's first command runs the line they typed, once.
       let packet = runEngine(dir, ["next", "--entry"], chat);
       expect(packet.directive.kind).toBe("load-steering");
-      expect(Buffer.byteLength(packet.stdout)).toBeGreaterThan(10 * 1024);
+      // The first part opens with AI-DLC's own rules; the rule file follows whole across the parts.
+      expect((packet.directive.rules_content as Array<{ path: string }>)[0]?.path).toBe(agentRulesLabel(".kiro"));
       expect(started()).toBe(before + 1);
       const texts = new Map<string, string>();
       const parts = packet.directive.parts;
@@ -1491,7 +1495,11 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       }
       expect(packet.directive).toMatchObject({ kind: "run-stage", stage: "reverse-engineering", single: true });
       expect([...texts.keys()]).toEqual(packet.directive.rules_in_context);
-      for (const [path, text] of texts) expect(text).toBe(readFileSync(join(dir, path), "utf8"));
+      // AI-DLC's own rules come first, then each rule file as it is.
+      expect(packet.directive.rules_in_context[0]).toBe(agentRulesLabel(".kiro"));
+      for (const [path, text] of texts) {
+        expect(text).toBe(path === agentRulesLabel(".kiro") ? agentRulesText() : readFileSync(join(dir, path), "utf8"));
+      }
       expect(texts.get(`aidlc/spaces/${DEFAULT_SPACE}/memory/org.md`)).toBe(rule);
       expect(readFileSync(seededStateFile(dir), "utf8")).toBe(stateBefore);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1891,10 +1899,9 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       expect(shipped.stderr).toBe("");
       // The copy the shipped glob reads now holds this space's files, and the
       // worker file itself was not touched.
-      // The copy is the file behind one line naming the file to edit.
+      // The copy is one line naming the file to edit, AI-DLC's own rules, then the file.
       expect(readFileSync(join(copy, "org.md"), "utf-8")).toBe(
-        "<!-- AI-DLC keeps this copy in step with aidlc/spaces/default/memory/org.md. Edit that file; this copy is replaced. -->\n" +
-          "# Organization\n\nKeep the mandated review.\n",
+        memoryCopyText("default", "org.md", "# Organization\n\nKeep the mandated review.\n"),
       );
       expect(JSON.parse(readFileSync(workerFile, "utf-8")).resources).toContain("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       // An edit reaches the copy at the next dispatch.

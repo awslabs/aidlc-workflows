@@ -43,7 +43,7 @@ my-project/
 │   └── spaces/
 │       ├── default/              ★ the only space most people ever see
 │       │   ├── memory/           THE METHOD — how this team works (committed)
-│       │   │   ├── org.md          framework defaults
+│       │   │   ├── org.md          your organization's defaults
 │       │   │   ├── team.md         your team's practices  (adds to org)
 │       │   │   ├── project.md      project-specific practices (adds to org and team)
 │       │   │   ├── phases/         phase-scoped rules

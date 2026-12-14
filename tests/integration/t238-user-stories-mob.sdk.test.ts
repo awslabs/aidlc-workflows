@@ -63,7 +63,7 @@ const SUPPORT_AGENTS = [
 // brief must carry the content marker; a path alone is the rejected contract.
 // team.md/project.md ship as unpopulated templates and have no markers here.
 const RULE_MARKERS = [
-  { marker: "first-class" },
+  { marker: "trunk-based development" },
   { marker: "Given/When/Then" },
 ] as const;
 // What Claude Code handed each agent as it started: the SubagentStart hooks'

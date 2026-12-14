@@ -26,7 +26,7 @@ the filename, so the file you pick *is* the scope you author at:
 
 | You want a rule that applies to… | Edit | Scope |
 |---|---|---|
-| every project at your organization | `org.md` | org (framework default) |
+| every project at your organization | `org.md` | org |
 | every project your team runs | `team.md` | team |
 | this one project | `project.md` | project |
 | every stage in one phase | `phases/<phase>.md` | phase |
@@ -44,10 +44,12 @@ one yet.
 
 Two judgment calls drive which file you reach for:
 
-- **`org.md` is framework-shipped.** It carries the defaults every project
-  inherits — trunk-based development, the walking-skeleton policy, the testing
-  posture per scope. Treat it as upstream. Most harness engineers leave it alone
-  and author at team or project.
+- **`org.md` is your organization's.** AI-DLC starts it with suggested defaults
+  (trunk-based development, when to run a walking skeleton, tests written after
+  the code), and `aidlc update` keeps your changes. AI-DLC's own rules for its
+  agents (which language to write in, which fixed words stay in English, where a
+  commit goes) are in its stage protocol, and every update brings the current
+  ones. Your team's rules go in `team.md`, and one project's in `project.md`.
 - **Project scope is for durable deviation, not for everything.** Reach for
   `project.md` only when *this* project stably departs from team-wide
   practice — a monorepo that rebases where the team squashes, a legacy project

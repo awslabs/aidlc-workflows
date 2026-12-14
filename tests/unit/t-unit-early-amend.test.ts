@@ -60,6 +60,7 @@ import {
 } from "../harness/team-build.ts";
 import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, recordOf, teammateTakes } from "../harness/early-start.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { addTeamRules } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
@@ -1293,8 +1294,10 @@ describe("a change to a shared input", () => {
     expect(asked.ask_type, JSON.stringify(asked).slice(0, 400)).toBe("team-handover");
     expectDoneLine(asked, "The requirements you changed are on the plan now, for refunds. refunds is already done, so it is not rebuilt, " +
       "and AI-DLC sends no notice of the change: alice hears it from you. Say if you want refunds sent back to alice, or built here.", "refunds");
-    // A step in parts: Build and Test's rules come first, and the run-stage that ends them carries a second change's line.
+    // A step in parts: with a few rules of the team's own, Build and Test's rules come first, and the run-stage
+    // that ends them carries a second change's line.
     expect(run(UNIT, ["catch-up"], home.dir).status).toBe(0);
+    addTeamRules(home.dir);
     writeFileSync(join(homeRecord, "inception", "units-generation", "unit-of-work.md"), "# Units of work\n\nrefunds, checkout-ui, reporting, said the new way.\n");
     appendAuditEntry("GATE_APPROVED", { Stage: "units-generation", "User Input": "Approve" }, home.dir);
     expect(hook(home.dir, lead, { hook_event_name: "UserPromptSubmit", session_id: "lead-chat", prompt: "/aidlc" }).status).toBe(0);
