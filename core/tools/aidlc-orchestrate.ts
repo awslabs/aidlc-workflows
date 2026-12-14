@@ -782,6 +782,7 @@ import {
   builtHereCode,
   builtHereCodeChanges,
   builtHereNotDone,
+  leadsOwnDone,
   leadsOwnDoneNow,
   builtHereInBranchLine,
   ownBuildMergedLine,
@@ -6568,6 +6569,18 @@ function teamShareOffer(
   });
 }
 
+// The Unit Progress the step derives from the record now, as the board reads it,
+// before the state file's projection catches up; null where it cannot be
+// derived (then the file's own rows stand). Done here for the lead's own Units
+// is read from it (leadsOwnDone), so their step writes them on the plan.
+export function ownUnitProgress(projectDir: string): string | null {
+  try {
+    return deriveTeamUnitProgressModel(projectDir, readStateFile(projectDir), sortAttemptEvents(readAuditShardEvents(projectDir))).section;
+  } catch {
+    return null;
+  }
+}
+
 // The thin slice (the walking skeleton) the lead's project builds first, while
 // it is not approved yet: the plan's first Unit, which every other one waits
 // on. Null when the slice is off or done.
@@ -10989,21 +11002,40 @@ function inProse(items: readonly string[], word: "and" | "or", comma = false): s
 // One set of Units a waiting Unit waits for, as the take look reads it, with the words for each part of it.
 type WaitSet = { on: string[]; words: Array<{ on: string[]; verb: string }> };
 
+// The part of a wait that is a Unit the lead's project builds in code repos of its own: nothing but its own
+// approval holds it there (no branch is read for it), so what opens the Units waiting on it is the lead finishing it.
+const LEAD_FINISHES = "finished by the lead";
+
+// A Unit the lead's project builds whose plan entry names code repos of its own; one that names none has its code
+// in the plan's own repository, where it is done once that code is in the branch the plan names there.
+function leadsUnitInCodeRepos(plan: PlanJson, unit: string): boolean {
+  return (plan.units.find((entry) => entry.name === unit)?.repos.length ?? 0) > 0;
+}
+
+// One part of "ask me again once ...": "refunds is in main", "the lead has finished refunds".
+function waitPart(on: readonly string[], verb: string): string {
+  return verb === LEAD_FINISHES ? `the lead has finished ${namesInProse([...on])}` : `${namesInProse([...on])} ${on.length === 1 ? "is" : "are"} ${verb}`;
+}
+
 // What frees a waiting Unit soonest, part by part: the Units the lead's project builds, the walking skeleton
-// among them, are in the branch the plan names for them; the others are pushed where that then opens an early
-// start, else merged, and named not at all where they are pushed already. Where the plan names no branch for the
-// lead's, or several, the whole set is said as merged.
+// among them, are finished by the lead where they have code repos of their own, else in the branch the plan names
+// for them; the others are pushed where that then opens an early start, else merged, and named not at all where
+// they are pushed already. Where the plan names no branch for the lead's Units in its own repository, or several,
+// and none has code repos of its own, the whole set is said as merged.
 function waitWords(plan: PlanJson, on: string[], claimOf: (unit: string) => UnitClaimView | undefined, skeleton: string | null): WaitSet {
   const leads = on.filter((dep) => dep === skeleton || takenByLeadsProject(claimOf(dep)));
-  const branch = leads.length === 0 ? null : unitBranchOnPlan(plan, leads);
-  if (branch === null) return { on, words: [{ on, verb: "merged" }] };
+  const finished = leads.filter((dep) => leadsUnitInCodeRepos(plan, dep));
+  const inBranch = leads.filter((dep) => !finished.includes(dep));
+  const branch = inBranch.length === 0 ? null : unitBranchOnPlan(plan, inBranch);
+  if (finished.length === 0 && branch === null) return { on, words: [{ on, verb: "merged" }] };
   const rest = on.filter((dep) => !leads.includes(dep));
   const early = startsEarlyOnce(rest, claimOf, skeleton);
   const pushed = rest.every((dep) => claimOf(dep)?.payload.result !== undefined);
   return {
     on,
-    words: [{ on: leads, verb: `in ${branch}` },
-      ...(rest.length === 0 || pushed ? [] : [early !== null ? { on: early, verb: "pushed" } : { on: rest, verb: "merged" }])],
+    words: [...(inBranch.length === 0 ? [] : [{ on: inBranch, verb: branch === null ? "merged" : `in ${branch}` }]),
+      ...(rest.length === 0 || pushed ? [] : [early !== null ? { on: early, verb: "pushed" } : { on: rest, verb: "merged" }]),
+      ...(finished.length === 0 ? [] : [{ on: finished, verb: LEAD_FINISHES }])],
   };
 }
 
@@ -11015,12 +11047,18 @@ function untilDone(alternatives: WaitSet[], once: (alternatives: string[][], ver
   if (verbs.size === 1 && alternatives.every(({ words }) => words.length === 1)) {
     return once(alternatives.map(({ words }) => words[0].on), [...verbs][0]);
   }
-  return inProse(alternatives.map(({ words }) =>
-    words.map(({ on, verb }) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`).join(" and ")), "or");
+  return inProse(alternatives.map(({ words }) => words.map(({ on, verb }) => waitPart(on, verb)).join(" and ")), "or");
+}
+
+// The branch a Unit the lead's project builds is done in, as a teammate's look says it: none for one with code repos
+// of its own (leadsUnitInCodeRepos), else the one the plan names for it.
+function leadsUnitBranch(plan: PlanJson, unit: string): string | null {
+  return leadsUnitInCodeRepos(plan, unit) ? null : unitBranchOnPlan(plan, [unit]);
 }
 
 // A Unit someone is building, as a teammate's look says it. A Unit the lead's project builds (leadsBranch set) is
-// the lead's, done once it is in the branch the plan names for it, which is left out where it names none.
+// the lead's, done once it is in the branch the plan names for it, which is left out where it names none or where
+// the Unit has code repos of its own (leadsUnitBranch).
 function buildingSaid(who: string, unit: string, inSpace: string, where: string, leadsBranch?: string | null): string {
   if (leadsBranch === undefined) return `${who} is building ${unit}${inSpace}${where}.`;
   return `${who} builds ${unit}${inSpace}${leadsBranch === null ? "" : `; it's done once it's in ${leadsBranch}`}.`;
@@ -11169,7 +11207,7 @@ function unitTakeLook(
           building.push(standing.kind === "turned-down"
             ? `${unit} was ${turnedDownWords(standing.down, "the lead's")} and is back with ${who}${inSpace}.`
             : buildingSaid(who, unit, inSpace, worked.here ? " on this computer" : " on another computer",
-              takenByLeadsProject(live) ? unitBranchOnPlan(plan, [unit]) : undefined));
+              takenByLeadsProject(live) ? leadsUnitBranch(plan, unit) : undefined));
           carryOn.push({ unit, command: take.replace("%s", shellArg(unit)) });
           continue;
         }
@@ -11191,7 +11229,7 @@ function unitTakeLook(
           // A push, the person's own or someone else's, read from this clone as far as it can read the merge.
           if (claim.payload.result === undefined) {
             building.push(buildingSaid(builderOf(claim), unit, spaceWords(claim.owner), "",
-              takenByLeadsProject(claim) ? unitBranchOnPlan(plan, [unit]) : undefined));
+              takenByLeadsProject(claim) ? leadsUnitBranch(plan, unit) : undefined));
           }
           else pushedSaid(unit, builderOf(claim), spaceWords(claim.owner), teamMergeSeen(projectDir, claim.payload));
         }
@@ -11280,8 +11318,8 @@ function unitTakeLook(
   const waitSets = (all: WaitSet[]): WaitSet[] => [...new Map(all.map((set) => [JSON.stringify(set.words), set])).values()];
   const nearest = waitSets(waits.sets).filter(({ on }) => on.every((unit) => !waits.units.has(unit)));
   const once = (alternatives: string[][], verb: string): string => alternatives.every((on) => on.length === 1)
-    ? `${inProse(alternatives.map((on) => on[0]), "or")} is ${verb}`
-    : inProse(alternatives.map((on) => `${namesInProse(on)} ${on.length === 1 ? "is" : "are"} ${verb}`), "or");
+    ? waitPart([inProse(alternatives.map((on) => on[0]), "or")], verb)
+    : inProse(alternatives.map((on) => waitPart(on, verb)), "or");
   const nothingYet = waits.units.size === 0
     ? "Every Unit already has someone on it, so there's nothing for you to start; ask me again if someone hands theirs back."
     : `There's nothing you can start yet; ask me again once ${waits.early.length > 0 ? once(sets(waits.early), "pushed")
@@ -16386,7 +16424,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     return;
   }
   // The lead's own Units whose code is in main now, written done on the plan, whichever look ran.
-  leadsOwnDoneNow(pd);
+  leadsOwnDoneNow(pd, () => ownUnitProgress(pd));
   // What the home said about a Unit's build reaches its team once, on any step.
   sayBuildNotes(pd, stateContent);
   // A lead's file the build follows that cannot be read now: the step goes on
@@ -21091,7 +21129,7 @@ function teamHomeClaims(
   const noHead: string[] = [];
   if (heldElsewhere.size > 0 && !isReadOnlyEngineProbe()) {
     try {
-      results = checkTeamResults(projectDir, unreached, unsent, told, query, tookIn, maybe, unread, noHead);
+      results = checkTeamResults(projectDir, unreached, unsent, told, query, tookIn, maybe, unread, noHead, () => ownUnitProgress(projectDir));
     } catch (e) {
       sayWithStepOnce(projectDir, `The Units' results could not be checked just now: ${errorMessage(e)}`);
     }
@@ -21249,6 +21287,35 @@ function unitBoardRows(
   const mainName = shareTarget(projectDir)?.branch ?? "";
   const notInMain = new Set(mainName === "" ? [] : builtHereNotDone(projectDir)
     .filter((unit) => done(unit) && (isReadOnlyEngineProbe() || !skeletonCodeInMain(projectDir, unit))));
+  // After the share, a Unit left for takes is held by what holds a take (buildOutOpening on the plan this checkout
+  // keeps, the slice by its name), and a Unit of the lead's project done here and not on the plan yet holds those
+  // until the next step writes it there: what that step writes is leadsOwnDone's, read with this step's progress.
+  const kept = home === null || planNotShared ? null : leadsKeptPlan(projectDir);
+  // A plan that does not read as Units holds nothing here: the board stands, as the take look's own read does.
+  const opening = ((): ReturnType<typeof buildOutOpening> | null => {
+    try {
+      return kept === null ? null : buildOutOpening(kept);
+    } catch {
+      return null;
+    }
+  })();
+  const planHolds = (unit: string): string[] => opening === null ? []
+    : [...new Set((opening.blockers.get(unit) ?? []).map((dep) => (dep === "walking-skeleton" ? opening.skeleton : dep)))];
+  let toWrite: Set<string> | null = null;
+  const writtenNext = (unit: string): boolean => {
+    toWrite ??= kept === null || isReadOnlyEngineProbe() ? new Set() : leadsOwnDone(projectDir, stateContent, overview?.claims ?? new Map(), () => progress);
+    return toWrite.has(unit);
+  };
+  // A Unit done that the plan does not have yet: the next step here records it and opens `opens`; past the Unit
+  // stages, once the work is back on them; nothing in a checkout that records nothing on the plan.
+  const notRecordedYet = (opens: string[]): string => {
+    if (!leadsHere) return "";
+    const past = unitStagesKeptPast(projectDir, stateContent) ? null : pastUnitStages(stateContent);
+    const named = opens.length === 0 ? "" : opens.length === 1 ? opens[0] : `${opens.slice(0, -1).join(", ")} and ${opens.at(-1)}`;
+    return past !== null
+      ? `, not recorded yet: it is recorded once the work is back on ${past.back}`
+      : `, not recorded yet: the next step here records it${named ? ` and opens ${named}` : ""}`;
+  };
   const named = namedPullRequests(projectDir);
   // A Unit whose build is a pull request the lead named: where its merge stands, or that its repository is not here to read.
   const namedStatus = (unit: string): string | null => {
@@ -21277,7 +21344,14 @@ function unitBoardRows(
       return { unit, team: "here", status: `built, but not in ${mainName} yet` +
         (after.length === 0 ? "" : `, so ${namesInProse(after)} ${after.length === 1 ? "is" : "are"} waiting for it`) };
     }
-    if (done(unit)) return { unit, team: team ?? "here", status: `${builtBy}done` };
+    if (done(unit)) {
+      const holding = team === null ? [...dependencies.keys()].filter((other) => left.has(other) && !done(other) && planHolds(other).includes(unit)) : [];
+      if (holding.length > 0 && writtenNext(unit)) {
+        const opens = holding.filter((other) => planHolds(other).every((dep) => dep === unit || writtenNext(dep)));
+        return { unit, team: "here", status: `done${notRecordedYet(opens)}` };
+      }
+      return { unit, team: team ?? "here", status: `${builtBy}done` };
+    }
     const waitsHere = (dependencies.get(unit) ?? []).filter((dep) => notInMain.has(dep));
     if (team === null && left.has(unit) && waitsHere.length > 0) {
       return { unit, team: "waiting", status: `can be taken once ${namesInProse(waitsHere)} ${waitsHere.length === 1 ? "is" : "are"} in ${mainName}` };
@@ -21286,8 +21360,9 @@ function unitBoardRows(
     const waits = (dependencies.get(unit) ?? []).filter((dep) => !done(dep));
     if (team === null && left.has(unit)) {
       if (planNotShared) return { unit, team: "waiting", status: "the plan is not shared yet" };
-      return waits.length > 0
-        ? { unit, team: "", status: `waiting for ${namesInProse(waits)}` }
+      const held = [...new Set([...waits, ...planHolds(unit)])];
+      return held.length > 0
+        ? { unit, team: "", status: `waiting for ${namesInProse(held)}` }
         : { unit, team: null, status: "waiting for someone to take it" };
     }
     if (team === null) return { unit, team: "here", status: unitHereStatus(standing.get(unit), waits) };
@@ -21304,11 +21379,7 @@ function unitBoardRows(
         ? [...dependencies].filter(([, deps]) => deps.includes(unit) && deps.every((dep) => dep === unit || done(dep)))
           .map(([dependent]) => dependent)
         : null;
-      const named = opens === null || opens.length === 0 ? "" : opens.length === 1 ? opens[0] : `${opens.slice(0, -1).join(", ")} and ${opens.at(-1)}`;
-      const past = opens === null || unitStagesKeptPast(projectDir, stateContent) ? null : pastUnitStages(stateContent);
-      const unrecorded = opens === null || !leadsHere ? "" : past !== null
-        ? `, not recorded yet: it is recorded once the work is back on ${past.back}`
-        : `, not recorded yet: the next step here records it${named ? ` and opens ${named}` : ""}`;
+      const unrecorded = opens === null ? "" : notRecordedYet(opens);
       const unread = resultReposNotHere(projectDir, payload, verdicts);
       notRead.push(...unread);
       for (const repo of unread) {

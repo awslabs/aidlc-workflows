@@ -1013,7 +1013,11 @@ the home's record and marks the claim `done`. A newly seen merge is the one
 write the home makes for the teams, and the board says it once ("I've told the
 teams refunds is merged."); a look with nothing newly merged writes nothing.
 The home's Unit Progress shows a
-Unit merged that way with every stage done. While a team still holds a Unit and
+Unit merged that way with every stage done. The share writes the Units the
+lead's project has through their gates as done (the slice too, unless it wrote
+code in the workspace's own repository that is not yet in the branch the work
+merges into, `skeletonCodeInMain`), and the look reads the step's own Unit
+Progress. While a team still holds a Unit and
 none is left to the home, the step is the board (`renderUnitBoard`). A
 `turned_down` note on the claim reaches the build once, on any step. The lead's
 word that a repo merged where the check cannot see it (`unit merged <unit> --repo
@@ -1082,11 +1086,13 @@ and not pushed yet, not open again, at least one of them; never the walking
 skeleton, and never a Unit the lead's project builds, whose take records
 `lead_builds` and which no team pushes). With nothing to start early, the look
 asks to be asked again once a Unit the lead's project builds, the walking
-skeleton among them, is in the branch the plan names for its repositories ("ask
-me again once refunds is in main."), or merged where the plan names none; the
-other Units in the same set are said pushed where that opens an early start
-("once refunds is in main and checkout-ui is pushed"), and its own row says the
-lead builds it ("lee builds refunds; it's done once it's in main."). Once a Unit
+skeleton among them, is finished there ("ask me again once the lead has finished
+refunds."), or, where its code goes in the plan's own repository, is in the
+branch the plan names there ("ask me again once refunds is in main."), or merged
+where the plan names none; the other Units in the same set are said pushed where
+that opens an early start ("once refunds is in main and checkout-ui is pushed"),
+and its own row says the lead builds it ("lee builds refunds.", with "; it's done
+once it's in main." in the plan's own repository). Once a Unit
 a build started early on is done, and the build's own Unit is not, the build's step is `ask_type:
 unit-move-onto` once (and once more if the build was pushed since), naming the
 integration branch it merged into; its choice runs `unit rebase`, which in each

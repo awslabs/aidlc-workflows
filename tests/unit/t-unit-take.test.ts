@@ -2825,13 +2825,40 @@ describe("who takes what", () => {
     expect(String(refused.json?.error)).toBe("reporting waits on refunds, which is not done yet. It opens once it is done.");
   });
 
-  test("where the plan names no branch for that Unit's repositories, the look keeps saying merged", () => {
+  // Across code repos nothing but its own approval holds a Unit the lead's project builds: what opens the Units
+  // waiting on it is the lead finishing it, never a merge or a branch.
+  test("where that Unit's code goes in code repos of its own, the look says to ask again once the lead has finished it", () => {
     // refunds' code goes in checkout-api and billing, which the lead's plan names with no branch.
     const home = leadKeepsRefunds();
     expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
     const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
-    expect(said).toEndWith(" wen is building checkout-ui. There's nothing you can start yet; ask me again once refunds is merged.");
+    expect(said).toEndWith(" lee builds refunds. wen is building checkout-ui. There's nothing you can start yet; ask me again once the lead has finished refunds.");
     expect(said).not.toContain("can start early");
+  });
+
+  test("with the plan naming main for those code repos, the look still says the lead has finished it, never in main", () => {
+    const home = makePlanHomeWithRemote({ repos: { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing") } });
+    sharedPlan = home;
+    git(home.dir, ["config", "user.name", "lee"]);
+    const here = run(UNIT, ["assign", "--here", "refunds"], home.dir);
+    expect(here.status, here.out).toBe(0);
+    commitAll(home.dir, "refunds here");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const plan = JSON.parse(git(Object.values(home.hosts)[0], ["show", `${planRefOf(home.id8)}:plan.json`])) as { repos: Array<{ name: string; branch: string | null }> };
+    expect(plan.repos.filter((repo) => repo.name !== "checkout-web").map((repo) => repo.branch)).toEqual(["main", "main"]);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toContain(" lee builds refunds. ");
+    expect(said).toEndWith("ask me again once the lead has finished refunds.");
+    expect(said).not.toContain("in main");
+  });
+
+  test("a Unit waiting on the lead's Unit in code repos of its own and on a teammate's is asked about once the teammate's is pushed and the lead has finished theirs", () => {
+    const home = leadKeepsRefunds(DEPENDENCIES.replace("depends_on: [refunds]", "depends_on: [refunds, checkout-ui]"));
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toEndWith(" lee builds refunds. wen is building checkout-ui. " +
+      "There's nothing you can start yet; ask me again once checkout-ui is pushed and the lead has finished refunds.");
   });
 
   test("a Unit waiting on the lead's Unit and a teammate's is asked about once the lead's is in main and the teammate's is pushed", () => {
