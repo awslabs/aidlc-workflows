@@ -469,6 +469,7 @@ describe("t349 audit trail guard: shell commands", () => {
       `cat <<EOF\n# the project's\nEOF\n${listing}`,
       `echo it\\'s # the project's\n${listing}`,
       "n=`\n# the project's\nls aidlc/spaces/`\n" + listing,
+      `# reads aidlc/spaces/default/intents/*/audit/\necho x >> "$OUT"`,
     ]) {
       expect(bash(command), command).toBeNull();
     }
