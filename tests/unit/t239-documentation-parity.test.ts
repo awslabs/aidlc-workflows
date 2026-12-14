@@ -1473,10 +1473,9 @@ describe("documentation parity derives current behavior from authored implementa
     );
     const supporters = new Set<string>();
     for (const file of filesBelow(at("core", "aidlc-common", "stages"), ".md")) {
-      const block = readFileSync(file, "utf8").match(/^support_agents:[ \t]*\r?\n((?:[ \t]+-[ \t]*\S+[ \t]*\r?\n?)+)/m)?.[1];
-      for (const entry of block?.split(/\r?\n/) ?? []) {
-        const agent = entry.replace(/^[ \t]*-[ \t]*/, "").trim();
-        if (agent.startsWith("aidlc-")) supporters.add(agent);
+      const { support_agents } = parseStageFrontmatter(readFileSync(file, "utf8")) as { support_agents?: unknown };
+      for (const agent of Array.isArray(support_agents) ? support_agents : []) {
+        if (typeof agent === "string" && agent.startsWith("aidlc-")) supporters.add(agent);
       }
     }
     expect(supporters.size, "stages that declare support agents").toBeGreaterThan(0);
