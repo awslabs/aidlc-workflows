@@ -1240,6 +1240,7 @@ describe("open-gate resume liveness", () => {
         AIDLC_PROJECT_DIR: dir,
         CLAUDE_PROJECT_DIR: dir,
         AIDLC_SKIP_ARTIFACT_GUARD: "0",
+        AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1",
         AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
         AIDLC_SKIP_REVIEWER_GATE_GUARD: "0",
       },
