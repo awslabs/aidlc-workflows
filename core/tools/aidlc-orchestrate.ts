@@ -4647,17 +4647,19 @@ function intentPickAskDirective(question: string, availableIntents: string[]): A
   };
 }
 
-// What a paused unit tells the human: plain words and the choice, never engine
-// control narration (the conductor's rules come from the typed ask).
+// What a paused unit tells the human: plain words, the stage as they know it,
+// and the question its choices answer (askChoices), never engine control
+// narration (the conductor's rules come from the typed ask).
 function pausedUnitQuestion(
   unit: string,
   stage: string,
   reason?: string | null,
   nextAction?: string | null,
 ): string {
-  return `Unit "${unit}" of stage "${stage}" is paused${reason ? ` (${reason})` : ""}.` +
+  const place = stagePlace(stage);
+  return `Unit "${unit}" is paused${place ? ` at ${place}` : ""}${reason ? ` (${reason})` : ""}.` +
     `${nextAction ? ` It was set to continue with: ${nextAction}.` : ""} ` +
-    "Resume it to pick up from there, or tell me what you would like to do instead.";
+    "Do you want to pick it up again now?";
 }
 
 function unitPausedAskDirective(

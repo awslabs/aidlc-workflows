@@ -2013,8 +2013,17 @@ function askChoices(d: Record<string, unknown>, invocation: string, logInvocatio
         label: selector,
         command: rows("select_commands").find((row) => row.selector === selector)?.command as string | undefined,
       }));
+    // Not picking the Unit up is a choice of its own: the person's park leaves it
+    // paused with the work saved, and the question comes back when they return.
     case "unit-paused":
-      return [{ label: "Resume", detail: "Pick up from where it paused", command: command("resume_command") }];
+      return [
+        { label: "Resume", detail: "Pick up from where it paused", command: command("resume_command") },
+        {
+          label: "Stop here for now",
+          detail: "We stop here with everything saved; it stays paused until you pick it up",
+          command: `${invocation} park --person-asked`,
+        },
+      ];
     case "project-type":
       return [
         { label: "Yes, it is existing code to work on", command: command("existing_code_command") },
