@@ -237,8 +237,9 @@ build changes cannot be put back.
 Each finding has an ID, a severity, where it is, and what would resolve it. The
 engine owns the stable finding list. Later checks report only what changed,
 while your decisions remain exactly as you made them. Choose **Approve** to
-continue with every open finding accepted as risk (the line just above the
-question names them), or **Request Changes** to return to the listed artifacts. To decide
+continue with the open findings the line just above the question names
+accepted as risk (one on work changed after its check is not named there and
+stays open for the next check), or **Request Changes** to return to the listed artifacts. To decide
 one differently, say so in your own words: approving and asking for R-03 to
 be fixed records that you asked for the fix, so the next check looks at it
 again; rejecting R-03 as not applying records it that way, with your reason,

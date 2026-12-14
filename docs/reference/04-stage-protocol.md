@@ -1471,7 +1471,7 @@ each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPR
 current open finding the person approved, `Approved autonomously` for one
 Construction approved on its own, or `Changed after review` for one whose
 Location names a path that changed after that review with no finished review
-since (every open finding when its Location names no file AI-DLC can find, or the change names no paths). One
+since (also one on a document in AI-DLC's own record, whose changes the list names only when the engine recorded the write, or whose Location names no file AI-DLC can find; every open finding when the change names no paths or more paths than it lists). One
 the approval names with `--fix-finding <review-artifact>#R-NN` (the person
 asked for it to be fixed) records `Fix requested` instead. All but
 `Accepted risk` are no decision, so the finding stays open and the next review

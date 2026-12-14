@@ -1451,7 +1451,7 @@ function latestUnitApproval(
   };
 }
 
-function findingsChangedAfterReview(
+function openFindingsChangedAfterReview(
   projectDir: string,
   stage: ReviewFingerprintStage,
   context: ReviewArtifactContext,
@@ -1602,10 +1602,10 @@ export function fixFindingsByStage(
 
 // What an approval records for each open finding: `Accepted risk` when the
 // person approved, `Approved autonomously` when nobody did, and, whoever
-// approved, `Changed after review` when the work its review covered changed
-// afterwards and no finished review has seen the change (the change the brief
-// names), so a finding the work was changed to fix never reads as a risk the
-// person accepted. A finding the person asked to have fixed (`fixRequested`,
+// approved, `Changed after review` when a path its Location names changed
+// afterwards and no finished review has seen the change (openFindingsChangedAfterReview,
+// the same answer the brief shows), so a finding the work was changed to fix
+// never reads as a risk the person accepted. A finding the person asked to have fixed (`fixRequested`,
 // the --fix-finding selectors) is `Fix requested` whatever else holds. Only
 // `Accepted risk` is a decision: under the others the finding stays open for
 // the next review.
@@ -1662,7 +1662,7 @@ function approvalDecisions(
       finding.status === "New" || finding.status === "Unresolved"
     );
     if (open.length === 0) return [];
-    const changed = findingsChangedAfterReview(projectDir, stage, context);
+    const changed = openFindingsChangedAfterReview(projectDir, stage, context);
     const own = units === undefined && decider === "nobody" &&
         stage.for_each === "unit-of-work" && context.unit !== undefined
       ? latestUnitApproval(unitApprovals(), stage.slug, context.unit)
@@ -2700,7 +2700,7 @@ export function renderReviewBrief(
   // when it was recorded, so the brief does not say it again. Marked before the
   // brief adds its own finding below, which no approval records.
   const marked = ({ stage: of, context }: ReviewedContext): ReviewArtifactContext => {
-    const changed = findingsChangedAfterReview(projectDir, of, context);
+    const changed = openFindingsChangedAfterReview(projectDir, of, context);
     return changed.size > 0
       ? { ...context, changedAfterReview: [...changed].map((finding) => finding.id) }
       : context;
@@ -2835,7 +2835,7 @@ export function renderReviewBrief(
   lines.push("", renderFindingsContext(shown));
   if (accepted || changed) {
     const approve = accepted && changed
-      ? "continue with the open findings accepted and the work as changed after review."
+      ? "continue with the open findings shown as New or Unresolved accepted, and the work as changed after review."
       : accepted
         ? "continue with the open findings accepted."
         : "continue with the work as changed after review.";
