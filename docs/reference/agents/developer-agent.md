@@ -22,6 +22,8 @@
 
 ### Support Stages
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Name | What This Agent Contributes |
 |-------|------|-----------------------------|
 | practices-discovery | Practices Discovery (Inception) | Mutually blind code-pattern spoke: naming conventions, layer separation, error handling, and file organisation, written to its own contribution file |
@@ -45,7 +47,7 @@
 | Target | Artifacts |
 |--------|-----------|
 | aidlc-quality-agent | Implemented code for testing, test infrastructure |
-| aidlc-architect-agent | Code scan results for reverse engineering synthesis |
+| aidlc-architect-agent | Code scan results for reverse engineering synthesis (when collaborators are on) |
 
 ---
 
