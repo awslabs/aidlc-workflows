@@ -47,7 +47,7 @@ function project(): string {
   return proj;
 }
 
-function run(proj: string, stage: string, outputPath: string): { pass: boolean; invalid_targets: string[]; missing_from_upstream_ids: string[] } {
+function run(proj: string, stage: string, outputPath: string): { pass: boolean; invalid_targets: string[]; missing_from_upstream_ids: string[]; reason?: string } {
   const spawned = spawnSync("bun", [SENSOR, "--stage", stage, "--output-path", outputPath], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     encoding: "utf-8",
@@ -65,25 +65,52 @@ function storyMap(proj: string, rows: string[]): void {
   ].join("\n"));
 }
 
+function domainDesign(proj: string, ids: string[]): string {
+  return write(proj, "inception/domain-design/traceability.json", JSON.stringify({
+    stage: "domain-design",
+    upstream_ids: ids,
+    coverage: ids.map((id) => ({ id, status: "OK", target: "AuthService" })),
+  }));
+}
+
 describe("t-traceability-id-boundary a longer token is not read as the ID it starts with", () => {
-  test("requirements.md: FR2.7a and FR3.1.2 add no FR2 or FR3.1", () => {
+  test("requirements.md: FR2.7a and FR3.1.2 add no FR2 or FR3.1 and are reported with the form to write", () => {
     const proj = project();
     write(proj, "inception/requirements-analysis/requirements.md", [
       "- FR1 Login",
       "- FR2.7a Reset by email",
       "- FR3.1.2 Lock after five failures",
     ].join("\n"));
-    const file = write(proj, "inception/domain-design/traceability.json", JSON.stringify({
-      stage: "domain-design",
-      upstream_ids: ["FR1"],
-      coverage: [{ id: "FR1", status: "OK", target: "AuthService" }],
-    }));
-    const out = run(proj, "domain-design", file);
+    const out = run(proj, "domain-design", domainDesign(proj, ["FR1"]));
     expect(out.missing_from_upstream_ids).toEqual([]);
+    expect(out.pass).toBe(false);
+    expect(out.reason).toBe(
+      "requirements.md writes FR2.7a, which is not read as an ID: write it as FR{n} or FR{n}.{m}; " +
+        "requirements.md writes FR3.1.2, which is not read as an ID: write it as FR{n} or FR{n}.{m}",
+    );
+  });
+
+  test("requirements.md: IDs in the forms the sensor reads are not reported", () => {
+    const proj = project();
+    write(proj, "inception/requirements-analysis/requirements.md", [
+      "- **FR1** Login (see FR1.2)",
+      "- FR1.2 Remember me, as in FR1.",
+      "- NFR3 Fast, and NFR3.1 under 200 ms",
+      "- US1.2.3 and AC1.1.1a are not read here",
+    ].join("\n"));
+    const out = run(proj, "domain-design", domainDesign(proj, ["FR1.2"]));
+    expect(out.reason).toBeUndefined();
     expect(out.pass).toBe(true);
   });
 
-  test("story map: a FR2.7a row does not map FR2, a US1.2.3 row does not map US1.2", () => {
+  test("stories.md: US1.1a is reported with the form to write", () => {
+    const proj = project();
+    write(proj, "inception/user-stories/stories.md", "## US1.1 Login\n## US1.1a Login with a passkey\n");
+    const out = run(proj, "domain-design", domainDesign(proj, ["US1.1"]));
+    expect(out.reason).toBe("stories.md writes US1.1a, which is not read as an ID: write it as US{n}.{m}");
+  });
+
+  test("story map: a FR2.7a row does not map FR2, a US1.2.3 row does not map US1.2, and each is reported", () => {
     const proj = project();
     write(proj, "inception/requirements-analysis/requirements.md", "- FR1 Login\n- FR2 Recovery\n");
     storyMap(proj, ["| FR1 | U1 | u1-auth |", "| FR2.7a | U2 | u2-recovery |"]);
@@ -97,6 +124,7 @@ describe("t-traceability-id-boundary a longer token is not read as the ID it sta
     }));
     let out = run(proj, "units-generation", file);
     expect(out.invalid_targets).toEqual(['FR2: target "U2" is not mapped in unit-of-work-story-map.md']);
+    expect(out.reason).toBe("unit-of-work-story-map.md writes FR2.7a, which is not read as an ID: write it as FR{n} or FR{n}.{m}");
 
     write(proj, "inception/user-stories/stories.md", "## US1.1 Login\n## US1.2 Recovery\n");
     storyMap(proj, ["| US1.1 | U1 | u1-auth |", "| US1.2.3 | U2 | u2-recovery |"]);
@@ -110,5 +138,6 @@ describe("t-traceability-id-boundary a longer token is not read as the ID it sta
     }));
     out = run(proj, "units-generation", file);
     expect(out.invalid_targets).toEqual(['US1.2: target "U2" is not mapped in unit-of-work-story-map.md']);
+    expect(out.reason).toBe("unit-of-work-story-map.md writes US1.2.3, which is not read as an ID: write it as US{n}.{m}");
   });
 });
