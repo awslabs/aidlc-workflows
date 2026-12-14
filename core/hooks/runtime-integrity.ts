@@ -938,8 +938,14 @@ function protectedShell(
   if (expansionsOnly) return false;
   if (HARNESS_CONTROL_ASSIGNMENTS.some((pattern) => pattern.test(visible)) ||
     shellWriteTargets(visible, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
-  let written = command;
-  for (const [from, to] of [...skipped].reverse()) written = written.slice(0, from) + written.slice(to);
+  const kept: string[] = [];
+  let from = 0;
+  for (const [start, end] of skipped) {
+    kept.push(command.slice(from, start));
+    from = end;
+  }
+  kept.push(command.slice(from));
+  const written = kept.join("");
   if (unresolvedAuditTrailWrite(visible, written, cwd)) {
     auditTrailMatched = true;
     return true;

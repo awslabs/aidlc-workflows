@@ -445,7 +445,7 @@ describe("t349 audit trail guard: shell commands", () => {
     const script = (name: string, lines: string[]): string => {
       const path = join(scripts, `${name}.sh`);
       writeFileSync(path, ["#!/bin/sh", ...lines, ""].join("\n"));
-      return `sh ${path}`;
+      return `sh ${path.replaceAll("\\", "/")}`;
     };
     try {
       for (const command of [
