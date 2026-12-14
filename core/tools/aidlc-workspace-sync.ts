@@ -131,6 +131,8 @@ interface RemoteObjectProof {
 function git(dir: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): GitResult {
   const result = spawnSync("git", args, {
     cwd: dir,
+    // Orphan checks enumerate the whole index before and after the move to recovery.
+    maxBuffer: 512 * 1024 * 1024,
     encoding: "utf-8",
     ...(input === undefined ? {} : { input }),
     ...(env === undefined ? {} : { env }),
