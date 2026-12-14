@@ -1,11 +1,13 @@
-import { existsSync } from "node:fs";
-import { dirname, isAbsolute, posix, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, posix, relative, resolve } from "node:path";
 import { intentRepos } from "./aidlc-lib.js";
 import type { ReviewFinding } from "./aidlc-review-records.ts";
+import { inertPath } from "./aidlc-runtime-paths.ts";
 import { repoDir } from "./aidlc-workspace-manifest.ts";
 
+// Changed escapes control and direction characters with inertPath.
 function pathSegments(path: string): string[] {
-  return posix.normalize(path.replaceAll("\\", "/").normalize("NFC").toLowerCase())
+  return posix.normalize(inertPath(path.normalize("NFC")).replaceAll("\\", "/").toLowerCase())
     .split("/")
     .filter((part) => part !== "" && part !== ".");
 }
@@ -28,6 +30,10 @@ function withoutAnchors(word: string): string[] {
   return cuts;
 }
 
+function locationWords(finding: Pick<ReviewFinding, "location">): string[] {
+  return finding.location.split(" > ")[0].split(/[\s`'"()[\]<>{}|,;*]+/);
+}
+
 function namedPlaces(
   projectDir: string,
   finding: Pick<ReviewFinding, "artifact" | "location">,
@@ -42,9 +48,32 @@ function namedPlaces(
     pathSegments(word).length > 0 &&
     (changed.some((path) => samePlace(pathSegments(word), path)) ||
       (isAbsolute(word) ? existsSync(word) : bases.some((base) => existsSync(resolve(base, word)))));
-  return finding.location.split(" > ")[0].split(/[\s`'"()[\]<>{}|,;*]+/)
+  const linkedTo = (word: string): string[] => {
+    try {
+      const at = (isAbsolute(word) ? [word] : bases.map((base) => resolve(base, word))).find(existsSync);
+      const real = at === undefined ? at : realpathSync(at);
+      return real === undefined || real === at ? [] : [real];
+    } catch {
+      return [];
+    }
+  };
+  return locationWords(finding)
     .flatMap((word) => withoutAnchors(word.replace(/\.+$/, "")).find(named) ?? [])
+    .flatMap((word) => [word, ...linkedTo(word)])
     .map(pathSegments);
+}
+
+// Changed names a record document only when the engine recorded its write.
+function namesRecordDocument(projectDir: string, finding: Pick<ReviewFinding, "artifact" | "location">): boolean {
+  const record = resolve(projectDir, "aidlc");
+  const bases = [projectDir, resolve(projectDir, dirname(finding.artifact))];
+  return locationWords(finding)
+    .flatMap((word) => withoutAnchors(word.replace(/\.+$/, "")))
+    .filter((word) => word !== "")
+    .some((word) => (isAbsolute(word) ? [word] : bases.map((base) => resolve(base, word))).some((at) => {
+      const inside = relative(record, at);
+      return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) && existsSync(at);
+    }));
 }
 
 export function findingChangedAfterReview(
@@ -53,7 +82,18 @@ export function findingChangedAfterReview(
   changes: ReadonlyArray<{ changed: string[] | null }>,
 ): boolean {
   if (changes.some(({ changed }) => changed === null || changed.length === 0)) return true;
-  const changed = changes.flatMap(({ changed }) => (changed ?? []).map(pathSegments));
-  const places = namedPlaces(projectDir, finding, changed);
-  return places.length === 0 || places.some((place) => changed.some((path) => samePlace(place, path)));
+  if (namesRecordDocument(projectDir, finding)) return true;
+  // Changed lists repo code as `<repo name>/<path>`, whatever folder holds the repo.
+  const repos = intentRepos(projectDir).map((repo) => ({ repo, dir: repoDir(projectDir, repo) }));
+  const changed = changes.flatMap(({ changed }) => (changed ?? []).flatMap((path) => {
+    const [head, ...rest] = path.split("/");
+    const repo = repos.find((place) => place.repo === head);
+    if (repo === undefined || rest.length === 0) return [pathSegments(path)];
+    const at = resolve(repo.dir, rest.join("/"));
+    const fromProject = relative(projectDir, at);
+    return [path, fromProject, ...(isAbsolute(fromProject) || fromProject.startsWith("..") ? [at] : [])]
+      .map(pathSegments);
+  }));
+  const named = namedPlaces(projectDir, finding, changed);
+  return named.length === 0 || named.some((place) => changed.some((path) => samePlace(place, path)));
 }
