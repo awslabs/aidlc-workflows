@@ -12108,6 +12108,7 @@ type RunStageRoute = {
   unit: string | null;
   unitKind: string | null;
   forcePersona: boolean;
+  coveredUnitGate?: true;
 };
 
 type SteeringTokenPayload = {
@@ -12138,6 +12139,8 @@ type SteeringTokenPayload = {
   t?: true;
   // The gate is one question for several stages (approve_together).
   m?: true;
+  // The per-unit stage gate issued after routing finds no Unit left to build.
+  G?: true;
   // A wave Unit's questions, asked before its build (questions_only).
   Q?: true;
   h: string | null;
@@ -13824,6 +13827,7 @@ function markerSteeringPayload(
     (p.t !== undefined && p.t !== true) ||
     (p.m !== undefined && p.m !== true) ||
     (p.Q !== undefined && p.Q !== true) ||
+    (p.G !== undefined && p.G !== true) ||
     (p.h !== null && typeof p.h !== "string") ||
     (p.l !== undefined && typeof p.l !== "string") ||
     (p.N !== undefined && (!Array.isArray(p.N) || !p.N.every((line) => typeof line === "string")))
@@ -13876,6 +13880,7 @@ function steeringTokenPayload(
     t: directive.build_settled === true ? true : undefined,
     m: directive.approve_together !== undefined ? true : undefined,
     Q: directive.questions_only === true ? true : undefined,
+    G: route.coveredUnitGate,
     h: route.stateHash,
     l: layout,
     ...(settledNotices.length > 0 ? { N: [...settledNotices] } : {}),
@@ -13948,7 +13953,8 @@ function retainedTransportForCurrentState(
     marker.stage !== directive.stage ||
     (marker.unit ?? undefined) !== (directive.unit ?? undefined) ||
     marker.rules_bundle !== bundle ||
-    marker.directive_sha256 !== directiveHash
+    marker.directive_sha256 !== directiveHash ||
+    (marker.steering_payload?.G === true) !== (route.coveredUnitGate === true)
   ) {
     return null;
   }
@@ -19992,7 +19998,12 @@ function emitPerUnitRunStage(
         .map((u) => skippedUnitNotice(node, u, ledger.skipped.get(u) ?? "")),
     ];
     if (notices.length === 0 && settleBookkeepingGate(projectDir, stateContent, directive)) return;
-    emit(withChangeNotices(directive, notices));
+    const gate = withChangeNotices(directive, notices);
+    const route = runStageRoutes.get(directive);
+    if (node.slug === "code-generation" && directive.gate === true && route) {
+      runStageRoutes.set(gate, { ...route, coveredUnitGate: true });
+    }
+    emit(gate);
     return;
   }
   const directive = buildRunStageDirective(
@@ -28403,6 +28414,8 @@ function handleContinue(line: string[], projectDir: string | undefined): void {
     singleSettings.Depth ?? null,
   );
   directive.gate = payload.g;
+  const route = runStageRoutes.get(directive);
+  if (payload.G === true && route) route.coveredUnitGate = true;
   if (payload.p && payload.u !== null) directive.unit = payload.u;
   if (payload.n === undefined) {
     delete directive.next_stage;

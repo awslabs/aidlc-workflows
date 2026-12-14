@@ -27,6 +27,7 @@ import {
   attemptEventDefinitelyBefore,
   assertNoSymlinkInChainOrThrow,
   auditBlockField,
+  backwardJumpBoundary,
   boltSlugForUnit,
   freshReviewReceipts,
   loadStageGraph,
@@ -73,6 +74,7 @@ import {
   authorizedVerificationCommand,
   readIssuedDirectiveMarker,
   readAuditShardEvents,
+  reviewInvalidationAttemptView,
   readBaselineSourceSnapshot,
   readPlanApprovalChallenge,
   resolveInvokingSessionId,
@@ -2612,8 +2614,26 @@ export function approvedUnitBuildHasNotStarted(
 
   try {
     const earlier = earlierPlanApproval(projectDir, { unit });
-    return earlier !== null &&
-      startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, underSwarmDirective(projectDir));
+    if (!earlier || !startClearsPlanTicks(
+      earlier.receipt, earlier.authority, earlier.carried === true, underSwarmDirective(projectDir),
+    )) return false;
+
+    if (earlier.receipt.skipped !== undefined && marker.steering_payload?.G === true) {
+      // Retained artifacts can cover a Unit even when its plan was reapproved.
+      // Refresh review without a build only at the loop-back gate with the
+      // engine's plan-approval-off receipt, never after a person approved a
+      // new build or carried an approval into the Unit's rework.
+      try {
+        const jump = backwardJumpBoundary(
+          reviewInvalidationAttemptView(readAuditShardEvents(projectDir), CODE_GENERATION_STAGE).floor,
+        );
+        if (jump && auditBlockField(jump.block, "Source") === "build-and-test" &&
+          auditBlockField(jump.block, "Target") === CODE_GENERATION_STAGE) return false;
+      } catch {
+        // No exception without evidence that the active attempt is a loop-back.
+      }
+    }
+    return true;
   } catch {
     return false;
   }
