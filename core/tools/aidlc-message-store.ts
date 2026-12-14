@@ -27,6 +27,7 @@ import {
   MESSAGE_SPENDING_EVENTS,
   ownShardRows,
   parseArgs,
+  PLAN_APPROVAL_ASK_TYPE,
   type PersonsWords,
   personsWordsText,
   promptHookRanRecently,
@@ -483,11 +484,14 @@ export type RequestKind = "any" | "setting" | "plan-approval-off" | "intent-dele
 export function answersEngineAsk(
   pd: string, rows: readonly AuditShardEvent[], message: Pick<StoredMessage, "id" | "at">, askType: string,
 ): boolean {
-  const asks = (row: AuditShardEvent): boolean =>
-    (row.event === QUESTION_ASKED || row.event === QUESTION_SHOWN) && auditBlockField(row.block, QUESTION_TYPE_FIELD) === askType;
+  const asks = (row: AuditShardEvent): boolean => showsEngineQuestion(row, askType);
   const turn = rows.find((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
   if (turn === undefined) return ownShardRows(pd).mine.filter(asks).every((row) => row.timestamp < message.at);
   return rows.filter((row) => row.shardIndex === turn.shardIndex && asks(row)).every((row) => row.pos < turn.pos);
+}
+
+function showsEngineQuestion(row: AuditShardEvent, askType: string): boolean {
+  return (row.event === QUESTION_ASKED || row.event === QUESTION_SHOWN) && auditBlockField(row.block, QUESTION_TYPE_FIELD) === askType;
 }
 
 // Which rows came since the waiting code plan question was shown, by their
@@ -535,19 +539,46 @@ export function planApprovalOffStands(pd: string, turn: string | AuditShardEvent
 }
 
 // What the person reads when they asked before the plan was shown: why this
-// plan is asked about once, and how to turn it off now. True also when the
+// plan is asked about once, and how to turn it off now. The plan question
+// the engine shows next says it (planApprovalOffLineOwed). True also when the
 // agent misread their words.
 export const PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE = "Turning plan approval off needs your word after the plan is " +
   "shown, so this plan is asked once; say so now and it is built without asking.";
 
+// The refusal's own words, which its ERROR_LOGGED row keeps (emitError) for
+// planApprovalOffLineOwed to find.
+const PLAN_APPROVAL_OFF_WAITS = "the code plan question waits, and only a message the person sends since it was " +
+  "shown can turn plan approval off";
+
 // The step for an agent turning plan approval off on what came before the
-// waiting plan question (planApprovalOffStands): the question, and the line
-// only when the person's words did ask for it.
+// waiting plan question (planApprovalOffStands): the question, fetched again
+// if it already went out, as it then says the line itself.
 export function planApprovalOffWaitsStep(messageId?: string): string {
   return `${messageId === undefined ? "Plan approval stays on for now" : `Cannot turn plan approval off on message ${messageId}`}: ` +
-    "the code plan question waits, and only a message the person sends since it was shown can turn plan approval " +
-    "off. Show them the plan question as it is (run next for it, if it is not shown yet) and end the turn. If " +
-    `their words did ask for plan approval off, say first, in one line: "${PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE}"`;
+    `${PLAN_APPROVAL_OFF_WAITS}. Show them the plan question as it is (run next for it) and end the turn.`;
+}
+
+// Whether the plan question shown now owes the person that line: the latest
+// refusal on this clone's record is neither answered (their word turned plan
+// approval off since) nor seen (a plan question shown since, then a turn of
+// theirs). `shownAt`, when the plan question was last shown, stands for a
+// showing in a chat that had it already, which leaves no row: their turn then
+// counts from that second on.
+export function planApprovalOffLineOwed(pd: string, shownAt?: string): boolean {
+  try {
+    const rows = ownShardRows(pd).mine;
+    const at = rows.findLastIndex((row) =>
+      row.event === "ERROR_LOGGED" && (auditBlockField(row.block, "Error") ?? "").includes(PLAN_APPROVAL_OFF_WAITS));
+    const since = rows.slice(at + 1);
+    const spoke = (from: number, fromTime = ""): boolean =>
+      since.slice(from).some((row) => row.event === "HUMAN_TURN" && row.timestamp >= fromTime);
+    const shown = since.findIndex((row) => showsEngineQuestion(row, PLAN_APPROVAL_ASK_TYPE));
+    if (at < 0 || since.some((row) => row.event === "CEREMONY_SET" && auditBlockField(row.block, "Key") === "plan_approval" &&
+      auditBlockField(row.block, "New") === "off")) return false;
+    return shown >= 0 ? !spoke(shown + 1) : !(shownAt !== undefined && shownAt >= rows[at].timestamp && spoke(0, shownAt));
+  } catch {
+    return false;
+  }
 }
 
 // The person's messages in this chat a request can stand on (proveMessage's

@@ -66,6 +66,7 @@ import {
   rejectionAtRunFloor,
   rejectionIsFreshAttempt,
   removePlanApprovalRuntimeRecord,
+  resolveGuardPolicy,
   runStateContent,
   sessionsDir,
   renderChangedPaths,
@@ -127,7 +128,9 @@ import {
   type CodeGenerationIssuance,
   type PlanApprovalPickerQuestion,
 } from "./aidlc-testing-posture.ts";
-import { QUESTION_ASKED_EVENTS, readMessage } from "./aidlc-message-store.ts";
+import {
+  PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
+} from "./aidlc-message-store.ts";
 import {
   askedQuestionFields,
   boxQuestionId,
@@ -142,7 +145,7 @@ import {
 } from "./aidlc-questions.ts";
 import { exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
-import { type PlanApprovalSetting, resolvePlanApprovalSetting } from "./aidlc-guard-switch.ts";
+import { type PlanApprovalSetting, planApprovalMemoryLockRefusal, resolvePlanApprovalSetting } from "./aidlc-guard-switch.ts";
 import type {
   CodeGenerationPlanApprovalState,
   CodeGenerationPlanUnitState,
@@ -921,17 +924,36 @@ function singleBoxQuestion(toolInput: unknown): BoxQuestion | null {
   return { entry: entry as Record<string, unknown>, question, picker: { question, options: labels, severalPicks: false } };
 }
 
+// The line the plan question owes a refused request to turn plan approval off
+// (planApprovalOffLineOwed), picked once for the note and the box:
+// PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE; while a team's strict Guard Policy held in memory keeps plan approval
+// on, the setter's own sentence for that lock, since their word cannot build
+// it without asking. None when the policy cannot be read. With `owedOnly`
+// false, the line whether or not it is still owed, to read back a box that showed it.
+function planApprovalOffLine(projectDir: string, shownAt: string | undefined, owedOnly = true): string | null {
+  if (owedOnly && !planApprovalOffLineOwed(projectDir, shownAt)) return null;
+  try {
+    const strict = resolveGuardPolicy(projectDir).memoryStrict;
+    return strict === null ? PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE : planApprovalMemoryLockRefusal(strict.path);
+  } catch {
+    return null;
+  }
+}
+
 // What goes under the question, in the order boxText tries them: one plan's
 // lines, else its path only. Several Units always get each Unit's name and
 // path, never the summaries: the box does not scroll, and a short window (an
 // editor's terminal panel) would show the last plan alone, as if it were the
 // only one. The lines under the summary (the repos the plans name, the source
-// that already changed) are in each, said once.
-function boxAdditions(projectDir: string, record: PlanApprovalAskRecord): string[] {
+// that already changed) are in each, said once. The line a refused request to
+// turn plan approval off is owed ends each, and is the last try alone: on
+// Claude Code the box says it, not the agent (planApprovalAskDirective).
+function boxAdditions(projectDir: string, record: PlanApprovalAskRecord, line: string | null): string[] {
   const views = record.targets.map((target) => targetView(projectDir, target.unit));
   const under = underSummary(projectDir, views.map((view) => view.unit), changedBeforeApprovalLine(projectDir));
   const several = views.length > 1;
-  return (several ? [false] : [true, false]).map((summaries) => [
+  const owed = line ? [line] : [];
+  return [...(several ? [false] : [true, false]).map((summaries) => [
     ...views.flatMap((view, index) => [
       ...(index > 0 ? [""] : []),
       ...(several ? [view.unit ?? ""] : []),
@@ -940,7 +962,8 @@ function boxAdditions(projectDir: string, record: PlanApprovalAskRecord): string
         : planLines([...view.summary, ...under], view.plan_path)),
     ]),
     ...(under.length > 0 && !summaries ? ["", ...under] : []),
-  ].join("\n"));
+    ...(line ? ["", ...owed] : []),
+  ].join("\n")), ...owed];
 }
 
 // A line of the plan's own (a summary line, its path, the lines under its summary).
@@ -949,11 +972,13 @@ const PLAN_LINE_RE = /^(?:- |Full plan: |Already changed before you approved|Nam
 // The question with the additions under it, less the plan's lines its text
 // already shows: Step 3 asks the agent to show them, and an agent may put them
 // in the question itself. Null when it shows them all, or nothing fits the box.
-function boxText(question: string, additions: readonly string[]): string | null {
+// `owed` is the line the additions end with for a refused request, if any.
+function boxText(question: string, additions: readonly string[], owed: string | null = null): string | null {
   for (const added of additions) {
+    const engines = (line: string): boolean => PLAN_LINE_RE.test(line) || line === owed;
     const lines = added.split("\n")
-      .filter((line) => !PLAN_LINE_RE.test(line) || !question.includes(line.replace(/^(?:- |Full plan: )/, "")));
-    if (!lines.some((line) => PLAN_LINE_RE.test(line))) return null;
+      .filter((line) => !engines(line) || !question.includes(line.replace(/^(?:- |Full plan: )/, "")));
+    if (!lines.some(engines)) return null;
     const text = `${question}\n\n${lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "")}`;
     if (text.length <= BOX_QUESTION_MAX_CHARS) return text;
   }
@@ -991,7 +1016,8 @@ export function planQuestionBoxInput(
     return forPayloadChat(projectDir, session, () => {
       const open = currentPlanApprovalAsk(projectDir);
       if (open === null || !pickerAsksThisQuestion(box.picker, open.record)) return null;
-      const text = boxText(box.question, boxAdditions(projectDir, open.record));
+      const line = open.record.mode === "ask" ? planApprovalOffLine(projectDir, open.record.issuedAt) : null;
+      const text = boxText(box.question, boxAdditions(projectDir, open.record, line), line);
       return text === null ? null : { ...(toolInput as Record<string, unknown>), questions: [{ ...box.entry, question: text }] };
     });
   } catch {
@@ -1021,12 +1047,14 @@ export function planQuestionBoxAsAsked(projectDir: string, payload: string): str
     const asked = forPayloadChat(projectDir, parsed.session_id, () => {
       const open = currentPlanApprovalAsk(projectDir, "all");
       if (open === null || !pickerAsksThisQuestion(box.picker, open.record)) return null;
-      const additions = boxAdditions(projectDir, open.record);
+      // With the owed line and without it: a turn of theirs in another chat may have spent it while the box was open.
+      const both = [planApprovalOffLine(projectDir, open.record.issuedAt, false), null]
+        .map((line) => ({ line, additions: boxAdditions(projectDir, open.record, line) }));
       // The agent's question ends where a blank line starts what the box added;
       // every place one starts, as its own question may end in a line break.
       return [...shown.matchAll(/(?=\n\n)/g)]
         .map((match) => shown.slice(0, match.index))
-        .find((question) => boxText(question, additions) === shown) ?? null;
+        .find((question) => both.some(({ line, additions }) => boxText(question, additions, line) === shown)) ?? null;
     });
     if (asked === null) return payload;
     const swap = (entry: unknown): unknown =>
@@ -1597,6 +1625,13 @@ function planApprovalAskDirective(
 ): PlanApprovalAskDirective {
   const grouped = units.length > 1;
   const changed = changedBeforeApprovalLine(projectDir);
+  // A request to turn plan approval off refused before this plan was shown is
+  // answered in its question (planApprovalOffLine), on Claude Code in the box
+  // the engine fills (boxAdditions). Edit mode's note is the agent's.
+  const line = !options.editing && runtimeHarnessName(projectDir) !== "claude"
+    ? planApprovalOffLine(projectDir, readPlanApprovalAsk(projectDir, intentIdFor(projectDir))?.issuedAt)
+    : null;
+  const note = [options.note, line ?? ""].filter(Boolean).join("\n\n");
   return {
     kind: "ask",
     ask_type: "plan-approval",
@@ -1608,7 +1643,7 @@ function planApprovalAskDirective(
       targets: units.map((unit) => targetView(projectDir, unit, underSummary(projectDir, [unit], changed))),
       choices: [...(grouped ? GROUPED_PLAN_APPROVAL_CHOICES : PLAN_APPROVAL_CHOICES)],
       editing: options.editing,
-      ...(options.note ? { note: options.note } : {}),
+      ...(note ? { note } : {}),
     },
   };
 }
