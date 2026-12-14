@@ -42,16 +42,23 @@ opens, on the tables as they are then:
    requirements.md spells them (each with its `kind`, a sub-requirement `of` its
    requirement); without that record, a table's requirements are the ones it
    lists and the ones the FR and NFR ID patterns find in requirements.md.
+   A token that starts as an ID and runs on past its form (`FR2.7a`,
+   `US1.2.3`) is read as no ID, never as the ID it starts with, and is
+   reported with the form to write (`FR{n}.{m}`, `US{n}.{m}`).
 5. Verifies deterministic targets where possible: stories, Unit mappings,
    business rules, and workspace-relative code paths. At Units Generation, a
    story or requirement no Unit's row names is a gap, unless the team keeps it
    out of every Unit on purpose: a `Deferred` row with a non-empty target (the
    reason, and where it is handled, say Operation) settles it, with `none` in
    its story-map Units cell. An `N/A` row does not, since it is also how an ID
-   is handed to another Unit. At Functional Design and Code Generation, an `N/A`
-   row for an acceptance criterion (or an FR when there are no stories) whose
-   target is another Unit of the plan, named on its own by directory or `U{n}`
-   ID, is a hand-off (a reason's words are never read); that Unit must be on
+   is handed to another Unit. An `OK` row's target there names one Unit, by
+   directory or `U{n}` ID, on the ID's row in `unit-of-work-story-map.md`; a
+   list such as `U1, U2` is reported as an invalid target. When several Units
+   implement an ID, name one of them: every Unit on the row still traces it.
+   At Functional Design and Code Generation, an `N/A` row for an acceptance
+   criterion (or an FR when there are no stories) whose target is another
+   Unit of the plan, named on its own by directory or `U{n}` ID, is a hand-off
+   (a reason's words are never read); that Unit must be on
    that story's (or FR's) row in `unit-of-work-story-map.md`, or it is reported
    as an invalid target. With stories, a story whose row names only `library`,
    `spec` or `packaging` Units says how it is reached (`existing: <where>` or
