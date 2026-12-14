@@ -799,8 +799,12 @@ because it would hide the defect the barrier exists to expose.
 marker already records this exact directive for this state (same stage, same
 Unit, same rule bundle, same directive body, and for a partial rule delivery a
 receipt that still matches the marker's payload), `next` returns the issued
-directive verbatim: no marker rewrite, no revision bump, no fresh receipt. Only
-the transport is short-circuited, and a plain `next` retains only PART ONE of a
+directive verbatim: no marker rewrite, no revision bump, no fresh receipt. Lines
+AI-DLC kept for the person ride that step as they ride any other (see the
+[orchestrator chapter](03-orchestrator.md)); the Stop-hook and route-check
+probes add none and write nothing, and when Kiro CLI's prompt hook runs `next`
+itself ahead of the agent, the lines wait for the agent's own `next`. Only the
+transport is short-circuited, and a plain `next` retains only PART ONE of a
 multi-part rule delivery: a marker published by a plain `next` is sessionless, so
 a repeat ask by the conductor that already holds parts 1..k-1 cannot be told
 apart from an ask by a compacted context or a brand-new process, and a stage must
