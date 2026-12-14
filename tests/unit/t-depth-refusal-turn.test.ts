@@ -3,15 +3,20 @@
 // What the depth journey (t-tui-t27-depth-override) reads off a live Claude
 // Code turn, fed hand-made calls: the call that took the person's
 // `/aidlc --depth extreme` to `next`, the skill's first command `next --entry`
-// among them, and the one picker after it, with the host's own lookup of a
-// tool before it.
+// among them, in the plain launch and as a copy install writes it, and the one
+// picker after it, with the host's own lookup of a tool before it.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { afterHostLookups, isCanonicalDepthRefusalCall } from "../harness/depth-refusal-turn.ts";
+import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { afterHostLookups, isCanonicalDepthRefusalCall, literalEngineCall } from "../harness/depth-refusal-turn.ts";
 import { cleanupTestProject, createTestProject } from "../harness/fixtures.ts";
 import type { NativeToolCall } from "../harness/t139-fidelity.ts";
 
 const NEXT = "bun .claude/tools/aidlc.ts engine orchestrate next";
+// The same call as a copy install hands it to the agent, and with the shell's
+// quotes around its config option.
+const COPY_NEXT = withCopyLaunchOptions(NEXT);
+const QUOTED_COPY_NEXT = COPY_NEXT.replace(/^bun (\S+)/, 'bun "$1"');
 const project = createTestProject();
 const elsewhere = createTestProject();
 afterAll(() => {
@@ -73,6 +78,32 @@ describe("the call that took their depth word to next", () => {
     expect(recognised([other, resumed])).toEqual({ [other]: false, [resumed]: false });
     expect(isCanonicalDepthRefusalCall(picker, project)).toBe(false);
   });
+
+  test("a copy install's launch, its two Bun options after bun, quoted or not, is the same call", () => {
+    const commands = [
+      `${COPY_NEXT} --entry`,
+      `${COPY_NEXT} --entry --depth extreme`,
+      `${COPY_NEXT} --depth extreme`,
+      `${QUOTED_COPY_NEXT} --depth extreme`,
+      `cd ${typedFolder(project)} && ${COPY_NEXT} --entry --depth extreme`,
+    ];
+    expect(recognised(commands)).toEqual(Object.fromEntries(commands.map((command) => [command, true])));
+    const setter = withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine config set depth standard");
+    expect(literalEngineCall(bash(setter), project))
+      .toEqual(["bun", ".claude/tools/aidlc.ts", "engine", "config", "set", "depth", "standard"]);
+  });
+
+  test("the copy options before another script, another config file, or another word, are not that call", () => {
+    const commands = [
+      withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next --depth extreme"),
+      `${COPY_NEXT.replace(COPY_LAUNCH_CONFIG, "bunfig.toml")} --depth extreme`,
+      `${COPY_NEXT.replace(" --no-env-file", "")} --depth extreme`,
+      `${COPY_NEXT.replace(" --no-env-file", " --no-env-file --smol")} --depth extreme`,
+      `${COPY_NEXT} --depth comprehensive`,
+      `cd ${typedFolder(elsewhere)} && ${COPY_NEXT} --entry --depth extreme`,
+    ];
+    expect(recognised(commands)).toEqual(Object.fromEntries(commands.map((command) => [command, false])));
+  });
 });
 
 describe("what came after it", () => {
@@ -102,6 +133,15 @@ describe("a turn that asked with one picker after next refused the word", () => 
 
   test("the skill's first command with their word after it, then the picker", () => {
     const turn = [bash(`cd ${typedFolder(project)} && ${NEXT} --entry --depth extreme`), picker];
+    expect(afterTheRefusal(turn)).toEqual(["AskUserQuestion"]);
+  });
+
+  test("the skill's first command as a copy install launches it, the host's lookup, then the picker", () => {
+    const turn = [
+      bash(`${COPY_NEXT} --entry --depth extreme`),
+      tool("ToolSearch", { query: "select:AskUserQuestion", max_results: 1 }),
+      picker,
+    ];
     expect(afterTheRefusal(turn)).toEqual(["AskUserQuestion"]);
   });
 });

@@ -145,7 +145,8 @@ describe("doctor off a terminal", () => {
     expect(state.state).toBe("unavailable");
     const check = updateCheck(state);
     expect(check.label).toBe(
-      `Update: could not check for a newer release; binary ${AIDLC_VERSION}, latest known ${NEWER}, checked 12 days ago`,
+      `Update: AI-DLC couldn't check for a newer version: it couldn't get the version list from 127.0.0.1:${server.port}. ` +
+        `You have ${AIDLC_VERSION}. The last check, 12 days ago, found ${NEWER} as the newest.`,
     );
     expect(check.fix).toMatch(/ update --check`$/);
   });
@@ -161,7 +162,8 @@ describe("doctor off a terminal", () => {
     cacheCheckedAgo(2 * HOUR + 60_000, NEWER);
     const state = await doctorUpdateState({ "check-updates": "true" }, false);
     expect(state.message).toBe(
-      `could not check for a newer release; binary ${AIDLC_VERSION}, latest known ${NEWER}, checked 2 hours ago`,
+      `AI-DLC couldn't check for a newer version: it couldn't get the version list from 127.0.0.1:${server.port}. ` +
+        `You have ${AIDLC_VERSION}. The last check, 2 hours ago, found ${NEWER} as the newest.`,
     );
   });
 });
@@ -192,6 +194,8 @@ describe("doctor on a machine that has never checked", () => {
     expect(state.state).toBe("unavailable");
     const check = updateCheck(state);
     expect(check.pass).toBe(false);
-    expect(check.label).toBe("Update: update refresh unavailable; release metadata could not be checked");
+    expect(check.label).toBe(
+      `Update: AI-DLC couldn't check for a newer version: it couldn't get the version list from 127.0.0.1:${server.port}.`,
+    );
   });
 });

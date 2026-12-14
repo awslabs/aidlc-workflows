@@ -6,23 +6,33 @@
 
 import { statSync } from "node:fs";
 import { nextFlagShape, parseLiteralShellInvocation } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { withCopyLaunchOptions } from "./copy-launch.ts";
 import type { NativeToolCall } from "./t139-fidelity.ts";
 
-const CANONICAL_NEXT = ["bun", ".claude/tools/aidlc.ts", "engine", "orchestrate", "next"];
+const LAUNCH = ["bun", ".claude/tools/aidlc.ts"];
+const CANONICAL_NEXT = [...LAUNCH, "engine", "orchestrate", "next"];
+// The same launch as a copy install writes it, read by the parser that reads
+// the agent's call.
+const COPY_LAUNCH = parseLiteralShellInvocation(withCopyLaunchOptions(LAUNCH.join(" ")))!.argv;
+
+function withoutCopyLaunchOptions(argv: string[]): string[] {
+  return startsWithWords(argv, COPY_LAUNCH) ? [...LAUNCH, ...argv.slice(COPY_LAUNCH.length)] : argv;
+}
 
 // A literal engine call made in this project: no directory prelude, or one
-// that is this project directory.
+// that is this project directory. A copy install's launch of
+// .claude/tools/aidlc.ts reads as the same launch without its two Bun options.
 export function literalEngineCall(call: NativeToolCall, projectDir: string): string[] | null {
   if (call.name !== "Bash") return null;
   const parsed = parseLiteralShellInvocation(String(call.input.command));
   if (!parsed) return null;
-  if (parsed.directory === null) return parsed.argv;
+  if (parsed.directory === null) return withoutCopyLaunchOptions(parsed.argv);
   try {
     const selected = statSync(parsed.directory, { bigint: true });
     const expected = statSync(projectDir, { bigint: true });
     return selected.isDirectory() && expected.isDirectory() &&
       selected.ino !== 0n && selected.dev === expected.dev && selected.ino === expected.ino
-      ? parsed.argv
+      ? withoutCopyLaunchOptions(parsed.argv)
       : null;
   } catch {
     return null;

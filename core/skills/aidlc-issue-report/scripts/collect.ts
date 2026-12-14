@@ -25,7 +25,7 @@ import {
   timeWindow, withoutReportTurns,
 } from "./lib-audit.ts";
 import {
-  doctorEnv, environment, findProjectRoot, importAidlcTools, importKiroPolicyReader, listIntents, nativeInstall, ownTree, type PersonTools, readTrees, recordPersonTool, type SafeTools, secretRulesFile, toolsUsed, type Tree,
+  doctorEnv, environment, findProjectRoot, importAidlcTools, importBunLaunchFlags, importKiroPolicyReader, listIntents, nativeInstall, ownTree, type PersonTools, readTrees, recordPersonTool, type SafeTools, secretRulesFile, toolsUsed, type Tree,
 } from "./lib-project.ts";
 import { HOST_TOOLS, Labels, Shaper, time, version } from "./lib-shape.ts";
 import { claude, codex, copilotCli, editorStores, kiroV2, kiroV3, type Local, type Summary } from "./lib-transcripts.ts";
@@ -236,16 +236,16 @@ for (const r of runRows) counts[r.event] = (counts[r.event] ?? 0) + 1;
 // ---- doctor --export: read here, kept in local/, not sent ----
 // The export carries text people and agents wrote (a Unit's pause reason, check messages), which no
 // redaction can tell from a name it does not know; its finding ids and severities go into safe.json.
-function aidlcCommand(t: Tree | undefined): string[] | null {
+function aidlcCommand(t: Tree | undefined, bunLaunchFlags: () => string[]): string[] | null {
   if (t && (t.channel === "copy" || (t.channel === "unknown" && existsSync(join(projectRoot, t.dir, "tools", "aidlc.ts"))))) {
-    return [process.execPath, join(t.dir, "tools", "aidlc.ts")];
+    return [process.execPath, ...bunLaunchFlags(), join(t.dir, "tools", "aidlc.ts")];
   }
   // On Windows the installed aidlc.exe comes first: a .cmd shim on PATH runs only through a shell.
   if (platform() === "win32" && native?.exe && existsSync(native.exe)) return [native.exe];
   const which = typeof Bun !== "undefined" ? (Bun.which(platform() === "win32" ? "aidlc.cmd" : "aidlc") ?? Bun.which("aidlc")) : null;
   if (which) return [which];
   if (native?.exe && existsSync(native.exe)) return [native.exe];
-  if (t && existsSync(join(projectRoot, t.dir, "tools", "aidlc.ts"))) return [process.execPath, join(t.dir, "tools", "aidlc.ts")];
+  if (t && existsSync(join(projectRoot, t.dir, "tools", "aidlc.ts"))) return [process.execPath, ...bunLaunchFlags(), join(t.dir, "tools", "aidlc.ts")];
   return null;
 }
 
@@ -257,7 +257,7 @@ if (doctor0) {
 } else {
   // The tree the report was asked from: in a project with several, doctor checks the harness the person used.
   const own = ownTree(trees, project, import.meta.dir);
-  const cmd = aidlcCommand(own);
+  const cmd = aidlcCommand(own, await importBunLaunchFlags(projectRoot, own?.dir));
   if (!cmd) {
     doctor.note = "AI-DLC command not found";
   } else {

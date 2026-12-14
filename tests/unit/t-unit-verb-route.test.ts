@@ -26,19 +26,20 @@ import {
   runOrchestrateNext,
   seedStateFile,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 // Each harness's projected tree and the invocation its directives name.
 const TREES: ReadonlyArray<{ harness: string; tools: string; invoke: string }> = [
-  { harness: "claude", tools: join("dist", "claude", ".claude", "tools"), invoke: "bun .claude/tools/aidlc.ts" },
-  { harness: "codex", tools: join("dist", "codex", ".codex", "tools"), invoke: "bun .codex/tools/aidlc.ts" },
-  { harness: "copilot", tools: join("dist", "copilot", ".aidlc", "tools"), invoke: "bun .aidlc/tools/aidlc.ts" },
-  { harness: "cursor", tools: join("dist", "cursor", ".cursor", "tools"), invoke: "bun .cursor/tools/aidlc.ts" },
-  { harness: "kiro", tools: join("dist", "kiro", ".kiro", "tools"), invoke: "bun .kiro/tools/aidlc.ts" },
-  { harness: "kiro-ide", tools: join("dist", "kiro-ide", ".kiro", "tools"), invoke: "bun .kiro/tools/aidlc.ts" },
-  { harness: "opencode", tools: join("dist", "opencode", ".aidlc", "tools"), invoke: "bun .aidlc/tools/aidlc.ts" },
+  { harness: "claude", tools: join("dist", "claude", ".claude", "tools"), invoke: withCopyLaunchOptions("bun .claude/tools/aidlc.ts") },
+  { harness: "codex", tools: join("dist", "codex", ".codex", "tools"), invoke: withCopyLaunchOptions("bun .codex/tools/aidlc.ts") },
+  { harness: "copilot", tools: join("dist", "copilot", ".aidlc", "tools"), invoke: withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts") },
+  { harness: "cursor", tools: join("dist", "cursor", ".cursor", "tools"), invoke: withCopyLaunchOptions("bun .cursor/tools/aidlc.ts") },
+  { harness: "kiro", tools: join("dist", "kiro", ".kiro", "tools"), invoke: withCopyLaunchOptions("bun .kiro/tools/aidlc.ts") },
+  { harness: "kiro-ide", tools: join("dist", "kiro-ide", ".kiro", "tools"), invoke: withCopyLaunchOptions("bun .kiro/tools/aidlc.ts") },
+  { harness: "opencode", tools: join("dist", "opencode", ".aidlc", "tools"), invoke: withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts") },
 ];
 const CLAUDE = TREES[0];
 
@@ -106,9 +107,9 @@ describe("a Unit command typed after /aidlc reaches that command", () => {
     // The gate's words travel in a request file the gate reads (t-words-travel-in-a-file).
     expectUnitCommandStep(
       nextFrom(kiroIde, ['unit gate alpha --decision approve --user-input "ship it"']),
-      `${kiroIde.invoke} unit gate alpha --decision approve --request-file aidlc/.aidlc-request-text/gate-alpha.txt`,
+      `${kiroIde.invoke} unit gate alpha --decision approve --request-file aidlc/.aidlc-engine/request-text/gate-alpha.txt`,
     );
-    expect(readFileSync(join(projectWithWork(), "aidlc", ".aidlc-request-text", "gate-alpha.txt"), "utf-8")).toBe("ship it");
+    expect(readFileSync(join(projectWithWork(), "aidlc", ".aidlc-engine", "request-text", "gate-alpha.txt"), "utf-8")).toBe("ship it");
   });
 
   test("the entry word handed on as an argument is how they reached AI-DLC, not part of the command", () => {
@@ -205,8 +206,8 @@ describe("one list of Unit verbs", () => {
       const named = [...new Set([...grammar.usage.matchAll(/--([a-z][a-z-]*)/g)].map((match) => match[1]))];
       const switches = grammar.switches ?? [];
       expect(named.sort(), verb).toEqual([...grammar.options, ...switches].sort());
-      // A switch is shown with nothing after it to take, an option with its value.
-      for (const name of switches) expect(grammar.usage, `${verb} --${name}`).toMatch(new RegExp(`--${name}(?=$|[\\])]| --| \\[)`));
+      // A switch is shown with nothing after it to take (its alternative after a bar at most), an option with its value.
+      for (const name of switches) expect(grammar.usage, `${verb} --${name}`).toMatch(new RegExp(`--${name}(?=$|[\\])]| --| \\[| \\|)`));
       for (const name of grammar.options) expect(grammar.usage, `${verb} --${name}`).toMatch(new RegExp(`--${name} [^-\\[\\]|()]`));
     }
     expect(ROUTES.find((entry) => entry.id === "unit")?.all).toEqual(
@@ -223,7 +224,7 @@ describe("one list of Unit verbs", () => {
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
     const verbList = unknown.stderr.trim();
-    expect(verbList).toContain("Usage: bun .claude/tools/aidlc.ts unit <");
+    expect(verbList).toContain(`Usage: ${CLAUDE.invoke} unit <`);
     for (const verb of UNIT_VERBS.keys()) {
       const run = spawnSync(process.execPath, [tool, verb, "--project-dir", proj], {
         encoding: "utf-8",

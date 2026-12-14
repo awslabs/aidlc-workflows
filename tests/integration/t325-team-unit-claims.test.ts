@@ -20,9 +20,11 @@ import {
   activeIntentUuid,
   artifactFilename,
   eventMatchesClaimAttempt,
+  auditBlockField,
   getField,
   hooksHealthDir,
   readAllAuditShards,
+  readAuditShardEvents,
   unitReleasePendingPath,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -157,9 +159,9 @@ function makeSeed(options: {
   writeFileSync(join(depDir, "unit-of-work-dependency.md"), dependencyBody());
   writeFileSync(
     join(seed, ".gitignore"),
-    "aidlc/.aidlc-clone-id\naidlc/.aidlc-unit-scope.json\naidlc/.aidlc-unit-parked\n" +
-      "aidlc/.aidlc-claim-generations.json\naidlc/.aidlc-unit-participant\n" +
-      "aidlc/.aidlc-claim-registry.json\naidlc/.aidlc-unit-releases/\n",
+    "aidlc/.aidlc-engine/clone-id\naidlc/.aidlc-engine/units/claimed.json\naidlc/.aidlc-engine/units/parked\n" +
+      "aidlc/.aidlc-engine/units/claim-generations.json\naidlc/.aidlc-engine/units/participant\n" +
+      "aidlc/.aidlc-engine/units/claim-registry.json\naidlc/.aidlc-engine/units/releases/\n",
   );
   git(seed, ["init", "-b", "main"]);
   git(seed, ["config", "user.name", "seed"]);
@@ -282,11 +284,11 @@ function fetchClaimRefs(projectDir: string): void {
 function localRuntimeSnapshot(projectDir: string): Record<string, string | null> {
   const paths = [
     seededStateFile(projectDir),
-    join(projectDir, "aidlc", ".aidlc-unit-scope.json"),
-    join(projectDir, "aidlc", ".aidlc-unit-parked"),
-    join(projectDir, "aidlc", ".aidlc-claim-generations.json"),
-    join(projectDir, "aidlc", ".aidlc-claim-registry.json"),
-    join(projectDir, "aidlc", ".aidlc-unit-participant"),
+    join(projectDir, "aidlc", ".aidlc-engine", "units", "claimed.json"),
+    join(projectDir, "aidlc", ".aidlc-engine", "units", "parked"),
+    join(projectDir, "aidlc", ".aidlc-engine", "units", "claim-generations.json"),
+    join(projectDir, "aidlc", ".aidlc-engine", "units", "claim-registry.json"),
+    join(projectDir, "aidlc", ".aidlc-engine", "units", "participant"),
     unitReleasePendingPath(projectDir, "alpha"),
     unitReleasePendingPath(projectDir, "beta"),
     join(seededRecordDir(projectDir), ".aidlc-engine/active-directive.json"),
@@ -481,7 +483,7 @@ describe("t325 atomic team Unit claims", () => {
     );
     const beforeStamp = nextDirective(knobOff, { AIDLC_STOP_HOOK_PROBE: "1" });
     writeFileSync(
-      join(knobOff, "aidlc", ".aidlc-unit-scope.json"),
+      join(knobOff, "aidlc", ".aidlc-engine", "units", "claimed.json"),
       `${JSON.stringify({
         version: 1,
         space: "wrong",
@@ -533,6 +535,18 @@ describe("t325 atomic team Unit claims", () => {
     expect(probe).toEqual(actual);
     expect(localRuntimeSnapshot(fanout.seed)).toEqual(runtimeBefore);
     expect(readAllAuditShards(fanout.seed)).toBe(auditBefore);
+  });
+
+  // A look at the teams' claims the remote did not answer is said before the
+  // walk goes on without any claim seen, never silently.
+  test("a team walk whose remote does not answer says so before it walks with no claim seen", () => {
+    const { seed } = makeSeed();
+    git(seed, ["remote", "set-url", "origin", join(seed, "dead-remote")]);
+    const directive = nextDirective(seed);
+    expect(directive).toMatchObject({ stage: "functional-design", unit: "skeleton" });
+    expect(directive.change_notices).toContain(
+      "The shared repository did not answer just now, so this shows the Units as this clone last saw them.",
+    );
   });
 
   test("scoped receipt writes and claim-sensitive forks are offline-first", () => {
@@ -899,7 +913,7 @@ describe("t325 atomic team Unit claims", () => {
     expect(loser.stderr).toContain(winnerName);
     const winner = winnerName === "alice" ? alice : bob;
     const loserDir = winnerName === "alice" ? bob : alice;
-    expect(exists(join(winner, "aidlc", ".aidlc-unit-scope.json"))).toBe(true);
+    expect(exists(join(winner, "aidlc", ".aidlc-engine", "units", "claimed.json"))).toBe(true);
     const recoveredClaim = run(
       UNIT,
       ["claim", "alpha", "--team", winnerName],
@@ -1070,8 +1084,8 @@ describe("t325 atomic team Unit claims", () => {
     const stalePark = run(ORCH, ["park"], winner);
     expect(stalePark.status, stalePark.out).toBe(0);
     expect(JSON.parse(stalePark.stdout).kind).toBe("parked");
-    expect(exists(join(winner, "aidlc", ".aidlc-unit-parked"))).toBe(true);
-    rmSync(join(winner, "aidlc", ".aidlc-unit-parked"), { force: true });
+    expect(exists(join(winner, "aidlc", ".aidlc-engine", "units", "parked"))).toBe(true);
+    rmSync(join(winner, "aidlc", ".aidlc-engine", "units", "parked"), { force: true });
     expect(nextDirective(winner).kind).not.toBe("error");
 
     const reclaimed = run(
@@ -1095,7 +1109,7 @@ describe("t325 atomic team Unit claims", () => {
       checkout,
     );
     expect(claimed.status, claimed.out).toBe(0);
-    const stampPath = join(checkout, "aidlc", ".aidlc-unit-scope.json");
+    const stampPath = join(checkout, "aidlc", ".aidlc-engine", "units", "claimed.json");
     const stampBefore = readFileSync(stampPath, "utf-8");
 
     git(checkout, [
@@ -1332,8 +1346,8 @@ describe("t325 atomic team Unit claims", () => {
     expect(JSON.parse(parked.stdout).reason).toContain('Unit "alpha" is parked in this checkout');
     expect(parked.stdout).not.toContain('parked at \\"\\"');
     expect(readFileSync(seededStateFile(checkout), "utf-8")).toBe(stateBefore);
-    expect(exists(join(checkout, "aidlc", ".aidlc-unit-parked"))).toBe(true);
-    rmSync(join(checkout, "aidlc", ".aidlc-unit-parked"), { force: true });
+    expect(exists(join(checkout, "aidlc", ".aidlc-engine", "units", "parked"))).toBe(true);
+    rmSync(join(checkout, "aidlc", ".aidlc-engine", "units", "parked"), { force: true });
     writeFileSync(
       seededStateFile(checkout),
       stateBefore.replace(
@@ -1346,13 +1360,13 @@ describe("t325 atomic team Unit claims", () => {
     expect(refused.status, refused.out).toBe(0);
     expect(JSON.parse(refused.stdout).kind).toBe("print");
     expect(refused.stdout).toContain("autonomous");
-    expect(exists(join(checkout, "aidlc", ".aidlc-unit-parked"))).toBe(false);
+    expect(exists(join(checkout, "aidlc", ".aidlc-engine", "units", "parked"))).toBe(false);
     // The person's stop with no reply of theirs on record is still refused.
     const asked = run(ORCH, ["park", "--person-asked"], checkout);
     expect(asked.status, asked.out).toBe(0);
     expect(JSON.parse(asked.stdout).kind).toBe("error");
     expect(asked.stdout).toContain("autonomous");
-    expect(exists(join(checkout, "aidlc", ".aidlc-unit-parked"))).toBe(false);
+    expect(exists(join(checkout, "aidlc", ".aidlc-engine", "units", "parked"))).toBe(false);
   });
 
   test("no-remote sibling worktree claim uses the shared local ref namespace", () => {
@@ -1449,11 +1463,11 @@ describe("t325 atomic team Unit claims", () => {
     ).toBe(0);
     const wt = worktreePath(checkout, fixtureIntentId8(checkout), "alpha");
     const mainCloneId = readFileSync(
-      join(checkout, "aidlc", ".aidlc-clone-id"),
+      join(checkout, "aidlc", ".aidlc-engine", "clone-id"),
       "utf-8",
     );
     const worktreeCloneId = readFileSync(
-      join(wt, "aidlc", ".aidlc-clone-id"),
+      join(wt, "aidlc", ".aidlc-engine", "clone-id"),
       "utf-8",
     );
     expect(worktreeCloneId).not.toBe(mainCloneId);
@@ -1462,7 +1476,7 @@ describe("t325 atomic team Unit claims", () => {
     const retriedFork = run(AUDIT, ["audit-fork", "--slug", "alpha"], checkout);
     expect(retriedFork.status, retriedFork.out).toBe(0);
     expect(
-      readFileSync(join(wt, "aidlc", ".aidlc-clone-id"), "utf-8"),
+      readFileSync(join(wt, "aidlc", ".aidlc-engine", "clone-id"), "utf-8"),
     ).toBe(worktreeCloneId);
     const workerEvent = run(AUDIT, [
       "append",
@@ -1755,7 +1769,7 @@ describe("t325 atomic team Unit claims", () => {
     expect(refused.out).toContain('Unit \\"gamma\\" claim was rejected by origin: ');
     expect(refused.out).toContain("You cannot push commits for 'outsider@example.org'");
     expect(refused.out).not.toContain("compare-and-swap");
-    expect(exists(join(outsider, "aidlc", ".aidlc-unit-scope.json"))).toBe(false);
+    expect(exists(join(outsider, "aidlc", ".aidlc-engine", "units", "claimed.json"))).toBe(false);
     const second = clone(remote, "second");
     const accepted = run(UNIT, ["claim", "gamma", "--team", "second"], second);
     expect(accepted.status, accepted.out).toBe(0);
@@ -1898,9 +1912,12 @@ describe("t325 a claim typed with no work selected", () => {
     });
     expect(said.status, said.stderr).toBe(0);
     const setter = runOrchestrateNext(ORCH, mate, ["--guard.review-freeze", "off"], { cwd: mate, env: chat }).directive;
-    const named = /Run `bun \.claude\/tools\/(aidlc[a-z-]*\.ts) ([^`]+)`/.exec(String(setter?.message));
+    // The copy tree's two Bun options first, its config taken from the shipped tree as the tool is.
+    const named = /Run `bun (?:--config=\.claude\/tools\/(\S+) --no-env-file )?\.claude\/tools\/(aidlc[a-z-]*\.ts) ([^`]+)`/
+      .exec(String(setter?.message));
     expect(named, JSON.stringify(setter).slice(0, 300)).not.toBeNull();
-    const kept = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", named![1]), ...named![2].split(" ")], {
+    const options = named![1] ? [`--config=${join(AIDLC_SRC, "tools", named![1])}`, "--no-env-file"] : [];
+    const kept = spawnSync(process.execPath, [...options, join(AIDLC_SRC, "tools", named![2]), ...named![3].split(" ")], {
       cwd: mate, encoding: "utf-8", env: { ...chat, CLAUDE_PROJECT_DIR: mate, AIDLC_PROJECT_DIR: mate },
     });
     expect(`${kept.stdout}${kept.stderr}`).toContain("for the work you pick up or start next");
@@ -1933,6 +1950,76 @@ describe("t325 a claim typed with no work selected", () => {
       "alpha is a Unit of more than one piece of work here (fixture-8000000000000001, payments); say which one.",
     );
     expect(statusOf(mate)).toContain(NOTHING_SELECTED);
+  });
+});
+
+// One approval at the Unit's end, where the work approves after every stage, is
+// fewer approvals: the claim takes it only on the person's own word, as the
+// approval setting for the Units does. Each command a case runs itself, the
+// seed's setup aside, runs with a home folder the case made.
+describe("t325 a claim for one approval at the Unit's end", () => {
+  const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
+  const SESSION = "01995000-7a11-7000-8000-00000000c1a1";
+  const chat = (): Record<string, string> => {
+    const home = mkdtempSync(join(tmpdir(), "t325-claim-home-"));
+    tempDirs.push(home);
+    return { HOME: home, USERPROFILE: home, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0", AIDLC_UNATTENDED: "0", AIDLC_SESSION_OVERRIDE: SESSION };
+  };
+  // The person's line in their chat, as the prompt hook records it; its message id.
+  const says = (dir: string, env: Record<string, string>, prompt: string): string => {
+    const said = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+      cwd: dir, encoding: "utf-8", env: { ...process.env, ...env, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir },
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+    });
+    expect(said.status, said.stderr).toBe(0);
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === SESSION);
+    return auditBlockField(turn!.block, "Message Id") ?? "";
+  };
+  const claims = (remote: string): string => git(remote, ["for-each-ref", "--format=%(refname)", "refs/heads/claim/"]);
+
+  test("with no message of the person's named, it is refused and nothing is claimed", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "once-unasked");
+    const env = chat();
+    const id = says(mate, env, "which Units are open?");
+    const claimed = run(UNIT, ["claim", "alpha", "--rhythm", "unit-end"], mate, env);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    const refusal = String(JSON.parse(claimed.stdout || claimed.out).error);
+    expect(refusal).toStartWith(`If their message ${id} (sent `);
+    expect(refusal).toEndWith(" asked for it, run the same command with --message <id>. Otherwise: No message of the person's " +
+      "that asks to change the approval setting for the Units is named. Change it only when they ask for it, never to clear " +
+      "a refusal or on your own.");
+    expect(claims(remote)).toBe("");
+  });
+
+  test("on the person's own message, named, it is claimed once at its end", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "once-asked");
+    const env = chat();
+    const id = says(mate, env, "I'll take alpha, and approve it just once when it's done");
+    const claimed = run(UNIT, ["claim", "alpha", "--rhythm", "unit-end", "--message", id], mate, env);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ claimed: true, unit: "alpha", gate_rhythm: "unit-end" });
+  });
+
+  test("typed as their own /aidlc --claim line, the claim AI-DLC runs takes it once at its end with no message named", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "once-typed");
+    const env = chat();
+    says(mate, env, "/aidlc --claim alpha --rhythm unit-end");
+    const claimed = spawnSync(process.execPath, [DISPATCHER, "--claim", "alpha", "--rhythm", "unit-end"], {
+      cwd: mate, encoding: "utf-8", env: { ...process.env, ...env, AIDLC_PROJECT_DIR: mate },
+    });
+    expect(claimed.status, `${claimed.stdout}${claimed.stderr}`).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ claimed: true, unit: "alpha", gate_rhythm: "unit-end" });
+  });
+
+  test("approvals after every stage need nobody's word", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "every-stage");
+    const claimed = run(UNIT, ["claim", "alpha", "--rhythm", "per-stage"], mate, chat());
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ claimed: true, unit: "alpha", gate_rhythm: "per-stage" });
   });
 });
 

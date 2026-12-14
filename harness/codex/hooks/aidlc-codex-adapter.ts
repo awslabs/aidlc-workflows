@@ -86,6 +86,7 @@ import {
   stateFilePath,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { bunLaunchFlags } from "../tools/aidlc-runtime-paths.ts";
 import { patchTargets } from "./review-freeze-command.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -333,7 +334,7 @@ const projectEnv = { ...process.env, ...projectPins };
 // is that the agent has spoken in between, so on that seam the key also
 // carries the number of assistant messages in the Codex rollout.
 // The cache lives in the project's own gitignored scratch folder
-// (aidlc/.aidlc-sessions/codex-dedupe), never in the OS temp folder, and every
+// (aidlc/.aidlc-engine/sessions/codex-dedupe), never in the OS temp folder, and every
 // delivery that uses it prunes it: a slot is kept for 5 minutes at most (the
 // duplicate waits 2 seconds; the bound outlasts any hook's run) and at most 64
 // slots stay, so a long session never piles up folders. Failure anywhere fails
@@ -491,11 +492,11 @@ function runCore(hookFile: string, input: string): { stdout: string; code: numbe
     : authorityToken
       ? [
           process.execPath,
-          join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+          ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
           "--internal-aidlc-record-human-turn",
           join(HOOKS_DIR, hookFile),
         ]
-      : [process.execPath, join(HOOKS_DIR, hookFile)];
+      : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
   const r = Bun.spawnSync(command, {
     stdin: Buffer.from(input, "utf-8"),
     stdout: "pipe",
@@ -524,11 +525,11 @@ function runCoreWithStderr(
     : authorityToken
       ? [
           process.execPath,
-          join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+          ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
           "--internal-aidlc-record-human-turn",
           join(HOOKS_DIR, hookFile),
         ]
-      : [process.execPath, join(HOOKS_DIR, hookFile)];
+      : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
   const r = Bun.spawnSync(command, {
     stdin: Buffer.from(input, "utf-8"),
     stdout: "pipe",

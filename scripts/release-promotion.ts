@@ -146,7 +146,7 @@ type Entry = { compatibility: string; summary: string; affected: string | null; 
 // of ### Script compatibility: prepare reserves the version before it prints
 // the page, so that one is refused first. Version 1 records never come here.
 function parseEntry(notes: string): Entry {
-  const body = validateNotes(notes);
+  const body = entryShape(notes);
   const newline = body.indexOf("\n");
   const blocks = body.slice(newline + 1).trim().split(/\n{2,}/);
   const first = blocks.findIndex((block) => /^([-*] |### )/m.test(block));
@@ -174,7 +174,9 @@ function parseEntry(notes: string): Entry {
   return { compatibility: body.slice("Compatibility: ".length, newline), summary, affected, steps, highlights };
 }
 
-export function validateNotes(notes: string): string {
+// The entry's shape. A promotion already recorded is read with this alone: its
+// tag cannot change, so verify, notes and sync still run for it.
+function entryShape(notes: string): string {
   const body = notes.replaceAll("\r\n", "\n").trim();
   const controlCharacter = [...body].some((char) => char.charCodeAt(0) < 32 && char !== "\n" && char !== "\t");
   if (!/^Compatibility: (refresh only|refresh plus a step|breaking for scripts)\r?\n/.test(body) ||
@@ -189,6 +191,46 @@ export function validateNotes(notes: string): string {
     throw new Error("CHANGELOG notes must not contain repository URLs; publication adds the preview link");
   }
   return body;
+}
+
+// The tags GitHub keeps when it draws Markdown: the element allowlist of its
+// html-pipeline sanitizer, plus picture and source, which its docs give for an
+// image that follows light or dark mode. It leaves any other tag off the page.
+const GITHUB_TAGS = new Set(("h1 h2 h3 h4 h5 h6 h7 h8 br b i strong em a pre code img tt div ins del sup sub p ol ul " +
+  "table thead tbody tfoot blockquote dl dt dd kbd q samp var hr ruby rt rp li tr td th s strike summary details caption " +
+  "figure figcaption abbr bdo cite dfn mark small span time wbr picture source").split(" "));
+
+// Bun's renderer escapes every < of text and code and passes a raw tag through
+// as written, so each element HTMLRewriter finds is Markdown's own or a tag the
+// author typed. Like GitHub it shows the tags of GFM's tag filter (<title>,
+// <script> and the rest) as text, and it draws no task-list checkbox, which
+// GitHub draws itself.
+function droppedTags(markdown: string): string[] {
+  const tags = new Set<string>();
+  new HTMLRewriter()
+    .on("*", { element: (element) => { if (!GITHUB_TAGS.has(element.tagName)) tags.add(`<${element.tagName}>`); } })
+    .transform(Bun.markdown.html(markdown, { tagFilter: true, tasklists: false }));
+  return [...tags];
+}
+
+// The notes a promotion is asked to publish, which page and prepare check
+// before any version is reserved. The whole notes decide, so a placeholder in
+// a code block passes; each line is rendered alone only to say where one is.
+export function validateNotes(notes: string): string {
+  const body = entryShape(notes);
+  const tags = droppedTags(body);
+  if (!tags.length) return body;
+  // Number the lines as in the notes given, before leading blank lines are trimmed.
+  const given = notes.replaceAll("\r\n", "\n");
+  const first = given.slice(0, given.search(/\S/)).split("\n").length;
+  const lines = body.split("\n").flatMap((line, index) => {
+    const held = droppedTags(line);
+    const text = (BULLET.test(line) ? line.slice(2) : line).slice(0, 80);
+    return held.length ? [`line ${first + index}: "${text}" holds ${held.join(", ")}`] : [];
+  });
+  throw new Error("notes: GitHub reads a word in angle brackets as an HTML tag and leaves out the ones it does not allow, " +
+    `so readers would not see ${tags.join(", ")}. Put each one in backticks, as \`${tags[0]}\`` +
+    (lines.length ? `:\n${lines.join("\n")}` : "."));
 }
 
 export function metadataFiles(
@@ -208,7 +250,7 @@ export function metadataFiles(
   const changelog = source["CHANGELOG.md"];
   const heading = /^## \[/m.exec(changelog);
   if (!heading || changelog.includes(`## [${version}]`)) throw new Error("CHANGELOG needs an existing release and no duplicate target version");
-  const entry = `## [${version}] - ${date}\n\n${validateNotes(notes)}\n\n`;
+  const entry = `## [${version}] - ${date}\n\n${entryShape(notes)}\n\n`;
   return {
     "core/tools/aidlc-version.ts": old.replace(versions[0][0], `export const AIDLC_VERSION = "${version}";`),
     "README.md": source["README.md"].replace(badge, `$1${version}$2`),
@@ -269,7 +311,7 @@ export function readPromotion(ref: string, run: Command = command): Promotion {
     !STABLE_VERSION.test(p.version) || !Array.isArray(p.warnings) ||
     p.warnings.some((warning) => typeof warning !== "string")) throw invalid;
   repositoryName(p.repository);
-  validateNotes(p.notes);
+  entryShape(p.notes);
   if (p.schemaVersion === 1) return p;
   if (p.previous !== null && !(typeof p.previous === "string" && STABLE_VERSION.test(p.previous) &&
     compareVersions(p.previous, p.version) < 0)) throw invalid;
@@ -386,6 +428,23 @@ export function publicationStatus(version: string, repository: string, run: Comm
   return published;
 }
 
+// What a person runs to upgrade. From 2.12 `aidlc update` is all: each
+// project catches up the next time it is opened. An earlier release, promoted
+// later, keeps the words it shipped with.
+function upgradeBlocks(version: string): string[] {
+  const [major, minor] = version.split(".").map(Number);
+  if (major > 2 || (major === 2 && minor >= 12)) {
+    return [
+      "```bash\naidlc update\n```",
+      "Each project catches up the next time you open it; open work carries on. `aidlc doctor` in a project shows whether it is on this release.",
+    ];
+  }
+  return [
+    "```bash\naidlc update\ncd /path/to/project\naidlc config --yes\naidlc doctor\n```",
+    "Open work carries on through the refresh. When a project contains multiple harnesses, run `aidlc config --harness <name> --yes` for each harness you want to refresh.",
+  ];
+}
+
 // The stable page, the only one the release publishes. The preview's test
 // warnings and its failure report stay on the preview's page, which the
 // Promoted line opens; the promotion record keeps the warning lines.
@@ -400,8 +459,7 @@ export function promotionNotes(p: Promotion): string {
     ...(entry.summary ? [entry.summary] : []),
     `**Compatibility:** ${entry.compatibility}.${entry.affected ? ` ${entry.affected}` : ""}`,
     "## Upgrade",
-    "```bash\naidlc update\ncd /path/to/project\naidlc config --yes\naidlc doctor\n```",
-    "Open work carries on through the refresh. When a project contains multiple harnesses, run `aidlc config --harness <name> --yes` for each harness you want to refresh.",
+    ...upgradeBlocks(p.version),
     ...entry.steps,
     // Copy installs use their own Bun; 1.4.4 includes the CVE-2026-111497 fix.
     // The guide link opens main: the guide inside the release tag is the preview's.

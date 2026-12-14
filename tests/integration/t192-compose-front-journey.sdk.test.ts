@@ -22,13 +22,12 @@
 //              effect) and the four approved settings in the loader's words.
 //
 // Assertions stay at the JOURNEY level (disk + tool results), tolerant of
-// conversational variance - NEVER on assistantText. If the live composer
-// instead MATCHES a stock scope for this task (allowed by the persona: prefer
-// stock), the Plan line is missing and the case fails - so the task is chosen
-// to be genuinely cross-cutting (no stock grid fits: it needs operation stages
-// but skips ideation), and the prompt nudges "compose a custom plan". A
-// composer that still routes to stock fails loudly - a signal to tighten the
-// prompt, never a false green.
+// conversational variance - NEVER on assistantText. The composer matches a
+// stock scope when its final grid is within two stages of that scope's grid
+// at a compatible depth, and a matched plan has no Plan line and no save
+// option, so the task keeps every stock grid at least five stages away (see
+// TASK). A stock match here means the composer reversed three or more of the
+// stages the task settles: a real failure, never a flake.
 //
 // It SPENDS TOKENS - driveAidlc drives the real /aidlc on Opus/Bedrock. Gated
 // on claude-CLI presence (driveAidlc marks it SDK-dependent).
@@ -58,12 +57,17 @@ const TEST_TIMEOUT_MS = liveCaseTimeoutMs(LIVE_WORK_TIMEOUT_MS);
 
 const INIT_STATE_SUMMARY = "State initialized:";
 
-// A task built to NOT fit any stock grid: it needs deployment/observability
-// (operation stages) against an existing system but no ideation and no new
-// product surface - none of the 11 stock scopes covers that shape. The prompt
-// explicitly asks for a custom plan so a stock match is a live failure signal.
+// A task no stock grid comes near. Its words and the composer's own rules for
+// a new project settle 16 of the 30 stages after initialization: market
+// research, feasibility, approval handoff, code generation, build and test,
+// the deployment pipeline and its execution, observability, incident response,
+// performance validation and feedback optimization run; team formation, both
+// mockup stages, user stories and delivery planning do not (one small team,
+// no screens, one small service). However the composer sets the other 14,
+// every stock grid differs on at least five of those 16, and a match needs two
+// or fewer differences.
 const TASK =
-  "harden the deployment pipeline and add observability for our existing service - no new features, compose a custom plan for exactly this";
+  "build a new small text-message service, with no app or web pages, that warns the fruit growers in our valley of frost each evening; we are a team of three. First research whether growers would pay for it and check that the weather data we need exists at a price we can pay, then build it with tests, deploy it, add monitoring and an on-call runbook, load-test it so every warning goes out within five minutes, and plan how we tune it from the first month of real use";
 
 // Approve every gate: the composer block pins the gate options to lead with
 // Approve; any other menu (e.g. the offer confirm) also takes the fallback.

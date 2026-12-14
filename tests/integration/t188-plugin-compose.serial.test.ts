@@ -54,6 +54,7 @@ import {
   pluginRootIn,
 } from "../harness/plugin-kit.ts";
 import { writeWindowsBunLauncher } from "../harness/windows-native-executable.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "../../core/tools/aidlc-runtime-budget.ts";
 import { readPluginTargets } from "../../core/tools/aidlc-plugin-emit.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
@@ -73,7 +74,7 @@ const CODEX_DIST = join(REPO_ROOT, "dist", "codex", ".codex");
 const CURSOR_DIST = join(REPO_ROOT, "dist", "cursor");
 const CURSOR_INSTALLER_SOURCE = join(REPO_ROOT, "harness", "cursor", "install.ts");
 const STAGE_TABLE_BEGIN =
-  "<!-- BEGIN: compiled stage graph via `bun .claude/tools/aidlc.ts engine gen stage-table` - do NOT hand-edit -->";
+  `<!-- BEGIN: compiled stage graph via \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine gen stage-table")}\` - do NOT hand-edit -->`;
 const STAGE_TABLE_END = "<!-- END: compiled stage graph -->";
 
 function fileInventory(root: string, relative = ""): string[] {
@@ -406,7 +407,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
           expect(hook?.timeout).toBe(1800);
           const command = hook?.action?.command ?? "";
           expect(command).toBe(
-            `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-${PLUGIN} || bun ./.kiro/aidlc-plugins/aidlc-${PLUGIN}/hooks/aidlc-plugin-compose.ts .kiro kiro-ide`,
+            `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-${PLUGIN} || (cd ".kiro/aidlc-plugins/aidlc-${PLUGIN}" && bun ./hooks/aidlc-plugin-compose.ts .kiro kiro-ide)`,
           );
           expect(command).not.toContain("sh -c");
           expect(existsSync(join(root, "hooks", "aidlc-plugin-compose.ts"))).toBe(true);
@@ -541,14 +542,20 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
         readFileSync(join(kiroProject, ".kiro", "hooks", `aidlc-${plugin}-compose.json`), "utf-8"),
       ) as { hooks?: Array<{ action?: { command?: string } }> };
       const command = registration.hooks?.[0]?.action?.command ?? "";
-      const [runtime, script, ...args] = (command.split(" || ")[1] ?? "").split(" ");
-      expect(runtime, plugin).toBe("bun");
-      const compose = spawnSync(BUN, [script, ...args], {
-        cwd: kiroProject,
-        encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
-        env,
-      });
+      // Where aidlc is missing, the Bun launcher, started from the plugin's own folder, through the shell Kiro
+      // runs a hook in.
+      const launcher = command.split(" || ")[1] ?? "";
+      expect(launcher, plugin).toStartWith('(cd ".kiro/aidlc-plugins/');
+      const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+      const shellEnv = { ...env, [pathKey]: dirname(BUN) };
+      const compose = process.platform === "win32"
+        ? spawnSync(launcher, {
+          cwd: kiroProject, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe",
+          timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS), env: shellEnv,
+        })
+        : spawnSync("/bin/sh", ["-c", launcher], {
+          cwd: kiroProject, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS), env: shellEnv,
+        });
       expect(compose.status, `${plugin}: ${compose.stderr}`).toBe(0);
     }
 
@@ -823,7 +830,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
 
     // In a non-default space the composed persona reinstalls with its
     // fragment instead of colliding. A space switch leaves the persona as it
-    // is: it reads the method from the fixed aidlc/active-memory/ copy.
+    // is: it reads the method from the fixed aidlc/.aidlc-engine/active-memory/ copy.
     const utilityEnv = { ...process.env, AIDLC_PROJECT_DIR: cursorProject, AIDLC_HARNESS_DIR: ".cursor", AIDLC_HARNESS_NAME: "cursor" };
     const utility = join(cursorProject, ".cursor", "tools", "aidlc-utility.ts");
     const composedPersona = join(cursorProject, ".cursor", "agents", "aidlc-quality-agent.md");
@@ -833,7 +840,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
       expect(step.status, step.stderr).toBe(0);
     }
     expect(readFileSync(composedPersona, "utf-8")).toBe(personaBeforeSwitch);
-    expect(personaBeforeSwitch).toContain("aidlc/active-memory/");
+    expect(personaBeforeSwitch).toContain("aidlc/.aidlc-engine/active-memory/");
     const spaceReinstall = spawnSync(
       BUN,
       [join(upgradedDist, "install.ts"), cursorProject],
@@ -841,7 +848,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     );
     expect(spaceReinstall.status, spaceReinstall.stderr).toBe(0);
     const personaAfter = readFileSync(composedPersona, "utf-8");
-    expect(personaAfter).toContain("aidlc/active-memory/");
+    expect(personaAfter).toContain("aidlc/.aidlc-engine/active-memory/");
     expect(personaAfter).not.toContain("aidlc/spaces/engineering/memory/");
     expect(personaAfter).toContain("<!-- plugin:test-pro:after-preflight:90:");
   });
@@ -992,11 +999,13 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(invocation.argv).toEqual(["engine", "plugin", "sync"]);
     expect(invocation.status).toBe(0);
     expect(invocation.signal).toBeNull();
-    // test-pro ships rules, so the sync says once where they went.
+    // test-pro ships rules and a template, so the sync says once where each went.
     expect(invocation.stdout).toBe(
       "plugin sync complete: 1 plugin(s)\n" +
         "test-pro's rules are in team.md (and phases/inception.md), in a section of their own at the end. " +
-        "To keep them in org.md or project.md instead: /aidlc plugin select --rules-level test-pro=org\n",
+        "To keep them in org.md or project.md instead: /aidlc plugin select --rules-level test-pro=org\n" +
+        "test-pro's templates are in each space's memory/templates: test-pro-integration-test-plan.md. " +
+        "The required-sections sensor checks their ## headings at the gate; a file of your own at the same path is kept as yours (the plugin owns only the unedited copies it placed).\n",
     );
     expect(invocation.stderr).toBe("");
     expect(invocation.error).toBeNull();
@@ -1200,7 +1209,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(body).not.toMatch(/^disallowedTools:/m);
     expect(body).not.toMatch(/^model: sonnet$/m);
     expect(body).not.toContain(".aidlc/rules/");
-    expect(body).toContain("aidlc/active-memory/");
+    expect(body).toContain("aidlc/.aidlc-engine/active-memory/");
   });
 
   test("Copilot compose and selection use .github agent and skill surfaces", () => {
@@ -1231,7 +1240,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     const body = readFileSync(native, "utf-8");
     expect(body).toMatch(/^tools: \["read", "edit", "search", "execute", "web", "todo"\]$/m);
     expect(body).not.toMatch(/^(model|tier|effort|disallowedTools):/m);
-    expect(body).toContain("aidlc/active-memory/");
+    expect(body).toContain("aidlc/.aidlc-engine/active-memory/");
 
     const unsafePlugin = join(tmp, "plugin", "copilot-missing-disallowed-tools");
     cpSync(pluginCopilot, unsafePlugin, { recursive: true });
@@ -1281,7 +1290,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   test("composed plugin stages project {{INVOKE}} for the copy channel", () => {
     const body = stageBody(project, "construction", "test-pro-integration");
     expect(body).not.toContain("{{INVOKE}}");
-    expect(body).toContain("bun .claude/tools/aidlc.ts engine orchestrate report");
+    expect(body).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate report"));
   });
 
   test("composed plugin stages project {{INVOKE}} for the native channel without bun", () => {

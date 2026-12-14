@@ -3,7 +3,7 @@ slug: intent-capture
 name: Intent Capture & Framing
 phase: ideation
 execution: ALWAYS
-condition: First stage of every workflow — establishes the initiative's foundation
+condition: First stage of every scope that runs Ideation — establishes the initiative's foundation
 lead_agent: aidlc-product-agent
 support_agents:
   - aidlc-architect-agent
@@ -194,8 +194,7 @@ Create `<record>/ideation/intent-capture/stakeholder-map.md` containing:
 
 Every stakeholder and communication row carries its source tag in a `Source`
 column. Never invent a stakeholder role, interest, authority, or communication
-requirement. For required but unresolved fields, write
-`Unknown (open question) [assumption]`; omit optional fields.
+requirement.
 
 ### Step 5: Resolve Assumptions
 

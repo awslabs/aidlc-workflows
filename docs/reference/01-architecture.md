@@ -521,7 +521,7 @@ it to PowerShell on the same kinds of answer (`--kiro-terminal powershell`) and
 keeps it in the `kiro-ide-terminal` marker. In that terminal (TERM_PROGRAM=kiro
 and the shell the chat's hook recorded) each tool entry also runs the tool as a
 child behind an `AI-DLC reply:` pointer line and keeps the reply under
-`aidlc/.aidlc-sessions/replies/` (the agent goes on from that file when the
+`aidlc/.aidlc-engine/sessions/replies/` (the agent goes on from that file when the
 result stops at the pointer or is cut off after it), and rejoins the
 single-quote pair cmd.exe left on the arguments, since the engine writes its
 reply straight to fd 1 and Kiro reads the terminal one second after sending the
@@ -753,7 +753,7 @@ dist/claude/.claude/
 |   +-- aidlc-write-audit-log.ts
 |   +-- review-freeze-command.ts, runtime-integrity.ts   # helpers the hooks import
 +-- rules/
-|   +-- aidlc.md                  # @-import stub -> ../../aidlc/active-memory/ (the engine's git-ignored copy of the active space's memory)
+|   +-- aidlc.md                  # @-import stub -> ../../aidlc/.aidlc-engine/active-memory/ (the engine's git-ignored copy of the active space's memory)
 +-- agents/
 |   +-- aidlc-product-agent.md
 |   +-- aidlc-design-agent.md
@@ -916,7 +916,7 @@ binding then precede the two shared per-user cursors:
   cursor > "default"`
   (`DEFAULT_SPACE` and the resolver `activeSpace()` in
   `core/tools/aidlc-locks.ts`). `listSpaces()` always reports `default` even
-  with nothing on disk (`core/tools/aidlc-lib.ts`).
+  with nothing on disk (`core/tools/aidlc-record-core.ts`).
 - **Intent** - precedence `explicit arg > session binding >
   aidlc/spaces/<space>/intents/active-intent cursor (if it names a real record
   holding aidlc-state.md) > lone-intent > null`. A `null` intent
@@ -964,14 +964,18 @@ Plan Approval refuses mutations, and the engine refuses with the file to repair
 (`.aidlc/worktree-meta.json`) or the parent checkout to work from.
 
 Session bindings live at
-`aidlc/.aidlc-sessions/<safe-session-id>.binding.json`. Spawned tools discover
+`aidlc/.aidlc-engine/sessions/<safe-session-id>.binding.json`. Spawned tools discover
 their session through the nearest live entry in
-`aidlc/.aidlc-sessions/pids/<pid>`. Both stores are gitignored and best-effort;
+`aidlc/.aidlc-engine/sessions/pids/<pid>`. Both stores are gitignored and best-effort;
 the cursors remain the write-through fallback. The engine passes its resolved
 identity to child tools through `AIDLC_SESSION_OVERRIDE`, which is also the
 headless automation seam when set on the harness process.
 
-SessionStart retires each visited PID's previous session with a record whose
+The entries have one writer, `writeSessionPidAncestry`: SessionStart calls it,
+and on Cursor and Copilot so does the hook before each of the agent's shell
+commands, for the chat that command belongs to, unless the nearest entry
+already names that chat (`writeChatUnlessNamed` in `aidlc-record-core.ts`), so a window with one chat gets no
+write there. Each write retires each visited PID's previous session with a record whose
 `sessionId` is null until its identity is verified. POSIX writes that barrier
 before lookup. Windows first checks the parent edge: a verified newer or
 equal-time parent is rejected without changing its PID record, including during
@@ -980,9 +984,9 @@ and stops; it does not publish an unverified session. A failed or timed-out
 refresh therefore
 cannot restore the previous session when process inspection recovers; explicit
 payload identity, environment identity, and the shared-cursor fallback still
-apply. A later successful SessionStart replaces the null record.
+apply. A later successful write replaces the null record.
 
-Beside an entry, `aidlc/.aidlc-sessions/pids/<pid>.release-check` records that a
+Beside an entry, `aidlc/.aidlc-engine/sessions/pids/<pid>.release-check` records that a
 pinned project's release passed its whole-release check in that session
 process for that chat (the release, the project's harness and the resolved
 executable). The pinned dispatch writes it after a full check and, while the
@@ -1006,14 +1010,16 @@ negative cache retain their existing behavior. Linux reads `/proc` for each hop;
 reads the whole process table (pid, parent, `lstart`) with one `ps` call per walk and
 every hop from it, and the recorded start times
 are the strings a per-pid lookup prints. One process reuses that table for up to a
-second (the negative cache's window); a SessionStart write clears it. The limit
+second (the negative cache's window); a write of the entries clears it. The limit
 is the same on every OS and only bounds a walk that cannot finish (a `ps` that
 never answers): a walk ends as soon as it has its answer, a few milliseconds on
 an idle machine, and on a busy one it finishes instead of losing the chat.
 
 Multiple Kiro IDE chats
 and opencode sessions can still share one process; process ancestry cannot
-distinguish those conversations. AI-DLC's opencode plugin gives each shell
+distinguish those conversations. The chats of one Cursor or VS Code window share
+one too, and are told apart by the write above while one chat's agent runs
+commands at a time. AI-DLC's opencode plugin gives each shell
 command its chat as `AIDLC_SESSION_OVERRIDE` (opencode's `shell.env` hook), and
 forwards a file write's audit and sensors and the to-do list sync with the chat's
 session id. Spawned tools with unavailable or ambiguous
@@ -1025,7 +1031,7 @@ explicit selector, then the session binding, then the shared cursor as the
 final fallback. Helpers that receive a resolved `intent:null` retain its
 selected space when choosing the bare space root. Switching spaces with
 `/aidlc space <name>` also
-writes the switched space's `memory/` files into `aidlc/active-memory/`,
+writes the switched space's `memory/` files into `aidlc/.aidlc-engine/active-memory/`,
 the git-ignored copy every harness-native rule include reads (the Claude
 `@`-import stub described above, Kiro CLI resources, Cursor rules, opencode's
 `instructions` glob, and Copilot's `AGENTS.md` `@`-imports; Kiro IDE's steering
@@ -1038,20 +1044,140 @@ ambient method delivery can still race.
 
 **Committed vs gitignored.** `aidlc/` is checked in so a team shares its work.
 The split (`harness/claude/dot-gitignore`): the two cursors
-(`active-space`, `active-intent`), per-clone runtime (`.aidlc-clone-id`,
-`.aidlc-sessions/`), the engine's copy of the active space's method
-(`active-memory/`), and derived state (`runtime-graph.json`, `.aidlc-*` under a
+(`active-space`, `active-intent`), per-clone runtime in `aidlc/.aidlc-engine/`
+(its `clone-id`, `sessions/` and `units/`, and the engine's copy of the active
+space's method in `active-memory/`, kept out of git by the folder's own
+`.gitignore`), and derived state (`runtime-graph.json`, `.aidlc-*` under a
 record) are **gitignored**; the method (`memory/**`), knowledge (`knowledge/**`,
 `codekb/**`), the `intents.json` registry, each record's `aidlc-state.md`, the
 `audit/` shards, and artifacts are **committed**. Audit is committed as per-clone
 shards (`audit/<host>-<clone>.md`) precisely so git never has to merge concurrent
 appends — there is intentionally no `merge=union` attribute.
-Both name parts come from `.aidlc-clone-id` (the token, and the host recorded
+Both name parts come from `aidlc/.aidlc-engine/clone-id` (the token, and the host recorded
 when it was minted), so a clone keeps one shard when the machine's name changes
 or the folder is copied to another machine. Shard files that start with the same
 first row are copies of one file (a sync tool's conflict copy, a hand copy);
 readers read the rows they share once (`copiedAuditBlocks` in
 `core/tools/aidlc-record-core.ts`).
+
+## Who can write the shared records
+
+A team shares its work through git. What AI-DLC keeps about the work (the
+approvals, the settings, the list of repositories, the plugins that are on) is
+committed in the workspace's repository, under `aidlc/`, in the harness folder
+and at the workspace's root, and the plan and each Unit's claim (who took it,
+and the work they sent) are pushed as refs of their own. AI-DLC believes what
+it reads there: it checks what it reads for the right shape (a name is a plain
+name, and a path the plan gives for an input stays inside the piece of work's
+folder; a path in the repo list is not held to the workspace, since a team may
+keep a repository beside it or anywhere else on the computer) and, where it
+can, against the files it names,
+but never for who wrote it. It adds no signature of its own (the person's own
+git signing, where they set it up, applies to the commits it makes), and none
+of the checks below looks for one. So whoever can push to a shared repository
+can write the records it holds, and AI-DLC reads them as the team's: who may
+push is what protects them.
+
+The records the checks below read:
+
+| Record | Where it is | Written in a normal run by | Read and believed by |
+| --- | --- | --- | --- |
+| The plan | `refs/aidlc/plans/<id8>` in the plan's repository, or the branch `aidlc/plans/<id8>-<label>` | the lead's computer | AI-DLC when a teammate takes a Unit: it copies the plan's inputs (what the Unit is built from), the lead's approvals of them, the stages already done and the settings (among them Guard Policy, Plan Approval and the other ceremony switches, Depth, Test Strategy, Review Override); and AI-DLC each time it checks where a Unit stands: it reads from the plan what the lead decided about it (merged, signed off, done, turned down, an answer to a proposed change, a changed input) |
+| A Unit's claim | `refs/aidlc/claims/<id8>/<unit>` in the Unit's repository, or the branch `aidlc/claims/<id8>/<unit>`; the branch `claim/<id8>/<unit>` for work begun on the workspace's own repository before teams took Units their own way | the computer of whoever takes the Unit, when they take it and as their work goes on | the board (who holds the Unit) and the check that the Unit's work is merged (the pushed work the claim names) |
+| Audit shards | `aidlc/spaces/<space>/intents/<record>/audit/` and `aidlc/spaces/<space>/intents/audit/` | each clone of the repository, in a shard of its own | every check that looks for a gate approval or a Plan Approval, which counts from any shard, whichever computer wrote it (one kind of Plan Approval does not: see below) |
+| State files | each piece of work's `aidlc-state.md`, the `intents.json` list of the work in a space, and a Unit build's `aidlc-intent.json` | AI-DLC on each computer | every step, which takes the settings it finds there (Guard Policy, the ceremony switches, Lead Sign-off) as they are |
+| The repo list | `aidlc/repos.json`, or `repos.json` at the root | `/aidlc intent add-repo`, `aidlc system workspace-sync --write-manifest`, or the team by hand | `aidlc system workspace-sync` and `/aidlc intent add-repo`, which clone each repository from the address it lists into the folder it names, but never into a folder whose name starts with a dot or at a place that is not on this computer (a person's own `aidlc/repos.local.json` can put their copy there) |
+| The project settings file | `aidlc.settings.json` at the root of the workspace | `aidlc config` at first setup (the model preset), `aidlc config models` and `aidlc config flags` with `--project`, or the team by hand | AI-DLC on every computer: the agents' models and efforts where the tool lets AI-DLC set them, the default scope, and each check the file switches off (among them plan approval, review freeze and human presence), which stays off for everyone who pulls it while any settings file lists its switch: a person's own file can add switches but never turns one back on, and only a tool started with that switch's own variable set otherwise keeps the check on |
+| The plugin selection | `plugins` in `<harness-dir>/tools/data/harness.json`, and the `plugin-compose-<key>.json` and `plugin-held-<key>.json` files beside it, in the harness folder the team commits | `aidlc engine plugin select`, `aidlc config project --plugins`, and AI-DLC as it composes a plugin into the project (`aidlc engine plugin sync`, or at a session start) | AI-DLC, which runs the stages and scopes of the plugins they name; and `aidlc engine plugin list`, `sync` and doctor |
+| A plugin's rules and templates | `aidlc/plugin-rules/<key>.json` and `aidlc/plugin-templates/<key>.json` | AI-DLC, when it adds a plugin's rules and templates to each space's `memory/` | AI-DLC each time it adds or takes out a plugin's rules and templates: the rules file says which rule file holds the plugin's section, and the templates file says which template files are still the plugin's own, by their hash, so AI-DLC updates them, and removes them when the plugin is turned off ([Plugin Mechanism](18-plugin-mechanism.md#7-methodrules-agents-knowledge-scopes-and-activation)) |
+
+### What each check believes
+
+- **Gate and plan approvals.** A gate approval or a Plan Approval recorded in
+  any shard counts on every computer, for the same plan, the same files and the
+  same run of the stage, so a fresh clone does not ask again what was approved
+  on another; a changed plan or a redo still asks
+  ([Authority invariants](12-state-machine.md#authority-invariants)), and so
+  does a plan the person asked to have built anyway (its row records
+  `Override`), which counts only in the copy of the project where they asked.
+  Any other approval that arrives in a commit counts the same as one given on
+  this computer.
+- **The lead's decisions on the plan.** A teammate's computer believes the
+  plan as it was pushed: its inputs, approvals and settings become the ones the
+  teammate builds with (except that a setting the teammate chose for their next
+  work goes over the plan's, a lead's autonomous Construction is taken as
+  gated, and a strict Guard Policy kept in the team's own memory wins), and
+  what it says the lead decided about each Unit counts as the lead's decision.
+  The lead's own computer sets aside a change to the plan that it did not make
+  until the lead answers **Keep it** or **Take it out**, and until then takes
+  the lead's decisions from the plan as it was before that change. A lead's
+  computer that has never written to the plan, such as a new clone, carries on
+  from the plan as it stands and says once who last changed it. Where AI-DLC
+  names who changed the plan, the name is the author on the git commit, which
+  whoever makes the commit chooses: it is the name on the change, not proof of
+  who made it.
+
+    When a teammate takes a Unit, AI-DLC also says who last changed the plan
+    and when, and which checks the plan turns off that the teammate's own
+    defaults would keep; when an input the Unit is built from changes later, it
+    says who changed it in the plan, where the plan's history in the workspace
+    shows who.
+- **The check command.** The command a Unit's checks run
+  (`Construction Verification Command` in `aidlc-state.md`, a shell command run
+  on the computer that runs the checks) runs only with the person's approval. A
+  command the person has not approved in this copy of the project (one approved
+  in a teammate's clone, on another of their computers or in another checkout,
+  or one that arrived in a commit) is shown and asked about once before it
+  first runs in this copy; after the person's yes it is not asked about again
+  here. An unattended run (`AIDLC_UNATTENDED=1`) has nobody to ask and uses the
+  approval that came with the project.
+- **When a Unit counts as done.** With Lead Sign-off off, the default, a Unit
+  counts as done as soon as AI-DLC takes it as merged: git finds the work its
+  claim names, or the pull request the lead named for it, in the branch the
+  team merges into (the integration branch), or the plan says the lead counted
+  it merged or done, and then git is not checked. With Lead Sign-off on, a
+  merge alone is not enough: the plan must also record the lead's sign-off, or
+  say the Unit is done.
+
+### What a team can do
+
+- **Limit push access.** Anyone who can push to a repository can write its
+  records: a Unit's claim, what the plan says the lead decided (a Unit merged
+  or signed off), an approval, a setting. A team that does not trust everyone
+  with push access should limit it.
+- **Review the records in pull requests.** The audit shards, the
+  `intents.json` list, each Unit build's `aidlc-intent.json` and each piece of
+  work's `aidlc-state.md` show open, not folded, in pull and merge requests
+  (AI-DLC's part of `.gitattributes` sets this), so a reviewer sees an approval
+  (`GATE_APPROVED`, `PLAN_APPROVAL_RECORDED`, `VERIFICATION_COMMAND_RECORDED`)
+  or a changed setting arrive. The documents the stages write (specs, plans)
+  stay folded. The shared plan and the claims are pushed as refs, not through a
+  pull request, so a review does not see them.
+- **Turn Lead Sign-off on.** With `/aidlc unit lead-sign-off on` at the lead's
+  project, a merge alone does not make a Unit done: it also needs the lead's
+  sign-off on the plan, so it is as safe as who can push the plan.
+- **Leave plan changes to the lead.** The lead's computer asks before a change
+  it did not make counts as the lead's decision there; there is nothing to set
+  up.
+- **Guard the plan where the host allows it.** Every look reads the plan both
+  as the ref `refs/aidlc/plans/<id8>` and as the branch
+  `aidlc/plans/<id8>-<label>`, so a rule holds only when it covers both: where
+  the git host lets you set one on `refs/aidlc/plans/*` and on the branches
+  `aidlc/plans/*`, let only the people who lead push either. Everyone who takes a Unit pushes their claim
+  (`refs/aidlc/claims/`, or the branch `aidlc/claims/`), so leave those open to
+  them: a take that cannot be pushed is not written, and someone else could
+  take the same Unit. Where the host cannot hold a rule on `refs/aidlc/*`
+  (GitHub's rulesets on branches and tags do not reach it), push access to the
+  repository is the control.
+
+Guards keep an honest agent on the plan the person approved. They do not stop
+an agent that works around them, and nothing that arrives by a pull or a fetch
+goes through them
+([Plan-Approval Guard Hook](06-hooks-and-tools.md#plan-approval-guard-hook): "a
+guardrail, not a sandbox"). The `aidlc attest` report has the same limit:
+[Commit Provenance](20-commit-provenance.md#2-threat-model) says so, and shows
+two ways to make the report prove more: read the review records from a branch
+the change's author cannot push to, or require signed commits for them.
 
 ## Key Design Decisions
 
@@ -1077,13 +1203,13 @@ readers read the rows they share once (`copiedAuditBlocks` in
 
 11. **Phase boundary verification** -- Traceability checks run at the end of Ideation, Inception and Construction (the Initialization->Ideation transition has none), written by the phase's last stage to `<record>/verification/`. This catches missing requirements-to-design links, orphaned artifacts, and inconsistencies before downstream stages build on incomplete foundations.
 
-12. **Hook-based audit logging** -- A PostToolUse hook on Write/Edit operations automatically logs artifact creation and modification to the intent's `audit/` shards. A PreCompact hook validates state file structure before context compaction. A SubagentStop hook logs subagent completions. The 134-event taxonomy (defined in `knowledge/aidlc-shared/audit-format.md`; see [State Machine](12-state-machine.md) for the emitter registry) enables post-hoc analysis -- key events include `STAGE_STARTED`, `STAGE_COMPLETED`, `DECISION_RECORDED`, `SCOPE_CHANGED`, and `RULE_LEARNED`.
+12. **Hook-based audit logging** -- A PostToolUse hook on Write/Edit operations automatically logs artifact creation and modification to the intent's `audit/` shards. A PreCompact hook validates state file structure before context compaction. A SubagentStop hook logs subagent completions. The 145-event taxonomy (defined in `knowledge/aidlc-shared/audit-format.md`; see [State Machine](12-state-machine.md) for the emitter registry) enables post-hoc analysis -- key events include `STAGE_STARTED`, `STAGE_COMPLETED`, `DECISION_RECORDED`, `SCOPE_CHANGED`, and `RULE_LEARNED`.
 
 13. **No nested delegation** -- The conductor (SKILL.md) performs every agent Task call. Agents never invoke each other or spawn subagents. This keeps the delegation graph flat and debuggable.
 
 14. **Session resume** -- Bare `/aidlc` in a new session carries on from the checkpoint; the person can ask to redo the current stage, jump to a specific stage, or start fresh (a new intent alongside). Gives users fine-grained control over workflow navigation without manual state file editing.
 
-15. **Stage/Phase jump commands** -- `--stage <slug|#>` and `--phase <name|#>` jump directly to a specific stage or phase. `--scope <scope>` sets or overrides the workflow scope. Forward jumps mark intermediate stages as `[S]` (skipped); under solo unit-major Construction, and on a team's main checkout that works every Unit itself, a jump to the step the walk is on just continues it, a jump to a later per-unit step moves only the Unit in flight on, and any other forward jump names what it skips or starts over; backward jumps reset downstream stages to `[ ]` and replay forward from the target. Composable with each other.
+15. **Stage/Phase jump commands** -- `--stage <slug|#>` and `--phase <name|#>` jump directly to a specific stage or phase. `--scope <scope>` sets or overrides the workflow scope. Forward jumps mark intermediate stages as `[S]` (skipped); under solo unit-major Construction, and on a team's main checkout that works every Unit itself, a jump to the step the walk is on just continues it, a jump to a later per-unit step moves only the Unit in flight on, and any other forward jump names what it skips or starts over (on a team's main a jump past the per-unit stages leaves them open for the teams instead: 03-orchestrator.md, jump step 4); backward jumps reset downstream stages to `[ ]` and replay forward from the target. Composable with each other.
 
 ## Directory Structure: Tests
 

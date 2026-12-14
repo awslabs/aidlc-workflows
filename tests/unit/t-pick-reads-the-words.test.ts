@@ -18,17 +18,34 @@
 // first: t-resume-reads-the-words). Nothing else changes: another chat's words,
 // a later message and a pick with no words before it keep the step they had.
 //
+// A question the picked work's record holds open at its stage (logged before
+// it was shown, as the stage protocol has it, and pushed before it was
+// answered) is one the clone's chat was never shown, so the bare `next` after
+// the switch shows it from its row, once, before any stage work, with nothing
+// new beside it; QUESTION_SHOWN then names this chat, and its next bare `next`
+// is the stage. A typed `/aidlc --resume` shows it with no pick-up line. Any
+// chat on the work that was never shown it, with no reply of the person's there
+// since it was asked, gets it the same way: an unattended driver's, one a
+// restart named anew, one whose plain reply no hook kept, and one whose answer
+// is only in the questions file. A plain reply in that chat is read once as its
+// possible answer, and the bare `next` after it is the stage. Another piece
+// picked, a question the stage's own step asks from its file, team-owned work
+// and the chat that asked it keep the stage step; a command that names no chat,
+// over a question asked with no chat named, keeps the step it had.
+//
 // Spawns the real engine and Claude Code's own human-turn hook, as
-// tests/unit/t-next-takes-the-persons-line does.
+// tests/unit/t-next-takes-the-persons-line does, and for the open question
+// Kiro CLI's prompt hook and tree too.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { cleanupTestProject, createOrchestrationTestProject, intentsDirOf } from "../harness/fixtures.ts";
+import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, intentsDirOf } from "../harness/fixtures.ts";
 import {
-  buildState, DISPATCHER, type Directive, env, exec, next, type RunOptions, SECOND_SESSION, say,
+  buildState, DISPATCHER, type Directive, env, exec, LOG, next, type RunOptions, SECOND_SESSION, say, UTILITY,
 } from "../harness/aidlc-input-corpus.ts";
-import { readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -42,7 +59,7 @@ const PIECE = "fixture-8000000000000001";
 const READING = "the person's words may ask to redo";
 // The step after the switch, as the pick step names it.
 const THEN = /then run `[^`]* next( --resume(?: --request-file \S+)?| --request-file \S+| -- [^`]+)?` and follow what it returns/;
-const REQUEST_FILE = /^--request-file (aidlc\/\.aidlc-request-text\/[^/\s]+)$/;
+const REQUEST_FILE = /^--request-file (aidlc\/\.aidlc-engine\/request-text\/[^/\s]+)$/;
 
 /** A teammate's clone of a bug fix at Requirements Analysis: the record is there, the git-ignored selection is not. */
 async function clone(state: "work-open" | "parked" | "gate-open" = "work-open"): Promise<string> {
@@ -83,7 +100,7 @@ function carried(proj: string, step: string): { file: string; words: string } {
 }
 
 function questionTexts(proj: string): string[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
   return existsSync(dir)
     ? readdirSync(dir).filter((name) => name.endsWith(".json"))
       .map((name) => (JSON.parse(readFileSync(join(dir, name), "utf-8")) as { text: string }).text)
@@ -271,9 +288,251 @@ describe("a pick with no words of this message before it keeps the bare next", (
     await laterSecond();
     await say(proj, "1", "claude");
     const part = (routing.directive?.choices as Array<{ label: string; command?: string }>)
-      .find((choice) => choice.label === "Part of existing work");
+      .find((choice) => choice.label === "Part of the work in progress");
     expect(part?.command, routing.out).toContain(`next --pick ${PIECE}`);
     const picked = await next(proj, ["--pick", PIECE]);
     expect(stepAfterSwitch(picked.directive), picked.out).toBe("");
+  });
+});
+
+const QUESTION = "Should a blank title be refused, or saved as Untitled?";
+const CHOICES = ["Refuse it", "Save it as Untitled", "Decide later"];
+const PICK_UP = "Picking up where we left off";
+const SHOWN_AGAIN = "has a question you asked that the person has not answered yet";
+type Tree = "claude" | "kiro";
+const toolsOf = (proj: string, tree: Tree): string => (tree === "kiro" ? join(proj, ".kiro", "tools") : join(AIDLC_SRC, "tools"));
+const MATE: RunOptions = { session: SECOND_SESSION };
+// The teammate's chat once a restart named it anew, as a host that names a chat from the process tree does.
+const RENAMED: RunOptions = { session: "01995000-7a11-7000-8000-00000000d0a1" };
+
+/** `next` as the agent runs it in that tree, its rules parts continued to the step they lead to. */
+async function nextIn(proj: string, tree: Tree, args: string[], opts: RunOptions = MATE): Promise<Directive> {
+  let command = ["next", "--project-dir", proj, ...args];
+  for (let parts = 0; parts < 20; parts++) {
+    const r = await exec([process.execPath, join(toolsOf(proj, tree), "aidlc-orchestrate.ts"), ...command], {
+      cwd: proj, env: env(proj, opts),
+    });
+    const d = JSON.parse(r.stdout.trim()) as Directive;
+    if (d.kind !== "load-steering" || typeof d.receipt !== "string") return d;
+    command = ["continue", d.receipt, "--project-dir", proj];
+  }
+  throw new Error("the rules parts did not end");
+}
+
+async function switchIn(proj: string, tree: Tree, record: string, opts: RunOptions = MATE): Promise<void> {
+  const r = await exec([process.execPath, join(toolsOf(proj, tree), "aidlc.ts"), "engine", "intent", "switch", record, "--project-dir", proj], {
+    cwd: proj, env: env(proj, opts),
+  });
+  expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+}
+
+/** What the person is told with a step: its narration and its notices. */
+const personLines = (d: Directive): string =>
+  [d.narration, ...((d.change_notices as unknown[] | undefined) ?? [])].filter(Boolean).join(" | ");
+
+/**
+ * A teammate's clone of the bug fix at Requirements Analysis whose question was logged, as the stage protocol logs
+ * it before showing it, and pushed before it was answered; `second` makes another piece of work after it.
+ */
+async function cloneWithQuestion(second = false): Promise<string> {
+  const proj = createOrchestrationTestProject();
+  created.push(proj);
+  await buildState(proj, "work-open");
+  appendAuditEntry("STAGE_STARTED", { Stage: "requirements-analysis" }, proj);
+  expect((await say(proj, "/aidlc", "claude")).status).toBe(0);
+  const asked = await exec([process.execPath, LOG, "decision", "--stage", "requirements-analysis", "--decision", QUESTION,
+    "--options", CHOICES.join(","), "--project-dir", proj], { cwd: proj, env: env(proj) });
+  expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
+  if (second) {
+    const made = await exec([process.execPath, UTILITY, "intent-create", "--scope", "bugfix", "--arguments",
+      "fix the login timeout", "--label", "auth", "--project-dir", proj], { cwd: proj, env: { ...process.env } });
+    expect(made.status, `${made.stdout}${made.stderr}`).toBe(0);
+  }
+  rmSync(join(intentsDirOf(proj, "default"), "active-intent"), { force: true });
+  return proj;
+}
+
+/** `/aidlc`, the pick question, the person's pick of `record` in a later message: the step after the switch. */
+async function pickedByNumber(proj: string, tree: Tree, record: string): Promise<string> {
+  expect((await say(proj, "/aidlc", tree, MATE)).status).toBe(0);
+  const ask = await nextIn(proj, tree, []);
+  expect(ask.ask_type, JSON.stringify(ask).slice(0, 300)).toBe("intent-pick");
+  await laterSecond();
+  expect((await say(proj, "1", tree, MATE)).status).toBe(0);
+  const picked = await nextIn(proj, tree, ["--pick", record]);
+  const message = String(picked.message ?? "");
+  expect(message).toContain(`intent switch ${record}`);
+  return /then run `[^`]* next((?: [^`]+)?)` and follow what it returns/.exec(message)?.[1]?.trim() ?? "missing";
+}
+
+/** The step that shows the open question again: its words and choices, the turn ending, no pick-up line beside it. */
+function expectQuestionAlone(d: Directive): void {
+  const message = String(d.message ?? "");
+  expect(d.kind, JSON.stringify(d).slice(0, 400)).toBe("print");
+  expect(message).toContain(SHOWN_AGAIN);
+  expect(message).toContain(`"${QUESTION}"`);
+  for (const choice of CHOICES) expect(message).toContain(`"${choice}"`);
+  expect(message).toContain("end your turn");
+  expect(personLines(d)).not.toContain(PICK_UP);
+}
+
+function expectStage(d: Directive): void {
+  expect(d.kind, JSON.stringify(d).slice(0, 400)).toBe("run-stage");
+  expect(String(d.message ?? "")).not.toContain(SHOWN_AGAIN);
+}
+
+describe("a question the record holds open is shown once to a chat that never saw it", () => {
+  for (const tree of ["claude", "kiro"] as Tree[]) {
+    test(`${tree}: picked by its number: the bare next after the switch shows it once, then the stage`, async () => {
+      const proj = await cloneWithQuestion();
+      // The pick step is the one a pick with no words always had.
+      expect(await pickedByNumber(proj, tree, PIECE)).toBe("");
+      await switchIn(proj, tree, PIECE);
+      expectQuestionAlone(await nextIn(proj, tree, []));
+      expectStage(await nextIn(proj, tree, []));
+    });
+
+    test(`${tree}: two pieces: the picked one's question, and the other piece's own stage`, async () => {
+      const withQuestion = await cloneWithQuestion(true);
+      expect(await pickedByNumber(withQuestion, tree, PIECE)).toBe("");
+      await switchIn(withQuestion, tree, PIECE);
+      expectQuestionAlone(await nextIn(withQuestion, tree, []));
+
+      const other = await cloneWithQuestion(true);
+      const auth = readdirSync(intentsDirOf(other, "default")).find((name) => /-auth$/.test(name));
+      expect(auth).toBeDefined();
+      expect(await pickedByNumber(other, tree, auth!)).toBe("");
+      await switchIn(other, tree, auth!);
+      const step = await nextIn(other, tree, []);
+      expectStage(step);
+      expect(JSON.stringify(step)).not.toContain(QUESTION);
+    });
+
+    test(`${tree}: a typed --resume that picks the work up shows it with no pick-up line`, async () => {
+      const proj = await cloneWithQuestion();
+      const said = await say(proj, "/aidlc --resume", tree, MATE);
+      expect(said.status, `${said.stdout}${said.stderr}`).toBe(0);
+      // Kiro's prompt hook runs this first `next` itself and hands the agent its reply.
+      const relayed = /--- DIRECTIVE ---\n([\s\S]*?)\n--- END DIRECTIVE ---/.exec(said.stdout)?.[1];
+      if (tree === "kiro") expect(relayed, said.stdout).toBeDefined();
+      const picked = relayed === undefined ? await nextIn(proj, tree, ["--resume"]) : (JSON.parse(relayed) as Directive);
+      expect(String(picked.narration)).toStartWith("Picked up `fixture`");
+      expect(String(picked.message)).toMatch(/then run `[^`]* next --resume` and follow what it returns/);
+      await switchIn(proj, tree, PIECE);
+      expectQuestionAlone(await nextIn(proj, tree, ["--resume"]));
+    });
+  }
+
+  test("claude: once answered, the work goes on and the question is not put again", async () => {
+    const proj = await cloneWithQuestion();
+    expect(await pickedByNumber(proj, "claude", PIECE)).toBe("");
+    await switchIn(proj, "claude", PIECE);
+    expectQuestionAlone(await nextIn(proj, "claude", []));
+    await laterSecond();
+    const reply = "Refuse it, a blank title should never be saved";
+    expect((await say(proj, reply, "claude", MATE)).status).toBe(0);
+    const answered = await exec([process.execPath, LOG, "answer", "--stage", "requirements-analysis", "--details", "Refuse it",
+      "--project-dir", proj], { cwd: proj, env: env(proj, MATE) });
+    expect(answered.status, `${answered.stdout}${answered.stderr}`).toBe(0);
+    const rows = readAuditShardEvents(proj).filter((row) => row.event === "QUESTION_ANSWERED");
+    expect(rows.map((row) => auditBlockField(row.block, "Person Reply"))).toEqual([reply]);
+    for (const args of [[], ["--resume"]]) expectStage(await nextIn(proj, "claude", args));
+  });
+
+  // What else a bare `next` in a chat that was never shown the question meets, one case each.
+  test("claude: an unattended driver's chat that never saw it stops at it", async () => {
+    const proj = await cloneWithQuestion();
+    const driver: RunOptions = { session: SECOND_SESSION, env: { AIDLC_UNATTENDED: "1" } };
+    await switchIn(proj, "claude", PIECE, driver);
+    expectQuestionAlone(await nextIn(proj, "claude", [], driver));
+  });
+
+  test("claude: a chat a restart named anew is shown it once more while it is unanswered", async () => {
+    const proj = await cloneWithQuestion();
+    await switchIn(proj, "claude", PIECE);
+    expectQuestionAlone(await nextIn(proj, "claude", []));
+    expectStage(await nextIn(proj, "claude", []));
+    expectQuestionAlone(await nextIn(proj, "claude", [], RENAMED));
+    expectStage(await nextIn(proj, "claude", [], RENAMED));
+  });
+
+  test("claude: hooks off, a plain reply no hook kept, then a bare next: the question is shown", async () => {
+    // No prompt hook runs: the chat has no message of the person's on record, only the agent's bare `next`.
+    const proj = await cloneWithQuestion();
+    await switchIn(proj, "claude", PIECE);
+    expectQuestionAlone(await nextIn(proj, "claude", []));
+  });
+
+  // Their plain reply in this chat is read once as the question's possible answer; when the agent goes on without
+  // recording it, the next bare `next` is the work in hand, never the question asked again.
+  test("claude: a plain reply in a chat that never saw it is read once, and the next bare next is the stage", async () => {
+    const proj = await cloneWithQuestion();
+    await switchIn(proj, "claude", PIECE);
+    await laterSecond();
+    expect((await say(proj, "refuse it, a blank title should never be saved", "claude", MATE)).status).toBe(0);
+    const read = await nextIn(proj, "claude", []);
+    expect(read.kind, JSON.stringify(read).slice(0, 400)).toBe("print");
+    expect(String(read.message)).toContain("Read their reply.");
+    expectStage(await nextIn(proj, "claude", []));
+  });
+
+  test("claude: an answer written only in the questions file, with no answer row: the question is shown, as a resume shows it", async () => {
+    const proj = await cloneWithQuestion();
+    const dir = join(intentsDirOf(proj, "default"), PIECE, "inception", "requirements-analysis");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "requirements-analysis-questions.md"), `# Questions\n\n## Q1\n\n${QUESTION}\n\n[Answer]: Refuse it\n`, "utf-8");
+    await switchIn(proj, "claude", PIECE);
+    expectQuestionAlone(await nextIn(proj, "claude", []));
+  });
+
+  test("claude: the chat that asked it keeps the stage step on a bare next", async () => {
+    const proj = await cloneWithQuestion();
+    const asker: RunOptions = {};
+    await switchIn(proj, "claude", PIECE, asker);
+    expectStage(await nextIn(proj, "claude", [], asker));
+  });
+
+  test("claude: a question the stage's questions file still holds blank keeps the stage step", async () => {
+    const proj = await cloneWithQuestion();
+    const dir = join(intentsDirOf(proj, "default"), PIECE, "inception", "requirements-analysis");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "requirements-analysis-questions.md"), `# Questions\n\n## Q1\n\n${QUESTION}\n\n[Answer]: \n`, "utf-8");
+    await switchIn(proj, "claude", PIECE);
+    expectStage(await nextIn(proj, "claude", []));
+  });
+
+  // With no chat named on either side (no hook, no host variable), every command reads the question as shown, so a
+  // bare `next` keeps the step it had (here the hooks step, as no hook ever ran).
+  test("claude: a command that names no chat keeps the step it had", async () => {
+    const proj = createOrchestrationTestProject();
+    created.push(proj);
+    await buildState(proj, "work-open");
+    appendAuditEntry("STAGE_STARTED", { Stage: "requirements-analysis" }, proj);
+    const noChat = env(proj);
+    for (const key of ["AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "KIRO_SESSION_ID"]) {
+      delete noChat[key];
+    }
+    const run = (tool: string, args: string[]) =>
+      exec([process.execPath, join(AIDLC_SRC, "tools", tool), ...args, "--project-dir", proj], { cwd: proj, env: noChat });
+    const asked = await run("aidlc-log.ts", ["decision", "--stage", "requirements-analysis", "--decision", QUESTION,
+      "--options", CHOICES.join(",")]);
+    expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
+    rmSync(join(intentsDirOf(proj, "default"), "active-intent"), { force: true });
+    const switched = await run("aidlc.ts", ["engine", "intent", "switch", PIECE]);
+    expect(switched.status, `${switched.stdout}${switched.stderr}`).toBe(0);
+    let step = await run("aidlc-orchestrate.ts", ["next"]);
+    for (let parts = 0; parts < 20 && (JSON.parse(step.stdout.trim()) as Directive).kind === "load-steering"; parts++) {
+      step = await run("aidlc-orchestrate.ts", ["continue", String((JSON.parse(step.stdout.trim()) as Directive).receipt)]);
+    }
+    expect(String((JSON.parse(step.stdout.trim()) as Directive).message ?? ""), step.stdout).not.toContain(SHOWN_AGAIN);
+  });
+
+  test("claude: team-owned work keeps the stage step", async () => {
+    const proj = await cloneWithQuestion();
+    const state = join(intentsDirOf(proj, "default"), PIECE, "aidlc-state.md");
+    writeFileSync(state, readFileSync(state, "utf-8").replace(/^(- \*\*Current Stage\*\*:.*)$/m, "$1\n- **Unit Ownership**: team"));
+    await switchIn(proj, "claude", PIECE);
+    const step = await nextIn(proj, "claude", []);
+    expect(String(step.message ?? "")).not.toContain(SHOWN_AGAIN);
   });
 });

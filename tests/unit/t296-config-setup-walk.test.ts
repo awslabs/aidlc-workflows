@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import { readConfigDiagnosticRecords } from "../../core/tools/aidlc-config-diagnostics.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -187,10 +188,10 @@ describe("t296 first-run config setup walk", () => {
       "runtime      bun .claude/tools/aidlc.ts config runtime",
     );
     expect(result.stdout).toContain(
-      "models       bun .claude/tools/aidlc.ts config models",
+      "models       " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models"),
     );
     expect(result.stdout).toContain(
-      "providers    bun .claude/tools/aidlc.ts config providers",
+      "providers    " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config providers"),
     );
     expect(result.stdout.match(/aidlc is absent from the non-interactive hook PATH/g))
       .toHaveLength(1);
@@ -228,7 +229,7 @@ describe("t296 first-run config setup walk", () => {
       expect(result.stdout).toMatch(/Setup check - \d of 8 sections need you\./);
       expect(result.stdout).not.toContain("Fix the");
       expect(result.stdout).toMatch(/Setup complete\. \d actions? still needs? you/);
-      expect(result.stdout).toMatch(/providers\s+bun \.\w+\/tools\/aidlc\.ts config providers/);
+      expect(result.stdout).toMatch(/providers\s+bun --config=(\.\w+)\/tools\/aidlc-bunfig\.toml --no-env-file \1\/tools\/aidlc\.ts config providers/);
       expect(readConfigDiagnosticRecords(root).providers).toBeNull();
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -704,7 +705,7 @@ describe("t296 first-run config setup walk", () => {
     expect(runtimeWalk.stdout).not.toContain("Outstanding actions:");
     expect(runtimeWalk.stdout).toContain("Setup complete. 1 action still needs you");
     expect(runtimeWalk.stdout).toContain(
-      "Full diagnostics: bun .claude/tools/aidlc.ts config runtime --show",
+      "Full diagnostics: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show"),
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -937,7 +938,7 @@ describe("t296 first-run config setup walk", () => {
     expect(kiroRun.status, kiroRun.stdout + kiroRun.stderr).toBe(0);
     expect(setupRows(kiroRun.stdout).find((line) => line.includes("Models")))
       .toContain("[needs]  Models      no recorded policy; agents inherit your session model and effort");
-    expect(kiroRun.stdout).toContain("models       bun .kiro/tools/aidlc.ts config models");
+    expect(kiroRun.stdout).toContain("models       " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config models"));
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("Enter at Models is an answer: the next walk asks nothing about models", () => {
@@ -955,7 +956,7 @@ describe("t296 first-run config setup walk", () => {
     expect(first.status, first.stdout + first.stderr).toBe(0);
     expect(first.stdout).toContain("Setup check - 1 of 8 sections need you.");
     expect(first.stdout).toContain(
-      "Recorded the models answer in .claude/tools/data/harness.json. To undo: bun .claude/tools/aidlc.ts config models --reset --project --yes",
+      "Recorded the models answer in .claude/tools/data/harness.json. To undo: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --reset --project --yes"),
     );
     expect(first.stdout).not.toContain("Apply model policy changes?");
     expect(first.stdout).toContain("Setup complete. 0 actions still need you");
@@ -984,7 +985,7 @@ describe("t296 first-run config setup walk", () => {
     expect(walk.status, walk.stdout + walk.stderr).toBe(0);
     expect(walk.stdout).toContain("model policy unchanged");
     expect(walk.stdout).not.toContain("Recorded the models answer");
-    expect(walk.stdout).toMatch(/^\s+models\s+bun \.claude\/tools\/aidlc\.ts config models/m);
+    expect(walk.stdout).toMatch(/^\s+models\s+bun --config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file \.claude\/tools\/aidlc\.ts config models/m);
     expect(readConfigDiagnosticRecords(join(path, ".claude")).modelsAnswer).toBeNull();
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -1010,6 +1011,6 @@ describe("t296 first-run config setup walk", () => {
     expect(reset.stdout).toContain("Cleared the models answer in .claude/tools/data/harness.json.");
     expect(readConfigDiagnosticRecords(join(path, ".claude")).modelsAnswer).toBeNull();
     const asked = run(["config", "--project-dir", path, "--from", CLAUDE_RELEASE, "--yes"], path, env);
-    expect(asked.stdout).toMatch(/^\s+models\s+bun \.claude\/tools\/aidlc\.ts config models/m);
+    expect(asked.stdout).toMatch(/^\s+models\s+bun --config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file \.claude\/tools\/aidlc\.ts config models/m);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

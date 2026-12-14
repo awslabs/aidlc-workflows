@@ -1069,6 +1069,25 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
     expect(runHook(p, writePayload(file)).code).toBe(2);
   });
 
+  // An issue report is likely asked while a review freezes a document: its steps write only the report folder.
+  test("the issue report's steps pass while a review freezes the stage's documents", () => {
+    const p = projBeforeGate();
+    recordReview(p, "READY");
+    openGate(p);
+    expect(runHook(p, writePayload(raArtifact(p))).code).toBe(2);
+    const out = `${p}/aidlc/diagnostics/issue-reports/20261130-010203`;
+    for (const command of [
+      `aidlc engine issue-report collect --project "${p}"`,
+      `aidlc engine issue-report hide --out "${out}"`,
+      `aidlc engine issue-report finish --out "${out}"`,
+      "aidlc engine issue-report collect --project .",
+      "aidlc engine issue-report hide --out aidlc/diagnostics/issue-reports/20261130-010203",
+    ]) {
+      const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } };
+      expect(runHook(p, bash).code, command).toBe(0);
+    }
+  });
+
   test("a session started under a named agent is offered the check's switch; its subagent is not", () => {
     // Claude Code 2.1.312: the session's agent in agent_type on its own calls,
     // agent_id on a subagent's, CLAUDE_CODE_SESSION_ID = the payload's session_id.

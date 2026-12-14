@@ -27,7 +27,7 @@ what they say, in their own words and in context, and do it.
 - When they ask to turn a check off for this piece of work, in their own words
   or by picking a guard's turn-it-off choice, run the setter yourself (that
   choice's `command`, or `{{INVOKE}} engine config set guard.<fence> off --message <id>`, with `<id>` the message they asked in).
-  Never hand them a command to type.
+- Never hand them a command to type.
 - When they ask for a review of a stage or of a Unit ("review Unit 1 again",
   "have the reviewer look at the design", or yes to "Do you want me to have the
   new approach checked before you decide?"), record it through AI-DLC the first
@@ -178,11 +178,11 @@ question MUST use unordered bullets, never numbered items.
 ### Critical Compliance Checklist (most commonly missed steps)
 Before and during EVERY stage, verify:
 1. [ ] **Use the engine for every lifecycle transition** — before the prompt, `aidlc-orchestrate.ts report --stage <slug> --result awaiting-approval`; after the response, report `approved` or `rejected`; after revision work, report `revised`. A blocking-sensor refusal is a separate logged non-gate decision: offer Fix findings / Override blocking sensors, and only retry with the override after the exact human-backed answer receipt exists. Autonomous mode never offers or accepts that override. When the active stage's own condition proves it does not apply, report `skipped --reason '<reason>'`. Never call lifecycle verbs on `aidlc-state.ts` directly. The engine emits the correct audit events and routes only on approval, completion, or a justified skip. Do NOT call `aidlc-audit.ts append` separately. (§2)
-2. [ ] **Log non-gate questions via `aidlc-log.ts`**: before presenting a structured question that is not an approval gate: `{{INVOKE}} engine log decision --stage <slug> --decision '<summary>' --options '<A,B,C>'` (`--option '<A>' --option '<B>' --option '<C>'` in its place when a choice holds a comma, and `--decision-file` with `--options-file` when the question or a choice holds a character an answer goes in a file for, as the conversation event logging checklist says). After response: `{{INVOKE}} engine log answer --stage <slug> --details '<exact choice>'`. Log every question a menu shows before you show the menu, and put all of one reply's answers in a single `log answer` (`--details 'Q1: <choice>; Q2: <choice>'` when it answered both, `--details 'Q2: <choice>'` when it answered Q2 alone: only the questions the reply really answered go in it, never a slot filled with words that answered something else), even when the reply came before the log. A question you log after the person already replied takes that reply: record their answer and never ask them to say it again. Add `--message <id>` (on the `log decision` or on each `log answer`) only when the reply that answered it came while another engine question was open. Approval choices go only through `aidlc-orchestrate.ts report`. (§2, §3)
+2. [ ] **Log non-gate questions via `aidlc-log.ts`**: a question the person answers by editing the stage's questions file is recorded by that file, unless its own step logs it. Before presenting any other structured question that is not an approval gate (the mode question, a learnings question, a blocking-sensor override, a re-use choice): `{{INVOKE}} engine log decision --stage <slug> --decision '<summary>' --options '<A,B,C>'` (`--option '<A>' --option '<B>' --option '<C>'` in its place when a choice holds a comma, and `--decision-file` with `--options-file` when the question or a choice holds a character an answer goes in a file for, as the conversation event logging checklist says). After response: `{{INVOKE}} engine log answer --stage <slug> --details '<exact choice>'`. Log every question a menu shows before you show the menu, and put all of one reply's answers in a single `log answer` (`--details 'Q1: <choice>; Q2: <choice>'` when it answered both, `--details 'Q2: <choice>'` when it answered Q2 alone: only the questions the reply really answered go in it, never a slot filled with words that answered something else), even when the reply came before the log. A question you log after the person already replied takes that reply: record their answer and never ask them to say it again. Add `--message <id>` (on the `log decision` or on each `log answer`) only when the reply that answered it came while another engine question was open. Approval choices go only through `aidlc-orchestrate.ts report`. (§2, §3)
 3. [ ] **Record the choice the person made**: read their reply and record their choice; the human-turn hook keeps their exact words with it. Never choose for them unless they leave the choice to you (§3, `--on-instruction`), and never paraphrase their words in an answer or note. (§1, §2, §3)
 4. [ ] **Task transitions + state sync** — Mark previous task `completed`, then `TaskUpdate({ ..., status: "in_progress", activeForm: "Running [Stage] [slug]" })`. The `[slug]` suffix triggers the PostToolUse hook that syncs the state file. Only when `TaskCreate`/`TaskUpdate`, or the plan or todo tool your skill maps them to, is in your tool list; otherwise skip task transitions silently. `aidlc-orchestrate.ts report --stage <slug> --result approved --user-input '<exact choice>'` auto-advances to the next in-scope stage (or completes the workflow on the final stage) — do NOT call `advance` separately after approval. (§4)
 5. [ ] **Stage ritual is ATOMIC**: once a stage starts, EVERY step in its protocol fires: questions -> artifact -> reviewer (if declared) -> learnings (only when the directive lists the `learnings` protocol module) -> gate. No step is skippable based on inferred user intent. "Skip to stage X" means skip INTERMEDIATE stages, NOT shortcut the TARGET stage's ritual. If a user jumps forward from a stage at its gate, the current stage's learnings step (section 13) comes before the jump executes when the directive lists the `learnings` protocol module and the step has a question for them. EXCEPTION: the Build-and-Test failure loop-back in the loop-back protocol module (`aidlc-common/protocols/stage-protocol-loopback.md`) jumps back from a deliberately in-flight failed stage; its section 13 learnings ritual defers to the eventual passing run.
-6. [ ] **Autonomy is NEVER inferred** — a user saying "go with recommended" or "pick the best answers" for one stage is a ONE-TIME instruction for THAT stage only. It does NOT create a standing rule. The next stage starts fresh with its declared autonomy mode. The ONLY way to get autonomous mode is: (a) the directive explicitly carries `autonomy: autonomous`, OR (b) the human explicitly says "run this autonomous" for the specific stage being proposed. NEVER carry forward an autonomy inference from a previous stage. NEVER self-answer questions without explicit permission for THIS stage; with it, record each answer with `--on-instruction` (§3).
+6. [ ] **Autonomy is NEVER inferred**: a user saying "go with recommended" or "pick the best answers" for one stage is a ONE-TIME instruction for THAT stage only. It does NOT create a standing rule: only their own explicit "for the later stages too" holds for the later stages' questions until they change it, recorded as the way they answer (section 3, Step 2), and never for an approval. The next stage starts fresh with its declared autonomy mode. The ONLY way to get autonomous mode is: (a) the directive explicitly carries `autonomy: autonomous`, OR (b) the human explicitly says "run this autonomous" for the specific stage being proposed. NEVER carry forward an autonomy inference from a previous stage. NEVER self-answer questions without explicit permission for THIS stage, or that recorded way; with it, record each answer with `--on-instruction` (section 3).
 
 ---
 
@@ -336,7 +336,7 @@ recovery protocol's Session resume says, never as Request Changes.
   or a line break goes in a file instead, so no shell reads it at all: write it
   with your file tool to `<record>/.aidlc-engine/answer-text/answer.txt` and
   pass `--details-file .aidlc-engine/answer-text/answer.txt`; the engine reads
-  the file and removes it. A file you wrote to `aidlc/.aidlc-request-text/` for
+  the file and removes it. A file you wrote to `aidlc/.aidlc-engine/request-text/` for
   `next` works the same way with `--request-file <that file>`.
 - **They also asked to stop for now:** record their choice with `--park`, or run
   `park --person-asked`, and tell them how to resume.
@@ -578,7 +578,10 @@ Never write the audit shard yourself.
 When the person asks for a different way at any stage ("let me just edit the
 file"), switch for this stage (see "Users can switch modes mid-stage" below) and
 record the new choice the same way, with `--on-instruction --message <id>`, so
-the later stages use it too.
+the later stages use it too. `Use your recommendations` is never offered: it is the way
+you record, with `--later-stages`, only when their own words leave the questions
+to you for the later stages too, and at those stages the step says how you choose
+for them.
 
 **Step 3a: If "Guide me" (interactive mode):**
 - Present questions as structured questions in batches, each with the trade its heading names in front of its text (Step 1; none when the heading has none; batching limits are harness-specific — see the question-rendering annex)
@@ -605,7 +608,7 @@ the later stages use it too.
 - Ask questions naturally and let the user elaborate at their own pace
 - Extract decisions and answers from the conversation as they emerge
 - To end the conversation, tell the user: "When you're ready to proceed, say **done** and I'll summarize our decisions."
-- After the conversation reaches natural resolution, write all extracted answers back to the questions file (update each `[Answer]:` tag with the decided value, timestamp, and `**Mode:** chat`)
+- After the conversation reaches natural resolution, write all extracted answers back to the questions file (update each `[Answer]:` tag with the decided value, timestamp, and `**Mode:** chat`), then record them in one `log answer`, once for the stage and with no `log decision`
 - Present a summary of extracted decisions, then, only when the step asks for the summary confirmation, persist and use the same **Looks correct / Request changes** structured confirmation from Step 3a before proceeding; when it does not, generate directly with no checkpoint or receipt
 - Best for: exploratory stages, brainstorming, when questions need discussion before answering
 
@@ -679,7 +682,7 @@ When contradictions are detected:
   - Answers that dodge the question or change the subject
   - Relaxing, lowering, or disabling a previously defined quality target (e.g.
     a test coverage threshold) instead of meeting it
-- When a user leaves a choice to you ("up to you", "whatever you think is best", or "choose the recommended answers" for this stage), decide: pick the option that best fits what they have said so far and record it with `{{INVOKE}} engine log answer --stage <slug> --details '<your choice>' --on-instruction --message <id>`, with `<id>` the message of theirs that left it to you and the choice in single quotes as **Their words on a command line** above says (a choice's text can come from the project), so the record names their message and shows you chose it, reading it. Then say one line. For one question: **SAY:** "You left <the question> to me, so I chose <the choice>. Say if you want something else." For several: **SAY:** "You left <Stage>'s <N> questions to me, so I chose the recommended answers: <question: choice; ...>. Say if you want any of them changed." The first time in a piece of work, also say once: **SAY:** "Approvals are still yours: I'll stop at each stage for you to approve." A checkpoint or an approval is never left to you: ask the person. Outside an isolated `--single` run, when the message that left the questions to you also says not to ask them anything ("finish the stage, do not ask me anything"), it waives the summary confirmation and the learnings step (which asks what to keep for next time) for this piece of work: run `{{INVOKE}} engine config set summary-confirmation off --learnings off --message <id>` with that message's id, and generate.
+- When a user leaves a choice to you ("up to you", "whatever you think is best", or "choose the recommended answers" for this stage), decide: pick the option that best fits what they have said so far and record it with `{{INVOKE}} engine log answer --stage <slug> --details '<your choice>' --on-instruction --message <id>`, with `<id>` the message of theirs that left it to you and the choice in single quotes as **Their words on a command line** above says (a choice's text can come from the project), so the record names their message and shows you chose it, reading it; when their words say it also holds for the later stages, its output names how to record that once, and a one-stage wording records nothing more. Then say one line. For one question: **SAY:** "You left <the question> to me, so I chose <the choice>. Say if you want something else." For several: **SAY:** "You left <Stage>'s <N> questions to me, so I chose the recommended answers: <question: choice; ...>. Say if you want any of them changed." The first time in a piece of work, also say once: **SAY:** "Approvals are still yours: I'll stop at each stage for you to approve." A checkpoint or an approval is never left to you: ask the person. Outside an isolated `--single` run, when the message that left the questions to you also says not to ask them anything ("finish the stage, do not ask me anything"), it waives the summary confirmation and the learnings step (which asks what to keep for next time) for this piece of work: run `{{INVOKE}} engine config set summary-confirmation off --learnings off --message <id>` with that message's id, and generate.
 
 ---
 
@@ -715,13 +718,12 @@ At each approval gate — see §2 Part 0 for the full flow. Summary:
 
 These `report` calls are the approval gate's only logging path. Never call `aidlc-log.ts decision` or `aidlc-log.ts answer` for an approval choice.
 
-At each non-gate question interaction:
+At each logged non-gate question (Critical Compliance Checklist item 2):
 1. BEFORE presenting the question: `{{INVOKE}} engine log decision --stage <slug> --decision '<summary>' --options '<A,B,C>'` (emits `DECISION_RECORDED`). When a choice holds a comma, pass each choice as its own `--option '<choice>'` in place of `--options` (`--option '<A>' --option '<B>' --option '<C>'`), so the question comes back with each choice whole. When the question or a choice holds any of the characters an answer goes in a file for (`$`, a backtick, a quote, `%`, `&`, `|`, `<`, `>`, `^`, `!` or a line break), both go in files instead, so no shell reads them: write the question to `<record>/.aidlc-engine/answer-text/question.txt` and the choices one a line to `<record>/.aidlc-engine/answer-text/options.txt` with your file tool, and pass `--decision-file .aidlc-engine/answer-text/question.txt --options-file .aidlc-engine/answer-text/options.txt`; the engine reads both and removes them.
 2. AFTER response: `{{INVOKE}} engine log answer --stage <slug> --details '<summary of answers>'` (emits `QUESTION_ANSWERED`).
 
 This pair is also a deterministic human-wait signal for the forwarding-loop Stop
-hook, including learning prompts that do not add a blank tag to the stage
-questions file. Once `decision` succeeds, render that question and END THE TURN.
+hook. Once `decision` succeeds, render that question and END THE TURN.
 If you showed the question before recording it, the person already has it: end
 the turn without showing it again.
 If they already replied, log the question now, then put all of that reply's answers in a single `log answer`: their reply answers it, so they are not asked again. Add `--message <id>` only when the reply that answered it came while another engine question was open.
@@ -815,7 +817,7 @@ NEVER use date-only format (e.g. `2026-02-17`). Always include the time componen
 ### Audit trail rules
 The audit trail records what happened, what was asked, and what the user approved, so later stages and resumed sessions can recover earlier decisions. AIDLC's commands and hooks write it. Route every entry through its owning command; never create, edit, rename, or delete audit records yourself. The existing write guard is a guardrail, not a security boundary, and reads stay open by any means.
 
-- Non-gate questions and the user's responses: `{{INVOKE}} engine log decision` BEFORE showing the options, so the trail captures what was presented and not just what was answered, then `{{INVOKE}} engine log answer` immediately after the response (section 2 checklist item 2).
+- Non-gate questions and the user's responses: as Critical Compliance Checklist item 2 says.
 - Approval gates are report-owned: `{{INVOKE}} engine orchestrate report --result awaiting-approval` records that the gate was presented (`STAGE_AWAITING_APPROVAL`), and `report --result approved|rejected` records the response (`GATE_APPROVED`/`GATE_REJECTED` with the exact user input). Do not add separate log entries for the gate prompt or the gate choice.
 - Reviews and pipeline-link receipts use `{{INVOKE}} engine log review` and `{{INVOKE}} engine log link`. Lifecycle and configuration commands record their own events; artifact and session hooks record the activity they observe.
 - Free-form notes with no owning event (an error you worked around, a recovery you performed, a change request the user raised mid-workflow): `{{INVOKE}} engine audit append-raw '<heading>' '<body>'`. Use the heading `Error: <brief>`, `Recovery: <brief>`, or `Change Request: <brief>`, and put the details in the body as `**Field**: value` lines separated by literal `\n`: severity, type, description, cause, resolution, and impact for an error; issue, recovery steps, outcome, and artifacts affected for a recovery; the user's exact request, current state, impact assessment, the user's confirmation, action taken, and artifacts affected for a change request. The tool stamps the timestamp and refuses a body that names a taxonomy event.
@@ -859,8 +861,15 @@ Read it in the order listed.
    with the harness file-read tool and wait for the result. Do not read the
    stage file or consumes, initialize the diary, run the body, dispatch mob
    supports, or write artifacts until every required inline-context read has
-   completed.
-4. Do not silently omit any listed path. Apply each loaded inline perspective
+   completed. One exception, said by the step's reading instruction: a stage
+   that checks first whether it has anything to deploy or observe leaves the
+   last files of the list (the shipped methodology) until that check. Read the
+   files before them, then the stage file and its inputs for the check alone. A
+   stage that plainly has nothing reports its conditional skip and reads none of
+   the rest of the list; otherwise it reads the rest of the list, as above,
+   before anything else here.
+4. Do not silently omit any listed path (a stage that skipped under item 3's
+   exception leaves the rest unread, as the step said). Apply each loaded inline perspective
    when executing the stage.
 
 ### For subagent stages:
@@ -1050,7 +1059,7 @@ Before creating any artifact file, validate:
 
 ### Template overrides
 Before writing artifact `X` (keyed by the output filename stem — artifact `X` writes to `X.md`), resolve its template in this order, override-before-default, first hit wins:
-1. **team template** — `aidlc/spaces/<space>/memory/templates/X.md` (the active space's hand-authored override);
+1. **team template** — `aidlc/spaces/<space>/memory/templates/X.md` (the active space's override: hand-authored, or placed there by a plugin's sync — the team's own file at that path always wins);
 2. **framework default** — the engine-shipped default `X.md` *if one ships* (none ship at GA, so this normally misses);
 3. **else** — no template: follow the stage's existing prose.
 

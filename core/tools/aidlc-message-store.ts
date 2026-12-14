@@ -1,35 +1,52 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import type { appendAuditEntryUnlocked as AppendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import {
+  acquireAuditLock,
+  agentTerminalHost,
   allowMainCheckoutChangeCommand,
   APPROVED_TOGETHER_WITH_FIELD,
   auditBlockField,
   type AuditShardEvent,
+  commandAtPersonsTerminal,
+  type CONFIG_KEYS,
+  errorMessage,
   type GuardRefusalEvent,
+  guardSwitchRefusal,
   HOOK_HEARTBEAT_STALE_SLACK_MS,
   hookLiveness,
+  humanPresenceGuardDisabled,
   humanTurnMintAllowed,
   isReplyTurn,
   isRequestTurn,
+  listIntentDirs,
+  listSpaces,
   rowsAfterMark,
   mainCheckoutHeldByTeam,
   MESSAGE_SPENDING_EVENTS,
+  ownShardRows,
+  parseArgs,
   type PersonsWords,
+  personsWordsText,
   promptHookRanRecently,
   readAuditShardEvents,
   readRegularFileNoFollowOrThrow,
   recordFileTargetOrThrow,
+  recordHookDrop,
   rejectionIsFreshAttempt,
+  releaseAuditLock,
   removeRecordFileNoFollow,
   resolveInvokingSessionId,
   resolveWorkflowSelection,
   selectedRecordIsFinished,
   sessionsDir,
+  splitKiroCommandArgs,
   stateFilePathForSelection,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.ts";
 import { stateShowsCompletion } from "./aidlc-doctor-bundle.ts";
+import { QUESTION_ASKED, QUESTION_SHOWN, QUESTION_TYPE_FIELD } from "./aidlc-questions.ts";
 
 export { MESSAGE_SPENDING_EVENTS, type PersonsWords };
 
@@ -40,11 +57,11 @@ export { MESSAGE_SPENDING_EVENTS, type PersonsWords };
 // typed `/aidlc` line, and the words after them. Nothing is applied here: the
 // agent reads the line and runs the setter the engine names. Which question a
 // message answers is never written here: the conductor says that when it
-// records a decision, and the engine then proves only that a message of the
+// records a decision, and the engine then proves that a message of the
 // person's stands behind it.
 //
 // Each record is its own file in the gitignored session directory
-// (`aidlc/.aidlc-sessions/messages/<id>.json`, beside the question store),
+// (`aidlc/.aidlc-engine/sessions/messages/<id>.json`, beside the question store),
 // written once and never rewritten, through no symlink, and read back only
 // through the same no-follow path. The store keeps a day's worth and at most
 // MESSAGE_MAX_RECORDS; older records go on the next write. The HUMAN_TURN row
@@ -447,8 +464,31 @@ export function chatsSince(rows: readonly AuditShardEvent[], pd: string, spentAt
 }
 
 // What a request is for, as the messages that can stand behind it go: any
-// request, a setting, or turning plan approval off (planApprovalOffStands).
-export type RequestKind = "any" | "setting" | "plan-approval-off";
+// request, a setting, turning plan approval off (planApprovalOffStands), or
+// the yes to a delete, which only their answer to its question gives
+// (answersEngineAsk).
+export type RequestKind = "any" | "setting" | "plan-approval-off" | "intent-delete";
+
+// Whether the person's message can be their answer to the engine question of
+// `askType`: it came after the row that last asked or showed that question.
+// Its turn's place in the turn's own shard says so (this clone's own order, as
+// rowsAfterMark reads the plan question's), so a teammate's clock never moves
+// it. With no turn of the message's (no work open in the chat, where the
+// question's row is in the space's own audit; the work it came on finished; or
+// its chat had not joined the work), its own time against this clone's rows, a
+// later second. With no row of that question either (the row was not written,
+// or a chat the command does not name that had not joined the one piece of
+// work a clone holds), it cannot tell, and the message answers as its proof
+// alone says. Ids, times and the engine's own rows, never words.
+export function answersEngineAsk(
+  pd: string, rows: readonly AuditShardEvent[], message: Pick<StoredMessage, "id" | "at">, askType: string,
+): boolean {
+  const asks = (row: AuditShardEvent): boolean =>
+    (row.event === QUESTION_ASKED || row.event === QUESTION_SHOWN) && auditBlockField(row.block, QUESTION_TYPE_FIELD) === askType;
+  const turn = rows.find((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
+  if (turn === undefined) return ownShardRows(pd).mine.filter(asks).every((row) => row.timestamp < message.at);
+  return rows.filter((row) => row.shardIndex === turn.shardIndex && asks(row)).every((row) => row.pos < turn.pos);
+}
 
 // Which rows came since the waiting code plan question was shown, by their
 // place on this clone's record after the question's own mark (the one its
@@ -525,7 +565,9 @@ export function planApprovalOffWaitsStep(messageId?: string): string {
 // that already gave an approval or a decision; for turning plan approval off,
 // only what can stand for it (planApprovalOffStands). Any other request still
 // is offered such a message (going back to the plan their approval was for).
-// With `after`, only a message whose turn comes after that point is offered.
+// For the yes to a delete, only what can be their answer to its question
+// (answersEngineAsk). With `after`, only a message whose turn comes after that
+// point is offered.
 export function requestMessages(
   pd: string, kind: RequestKind = "any", after?: (row: AuditShardEvent) => boolean,
 ): Array<{ id: string; at: string }> {
@@ -540,9 +582,11 @@ export function requestMessages(
       sent === null || sent.has(message.id) || spentAt === null || message.at >= spentAt;
     const planApprovalOff = kind === "plan-approval-off";
     const sentAfter = after === undefined ? null : messagesSince(rows, after);
+    const proves = kind === "any" || kind === "intent-delete" ? "request" : "setting";
     return listMessages(pd)
       .filter((message) => message.session === chat && offered(message) && (sentAfter === null || sentAfter.has(message.id)) &&
-        "message" in messageProof(pd, message.id, kind === "any" ? "request" : "setting", { request: true, planApprovalOff }))
+        (kind !== "intent-delete" || answersEngineAsk(pd, rows, message, kind)) &&
+        "message" in messageProof(pd, message.id, proves, { request: true, planApprovalOff }))
       .map((message) => ({ id: message.id, at: message.at }))
       .reverse();
   } catch {
@@ -558,10 +602,20 @@ export function requestMessageStep(
   pd: string, otherwise: string, kind: RequestKind = "any", command = "the same command", then = "",
   after?: (row: AuditShardEvent) => boolean,
 ): string {
+  const lead = requestMessageLead(pd, kind, command, then, after);
+  return lead === null ? otherwise : `${lead} Otherwise: ${otherwise}`;
+}
+
+// That step's own sentence for the agent, alone, or null when no message of
+// theirs can stand: a line the person reads too puts it after their line.
+export function requestMessageLead(
+  pd: string, kind: RequestKind = "any", command = "the same command", then = "",
+  after?: (row: AuditShardEvent) => boolean,
+): string | null {
   const named = requestMessages(pd, kind, after);
-  if (named.length === 0) return otherwise;
+  if (named.length === 0) return null;
   return `If their message ${named.map((message) => `${message.id} (sent ${message.at})`).join(" or ")} asked for ` +
-    `it, run ${command} with --message <id>${then ? `, then ${then}` : ""}. Otherwise: ${otherwise}`;
+    `it, run ${command} with --message <id>${then ? `, then ${then}` : ""}.`;
 }
 
 // The step for a change in the main checkout that a strict Guard Policy holds
@@ -573,6 +627,47 @@ export function mainCheckoutChangeStep(pd: string, paths: readonly string[], oth
   return held !== null
     ? `${held} ${otherwise}`
     : requestMessageStep(pd, otherwise, "any", `\`${allowMainCheckoutChangeCommand(paths)}\``, then);
+}
+
+/**
+ * The row a guard leaves when it lets a call through because the person's turn
+ * stood behind it (standingPersonTurn): `fields`, then the turn's message and
+ * the person's words. It says that turn stood, never that they approved. The
+ * row is the record, never the decision: a ledger that cannot take it lets the
+ * call through all the same, and the miss goes to the hook health log.
+ */
+export function recordStandingTurnRow(
+  pd: string,
+  hook: string,
+  event: string,
+  turn: { block: string },
+  fields: Record<string, string>,
+): void {
+  const id = auditBlockField(turn.block, "Message Id");
+  let reply: string | null = null;
+  try {
+    const message = id === null ? null : readMessage(pd, id);
+    reply = message === null ? null : personsWordsText(message.words ?? message.text);
+  } catch {
+    reply = null;
+  }
+  if (!acquireAuditLock(pd, 5, 50)) {
+    recordHookDrop(pd, hook, `audit lock contended; ${event} row dropped (the call was let through)`);
+    return;
+  }
+  try {
+    // Loaded here: aidlc-audit.ts reaches this module through aidlc-lib.ts.
+    const audit = require("./aidlc-audit.ts") as { appendAuditEntryUnlocked: typeof AppendAuditEntryUnlocked };
+    audit.appendAuditEntryUnlocked(event, {
+      ...fields,
+      ...(id !== null ? { "Message Id": id } : {}),
+      ...(reply ? { "Person Reply": reply } : {}),
+    }, pd);
+  } catch (error) {
+    recordHookDrop(pd, hook, `${event} row not recorded: ${errorMessage(error)}`);
+  } finally {
+    releaseAuditLock(pd);
+  }
 }
 
 // The chat a command serves, when the engine can tell (the hook's override,
@@ -904,6 +999,202 @@ function messageProof(
   return { message };
 }
 
+// Retired key spellings, accepted for one release and read as their new name,
+// also on a setter command the person typed (setterCommandNames).
+export const RETIRED_CONFIG_KEYS: Record<string, (typeof CONFIG_KEYS)[number]> = { "change-control": "guard-policy" };
+
+// The key under which `settingTheirs` reads a Unit setting the person typed
+// whole as its own command (`/aidlc unit lead-sign-off off`), its value the
+// Unit tool's words as the dispatcher routes them.
+export const UNIT_COMMAND_SETTING = "unit-command";
+
+// The key under which `settingTheirs` reads a claim the person typed with one
+// approval at the Unit's end (`/aidlc --claim <unit> --rhythm unit-end`, or
+// `/aidlc unit claim ...`), its value the Unit's name.
+export const UNIT_CLAIM_ONCE_AT_END = "unit-claim-once-at-end";
+
+// The same setting typed as this engine's own setter command carries none of
+// `next`'s flags for the message record to hold, so the dispatcher that owns
+// the command's shape is asked what their line named: `config set <key> <value>
+// [--key value]` is the setter's own `--key value` arguments, and a Unit
+// command (UNIT_COMMAND_SETTING) is the Unit tool's words, exactly. A claim
+// once at the Unit's end (UNIT_CLAIM_ONCE_AT_END) is what the Unit tool's own
+// parser reads from their claim: that Unit first among its words and
+// `--rhythm unit-end`, however the line spells and orders its options; the
+// team and the rest of the line are not compared, since only the rhythm lowers
+// a check. Any other
+// line, and any line the dispatcher will not resolve, names nothing: where a
+// setting only reads whose it is, that costs the person nothing; where their
+// own command is their word for a lowering, the setter's refusal says what to
+// do instead.
+function setterCommandNames(text: string, key: string, value: string): boolean {
+  try {
+    const { aidlcEntryWords } = require("./aidlc-reply-reader.ts") as typeof import("./aidlc-reply-reader.ts");
+    const words = aidlcEntryWords(text);
+    if (words === null || words === "") return false;
+    // Typed by hand: a type import of the dispatcher from here takes every tool into this module's type graph.
+    const { resolveAction } = require("./aidlc.ts") as {
+      resolveAction(argv: string[]): { type: string; tool?: string; args?: readonly string[] };
+    };
+    const action = resolveAction(splitKiroCommandArgs(words));
+    const args = action.args ?? [];
+    if (action.type !== "delegate") return false;
+    if (key === UNIT_COMMAND_SETTING) return action.tool === "aidlc-unit.ts" && args.join(" ") === value;
+    if (key === UNIT_CLAIM_ONCE_AT_END) {
+      // The dispatcher hands `--claim` to the utility's `claim`, which hands the same words on to the Unit tool's.
+      if ((action.tool !== "aidlc-unit.ts" && action.tool !== "aidlc-utility.ts") || args[0] !== "claim") return false;
+      const claim = parseArgs(args.slice(1));
+      return claim.positional[0] === value && claim.flags.rhythm === "unit-end";
+    }
+    if (action.tool !== "aidlc-utility.ts" || args[0] !== "config-change") return false;
+    // A retired spelling names the setting it was renamed to, as the setter reads it.
+    return args.some((arg, index) => {
+      const flag = arg.toLowerCase();
+      if (!flag.startsWith("--")) return false;
+      const name = flag.slice(2);
+      return (Object.hasOwn(RETIRED_CONFIG_KEYS, name) ? RETIRED_CONFIG_KEYS[name] : name) === key &&
+        args[index + 1]?.toLowerCase() === value;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a setting is the person's, from recorded facts only: the one rule
+ * behind every "set by you" the setter, the kept settings, creation and the
+ * routed line say. Theirs when they typed it on their own line in this chat
+ * (the message record's settings, or the setter command typed whole), on their
+ * latest line or one no decision has spent since; when they ran the command at
+ * their own terminal; or when the agent, which read the chat, named the message
+ * they asked in (--message), which the setter has proved theirs
+ * (proveMessage): its words and id go on the record. A routing answer is no
+ * decision here: it sends the words and the settings before it to the work it
+ * names, where this setter runs. Null otherwise: the setting is still carried
+ * out, and recorded as the command's. Who may lower a check is not decided here.
+ */
+export function settingTheirs(
+  projectDir: string,
+  sessionId: string | null,
+  key: string,
+  value: string | undefined,
+  message?: StoredMessage,
+  selection: { intent?: string; space?: string } = {},
+): SettingProof | null {
+  if (commandAtPersonsTerminal()) return { words: null };
+  return saidInChat(projectDir, sessionId, key, value, message, selection);
+}
+
+/** Whose a setting is: the words and the message that asked for it, where the record has them. */
+export interface SettingProof {
+  words: string | null;
+  message?: string;
+}
+
+/**
+ * The chat half of settingTheirs: their typed line in this chat or the message
+ * the agent named, never their own terminal. What the folder is
+ * (`project-type`) and the scope (`scope`) are read this way too: the line
+ * keeps each in its route, not as a setting.
+ */
+export function saidInChat(
+  projectDir: string,
+  sessionId: string | null,
+  key: string,
+  value: string | undefined,
+  message?: StoredMessage,
+  selection: { intent?: string; space?: string } = {},
+): SettingProof | null {
+  if (message !== undefined) return { words: personsWordsText(message.words ?? message.text), message: message.id };
+  let rows: AuditShardEvent[] = [];
+  try {
+    rows = readAuditShardEvents(projectDir, selection.intent, selection.space);
+  } catch {
+    rows = [];
+  }
+  // A command whose chat the engine cannot name is this work's one chat: the
+  // only one that has spoken since the last decision (as the window reads it).
+  // A decision their newest message led to itself (the plan answer typed
+  // beside the setting) leaves none spoken since; that message's chat is it.
+  let chat = sessionId;
+  if (chat === null) {
+    const chats = chatsSince(rows, projectDir, latestSpendingTimestamp(rows));
+    const newest = chats.size === 0 ? listMessages(projectDir).at(-1) : undefined;
+    if (newest?.session) chats.add(newest.session);
+    chat = chats.size === 1 && !chats.has("terminal") ? [...chats][0] : null;
+  }
+  if (chat === null) return null;
+  // Their lines and replies count from the last decision; a routing answer is
+  // none here (see above).
+  const decisions = rows.filter((row) => row.event !== "REQUEST_ROUTED");
+  if (value !== undefined) {
+    const latest = latestMessage(projectDir, chat);
+    const spentAt = latestSpendingTimestamp(decisions);
+    const lines = listMessages(projectDir).filter((message) =>
+      message.session === chat && (spentAt === null || message.at >= spentAt));
+    if (latest !== null && !lines.some((message) => message.id === latest.id)) lines.push(latest);
+    const names = key === "plan-approval" || key === "guard.plan-approval" ? ["plan-approval", "guard.plan-approval"] : [key];
+    // A scope typed on their line counts for the work their chat was on: a
+    // scope change acts on running work, whose record names the line's turn.
+    const onThisWork = (message: StoredMessage): boolean => rows.some((row) =>
+      row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
+    if (lines.some((message) => message.settings.some((setting) => names.includes(setting.key) && setting.value === value) ||
+      (key === "project-type" && message.route.projectType === value) ||
+      (key === "scope" && message.route.scope === value && onThisWork(message)) ||
+      names.some((name) => setterCommandNames(personsWordsText(message.text), name, value)))) {
+      return { words: null };
+    }
+  }
+  return null;
+}
+
+// A setting the person asks to change stands on the message they asked in,
+// named with --message and proved as a setting (a message that already gave an
+// approval or another decision does not also stand for one), or on their own
+// command (`theirs`: the setter's own settingTheirs reading), a named message
+// that does not prove included; never on an unattended run's, whatever
+// presence bypass is in force, and with the presence check off on nothing
+// named. `name` is the setting as the refusals say it, `recovery` the step
+// they end with. Where the retry names a message of theirs, a reply that
+// reached AI-DLC, that step is asked for with missedReply false, which leaves
+// out the has-not-answered step, the missed-reply line and the reply-hook-off
+// line about the very answer it names; the step for hooks that never ran here
+// is decided before that option and still follows. In a terminal an AI tool
+// runs for its agent, with no message named, the refusal is the host line
+// (guardSwitchRefusal), saying `host`, what the person asks for, and the chat
+// to ask in. Their words and message for the setting's row, null when it
+// stands on none, or the refusal for the setter to print.
+export function settingAskedIn(
+  pd: string,
+  name: string,
+  message: string | undefined,
+  { lowers = false, recovery = () => "", theirs, host }: {
+    lowers?: boolean; recovery?: (hint: { missedReply?: boolean }) => string; theirs?: () => boolean; host?: string;
+  } = {},
+): { asked: { words: string | null; message: string } | null } | { refusal: string } {
+  const then = (hint: { missedReply?: boolean } = {}): string => {
+    const step = recovery(hint);
+    return step === "" ? "" : ` ${step}`;
+  };
+  if (process.env.AIDLC_UNATTENDED === "1") {
+    return { refusal: `An unattended run does not change ${name}: it changes when the person asks for it.${then()}` };
+  }
+  if (humanPresenceGuardDisabled()) return { asked: null };
+  if (message !== undefined) {
+    const proof = proveMessage(pd, message, "setting", { request: true, lowers });
+    if ("message" in proof) {
+      return { asked: { words: personsWordsText(proof.message.words ?? proof.message.text), message: proof.message.id } };
+    }
+    return theirs?.() === true ? { asked: null } : { refusal: proof.refusal };
+  }
+  if (theirs?.() === true) return { asked: null };
+  if (host !== undefined && agentTerminalHost() !== null) return { refusal: guardSwitchRefusal({ check: name, what: host }, pd) };
+  const unasked = `No message of the person's that asks to change ${name} is named. Change it only ` +
+    "when they ask for it, never to clear a refusal or on your own.";
+  const step = requestMessageStep(pd, unasked, "setting");
+  return { refusal: step + then(step === unasked ? {} : { missedReply: false }) };
+}
+
 // The message a reading step kept the person's words under, when no turn on
 // this work's record names it and it can answer the open question: their chat
 // had not joined the work when it came (a teammate's clone, where the
@@ -951,27 +1242,88 @@ function rowAfter(a: AuditShardEvent, b: AuditShardEvent, crossShard: boolean): 
  * so a missing fact fails toward the person. It reads ids, times and the
  * engine's own rows, never words. A command that names its message proves that
  * one (proveMessage) instead. With `planApprovalOff`, the turn also stands for
- * turning plan approval off (planApprovalOffStands).
+ * turning plan approval off (planApprovalOffStands). With `broughtHere`, the
+ * chat's word from other work stands here too (turnBroughtHere).
  */
 export function personTurnStands(
   pd: string,
   mode: "request" | "plain",
-  options: { replies?: boolean; requests?: boolean; intent?: string; space?: string; planApprovalOff?: boolean } = {},
+  options: TurnOptions = {},
 ): boolean {
   return standingPersonTurn(pd, mode, options) !== null;
 }
 
-type TurnOptions = { replies?: boolean; requests?: boolean; intent?: string; space?: string; planApprovalOff?: boolean };
+type TurnOptions = {
+  replies?: boolean; requests?: boolean; intent?: string; space?: string; planApprovalOff?: boolean; broughtHere?: boolean;
+};
 
 /**
  * The turn personTurnStands reads, when it stands: its HUMAN_TURN row (whose
  * Message Id names the message behind what the command does), else null. On
  * finished work, where the human-turn hook keeps the person's messages beside
  * the record and writes no turn on it, a message of theirs kept since the
- * finish stands too (turnKeptSinceFinished), read as a turn.
+ * finish stands too (turnKeptSinceFinished), read as a turn, and with
+ * `broughtHere` the chat's word from other work (turnBroughtHere).
  */
 export function standingPersonTurn(pd: string, mode: "request" | "plain", options: TurnOptions = {}): AuditShardEvent | null {
-  return turnOnTheRecord(pd, mode, options) ?? turnKeptSinceFinished(pd, options);
+  return turnOnTheRecord(pd, mode, options) ?? turnKeptSinceFinished(pd, options) ?? turnBroughtHere(pd, mode, options);
+}
+
+// What spends a turn in plain mode: a decision, or the work set to run on by
+// itself. Words sent on to separate work (REQUEST_ROUTED) do not.
+function spendsPlainTurn(row: AuditShardEvent): boolean {
+  return (MESSAGE_SPENDING_EVENTS.has(row.event) && row.event !== "REQUEST_ROUTED") ||
+    (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous");
+}
+
+/**
+ * With `broughtHere`, in plain mode, presence the chat brought from other work:
+ * the take of a team's build from the chat of another of its builds carries
+ * the person's word that asked for it, sent there, to the build it asked for
+ * here. It is this chat's latest message (none when no chat is named), when no
+ * turn on this work names it and nothing here spends it at or after its second,
+ * and it was not spent where it was sent: a turn naming it on another record of
+ * this checkout (with `requests`, a request turn) with nothing spending it
+ * after. Kept beside finished work, where no turn is written, nothing decides
+ * on it. A record that cannot be read gives no turn, and neither does turning
+ * plan approval off, which reads its own turn. Ids, times and the engine's own
+ * rows, never words.
+ */
+function turnBroughtHere(pd: string, mode: "request" | "plain", options: TurnOptions): AuditShardEvent | null {
+  if (options.broughtHere !== true || mode !== "plain" || options.replies === true || options.planApprovalOff === true) {
+    return null;
+  }
+  try {
+    const chat = invokingChat(pd);
+    const message = chat === null ? undefined : listMessages(pd).filter((entry) => entry.session === chat).at(-1);
+    if (message === undefined) return null;
+    const unreadable: string[] = [];
+    const rows = readAuditShardEvents(pd, options.intent, options.space, unreadable);
+    if (unreadable.length > 0 || sentOnThisWork(rows)(message)) return null;
+    if (rows.some((row) => row.timestamp >= message.at && spendsPlainTurn(row))) return null;
+    const here = resolveWorkflowSelection(pd, { intent: options.intent, space: options.space });
+    for (const { name: space } of listSpaces(pd)) {
+      for (const dirName of listIntentDirs(pd, space)) {
+        if (space === here.space && dirName === here.intent) continue;
+        const there = readAuditShardEvents(pd, dirName, space, unreadable);
+        if (unreadable.length > 0) return null;
+        const turn = there.find((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
+        if (turn === undefined) continue;
+        if (options.requests === true && !isRequestTurn(turn)) return null;
+        if (there.some((row) => row !== turn && rowAfter(row, turn, true) && spendsPlainTurn(row))) return null;
+      }
+    }
+    return {
+      event: "HUMAN_TURN",
+      block: [`**Message Id**: ${message.id}`, `**Session**: ${chat}`].join("\n"),
+      timestamp: message.at,
+      shard: "",
+      shardIndex: -1,
+      pos: -1,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function turnOnTheRecord(pd: string, mode: "request" | "plain", options: TurnOptions): AuditShardEvent | null {

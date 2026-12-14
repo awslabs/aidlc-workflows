@@ -77,6 +77,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import * as native from "../harness/swarm-checkpoint.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
 // (completionChecksStep, t-checks-before-review); this file's fixture documents
@@ -92,6 +93,7 @@ const CHECK = "git diff --check";
 afterEach(() => {
   while (projects.length) cleanupTestProject(projects.pop());
 });
+afterEach(native.cleanupCheckpointFixtures, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 function git(pd: string, args: string[]): string {
   const result = Bun.spawnSync(["git", ...args], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), cwd: pd, stdout: "pipe", stderr: "pipe" });
@@ -457,6 +459,89 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(resolveSwarmCheckpoint(pd, 2, ["gamma"]).ready).toBe(true);
     expect(approveSwarmCheckpoint(pd, 2, ["gamma"]).approved).toBe(true);
     expect(resolveSwarmCheckpoint(pd, 1, BATCH).approved).toBe(true);
+  });
+
+  // A copy that holds no approval of the command, as a teammate's clone: the
+  // case's own list of approved check commands holds another one only.
+  test("an approved batch stays approved in a copy that holds no approval of the command, and a new check asks first", () => {
+    const pd = fixture(true);
+    converge(pd);
+    const approved = approveSwarmCheckpoint(pd, 1, BATCH);
+    expect(approved.approved).toBe(true);
+    writeFileSync(join(pd, "aidlc", ".aidlc-engine", "approved-check-commands"), `${"0".repeat(64)}\n`);
+    expect(authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))).toBeNull();
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({
+      ready: true, approved: true, fingerprint: approved.fingerprint, errors: [],
+    });
+    const checked = tool(pd, "swarm", ["check", "alpha"]);
+    expect(checked.code).not.toBe(0);
+    expect(checked.out).toContain("This copy of the project holds no approval for the check command");
+  });
+
+  // A batch that landed under an earlier command and was not approved cannot be
+  // approved, but the person can still send it back, so it is checked again
+  // with the current command (#4097).
+  test("a landed batch checked with an earlier command, not yet approved, can be sent back", () => {
+    const pd = native.fixture(BATCH);
+    const prepared = native.prepare(pd, BATCH);
+    expect(prepared.code, `${prepared.out}\n${prepared.err}`).toBe(0);
+    for (const unit of BATCH) native.writeUnitSource(pd, unit, 2);
+    native.checkReviewFinalizeAndLand(pd, { alpha: 2, beta: 2 });
+    recordCommand(pd, "git diff --exit-code -- src");
+    const status = resolveSwarmCheckpoint(pd, 1, BATCH);
+    expect(status).toMatchObject({
+      ready: false, approved: false, changed_after_check: false, checked_with_earlier_command: true, send_back_only: true,
+      errors: BATCH.map((unit) => `${unit}: batch was not checked with the authorized Construction Verification Command.`),
+    });
+    expect(() => approveSwarmCheckpoint(pd, 1, BATCH, "Approve", "t343-checkpoint")).toThrow("not ready");
+    const asked = tool(pd, "bolt", ["swarm-checkpoint", "--action", "ask", "--batch", "1", "--units", BATCH.join(","), "--session", "t343-checkpoint"]);
+    expect(asked.code, asked.out).toBe(0);
+    const question = readAuditShardEvents(pd).filter((row) => row.event === "DECISION_RECORDED" &&
+      auditBlockField(row.block, "Checkpoint") === "Swarm Batch Approval").at(-1)!;
+    expect(auditBlockField(question.block, "Options")).toBe("Request Changes");
+    choice(pd, "t343-checkpoint", "Request Changes");
+    rejectSwarmCheckpoint(pd, 1, BATCH, "Request Changes", "Check it again with the current command", "t343-checkpoint");
+    expect(gates(pd, "GATE_REJECTED")).toHaveLength(BATCH.length);
+    // The person gets out: the batch comes back, is rebuilt from its landed
+    // source, and is checked with the current command.
+    expect(native.nextDirective(pd)).toMatchObject({ kind: "invoke-swarm", units: BATCH, resume_existing: true });
+    for (const unit of BATCH) native.approvePlan(pd, unit, "current-command-revision");
+    const rebuilt = native.prepare(pd, BATCH, true);
+    expect(rebuilt.code, `${rebuilt.out}\n${rebuilt.err}`).toBe(0);
+    for (const unit of BATCH) {
+      expect(readFileSync(join(native.wt(pd, unit), "src", `${unit}.ts`), "utf-8")).toBe(`export const ${unit} = 2;\n`);
+    }
+    native.checkReviewFinalizeAndLand(pd, { alpha: 2, beta: 2 });
+    const current = authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))!.sha256;
+    const checked = BATCH.map((unit) => auditBlockField(readAuditShardEvents(pd).filter((row) =>
+      row.event === "SWARM_UNIT_CONVERGED" && auditBlockField(row.block, "Unit name") === unit).at(-1)!.block, "Command SHA-256"));
+    expect(checked).toEqual(BATCH.map(() => current));
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({
+      ready: true, checked_with_earlier_command: false, send_back_only: false,
+    });
+  });
+
+  test("a batch never checked with any approved command still cannot be asked", () => {
+    const pd = fixture();
+    converge(pd, 1, BATCH, "unchecked");
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({ checked_with_earlier_command: false, send_back_only: false });
+    const asked = tool(pd, "bolt", ["swarm-checkpoint", "--action", "ask", "--batch", "1", "--units", BATCH.join(","), "--session", "t343-checkpoint"]);
+    expect(asked.code, asked.out).not.toBe(0);
+    expect(asked.out).toContain("not ready");
+  });
+
+  // Finalize has nothing to re-verify for a Unit whose source landed and whose
+  // worktree is gone; it refuses rather than record that Unit as failed.
+  test("finalize refuses landed Units with no worktree and records no failure", () => {
+    const pd = fixture();
+    converge(pd);
+    const finalized = tool(pd, "swarm", ["finalize", "--batch", "1", "--units", BATCH.join(","), "--claimed", BATCH.join(",")]);
+    expect(finalized.code, finalized.out).toBe(1);
+    expect(finalized.out).toContain("already landed in batch 1");
+    expect(finalized.out).toContain("swarm-checkpoint");
+    const written = readAuditShardEvents(pd).filter((row) =>
+      ["SWARM_UNIT_FAILED", "BOLT_FAILED", "SWARM_BATON_RETURNED", "SWARM_COMPLETED"].includes(row.event));
+    expect(written).toEqual([]);
   });
 
   // #2208 part 2: the batch's approval records its Units' open review findings
@@ -845,29 +930,41 @@ describe("t343 completed swarm batch checkpoints", () => {
     const src = rawGit(["mktree", "-z"], `040000 tree ${nested}\tnested\0`);
     const safeTree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0`);
     const safeCommit = rawGit(["commit-tree", safeTree, "-m", "ordinary nested source"]);
-    const cases: { commit: string; path: string; ok: boolean }[] = [
+    // `control`: the commit whose manifest result this one must match.
+    const cases: { commit: string; path: string; ok: boolean; control?: string }[] = [
       { commit: safeCommit, path: "src/nested/alpha.ts", ok: true },
     ];
     const unsafePaths = [
-      "..\\..\\escape.txt", "a\\b.txt", "mixed/..\\x", "nul", "con.txt",
-      "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext",
+      "..\\..\\escape.txt", "a\\b.txt", "mixed/..\\x",
       "trail.", "nested/trail ", "file:stream", "C:drive-relative", "C:\\absolute",
       "\\\\server\\share", "\\rooted",
     ];
+    // Git for Windows cannot check these out; elsewhere they are ordinary
+    // names, read as the same name with its device part changed.
+    const devicePaths = ["nul", "con.txt", "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext"];
+    const modes = ["100644", "120000", "160000"] as const;
+    const rawCommit = (path: string, mode: typeof modes[number]): string => {
+      const parts = path.split("/");
+      const leaf = parts.pop()!;
+      const type = mode === "160000" ? "commit" : "blob";
+      const oid = mode === "160000" ? safeCommit : mode === "120000" ? symlink : blob;
+      let entry = `${mode} ${type} ${oid}\t${leaf}\0`;
+      while (parts.length) {
+        const tree = rawGit(["mktree", "-z"], entry);
+        entry = `040000 tree ${tree}\t${parts.pop()}\0`;
+      }
+      const tree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0${entry}`);
+      return rawGit(["commit-tree", tree, "-m", "unsafe raw tree"]);
+    };
     for (const path of unsafePaths) {
-      for (const mode of ["100644", "120000", "160000"] as const) {
-        const parts = path.split("/");
-        const leaf = parts.pop()!;
-        const type = mode === "160000" ? "commit" : "blob";
-        const oid = mode === "160000" ? safeCommit : mode === "120000" ? symlink : blob;
-        let entry = `${mode} ${type} ${oid}\t${leaf}\0`;
-        while (parts.length) {
-          const tree = rawGit(["mktree", "-z"], entry);
-          entry = `040000 tree ${tree}\t${parts.pop()}\0`;
-        }
-        const tree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0${entry}`);
-        const commit = rawGit(["commit-tree", tree, "-m", "unsafe raw tree"]);
-        cases.push({ commit, path: `${mode} ${path}`, ok: false });
+      for (const mode of modes) cases.push({ commit: rawCommit(path, mode), path: `${mode} ${path}`, ok: false });
+    }
+    for (const path of devicePaths) {
+      for (const mode of modes) {
+        const commit = rawCommit(path, mode);
+        cases.push(process.platform === "win32"
+          ? { commit, path: `${mode} ${path}`, ok: false }
+          : { commit, path: `${mode} ${path}`, ok: true, control: rawCommit(path.replace(/[^/]+$/, (leaf) => `x${leaf}`), mode) });
       }
     }
     const scratch = join(pd, ".aidlc", "manifest-path-safety");
@@ -885,11 +982,13 @@ const bytes = Buffer.from(JSON.stringify({
   stage: "code-generation", unit: "alpha", version: 1, writes: [{ path: "src/nested/alpha.ts" }],
 }));
 const before = JSON.stringify(readdirSync(tmpdir()).sort());
-for (const { commit, path, ok } of cases) {
+for (const { commit, path, ok, control } of cases) {
   const entries = gitTreeLeafEntries(${JSON.stringify(pd)}, commit);
   if ((entries !== null) !== ok) throw new Error("tree path validation: " + path);
   const result = readCommittedUnitSourceManifest(${JSON.stringify(pd)}, commit, false, "code-generation", "alpha", bytes);
-  if (result.ok !== ok) throw new Error("manifest validation: " + path + " " + JSON.stringify(result));
+  const expected = control === undefined
+    ? ok : readCommittedUnitSourceManifest(${JSON.stringify(pd)}, control, false, "code-generation", "alpha", bytes).ok;
+  if (result.ok !== expected) throw new Error("manifest validation: " + path + " " + JSON.stringify(result));
   if (result.ok && result.listing.get("\\0src/nested/alpha.ts") !== ${JSON.stringify(`100644 ${createHash("sha256").update("export const alpha = 1;\n").digest("hex")}`)}) {
     throw new Error("nested source bytes did not materialize");
   }
@@ -1013,6 +1112,7 @@ if (invalid.ok) throw new Error("invalid manifest unexpectedly accepted");
     const status = resolveSwarmCheckpoint(pd, 1, BATCH);
     expect(status.errors.join(" ")).toContain("claimed source differs");
     expect(status.changed_after_check).toBe(true);
+    expect(status.send_back_only).toBe(true);
     expect(() => approveSwarmCheckpoint(pd, 1, BATCH)).toThrow("not ready");
     expect(() => rejectSwarmCheckpoint(pd, 1, BATCH, "Request Changes", "Please rework the changed source", "t343-checkpoint")).toThrow("--action ask");
     // Under strict the person is still asked, with Request Changes as the way on.

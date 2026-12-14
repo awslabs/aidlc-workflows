@@ -11,7 +11,8 @@
 // In an attended, gated run the turn now ends there: the question stays on
 // screen and the person's next message carries the work on. The block stays
 // where the work carries on by itself: autonomous Construction, and a run
-// nobody attends (AIDLC_UNATTENDED=1).
+// nobody attends (AIDLC_UNATTENDED=1). A step that waits on the person ends
+// the turn even there: the offer to put back a missing rules file.
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -20,10 +21,13 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setGuardPolicyLine } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { addPendingPersonLines, setGuardPolicyLine } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { completeSubagentInflight, markSubagentInflight } from "../../dist/claude/.claude/tools/aidlc-subagent-inflight.ts";
 import { cleanupTestProject, intentsDirOf, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -147,10 +151,128 @@ describe("t-stop-attended-turn-ends", () => {
       }
     });
 
+    // The offer stands in for the stage's step, which would not have ended the turn.
+    test(`${shape}: under autonomous Construction, the offer to put back a missing rules file ends the turn`, async () => {
+      const proj = project(true);
+      rmSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"));
+      await personSays(proj, "Guide me through the questions");
+      const offered = step(proj, ["next"]);
+      expect(offered.kind).toBe("print");
+      expect(String(offered.message)).toContain("Want me to put AI-DLC's starting copy there?");
+      expect(stop(proj, shape)).toBe("");
+    });
+
     test(`${shape}: a run nobody attends still carries the turn on`, async () => {
       const proj = project();
       await askedInProse(proj);
       expect(stop(proj, shape, { AIDLC_UNATTENDED: "1" })).toContain("AI-DLC is carrying on with Requirements Analysis.");
+    });
+  }
+});
+
+// A landing settled by hand under Continue automatically keeps its line, with the landing commit and its undo, for the
+// reply the person reads, marked `tool`. On Claude Code's interactive CLI no step hands it to the agent: a stop the
+// hook lets through that ends the turn shows it, as its one line, which Claude Code draws as "Stop says: ..." under
+// the agent's last message (after a carried-on stop too). A stop the work carries on from keeps it for a later one.
+describe("a marked line kept for the reply is shown by a stop that ends the turn", () => {
+  const LANDED = "Landed Unit beta with src/shared.ts settled by hand against what was already on main. " +
+    "`git show 1234567 -- src/shared.ts` shows how, and `git revert 1234567` undoes the landing.";
+  const CLI = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const shown = JSON.stringify({ systemMessage: LANDED });
+  const record = (proj: string): string => `${sessionRecordPath(proj, SESSION)}.person-lines`;
+  const waiting = (proj: string): boolean => {
+    try {
+      return (JSON.parse(readFileSync(record(proj), "utf-8")) as { lines: Array<{ line: string }> }).lines
+        .some((entry) => entry.line === LANDED);
+    } catch {
+      return false;
+    }
+  };
+
+  // The landing's line as the merge keeps it.
+  function keep(proj: string): void {
+    expect(addPendingPersonLines(proj, SESSION, [LANDED], { forReply: true })).toBe(true);
+    const saved = JSON.parse(readFileSync(record(proj), "utf-8")) as { lines: Array<Record<string, unknown>> };
+    for (const entry of saved.lines) if (entry.line === LANDED) entry.tool = true;
+    writeFileSync(record(proj), `${JSON.stringify(saved)}\n`, "utf-8");
+  }
+
+  function stopped(proj: string, extra: NodeJS.ProcessEnv = CLI, active = false): string {
+    const result = engine(proj, ["engine", "hook", "continue-workflow"], JSON.stringify({
+      hook_event_name: "Stop", stop_hook_active: active, session_id: SESSION, transcript_path: claudeTranscript(proj),
+    }), { AIDLC_HARNESS_NAME: "claude", ...extra });
+    expect(result.status, result.out).toBe(0);
+    return result.stdout.trim();
+  }
+
+  function finished(proj: string): void {
+    const path = seededStateFile(proj);
+    writeFileSync(path, readFileSync(path, "utf-8").replace(/^- \*\*Status\*\*: .*$/m, "- **Status**: Completed"));
+    expect(readFileSync(path, "utf-8")).toContain("- **Status**: Completed");
+  }
+
+  test("an attended stop shows it once, as its one line, and the next stop shows nothing", async () => {
+    const proj = project();
+    await askedInProse(proj);
+    keep(proj);
+    expect(stopped(proj)).toBe(shown);
+    expect(waiting(proj)).toBe(false);
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("the stop after a carried-on one (stop_hook_active) shows it", async () => {
+    const proj = project();
+    await askedInProse(proj);
+    keep(proj);
+    expect(stopped(proj, CLI, true)).toBe(shown);
+  });
+
+  test("finished work still shows it", async () => {
+    const proj = project();
+    await askedInProse(proj);
+    keep(proj);
+    finished(proj);
+    expect(stopped(proj)).toBe(shown);
+  });
+
+  test("a stop the hook carries on keeps it, and the next stop it lets through shows it once", async () => {
+    const proj = project(true);
+    await askedInProse(proj);
+    keep(proj);
+    const carried = stopped(proj);
+    expect(carried).toContain("AI-DLC is carrying on with Requirements Analysis.");
+    expect(carried).not.toContain("Landed Unit beta");
+    expect(waiting(proj)).toBe(true);
+    finished(proj);
+    expect(stopped(proj)).toBe(shown);
+  });
+
+  test("a stop while a helper this chat started still runs keeps it, and the stop after the helper shows it once", async () => {
+    const proj = project();
+    await askedInProse(proj);
+    keep(proj);
+    expect(markSubagentInflight(proj, SESSION)).toBe(true);
+    expect(stopped(proj)).toBe("");
+    expect(waiting(proj)).toBe(true);
+    completeSubagentInflight(proj, SESSION);
+    expect(stopped(proj)).toBe(shown);
+  });
+
+  for (const [name, extra] of [
+    ["under the SDK", { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }],
+    ["with no entrypoint named", {}],
+    ["in an unattended run", { ...CLI, AIDLC_UNATTENDED: "1" }],
+    ["on Codex", { ...CLI, AIDLC_HARNESS_NAME: "codex" }],
+  ] as Array<[string, NodeJS.ProcessEnv]>) {
+    // Finished work, so each stop is one the hook lets through: only the host rule keeps the line back.
+    test(`${name} a stop it lets through shows nothing and the line waits; the interactive CLI's stop then shows it once`, async () => {
+      const proj = project();
+      await askedInProse(proj);
+      keep(proj);
+      finished(proj);
+      expect(stopped(proj, extra)).toBe("");
+      expect(waiting(proj)).toBe(true);
+      expect(stopped(proj)).toBe(shown);
     });
   }
 });
@@ -162,7 +284,8 @@ describe("t-stop-attended-turn-ends", () => {
 // arguments its own terminal classifier calls terminal, whatever the command's text, and a `next` that hands out
 // stage work after it clears the mark.
 describe("a command of AI-DLC's own asked over work in hand ends the turn where the work carries on by itself", () => {
-  const INVOKE = "bun .claude/tools/aidlc.ts";
+  // The dispatcher as a copy tree prints it, so the stand-in finds and runs the command a print names.
+  const INVOKE = withCopyLaunchOptions("bun .claude/tools/aidlc.ts");
   const chat = (unattended: boolean): NodeJS.ProcessEnv =>
     ({ AIDLC_SESSION_OVERRIDE: SESSION, ...(unattended ? { AIDLC_UNATTENDED: "1" } : {}) });
 
@@ -220,7 +343,7 @@ describe("a command of AI-DLC's own asked over work in hand ends the turn where 
     const row = (payload: Record<string, unknown>) => ({ type: "response_item", payload });
     const rows: unknown[] = [row({ type: "message", role: "user", content: [{ type: "input_text", text: `$aidlc ${typed}` }] })];
     calls.forEach(({ command, output }, i) => {
-      const cmd = command.replace(INVOKE, "bun .codex/tools/aidlc.ts");
+      const cmd = command.replace(INVOKE, withCopyLaunchOptions("bun .codex/tools/aidlc.ts"));
       rows.push(row({ type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd }), call_id: `call_${i}` }));
       rows.push(row({ type: "function_call_output", call_id: `call_${i}`, output: `Process exited with code 0\nOutput:\n${output}` }));
     });

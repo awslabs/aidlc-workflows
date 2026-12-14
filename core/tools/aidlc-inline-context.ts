@@ -96,8 +96,9 @@ export function inlineAgentsFor(node: GraphStage): string[] {
 // belongs to (null for the aidlc-shared tree, which belongs to every agent) -
 // the deliver-once derivation filters on it. inlineContextPaths below is the
 // path-only projection the directive's roster field carries.
-// `persona` marks a persona file, which the roster lists before any knowledge.
-export type InlineContextEntry = { abs: string; rel: string; agent: string | null; persona?: true };
+// `persona` marks a persona file, which the roster lists before any knowledge;
+// `methodology` the shipped knowledge, which it lists last.
+export type InlineContextEntry = { abs: string; rel: string; agent: string | null; persona?: true; methodology?: true };
 type PluginKnowledgeOwners = ReadonlyMap<string, ReadonlySet<string>>;
 
 // Minimal scopes still load every active-space rule, persona, stage file,
@@ -132,6 +133,20 @@ const MINIMAL_INLINE_KNOWLEDGE: Readonly<
     ]),
   },
 };
+
+// The stages that check whether they have anything to deploy or observe before
+// the shipped methodology is read: each skips when there is nothing, a call its
+// own steps make from the project's files, and its methodology serves only a
+// stage that goes on. The team's knowledge and the support personas are still
+// read first, since the team's word can be what says there is a target;
+// knowledge a plugin adds to the agent's folder waits with the methodology. A list
+// here rather than a stage key: a copy on 2.8.0 to 2.11.0 refreshes with its
+// own validator, which stops on a stage key it does not know.
+export const APPLIES_BEFORE_METHODOLOGY: ReadonlySet<string> = new Set([
+  "deployment-pipeline",
+  "deployment-execution",
+  "observability-setup",
+]);
 
 const SHIPPED_INLINE_KNOWLEDGE: Readonly<
   Record<string, ReadonlySet<string>>
