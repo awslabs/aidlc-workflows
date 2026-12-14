@@ -17,6 +17,36 @@ export function constructionPolicyRecovery(): string {
     "never change it on your own.";
 }
 
+// What the conductor is told for a summary refusal's ways on. Asking the
+// stage's questions names the file they go in, when the refusal knows it.
+export function askStageQuestionsLead(questionsFile: string | null): string {
+  return "Ask the person the stage's questions through its question flow" +
+    (questionsFile ? `, in \`${questionsFile}\`` : "");
+}
+
+export function askStageQuestionsAction(lead: string): string {
+  return `${lead}, confirm their summary with them, then save each of its documents again from the confirmed answers.`;
+}
+
+// A questions file that was read but breaks the summary format: no
+// confirmation can be recorded until it is repaired, which is the conductor's
+// own edit. The person confirms again only after it.
+export function repairQuestionsFileAction(questionsFile: string | null): string {
+  return `Repair ${questionsFile ? `\`${questionsFile}\`` : "the stage's questions file"} first, as the refusal's ` +
+    'validation error says: a later round of questions goes in "## Q<n>" sections after the summary, numbered on ' +
+    "from the last question, never in a section of its own or a second summary. Then rewrite the consolidated " +
+    'summary to cover every answer, blank its "[Answer]:" line, and run the refused command again: ' +
+    "its refusal then asks for the person's fresh confirmation.";
+}
+
+export function reconfirmSummaryAction(commands: { decision: string; answer: string }, askFirst: string | null): string {
+  return (askFirst ? `${askFirst} first. ` : "") +
+    "Present the current consolidated summary and record it with the checkpoint flags " +
+    `(a plain decision or answer never counts): \`${commands.decision}\`, with exactly one ` +
+    "blank `[Answer]:` line in the summary section; end the turn; after the human's fresh " +
+    `reply run \`${commands.answer}\`. Then regenerate or re-save the produced artifacts.`;
+}
+
 // These are domain operations, not shell programs. Owning commands retain their
 // own checks; rendering an operation does not authenticate human selection.
 // The conductor must obtain that selection before executing a human remedy.
@@ -489,6 +519,7 @@ export const GUARD_REMEDY_WORDING = {
   "dispatch-pipeline-links": null,
   "produce-stage-output": null,
   "ask-stage-questions": null,
+  "repair-questions-file": null,
   "repair-source-boundary": null,
   // With no questions asked yet there is no summary to show again; with no
   // questions file for some Units, their answers were never summarized.

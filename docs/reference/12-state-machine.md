@@ -1717,7 +1717,7 @@ closed `op` from `GUARD_REMEDY_OPS` in `aidlc-lib.ts` (`present-approval-gate`,
 `restore-or-jump`, `restart-stage`, `redo-unit-step`, `reopen-unit-step`,
 `review-advisory-gate`, `change-scope`, `restore-scope`, `abort-bolt`, `record-unit-completion`,
 `finish-unit-step`, `dispatch-pipeline-links`, `produce-stage-output`, `ask-stage-questions`,
-`repair-source-boundary`, `reconfirm-summary`, `lower-fence`). Routing decisions compare `op` and never the
+`repair-questions-file`, `repair-source-boundary`, `reconfirm-summary`, `lower-fence`). Routing decisions compare `op` and never the
 remedy sentence; the directive contract refuses an unknown `op`. These refusals
 are the conductor's own step: a missing pipeline handoff
 (`PIPELINE_EVIDENCE_MISSING`) offers `dispatch-pipeline-links`, whose action is
@@ -1735,7 +1735,12 @@ refusal's own sentence naming every such output, and only a repeat asks the pers
 before the person was asked its questions (`SUMMARY_QUESTIONS_MISSING`, as a parallel wave's builders
 leave it) offers `ask-stage-questions`: ask the person the stage's questions through its question flow, in
 the questions file it names, confirm their summary with them, then save each document again (when the
-same refusal comes back, `reconfirm-summary` puts this to the person as "Answer its questions"); the
+same refusal comes back, `reconfirm-summary` puts this to the person as "Answer its questions"); a
+questions file that was read but breaks the summary format (`SUMMARY_FILE_INVALID`, such as a later round
+written as a `##` section of its own after the summary) offers `repair-questions-file` before
+`reconfirm-summary`: move the round into `## Q<n>` sections, rewrite and blank the summary, then run the
+refused command again, whose refusal asks for the person's fresh confirmation (a file that cannot be read
+at all stays `SUMMARY_FILE_UNREADABLE`); the
 source changed after its
 review (`SOURCE_REVIEW_STALE`, the source still readable) offers the one
 `start-recovery-review`, as a changed output does, and that remedy names its
