@@ -840,6 +840,22 @@ function protectedHeredoc(body: string, header: string, herePosition: number, st
     : protectedContent(body, cwd, depth + 1, kind === "python"));
 }
 
+// `$$` is the shell's process id, so only an unescaped `$` left over from those pairs opens `${`.
+function parameterBraceAt(command: string, index: number, escaped: number): boolean {
+  let dollars = 0;
+  while (command[index - 1 - dollars] === "$" && escaped !== index - 1 - dollars) dollars++;
+  return dollars % 2 === 1;
+}
+
+// `[[` is a reserved word only where a command starts; `echo [[` is a plain word.
+function conditionalCommandAt(command: string, index: number): boolean {
+  let end = index;
+  while (end > 0 && (command[end - 1] === " " || command[end - 1] === "\t")) end--;
+  if (command[end - 1] === "(" && /[<>=@!+*?]/.test(command[end - 2] ?? "")) return false;
+  return /(?:^|[\n;|&(){]|(?:^|[ \t\n;|&(){}])(?:if|then|else|elif|while|until|do|time|!))$/
+    .test(command.slice(Math.max(0, end - 6), end));
+}
+
 // Shell quoting has different semantics from source strings: substitutions
 // execute inside double quotes, and interpreter -c/-e arguments become code.
 // Strip comments/heredoc bodies before asking the shared invocation parser
@@ -850,6 +866,7 @@ function protectedShell(
   depth = 0,
   expansionsOnly = false,
   skipped: Array<[number, number]> = [],
+  joins: number[] = [],
 ): boolean {
   if (depth > MAX_EXECUTION_DEPTH) return false;
   let quote = "";
@@ -857,13 +874,19 @@ function protectedShell(
   // Open `${` parameter expansions: their braces are part of a word, not a group.
   let parameter = 0;
   let joined = -1;
+  // The shell drops a backslash newline, so a `#` after one follows the character before it.
+  const continued = new Set<number>();
+  // Inside `[[ ... ]]` parentheses and `<` `>` are part of the test's words.
+  let test = 0;
+  let nextJoin = 0;
   const wordParens: boolean[] = [];
   for (let index = 0; index < command.length; index++) {
     const ch = command[index];
     if (ch === "\\" && quote !== "'") {
       visible += command.slice(index, index + 2);
       index++;
-      joined = index;
+      if (command[index] === "\n") continued.add(index);
+      else joined = index;
       continue;
     }
     if (quote === "'") {
@@ -873,10 +896,23 @@ function protectedShell(
     }
     if (!expansionsOnly && ch === "'" && !quote) { quote = ch; visible += ch; continue; }
     if (!expansionsOnly && ch === '"') { quote = quote ? "" : ch; visible += ch; continue; }
-    if (!quote && !expansionsOnly && ch === "#" &&
-      (index === 0 || joined !== index - 1 && /[\s;|&()<>]/.test(command[index - 1]))) {
+    let before = index - 1;
+    while (continued.has(before)) before -= 2;
+    // Inside `${...}` a `#` is part of the word, and only space, tab and newline are blanks to the shell.
+    if (!quote && !expansionsOnly && ch === "#" && parameter === 0 &&
+      (before < 0 || joined !== before && (test > 0 ? /[ \t\n;|&]/ : /[ \t\n;|&()<>]/).test(command[before]))) {
       const end = command.indexOf("\n", index);
-      skipped.push([index, end < 0 ? command.length : end]);
+      // A comment ends at its own line even where the caller removed a continuation (`\` at its end).
+      while (nextJoin < joins.length && joins[nextJoin] <= index) nextJoin++;
+      const join = joins[nextJoin];
+      const stop = join !== undefined && (end < 0 || join < end) ? join : end < 0 ? command.length : end;
+      // PowerShell ends a `<#` block comment at `#>` and runs the rest of the line.
+      if (!command.slice(index, stop).includes("#>")) skipped.push([index, stop]);
+      if (stop === join) {
+        visible += "\n";
+        index = join - 1;
+        continue;
+      }
       index = end < 0 ? command.length : end - 1;
       continue;
     }
@@ -908,7 +944,8 @@ function protectedShell(
       const line = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
       const lineSkipped: Array<[number, number]> = [];
       if (protectedShell(line, cwd, depth + 1, false, lineSkipped)) return true;
-      const comment = lineSkipped.find(([from]) => from >= prefix.length)?.[0];
+      // A comment inside a substitution on the line ends with its body.
+      const comment = lineSkipped.find(([from, to]) => from >= prefix.length && to === line.length)?.[0];
       const header = line.slice(0, comment);
       if (protectedHeredoc(heredoc.body, header, prefix.length, !descriptor || descriptor[1] === "0", cwd, depth) ||
         !heredoc.quoted && protectedShell(heredoc.body, cwd, depth + 1, true)) return true;
@@ -921,7 +958,7 @@ function protectedShell(
     }
     // `${ cmd; }` and `${| cmd; }` (bash 5.3) run a command, as `$(...)` does,
     // so their braces stay separators.
-    if (!quote && ch === "{" && visible.endsWith("$") && !/[\s|]/.test(command[index + 1] ?? "")) {
+    if (!quote && ch === "{" && parameterBraceAt(command, index, joined) && !/[\s|]/.test(command[index + 1] ?? "")) {
       parameter++;
       visible += ch;
       continue;
@@ -931,6 +968,9 @@ function protectedShell(
       visible += ch;
       continue;
     }
+    if (!quote && !expansionsOnly && ch === "[" && command[index + 1] === "[" && conditionalCommandAt(command, index)) test++;
+    if (!quote && !expansionsOnly && ch === "]" && command[index + 1] === "]" && test > 0 &&
+      /^(?:$|[ \t\n;|&(){}])/.test(command[index + 2] ?? "")) test--;
     if (!quote && ch === "(") wordParens.push(/[<>=@!+*?]/.test(command[index - 1] ?? ""));
     if (!quote && ch === ")" && wordParens.pop()) joined = index;
     visible += !quote && !expansionsOnly && "(){}".includes(ch) ? ";" : ch;
@@ -1476,13 +1516,19 @@ function runtimeIntegrityViolation(input: ClaudeCodeHookInput): RuntimeIntegrity
     if (typeof raw !== "string") return null;
     // The shell removes a backslash-newline continuation before it parses
     // anything, so `au\<newline>dit` is `audit` to it and must be to us.
-    const command = raw.replace(/\\\r?\n/g, "");
+    const joins: number[] = [];
+    let removed = 0;
+    const command = raw.replace(/\\\r?\n/g, (match: string, at: number) => {
+      joins.push(at - removed);
+      removed += match.length;
+      return "";
+    });
     // A command the adapter marks as PowerShell (outside the agent's input) is
     // also read as PowerShell; the POSIX reading below stays, so the mark can
     // only add targets.
     const powerShellWrite = input.aidlc_shell === "powershell" &&
       shellWriteTargets(raw, cwd, undefined, "powershell").some((path) => protectedWriteTarget(path, cwd));
-    if (!powerShellWrite && !protectedShell(command, cwd)) return null;
+    if (!powerShellWrite && !protectedShell(command, cwd, 0, false, [], joins)) return null;
     return auditTrailMatched ? "audit" : "runtime";
   }
   if (!["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName)) return null;

@@ -468,6 +468,7 @@ describe("t349 audit trail guard: shell commands", () => {
       `cat <<'EOF'\nbody\nEOF\n# the project's\n${listing}`,
       `cat <<EOF\n# the project's\nEOF\n${listing}`,
       `echo it\\'s # the project's\n${listing}`,
+      "n=`\n# the project's\nls aidlc/spaces/`\n" + listing,
     ]) {
       expect(bash(command), command).toBeNull();
     }
@@ -488,9 +489,64 @@ describe("t349 audit trail guard: shell commands", () => {
       `cat <(echo)#x; echo x >> ${SHARD}`,
       `echo >(cat)#x; echo x >> ${SHARD}`,
       `arr=(a b)#c; echo x >> ${SHARD}`,
+      `(true)# it's\necho x >> ${SHARD}`,
+      `case a in a)# it's\necho x >> ${SHARD};; esac`,
+      `<# note #> echo x > ${SHARD}`,
     ]) {
       expect(bash(command), command).toBe("audit");
     }
+  });
+
+  test("a # the shell keeps in a word hides no write after it on the same line", () => {
+    for (const command of [
+      `line='a # b'; v=\${line%% #*}; echo x >> ${SHARD}`,
+      `echo \${x:- #}; echo x >> ${SHARD}`,
+      `echo \${x:-a #b}; echo x >> ${SHARD}`,
+      `v=\${line#* #}; echo x >> ${SHARD}`,
+      `true\r# ; echo x >> ${SHARD}`,
+      `true\u00a0# ; echo x >> ${SHARD}`,
+      `[[ x =~ (a)#b ]]; echo x >> ${SHARD}`,
+      `[[ $line =~ ( |^)# ]]; echo x >> ${SHARD}`,
+      `! [[ x =~ (a)#b ]]; echo x >> ${SHARD}`,
+      `true && [[ x =~ (a)#b ]]; echo x >> ${SHARD}`,
+      `if [[ x =~ (a)#b ]]; then :; fi; echo x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("a ${ or [[ the shell reads as a plain word does not hide a comment", () => {
+    for (const command of [
+      `echo \\\${x # it's\necho x >> ${SHARD}`,
+      `echo $\${x # it's\necho x >> ${SHARD}`,
+      `echo [[ x\n(# it's\ntrue)\necho x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("a comment ends at its own line: a trailing backslash or a continuation before it hides no write", () => {
+    for (const command of [
+      `# copy to C:\\out\\\necho x >> ${SHARD}`,
+      `echo hi # path C:\\tmp\\\necho x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    const scripts = mkdtempSync(join(tmpdir(), "t349-"));
+    try {
+      const path = join(scripts, "continued.sh");
+      writeFileSync(path, `#!/bin/sh\necho start \\\n# it's a note\necho x >> ${SHARD}\n`);
+      expect(bash(`sh ${path.replaceAll("\\", "/")}`)).toBe("audit");
+    } finally {
+      rmSync(scripts, { recursive: true, force: true });
+    }
+  });
+
+  test("a comment inside a substitution on a heredoc's line does not end that line", () => {
+    const loop = "for F in $(ls aidlc/spaces/*/intents/*/audit/*.md); do\ncat <<EOF `: #no args` >> \"$F\"\n- row\nEOF\ndone";
+    expect(bash(loop)).toBe("audit");
+    const piped = `cat <<EOF \`: #x\` | sh\necho y >> ${SHARD}\nEOF`;
+    expect(bash(piped)).toBe("audit");
   });
 
   test("an unrelated directory named intents is not the AIDLC workspace", () => {
