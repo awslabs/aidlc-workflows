@@ -2,7 +2,7 @@
 //
 // A question AI-DLC asks can have one choice: a guard's question with one way
 // on (Request Changes alone at a gate), one piece of work to carry on in a
-// teammate's clone, a paused Unit to resume, one Unit to claim. On Claude Code
+// teammate's clone, one Unit to claim. On Claude Code
 // the conductor rendered it through AskUserQuestion, which takes two to four
 // options, so the person saw "Invalid tool parameters" before any question.
 // A skill sentence that named the one-choice case was read aloud in a live run
@@ -45,12 +45,6 @@ const ONE_CHOICE_ASKS: Record<string, Json> = {
     available_intents: ["261021-hello-name-cli"],
     select_commands: [{ selector: "261021-hello-name-cli", command: `${INVOCATION} next --pick '261021-hello-name-cli'` }],
   },
-  "unit-paused": {
-    response_route: "command",
-    stage: "code-generation",
-    unit: "auth",
-    resume_command: "bun .claude/tools/aidlc-state.ts unit resume --stage code-generation --unit auth",
-  },
   "unit-claim": {
     response_route: "claim",
     claimable_units: ["auth"],
@@ -89,6 +83,15 @@ describe("a question with one choice", () => {
     });
     expect(String(step.question_note)).toContain(SHOW_CHOICES);
     expect(String(step.question_note)).not.toContain(SAY_NUMBERED);
+    // A paused Unit has a second choice of its own, Stop here for now, so its question is shown with its choices.
+    const paused = notes("unit-paused", {
+      response_route: "command",
+      stage: "code-generation",
+      unit: "auth",
+      resume_command: "bun .claude/tools/aidlc-state.ts unit resume --stage code-generation --unit auth",
+    });
+    expect(paused.choices as unknown[]).toHaveLength(2);
+    expect(String(paused.question_note)).toContain(SHOW_CHOICES);
   });
 
   test("Claude Code renders a question as its note says, and its skill names no count", () => {
