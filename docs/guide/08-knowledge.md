@@ -333,7 +333,7 @@ The approval question stays open while you ask. If your file is missing, check t
 <record>/audit/        # per-clone shards; glob and merge by timestamp
 ```
 
-Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agent** field is the one whose knowledge directory holds your file: that tells you the right persona activated and its `aidlc/spaces/<space>/knowledge/<agent>-agent/` directory was in scope. The audit trail records which agent ran, not the individual files it read; use Option 1 to confirm a specific file was loaded.
+Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agent** field is the one whose knowledge directory holds your file: that tells you the right persona activated and its `aidlc/spaces/<space>/knowledge/<agent>-agent/` directory was in scope. That field check applies only to the lead's folder, and the audit trail does not list individual knowledge-file reads, so use Option 1 at an approval gate to ask about a specific file.
 
 **Option 3 — Run a fast workflow to smoke-test.** For a lightweight end-to-end check, use a small scope that exercises the target agent:
 
@@ -341,7 +341,7 @@ Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agen
 /aidlc-mvp Prototype a new inventory API
 ```
 
-The aidlc-architect-agent leads Feasibility, the second stage of the mvp plan, and Domain Design later in it; any Tier 2 file it loaded will influence its output visibly (in our example, its design should reference API Gateway with a Lambda authorizer). A plan without a stage the agent leads never loads its folder: `poc`, for example, runs no architect stage.
+The aidlc-architect-agent leads Feasibility, the second stage of the mvp plan, and Domain Design later in it; any Tier 2 file it loaded will influence its output visibly (in our example, its design should reference API Gateway with a Lambda authorizer). In the default `poc` plan, the architect leads no stage, and its knowledge folder comes into scope when Intent Capture runs with collaborators on. Intent Capture starts as soon as the work is created, so turn them on with the description (`/aidlc --scope poc --collaborators on "..."`).
 
 ---
 
