@@ -158,7 +158,14 @@ test("native dev-context reads the working checkout from a subdirectory", () => 
   const output = aidlc(join(root, "scripts"), ["engine", "dev-context", "stage", "branch-only-stage", "--json"], {});
   const bundle = JSON.parse(output);
   expect(bundle.found).toBe(true);
-  expect(output).toContain("bun tests/gen-coverage-registry.ts");
+  const hint = bundle.sections.flatMap((section: { lines: string[] }) => section.lines)
+    .find((line: string) => line.includes("coverage registry with bun "));
+  const command = hint.split(" with ").at(-1);
+  expect(command).toBe("bun ../tests/gen-coverage-registry.ts");
+  writeFileSync(join(root, "tests/gen-coverage-registry.ts"), 'console.log("checkout registry")');
+  const recovery = spawnSync(process.execPath, [command.slice(4)], { cwd: join(root, "scripts"), encoding: "utf-8" });
+  expect(recovery.status).toBe(0);
+  expect(recovery.stdout.trim()).toBe("checkout registry");
   expect(bundle.sections.flatMap((section: { lines: string[] }) => section.lines).join("\n")).toContain(join(root, "core", "aidlc-common"));
 });
 

@@ -36288,13 +36288,9 @@ export function loadStageGraph(): StageEntry[] {
   return _stageGraph;
 }
 
-export function loadStageGraphAll(): StageEntry[] {
-  if (_stageGraphAll !== null) return _stageGraphAll;
-  _stageGraphAll = readStageGraphFile(stageGraphPath());
-  return _stageGraphAll;
-}
-
-export function readStageGraphFile(p: string): StageEntry[] {
+export function loadStageGraphAll(path?: string): StageEntry[] {
+  if (path === undefined && _stageGraphAll !== null) return _stageGraphAll;
+  const p = path ?? stageGraphPath();
   let raw: string;
   try {
     raw = readFileSync(p, "utf-8");
@@ -36317,6 +36313,7 @@ export function readStageGraphFile(p: string): StageEntry[] {
       `Stage graph at ${p} is not valid JSON: ${errorMessage(err)}`
     );
   }
+  if (path === undefined) _stageGraphAll = parsed;
   return parsed;
 }
 

@@ -31,12 +31,11 @@
 //   test:<file>    reverse lookup - the units a test file claims to cover
 
 import { type Dirent, existsSync, readFileSync, readdirSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import {
   ceremonyPolicyValues,
   harnessDir,
   loadStageGraphAll,
-  readStageGraphFile,
   type StageEntry,
 } from "./aidlc-lib.js";
 
@@ -102,17 +101,23 @@ function surfacePath(...parts: string[]): string {
   return join(root === process.cwd() ? "core" : join(root, "core"), ...parts);
 }
 
+function checkoutCommand(root: string, script: string): string {
+  // root is an ancestor of cwd, so the relative prefix contains only parent steps.
+  return `bun ${relative(process.cwd(), join(root, script)).split(sep).join("/")}`;
+}
+
 function loadGraphNodes(): GraphNode[] {
   const root = sourceRepoRoot();
   if (!root || process.env.AIDLC_STAGE_GRAPH) return loadStageGraphAll() as GraphNode[];
   const path = join(root, "dist", "claude", ".claude", "tools", "data", "stage-graph.json");
-  if (!existsSync(path)) throw new Error("Generate this checkout's stage graph with bun scripts/package.ts.");
-  return readStageGraphFile(path) as GraphNode[];
+  if (!existsSync(path)) throw new Error(`Generate this checkout's stage graph with ${checkoutCommand(root, "scripts/package.ts")}`);
+  return loadStageGraphAll(path) as GraphNode[];
 }
 
 function coverageHint(): string {
-  return sourceRepoRoot()
-    ? "Generate this checkout's coverage registry with bun tests/gen-coverage-registry.ts"
+  const root = sourceRepoRoot();
+  return root
+    ? `Generate this checkout's coverage registry with ${checkoutCommand(root, "tests/gen-coverage-registry.ts")}`
     : "Covering-test lookup requires an AI-DLC source checkout.";
 }
 
@@ -513,10 +518,13 @@ function buildTest(file: string): Bundle {
     bundle.notes.push(coverageHint());
     return bundle;
   }
-  const tiers = ["smoke", "unit", "integration", "e2e"];
+  const testDirs = [
+    ...["smoke", "unit", "integration", "e2e"].map(tier => `tests/${tier}`),
+    ...dirents(join(root, "plugins")).filter(entry => entry.isDirectory()).map(entry => `plugins/${entry.name}/tests`),
+  ];
   const requested = file.replaceAll("\\", "/").replace(/^\.\//, "");
   const name = basename(requested);
-  const candidates = tiers.map(tier => `tests/${tier}/${name}`).filter(path =>
+  const candidates = testDirs.map(dir => `${dir}/${name}`).filter(path =>
     (requested === name || requested === path) && dirents(join(root, dirname(path))).some(
       entry => entry.name === name && entry.isFile(),
     )

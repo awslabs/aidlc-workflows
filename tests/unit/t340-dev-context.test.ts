@@ -13,7 +13,7 @@ import {
   protocolModulesFor,
   renderHuman,
 } from "../../core/tools/aidlc-dev-context.ts";
-import { readStageGraphFile } from "../../core/tools/aidlc-lib.ts";
+import { loadStageGraphAll } from "../../core/tools/aidlc-lib.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 
 function lines(bundle: Bundle, headingFragment: string): string[] {
@@ -101,7 +101,7 @@ describe("t340 dev-context bundles", () => {
   });
 
   test("node-derived protocol modules match the engine's rule for every shipped stage", () => {
-    const nodes = readStageGraphFile(join(REPO_ROOT, "dist/claude/.claude/tools/data/stage-graph.json"));
+    const nodes = loadStageGraphAll(join(REPO_ROOT, "dist/claude/.claude/tools/data/stage-graph.json"));
     expect(nodes.length).toBeGreaterThan(20);
     for (const node of nodes) {
       const expected: string[] = [];
@@ -152,6 +152,7 @@ describe("t340 dev-context bundles", () => {
     expect(options.found).toBe(false);
     expect(options.notes.join(" ")).toContain("tests/integration/t19.test.ts");
     expect(options.notes.join(" ")).toContain("tests/unit/t19.test.ts");
+    expect(buildBundle("test:plugins/test-pro/tests/plugin.test.ts").found).toBe(true);
     const selected = buildBundle("test:tests/integration/t19.test.ts");
     expect(lines(selected, "Declared in its covers")).toEqual(["harness-instrument:preflight-health"]);
   });
