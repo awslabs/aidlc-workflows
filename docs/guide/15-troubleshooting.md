@@ -359,6 +359,10 @@ During a per-unit Construction review, the reviewer-scope hook refuses the dispa
 
 Ordinary filters such as `grep latency construction/U03-scoring/nfr.md | grep endpoint` are allowed because the second `grep` searches the piped text. A pipe does not exempt commands that still traverse files: recursive `grep`, `rg --files`, and `rg -f -` still need an in-scope search root or, for `rg`, a glob constrained to the current unit. Pattern files supplied with `-f` must also be in scope. When a pathless command falls back to `.` and is refused, the message identifies that root as implicit.
 
+### The agent stopped: "it tried the same ... call 5 times in a row"
+
+On Claude Code, AI-DLC ends the turn when the agent tries the same call five times in a row and a check refuses it each time for the same reason, so a retry loop does not keep spending tokens. Read the refusal just above the line: it names what was refused and the step that works instead. Then tell the agent what to do, for example "do what the refusal says" or the answer it was waiting for. The count starts over after the stop, after any call that goes through, and after a different refusal.
+
 ### Sensors are not firing
 
 Check the **Sensors** row in `/aidlc --status`. The `classic` scope defaults to Sensors on. If an intent override or kill switch turns Sensors off, automatic write-time checks, gate-start checks, revision checks, and approve-time revision-backstop checks do not run. `/aidlc --sensors on` opts the active intent back in. `AIDLC_DISABLE_SENSORS=1` takes precedence over that intent setting; unset it (and any recorded project bypass) to allow automatic checks again. All hooks stay installed, and explicit `aidlc engine sensor fire` remains available for diagnostics even when automatic sensors are off.
