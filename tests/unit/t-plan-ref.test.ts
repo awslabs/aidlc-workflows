@@ -2077,8 +2077,8 @@ describe("a stage's documents the lead changed after approving them", () => {
     writeFileSync(join(seededRecordDir(home.dir), ...REQUIREMENTS.split("/")), changed);
     expect(share(home.dir).json?.notice).toBe(
       "The plan is shared in checkout-api. requirements.md changed after Requirements Analysis finished. Anyone who takes a " +
-        "Unit from now gets it as it is; anyone already building keeps the version they have until you redo Requirements " +
-        "Analysis with your change.",
+        "Unit from now gets it as it is; anyone already building keeps the version they have until you tell me to send it " +
+        "to them.",
     );
     expect(share(home.dir).json?.notice).toBe("The plan in checkout-api already has everything here.");
   });
@@ -2107,7 +2107,7 @@ describe("a stage's documents the lead changed after approving them", () => {
     expect(notice).not.toContain("changed after");
   });
 
-  test("several files, of several stages, are named together, and the redo names the earliest stage", () => {
+  test("several files, of several stages, are named together, and the teams building keep theirs until the lead says send", () => {
     const home = makePlanHome({ share: false });
     finishInception(home.dir);
     share(home.dir);
@@ -2119,7 +2119,7 @@ describe("a stage's documents the lead changed after approving them", () => {
     expect(share(home.dir).json?.notice).toBe(
       "The plan is shared in checkout-api. requirements.md and unit-of-work.md changed after Requirements Analysis and Units " +
         "Generation finished. Anyone who takes a Unit from now gets them as they are; anyone already building keeps the " +
-        "versions they have until you redo Requirements Analysis with your changes.",
+        "versions they have until you tell me to send the new ones to them.",
     );
   });
 });
