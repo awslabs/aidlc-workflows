@@ -1079,8 +1079,9 @@ step that is not a question carries `board_note` (`mainMovedNote`, one builder)
 with that command and `--undo-merge`. Over a teammate's own build that is over
 and pushed, each step, a question's too, carries `unit push --merge-main`
 whether or not the offer was put, and `unit push --to-fork` only where the
-clone of the record's repository has the fork that command pushes to
-(`forkPlaceOf`, read from the clone alone, nothing looked for or written);
+clone of the record's repository has the fork that command pushes to and no
+push address of that fork is the plan's address (`forkPlaceOf`,
+`forkPushesToPlan`, read from the clone alone, nothing looked for or written);
 `--undo-merge` comes with them only once the offer was put. A build whose push
 was put off, whose result its record's repository did not take, or that was
 turned down or sent
@@ -1092,7 +1093,10 @@ the plan's address (`forkPlaceOf`), the take keeps an engine mark that the fork
 offer is due; the next step drafts the empty commit's message (its own file,
 `unit-fork-message-<record>.txt`) and is then `ask_type: unit-to-fork` once,
 never in an unattended run, the fork's address printed with no user name or
-token. Putting it, or the person's own ask for it in their words
+token. Where one of the fork's push addresses (git's own, `pushurl` and
+`pushInsteadOf` applied) is the plan's address (`forkPushesToPlan`), the offer
+is not put and `unit push --to-fork` stops before it makes a branch or a
+commit, naming that remote. Putting it, or the person's own ask for it in their words
 (`ownTurnFor`), is what lets `unit push --to-fork` act (`pushToFork`): the
 plan's main fetched with the person's git, the Unit's branch made from it with
 `--no-track`, one empty commit only where the branch has none of its own, and

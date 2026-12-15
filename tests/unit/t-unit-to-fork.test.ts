@@ -227,6 +227,20 @@ describe("the push of a Unit's branch early to the person's fork", () => {
     expect(onFork(fork)).not.toBe(0);
   });
 
+  test("a fork remote whose name a shell would read: the refusal's command quotes it", () => {
+    const { alice, api, fork, hosts } = forked();
+    git(api, ["remote", "rename", "origin", "fork(alice)"]);
+    git(api, ["config", "remote.fork(alice).pushurl", hosts["checkout-api"]]);
+    offered(alice);
+    const refused = run(UNIT, ["push", "--to-fork"], alice);
+    expect(refused.status).not.toBe(0);
+    expect(String(refused.json?.error), refused.out).toBe(`fork(alice) in checkout-api pushes to ${hosts["checkout-api"]}, the plan's ` +
+      `repository for it, so nothing was pushed. Point fork(alice)'s push address at your fork alone; \`git -C ${shellArg(api)} remote get-url ` +
+      "--push --all 'fork(alice)'` shows where it pushes now.");
+    expect(onFork(hosts["checkout-api"])).not.toBe(0);
+    expect(onFork(fork)).not.toBe(0);
+  });
+
   test("a fork that pushes to both itself and the plan's repository: refused, and the fork gets nothing either", () => {
     const { alice, api, fork, hosts } = forked();
     git(api, ["config", "--replace-all", "remote.origin.pushurl", fork]);

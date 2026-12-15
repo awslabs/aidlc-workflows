@@ -760,6 +760,7 @@ import {
   mainMovedRepos,
   forkOfferOf,
   forkPlaceOf,
+  forkPushesToPlan,
   toForkDueMark,
   toForkMark,
   toForkMessage,
@@ -11409,6 +11410,7 @@ function mainMovedNote(projectDir: string, ask = false): string | null {
   let forkPlace: ReturnType<typeof forkPlaceOf> = null;
   try {
     forkPlace = over ? forkPlaceOf(projectDir, build, undefined, false) : null;
+    if (forkPlace !== null && forkPushesToPlan(forkPlace.dir, forkPlace.fork, forkPlace.address).length > 0) forkPlace = null;
   } catch {
     // Whatever keeps the fork place from being read here (no plan of the
     // build's, a home or record that does not read, several remotes none of

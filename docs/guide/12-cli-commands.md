@@ -970,7 +970,13 @@ remote, makes the empty commit only where the branch has nothing of its own,
 and pushes it to the fork with its upstream there, so the Unit's own push later
 goes there too. Opening the pull request stays with you. A refused push takes
 the empty commit back. Not now (`--to-fork --later`) pushes nothing and removes
-the draft. A later replace of that branch (after a rebase onto the plan's main,
+the draft. If the remote for your fork is set to push to the plan's repository
+(its push address, or a `pushInsteadOf` rule in your git settings, points
+there), a push meant for your fork would reach the plan's repository. So there
+is no offer, and `--to-fork` stops before it makes a branch or a commit: it
+names that remote and gives the git command that shows where the remote
+pushes, so you can set it to push to your fork only. A later replace of that
+branch (after a rebase onto the plan's main,
 say) is leased on what the early push left there; that is known on this
 computer only, so from another computer of yours the push offers a new branch.
 You can ask for the early push in your own words too; `--to-fork --remote

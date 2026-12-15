@@ -15188,7 +15188,7 @@ function pushToFork(pd: string, args: string[], build: UnitBuild, branch: string
   if (toPlan.length > 0) {
     fail(`${fork} in ${name} pushes to ${joinNames(toPlan.map(withoutCredentials))}, the plan's repository for it, ` +
       `so nothing was pushed. Point ${fork}'s push address at your fork alone; ` +
-      `\`git -C ${shellArg(dir)} remote get-url --push --all ${fork}\` shows where it pushes now.`);
+      `\`git -C ${shellArg(dir)} remote get-url --push --all ${shellArg(fork)}\` shows where it pushes now.`);
   }
   const given = givenCommitMessage(pd, args, "push");
   const main = planMainOf(dir, name, forkPlace.address, forkPlace.branch);
