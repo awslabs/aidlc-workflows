@@ -335,6 +335,35 @@ test("a Unit review waits until the newly approved build has started", () => {
   expect(requestReview(proj).reviewFile).toBeTruthy();
 });
 
+for (const source of ["environment", "local settings"] as const) {
+  test(`a solo Unit can be reviewed with the local plan approval hook off via ${source}`, () => {
+    const flag = "AIDLC_DISABLE_PLAN_APPROVAL_GUARD";
+    const saved = process.env[flag];
+    delete process.env[flag];
+    try {
+      const proj = project("strict");
+      approvedPlan(proj);
+      if (source === "environment") process.env[flag] = "1";
+      else {
+        writeFileSync(join(proj, "aidlc.settings.local.json"), JSON.stringify({
+          schemaVersion: 1,
+          flags: { schemaVersion: 1, bypasses: [flag] },
+        }));
+      }
+
+      build(proj);
+      const plan = planPath(proj);
+      writeFileSync(plan, readFileSync(plan, "utf-8").replace(/^- \[ \] Step/gm, "- [x] Step"));
+      const completed = readFileSync(plan, "utf-8");
+      expect(requestReview(proj).reviewFile).toBeTruthy();
+      expect(readFileSync(plan, "utf-8")).toBe(completed);
+    } finally {
+      if (saved === undefined) delete process.env[flag];
+      else process.env[flag] = saved;
+    }
+  });
+}
+
 test("a Unit review waits for the build an approval carried into a change request's attempt", () => {
   const proj = project("strict", UNIT, "\n- **Guards Off**: plan-approval (set by you)");
   approvedPlan(proj);

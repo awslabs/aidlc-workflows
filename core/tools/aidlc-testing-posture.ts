@@ -24,10 +24,10 @@ import {
   fenceCheckName,
   aidlcOwnedSourceKey,
   isLinkTargetListingKey,
+  isTeamUnitOwnership,
   attemptEventDefinitelyBefore,
   assertNoSymlinkInChainOrThrow,
   auditBlockField,
-  backwardJumpBoundary,
   boltSlugForUnit,
   freshReviewReceipts,
   loadStageGraph,
@@ -74,7 +74,6 @@ import {
   authorizedVerificationCommand,
   readIssuedDirectiveMarker,
   readAuditShardEvents,
-  reviewInvalidationAttemptView,
   readBaselineSourceSnapshot,
   readPlanApprovalChallenge,
   resolveInvokingSessionId,
@@ -2078,7 +2077,11 @@ export function briefHandedAtStart(projectDir: string): boolean {
 export function briefHandedByTool(projectDir: string): boolean {
   if (hooksNeverRanHere(projectDir)) return false;
   return briefHandedAtStart(projectDir) || (BRIEF_REWRITE_HARNESSES.has(runtimeHarnessName(projectDir)) &&
-    resolveProjectFlag(CEREMONY_ENV.plan_approval, process.env, projectDir) !== "1");
+    !localPlanApprovalHookDisabled(projectDir));
+}
+
+function localPlanApprovalHookDisabled(projectDir: string): boolean {
+  return resolveProjectFlag(CEREMONY_ENV.plan_approval, process.env, projectDir) === "1";
 }
 
 /** The sentence the rewrite's copy of the brief opens with. */
@@ -2595,7 +2598,8 @@ function startClearsPlanTicks(
 /**
  * The routed solo Code Generation Unit has an approval its build has not
  * started on yet. That start clears the plan's ticks, so a review must not
- * bind the plan's bytes beforehand.
+ * bind the plan's bytes beforehand. The local hook-off switch turns off
+ * both start recording and this check; the person's plan setting does not.
  */
 export function approvedUnitBuildHasNotStarted(
   projectDir: string,
@@ -2604,7 +2608,7 @@ export function approvedUnitBuildHasNotStarted(
 ): boolean {
   // A team Unit is built in its teammate's own checkout; this record does not
   // see that start, so the check is for the target this chat builds itself.
-  if ((getField(state, "Unit Ownership")?.trim() || "solo") === "team") return false;
+  if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
   const marker = readActiveDirectiveMarker(projectDir, state);
   if (
     marker?.stage !== CODE_GENERATION_STAGE ||
@@ -2614,26 +2618,8 @@ export function approvedUnitBuildHasNotStarted(
 
   try {
     const earlier = earlierPlanApproval(projectDir, { unit });
-    if (!earlier || !startClearsPlanTicks(
-      earlier.receipt, earlier.authority, earlier.carried === true, underSwarmDirective(projectDir),
-    )) return false;
-
-    if (earlier.receipt.skipped !== undefined && marker.steering_payload?.G === true) {
-      // Retained artifacts can cover a Unit even when its plan was reapproved.
-      // Refresh review without a build only at the loop-back gate with the
-      // engine's plan-approval-off receipt, never after a person approved a
-      // new build or carried an approval into the Unit's rework.
-      try {
-        const jump = backwardJumpBoundary(
-          reviewInvalidationAttemptView(readAuditShardEvents(projectDir), CODE_GENERATION_STAGE).floor,
-        );
-        if (jump && auditBlockField(jump.block, "Source") === "build-and-test" &&
-          auditBlockField(jump.block, "Target") === CODE_GENERATION_STAGE) return false;
-      } catch {
-        // No exception without evidence that the active attempt is a loop-back.
-      }
-    }
-    return true;
+    return earlier !== null &&
+      startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false);
   } catch {
     return false;
   }

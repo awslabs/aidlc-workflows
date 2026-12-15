@@ -594,7 +594,7 @@ traceability, and, for a Unit, the source paths `source-manifest.json` claims.
 The frontmatter's `review_artifact: code-generation-plan` names the file the
 review is recorded against; it does not ask for a review of the plan before it
 is built. For a Unit, the engine refuses the review request until the Step 5
-files exist.
+files exist and, when the build-start check applies, the approved build has started.
 
 Hand completion to `stage-protocol.md` via
 `{{INVOKE}} engine orchestrate report --stage code-generation --result <outcome>`.

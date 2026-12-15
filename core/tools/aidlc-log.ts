@@ -4557,7 +4557,7 @@ function handleReview(args: string[]): void {
         ) {
           refuseReview(
             `Start the approved build for Unit "${flags.unit}" before requesting its review. ` +
-            `Run \`${aidlcToolInvocation("orchestrate")} next\` to pick up the build step.`,
+            `Run \`${aidlcToolInvocation("orchestrate")} next\` to pick up the build step, then request the review again.`,
           );
         }
         const { pendingStatus, teamGate } = admitReviewSummary(context, "review-request", requestChangeNotices);
