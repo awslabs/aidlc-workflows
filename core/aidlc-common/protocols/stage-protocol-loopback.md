@@ -141,6 +141,10 @@ attempt halted before finalizing), every `check` comes back red and the cheap
 path degrades gracefully to full re-dispatch rather than silently claiming
 unbuilt units.
 
+For either Build Failure question below, the person chooses what happens next.
+When their reply leaves the choice unclear, ask once which option they want
+and wait.
+
 **Halt-and-ask, impact-estimated variant (gated or unset mode, or bound exhausted, WITH
 a candidate fix identified):**
 
