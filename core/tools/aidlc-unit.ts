@@ -465,6 +465,11 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
+// The Unit Progress the lead's step derives from the record (the orchestrator's own reading, as the board has it),
+// for the plan's first words at a share: the state's table can be a step behind the approval the share follows.
+// Set by the share command only (shareStepProgress); null, the table stands.
+let stepProgress: string | null = null;
+
 // Work a newer AI-DLC wrote is never claimed or released from here: the person
 // hears the step that carries it on (newerStateStep), before anything is written.
 function refuseNewerWork(projectDir: string, state: string): void {
@@ -11037,7 +11042,7 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
   if (!parsed.ok) fail(`Cannot resolve Unit dependencies: ${parsed.reason}: ${parsed.detail}`);
   const likely = unitLikelyReposFrom(dependencies);
   const skeleton = skeletonOf(state, parsed.batches);
-  const done = completedUnits(state);
+  const done = completedUnits(stepProgress ?? state);
   const unitStages = unitMajorConstructionStageSlugs(getField(state, "Scope") ?? "", state, true);
   const files: Record<string, string | null> = {};
   const inputs: PlanJson["inputs"] = [];
@@ -11110,6 +11115,18 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
   for (const name of LEADS_OWN_SETTINGS) {
     if (!getField(state, name)?.trim() && tip?.settings[name] !== undefined) settings[name] = tip.settings[name];
   }
+  // At a first share a Unit through its gates here is done on the plan, by the look's own rule (writesDoneNow): the
+  // walking skeleton, and a Unit whose code is in the workspace's own repository, only where that code is in main as
+  // this clone last read it (skeletonCodeInMain, no fetch: the share's question is built from here too). On the
+  // workspace's own repository the plan goes before the code it carries, so there the look writes it later.
+  const builtHere = tip === null ? new Set(builtHereCode(pd).units) : new Set<string>();
+  const inMainAsRead = (unit: string): boolean => {
+    try {
+      return skeletonCodeInMain(pd, unit, true);
+    } catch {
+      return false;
+    }
+  };
   const plan: PlanJson = {
     format: PLAN_FORMAT,
     version: (tip?.version ?? 0) + 1,
@@ -11119,7 +11136,7 @@ export function planFilesNow(projectDir: string, tip: PlanJson | null, place: Pl
     units: parsed.units.map((edge) => {
       const named = unitRepos.get(edge.name) ?? [];
       const word = tip === null
-        ? (done.has(edge.name) && edge.name !== skeleton ? { done: true } : {})
+        ? (done.has(edge.name) && writesDoneNow(edge.name, skeleton, builtHere, inMainAsRead) ? { done: true } : {})
         : tip.units.find((unit) => unit.name === edge.name)?.word ?? {};
       const record = tip?.units.find((unit) => unit.name === edge.name)?.record ??
         (workspace !== null && soloTaken.has(edge.name) ? workspace.name : named.find(addressed) ?? place.repo);
@@ -16294,9 +16311,11 @@ export function checkTeamResults(
   unread: ReadonlySet<string> = new Set(),
   // A pull request the lead named whose head the host does not keep, in a line each.
   noHead?: string[],
+  // The step's own Unit Progress (leadsOwnDone), null where it cannot be derived.
+  progress?: () => string | null,
 ): Map<string, { team: string; verdicts: NonNullable<UnitClaimPayload["verdicts"]>; done: boolean }> {
   const pd = resolveProjectDir(projectDir);
-  return quietly(() => checkTeamResultsQuietly(pd, unreached, unsent, told, readOnly, tookIn, maybe, unread, noHead));
+  return quietly(() => checkTeamResultsQuietly(pd, unreached, unsent, told, readOnly, tookIn, maybe, unread, noHead, progress));
 }
 
 function checkTeamResultsQuietly(
@@ -16309,6 +16328,7 @@ function checkTeamResultsQuietly(
   maybe?: MaybeMerged[],
   unread: ReadonlySet<string> = new Set(),
   noHead?: string[],
+  progress?: () => string | null,
 ): Map<string, { team: string; verdicts: NonNullable<UnitClaimPayload["verdicts"]>; done: boolean }> {
   const found = new Map<string, { team: string; verdicts: NonNullable<UnitClaimPayload["verdicts"]>; done: boolean }>();
   const identity = activeIdentity(pd);
@@ -16382,7 +16402,7 @@ function checkTeamResultsQuietly(
     }
     found.set(entry.name, { team: "", verdicts, done });
   }
-  const ownDone = readOnly ? new Set<string>() : leadsOwnDone(pd, state, claims);
+  const ownDone = readOnly ? new Set<string>() : leadsOwnDone(pd, state, claims, progress);
   // The plan's own repository not read this look: nothing is written to it now.
   const planUnread = plan !== null && unread.has(plan.plan_repo.name);
   // A write the plan's repository refused, or a plan that does not read, is
@@ -16438,7 +16458,11 @@ function checkTeamResultsQuietly(
     // A change on the plan this checkout did not write: the step's question comes first, and the merge waits for it.
     // Where the work is led from elsewhere, the lead's look writes the merge.
     else if (sent.kind !== "unshared" && sent.kind !== "stopped" && sent.kind !== "led-elsewhere") {
-      const merge = `The merge of ${joinNames(named)} could not be written on the plan in ${to}`;
+      // A Unit of the lead's project finished here is done, not merged: said so, beside any merge seen with it.
+      const merged = [...seen.keys(), ...namedSeen.keys()];
+      const merge = ownDone.size === 0 ? `The merge of ${joinNames(merged)} could not be written on the plan in ${to}`
+        : `${merged.length === 0 ? "" : `${joinNames(merged)} ${merged.length === 1 ? "is" : "are"} merged and `}` +
+          `${joinNames([...ownDone])} ${ownDone.size === 1 ? "is" : "are"} done, but I could not write that on the plan in ${to}`;
       const words = (said: string): string => said.trim().replace(/[.!?]+$/, "");
       const unread = sent.kind === "unreadable" ? unreadablePlanSay(pd, sent.format, true) : null;
       unsent?.push({
@@ -16455,19 +16479,36 @@ function checkTeamResultsQuietly(
   return found;
 }
 
-// The Units the lead's own project built that its state has done and the
-// plan does not say so yet: the plan says done for them, so the Units that
-// wait on them open for every team. The walking skeleton only once its code is
-// in main (skeletonCodeInMain).
-function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, UnitClaimView>): Set<string> {
+// Whether a Unit done here may be written done on the plan: the walking
+// skeleton, and a Unit whose code is in the workspace's own repository
+// (`builtHere`, builtHereCode), only once that code is in main (`codeInMain`,
+// skeletonCodeInMain as the caller reads it); any other Unit at once. The one
+// rule for a first share (planFilesNow) and for leadsOwnDone, which the lead's
+// step, look and board read.
+function writesDoneNow(unit: string, skeleton: string | null, builtHere: ReadonlySet<string>, codeInMain: (unit: string) => boolean): boolean {
+  return (unit !== skeleton && !builtHere.has(unit)) || codeInMain(unit);
+}
+
+// The Units the lead's own project built that are done here, that the plan
+// does not say so yet and that writesDoneNow lets it say: the plan says done
+// for them, so the Units that wait on them open for every team. Done here is
+// the step's own Unit Progress (`progress`, derived as the board reads it), so
+// the step after a Unit's last approval writes it; the state's table, a step
+// behind, where none is given. It writes nothing itself: the look writes what
+// it gives, and the board reads it.
+export function leadsOwnDone(pd: string, state: string, claims: ReadonlyMap<string, UnitClaimView>,
+  progress?: () => string | null): Set<string> {
   const plan = keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
   if (plan === null) return new Set();
   const own = leadsOwnClaims(pd, state, claims);
-  const completed = completedUnits(state);
+  // Only a Unit not done on the plan that is the lead's own or nobody's can be written: with none, nothing is derived.
+  const open = plan.units.filter((entry) => (entry.word as UnitWord).done !== true &&
+    (own.has(entry.name) || claims.get(entry.name)?.status !== "claimed"));
+  if (open.length === 0) return new Set();
+  const completed = completedUnits(progress?.() ?? state);
   const builtHere = new Set(builtHereCode(pd).units);
-  return new Set(plan.units.filter((entry) => completed.has(entry.name) && (entry.word as UnitWord).done !== true &&
-    (own.has(entry.name) || claims.get(entry.name)?.status !== "claimed") &&
-    ((entry.name !== plan.skeleton && !builtHere.has(entry.name)) || skeletonCodeInMain(pd, entry.name))).map((entry) => entry.name));
+  return new Set(open.filter((entry) => completed.has(entry.name) &&
+    writesDoneNow(entry.name, plan.skeleton, builtHere, (unit) => skeletonCodeInMain(pd, unit))).map((entry) => entry.name));
 }
 
 // The walking skeleton's code is in main: it wrote nothing in the workspace's
@@ -16483,9 +16524,11 @@ export function skeletonCodeInMain(pd: string, skeleton: string, asRead = false)
   if (paths.length === 0) return true;
   const target = shareTarget(pd);
   if (target === null) return false;
-  // Its files changed here and in no commit are not in main as they are here. Once the plan says it done, a
-  // change to them is later work.
-  if (builtHereNotDone(pd).includes(skeleton) && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
+  // Its files changed here and in no commit are not in main as they are here, while the plan does not say it done,
+  // also before any plan is kept (a first share reads this). Once the plan says it done, a change to them is later work.
+  const notDoneOnPlan = builtHereNotDone(pd).includes(skeleton) ||
+    (keptPlan(pd, activeIdentity(pd).intentId8) === null && builtHereCode(pd).units.includes(skeleton));
+  if (notDoneOnPlan && builtHereCodeChanges(pd, paths).paths.length > 0) return false;
   if (!asRead) quietFetch(pd, ["-q", "--no-tags", target.remote, target.branch]);
   const head = objectsAt(pd, "HEAD", paths);
   const there = objectsAt(pd, `refs/remotes/${target.remote}/${target.branch}`, paths);
@@ -16553,12 +16596,12 @@ export function builtHereNotDone(projectDir: string): string[] {
 // built here short of done, an own Unit with no code here is written only by
 // the look. Nothing is said, and a write that does not go is left for the next
 // step: it is never in the way of the step it runs at.
-export function leadsOwnDoneNow(projectDir: string): void {
+export function leadsOwnDoneNow(projectDir: string, progress?: () => string | null): void {
   if (isReadOnlyEngineProbe()) return;
   try {
     const pd = resolveProjectDir(projectDir);
     if (builtHereNotDone(pd).length === 0 || planMadeElsewhere(pd)) return;
-    const own = leadsOwnDone(pd, readStateFile(pd), cachedClaims(pd));
+    const own = leadsOwnDone(pd, readStateFile(pd), cachedClaims(pd), progress);
     if (own.size === 0) return;
     leadsPlanWrite(pd, {
       what: `${joinNames([...own])} merged`,
@@ -19311,7 +19354,28 @@ let projectDir: string | undefined;
 // The verbs that end the wait on the teams (main).
 const UNIT_LEAD_WAIT_ENDS = new Set(["assign", "merged", "sign-off", "release", "lead-here"]);
 
-export function main(argv: string[]): void {
+// The step's own Unit Progress for a share, from the orchestrator, loaded here alone (through it this tool would
+// reach a module with a top-level await, which a compiled tool cannot require); null where it does not read.
+async function shareStepProgress(dir: string | undefined): Promise<string | null> {
+  try {
+    const { ownUnitProgress } = await import("./aidlc-orchestrate.ts");
+    return ownUnitProgress(resolveProjectDir(dir));
+  } catch {
+    return null;
+  }
+}
+
+// A command that stopped: its words for the agent, and the exit a refusal has.
+function commandFailed(error: unknown): never {
+  console.error(JSON.stringify({
+    error: errorMessage(error),
+    ...(error instanceof CandidateExactPolicyError ? { candidate_exact: error.details } : {}),
+    ...leadWordFields(error),
+  }));
+  process.exit(1);
+}
+
+export function main(argv: string[]): void | Promise<void> {
   invokedArgs = [...argv];
   const args = [...argv];
   const projectIdx = args.indexOf("--project-dir");
@@ -19327,6 +19391,20 @@ export function main(argv: string[]): void {
   // the wait the last board recorded: the next `next` decides it again.
   if (command !== undefined && UNIT_LEAD_WAIT_ENDS.has(command)) {
     clearLeadWaitsOnTeams(resolveProjectDir(projectDirFlag(argv)));
+  }
+  // A share reads the step's own Unit Progress first, which loads the orchestrator; then it runs as any command does.
+  if (command === "share") {
+    return shareStepProgress(projectDir).then((progress) => {
+      stepProgress = progress;
+      try {
+        shareMain(args, projectDir);
+        spendWordsFile?.();
+      } catch (error) {
+        commandFailed(error);
+      } finally {
+        stepProgress = null;
+      }
+    });
   }
   try {
     if (command === "assign") assignUnits(args, projectDir);
@@ -19346,7 +19424,6 @@ export function main(argv: string[]): void {
     else if (command === "claim") claimUnit(args, projectDir);
     else if (command === "release") releaseUnit(args, projectDir);
     else if (command === "participate") participate(projectDir);
-    else if (command === "share") shareMain(args, projectDir);
     else if (command === "commit-record") commitRecord(args, projectDir);
     else if (command === "catch-up") catchUp(projectDir);
     else if (command === "publish") publishUnit(args, projectDir);
@@ -19373,12 +19450,7 @@ export function main(argv: string[]): void {
     // The command did its work: the request file its words came in is spent.
     spendWordsFile?.();
   } catch (error) {
-    console.error(JSON.stringify({
-      error: errorMessage(error),
-      ...(error instanceof CandidateExactPolicyError ? { candidate_exact: error.details } : {}),
-      ...leadWordFields(error),
-    }));
-    process.exit(1);
+    commandFailed(error);
   }
 }
 

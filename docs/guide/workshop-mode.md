@@ -104,7 +104,11 @@ a protected main, before any team starts.
 
 When the scope records `skeleton: on`, the first DAG Unit is the walking
 skeleton. It runs on unscoped main before claims open and needs no merge-back
-gate; claims open once its Unit Progress row on the pushed main is complete.
+gate. Claims open once you have approved it. Where the work has code repos of
+its own, that is when you share the plan, or at your approval when that comes
+later. Where it has none and its code is in the workspace's own repository, it
+is once that code is in the branch the work merges into; the share sends it
+there with the plan.
 With `skeleton: off`, or `Skeleton Stance: off` recorded in the work's state,
 dependency-ready Units open immediately. When the team's practices answer
 whether to build a thin end-to-end slice first, that answer is read at the
@@ -980,7 +984,14 @@ gone quiet is plain to see.
 
 A Unit the lead's project builds itself reads where its Unit Progress has it:
 done once it is through its gate, the stage it is at, waiting for your
-approval while its gate is open, or not started yet. A look at the board on its
+approval while its gate is open, or not started yet. The shared plan shows it
+done from the moment you share the plan, or from your approval when that comes
+later (where it wrote code in the workspace's own repository, once that code is
+in the branch the work merges into), and the Units waiting on it open for the
+teams then. If the plan's
+repository cannot be reached or refuses the change, or after a run of one stage
+on its own, its row says so as a team's merge does ("not recorded yet: ...")
+and the Units waiting on it read "waiting for refunds". A look at the board on its
 own (`/aidlc team-board`) records nothing: a Unit whose repos it sees merged reads
 "not recorded yet", and the next step at the lead's project records it and opens
 the Units waiting on it; with no Unit of its own to build, that step starts
