@@ -43,7 +43,7 @@ export const QUESTION_SHOWN = "QUESTION_SHOWN";
 // Question Types are the words the record already uses: `gate`; a `log
 // decision` checkpoint's own name (summary-confirmation, plan-approval,
 // verification-command, construction-policy) or its Question Kind (answer-mode,
-// learnings-note, assumption-confirmation), else `stage-question`;
+// learnings-note, assumption-confirmation, build-failure), else `stage-question`;
 // `unit-checkpoint` and `swarm-batch`; an engine ask's ask type (plan-approval
 // for the code plan question); `system-install` for a go-ahead the install guard
 // has the agent ask for.
@@ -64,7 +64,7 @@ export const ENGINE_ASK_TYPES: ReadonlySet<string> = new Set([
 // The questions a stage asks of its own (logged by the agent); they stay listed
 // until their stage's gate is approved, since one reply may answer part of a batch.
 const STAGE_OWN_TYPES: ReadonlySet<string> = new Set([
-  "stage-question", "answer-mode", "learnings-note", "assumption-confirmation", "summary-confirmation",
+  "stage-question", "answer-mode", "learnings-note", "assumption-confirmation", "build-failure", "summary-confirmation",
 ]);
 
 // The rows that ask a question (the ledger lists it) and the one that shows it again.

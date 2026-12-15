@@ -182,6 +182,7 @@ import {
   isAnswerModeDecision,
   offeredChoiceLabel,
   ASSUMPTION_CONFIRMATION_QUESTION_KIND,
+  isBuildFailureDecision,
   openDecisionBlock,
   openDecisionMenu,
   isoTimestamp,
@@ -1229,7 +1230,7 @@ function demoteReviewHeadings(body: Buffer): { bytes: Buffer; changed: string[] 
 
 // --- Subcommand: decision ---
 // Usage: aidlc-log decision --stage <slug> (--decision <text> | --decision-file <file>) [--options <csv>]
-//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation]
+//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation|build-failure]
 //   [--checkpoint summary-confirmation --questions-file <path> [--unit <unit>] [--single]]
 //
 // Fires BEFORE AskUserQuestion, recording what options will be shown.
@@ -1400,15 +1401,18 @@ function handleDecision(args: string[]): void {
     const kind = flags["question-kind"];
     if (
       kind !== ANSWER_MODE_QUESTION_KIND && kind !== LEARNINGS_NOTE_QUESTION_KIND &&
-      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND
+      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND && kind !== "build-failure"
     ) {
       error(
         `--question-kind ${JSON.stringify(kind)} is not a kind log decision records. Its kinds are ` +
           `"${ANSWER_MODE_QUESTION_KIND}", for the question of how the person answers a stage's questions, ` +
           `"${LEARNINGS_NOTE_QUESTION_KIND}", for the learnings question about a correction ("... ${LEARNINGS_CORRECTION_ASK}"), and ` +
-          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation; leave the ` +
+          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation, or "build-failure" for Build and Test; leave the ` +
           "flag off for any other question.",
       );
+    }
+    if (kind === "build-failure" && flags.stage !== "build-and-test") {
+      error("--question-kind build-failure belongs to the build-and-test stage.");
     }
     fields[QUESTION_KIND_FIELD] = kind;
   }
@@ -2768,7 +2772,11 @@ function handleAnswer(args: string[]): void {
       ? readFileSync(stateFilePath(pd), "utf-8")
       : null;
     const stageNode = loadStageGraphAll().find((stage) => stage.slug === flags.stage);
-    const autonomousDecision = isAutonomousConstructionDecision(content, stageNode?.phase);
+    const buildFailure = flags.stage === "build-and-test" && openDecisionMenu(pd, flags.stage).some(isBuildFailureDecision);
+    if (buildFailure && instruction !== undefined) {
+      error("The person chooses what happens after a build failure. Ask which option they want and record their reply.");
+    }
+    const autonomousDecision = !buildFailure && isAutonomousConstructionDecision(content, stageNode?.phase);
     const workflow =
       flags.single === "true" ? `single-stage:${flags.stage}` : undefined;
 

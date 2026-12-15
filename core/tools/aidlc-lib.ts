@@ -15078,7 +15078,7 @@ export function hasPendingDecision(
 export function decisionWaitsOnPerson(stateContent: string, block: string): boolean {
   return humanTurnMintAllowed() ||
     getField(stateContent, "Construction Autonomy Mode")?.trim() !== "autonomous" ||
-    auditBlockField(block, "Checkpoint") !== null;
+    auditBlockField(block, "Checkpoint") !== null || isBuildFailureDecision(block);
 }
 
 // The open DECISION_RECORDED block itself (null when none is open), so a reader
@@ -39831,6 +39831,15 @@ export function isLearningsNoteDecision(block: string): boolean {
   return unitTeams().offersLearningsCorrectionChoices((choice) => offered.includes(choice)) ||
     LEARNINGS_NOTE_CHOICES.every((choice) => offered.includes(choice));
 }
+export function isBuildFailureDecision(block: string): boolean {
+  if (auditBlockField(block, "Stage") !== "build-and-test") return false;
+  const kind = auditBlockField(block, QUESTION_KIND_FIELD);
+  if (kind !== null) return kind === "build-failure";
+  // Decisions from older installs carry the offered options without a question kind.
+  const offered = optionsList(auditBlockField(block, "Options"));
+  return offered.includes("Accept failure") && offered.includes("Abort");
+}
+
 /** Its value for Intent Capture's Assumption Confirmation, written by the command that stage names. */
 export const ASSUMPTION_CONFIRMATION_QUESTION_KIND = "assumption-confirmation";
 export const ASSUMPTION_CONFIRMATION_CHOICES = ["Accept assumptions", "Convert to follow-up questions"] as const;

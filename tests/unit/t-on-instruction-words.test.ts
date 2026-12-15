@@ -102,6 +102,26 @@ const claimed = (row: { block: string }) =>
   fieldOf(row, "Answer Source") === "chosen by the agent, reading their message";
 
 describe("t-on-instruction-words: a choice left to the agent names the message that left it", () => {
+  test.each([
+    { decision: "Build Failure", options: "Accept failure,Abort", kind: [] },
+    { decision: "La compilation a échoué", options: "Retry with fix,Accept failure,Abort", kind: ["--question-kind", "build-failure"] },
+  ])("Build Failure waits for the person's choice ($decision)", ({ decision, options, kind }) => {
+    const p = project();
+    const stage = ["--stage", "build-and-test"];
+    const ask = log(p, ["decision", ...stage, "--decision", decision, "--options", options, ...kind]);
+    expect(ask.status, ask.out).toBe(0);
+    typed(p, "please continue");
+    const answer = ["answer", ...stage, "--details", "Accept failure"];
+    const delegated = log(p, [...answer, "--on-instruction"]);
+    expect(delegated.status, delegated.out).toBe(1);
+    expect(answers(p)).toHaveLength(0);
+
+    typed(p, "Accept the failure and proceed to the gate");
+    const accepted = log(p, [...answer, "--message", latestId(p)]);
+    expect(accepted.status, accepted.out).toBe(0);
+    expect(fieldOf(answers(p)[0], "Person Reply")).toBe("Accept the failure and proceed to the gate");
+  });
+
   test("the agent's own words never stand for theirs: kept as its text, the claim only on their reply", () => {
     const p = project();
     askQuestions(p);
