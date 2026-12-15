@@ -303,13 +303,14 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
 
    Gate dispositions are receipt-safe audit data, never artifact edits:
    - **Approve** records every current `New` or `Unresolved` finding on the
-     tool-owned `GATE_APPROVED` row. When the human asks, as they approve, for
-     an open finding to be fixed (for example
-     `approve, but make sure R-03 gets handled`), append
-     `--fix-finding "<review-artifact>#R-03"` to the approval command (the
-     stage gate's `report --result approved`, or a checkpoint's
-     `--action approve`) for each one: it is recorded as
-     `Fix requested` and stays open for the next review.
+     tool-owned `GATE_APPROVED` row: `Left open` unless the human, as they
+     approve, says what they want for it. Then, as the Approve step of
+     `stage-protocol.md` Part 0 says, append its flag to the approval command
+     (the stage gate's `report --result approved`, or a checkpoint's
+     `--action approve`) for each one: `--fix-finding "<review-artifact>#R-03"`
+     (for example `approve, but make sure R-03 gets handled`; recorded as
+     `Fix requested` and re-checked by the next review), `--accept-finding`,
+     `--reject-finding` or `--reopen-finding`.
    - **Request Changes** leaves open findings unresolved. When the human
      explicitly rejects a finding as inapplicable, append
      `--reject-finding '<review-artifact>#R-NN=<exact human reason>'` to the
@@ -322,7 +323,7 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
      finding carries the id; when two findings share it, the refusal names
      both. Never
      infer either decision from generic revision feedback. The same ID cannot
-     appear in both flags. The engine validates the artifact, ID, current
+     appear in two flags. The engine validates the artifact, ID, current
      status, and nonblank reason before recording the decision on
      `GATE_REJECTED`.
 

@@ -52,7 +52,7 @@ function gateBox(question = QUESTION): Box {
 }
 
 // A project with no git at its Requirements Analysis gate, its review READY with one finding left open (so the gate
-// also says what Approve accepts), as a run leaves it before the gate's report.
+// also says what a plain Approve leaves open), as a run leaves it before the gate's report.
 const FINDING = "| Minor | requirements.md > FR-1 | The wording is loose. | Tighten it. |";
 async function atGate(findings: string[] = [FINDING]): Promise<string> {
   const proj = createOrchestrationTestProject();
@@ -61,8 +61,10 @@ async function atGate(findings: string[] = [FINDING]): Promise<string> {
   await reviewedStage(proj, findings);
   return proj;
 }
-// Enough open findings that what Approve accepts is one line longer than the box holds beside the agent's question.
-const MANY = Array.from({ length: 40 }, (_, i) => `| Minor | requirements.md > FR-${i + 1} | Finding number ${i + 1} reads loosely here. | Tighten it. |`);
+// Enough open points that the line naming them (their ids, from four points on) is longer than the box holds beside
+// the agent's question.
+const MANY = Array.from({ length: 220 }, (_, i) => `| Minor | requirements.md > FR-${i + 1} | Finding number ${i + 1} reads loosely here. | Tighten it. |`);
+const isOpenPointsLine = (line: string): boolean => line.startsWith("The review left ");
 
 async function report(proj: string, result: string, extra: Record<string, string> = {}, args: string[] = []): Promise<Step> {
   const res = await exec([process.execPath, ORCHESTRATE, "report", "--stage", STAGE, "--result", result, ...args, "--project-dir", proj], {
@@ -278,7 +280,7 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     expect(beforeBox(proj, gateBox(), SDK)).toBeNull();
   });
 
-  // The gate shown again says what Approve accepts on each showing, as on main; the no-git line is said once per
+  // The gate shown again says what a plain Approve leaves open on each showing; the no-git line is said once per
   // project.
   test("said once: the answer takes them off, a second box gets none, the gate shown again never says the no-git line", async () => {
     const lines = await gateLines();
@@ -333,9 +335,11 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
   test("past the room kept for the agent's question: the lines that fit go in the box, the rest stay on the step, none after the answer", async () => {
     const proj = await atGate(MANY);
     const sdk = (await report(await atGate(MANY), "awaiting-approval", { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" })).change_notices ?? [];
-    const approve = sdk.find((line) => line.startsWith("Approve accepts"))!;
+    const approve = sdk.find(isOpenPointsLine)!;
     expect(sdk).toEqual([NO_GIT, approve]);
-    expect(approve.length + NO_GIT.length).toBeGreaterThan(1500);
+    expect(approve).toStartWith("The review left 220 points open: R-01, R-02, R-03, ");
+    expect(approve).toContain(" and R-220 (all minor), each described above.");
+    expect(approve.length).toBeGreaterThan(1500);
     const step = await report(proj, "awaiting-approval", CLI);
     expect(step.change_notices).toEqual([approve]);
     expect(step.change_notices_note).toStartWith(NOTE);
@@ -347,8 +351,29 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     const after = (await next(proj, [], { env: CLI })).directive as Step;
     for (const later of [approved, after]) {
       expect(heard(later)).not.toContain("no git");
-      expect(heard(later)).not.toContain("Approve accepts");
+      expect(heard(later)).not.toContain("The review left");
     }
+  });
+
+  // What the person types into the box's own free-text row ("Type something") is their reply: the agent reads it
+  // into one flag per point it names, the approval records each as they said it, and their words are kept whole.
+  test("a reply typed into the box that says what to do with each point: one approval records each, and the words are kept whole", async () => {
+    const proj = await atGate([FINDING, "| Minor | requirements.md > FR-2 | The second point. | Tighten it too. |"]);
+    await report(proj, "awaiting-approval", CLI);
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question.split("\n\n").filter(isOpenPointsLine)).toHaveLength(1);
+    const typed = "approve, but fix R-01, and I'm fine with R-02 as it is";
+    answered(proj, shown, typed);
+    const approved = await report(proj, "approved", CLI, [
+      "--user-input", "Approve", "--fix-finding", "R-01", "--accept-finding", "R-02",
+    ]);
+    expect(approved.kind, JSON.stringify(approved)).toBe("done");
+    const row = readAuditShardEvents(proj).findLast((event) => event.event === "GATE_APPROVED")!;
+    expect(auditBlockField(row.block, "Person Reply")).toBe(typed);
+    const recorded = (JSON.parse(auditBlockField(row.block, "Review Finding Dispositions") ?? "{}") as {
+      dispositions: Array<{ id: string; status: string }>;
+    }).dispositions.map(({ id, status }) => `${id} ${status}`);
+    expect(recorded).toEqual(["R-01 Fix requested", "R-02 Accepted risk"]);
   });
 
   test("the no-git line counts as said only once a box's answer or a written step carried it", async () => {

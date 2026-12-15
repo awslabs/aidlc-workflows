@@ -2861,7 +2861,7 @@ describe("t230 native review-brief dispatch", () => {
           expect(output).toContain("**Stage:** Requirements Analysis");
           expect(output).toContain("**Review outcome:** Concerns remain for your decision.");
           expect(output).not.toContain("Why now");
-          // The gate's line says what Approve accepts, and its question lists the choices.
+          // The gate's line says what a plain Approve leaves open, and its question lists the choices.
           expect(output).not.toContain("**Decision options:**");
         }
       }

@@ -457,8 +457,6 @@ import {
   readAllAuditShards,
   QUESTION_TURN_REPLY,
   readAuditShardEvents,
-  ACCEPT_AS_IS_REVISION_CYCLES,
-  stageRevisionCycles,
   reviewCheckOffer,
   readApplicableTeamUnitScopeStamp,
   readStateFile,
@@ -1083,7 +1081,7 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { fixFindingsByStage, gateApproveAcceptsLine } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -18655,7 +18653,7 @@ function applyGateOnlyShape(
     addContextParkOffer(directive, projectDir);
     // Counted as the gate is reported: a Unit's own only at a team Unit gate.
     addRevisionCycle(directive, projectDir, directive.stage, directive.unit_gate ? unit : null);
-    addApproveAcceptsLine(directive, projectDir, gateNode, directive.unit_gate ? unit : null);
+    addOpenPointsLine(directive, projectDir, gateNode, directive.unit_gate ? unit : null);
     addNotInMainLine(projectDir, gateNode);
     if (!directive.unit_gate) markGateBoxLines(directive);
   }
@@ -25177,6 +25175,7 @@ interface ReportFlags {
   rejectFindings?: string[];
   reopenFindings?: string[];
   fixFindings?: string[]; // --fix-finding: an open finding the person asked to have fixed as they approved
+  acceptFindings?: string[]; // --accept-finding: an open finding the person accepted as they approved
   skeletonStance?: string; // the classify round-trip's classified stance
   single?: boolean; // --single: complete the synthetic attempt opened by next --single, never the main pointer
   stage?: string; // --stage <slug>: the acted stage (required under --single; preferred for main workflow reports)
@@ -25207,6 +25206,7 @@ const REPORT_FLAGS = [
   "--reject-finding",
   "--reopen-finding",
   "--fix-finding",
+  "--accept-finding",
   "--skeleton-stance",
   "--single",
   "--override-blocking-sensors",
@@ -25265,6 +25265,10 @@ function parseReportFlags(args: string[]): ReportFlags {
       flags.fixFindings ??= [];
       flags.fixFindings.push(args[i + 1]);
       i++;
+    } else if (a === "--accept-finding" && i + 1 < args.length) {
+      flags.acceptFindings ??= [];
+      flags.acceptFindings.push(args[i + 1]);
+      i++;
     } else if (a === "--skeleton-stance" && i + 1 < args.length) {
       flags.skeletonStance = args[i + 1];
       i++;
@@ -25302,6 +25306,8 @@ function parseReportFlags(args: string[]): ReportFlags {
     } else if (a === "--reopen-finding") {
       missingValue(a, "a finding id and reason");
     } else if (a === "--fix-finding") {
+      missingValue(a, "a finding id");
+    } else if (a === "--accept-finding") {
       missingValue(a, "a finding id");
     } else if (a === "--skeleton-stance") {
       missingValue(a, "<on|off|scope-dependent>");
@@ -25471,11 +25477,11 @@ function addNotInMainLine(projectDir: string, node: GraphStage): void {
   if (said !== null) sayWithStepOnce(projectDir, [said.files, said.commits].filter(Boolean).join(" "));
 }
 
-// What Approve accepts at a reviewed gate with open findings, and the other
-// ways to decide one, said as the gate's last line for the person: inside the
+// What a plain Approve leaves open at a reviewed gate with open points, and the
+// ways to decide each, said as the gate's last line for the person: inside the
 // Review brief it was lost whenever the agent retold the brief in its own
 // words. A line, never a check: a record that cannot be read says nothing.
-function addApproveAcceptsLine(
+function addOpenPointsLine(
   reply: { kind: string; change_notices?: string[] },
   projectDir: string,
   node: GraphStage,
@@ -25484,7 +25490,7 @@ function addApproveAcceptsLine(
   let line: string | null;
   try {
     const stage = findStageBySlug(node.slug);
-    line = stage === undefined ? null : gateApproveAcceptsLine(projectDir, stage, unit ?? undefined);
+    line = stage === undefined ? null : gateOpenPointsLine(projectDir, stage, unit ?? undefined);
   } catch {
     return;
   }
@@ -25562,16 +25568,15 @@ function addRevisionCycle(
   slug: string,
   unit: string | null,
 ): void {
-  let cycles = 0;
+  let offer: ReturnType<typeof revisionCycleOffer>;
   try {
-    cycles = stageRevisionCycles(readAuditShardEvents(projectDir), slug, unit ?? undefined);
+    offer = revisionCycleOffer(projectDir, slug, unit ?? undefined);
   } catch {
     return;
   }
-  if (cycles === 0) return;
-  reply.revision_cycle = cycles;
-  if (cycles >= ACCEPT_AS_IS_REVISION_CYCLES) reply.accept_as_is = "offered";
-  else if (cycles === ACCEPT_AS_IS_REVISION_CYCLES - 1) reply.accept_as_is = "next-revision";
+  if (offer.cycles === 0) return;
+  reply.revision_cycle = offer.cycles;
+  if (offer.acceptAsIs !== undefined) reply.accept_as_is = offer.acceptAsIs;
 }
 
 // A retired relaxed or off line needs confirmation before its notice stops. The
@@ -26665,6 +26670,9 @@ function approveArgs(slug: string, flags: ReportFlags): string[] {
   if (flags.message) args.push("--message", flags.message);
   if (flags.unit) args.push("--unit", flags.unit);
   for (const finding of flags.fixFindings ?? []) args.push("--fix-finding", finding);
+  for (const finding of flags.acceptFindings ?? []) args.push("--accept-finding", finding);
+  for (const finding of flags.rejectFindings ?? []) args.push("--reject-finding", finding);
+  for (const finding of flags.reopenFindings ?? []) args.push("--reopen-finding", finding);
   return args;
 }
 
@@ -27896,7 +27904,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         addReviewCheckOffer(unitGate, pd, node, unit);
         addContextParkOffer(unitGate, pd);
         addRevisionCycle(unitGate, pd, slug, unit);
-        addApproveAcceptsLine(unitGate, pd, node, unit);
+        addOpenPointsLine(unitGate, pd, node, unit);
       }
       emit(unitGate);
       return;
@@ -28232,7 +28240,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         addReviewCheckOffer(gateReply, pd, node, unit);
         addContextParkOffer(gateReply, pd);
         addRevisionCycle(gateReply, pd, slug, unit);
-        addApproveAcceptsLine(gateReply, pd, node, unit);
+        addOpenPointsLine(gateReply, pd, node, unit);
         addNotInMainLine(pd, node);
         if (!agentApproves) markGateBoxLines(gateReply);
       }
@@ -28294,23 +28302,33 @@ function handleReport(args: string[], projectDir: string | undefined): void {
 
   const status = getField(stateContent, "Status") ?? "";
 
-  // A fix asked as they approve goes with the stage whose open finding it names
-  // among those one answer approves (the list the gate's brief reads), read
-  // before anything is approved.
-  const together = flags.result === "approved" && (flags.fixFindings?.length ?? 0) > 0
+  // A finding the person names as they approve goes with the stage whose
+  // finding it names among those one answer approves (the list the gate's brief
+  // reads), read before anything is approved.
+  const named = {
+    fix: flags.fixFindings ?? [], accept: flags.acceptFindings ?? [],
+    reject: flags.rejectFindings ?? [], reopen: flags.reopenFindings ?? [],
+  };
+  const together = flags.result === "approved" && Object.values(named).some((specs) => specs.length > 0)
     ? approvesTogetherStages(stateContent, slug)
     : null;
-  let fixesByStage: Map<string, string[]> | null = null;
+  let namedByStage: ReturnType<typeof namedFindingsByStage> | null = null;
   if (together !== null) {
     try {
-      fixesByStage = fixFindingsByStage(pd, together, flags.fixFindings ?? []);
+      namedByStage = namedFindingsByStage(pd, together, named);
     } catch (e) {
       emit(stateRefusalDirective(`Could not complete "${slug}"`, `"${slug}"`, errorMessage(e)));
       return;
     }
   }
-  const fixesOf = (stage: string): ReportFlags =>
-    fixesByStage ? { ...flags, fixFindings: fixesByStage.get(stage) ?? [] } : stage === slug ? flags : { ...flags, fixFindings: [] };
+  const fixesOf = (stage: string): ReportFlags => {
+    const own = namedByStage?.get(stage) ?? (namedByStage === null && stage === slug ? named : {});
+    return {
+      ...flags,
+      fixFindings: [...own.fix ?? []], acceptFindings: [...own.accept ?? []],
+      rejectFindings: [...own.reject ?? []], reopenFindings: [...own.reopen ?? []],
+    };
+  };
 
   // Decide the committing subcommand(s). Normal gated stages still dispatch
   // to approve only. Explicit-stage recovery may first open a missing gate:

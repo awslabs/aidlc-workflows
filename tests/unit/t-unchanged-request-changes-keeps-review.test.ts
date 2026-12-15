@@ -39,8 +39,9 @@ const FINDINGS = [
 ];
 const REASON = "an acceptance check is not needed for this fix";
 const LINE =
-  "Approve accepts the open review finding R-01 (A title of only spaces is not said to be blank) as risk; you can " +
-  "also approve and ask for it to be fixed, or reject it as not applying, saying why.";
+  "The review left one point open: R-01 (A title of only spaces is not said to be blank). If you just approve, " +
+  "I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what " +
+  "you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
 
 interface Directive {
   kind?: string;
@@ -137,7 +138,7 @@ async function freeze(proj: string): Promise<number> {
 
 describe("a Request Changes that changed nothing brings the gate back with its review", () => {
   for (const policy of ["strict", "off"] as const) {
-    test(`Guard Policy ${policy}: "reject R-02" brings the same gate back, and Approve accepts only R-01`, async () => {
+    test(`Guard Policy ${policy}: "reject R-02" brings the same gate back, and a plain Approve leaves only R-01 open`, async () => {
       const proj = await gateOpen(policy);
       await changeRequested(proj, `reject R-02, ${REASON}`, true);
       const rejection = lastRow(proj, "GATE_REJECTED");
@@ -148,18 +149,18 @@ describe("a Request Changes that changed nothing brings the gate back with its r
       expect(sinceLastRejection(proj)).not.toContain("REVIEW_REQUESTED");
       expect(auditBlockField(lastRow(proj, "STAGE_AWAITING_APPROVAL")?.block ?? "", "Review Kept")).toBe(rejection?.timestamp ?? null);
 
-      // The gate shown again says what Approve accepts now; the brief beside it does not repeat it.
-      expect(back.directive?.change_notices?.filter((line) => line.startsWith("Approve accepts")), back.out).toEqual([LINE]);
+      // The gate shown again says what a plain Approve leaves open now; the brief beside it does not repeat it.
+      expect(back.directive?.change_notices?.filter((line) => line.startsWith("The review left")), back.out).toEqual([LINE]);
       const shown = await brief(proj);
       expect(shown).toContain(`Rejected: ${REASON}`);
-      expect(shown).not.toContain("Approve accepts");
+      expect(shown).not.toContain("The review left");
 
       expect((await say(proj, "Approve", "claude")).status).toBe(0);
       const approved = await report(proj, "approved", ["--user-input", "Approve"]);
       expect(approved.directive?.kind, approved.out).toBe("done");
       const recorded = auditBlockField(lastRow(proj, "GATE_APPROVED")?.block ?? "", "Review Finding Dispositions") ?? "";
       const decided = (JSON.parse(recorded) as { dispositions: Array<{ id: string; status: string }> }).dispositions;
-      expect(decided.map(({ id, status }) => `${id} ${status}`)).toEqual(["R-01 Accepted risk"]);
+      expect(decided.map(({ id, status }) => `${id} ${status}`)).toEqual(["R-01 Left open"]);
     });
   }
 

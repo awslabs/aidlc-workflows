@@ -19640,7 +19640,7 @@ function candidateAttemptEventMatches(
 // What a reviewed stage's review comes to for pin: "ready" when its last
 // verified review is READY on the candidate's documents, "approved" when it is
 // NOT-READY on them and the person's approval of the stage (the GATE_APPROVED
-// the stage gate writes) comes after it and decided its open findings, null
+// the stage gate writes) comes after it and covered its open findings, null
 // otherwise; with the latest approval of the stage since that review, whose
 // recorded findings pin's evidence names. A change to the documents, a
 // rejection or a revision after either undoes it.
@@ -19654,8 +19654,8 @@ export function candidateReviewCoverageProjection(
     artifactPrefix: string;
     expectedFingerprint: string;
     completionRecord?: (block: string) => ReviewRecord | null;
-    // Whether the person's approval decided the stage's open findings; an
-    // approval that asked for one to be fixed accepted no concern.
+    // Whether the person's approval covered the stage's open findings, each
+    // decided or left open; a fix asked for covers no concern.
     approvalAccepts?: (block: string) => boolean;
   },
 ): { coverage: "ready" | "approved"; approval: string | null } | null {
@@ -19736,7 +19736,7 @@ export function candidateReviewCoverageProjection(
         coverage = "approved";
         concernOpen = false;
       }
-      // An approval that left the concern open (a fix asked for) covers
+      // An approval that still owes a review (a fix asked for) covers
       // nothing, so it is not the stage's approval either.
       if (coverage !== null) approval = event.block;
       continue;

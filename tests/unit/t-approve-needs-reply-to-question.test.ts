@@ -299,9 +299,10 @@ describe("t-approve-needs-reply-to-question: only the person's reply to the appr
 
   // A live run (Kiro IDE): the person's opening line was passed as the choice
   // and the gate approved one second after it opened, the review's findings
-  // marked Accepted risk, the review never shown. Findings are accepted only
-  // on the approval row, so the words from before the gate accept nothing.
-  test("the person's words from before the gate, passed as the choice, approve nothing and accept no finding; their reply after it does both", () => {
+  // marked Accepted risk, the review never shown. Findings are recorded only
+  // on the approval row, so the words from before the gate record nothing; the
+  // person's plain Approve after it leaves the finding open, decided by nobody.
+  test("the person's words from before the gate, passed as the choice, approve nothing and record no finding; their reply after it approves and leaves the finding open", () => {
     const team = teamProject(["R-01"]);
     try {
       person(team, "please finish functional design");
@@ -311,14 +312,15 @@ describe("t-approve-needs-reply-to-question: only the person's reply to the appr
       expect(early.rc).not.toBe(0);
       expect(early.out.toLowerCase()).toContain(SHOW_IT);
       expect(rows(team, "GATE_APPROVED")).toEqual([]);
-      expect(readAuditShardEvents(team).some((row) => row.block.includes("Accepted risk"))).toBe(false);
+      expect(readAuditShardEvents(team).some((row) => row.block.includes("Review Finding Dispositions"))).toBe(false);
       person(team, "Approve");
       const approved = state(team, ["approve", "functional-design", "--unit", "alpha", "--user-input", "Approve"], TEAM_FIXTURE);
       expect(approved.rc, approved.out).toBe(0);
       const recorded = rows(team, "GATE_APPROVED");
       expect(recorded.length).toBe(1);
       expect(recorded[0].block).toContain("**Review Finding Dispositions**");
-      expect(recorded[0].block).toContain("Accepted risk");
+      expect(recorded[0].block).toContain("Left open");
+      expect(recorded[0].block).not.toContain("Accepted risk");
       expect(recorded[0].block).toContain("R-01");
     } finally {
       cleanupTestProject(team);

@@ -1370,12 +1370,14 @@ change. See
    the engine-owned findings list, and
    concrete upstream/downstream invalidation paths (`reviewer_max_iterations`
    is 1, engine-enforced). At a stage's gate, one line names
-   the open findings Approve records as `Accepted risk`, each with the start of
-   its text (and its Unit when they span Units), and says, in plain words, that
-   the person can instead approve and ask for one to be fixed (`--fix-finding`)
-   or reject one as not applying, with their reason (`--reject-finding` on a
-   Request Changes, whose gate comes back with the review as it stands when
-   nothing else changed); the Approve option then does not say it again. The ids come from the builder
+   the open findings a plain Approve leaves open (`Left open`), each with the
+   start of its text and a `major:` or `critical:` mark (and its Unit when they
+   span Units; from four on, the ids and a count by severity), and says, in
+   plain words, that the person can type with their approval which to fix,
+   which they accept, and which do not apply, with their reason
+   (`--fix-finding`, `--accept-finding`, `--reject-finding` on the approval);
+   the Approve option then does not say it again. Where no line is said, the
+   Approve option says the same. The ids come from the builder
    `GATE_APPROVED` writes through. The step that shows the gate (the
    `awaiting-approval` or `revised` report's reply, or `next` showing it again)
    carries that line in its `change_notices`, said just before the approval
@@ -1385,22 +1387,22 @@ change. See
    approval also covers later stages (Unit by Unit with Unit checkpoints off),
    the brief shows each later stage's review with an open finding or that did
    not finish, after the stage's own, and the line names what that one Approve
-   accepts; when it names a later stage's finding, each finding is labelled by
-   its stage and the line offers the fix asked as they approve (`--fix-finding`
-   goes with the stage whose finding it names) and not a rejection, which that
-   question's change request cannot make for a later stage. The final gate of a per-Unit stage renders every Unit
+   leaves open; when it names a later stage's finding, each finding is labelled
+   by its stage, and each flag on the approval goes with the stage whose finding
+   it names (that question's change request cannot reject a later stage's
+   finding, so its refusal points to the approval's flags). The final gate of a per-Unit stage renders every Unit
    covered by that single approval whose review lists findings, each under the file it is filed under, or one
    No findings table when none does. A Unit's own approval (its Construction
    checkpoint or team Unit gate) passes `--unit "<unit>"` and shows only that
    Unit's review; at a team Unit's end-of-Unit gate that is every gated stage's
    review with an open finding or that did not finish, ahead of the last
-   stage's own, with the line naming what its one Approve accepts
+   stage's own, with the line naming what its one Approve leaves open
    (`teamUnitGateStages` gives both the brief and the approval the same
    stages), and the line after Approve names each review that did not finish.
    So does the Construction checkpoint of a Unit worked alone Unit by Unit, or of
    the skeleton, whose one approval decides its whole walk
    (`checkpointGateStages` gives both the brief and the approval the same
-   stages); there the brief's Approve option says what it accepts. Reviewer dispatch context is always Unit-filtered.
+   stages); there the brief's Approve option says what it leaves open. Reviewer dispatch context is always Unit-filtered.
    On `adversarial`: READY → run the learnings ritual only when its module is listed, then proceed to the gate.
    NOT-READY with iterations remaining below `reviewer_max_iterations` (default
    2) → the lead agent re-runs to address the findings and the reviewer
@@ -1467,14 +1469,18 @@ decisions exact, shows same-or-lower reviewer comments as notes, turns a
 severity increase into a new finding, and keeps unmentioned open rows marked
 not re-checked. A fixed finding reported as still applying is open again, or
 back to the decision made before it was fixed. A Redo row resets the list of
-each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Accepted risk` for each
-current open finding the person approved, `Approved autonomously` for one
+each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Left open` for each
+current open finding the person approved without naming it, `Approved autonomously` for one
 Construction approved on its own, or `Changed after review` for one whose
 reviewed work changed after that review with no finished review since. One
-the approval names with `--fix-finding <review-artifact>#R-NN` (the person
-asked for it to be fixed) records `Fix requested` instead. All but
-`Accepted risk` are no decision, so the finding stays open and the next review
-re-checks it. A Unit's checkpoint and a swarm batch's approval record their
+the approval names records what the person said instead: `Fix requested`
+(`--fix-finding <review-artifact>#R-NN`), `Accepted risk` (`--accept-finding`),
+`Rejected: <reason>` (`--reject-finding`) or, for one the reviewer marked
+fixed, `Reopened: <reason>` (`--reopen-finding`); one id in two of the flags
+is refused. Only `Accepted risk` and `Rejected: <reason>` are decisions, so
+with any other value the finding stays open and the next review re-checks it;
+an `Accepted risk` row an older release wrote for a plain approval stays a
+decision. A Unit's checkpoint and a swarm batch's approval record their
 Units' findings, and a stage's approval nobody gave records none that a Unit's
 own approval recorded. A Request Changes report, or a checkpoint's
 `--action reject`, records `Rejected: <reason>` only for explicit

@@ -1352,19 +1352,20 @@ function checkpointSession(pd: string, flagged: string | undefined, required: bo
 const CHECKPOINT_KINDS: readonly ConstructionCheckpointKind[] = ["unit", "skeleton"];
 const CHECKPOINT_ACTIONS: readonly string[] = ["status", "ask", "verify", "approve", "reject"];
 const SWARM_CHECKPOINT_ACTIONS: readonly string[] = ["status", "ask", "approve", "reject"];
-const FINDING_FLAGS_USAGE = "--fix-finding <review-artifact>#R-NN (approve), --reject-finding and --reopen-finding " +
-  "<review-artifact>#R-NN=<the person's reason> (reject), once per finding";
+const FINDING_FLAGS_USAGE = "--fix-finding and --accept-finding <review-artifact>#R-NN (approve), --reject-finding and " +
+  "--reopen-finding <review-artifact>#R-NN=<the person's reason> (approve or reject), once per finding";
 const CHECKPOINT_FLAGS: readonly string[] = [
   "unit", "kind", "action", "session", "user-input", "reason", "message", "timeout-ms", "over-unfinished-review",
-  "over-failed-check", "fix-finding", "reject-finding", "reopen-finding",
+  "over-failed-check", "fix-finding", "accept-finding", "reject-finding", "reopen-finding",
 ];
 const SWARM_CHECKPOINT_FLAGS: readonly string[] = [
-  "batch", "units", "action", "session", "user-input", "reason", "message", "fix-finding", "reject-finding", "reopen-finding",
+  "batch", "units", "action", "session", "user-input", "reason", "message", "fix-finding", "accept-finding",
+  "reject-finding", "reopen-finding",
 ];
 
 // A flag a checkpoint does not take is refused before anything is recorded:
-// dropped, a misspelled --fix-finding would record the finding as Accepted
-// risk, and the corrected retry still takes the person's reply.
+// dropped, a misspelled --fix-finding would record the finding as left open,
+// and the corrected retry still takes the person's reply.
 function refuseUnknownFlags(command: string, flags: Record<string, string>, accepted: readonly string[]): void {
   const unknown = Object.keys(flags).find((name) => !accepted.includes(name));
   if (unknown !== undefined) {
@@ -1373,13 +1374,18 @@ function refuseUnknownFlags(command: string, flags: Record<string, string>, acce
 }
 
 // A checkpoint's approval records the open review findings of the stages and
-// Units it covers, through the review ledger's writer: `Fix requested` for each
-// one the person asked to have fixed (--fix-finding), as at a stage's gate.
+// Units it covers, through the review ledger's writer: what the person said of
+// each one they named (the four finding flags), as at a stage's gate.
 function checkpointFindingDispositions(pd: string, args: string[]): ApprovalFindingDispositions {
-  const fix = flagValues(args, "fix-finding");
+  const named = {
+    fix: flagValues(args, "fix-finding"),
+    accept: flagValues(args, "accept-finding"),
+    reject: flagValues(args, "reject-finding"),
+    reopen: flagValues(args, "reopen-finding"),
+  };
   return (stages, units, decider): Record<string, string> => {
     const field = approvalDispositionField(
-      pd, stages.flatMap((slug) => findStageBySlug(slug) ?? []), units, decider, fix,
+      pd, stages.flatMap((slug) => findStageBySlug(slug) ?? []), units, decider, named,
     );
     return field === undefined ? {} : { [REVIEW_FINDING_DISPOSITIONS_FIELD]: field };
   };

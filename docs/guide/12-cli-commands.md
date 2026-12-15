@@ -3240,11 +3240,15 @@ aidlc engine bolt checkpoint --action approve --unit "<unit>" --kind <unit|skele
 aidlc engine bolt checkpoint --action reject --unit "<unit>" --kind <unit|skeleton> --user-input 'Request Changes' --reason '<human feedback>'
 ```
 
-When the person, as they decide, asks for a review finding to be fixed or
-rejects one, add `--fix-finding "<review-artifact>#R-NN"` to approve, or
-`--reject-finding '<review-artifact>#R-NN=<their reason>'` to reject
-(`--reopen-finding` for one the reviewer marked fixed that they say is not),
-once per finding, as at a stage's gate.
+When the person, as they approve, says what they want for a review finding,
+pass one flag for each of those findings on approve, as at a stage's gate:
+`--fix-finding "<review-artifact>#R-NN"` for one to fix, `--accept-finding
+"<review-artifact>#R-NN"` for one they accept, `--reject-finding
+'<review-artifact>#R-NN=<their reason>'` for one they say does not apply, and
+`--reopen-finding '<review-artifact>#R-NN=<their reason>'` for one the reviewer
+marked fixed that they say is not. A finding they do not mention is left open.
+On reject (Request Changes), `--reject-finding` and `--reopen-finding` are
+passed the same way.
 
 When the person answered while another engine question was on screen (where
 their words belong, a new-work offer), their reply is not kept for the checkpoint;
@@ -3408,8 +3412,9 @@ aidlc engine bolt swarm-checkpoint --action approve --batch <N> --units "<Units>
 aidlc engine bolt swarm-checkpoint --action reject --batch <N> --units "<Units>" --user-input 'Request Changes' --reason '<human feedback>'
 ```
 
-The finding flags (`--fix-finding`, `--reject-finding`, `--reopen-finding`) work
-as at a Unit checkpoint; a batch's rejection records them on each Unit's row.
+The finding flags (`--fix-finding`, `--accept-finding`, `--reject-finding`,
+`--reopen-finding`) work as at a Unit checkpoint; a batch's rejection records
+them on each Unit's row.
 
 The action consumes the response; a changed checkpoint needs a new question and
 answer. As for a Unit checkpoint, `--message <id>` records a reply the person
