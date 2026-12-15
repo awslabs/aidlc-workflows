@@ -92,14 +92,24 @@ interface UpstreamResolution {
 }
 
 const ID_PATTERNS = {
-  FR: /\bFR\d+(?:\.\d+)?\b/g,
+  FR: /\bFR\d+(?:\.\d+)?\b(?!\.\d)/g,
   NFR: /\bNFR\d+\b(?!\.\d)/g,
-  NFR_DETAIL: /\bNFR\d+\.\d+\b/g,
-  US: /\bUS\d+\.\d+\b/g,
-  AC: /\bAC\d+\.\d+\.\d+\b/g,
-  BR: /\bBR\d+\.\d+\b/g,
-  UX: /\bUX\d+\.\d+\.\d+\b/g,
+  NFR_DETAIL: /\bNFR\d+\.\d+\b(?!\.\d)/g,
+  US: /\bUS\d+\.\d+\b(?!\.\d)/g,
+  AC: /\bAC\d+\.\d+\.\d+\b(?!\.\d)/g,
+  BR: /\bBR\d+\.\d+\b(?!\.\d)/g,
+  UX: /\bUX\d+\.\d+\.\d+\b(?!\.\d)/g,
 };
+
+const ID_FORMS = new Map<RegExp, string>([
+  [ID_PATTERNS.FR, "FR{n} or FR{n}.{m}"],
+  [ID_PATTERNS.NFR, "NFR{n}"],
+  [ID_PATTERNS.NFR_DETAIL, "NFR{n}.{m}"],
+  [ID_PATTERNS.US, "US{n}.{m}"],
+  [ID_PATTERNS.AC, "AC{n}.{m}.{seq}"],
+  [ID_PATTERNS.BR, "BR{group}.{seq}"],
+  [ID_PATTERNS.UX, "UX{x}.{y}.{n}"],
+]);
 
 function parseFlags(argv: string[]): Flags {
   const out: Flags = {};
@@ -223,6 +233,22 @@ function extractIds(content: string, patterns: RegExp[]): Set<string> {
   return ids;
 }
 
+function misreadIds(content: string, patterns: RegExp[], label: string, listed: readonly string[] = []): string[] {
+  const reasons = new Set<string>();
+  const every = Object.values(ID_PATTERNS);
+  for (const [token] of content.matchAll(/\b[A-Z]+\d[\w.]*\w/g)) {
+    if (listed.includes(token) || extractIds(token, every).has(token)) continue;
+    const starts = [...token.matchAll(/\d(?=\D)/g)].map((digit) => token.slice(0, digit.index + 1)).reverse();
+    for (const start of starts) {
+      const pattern = patterns.find((candidate) => extractIds(start, [candidate]).has(start));
+      if (!pattern) continue;
+      reasons.add(`${label} writes ${token}, which is not read as an ID: write it as ${ID_FORMS.get(pattern)}`);
+      break;
+    }
+  }
+  return [...reasons];
+}
+
 function tracedParent(id: string): string | undefined {
   return /^((?:FR|NFR)\d+)\.\d+$/.exec(id)?.[1];
 }
@@ -273,12 +299,15 @@ const KIND_PATTERN: Record<RequirementKind, RegExp> = { functional: ID_PATTERNS.
 // The requirements of these kinds a stage traces: the recorded ones, or without
 // a record the ones the table lists, as written, and the ones the pattern finds
 // in requirements.md. Its reasons are not said: a team's own form (FR-1) finds
-// none and is the table's to list.
+// none and is the table's to list. A token written past an ID's form (FR2.7a)
+// is said with the form to write, unless the table lists it as its own.
 function addRequirements(result: UpstreamResolution, kinds: RequirementKind[], declared: readonly string[]): Set<string> {
   if (result.recorded === null) {
     const ids = new Set(declared);
     for (const kind of kinds) {
-      const written = idsFromFile(result.requirementsFile, [KIND_PATTERN[kind]], "requirements.md").ids;
+      const read = idsFromFile(result.requirementsFile, [KIND_PATTERN[kind]], "requirements.md", declared);
+      result.reasons.push(...read.misread);
+      const written = read.ids;
       if (written.size === 0 && !result.unrecorded.includes(kind)) result.unrecorded.push(kind);
       for (const id of written) ids.add(id);
     }
@@ -319,9 +348,10 @@ function isAppWide(ux: string): boolean {
 // Every UX ID a reader of interaction-spec.md sees, as AC IDs are read from
 // stories.md. The shared parser says what renders: code, comments, link
 // reference definitions, and script-like HTML do not; an HTML block's text does.
-function experienceDecisions(specContent: string): Set<string> {
-  const shown = visibleMarkdownLines(specContent, { omitDefinitions: true, keepHtmlBlockText: true });
-  return extractIds(shown.join("\n"), [ID_PATTERNS.UX]);
+function experienceDecisions(specContent: string, misread: string[] = []): Set<string> {
+  const shown = visibleMarkdownLines(specContent, { omitDefinitions: true, keepHtmlBlockText: true }).join("\n");
+  misread.push(...misreadIds(shown, [ID_PATTERNS.UX], "interaction-spec.md"));
+  return extractIds(shown, [ID_PATTERNS.UX]);
 }
 
 // Functional Design designs a decision in frontend-components.md, so a Unit
@@ -335,20 +365,24 @@ function storyOfDecision(ux: string): string {
   return `US${group}.${story}`;
 }
 
-// A decision whose story stories.md lacks belongs to no Unit. Refined Mockups'
-// own check says it before the person approves; after that only Build and
-// Test's cross-Unit check says it again, once, not every Unit's table.
+// A decision whose story stories.md lacks belongs to no Unit, and a token
+// written past a decision's form is no decision. Refined Mockups' own check
+// says both before the person approves; after that only Build and Test's
+// cross-Unit check says them again, once, not every Unit's table.
 function experienceProblems(specContent: string, storiesContent: string | null): string[] {
-  if (storiesContent === null) return [];
+  const misread: string[] = [];
+  const decisions = experienceDecisions(specContent, misread);
+  if (storiesContent === null) return misread;
   const stories = extractIds(storiesContent, [ID_PATTERNS.US]);
-  return [...experienceDecisions(specContent)]
+  return [...misread, ...[...decisions]
     .filter((id) => !isAppWide(id) && !stories.has(storyOfDecision(id)))
     .map((id) => `interaction-spec.md's ${id} names story ${storyOfDecision(id)}, which stories.md does not have ` +
-      `(an app-wide decision is UX0.0.<n>); fix it at Refined Mockups`);
+      `(an app-wide decision is UX0.0.<n>); fix it at Refined Mockups`)];
 }
 
 // Refined Mockups' own check, fired on interaction-spec.md before its gate:
-// every story-keyed decision names a story stories.md has.
+// every story-keyed decision names a story stories.md has, and every token
+// that starts as a decision is written in its form.
 function interactionSpecResult(specPath: string, projectDir: string): Result {
   const read = readText(specPath);
   if (read.content === null) return failedResult(read.reason ?? `cannot read ${specPath}`);
@@ -377,12 +411,13 @@ function addExperienceDecisions(result: UpstreamResolution, docsDir: string, sto
   for (const id of decisionsOfStories(read.content, stories)) result.ids.add(id);
 }
 
-function idsFromFile(path: string, patterns: RegExp[], label: string): { ids: Set<string>; reason?: string } {
+function idsFromFile(path: string, patterns: RegExp[], label: string, listed: readonly string[] = []): { ids: Set<string>; reason?: string; misread: string[] } {
   const read = readText(path);
-  if (read.content === null) return { ids: new Set(), reason: read.reason };
+  if (read.content === null) return { ids: new Set(), reason: read.reason, misread: [] };
   const ids = extractIds(read.content, patterns);
-  if (ids.size === 0) return { ids, reason: `${label} contains no traceable IDs: ${path}` };
-  return { ids };
+  const misread = misreadIds(read.content, patterns, label, listed);
+  if (ids.size === 0) return { ids, reason: `${label} contains no traceable IDs: ${path}`, misread };
+  return { ids, misread };
 }
 
 function extractUnitName(outputPath: string): string | null {
@@ -449,7 +484,7 @@ export function crossUnitCoverageReads(): string[] {
 const NFR_DESIGN_FILES = ["performance-design.md", "security-design.md", "scalability-design.md", "reliability-design.md", "observability-design.md", "logical-components.md"];
 
 // NFRx.y IDs from one NFR stage's artifacts, or null when none of them exists.
-function detailedNfrIds(dir: string, names: string[]): Set<string> | null {
+function detailedNfrIds(dir: string, names: string[], misread: string[] = []): Set<string> | null {
   let sawFile = false;
   const ids = new Set<string>();
   for (const name of names) {
@@ -459,6 +494,7 @@ function detailedNfrIds(dir: string, names: string[]): Set<string> | null {
     const read = readText(path);
     if (read.content !== null) {
       for (const id of extractIds(read.content, [ID_PATTERNS.NFR_DETAIL])) ids.add(id);
+      misread.push(...misreadIds(read.content, [ID_PATTERNS.NFR_DETAIL], name));
     }
   }
   return sawFile ? ids : null;
@@ -537,12 +573,13 @@ function storyMapLines(content: string): StoryMapLine[] {
 
 // `idPatterns` follow the stage's source fallback: US rows when stories.md
 // exists; otherwise FR rows plus any NFR rows the map also carries.
-function storyAssignments(storyMapPath: string, units: string[], ids: Map<string, string>, idPatterns: RegExp[]): { assignments: Map<string, Set<string>>; reason?: string } {
+function storyAssignments(storyMapPath: string, units: string[], ids: Map<string, string>, idPatterns: RegExp[]): { assignments: Map<string, Set<string>>; reason?: string; misread: string[] } {
   const read = readText(storyMapPath);
-  if (read.content === null) return { assignments: new Map(), reason: read.reason };
+  if (read.content === null) return { assignments: new Map(), reason: read.reason, misread: [] };
+  const rows = storyMapLines(read.content).filter(({ cells }) => cells.length > 0);
+  const misread = misreadIds(rows.map(({ idText }) => idText).join("\n"), idPatterns, "unit-of-work-story-map.md");
   const assignments = new Map<string, Set<string>>();
-  for (const { cells, idText } of storyMapLines(read.content)) {
-    if (cells.length === 0) continue;
+  for (const { cells, idText } of rows) {
     const stories = extractIds(idText, idPatterns);
     if (stories.size === 0) continue;
     for (const unit of units) {
@@ -556,8 +593,8 @@ function storyAssignments(storyMapPath: string, units: string[], ids: Map<string
     }
   }
   return assignments.size === 0
-    ? { assignments, reason: `unit-of-work-story-map.md contains no story-to-unit mappings: ${storyMapPath}` }
-    : { assignments };
+    ? { assignments, reason: `unit-of-work-story-map.md contains no story-to-unit mappings: ${storyMapPath}`, misread }
+    : { assignments, misread };
 }
 
 // A Unit of one of these kinds has no surface of its own: Functional Design asks
@@ -731,8 +768,9 @@ function designWrites(kind: string | undefined, artifact: string): boolean {
   }
 }
 
-function addSource(result: UpstreamResolution, source: { ids: Set<string>; reason?: string }): Set<string> {
+function addSource(result: UpstreamResolution, source: { ids: Set<string>; reason?: string; misread?: string[] }): Set<string> {
   if (source.reason) result.reasons.push(source.reason);
+  result.reasons.push(...(source.misread ?? []));
   for (const id of source.ids) result.ids.add(id);
   return source.ids;
 }
@@ -744,6 +782,7 @@ function addSource(result: UpstreamResolution, source: { ids: Set<string>; reaso
 function addUnitRows(result: UpstreamResolution, storyMap: string, context: UnitContext, patterns: RegExp[]): void {
   const mapped = storyAssignments(storyMap, context.units, context.unitIds, patterns);
   if (mapped.reason) result.reasons.push(mapped.reason);
+  result.reasons.push(...mapped.misread);
   result.storyAssignments = mapped.assignments;
   for (const [id, units] of mapped.assignments) {
     if (units.has(context.unitName)) result.ids.add(id);
@@ -764,12 +803,12 @@ function resolveNfrUpstream(
   stateContent: string | null,
 ): void {
   const requirementsDir = constructionDir(docsDir, unit, "nfr-requirements");
-  const requirementIds = detailedNfrIds(requirementsDir, NFR_REQUIREMENT_FILES);
+  const requirementIds = detailedNfrIds(requirementsDir, NFR_REQUIREMENT_FILES, result.reasons);
   const requirementsRan = requirementIds !== null || !stageDidNotRun(stateContent, "nfr-requirements");
   let source = { label: "NFR requirement", dir: requirementsDir, ids: requirementIds, ran: requirementsRan };
   if (stage === "infrastructure-design") {
     const designDir = constructionDir(docsDir, unit, "nfr-design");
-    const designIds = detailedNfrIds(designDir, NFR_DESIGN_FILES);
+    const designIds = detailedNfrIds(designDir, NFR_DESIGN_FILES, result.reasons);
     if (designIds !== null || !stageDidNotRun(stateContent, "nfr-design")) {
       source = { label: "NFR design", dir: designDir, ids: designIds, ran: true };
     }
@@ -841,6 +880,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
     const joinPatterns = hasStories ? [ID_PATTERNS.US] : [ID_PATTERNS.FR, ID_PATTERNS.NFR];
     const mapped = storyAssignments(storyMap, context.units, context.unitIds, joinPatterns);
     if (mapped.reason) result.reasons.push(mapped.reason);
+    result.reasons.push(...mapped.misread);
     result.storyAssignments = mapped.assignments;
     // A requirement no Unit implements is a gap only against a list of them.
     if (hasStories || result.recorded !== null) {
@@ -865,6 +905,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
     if (existsSync(stories) && existsSync(storyMap)) {
       const mapped = storyAssignments(storyMap, resolvedUnit.context.units, resolvedUnit.context.unitIds, [ID_PATTERNS.US]);
       if (mapped.reason) result.reasons.push(mapped.reason);
+      result.reasons.push(...mapped.misread);
       result.storyAssignments = mapped.assignments;
       const unitStories = new Set(
         [...mapped.assignments.entries()]
@@ -881,6 +922,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
         return result;
       }
       for (const ac of criteriaOfStories(storyRead.content, unitStories)) result.ids.add(ac);
+      result.reasons.push(...misreadIds(storyRead.content, [ID_PATTERNS.AC], "stories.md"));
       if (result.ids.size === 0) result.reasons.push(`stories mapped to unit "${unit}" contain no acceptance-criterion IDs`);
       if (designsExperience(resolvedUnit.context)) addExperienceDecisions(result, docsDir, unitStories);
     } else if (unit && existsSync(storyMap)) {
@@ -897,6 +939,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
     // and marks one that does not apply N/A with its reason.
     if (unit && !existsSync(stories) && existsSync(storyMap)) {
       const mapped = storyAssignments(storyMap, resolvedUnit.context.units, resolvedUnit.context.unitIds, [ID_PATTERNS.NFR]);
+      result.reasons.push(...mapped.misread);
       for (const [id, units] of mapped.assignments) {
         if (units.has(unit)) result.ids.add(id);
       }
@@ -920,6 +963,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
       if (unit && existsSync(storyMap)) {
         const mapped = storyAssignments(storyMap, resolvedUnit.context.units, resolvedUnit.context.unitIds, [ID_PATTERNS.US]);
         if (mapped.reason) result.reasons.push(mapped.reason);
+        result.reasons.push(...mapped.misread);
         result.storyAssignments = mapped.assignments;
         const unitStories = new Set(
           [...mapped.assignments.entries()]
@@ -929,6 +973,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
         const storyRead = readText(stories);
         if (storyRead.content !== null) {
           for (const ac of criteriaOfStories(storyRead.content, unitStories)) result.ids.add(ac);
+          result.reasons.push(...misreadIds(storyRead.content, [ID_PATTERNS.AC], "stories.md"));
         }
         decisionStories = unitStories;
       } else {
@@ -942,7 +987,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
       decisionStories = null;
     }
     if (decisionStories !== undefined) addExperienceDecisions(result, docsDir, decisionStories);
-    for (const id of detailedNfrIds(constructionDir(docsDir, unit, "nfr-requirements"), NFR_REQUIREMENT_FILES) ?? []) {
+    for (const id of detailedNfrIds(constructionDir(docsDir, unit, "nfr-requirements"), NFR_REQUIREMENT_FILES, result.reasons) ?? []) {
       result.ids.add(id);
     }
     const brPath = join(constructionDir(docsDir, unit, "functional-design"), "rules.md");
@@ -950,6 +995,7 @@ function resolveUpstream(stage: string, projectDir: string, outputPath: string, 
       const read = readText(brPath);
       if (read.content !== null) {
         for (const id of extractIds(read.content, [ID_PATTERNS.BR])) result.ids.add(id);
+        result.reasons.push(...misreadIds(read.content, [ID_PATTERNS.BR], "rules.md"));
       }
     }
     if (result.ids.size === 0) {
@@ -979,6 +1025,7 @@ function verifyTargets(
     const storiesPath = join(docsDir, "inception", "user-stories", "stories.md");
     const stories = idsFromFile(storiesPath, [ID_PATTERNS.US], "stories.md");
     if (stories.reason) reasons.push(stories.reason);
+    reasons.push(...stories.misread);
     for (const entry of okEntries) {
       const targets = extractIds(entry.target ?? "", [ID_PATTERNS.US]);
       if (targets.size === 0) invalidTargets.push(`${entry.id}: target must name at least one USx.y ID`);
@@ -993,7 +1040,10 @@ function verifyTargets(
       const rawTarget = entry.target?.trim() ?? "";
       const unit = unitNamedBy(rawTarget, upstream.unitContext.units, upstream.unitContext.unitIds);
       if (!unit) {
-        invalidTargets.push(`${entry.id}: target "${rawTarget}" is not a declared unit`);
+        invalidTargets.push(
+          `${entry.id}: target "${rawTarget}" must name exactly one Unit from ${entry.id}'s row in unit-of-work-story-map.md, ` +
+            `by its ID or directory; every Unit on that row is still asked for ${entry.id}`,
+        );
       } else if (!upstream.storyAssignments.get(entry.id)?.has(unit)) {
         invalidTargets.push(`${entry.id}: target "${rawTarget}" is not mapped in unit-of-work-story-map.md`);
       }
@@ -1010,8 +1060,9 @@ function verifyTargets(
       // A ui Unit writes no rules.md; one it has anyway is still checked.
       const rules = writesRules || existsSync(brPath)
         ? idsFromFile(brPath, [ID_PATTERNS.BR], "rules.md")
-        : { ids: new Set<string>() };
+        : { ids: new Set<string>(), misread: [] };
       if (rules.reason) reasons.push(rules.reason);
+      reasons.push(...rules.misread);
       // Such a Unit has no BRx.y to name, so each row names the design file that covers it.
       const designFiles = writesRules
         ? []
