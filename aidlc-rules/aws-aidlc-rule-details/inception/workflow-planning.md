@@ -142,7 +142,7 @@ Evaluate risk level:
 - Configuration updates
 - Straightforward implementations
 
-### 3.4 NFR Implementation - Execute IF:
+### 3.4 NFR Requirements and NFR Design - Execute IF:
 - Performance requirements
 - Security considerations
 - Scalability concerns
