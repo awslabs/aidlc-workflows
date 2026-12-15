@@ -732,6 +732,21 @@ describe("the commands for her words over her build", () => {
       "their fork, run `[^`]+/aidlc-unit\\.ts push --to-fork`; tell them in plain words what it reports\\."));
   });
 
+  test("over a build that is over, after the offer: no push to her fork where that fork's push address is the plan's repository", () => {
+    const { alice, hosts, record } = takenThenMainMoves({ "README.md": README.replace("# billing", "# Billing service") });
+    codeWrote(alice, record, { "README.md": README.replace("Keeps a ledger.", "Keeps a ledger and refunds.") });
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const fork = join(tempDir("fork"), "checkout-api-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    const api = join(alice, "checkout-api");
+    git(api, ["remote", "add", "fork", fork]);
+    git(api, ["config", "remote.fork.pushurl", hosts["checkout-api"]]);
+    const step = next(alice);
+    expect(named(step), JSON.stringify(step).slice(0, 800)).toMatch(new RegExp(`${OFFERED_OVER}; tell them in plain words what it reports\\.`));
+    expect(named(step)).not.toContain("push --to-fork");
+  });
+
   // Reached by the offer's yes, as here, and by an ask in her own words that stops at a clash, whose stop notes the
   // offer's marks: either way the next step is the form after the offer.
   test("over a build that is over, a merge of main that stops at a clash: the next step names the merge and its undo as the unit tool runs them, and each, run as named, does its work", () => {
