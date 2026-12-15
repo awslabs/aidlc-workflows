@@ -14,7 +14,7 @@ This stage decomposes the system into manageable units of work through two integ
 - Requirements Analysis recommended (provides functional scope)
 - User Stories recommended (stories map to units)
 - Application Design stage REQUIRED (determines components, methods, and services)
-- Execution plan must indicate Design stage should execute
+- Execution plan must indicate Units Generation stage should execute
 
 ---
 

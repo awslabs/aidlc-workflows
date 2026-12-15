@@ -8,8 +8,7 @@ This stage generates code for each unit of work through two integrated parts:
 **Note**: For brownfield projects, "generate" means modify existing files when appropriate, not create duplicates.
 
 ## Prerequisites
-- Unit Design Generation must be complete for the unit
-- NFR Implementation (if executed) must be complete for the unit
+- Each per-unit design stage the execution plan marks EXECUTE (Functional Design, NFR Requirements, NFR Design, Infrastructure Design) must be complete for the unit
 - All unit design artifacts must be available
 - Unit is ready for code generation
 
@@ -18,7 +17,7 @@ This stage generates code for each unit of work through two integrated parts:
 # PART 1: PLANNING
 
 ## Step 1: Analyze Unit Context
-- [ ] Read unit design artifacts from Unit Design Generation
+- [ ] Read unit design artifacts in `aidlc-docs/construction/{unit-name}/` (and `aidlc-docs/construction/shared-infrastructure.md` if it exists) from the per-unit design stages that executed
 - [ ] Read unit story map to understand assigned stories
 - [ ] Identify unit dependencies and interfaces
 - [ ] Validate unit is ready for code generation
@@ -152,7 +151,7 @@ This stage generates code for each unit of work through two integrated parts:
 > **You may:**
 >
 > 🔧 **Request Changes** - Ask for modifications to the generated code based on your review  
-> ✅ **Continue to Next Stage** - Approve code generation and proceed to **[next-unit/Build & Test]**
+> ✅ **Continue to Next Stage** - Approve code generation and proceed to **[next-unit/Build and Test]**
 
 ---
 ```
@@ -212,6 +211,6 @@ When generating UI code (web, mobile, desktop), ensure elements are automation-f
 - Complete unit code generation plan created and approved
 - All steps in unit code generation plan marked [x]
 - All unit stories implemented according to plan
-- All code and tests generated (tests will be executed in Build & Test phase)
+- All code and tests generated (tests will be executed in the Build and Test stage)
 - Deployment artifacts generated
 - Complete unit ready for build and verification
