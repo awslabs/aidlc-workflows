@@ -23140,6 +23140,68 @@ function unitStepChangeReopen(
   return reopen !== null && reopen !== "route" && reopen.kind === "print" ? reopen : null;
 }
 
+// Request Changes on a per-unit step of a solo unit-major walk (#4069), for the
+// Unit named or, with none named, the Unit the walk is on. A rejection of the
+// whole stage starts a new attempt for every Unit, so where another Unit has
+// finished work from that step on, the change reopens the step for this Unit
+// only, as `next --stage <step> --unit <unit> --change` does, and every other
+// Unit keeps its finished work. On the step it is working on now, the Unit
+// takes the change in that work. Null where the stage's own rejection stands.
+function soloUnitStepChange(
+  projectDir: string,
+  scope: string,
+  stateContent: string,
+  flags: ReportFlags,
+): PrintDirective | ErrorDirective | null {
+  const named = flags.unit?.trim() || undefined;
+  const stageSlug = flags.stage?.trim();
+  if (!stageSlug || !validScopes().has(scope)) return null;
+  const owed = named !== undefined ? unitStepChangeReopen(projectDir, scope, stateContent, flags) : null;
+  if (owed !== null) return owed;
+  if (isTeamUnitOwnership(stateContent)) return null;
+  const walk = unitJumpWalk(projectDir, scope, stateContent, named !== undefined);
+  const targetIndex = walk?.block.findIndex((stage) => stage.slug === stageSlug) ?? -1;
+  if (walk === null || targetIndex === -1) return null;
+  const unit = named ?? walkStepUnit(walk.step);
+  if (unit === null) return null;
+  const othersFinished = walk.block.slice(targetIndex)
+    .some((stage) => unitsWithStageWork(projectDir, stage, walk.context).some((other) => other !== unit));
+  if (!othersFinished) return null;
+  const stageName = walk.block[targetIndex].name || stageSlug;
+  if (named === undefined) {
+    // With no Unit named, the change is the walk's Unit's only where that
+    // Unit is on the step or finished it; else the person says which Unit.
+    const step = walk.step;
+    const live = step.kind === "work" || step.kind === "summary"
+      ? step.stage.slug
+      : step.kind === "paused" ? step.stage : null;
+    const finished = unitsWithStageWork(projectDir, walk.block[targetIndex], walk.context);
+    if (live !== stageSlug && !finished.includes(unit)) {
+      const names = finished.length <= 1
+        ? (finished[0] ?? "")
+        : `${finished.slice(0, -1).join(", ")} or ${finished.at(-1)}`;
+      return turnEndingPrint(
+        `Ask the person in one line which unit's ${stageName} the change is for${names ? ` (${names})` : ""}, ` +
+          `then run this report again with \`--unit <that unit>\`. Run nothing else now.`,
+      );
+    }
+    const own = unitStepChangeReopen(projectDir, scope, stateContent, { ...flags, unit });
+    if (own !== null) return own;
+  }
+  const reopen = unitMajorReopen(projectDir, scope, stateContent, stageSlug, {
+    stage: stageSlug, jumpUnit: unit, everyUnit: false, change: true,
+  });
+  if (reopen === "route") {
+    return printDirective(
+      `Unit "${unit}" is working on ${stageName} now: make the person's change in that work, from their own words, ` +
+        `then re-run \`next\` to continue. ${OTHER_UNITS_KEPT}`,
+    );
+  }
+  // A Unit this work does not have is never the stage's rejection for every Unit.
+  if (reopen?.kind === "error") return errorDirective(reopen.message);
+  return reopen?.kind === "print" ? reopen : null;
+}
+
 function unitMajorReopen(
   projectDir: string,
   scope: string,
@@ -23461,6 +23523,42 @@ export function forwardJumpUnitSteps(
       return own ? [[unit, own] as [string, string[]]] : [];
     });
   return { skipped: inWalkOrder(skipped), redone: inWalkOrder(redone) };
+}
+
+// A backward or redo jump to a per-unit step of a solo unit-major walk with no
+// Unit named (`jump execute`), while a Unit is still on its way through the
+// walk: it starts a new attempt for every Unit, so where another Unit has
+// finished work from that step on, the jump is refused with the way that keeps
+// it (#4069), else null. The engine's own `next --stage` reopens the step for
+// the Unit the walk is on, or for the Unit or every Unit the person names.
+export function soloJumpBackRefusal(
+  projectDir: string,
+  scope: string,
+  stateContent: string,
+  targetSlug: string,
+): string | null {
+  if (isTeamUnitOwnership(stateContent) || !validScopes().has(scope)) return null;
+  const walk = unitJumpWalk(projectDir, scope, stateContent, false);
+  const targetIndex = walk?.block.findIndex((stage) => stage.slug === targetSlug) ?? -1;
+  if (walk === null || targetIndex === -1) return null;
+  const inFlight = walkStepUnit(walk.step);
+  if (inFlight === null) return null;
+  const later = walk.block.slice(targetIndex);
+  const finished = walk.context.units.filter((unit) =>
+    unit !== inFlight && later.some((stage) => unitsWithStageWork(projectDir, stage, walk.context).includes(unit))
+  );
+  if (finished.length === 0) return null;
+  const name = walk.block[targetIndex].name || targetSlug;
+  const list = finished.length === 1 ? finished[0] : `${finished.slice(0, -1).join(", ")} and ${finished.at(-1)}`;
+  // `next --stage` names this Unit's own reopen there; elsewhere it would come back here.
+  const scoped = unitMajorReopen(projectDir, scope, stateContent, targetSlug, { stage: targetSlug, everyUnit: false });
+  const ownReopen = scoped !== null && scoped !== "route" && scoped.kind === "print";
+  return `Refusing to go back to ${name} for every unit: unit ${inFlight} is on its way through the units' steps, and ` +
+    `this jump would start the finished work of ${list} over from ${name}. ` +
+    (ownReopen ? `For unit ${inFlight} only, run \`next --stage ${targetSlug}\`. ` : "") +
+    `For one unit, run \`next --stage ${targetSlug} --unit <name>\`; for every unit, ` +
+    `\`next --stage ${targetSlug} --every-unit\`.` +
+    (ownReopen ? "" : " If the person did not say which, ask them once.");
 }
 
 // Emit ONE iteration of the UNIT-MAJOR construction walk (opt-in via the
@@ -27852,11 +27950,12 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       ));
       return;
     }
-  } else if (flags.unit && SOLO_DECISION_RESULTS.has(flags.result)) {
+  } else if (flags.result === "rejected" || (flags.unit && SOLO_DECISION_RESULTS.has(flags.result))) {
     // The person's decision (their approval, or the changes they asked for)
     // is the stage's in a solo walk: it is recorded for the stage, as the same
-    // report without --unit would be, so it is never lost.
-    const change = flags.result === "rejected" ? unitStepChangeReopen(pd, scope, stateContent, flags) : null;
+    // report without --unit would be, so it is never lost. Their changes to
+    // one Unit's step stay that Unit's while other Units finished theirs.
+    const change = flags.result === "rejected" ? soloUnitStepChange(pd, scope, stateContent, flags) : null;
     if (change !== null) {
       emit(change);
       return;

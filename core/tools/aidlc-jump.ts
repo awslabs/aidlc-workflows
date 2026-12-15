@@ -815,6 +815,17 @@ async function handleExecute(args: string[]): Promise<void> {
     executeUnitsForward(pd, flags, targetStage, direction);
     return;
   }
+  // Back to a per-unit step of a solo unit-major walk with a Unit still on its
+  // way: never a new attempt for the Units that finished it (#4069).
+  if (direction !== "forward" && isPerUnitStage(targetStage)) {
+    let refusal: string | null = null;
+    try {
+      refusal = (await import("./aidlc-orchestrate.ts")).soloJumpBackRefusal(pd, scope, content, targetSlug);
+    } catch {
+      // The walk could not be read: the jump goes as it always has.
+    }
+    if (refusal !== null) error(refusal);
+  }
 
   const graph = loadStageGraph();
   const currentSlug = getField(content, "Current Stage") || "state-init";
