@@ -716,6 +716,7 @@ import {
   type MaybeMerged,
   writeProposedText,
   proposedTextHere,
+  waitingChangeOntoNewerNote,
   newsNotTakenIn,
   refreshHomeClaims,
   refreshListedHome,
@@ -21783,7 +21784,7 @@ function emitTeamUnitMajorRunStage(
     noteEngineAskMark(projectDir, askName);
     const at = writeProposedText(projectDir, proposal.claim, proposal.entry.input);
     offersOnce(projectDir, [amendOffer(projectDir, proposal.claim, proposal.entry)]);
-    emit({
+    const asked: Directive = {
       kind: "ask",
       ask_type: "unit-amend",
       response_route: "command",
@@ -21795,7 +21796,10 @@ function emitTeamUnitMajorRunStage(
       ],
       amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
         `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
-    });
+    };
+    // Before the team commands every step at a team home carries, which a note of the step's own replaces.
+    const onto = waitingChangeOntoNewerNote(projectDir, proposal.claim, proposal.entry.input);
+    emit(onto === null ? asked : { ...asked, board_note: `${onto} ${teamCommandsNote(projectDir)}` } as Directive);
     return;
   }
   // The lead's sign-off, when it is on: asked once as a team's result arrives.
@@ -21864,10 +21868,14 @@ function emitTeamUnitMajorRunStage(
     }
     // While a change on the plan waits, the board's note names its two answers, as it names the other answers.
     const planAnswers = planChange === null ? [] : planChangeQuestion(planChange).choices;
+    // A waiting change that approving would put onto newer text: said as beside its own question.
+    const onto = [...(overview?.claims.values() ?? [])].filter((claim) => claim.status === "claimed").flatMap((claim) =>
+      proposalsWaiting(claim).map((entry) => waitingChangeOntoNewerNote(projectDir, claim, entry.input)))
+      .filter((line): line is string => line !== null);
     emit(lineEndingTurn(
       [renderUnitBoard(workLabel(projectDir), rows), ...(planChange === null ? [] : [planChangeWaitsLine(planChange)])].join("\n"),
       allOffers,
-      `Show the board as it is. ${teamCommandsNote(projectDir)}` + (planAnswers.length === 0 ? "" : ` When they answer the change on ` +
+      `Show the board as it is. ${[...onto, teamCommandsNote(projectDir)].join(" ")}` + (planAnswers.length === 0 ? "" : ` When they answer the change on ` +
         `the plan, run \`${planAnswers[0].command}\` to keep it or \`${planAnswers[1].command}\` to take it out.`),
     ));
     return;

@@ -55,6 +55,8 @@ import {
   sharePlan,
   finishInception,
   planRefOf,
+  recordHostOf,
+  tempDir,
 } from "../harness/team-build.ts";
 import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, recordOf, teammateTakes } from "../harness/early-start.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
@@ -704,6 +706,271 @@ describe("a change to a shared input", () => {
     // Her copy, still the text she proposed, takes the lead's answer.
     const taken = join(record, ...REQUIREMENTS.split("/"));
     expect(readFileSync(taken, "utf-8")).toBe("# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+  });
+
+  // Two teams change the same input and the lead approves both: the second
+  // change, made on the copy from before the first, was written over it whole,
+  // and the first approved change was gone with no word.
+  function firstChangeApproved() {
+    const taken = refundsTakenInClone();
+    const bob = cloneOf(taken.home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(taken.home)], bob).status).toBe(0);
+    const intents = join(bob, "aidlc", "spaces", "web", "intents");
+    const bobRecord = join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!);
+    const aliceCopy = join(taken.record, ...REQUIREMENTS.split("/"));
+    writeFileSync(aliceCopy, "# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "refunds need partial amounts"], taken.alice).status).toBe(0);
+    git(taken.home.dir, ["fetch", "-q", "origin"]);
+    expect(next(taken.home.dir).ask_type).toBe("unit-amend");
+    const first = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], taken.home.dir);
+    expect(first.status, first.out).toBe(0);
+    const homeCopy = join(taken.home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    return { ...taken, bob, bobRecord, bobCopy: join(bobRecord, ...REQUIREMENTS.split("/")), aliceCopy, homeCopy };
+  }
+
+  // bob sends his copy and the lead's step asks about it: that step.
+  function secondChangeSent(bob: string, home: PlanHome): Record<string, unknown> {
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "name the checkout"], bob);
+    expect(sent.status, sent.out).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    const ask = next(home.dir);
+    expect(ask.ask_type).toBe("unit-amend");
+    return ask;
+  }
+
+  const approveSecond = (home: PlanHome, extra: string[] = []) =>
+    run(UNIT, ["amend", "checkout-ui", "--input", REQUIREMENTS, "--answer", "approve", ...extra, "--person-words", "yes, name the checkout"], home.dir);
+
+  const planText = (home: PlanHome): string => git(home.hosts["checkout-api"], ["show", `${planRefOf(home.id8)}:inputs/${REQUIREMENTS}`]);
+
+  const BOTH = "# Requirements for the checkout\n\nFR1 refunds, partial amounts too.\n";
+
+  test("a second team's change made on the copy from before another team's approved change goes onto it, never over it", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(amended.json?.notice).toBe("The requirements are changed here and on the plan, for refunds and checkout-ui.");
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(t.home)).toBe(BOTH.trim());
+    // Each team's copy takes both changes, with the lines it hears.
+    fetchRecords(t.bob);
+    const bobHears = notices(next(t.bob));
+    expect(bobHears).toContain("The lead approved your change to the requirements.");
+    expect(bobHears).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
+    expect(readFileSync(t.bobCopy, "utf-8")).toBe(BOTH);
+    fetchRecords(t.alice);
+    expect(notices(next(t.alice))).toContain("lead changed the requirements in the plan; refunds uses the new version from here.");
+    expect(readFileSync(t.aliceCopy, "utf-8")).toBe(BOTH);
+  });
+
+  // An agent reading the builder's whole file can take approving it for undoing
+  // the change approved before it; the note beside the question says it does not.
+  test("the lead's step for a change made on an earlier copy tells the agent approving keeps what was approved since; the question is as it was", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    const ask = secondChangeSent(t.bob, t.home);
+    expect(String(ask.board_note)).toContain(
+      "bob's version was made on an earlier copy of the requirements. Approving puts their change onto the requirements as it is " +
+        "here now and keeps every change approved since.",
+    );
+    expect(String(ask.question)).toStartWith('bob proposes a change to the requirements for checkout-ui ("name the checkout"). Their version is at ');
+    expect(String(ask.question)).toEndWith("Approve it for every Unit that uses it, or turn it down?");
+    expect(String(ask.board_note)).toContain("when they answer a builder's proposed change, run");
+  });
+
+  test("the board's offer of a change made on an earlier copy, after the lead spoke without answering, tells the agent the same", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(t.bob, t.home);
+    appendAuditEntry("HUMAN_TURN", { "Person Reply": "let me think about the board first" }, t.home.dir);
+    const step = next(t.home.dir);
+    expect(step.ask_type).not.toBe("unit-amend");
+    expect((step.offers as Array<{ question: string }>).map((offer) => offer.question).join(" ")).toContain("bob proposes a change to the requirements");
+    expect(String(step.board_note)).toContain(
+      "bob's version was made on an earlier copy of the requirements. Approving puts their change onto the requirements as it is " +
+        "here now and keeps every change approved since.",
+    );
+  });
+
+  test("the lead's step for a change made on the text as it is now says nothing of an earlier copy", () => {
+    const t = firstChangeApproved();
+    fetchRecords(t.bob);
+    next(t.bob);
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds, partial amounts too.\n");
+    const ask = secondChangeSent(t.bob, t.home);
+    expect(String(ask.board_note)).not.toContain("was made on an earlier copy");
+  });
+
+  test("a second team that heard of another team's approved change and kept its own copy: its change goes onto the approved one", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    fetchRecords(t.bob);
+    expect(notices(next(t.bob)).join(" ")).toContain("so I kept yours as you left it and put the new version beside it");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(t.home)).toBe(BOTH.trim());
+    fetchRecords(t.bob);
+    expect(notices(next(t.bob))).toContain("The lead approved your change to the requirements.");
+    expect(readFileSync(t.bobCopy, "utf-8")).toBe(BOTH);
+  });
+
+  test("a team that took another team's approved change in and then changed that line: its change goes on as it wrote it", () => {
+    const t = firstChangeApproved();
+    fetchRecords(t.bob);
+    expect(notices(next(t.bob))).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
+    expect(readFileSync(t.bobCopy, "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    const theirs = "# Requirements\n\nFR1 refunds, partial amounts too, in one currency only.\n";
+    writeFileSync(t.bobCopy, theirs);
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(theirs);
+    expect(planText(t.home)).toBe(theirs.trim());
+  });
+
+  // Its build hears the approval only at its next look, so it still names the
+  // copy from before its first change: that first change, sent back to it as
+  // approved, is the copy its follow-up was made on.
+  function ownFollowUpApproved(theirs: string) {
+    const { home, alice, record } = proposed();
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const first = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], home.dir);
+    expect(first.status, first.out).toBe(0);
+    writeFileSync(join(record, ...REQUIREMENTS.split("/")), theirs);
+    // A proposal's time is kept to the second: the follow-up comes a second after the first.
+    const firstAt = ((recordAt(home, "refunds")?.json?.proposals ?? []) as Array<{ at: string }>)[0]?.at;
+    expect(firstAt).toBeString();
+    Bun.sleepSync(Math.max(0, Date.parse(firstAt!) + 1000 - Date.now()));
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "the follow-up"], alice);
+    expect(sent.status, sent.out).toBe(0);
+    fetchRecords(home.dir);
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const amended = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, the follow-up"], home.dir);
+    expect(amended.status, amended.out).toBe(0);
+    const homeCopy = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    expect(readFileSync(homeCopy, "utf-8")).toBe(theirs);
+    expect(planText(home)).toBe(theirs.trim());
+  }
+
+  test("a team's follow-up on its own approved change, sent before its build heard the approval, goes on as it wrote it", () => {
+    ownFollowUpApproved("# Requirements\n\nFR1 refunds, partial amounts too, in one currency only.\n");
+  });
+
+  test("a team's follow-up that takes back part of its own approved change, sent before its build heard the approval, goes on as it wrote it", () => {
+    ownFollowUpApproved("# Requirements for the checkout\n\nFR1 refunds.\n");
+  });
+
+  test("a second team's change that does not fit onto another team's approved change changes nothing, and the lead's own text of the two is approved as written", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements\n\nFR1 refunds, full amounts only.\n");
+    secondChangeSent(t.bob, t.home);
+    const refused = approveSecond(t.home);
+    expect(refused.status, refused.out).not.toBe(0);
+    const said = String(refused.json?.error ?? refused.out);
+    expect(said).toContain("bob's change was made on an older copy of the requirements, and it does not fit onto the requirements as it stands here now, so nothing was changed.");
+    expect(said).toContain(".aidlc-engine/proposed/checkout-ui/");
+    expect(said).toContain(`amend checkout-ui --input ${REQUIREMENTS} --answer approve --file <`);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    expect(planText(t.home)).toBe("# Requirements\n\nFR1 refunds, partial amounts too.");
+    const merged = join(t.home.dir, "merged-requirements.md");
+    writeFileSync(merged, "# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+    const amended = approveSecond(t.home, ["--file", merged]);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe("# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+    expect(planText(t.home)).toBe("# Requirements\n\nFR1 refunds, full or partial amounts.");
+  });
+
+  test("a change made on the copy from before the lead's own approved change, sent to that team, goes onto it", () => {
+    const { home } = refundsTakenInClone();
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    const intents = join(bob, "aidlc", "spaces", "web", "intents");
+    const bobCopy = join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!, ...REQUIREMENTS.split("/"));
+    expect(notices(leadChangesRequirements(home, "partial amounts too"))).toContain(
+      "The requirements you changed are on the plan now, for refunds and checkout-ui.",
+    );
+    writeFileSync(bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(bob, home);
+    const amended = approveSecond(home);
+    expect(amended.status, amended.out).toBe(0);
+    const homeCopy = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    expect(readFileSync(homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(home)).toBe(BOTH.trim());
+  });
+
+  // bob's proposal sent, then his record made again by plain git with `change` applied to its proposal, as a record
+  // anyone who can push to it may hold; the lead's step then asks about it.
+  function secondChangeOnRecordAs(t: ReturnType<typeof firstChangeApproved>, change: (proposal: Record<string, unknown>) => void): void {
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "name the checkout"], t.bob);
+    expect(sent.status, sent.out).toBe(0);
+    const host = recordHostOf(t.home, "checkout-ui");
+    const ref = `refs/aidlc/claims/${t.home.id8}/checkout-ui`;
+    const scratch = tempDir("record-again");
+    git(scratch, ["init", "-q"]);
+    git(scratch, ["config", "user.name", "bob"]);
+    git(scratch, ["config", "user.email", "bob@example.test"]);
+    git(scratch, ["fetch", "-q", host, `${ref}:refs/tip`]);
+    git(scratch, ["read-tree", "refs/tip"]);
+    const json = JSON.parse(git(scratch, ["show", "refs/tip:unit.json"])) as { proposals: Array<Record<string, unknown>> };
+    for (const proposal of json.proposals) change(proposal);
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: scratch, input: `${JSON.stringify(json, null, 2)}\n`, encoding: "utf-8" });
+    git(scratch, ["update-index", "--cacheinfo", `100644,${blob.stdout.trim()},unit.json`]);
+    git(scratch, ["push", "-q", host, `${git(scratch, ["commit-tree", git(scratch, ["write-tree"]), "-p", "refs/tip", "-m", "made again"])}:${ref}`]);
+    expect(recordAt(t.home, "checkout-ui")?.json.proposals).toEqual(json.proposals);
+    git(t.home.dir, ["fetch", "-q", "origin"]);
+    expect(next(t.home.dir).ask_type).toBe("unit-amend");
+  }
+
+  // An AI-DLC before the copy went on a proposal writes none: its change is put
+  // onto the approved text from the copy its take read.
+  test("a change from a build that does not say which copy it was made on goes onto the approved text from the copy its take read", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeOnRecordAs(t, (proposal) => {
+      delete proposal.taken;
+    });
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+  });
+
+  test("a change naming a copy the plan never held goes onto the approved text from the copy its take read", () => {
+    for (const named of [`sha256:${"0".repeat(64)}`, "the copy from before"]) {
+      const t = firstChangeApproved();
+      writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+      secondChangeOnRecordAs(t, (proposal) => {
+        proposal.taken = named;
+      });
+      const amended = approveSecond(t.home);
+      expect(amended.status, amended.out).toBe(0);
+      expect(readFileSync(t.homeCopy, "utf-8"), named).toBe(BOTH);
+    }
+  });
+
+  // Windows: a copy whose line endings a checkout turned to CRLF is the same text.
+  test("the lead's own copy written with CRLF keeps its line endings when a second team's change goes onto it", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.homeCopy, readFileSync(t.homeCopy, "utf-8").replace(/\n/g, "\r\n"));
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH.replace(/\n/g, "\r\n"));
+    expect(planText(t.home)).toBe(BOTH.trim());
+  });
+
+  test("a second team's copy written with CRLF goes onto the approved text as one with LF does", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\r\n\r\nFR1 refunds.\r\n");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(t.home)).toBe(BOTH.trim());
   });
 
   test("the owner is asked once at the home, and their approval reaches every team building with it", () => {
