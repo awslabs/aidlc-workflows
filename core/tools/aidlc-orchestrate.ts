@@ -19379,10 +19379,11 @@ interface UnitRecordStep { text: string; receipt: boolean }
 // required file is there, but one of the records that settles the Unit is not.
 // Either the review (never asked for, waiting for its verdict, or asking for
 // repairs) or, with the review recorded, the completion receipt (receipt mode
-// settles a Unit only on UNIT_COMPLETED). Handing back the stage body, or "run
-// next", only loops: the files get built again and nothing says which record is
-// missing, which is what sent live runs round the same Unit step with no reason
-// given. So the step names the exact commands instead. A fresh final review
+// settles a Unit only on UNIT_COMPLETED). Where a record is all the Unit owes,
+// handing back the stage body, or "run next", only loops: the files get built
+// again and nothing says which record is missing, which is what sent live runs
+// round the same Unit step with no reason given. So the step names the exact
+// commands instead. A fresh final review
 // (READY, or NOT-READY once its review turns are spent, which goes to the
 // person as it is) is the evidence the files are this attempt's; without one,
 // as with reviews off (#2021), the evidence is that this is the stage's first
@@ -19429,7 +19430,7 @@ function unitReceiptOnlyStep(
       // for. A review whose receipt went stale has its own recovery path and
       // keeps it; a later attempt's files are not evidence of work done, as
       // with reviews off.
-      if (review.unitStale.has(unit) || review.unitStaleProgress.has(unit)) return null;
+      if (unitReviewWentStale(review, unit)) return null;
       if (!unitWorkIsThisAttempts(projectDir, node.slug, unit, stateContent)) return null;
       const text = unitReviewStep(projectDir, node, unit, review, stateContent);
       return text === null ? null : { text, receipt: false };
@@ -19440,6 +19441,11 @@ function unitReceiptOnlyStep(
   const steps = own ? command("complete") : `${command("start")}, then ${command("complete")}`;
   const done = reviewClass === "none" ? "written" : "written and reviewed";
   return { text: `Unit "${unit}"'s ${node.name} work is ${done}, but its completion is not recorded: run ${steps}.`, receipt: true };
+}
+
+// A Unit's review whose receipt went stale, which has its own recovery path.
+function unitReviewWentStale(review: FreshReviewReceipts, unit: string): boolean {
+  return review.unitStale.has(unit) || review.unitStaleProgress.has(unit);
 }
 
 // The review file the open request for this stage (or Unit) names, as the log
@@ -19494,17 +19500,31 @@ function unitReviewStep(
   review: FreshReviewReceipts,
   stateContent: string,
 ): string | null {
+  const step = unitOpenReviewStep(projectDir, node, unit, review, stateContent);
+  if (step !== undefined) return step?.text ?? null;
+  const iteration = (review.unitIterations.get(unit) ?? 0) + 1;
+  const request = `\`${renderReviewRequestCommand({
+    projectDir, stage: node.slug, reviewer: node.reviewer as string, unit, iteration,
+  })}\``;
+  return `Unit "${unit}"'s ${node.name} work is written, but its review was never asked for: request it with ${request}, ` +
+    "then record the verdict.";
+}
+
+// The step nextReviewStepFor names for a Unit's review this attempt asked for,
+// or undefined when it asked for none. One reader for the step's words
+// (unitReviewStep) and its kind (teamUnitBuildOwed).
+function unitOpenReviewStep(
+  projectDir: string,
+  node: GraphStage,
+  unit: string,
+  review: FreshReviewReceipts,
+  stateContent: string,
+): ReturnType<typeof nextReviewStepFor> | undefined {
   const work = `Unit "${unit}"'s ${node.name} work is written`;
   const pending = review.unitPending.get(unit);
   const { attempt } = guardAttemptState(projectDir, stateContent, node, { unit, receipts: review });
-  if (pending === undefined) {
-    const iteration = (review.unitIterations.get(unit) ?? 0) + 1;
-    const request = `\`${renderReviewRequestCommand({
-      projectDir, stage: node.slug, reviewer: node.reviewer as string, unit, iteration,
-    })}\``;
-    return `${work}, but its review was never asked for: request it with ${request}, then record the verdict.`;
-  }
-  const step = nextReviewStepFor({
+  if (pending === undefined) return undefined;
+  return nextReviewStepFor({
     attempt, didNotFinish: pending.didNotFinish === true, verificationFailed: pending.verificationFailed === true,
     retryRequest: retryRequestFor(projectDir, node, unit, attempt),
     reviewFile: openReviewFileFor(projectDir, node.slug, node.reviewer as string, unit),
@@ -19514,7 +19534,6 @@ function unitReviewStep(
     fallback: !personSpokeSinceReviewRequest(projectDir, node.slug, node.reviewer as string, unit),
     subject: work,
   });
-  return step?.text ?? null;
 }
 
 // Whether the person's approval may go over an unfinished review, and where a
@@ -19731,11 +19750,15 @@ function unitFirstStageAttempt(projectDir: string, slug: string, unit: string, s
 // (the approval is read against the Unit's current floor, and that build
 // clears the ticks an earlier attempt left), every step is ticked with the
 // files it names present, and its Step 5 source manifest reads as the review
-// command will read it, so the step it names can run.
-function unitWorkIsThisAttempts(projectDir: string, slug: string, unit: string, stateContent: string): boolean {
+// command will read it, so the step it names can run. `issuing` reads the
+// build as the Unit's run-stage this `next` issues, whatever step is on record
+// now (a question there names no build).
+function unitWorkIsThisAttempts(
+  projectDir: string, slug: string, unit: string, stateContent: string, issuing = false,
+): boolean {
   if (unitFirstStageAttempt(projectDir, slug, unit, stateContent)) return true;
   if (slug !== "code-generation") return false;
-  const built = codeGenerationResume(projectDir, { unit });
+  const built = codeGenerationResume(projectDir, { unit }, issuing ? { issued: { kind: "run-stage", unit } } : {});
   return built !== null && built.from === "ticks" && built.next === null && built.missing.length === 0 &&
     readUnitSourceManifest(projectDir, slug, unit).ok;
 }
@@ -21528,6 +21551,38 @@ function teamWalkHeldUnits(projectDir: string): ReadonlySet<string> | null {
   }
 }
 
+// Whether a team Unit's Code Generation build is still owed at its gate. A
+// gate left revising (a Request Changes, a reopen) owes its revision until
+// `report revised` would take it, read as that report reads it: the Unit's step
+// is skipped or complete in this attempt, this attempt's build reads as done
+// (unitWorkIsThisAttempts), or its review is final (or reviews are off) and the
+// plan no longer waits. Otherwise it is owed while the reviewer's repairs are,
+// the lead's own work by nextReviewStepFor. The walk keeps the gate as its step
+// for every other reader.
+function teamUnitBuildOwed(
+  projectDir: string,
+  node: GraphStage,
+  unit: string,
+  gate: UnitGateRhythm,
+  auditRows: readonly AuditShardEvent[],
+  stateContent: string,
+  scope: string,
+): boolean {
+  if (node.slug !== "code-generation") return false;
+  const reviewClass = node.reviewer ? resolveReviewClass(node.review_class ?? "adversarial", scope, stateContent) : "none";
+  const review = reviewClass === "none" ? null : freshReviewReceipts(projectDir, stateContent, node, { reviewClass });
+  if (unitGateStatus(projectDir, node.slug, unit, gate, auditRows) === "revising") {
+    const targets = codeGenerationReportTargets(projectDir, node, scope, stateContent, unit);
+    if (
+      targets.length > 0 && !unitWorkIsThisAttempts(projectDir, node.slug, unit, stateContent, true) &&
+      !((review === null || review.unitVerdicts.has(unit)) &&
+        codeGenerationCompletionPlanWaits(projectDir, stateContent, targets) === false)
+    ) return true;
+  }
+  if (review === null || review.unitVerdicts.has(unit) || unitReviewWentStale(review, unit)) return false;
+  return unitOpenReviewStep(projectDir, node, unit, review, stateContent)?.kind === "repairs";
+}
+
 function emitTeamUnitMajorRunStage(
   projectType: "brownfield" | "greenfield" | null,
   scope: string,
@@ -21744,7 +21799,11 @@ function emitTeamUnitMajorRunStage(
       codekbCtx,
       unitKind,
     );
-    directive.gate = step.kind === "gate";
+    // A gate whose build still owes work hands that build out, as the solo
+    // walks hand it back: the gate's own refusal there offers only choices that
+    // come back to it.
+    const owed = step.kind === "gate" && teamUnitBuildOwed(projectDir, stage, unit, step.gate, auditRows, refreshedState, scope);
+    directive.gate = step.kind === "gate" && !owed;
     directive.unit = unit;
     // In the checkout that claimed the Unit, what follows its step is its next
     // one, and after its last its landing; Build and Test, next in plan order,
@@ -21755,7 +21814,7 @@ function emitTeamUnitMajorRunStage(
       );
       directive.next_stage = later?.name ?? `landing Unit ${unit}`;
     }
-    if (step.kind === "work") {
+    if (step.kind === "work" || owed) {
       // The person's Redo on re-entry answered the re-use question for this
       // Unit's step, as on the solo walk.
       if (redoChosenForUnitStep(projectDir, stage.slug, unit)) {
@@ -21763,9 +21822,11 @@ function emitTeamUnitMajorRunStage(
         delete directive.questions_answered;
       }
       // A Unit whose work is done is named the step it still owes, as on the
-      // solo routes, never its stage body again.
+      // solo routes, never its stage body again; an owed build is the body.
       emitUnitStepOrStage(
-        unitReceiptOnlyStep(projectDir, stage, unit, recordPrefix, codekbCtx, unitKind, step.ledger, refreshedState, scope),
+        step.kind === "work"
+          ? unitReceiptOnlyStep(projectDir, stage, unit, recordPrefix, codekbCtx, unitKind, step.ledger, refreshedState, scope)
+          : null,
         directive,
       );
       return;
