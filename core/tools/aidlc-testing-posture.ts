@@ -2615,6 +2615,9 @@ export function codeGenerationResume(
     let next: number | null = steps.findIndex((step) => !step.ticked) + 1 || null;
     let from: CodeGenerationResume["from"] = "ticks";
     if (ticked.length === 0) {
+      // A carried receipt's source is the attempt the person's rejection closed:
+      // the files written since are that build's, so only ticks count here.
+      if (own === null) return null;
       const run = stepsWithWrittenFiles(projectDir, receipt.certifiedSourceSha256, steps);
       // Nothing changed since the build started: it has not got anywhere, so
       // there is nothing to pick up and the build starts as it always did.
