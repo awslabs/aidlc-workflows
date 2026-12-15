@@ -1,0 +1,68 @@
+Linux TUI MVP — selected results
+
+TUI status bar:
+Claude Haiku 5.5 Medium
+
+Successful commands observed in the TUI (selected; receipt values omitted):
+  bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc-orchestrate.ts next
+  bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc-orchestrate.ts continue <receipt>
+  bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc-orchestrate.ts report --stage ci-pipeline …
+
+Generated Unit DAG (selected fields):
+  u1-core-counting: depends_on: []
+  u2-cli:           depends_on: [u1-core-counting]
+
+Audit (selected fields):
+  PLAN_APPROVAL_RECORDED | code-generation | unit:u1-core-counting | Approve Plan
+  CHECKPOINT_VERIFICATION_RECORDED | u1-core-counting | Exit Code: 0 | Verified: true
+  GATE_APPROVED | u1-core-counting | construction-unit
+  PLAN_APPROVAL_RECORDED | code-generation | unit:u2-cli | Approve Plan
+  CHECKPOINT_VERIFICATION_RECORDED | u2-cli | Exit Code: 0 | Verified: true
+  GATE_APPROVED | u2-cli | construction-unit
+  STAGE_COMPLETED | build-and-test
+  GATE_APPROVED | ci-pipeline
+  STAGE_COMPLETED | ci-pipeline
+  PHASE_VERIFIED | construction → end
+  WORKFLOW_COMPLETED | Scope: mvp | Details: Scope: mvp, 21 stages completed
+
+Distinct STAGE_COMPLETED slugs, grouped by phase:
+  Initialization: workspace-scaffold, workspace-detection, state-init
+  Ideation: intent-capture, feasibility, scope-definition, rough-mockups
+  Inception: practices-discovery, requirements-analysis, user-stories,
+    refined-mockups, domain-design, units-generation, contract-design, delivery-planning
+  Construction: functional-design, nfr-requirements, nfr-design, code-generation,
+    build-and-test, ci-pipeline
+
+Engine status (selected lines; also surfaced via /aidlc --status in TUI):
+Scope:          mvp
+Status:         Completed
+Guard Policy:   off (from scope mvp)
+Summary Confirmation: on (from scope mvp)
+Plan Approval: on (from scope mvp)
+Completion:     18/18 stages (100%), skipped: Infrastructure Design
+Phase Progress:
+  INITIALIZATION   ███ 3/3
+  IDEATION         ████ 4/4
+  INCEPTION        ████████ 8/8
+  CONSTRUCTION     ███S███ 6/6
+Last Completed: CI Pipeline
+
+Final bun test (excerpt):
+ 66 pass
+ 0 fail
+ 101 expect() calls
+Ran 66 tests across 2 files. [179.00ms]
+Exit code: 0
+
+Local CI check results (from CI-stage evidence and actionlint):
+  bun test --coverage: exit 0, 66 pass, 0 fail
+  src/count-stats.ts: 100.00% lines
+  src/cli.ts:         84.62% lines
+  Negative probe: 99% lines (functions = 0) exits 1
+  actionlint .github/workflows/ci.yml: exit 0
+  Build and Test cross-Unit traceability: PASS, uncovered is empty
+
+Doctor:
+  Post-run evidence capture (terminal shell): 0 problems, 2 warnings.
+    Runtime hook PATH: bun is on the shell's PATH, not the system-wide PATH.
+    Workspace records: 164 uncommitted changes under aidlc/ (advisory).
