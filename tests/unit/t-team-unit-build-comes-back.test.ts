@@ -480,6 +480,31 @@ describe("a team Unit's approved build comes back for the person's Request Chang
     expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true, unit_gate: "per-stage" });
   });
 
+  test("with reviews off, the revision the person approved is handed back before the gate comes again", () => {
+    const p = teamAtCodeGeneration();
+    // The person turned reviews off for this work once its design was settled.
+    writeFileSync(seededStateFile(p.proj), readFileSync(seededStateFile(p.proj), "utf-8")
+      .replace("- **Test Strategy**: Standard\n", "- **Test Strategy**: Standard\n- **Review Override**: none\n"));
+    approvedBuild(p);
+    built(p);
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true, unit_gate: "per-stage" });
+    report(p, ["--result", "awaiting-approval"]);
+    says(p, "Request Changes: make the slug lower-case");
+    report(p, ["--result", "rejected", "--user-input", "Request Changes", "--reason", "make the slug lower-case"]);
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, plan_approval: { status: "revise" } });
+    plan(p, "- [ ] Step 2: lower-case the slug\n");
+    expect(step(p)).toMatchObject({ kind: "ask", ask_type: "plan-approval", unit: p.unit });
+    says(p, "approve");
+    expect(engine(p, "aidlc-log.ts", ["answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", "Approve Plan"]).status).toBe(0);
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, plan_approval: { status: "approved" } });
+    expect(edit(p)).toBe(0);
+    built(p, "export const slugify = (s: string) => s.toLowerCase();\n");
+    const revised = step(p);
+    expect(String(revised.message ?? ""), JSON.stringify(revised)).toContain("--result revised");
+    expect(String(report(p, ["--result", "revised"]).message ?? "")).not.toContain("not approved yet");
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true, unit_gate: "per-stage" });
+  });
+
   test("with the Unit's start and completion recorded, the Request Changes still hands back the plan to revise", () => {
     const p = teamAtCodeGeneration();
     approvedBuild(p);

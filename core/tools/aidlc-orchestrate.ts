@@ -21555,10 +21555,11 @@ function teamWalkHeldUnits(projectDir: string): ReadonlySet<string> | null {
 // gate left revising (a Request Changes, a reopen) owes its revision until
 // `report revised` would take it, read as that report reads it: the Unit's step
 // is skipped or complete in this attempt, this attempt's build reads as done
-// (unitWorkIsThisAttempts), or its review is final (or reviews are off) and the
-// plan no longer waits. Otherwise it is owed while the reviewer's repairs are,
-// the lead's own work by nextReviewStepFor. The walk keeps the gate as its step
-// for every other reader.
+// (unitWorkIsThisAttempts), or its review is final and the plan no longer
+// waits. With reviews off a plan that no longer waits says nothing of the
+// build, so only the build's own evidence or the Unit's record settles it.
+// Otherwise it is owed while the reviewer's repairs are, the lead's own work by
+// nextReviewStepFor. The walk keeps the gate as its step for every other reader.
 function teamUnitBuildOwed(
   projectDir: string,
   node: GraphStage,
@@ -21575,7 +21576,7 @@ function teamUnitBuildOwed(
     const targets = codeGenerationReportTargets(projectDir, node, scope, stateContent, unit);
     if (
       targets.length > 0 && !unitWorkIsThisAttempts(projectDir, node.slug, unit, stateContent, true) &&
-      !((review === null || review.unitVerdicts.has(unit)) &&
+      !(review?.unitVerdicts.has(unit) &&
         codeGenerationCompletionPlanWaits(projectDir, stateContent, targets) === false)
     ) return true;
   }
