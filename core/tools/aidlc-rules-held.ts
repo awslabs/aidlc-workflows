@@ -21,7 +21,11 @@
 //     clear old tool results with no hook. The proof is that each file of the
 //     step's rules still has the hash the session start recorded for this chat.
 //     A resume may also carry older copies of a file edited since the chat's
-//     last load, so that file proves nothing; after a fork none does.
+//     last load, so that file proves nothing; after a fork none does. An agent
+//     the chat starts holds what the chat last loaded (live on 2.1.278 and
+//     2.1.346, after a compaction too), so the stage-rules hook reads the same
+//     proof, file by file, before it repeats a file in an agent's start
+//     (rulesHeldAsLoaded).
 //   - Codex has no include and a compaction drops every tool result. The proof
 //     is that this thread was handed the bundle, that no session start or
 //     compaction hook ran since, and that its rollout shows no compaction after.
@@ -638,6 +642,43 @@ export function includeHoldsRules(
   }
 }
 
+// The files of `paths` a Claude Code chat's last load holds as they are now:
+// a current at-load record of that chat, each file's sha256 unchanged since. A
+// hash recorded empty (a file that could not be read at the load) never counts.
+function heldAsLoaded(projectDir: string, record: LoadRecord | null, space: string, paths: string[]): string[] {
+  if (
+    record?.v !== 1 || record.harness !== "claude" || record.harness !== runtimeHarnessName(projectDir) ||
+    record.space !== space || record.refresh !== "at-load" || record.stale === true
+  ) {
+    return [];
+  }
+  const files = record.files ?? {};
+  return paths.filter((path) =>
+    Object.hasOwn(files, path) && files[path] !== "" && files[path] === sha256File(join(projectDir, path))
+  );
+}
+
+/**
+ * The files of `paths` that an agent Claude Code starts in chat `sessionId`
+ * already holds: the ones that chat loaded and still holds as they are now.
+ * The stage-rules hook leaves those out of an agent's start when its rules
+ * would not fit inline. Anything missing or unreadable: none.
+ */
+export function rulesHeldAsLoaded(
+  projectDir: string,
+  sessionId: unknown,
+  space: string,
+  paths: string[],
+): string[] {
+  try {
+    const sid = typeof sessionId === "string" ? validSessionId(sessionId) : null;
+    if (sid === null || paths.length === 0) return [];
+    return heldAsLoaded(projectDir, readJson<LoadRecord>(loadRecordPath(projectDir, sid)), space, paths);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * True only when the chat this command runs in provably holds the exact text
  * of `paths` (the stage's bundle, `bundle` its digest) right now.
@@ -671,9 +712,7 @@ export function chatHoldsRules(
       return process.env.KIRO_SESSION_ID ? true : openTurnsHold(projectDir, sid, space, paths);
     }
     if (record.refresh === "per-request") return includeCovers(projectDir, record, space, paths);
-    if (record.refresh === "at-load") {
-      return record.stale !== true && filesUnchanged(projectDir, record.files, paths);
-    }
+    if (record.refresh === "at-load") return heldAsLoaded(projectDir, record, space, paths).length === paths.length;
     if (harness === "codex") {
       const full = delivered?.full;
       if (full === undefined || full.bundle !== bundle || !record.transcript) return false;

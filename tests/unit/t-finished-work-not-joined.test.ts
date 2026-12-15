@@ -1,4 +1,4 @@
-// covers: function:hookStandsOutside, function:hookOutsideGate, function:enterHookWorkflow, function:selectedRecordIsFinished, function:isolatedRunIsOpen, hook:aidlc-record-human-turn, hook:aidlc-plan-approval-guard, hook:aidlc-session-end
+// covers: function:hookStandsOutside, function:hookOutsideGate, function:enterHookWorkflow, function:selectedRecordIsFinished, function:isolatedRunIsOpen, hook:aidlc-record-human-turn, hook:aidlc-plan-approval-guard, hook:aidlc-session-end, hook:aidlc-session-start
 //
 // A conversation that finished its work stays on that record, and a later
 // prompt is not part of it: the hooks that ask whether the conversation has
@@ -95,7 +95,7 @@ function passiveHook(
   };
   delete env.AIDLC_SESSION_OVERRIDE;
   delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
-  const result = spawnSync(process.execPath, [join(REPO_ROOT, "core", "hooks", `aidlc-${name}.ts`)], {
+  const result = spawnSync(process.execPath, [join(AIDLC_SRC, "hooks", `aidlc-${name}.ts`)], {
     encoding: "utf-8",
     input: JSON.stringify({ ...payload, session_id: SESSION }),
     env,
@@ -118,6 +118,18 @@ const passiveEvents = [
     name: "session-end",
     event: "SESSION_ENDED",
     payload: { hook_event_name: "SessionEnd", reason: "logout" },
+    env: {},
+  },
+  {
+    name: "session-start",
+    event: "SESSION_STARTED",
+    payload: { hook_event_name: "SessionStart", source: "startup" },
+    env: {},
+  },
+  {
+    name: "session-start",
+    event: "SESSION_RESUMED",
+    payload: { hook_event_name: "SessionStart", source: "resume" },
     env: {},
   },
 ] as const;

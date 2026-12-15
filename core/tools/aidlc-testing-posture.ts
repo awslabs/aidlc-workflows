@@ -2117,7 +2117,8 @@ export function handedBriefTarget(projectDir: string, prompt: string | null = nu
 }
 
 /**
- * What a Claude Code developer is handed as it starts, after the rules lead.
+ * What a Claude Code developer is handed as it starts, after the read-the-file
+ * sentence when its start context is still over the size Claude Code shows whole.
  * `head` sits in the 2,000 characters Claude Code shows inline when it saves a
  * long start context to a file (a Sonnet developer read only what was shown),
  * all but the tail of the files rule: the two record files to read, a line for

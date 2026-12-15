@@ -447,6 +447,8 @@ import {
   readNextLine,
   readNextTokens,
   readOrchestratorLauncherOptions,
+  asksForHelp,
+  printUsageAndExit,
   REQUEST_TEXT_DIR,
   readKiroIdeLegacyPlanApprovalHost,
   readAllAuditShards,
@@ -1102,8 +1104,10 @@ function commonFolder(paths: readonly string[]): string {
 // names the repos whose files are all there, or how many from MANY_REPOS, in
 // one line whatever their number; a single-folder stage names the bare file.
 // "" when the folder cannot be named (a stage that repeats per Unit, with no
-// Unit named).
-function producedLine(node: GraphStage, unit: string | null, unitFolders: boolean, projectDir: string): string {
+// Unit named), and with `namedOnly` when none of its files is there.
+function producedLine(
+  node: GraphStage, unit: string | null, unitFolders: boolean, projectDir: string, { namedOnly = false } = {},
+): string {
   if (unitFolders && !unit) return "";
   const ctx = codekbCtxFor(projectDir);
   const paths = resolveProduces(node, unitFolders ? unit : null, engineRelativeRecordDir(projectDir), ctx);
@@ -1113,7 +1117,9 @@ function producedLine(node: GraphStage, unit: string | null, unitFolders: boolea
     const done = ctx.repos.filter((repo) =>
       paths.every((path) => existsSync(join(projectDir, ...path.replace(REPO_PLACEHOLDER, repo).split("/"))))
     );
-    if (done.length === 0) return `${node.name} is ready for your review. Its output goes in ${folder}/, one folder per repository.`;
+    if (done.length === 0) {
+      return namedOnly ? "" : `${node.name} is ready for your review. Its output goes in ${folder}/, one folder per repository.`;
+    }
     const whose = done.length >= MANY_REPOS
       ? `${done.length} repositories`
       : done.length === 1 ? done[0] : `${done.slice(0, -1).join(", ")} and ${done[done.length - 1]}`;
@@ -1126,9 +1132,25 @@ function producedLine(node: GraphStage, unit: string | null, unitFolders: boolea
       const name = path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path;
       return name.endsWith("-questions.md") ? `${name}${questionsCount(join(projectDir, path))}` : name;
     });
-  if (names.length === 0) return `${node.name} is ready for your review. Its output goes in ${folder}/.`;
+  if (names.length === 0) return namedOnly ? "" : `${node.name} is ready for your review. Its output goes in ${folder}/.`;
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `${node.name} is ready for your review. It produced ${list}, in ${folder}/.`;
+}
+
+// The open gate's line of what its stage produced, for Claude Code's question
+// box (gateNoticeBoxInput): the box shows it under the agent's question, so the
+// person reads it before they answer however the agent ordered its summary and
+// the box. Only a line that names what was made: right above Approve, "Its
+// output goes in" reads as asking leave to write there. Null when not exactly
+// one stage of `state` awaits approval, or when that line is "". Reads the
+// state it is handed, never the file: loadStateFileIfPresent can write.
+export function openGateProducedLine(projectDir: string, state: string): string | null {
+  const open = parseCheckboxes(state).filter((row) => row.state === "awaiting-approval");
+  const node = open.length === 1 ? nodeForSlug(open[0].slug) : undefined;
+  if (!node) return null;
+  const scope = getField(state, "Scope")?.trim() ?? "";
+  const unitFolders = isPerUnit(node) && !usesStageLevelPerUnitArtifacts(scope, state);
+  return producedLine(node, null, unitFolders, projectDir, { namedOnly: true }) || null;
 }
 
 // The files the person brought that the build changed or deleted, said with the
@@ -1992,8 +2014,8 @@ function withPersonLines(transported: Directive, lines: readonly string[]): Dire
 // lines that fit (gateLinesThatFit) are kept for the chat for the box to show.
 // After sayPendingPersonLines: before, it would read them back onto this step;
 // after, its said() leaves an entry written after its read as it is. A step
-// issued again unchanged (retainedIssuedDirective) hands nothing over, so the
-// lines its first issue kept are not kept twice.
+// that hands nothing over reads the lines already kept, so the lines an earlier
+// issue kept are not kept twice.
 function keepGateLinesForTheBox(
   requested: Directive,
   carried: { directive: Directive; said?: () => void },
@@ -2162,12 +2184,11 @@ function sayPendingPersonLines(
     if (lead) transported.narration = transported.narration ? `${transported.narration} ${lead}` : lead;
     return transported;
   };
-  // A prompt hook that runs `next` ahead of the agent (Kiro CLI's) gets them on
-  // a step handed back unchanged too, and counts them said itself, once its
-  // output holds that step (pendingPersonLines' `carried`).
-  if (
-    !projectDir || !sessionId || isReadOnlyEngineProbe() || (retainedIssuedDirective && !isHookPreDispatch())
-  ) return { directive: withLead() };
+  // A step handed back unchanged (retainedIssuedDirective) carries the waiting
+  // lines as any step does, to a prompt hook that runs `next` ahead of the agent
+  // (Kiro CLI's) too; that hook counts them said itself, once its output holds
+  // the step (pendingPersonLines' `carried`).
+  if (!projectDir || !sessionId || isReadOnlyEngineProbe()) return { directive: withLead() };
   if (carriesNarration.has(requested)) {
     const lines = [transported.narration ?? "", lead ?? ""];
     if (transported.narration && addPendingPersonLines(projectDir, sessionId, lines)) {
@@ -29330,6 +29351,14 @@ function nextArgsWithRequestFile(
 // --- CLI entry point ---
 
 export function main(argv: string[]): void {
+  const [verb, ...verbArgs] = readOrchestratorLauncherOptions(argv).args;
+  if (verb === "park" && (asksForHelp(verbArgs) || verbArgs.includes("--help") || verbArgs.includes("-h"))) {
+    printUsageAndExit(
+      `Usage: ${aidlcDispatcherInvocation("orchestrate park")} [--person-asked]\n` +
+        `  Parks the active workflow; ${entrySkillInvocation()} --resume picks it back up.\n` +
+        "  --person-asked: the person asked to stop, so the park is recorded as theirs.",
+    );
+  }
   // A turn Claude Code started itself is settled before this command reads a turn.
   settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(argv)));
   const rawArgs = argv;
