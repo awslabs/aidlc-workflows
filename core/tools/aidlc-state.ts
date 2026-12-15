@@ -83,6 +83,8 @@ import {
   hasBlockingSensorOverrideAuthorization,
   committedTextSha256,
   writeRecordFileNoFollow,
+  recordFileTargetOrThrow,
+  readRegularFileNoFollowOrThrow,
   BoltIdentityError,
   type CheckboxState,
   checkSummaryConfirmationEvidence,
@@ -10278,6 +10280,14 @@ function handlePracticesPromote(args: string[]): void {
   const targetRoot = flags["target-dir"] ?? memoryDirFor(pd);
   const teamMdPath = join(targetRoot, "team.md");
   const guardrailsPath = join(targetRoot, "project.md");
+  // Both files are read and written through no link: a linked memory folder,
+  // a linked folder above it, or a linked team.md / project.md would take the
+  // save outside the project. The project is the anchor; a --target-dir the
+  // caller named is its own anchor.
+  const targetAnchor = flags["target-dir"] ?? pd;
+  const targetRel = flags["target-dir"] === undefined ? relative(pd, targetRoot) : "";
+  const teamMdRel = join(targetRel, "team.md");
+  const guardrailsRel = join(targetRel, "project.md");
 
   const today = isoTimestamp().slice(0, 10);
   const sectionsWritten: string[] = [];
@@ -10294,6 +10304,20 @@ function handlePracticesPromote(args: string[]): void {
     error(`practices-promote failed: ${reason}`);
     throw new Error(reason); // unreachable; error() exits, but TS needs this
   };
+
+  // Step 0: A link on the way to either file stops the save before anything
+  // reads them; the rules Step 1 loads include both.
+  let teamMdTarget = "";
+  let guardrailsTarget = "";
+  try {
+    teamMdTarget = recordFileTargetOrThrow(targetAnchor, teamMdRel);
+    guardrailsTarget = recordFileTargetOrThrow(targetAnchor, guardrailsRel);
+  } catch (e) {
+    fail(
+      `team.md and project.md are not written through a link (${errorMessage(e)}). ` +
+        `Make ${targetRoot} and the files in it a plain folder and plain files, then run practices-promote again.`
+    );
+  }
 
   // Step 1: Revalidate the hub-and-spoke evidence immediately before the
   // cross-row memory write. The gate-open report checks the same contract
@@ -10359,8 +10383,8 @@ function handlePracticesPromote(args: string[]): void {
   let teamNewline: string;
   let guardrailsNewline: string;
   try {
-    teamMd = readFileSync(teamMdPath, "utf-8");
-    guardrailsMd = readFileSync(guardrailsPath, "utf-8");
+    teamMd = readRegularFileNoFollowOrThrow(teamMdTarget, "team.md").toString("utf-8");
+    guardrailsMd = readRegularFileNoFollowOrThrow(guardrailsTarget, "project.md").toString("utf-8");
     teamNewline = newlineOf(teamMd);
     guardrailsNewline = newlineOf(guardrailsMd);
     teamMd = teamMd.replaceAll("\r\n", "\n");
@@ -10439,13 +10463,13 @@ function handlePracticesPromote(args: string[]): void {
   // the user re-enters the gate. Identical project rules are deduplicated
   // above, so a retry cannot accumulate copies after this partial-write path.
   try {
-    writeFileSync(guardrailsPath, newGuardrailsMd.replaceAll("\n", guardrailsNewline), "utf-8");
+    writeRecordFileNoFollow(targetAnchor, guardrailsRel, newGuardrailsMd.replaceAll("\n", guardrailsNewline));
   } catch (e) {
     fail(`writing project.md failed: ${errorMessage(e)}`);
     return;
   }
   try {
-    writeFileSync(teamMdPath, newTeamMd.replaceAll("\n", teamNewline), "utf-8");
+    writeRecordFileNoFollow(targetAnchor, teamMdRel, newTeamMd.replaceAll("\n", teamNewline));
   } catch (e) {
     fail(
       `writing team.md failed AFTER project.md was written: ${errorMessage(e)}`
