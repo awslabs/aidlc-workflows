@@ -1537,7 +1537,7 @@ describe("t278 engine-emitted wave contract", () => {
         stage: "functional-design",
         unit,
       });
-      expect(routed.wave?.entries.map((entry) => entry.unit)).toEqual([unit]);
+      expect(routed.wave?.entries.map((entry) => entry.unit)).toEqual(priorCompletion ? ["beta"] : ["alpha", "beta"]);
 
       for (const [action, extra] of [
         ["start", []],
