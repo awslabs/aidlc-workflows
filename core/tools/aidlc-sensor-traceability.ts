@@ -98,7 +98,7 @@ const ID_PATTERNS = {
   US: /\bUS\d+\.\d+\b(?!\.\d)/g,
   AC: /\bAC\d+\.\d+\.\d+\b(?!\.\d)/g,
   BR: /\bBR\d+\.\d+\b(?!\.\d)/g,
-  UX: /\bUX\d+\.\d+\.\d+\b/g,
+  UX: /\bUX\d+\.\d+\.\d+\b(?!\.\d)/g,
 };
 
 const ID_FORMS = new Map<RegExp, string>([
@@ -108,6 +108,7 @@ const ID_FORMS = new Map<RegExp, string>([
   [ID_PATTERNS.US, "US{n}.{m}"],
   [ID_PATTERNS.AC, "AC{n}.{m}.{seq}"],
   [ID_PATTERNS.BR, "BR{group}.{seq}"],
+  [ID_PATTERNS.UX, "UX{x}.{y}.{n}"],
 ]);
 
 function parseFlags(argv: string[]): Flags {
@@ -232,11 +233,11 @@ function extractIds(content: string, patterns: RegExp[]): Set<string> {
   return ids;
 }
 
-function misreadIds(content: string, patterns: RegExp[], label: string): string[] {
+function misreadIds(content: string, patterns: RegExp[], label: string, listed: readonly string[] = []): string[] {
   const reasons = new Set<string>();
   const every = Object.values(ID_PATTERNS);
   for (const [token] of content.matchAll(/\b[A-Z]+\d[\w.]*\w/g)) {
-    if (extractIds(token, every).has(token)) continue;
+    if (listed.includes(token) || extractIds(token, every).has(token)) continue;
     const starts = [...token.matchAll(/\d(?=\D)/g)].map((digit) => token.slice(0, digit.index + 1)).reverse();
     for (const start of starts) {
       const pattern = patterns.find((candidate) => extractIds(start, [candidate]).has(start));
@@ -298,12 +299,13 @@ const KIND_PATTERN: Record<RequirementKind, RegExp> = { functional: ID_PATTERNS.
 // The requirements of these kinds a stage traces: the recorded ones, or without
 // a record the ones the table lists, as written, and the ones the pattern finds
 // in requirements.md. Its reasons are not said: a team's own form (FR-1) finds
-// none and is the table's to list.
+// none and is the table's to list. A token written past an ID's form (FR2.7a)
+// is said with the form to write, unless the table lists it as its own.
 function addRequirements(result: UpstreamResolution, kinds: RequirementKind[], declared: readonly string[]): Set<string> {
   if (result.recorded === null) {
     const ids = new Set(declared);
     for (const kind of kinds) {
-      const read = idsFromFile(result.requirementsFile, [KIND_PATTERN[kind]], "requirements.md");
+      const read = idsFromFile(result.requirementsFile, [KIND_PATTERN[kind]], "requirements.md", declared);
       result.reasons.push(...read.misread);
       const written = read.ids;
       if (written.size === 0 && !result.unrecorded.includes(kind)) result.unrecorded.push(kind);
@@ -346,9 +348,10 @@ function isAppWide(ux: string): boolean {
 // Every UX ID a reader of interaction-spec.md sees, as AC IDs are read from
 // stories.md. The shared parser says what renders: code, comments, link
 // reference definitions, and script-like HTML do not; an HTML block's text does.
-function experienceDecisions(specContent: string): Set<string> {
-  const shown = visibleMarkdownLines(specContent, { omitDefinitions: true, keepHtmlBlockText: true });
-  return extractIds(shown.join("\n"), [ID_PATTERNS.UX]);
+function experienceDecisions(specContent: string, misread: string[] = []): Set<string> {
+  const shown = visibleMarkdownLines(specContent, { omitDefinitions: true, keepHtmlBlockText: true }).join("\n");
+  misread.push(...misreadIds(shown, [ID_PATTERNS.UX], "interaction-spec.md"));
+  return extractIds(shown, [ID_PATTERNS.UX]);
 }
 
 // Functional Design designs a decision in frontend-components.md, so a Unit
@@ -362,20 +365,24 @@ function storyOfDecision(ux: string): string {
   return `US${group}.${story}`;
 }
 
-// A decision whose story stories.md lacks belongs to no Unit. Refined Mockups'
-// own check says it before the person approves; after that only Build and
-// Test's cross-Unit check says it again, once, not every Unit's table.
+// A decision whose story stories.md lacks belongs to no Unit, and a token
+// written past a decision's form is no decision. Refined Mockups' own check
+// says both before the person approves; after that only Build and Test's
+// cross-Unit check says them again, once, not every Unit's table.
 function experienceProblems(specContent: string, storiesContent: string | null): string[] {
-  if (storiesContent === null) return [];
+  const misread: string[] = [];
+  const decisions = experienceDecisions(specContent, misread);
+  if (storiesContent === null) return misread;
   const stories = extractIds(storiesContent, [ID_PATTERNS.US]);
-  return [...experienceDecisions(specContent)]
+  return [...misread, ...[...decisions]
     .filter((id) => !isAppWide(id) && !stories.has(storyOfDecision(id)))
     .map((id) => `interaction-spec.md's ${id} names story ${storyOfDecision(id)}, which stories.md does not have ` +
-      `(an app-wide decision is UX0.0.<n>); fix it at Refined Mockups`);
+      `(an app-wide decision is UX0.0.<n>); fix it at Refined Mockups`)];
 }
 
 // Refined Mockups' own check, fired on interaction-spec.md before its gate:
-// every story-keyed decision names a story stories.md has.
+// every story-keyed decision names a story stories.md has, and every token
+// that starts as a decision is written in its form.
 function interactionSpecResult(specPath: string, projectDir: string): Result {
   const read = readText(specPath);
   if (read.content === null) return failedResult(read.reason ?? `cannot read ${specPath}`);
@@ -404,11 +411,11 @@ function addExperienceDecisions(result: UpstreamResolution, docsDir: string, sto
   for (const id of decisionsOfStories(read.content, stories)) result.ids.add(id);
 }
 
-function idsFromFile(path: string, patterns: RegExp[], label: string): { ids: Set<string>; reason?: string; misread: string[] } {
+function idsFromFile(path: string, patterns: RegExp[], label: string, listed: readonly string[] = []): { ids: Set<string>; reason?: string; misread: string[] } {
   const read = readText(path);
   if (read.content === null) return { ids: new Set(), reason: read.reason, misread: [] };
   const ids = extractIds(read.content, patterns);
-  const misread = misreadIds(read.content, patterns, label);
+  const misread = misreadIds(read.content, patterns, label, listed);
   if (ids.size === 0) return { ids, reason: `${label} contains no traceable IDs: ${path}`, misread };
   return { ids, misread };
 }
@@ -1033,7 +1040,10 @@ function verifyTargets(
       const rawTarget = entry.target?.trim() ?? "";
       const unit = unitNamedBy(rawTarget, upstream.unitContext.units, upstream.unitContext.unitIds);
       if (!unit) {
-        invalidTargets.push(`${entry.id}: target "${rawTarget}" is not a declared unit`);
+        invalidTargets.push(
+          `${entry.id}: target "${rawTarget}" must name exactly one Unit from ${entry.id}'s row in unit-of-work-story-map.md, ` +
+            `by its ID or directory; every Unit on that row is still asked for ${entry.id}`,
+        );
       } else if (!upstream.storyAssignments.get(entry.id)?.has(unit)) {
         invalidTargets.push(`${entry.id}: target "${rawTarget}" is not mapped in unit-of-work-story-map.md`);
       }

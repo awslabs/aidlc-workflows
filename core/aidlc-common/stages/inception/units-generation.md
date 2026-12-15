@@ -152,7 +152,7 @@ Create `<record>/inception/units-generation/traceability.json` by running
 when `stories.md` exists it lists every `USx.y`, otherwise every `FR`
 Requirements Analysis recorded, a requirement with sub-requirements through its `FR{n}.{m}` IDs,
 each with a `GAP` row. Set each row's `status` and `target`: each `OK` target is one Unit ID or construction directory that also appears on
-that ID's row in `unit-of-work-story-map.md`, never a list such as `U1, U2`. When several Units implement the ID, name one of them; every Unit on its row still traces it:
+that ID's row in `unit-of-work-story-map.md`:
 
 ```json
 {

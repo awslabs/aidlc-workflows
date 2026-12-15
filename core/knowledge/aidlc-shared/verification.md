@@ -24,9 +24,6 @@ Every file uses stable IDs:
 | `BR{group}.{seq}` | Business rule | `BR1.1` |
 | `NFRx.y` | Detailed NFR requirement | `NFR2.1` |
 
-An ID that runs on past these forms, such as `FR2.7a` or `US1.2.3`, is not
-read as an ID. The traceability sensor reports it with the form to write.
-
 The JSON shape is:
 
 ```json

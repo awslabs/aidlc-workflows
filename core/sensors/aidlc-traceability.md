@@ -44,7 +44,8 @@ opens, on the tables as they are then:
    lists and the ones the FR and NFR ID patterns find in requirements.md.
    A token that starts as an ID and runs on past its form (`FR2.7a`,
    `US1.2.3`) is read as no ID, never as the ID it starts with, and is
-   reported with the form to write (`FR{n}.{m}`, `US{n}.{m}`).
+   reported with the form to write (`FR{n}.{m}`, `US{n}.{m}`); in
+   requirements.md, one the table lists is its own and is not reported.
 5. Verifies deterministic targets where possible: stories, Unit mappings,
    business rules, and workspace-relative code paths. At Units Generation, a
    story or requirement no Unit's row names is a gap, unless the team keeps it

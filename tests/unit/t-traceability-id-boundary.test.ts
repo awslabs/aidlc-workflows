@@ -140,4 +140,49 @@ describe("t-traceability-id-boundary a longer token is not read as the ID it sta
     expect(out.invalid_targets).toEqual(['US1.2: target "U2" is not mapped in unit-of-work-story-map.md']);
     expect(out.reason).toBe("unit-of-work-story-map.md writes US1.2.3, which is not read as an ID: write it as US{n}.{m}");
   });
+
+  test("requirements.md: a longer token the table lists as its own ID is read and not reported", () => {
+    const proj = project();
+    write(proj, "inception/requirements-analysis/requirements.md", "- FR1 Login\n- FR2.7a Reset by email\n");
+    const out = run(proj, "domain-design", domainDesign(proj, ["FR1", "FR2.7a"]));
+    expect(out.reason).toBeUndefined();
+    expect(out.pass).toBe(true);
+  });
+
+  test("interaction-spec.md: UX1.1.1.2 is not read as UX1.1.1 and is reported with the form to write", () => {
+    const proj = project();
+    write(proj, "inception/user-stories/stories.md", "## US1.1 Login\n- AC1.1.1 Signs in with an email and a password\n");
+    storyMap(proj, ["| US1.1 | U1 | u1-auth |"]);
+    const spec = write(proj, "inception/refined-mockups/interaction-spec.md", "# Interaction Spec\n\n- UX1.1.1.2 A failed sign-in keeps the email\n");
+    let out = run(proj, "refined-mockups", spec);
+    expect(out.pass).toBe(false);
+    expect(out.reason).toBe("interaction-spec.md writes UX1.1.1.2, which is not read as an ID: write it as UX{x}.{y}.{n}");
+
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "auth.ts"), "export const auth = true;\n");
+    const table = write(proj, "construction/u1-auth/code-generation/traceability.json", JSON.stringify({
+      stage: "code-generation",
+      unit: "u1-auth",
+      upstream_ids: ["AC1.1.1"],
+      coverage: [{ id: "AC1.1.1", status: "OK", target: "src/auth.ts" }],
+    }));
+    out = run(proj, "code-generation", table);
+    expect(out.missing_from_upstream_ids).toEqual([]);
+  });
+
+  test("units-generation: a target naming two Units says to name exactly one from the ID's row", () => {
+    const proj = project();
+    write(proj, "inception/requirements-analysis/requirements.md", "- FR1 Login\n");
+    storyMap(proj, ["| FR1 | U1; U2 | u1-auth; u2-recovery |"]);
+    const file = write(proj, "inception/units-generation/traceability.json", JSON.stringify({
+      stage: "units-generation",
+      upstream_ids: ["FR1"],
+      coverage: [{ id: "FR1", status: "OK", target: "U1, U2" }],
+    }));
+    const out = run(proj, "units-generation", file);
+    expect(out.invalid_targets).toEqual([
+      'FR1: target "U1, U2" must name exactly one Unit from FR1\'s row in unit-of-work-story-map.md, by its ID or directory; ' +
+        "every Unit on that row is still asked for FR1",
+    ]);
+  });
 });
