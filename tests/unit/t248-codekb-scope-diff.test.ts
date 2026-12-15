@@ -31,12 +31,13 @@ import {
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, delimiter, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import {
   cleanupTestProject,
   createTestProject,
   DEFAULT_SPACE,
   resetAidlcEnv,
+  seededAuditShard,
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
@@ -906,8 +907,64 @@ describe("t248 codekb-scope-diff verb: check mode", () => {
       expect(JSON.parse(missing.stderr).error).toContain(join(proj, "only-local.md"));
       const omitted = runVerbFrom(cwd, proj, flag);
       expect(omitted.status).not.toBe(0);
-      expect(JSON.parse(omitted.stderr).error).toContain("(missing path)");
+      expect(JSON.parse(omitted.stderr).error).toBe(
+        `codekb-scope-diff ${flag}: no file was given. Put the path of the file to ${flag.slice(2)} right after ${flag}.`,
+      );
     }
+  });
+
+  test("a folder given to --check or --compare is refused by name, and nothing is read or removed", () => {
+    const proj = freshProject();
+    writeFileSync(seededStateFile(proj), "# AI-DLC State\n\n**Current Stage**: reverse-engineering\n");
+    const repo = basename(proj);
+    const stageDir = join(seededRecordDir(proj), ".aidlc-engine", `codekb-stage-${repo}`);
+    mkdirSync(stageDir, { recursive: true });
+    writeFileSync(join(stageDir, "reverse-engineering-timestamp.md"), timestampBody({ fingerprint: "unknown" }));
+    const draftDir = join(seededRecordDir(proj), "inception", "reverse-engineering");
+    const draft = join(draftDir, `scope-draft-${repo}.md`);
+    mkdirSync(draftDir, { recursive: true });
+    writeFileSync(draft, timestampBody({ fingerprint: "unknown" }));
+    // The staging folder as `codekb --json` prints it, and the draft's folder as a full path.
+    const given: Array<[string, string, string]> = [
+      ["--check", `${relative(proj, stageDir).replaceAll("\\", "/")}/`, "check"],
+      ["--compare", draftDir, "compare"],
+    ];
+    for (const [flag, value, verb] of given) {
+      const said = JSON.stringify({
+        error: `codekb-scope-diff ${flag}: ${resolve(proj, value)} is a folder, not a file. Give the path of the file to ${verb}.`,
+      });
+      for (const json of [[], ["--json"]]) {
+        const res = runVerb(proj, flag, value, ...json);
+        expect(res.status, res.stderr).not.toBe(0);
+        expect(res.stdout).toBe("");
+        expect(res.stderr.trim()).toBe(said);
+      }
+    }
+    expect(readFileSync(draft, "utf-8")).toBe(timestampBody({ fingerprint: "unknown" }));
+  });
+
+  test("a file that is not there names the project folder a path without a root starts at, and a full path as it is", () => {
+    const proj = freshProject();
+    writeFileSync(seededStateFile(proj), "# AI-DLC State\n\n**Current Stage**: reverse-engineering\n");
+    const cwd = join(proj, "target");
+    mkdirSync(cwd);
+    for (const flag of ["--check", "--compare"]) {
+      const fromProject = runVerbFrom(cwd, proj, flag, "missing.md");
+      expect(fromProject.status, fromProject.stderr).not.toBe(0);
+      expect(fromProject.stderr.trim()).toBe(JSON.stringify({
+        error: `codekb-scope-diff ${flag}: file not found: ${join(proj, "missing.md")}. ` +
+          "The path you gave was looked up starting from the project folder, so write it from that folder " +
+          `or give the full path. The project folder is ${resolve(proj)}`,
+      }));
+      const full = runVerbFrom(cwd, proj, flag, join(proj, "missing.md"));
+      expect(full.status, full.stderr).not.toBe(0);
+      expect(full.stderr.trim()).toBe(JSON.stringify({ error: `codekb-scope-diff ${flag}: file not found: ${join(proj, "missing.md")}` }));
+    }
+    // The record the team commits keeps the project folder out of the refusal it holds.
+    const audit = readFileSync(seededAuditShard(proj), "utf-8");
+    expect(audit).toContain("The project folder is <project-dir>");
+    expect(audit).not.toContain(resolve(proj));
+    expect(audit).not.toContain(proj);
   });
 
   test("outside git the fingerprint is unknown; a missing file is a usage error", () => {
