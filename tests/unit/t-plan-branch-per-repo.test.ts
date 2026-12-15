@@ -642,12 +642,43 @@ describe("the share-again question when a repo's branch changes after the share"
     expect(planRepos(Object.values(plan.hosts)[0], plan.id8)).toMatchObject({ "checkout-api": "release", billing: "develop" });
   });
 
-  test("with a Unit in that repo already taken, it says where that Unit stands", () => {
+  test("with a Unit in that repo already pushed, it says where that Unit stands; one taken and not pushed starts from the new branch", () => {
     const { hosts, home } = leadsHome(["- **Integration branch**: main"]);
     const plan = sharePlan(home);
-    refundsBuiltByAlice(hosts, plan.id8);
+    const { alice } = refundsBuiltByAlice(hosts, plan.id8);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
     next(home.dir);
     expect(run(STATE, ["practices-branch", "--file", "team.md", "--repo", "billing", "--branch", "develop"], home.dir).status).toBe(0);
     expect(String(next(home.dir).question)).toContain(STARTED);
+    const notPushed = leadsHome(["- **Integration branch**: main"]);
+    const planToo = sharePlan(notPushed.home);
+    refundsBuiltByAlice(notPushed.hosts, planToo.id8);
+    next(notPushed.home.dir);
+    expect(run(STATE, ["practices-branch", "--file", "team.md", "--repo", "billing", "--branch", "develop"], notPushed.home.dir).status)
+      .toBe(0);
+    const asked = String(next(notPushed.home.dir).question);
+    expect(asked).toContain(BRANCH_CHANGE_ASKED);
+    expect(asked).not.toContain(STARTED);
+  });
+
+  test("the lead's code that the new branch lacks is said at the share-again question, counted against the new branch", () => {
+    const { home } = leadsHome(["- **Integration branch**: main"]);
+    const billing = join(home.dir, "billing");
+    mkdirSync(join(billing, "lib"), { recursive: true });
+    writeFileSync(join(billing, "lib", "refund.ts"), "export const refund = 1;\n");
+    git(billing, ["add", "-A"]);
+    git(billing, ["commit", "-q", "-m", "refund"]);
+    git(billing, ["push", "-q", "origin", "main"]);
+    const stage = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, "construction", "refunds", "code-generation");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "source-manifest.json"), `${JSON.stringify({
+      stage: "code-generation", unit: "refunds", version: 1, writes: [{ repo: "billing", path: "lib/refund.ts" }],
+    }, null, 2)}\n`);
+    sharePlan(home);
+    expect(run(STATE, ["practices-branch", "--file", "team.md", "--repo", "billing", "--branch", "develop"], home.dir).status).toBe(0);
+    const asked = String(next(home.dir).question);
+    expect(asked).toContain(BRANCH_CHANGE_ASKED);
+    expect(asked).toContain("In billing, 1 commit you have here isn't in the develop branch your teammates start from yet, so anyone " +
+      "who takes a Unit there starts without it.");
   });
 });

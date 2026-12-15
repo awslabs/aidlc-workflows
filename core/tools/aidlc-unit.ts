@@ -7574,8 +7574,9 @@ export function changesNotInMain(projectDir: string, stateContent: string): { fi
 // files the Units' manifests name there that the repo's branch lacks (`behind`;
 // over those files only, so a clone sitting on another long-lived branch does
 // not count that branch's own merges). `fetch` fetches each repo's branch
-// quietly first. Never what made them.
-function repoChangesNotIn(pd: string, fetch: boolean):
+// quietly first; `asShared` reads it as the share would write it. Never what
+// made them.
+function repoChangesNotIn(pd: string, fetch: boolean, asShared = false):
   Array<{ repo: string; into: string; words: string | null; unpushed: number; behind: number }> {
   const units = [...unitDependencies(pd).keys()];
   const claims = units.flatMap((unit) => unitSourceClaims(pd, unit));
@@ -7588,7 +7589,7 @@ function repoChangesNotIn(pd: string, fetch: boolean):
     try {
       const remote = repositoryRemote(dir);
       if (remote === null) continue;
-      const [at, branch] = remoteAndBranch(unitRepoBranch(pd, repo, dir, remote, fetch));
+      const [at, branch] = remoteAndBranch(unitRepoBranchRead(pd, repo, dir, remote, fetch, asShared ? "share" : undefined).into);
       ref = `refs/remotes/${at}/${branch}`;
       into = branch;
     } catch {
@@ -7667,7 +7668,8 @@ export function shareBranchLines(projectDir: string, fetch = false, warningsOnly
           "instead. If the name is a typo, tell me the right one; if you haven't pushed it yet, push it before they start.");
       }
     }
-    const code = leadsCodeNotInBranch(pd, false);
+    // Against the branch each repo's Units start from once this share goes, as the question says them.
+    const code = leadsCodeNotInBranch(pd, false, true);
     if (code !== null) lines.push(...code.lines.values(), code.wayOut);
     return lines;
   } catch {
@@ -7678,10 +7680,12 @@ export function shareBranchLines(projectDir: string, fetch = false, warningsOnly
 // The repos whose branch the share would now write differs from the one the kept
 // plan names (a repo's line written or changed, a default that changed), each
 // with the plan's branch, the new one, whether the lead's copy has seen the new
-// one on its remote, and whether a Unit in it is already taken: what the
-// share-again question says. Empty with no plan kept, or nothing read.
+// one on its remote, and whether a Unit there is already pushed: what the
+// share-again question says. A Unit taken and not pushed yet has no branch of
+// its own in that repo: its first push makes it from the plan as shared then.
+// Empty with no plan kept, or nothing read.
 export function planBranchChanges(projectDir: string):
-  Array<{ repo: string; from: string | null; to: string | null; seen: boolean; taken: boolean }> {
+  Array<{ repo: string; from: string | null; to: string | null; seen: boolean; pushed: boolean }> {
   try {
     const pd = resolveProjectDir(projectDir);
     const kept = keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
@@ -7700,8 +7704,9 @@ export function planBranchChanges(projectDir: string):
       const dir = repoDir(pd, repo);
       const remote = isGitRepoDir(dir) ? soleRemote(dir) : null;
       const seen = to !== null && remote !== null && git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${to}^{commit}`]).ok;
-      const taken = kept.units.some((unit) => unit.repos.includes(repo) && claims.get(unit.name)?.status === "claimed");
-      return [{ repo, from, to, seen, taken }];
+      const pushed = kept.units.some((unit) => unit.repos.includes(repo) && claims.get(unit.name)?.status === "claimed" &&
+        (claims.get(unit.name)?.payload.result?.repos ?? []).some((entry) => entry.repo === repo));
+      return [{ repo, from, to, seen, pushed }];
     });
   } catch {
     return [];
@@ -7712,14 +7717,16 @@ export function planBranchChanges(projectDir: string):
 // share question says it from the share on and the lead's board while it holds
 // (repoChangesNotIn), one sentence per repo, and the way out once after them for
 // the question; null at a teammate's build or with nothing to say. A fact said,
-// never a hold: the share goes ahead on the lead's yes.
-export function leadsCodeNotInBranch(projectDir: string, fetch = false): { lines: Map<string, string>; wayOut: string } | null {
+// never a hold: the share goes ahead on the lead's yes. `asShared`: against the
+// branch the share would write (the share questions), else the plan's (the board).
+export function leadsCodeNotInBranch(projectDir: string, fetch = false, asShared = false):
+  { lines: Map<string, string>; wayOut: string } | null {
   try {
     const state = readStateFile(projectDir);
     if (!isTeamUnitOwnership(state) || homeLocation(state) === null || unitBuildOf(state) !== null) return null;
     const pd = resolveProjectDir(projectDir);
     const lines = new Map<string, string>();
-    for (const { repo, into, words, behind } of repoChangesNotIn(pd, fetch)) {
+    for (const { repo, into, words, behind } of repoChangesNotIn(pd, fetch, asShared)) {
       const changes = words === null ? null : words.replace(/^the (\d+) changed file(s?) here/, "your changes to $1 file$2");
       if (behind === 0 && changes === null) continue;
       if (behind === 0) {
@@ -14719,17 +14726,22 @@ function remoteAtAddress(dir: string, address: string): string | undefined {
 // would write (planRepoBranch), so the share question and the readers have one
 // owner. With `of` (the work a claim names) and no build of that work here, the
 // plan of that work: the one the caller holds (a take reads it from its place),
-// else as this checkout has it (planOfWork). Null where none names a branch, or in work no team builds. A teammate
-// never reads their own team.md or their clone's default while the plan names one.
+// else as this checkout has it (planOfWork). With `of` "share", what the share
+// would write now, as the share questions say it before the plan has it. Null
+// where none names a branch, or in work no team builds. A teammate never reads
+// their own team.md or their clone's default while the plan names one.
 const repoBranchesSeen = new Map<string, { branch: string; address: string | null } | null>();
-function repoBranchOnPlan(pd: string, repo: string, of?: { id8: string; plan?: PlanJson }): { branch: string; address: string | null } | null {
-  const id8 = of?.id8;
-  const key = `${pd}\0${repo}\0${id8 ?? ""}\0${of?.plan === undefined ? "" : "plan"}`;
+function repoBranchOnPlan(pd: string, repo: string, of?: { id8: string; plan?: PlanJson } | "share"):
+  { branch: string; address: string | null } | null {
+  const id8 = of === "share" ? undefined : of?.id8;
+  const key = `${pd}\0${repo}\0${of === "share" ? "share" : `${id8 ?? ""}\0${of?.plan === undefined ? "" : "plan"}`}`;
   if (repoBranchesSeen.has(key)) return repoBranchesSeen.get(key)!;
   const state = stateHere(pd);
   const build = state === null ? null : unitBuildOf(state);
   let entry: PlanJson["repos"][number] | undefined;
-  if (build !== null && (id8 === undefined || idSuffix(build.homeWork) === id8)) {
+  if (of === "share") {
+    if (state !== null && homeLocation(state) !== null && build === null && intentRepos(pd).includes(repo)) entry = planRepoEntry(pd, repo);
+  } else if (build !== null && (id8 === undefined || idSuffix(build.homeWork) === id8)) {
     entry = planEntryOf(pd, build, repo);
   } else {
     // `of`: the work a claim names, where this checkout holds no build of it (a teammate's take), which may
@@ -14752,7 +14764,8 @@ function repoBranchOnPlan(pd: string, repo: string, of?: { id8: string; plan?: P
 // else that remote's default, as for a plan that names none (repoIntegration).
 // `missing`: the branch the plan names that this clone could not find there.
 // It never throws: what cannot be read gives the default.
-function unitRepoBranchRead(pd: string, repo: string, dir: string, remote: string, fetch = false, of?: { id8: string; plan?: PlanJson }):
+function unitRepoBranchRead(pd: string, repo: string, dir: string, remote: string, fetch = false,
+  of?: { id8: string; plan?: PlanJson } | "share"):
   { into: string; missing: string | null; missingOn?: string; reached?: boolean } {
   const start = startRemoteOf(dir, remote);
   try {

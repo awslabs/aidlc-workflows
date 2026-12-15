@@ -6904,7 +6904,7 @@ function planShareAgainQuestion(
   const ending = onBranch === null ? "Nothing is added to a branch or to your files."
     : `It goes on the plan's branch there, ${onBranch}; nothing is added to your files.`;
   const branch = (name: string | null): string => (name === null ? "the default branch" : `the ${name} branch`);
-  const started = changed.filter((change) => change.taken).map((change) => `Units already started in ${change.repo} keep the branch ` +
+  const started = changed.filter((change) => change.pushed).map((change) => `Units already started in ${change.repo} keep the branch ` +
     `they started from, and count as merged once they are in ${change.to ?? "its default branch"}. `).join("");
   const warnings = shareBranchLines(projectDir, !isReadOnlyEngineProbe(), true).map((line) => ` ${line}`).join("");
   let asked: string;
