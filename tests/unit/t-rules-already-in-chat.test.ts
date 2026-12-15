@@ -377,9 +377,23 @@ const HELD_LINE = "These files are this stage's rules too; their text is already
 const ORG = "aidlc/spaces/default/memory/org.md";
 const TEAM = "aidlc/spaces/default/memory/team.md";
 const INCEPTION = "aidlc/spaces/default/memory/phases/inception.md";
+// AI-DLC's own rules for every agent, first in a stage's rules; a chat that
+// loaded the engine's copy of org.md holds them with it.
+const RULES = agentRulesLabel(".claude");
 
 function block(path: string): string {
   return `\n### ${path}\n`;
+}
+
+// The starting org.md and AI-DLC's own rules fit inline; about 7 KB of the
+// organization's own rules in org.md takes a stage's rules over the inline size,
+// and leaving out what the chat loaded brings them back under.
+function orgRulesOverInline(proj: string): void {
+  const path = memoryFile(proj, "org.md");
+  const org = readFileSync(path, "utf-8");
+  if (!org.includes("\n## Corrections\n")) throw new Error(`${path} has no Corrections heading`);
+  const rules = Array.from({ length: 80 }, (_, i) => `- Rule ${i + 1} of the organization: every service names its on-call owner and its runbook.`);
+  writeFileSync(path, org.replace("\n## Corrections\n", `\n${rules.join("\n")}\n\n## Corrections\n`));
 }
 
 function pointerOnly(delivery: { results: Printed[]; final: Printed }): boolean {
@@ -555,12 +569,12 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
 
 describe("Claude Code: an agent the chat starts is handed what the chat did not load", () => {
   test("an agent this chat starts is not handed again the files the chat loaded, and what it is handed fits inline", async () => {
-    const proj = configuredProject("claude");
+    const proj = configuredProject("claude", orgRulesOverInline);
     const sid = randomUUID();
     await sessionStart(proj, "claude", sid, "startup");
     const context = await agentStart(proj, sid);
     expect(context).toContain("stage:requirements-analysis");
-    expect(context).toContain(`${HELD_LINE}${ORG}, ${INCEPTION}.`);
+    expect(context).toContain(`${HELD_LINE}${RULES}, ${ORG}, ${INCEPTION}.`);
     expect(context).not.toContain(block(ORG));
     expect(context).not.toContain(block(INCEPTION));
     expect(context).not.toContain(READ_LEAD);
@@ -568,7 +582,7 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
   });
 
   test("a file edited since the chat loaded it comes whole and the rest are named; after a step and a reload, none", async () => {
-    const proj = configuredProject("claude");
+    const proj = configuredProject("claude", orgRulesOverInline);
     const sid = randomUUID();
     const env = { AIDLC_SESSION_OVERRIDE: sid, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
     await sessionStart(proj, "claude", sid, "startup");
@@ -576,7 +590,7 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
     const edited = await agentStart(proj, sid);
     expect(edited).toContain(block(TEAM));
     expect(edited).toContain("Every API change carries a contract test.");
-    expect(edited).toContain(`${HELD_LINE}${ORG}, ${INCEPTION}.`);
+    expect(edited).toContain(`${HELD_LINE}${RULES}, ${ORG}, ${INCEPTION}.`);
     expect(edited).not.toContain(block(ORG));
     expect(edited).not.toContain(READ_LEAD);
     expect(Buffer.byteLength(edited, "utf-8")).toBeLessThanOrEqual(INLINE_MAX);
@@ -585,13 +599,13 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
     await next(proj, "claude", env);
     await sessionStart(proj, "claude", sid, "compact");
     const reloaded = await agentStart(proj, sid);
-    expect(reloaded).toContain(`${HELD_LINE}${ORG}, ${TEAM}, ${INCEPTION}.`);
+    expect(reloaded).toContain(`${HELD_LINE}${RULES}, ${ORG}, ${TEAM}, ${INCEPTION}.`);
     expect(reloaded).not.toContain(block(TEAM));
     expect(reloaded).not.toContain(READ_LEAD);
   });
 
   test("an edit with no step before the chat loads again: every file, and the line about a saved file", async () => {
-    const proj = configuredProject("claude");
+    const proj = configuredProject("claude", orgRulesOverInline);
     const sid = randomUUID();
     await sessionStart(proj, "claude", sid, "startup");
     editTeam(proj, "Release notes name every migration.");
@@ -605,7 +619,7 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
   });
 
   test("a resume after an edit a step has copied: that file whole, the rest named", async () => {
-    const proj = configuredProject("claude");
+    const proj = configuredProject("claude", orgRulesOverInline);
     const sid = randomUUID();
     const env = { AIDLC_SESSION_OVERRIDE: sid, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
     await sessionStart(proj, "claude", sid, "startup");
@@ -615,12 +629,12 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
     const context = await agentStart(proj, sid);
     expect(context).toContain(block(TEAM));
     expect(context).toContain("Pair on every schema change.");
-    expect(context).toContain(`${HELD_LINE}${ORG}, ${INCEPTION}.`);
+    expect(context).toContain(`${HELD_LINE}${RULES}, ${ORG}, ${INCEPTION}.`);
     expect(context).not.toContain(READ_LEAD);
   });
 
   test("a team build's agent gets the lead's rules whole, and the files its chat loaded named", async () => {
-    const proj = configuredProject("claude");
+    const proj = configuredProject("claude", orgRulesOverInline);
     mkdirSync(join(proj, "lead"), { recursive: true });
     writeFileSync(join(proj, "lead", "team.md"), "# Team-Level Rules\n\n## Mandated\n\n- Every endpoint has an owner named in its module header.\n");
     const state = seededStateFile(proj);
@@ -630,7 +644,7 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
     const context = await agentStart(proj, sid);
     expect(context).toContain(block("lead/team.md"));
     expect(context).toContain("Every endpoint has an owner named in its module header.");
-    expect(context).toContain(`${HELD_LINE}${ORG}, ${INCEPTION}.`);
+    expect(context).toContain(`${HELD_LINE}${RULES}, ${ORG}, ${INCEPTION}.`);
     expect(context).not.toContain(READ_LEAD);
   });
 
@@ -642,7 +656,7 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
     appendFileSync(memoryFile(proj, "team.md"), `\n${rules.join("\n")}\n`);
     const context = await agentStart(proj, sid);
     expect(context.startsWith(READ_LEAD)).toBe(true);
-    const held = context.indexOf(`${HELD_LINE}${ORG}, ${INCEPTION}.`);
+    const held = context.indexOf(`${HELD_LINE}${RULES}, ${ORG}, ${INCEPTION}.`);
     expect(held).toBeGreaterThan(0);
     expect(held).toBeLessThan(2000);
     expect(context).toContain(rules[rules.length - 1]);
@@ -650,7 +664,7 @@ describe("Claude Code: an agent the chat starts is handed what the chat did not 
   });
 
   test("a fork, another chat, no chat named, or an agent that starts without the project instructions: every file", async () => {
-    const proj = configuredProject("claude");
+    const proj = configuredProject("claude", orgRulesOverInline);
     const sid = randomUUID();
     await sessionStart(proj, "claude", sid, "startup");
     const forked = randomUUID();

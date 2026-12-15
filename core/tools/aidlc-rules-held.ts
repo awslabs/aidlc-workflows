@@ -676,7 +676,7 @@ function heldAsLoaded(projectDir: string, record: LoadRecord | null, space: stri
   }
   const files = record.files ?? {};
   return paths.filter((path) =>
-    Object.hasOwn(files, path) && files[path] !== "" && files[path] === sha256File(join(projectDir, path))
+    Object.hasOwn(files, path) && files[path] !== "" && files[path] === ruleHash(projectDir, path)
   );
 }
 

@@ -56,6 +56,7 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   AGENT_RULES_HEADING,
+  addTeamRules,
   agentRulesLabel,
   agentRulesText,
   carriedAgentRulesText,
@@ -2499,6 +2500,8 @@ describe("t248 deterministic steering delivery", () => {
 
   test("on Claude Code the agent gets the stage's exact rules as it starts, and nothing is recorded twice", () => {
     const proj = statefulProject(ONE_MESSAGE_STATE);
+    // The shipped rules fit inline; a team's own rules take them over the size.
+    addTeamRules(proj);
     const result = runSubagentStart(proj, "aidlc-product-lead-agent");
     expect(result.code, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout) as HookContext;

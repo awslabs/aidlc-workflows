@@ -2960,8 +2960,6 @@ describe("a Unit on the workspace's own repository", () => {
     expect(took.status, took.out).toBe(0);
     // A few rules of the team's own bring Functional Design's rules in parts: the
     // continue that ends them issues the step anew, and the take's lines ride it.
-    // A step that fits one message and is asked for again unchanged is handed
-    // back as it was issued, without lines held since.
     addTeamRules(dana, "data");
     const step = next(dana, chat);
     expect(((step.change_notices ?? []) as string[]).some((line) => line.endsWith(keptLine("main", "file src/refunds.ts"))), JSON.stringify(step).slice(0, 800)).toBe(true);
