@@ -151,6 +151,21 @@ describe("t151 neutral and native onboarding", () => {
     }
   });
 
+  test("the opencode onboarding names the command that refreshes each harness tree, not the framework's packaging", () => {
+    const opencode = HARNESS_MATRIX.find((harness) => harness.name === "opencode");
+    expect(opencode).toBeDefined();
+    for (const native of [false, true]) {
+      const path = opencode?.harnessOnboardingDist ?? "";
+      const setup = readFileSync(native ? releasePath(path) : path, "utf-8");
+      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts");
+      const bullet = setup.split("\n").find((line) => line.includes("workspace tree is harness-neutral")) ?? "";
+      expect(bullet).not.toContain("packaging");
+      expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`opencode\` and the other harness's name)`);
+      expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
+      expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
+    }
+  });
+
   test("the Kiro onboarding names the command that refreshes each harness tree, not the framework's packaging", () => {
     const kiro = HARNESS_MATRIX.find((harness) => harness.name === "kiro-ide");
     expect(kiro).toBeDefined();
