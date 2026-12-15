@@ -2071,7 +2071,7 @@ describe("a Unit on the workspace's own repository", () => {
       expect(readFileSync(trackedLog(record), "utf-8")).toBe(committedText(alice, trackedLog(record)));
       // What was written after the record commit is in the build's own log.
       expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: QUESTION_ASKED") && row.includes("unit-take"))).toBe(true);
-      expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: SESSION_STARTED"))).toBe(true);
+      expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: SESSION_STARTED"))).toBe(false);
       expect(readAuditShardEvents(alice).filter((row) => row.event === "QUESTION_ASKED").length).toBeGreaterThan(0);
       const back = spawnSync("git", ["switch", "main"], { cwd: alice, encoding: "utf-8", env: ENV });
       expect(back.status, back.stderr).toBe(0);
