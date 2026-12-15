@@ -782,6 +782,12 @@ exactly two, both identified by an environment variable on their spawn:
 Both read the directive off stdout and never consult the durable marker
 afterwards, so writing from one buys nothing and costs correctness.
 
+One more variable marks an engine spawn that is no observer:
+`AIDLC_JUMP_LINE_TO_CALLER=1` on the jump `next` runs itself for the move back
+to a stage on the plan the work passed and has not run, which has the jump tool
+print its line for the step `next` hands with the move instead of keeping it for
+the chat.
+
 **The authority artifacts.** Neither observer creates, rotates, consumes or
 deletes any of: the Plan Approval challenge, response or receipt under
 `aidlc/.aidlc-engine/sessions/plan-approval/`; the reserved ledger receipts

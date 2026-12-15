@@ -7,6 +7,7 @@ import { appendAuditEntry } from "./aidlc-audit.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import { jumpDirection } from "./aidlc-record-core.ts";
 import { beforePerUnitBlock, withStageProgressRow } from "./aidlc-graph.ts";
+import { JUMP_LINE_TO_CALLER_ENV } from "./aidlc-locks.ts";
 import { keptSinceFinished } from "./aidlc-message-store.ts";
 import { isNonAnswer } from "./aidlc-reply-reader.ts";
 import { readReviewArtifactContexts } from "./aidlc-review-brief.ts";
@@ -266,7 +267,7 @@ export function backwardJumpNotice(
     `You can return to ${stageLabel(from, from.slug) ?? "where you were"} any time.`;
 }
 
-// The redo `next` names for Reverse Engineering owed behind the stage the
+// The redo `next` makes for Reverse Engineering owed behind the stage the
 // person is on (they said this is existing code) says what comes next. Kept
 // here, where it starts, so a skip asked for before it never hears it. It is
 // said before the person next replies, which is at that stage's gate while it
@@ -1001,8 +1002,9 @@ async function handleExecute(args: string[]): Promise<void> {
 
   // The jump is done, so its line (what it skipped and the way back, or what
   // comes after an owed Reverse Engineering) can never fail it. The line is
-  // kept for the next step the agent speaks from; when no chat can hold it, it
-  // rides the tool's output instead.
+  // kept for the next step the agent speaks from; when no chat can hold it, or
+  // `next` made this move back to a stage the work owes and hands the step it
+  // lands on (JUMP_LINE_TO_CALLER_ENV), it rides the tool's output instead.
   const from = graph.find((node) => node.slug === cameFrom);
   let notice: string | undefined;
   if (direction === "forward") {
@@ -1018,7 +1020,7 @@ async function handleExecute(args: string[]): Promise<void> {
   } else if (direction === "backward" && from && !addedBack) {
     notice = backwardJumpNotice(targetStage, from);
   }
-  if (notice !== undefined) {
+  if (notice !== undefined && process.env[JUMP_LINE_TO_CALLER_ENV] !== "1") {
     try {
       const session = resolveWorkflowSelection(pd).sessionId;
       // The move forward's line (what it passed over and the way back) is one a
