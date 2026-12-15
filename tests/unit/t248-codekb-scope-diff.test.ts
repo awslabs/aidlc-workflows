@@ -31,7 +31,7 @@ import {
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, relative } from "node:path";
 import {
   cleanupTestProject,
   createTestProject,
@@ -163,10 +163,14 @@ function seedStore(proj: string, body: string): string {
 }
 
 function runVerb(proj: string, ...args: string[]) {
+  return runVerbFrom(process.cwd(), proj, ...args);
+}
+
+function runVerbFrom(cwd: string, proj: string, ...args: string[]) {
   return spawnSync(
     BUN,
     [UTILITY, "codekb-scope-diff", "--project-dir", proj, ...args],
-    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: childEnv() },
+    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: childEnv(), cwd },
   );
 }
 
@@ -586,6 +590,25 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
 });
 
 describe("t248 codekb-scope-diff verb — compare mode", () => {
+  test("project-relative compare from a nested cwd reads and removes only the active record draft", () => {
+    const proj = freshProject();
+    seedStore(proj, timestampBody({ fingerprint: "abc" }));
+    writeFileSync(seededStateFile(proj), "# AI-DLC State\n\n**Current Stage**: reverse-engineering\n");
+    const draft = join(seededRecordDir(proj), "inception", "reverse-engineering", `scope-draft-${basename(proj)}.md`);
+    const cwd = join(proj, "target");
+    const path = relative(proj, draft);
+    const decoy = join(cwd, path);
+    mkdirSync(dirname(draft), { recursive: true });
+    mkdirSync(dirname(decoy), { recursive: true });
+    writeFileSync(draft, timestampBody({ fingerprint: "abc" }));
+    writeFileSync(decoy, "not a scope");
+    const res = runVerbFrom(cwd, proj, "--compare", path, "--json");
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(res.stdout)).toMatchObject({ verdict: "COVERS", draft_removed: true });
+    expect(existsSync(draft)).toBe(false);
+    expect(readFileSync(decoy, "utf-8")).toBe("not a scope");
+  });
+
   test("a compared scope draft in the active record is removed; any other file is only read", () => {
     const proj = freshProject();
     seedStore(proj, timestampBody({ fingerprint: "abc" }));
@@ -865,6 +888,26 @@ describe("t248 codekb-scope-diff verb: check mode", () => {
     expect(parsed.verdict).toBe("INVALID");
     expect(parsed.reason).toBe("malformed");
     expect(runVerb(proj, "--check", staged).stdout).toContain("INVALID (malformed): kind: full requires repository-root coverage");
+  });
+
+  test("project-relative check from a nested cwd ignores a same-named local file", () => {
+    const proj = freshProject();
+    const cwd = join(proj, "target");
+    mkdirSync(cwd);
+    writeFileSync(join(proj, "timestamp.md"), timestampBody({ fingerprint: "unknown" }));
+    writeFileSync(join(cwd, "timestamp.md"), "not a scope");
+    const res = runVerbFrom(cwd, proj, "--check", "timestamp.md", "--json");
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(res.stdout)).toMatchObject({ verdict: "VALID", fingerprint: "unknown" });
+    writeFileSync(join(cwd, "only-local.md"), timestampBody({}));
+    for (const flag of ["--check", "--compare"]) {
+      const missing = runVerbFrom(cwd, proj, flag, "only-local.md");
+      expect(missing.status).not.toBe(0);
+      expect(JSON.parse(missing.stderr).error).toContain(join(proj, "only-local.md"));
+      const omitted = runVerbFrom(cwd, proj, flag);
+      expect(omitted.status).not.toBe(0);
+      expect(JSON.parse(omitted.stderr).error).toContain("(missing path)");
+    }
   });
 
   test("outside git the fingerprint is unknown; a missing file is a usage error", () => {
