@@ -34,6 +34,7 @@ import {
   approvalDispositionField,
   findingNeverShown,
   LaterStageFindingRejection,
+  type NamedFindings,
   rejectedFindingDispositionField,
   REVIEW_FINDING_DISPOSITIONS_FIELD,
   teamUnitGateStages,
@@ -8269,7 +8270,8 @@ function approvesTogetherFlag(args: string[], content: string, slug: string): st
 }
 
 // approve <slug> [--user-input <the choice as read>] [--message <id>]
-//   [--fix-finding <review-artifact>#R-NN]...
+//   [--fix-finding <review-artifact>#R-NN]... [--accept-finding <review-artifact>#R-NN]...
+//   [--reject-finding <review-artifact>#R-NN=<human reason>]... [--reopen-finding <review-artifact>#R-NN=<human reason>]...
 // Transition: [?] → [x] AND auto-advance to the next in-scope stage (or
 // complete the workflow if this was the final stage). Human judgment ends
 // at the gate response; everything after is deterministic bookkeeping, so
@@ -8460,11 +8462,12 @@ function handleApprove(args: string[]): void {
   if (args.length < 1) {
     error(
       "Usage: aidlc-state.ts approve <slug> [--user-input <text>] [--message <id>] " +
-        "[--fix-finding <review-artifact>#R-NN]...",
+        "[--fix-finding <review-artifact>#R-NN]... [--accept-finding <review-artifact>#R-NN]... " +
+        "[--reject-finding <review-artifact>#R-NN=<human reason>]... [--reopen-finding <review-artifact>#R-NN=<human reason>]...",
     );
   }
   const slug = args[0];
-  const { userInput, message, fixFindings } = parseApproveFlags(args.slice(1));
+  const { userInput, message, named } = parseApproveFlags(args.slice(1));
 
   const pd = resolveProjectDir(projectDir);
   const preflightContent = readStateFile(pd);
@@ -8566,7 +8569,7 @@ function handleApprove(args: string[]): void {
       teamGate.stages,
       teamGate.unit,
       "person",
-      fixFindings,
+      named,
     );
     const status = unitGateStatus(
       pd,
@@ -8742,7 +8745,7 @@ function handleApprove(args: string[]): void {
     stage,
     undefined,
     autonomousDecision ? "nobody" : "person",
-    fixFindings,
+    named,
   );
 
   // Scope is required for next-stage derivation. Validate it before persisting
@@ -8911,13 +8914,18 @@ function getFlagValues(args: string[], flag: string): string[] {
   return values;
 }
 
-// Flag parser for approve: --user-input and --message (values), and each
-// --fix-finding (an open finding the person asked to have fixed).
-function parseApproveFlags(args: string[]): { userInput?: string; message?: string; fixFindings: string[] } {
+// Flag parser for approve: --user-input and --message (values), and the
+// findings the person named as they approved, one flag per finding.
+function parseApproveFlags(args: string[]): { userInput?: string; message?: string; named: NamedFindings } {
   return {
     userInput: getFlagValue(args, "--user-input"),
     message: getFlagValue(args, "--message"),
-    fixFindings: getFlagValues(args, "--fix-finding"),
+    named: {
+      fix: getFlagValues(args, "--fix-finding"),
+      accept: getFlagValues(args, "--accept-finding"),
+      reject: getFlagValues(args, "--reject-finding"),
+      reopen: getFlagValues(args, "--reopen-finding"),
+    },
   };
 }
 

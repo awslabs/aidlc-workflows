@@ -1368,7 +1368,7 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
         "functional-design",
         "alpha",
       ).values(),
-    ]).toMatchObject([{ status: "Accepted risk" }]);
+    ]).toMatchObject([{ status: "Left open" }]);
 
     const rejected = seedProject({ ownership: "team" }, ["alpha"]);
     const rejectedDirective = runNext(rejected);

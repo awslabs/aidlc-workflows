@@ -157,9 +157,9 @@ builds the line loads only for such a box (`gateBoxAsked` in
 In Claude Code's interactive CLI (`CLAUDE_CODE_ENTRYPOINT` is `cli`, not unattended), the
 step that shows a stage's approval gate hands the agent none of the gate's own
 lines for the person (the state tool's notices for the gate, the no-git line,
-what Approve accepts): they are kept for the chat, and the same row puts them
-under the agent's question (after the line of what the stage produced) when the
-box asks this work's open gate, each after a blank line, word for word. A review check offer and a line kept from elsewhere
+what a plain Approve leaves open): they are kept for the chat, and the same row
+puts them under the agent's question (after the line of what the stage produced)
+when the box asks this work's open gate, each after a blank line, word for word. A review check offer and a line kept from elsewhere
 stay on the step for the agent to say. When the step is written the agent's
 question does not exist yet, so the lines kept are the whole ones that fit in
 2,000 characters beside a 500-character room for it (`gateLinesThatFit`); the

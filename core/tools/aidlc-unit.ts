@@ -329,7 +329,7 @@ import {
 import { beforePerUnitBlock, frameworkMemorySeedDir, memoryDirFor } from "./aidlc-graph.ts";
 import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
 import { withWorkPinned } from "./aidlc-locks.ts";
-import { approvalDecidesOpenFindings, approvalOpenFindings } from "./aidlc-review-brief.ts";
+import { approvalCoversOpenFindings, approvalOpenFindings } from "./aidlc-review-brief.ts";
 import {
   aidlcDispatcherInvocation,
   aidlcEngineCommand,
@@ -2477,7 +2477,7 @@ function candidateReviewCoverage(
     artifactPrefix,
     expectedFingerprint,
     completionRecord,
-    approvalAccepts: (block) => approvalDecidesOpenFindings(block, artifactPrefix),
+    approvalAccepts: (block) => approvalCoversOpenFindings(block, artifactPrefix),
   });
   return covered && {
     coverage: covered.coverage,

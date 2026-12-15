@@ -613,9 +613,10 @@ The two wording points (R-01, R-02) are things I added that you didn't confirm, 
 to remove. R-03 is your call: one success measure is enough, or you may want to add one for stock
 accuracy. After you approve, the next step is Feasibility & Constraints.
 
-Approve accepts the open review findings R-01 (...), R-02 (...) and R-03 (The table carries a
-single, binary success metric ("at least one real...) as risk; you can also approve and ask for
-one to be fixed, or reject one as not applying, saying why.
+The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
+binary success metric ("at least one real...). If you just approve, I'll move on and leave them
+as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
+I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -626,7 +627,7 @@ one to be fixed, or reject one as not applying, saying why.
 ```
 
 The documents are in the folder it names; open them before you decide.
-**Approve** moves on and accepts the open findings; **Request Changes** sends
+**Approve** moves on and the open points stay open; **Request Changes** sends
 the stage back to address them (say what to change, or that you want the
 follow-up question). This run approved:
 
