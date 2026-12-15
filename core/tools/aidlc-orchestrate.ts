@@ -10,7 +10,8 @@
 // (JSON) to stdout. Workflow routing through `next` is read-only for every
 // legacy/solo workflow. Explicit `next config set|get|list` requests execute
 // their terminal config command before returning its output, and a `--stage` or
-// `--phase` jump over running work is made before routing on from it. Exact
+// `--phase` jump over running work, or the move back to a stage on the plan the
+// work passed and has not run, is made before routing on from it. Exact
 // team ownership is the narrow exception: before routing it delegates a
 // guarded `refresh-unit-progress` projection to aidlc-state.ts so the derived
 // grid and aggregate Construction checkboxes cannot drift from audit receipts.
@@ -29,7 +30,8 @@
 //            position, refresh only the exact-team derived projection, and emit
 //            one directive. Ordinary routing is otherwise read-only; `--single`
 //            records its isolated audit start before dispatch, and a jump the
-//            person asked for runs `aidlc-jump.ts execute` first. LIVE.
+//            person asked for, or the move back to a stage the work owes, runs
+//            `aidlc-jump.ts execute` first. LIVE.
 //   report — commit a transition after the conductor acted on a directive.
 //            LIVE. A stage-aware dispatcher: it shells out to aidlc-state.ts
 //            transitions so the next `next` reads fresh state. Explicit
@@ -62,8 +64,9 @@
 // the tool the rest of the framework asserts on. The one read-only invariant
 // workflow routing keeps: it never spawns a subcommand that MUTATES. Explicit
 // typed config requests are terminal commands, not workflow routing, and the
-// jump the person asked for (`execute`) runs before routing starts again from
-// the state it wrote. The jump's resolve and env-scope (resolve-env-scope)
+// jump the person asked for (`execute`), like the move back to a stage the work
+// owes (owedJumpBack), runs before routing starts again from the state it
+// wrote. The jump's resolve and env-scope (resolve-env-scope)
 // subcommands are pure reads; the
 // init guard is spawned ONLY on the already-state-exists path, where the tool
 // dies at its guard before any scaffold write.
@@ -962,7 +965,7 @@ import {
 } from "./aidlc-state-upgrade.ts";
 import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operation.ts";
 import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
-import { isHookPreDispatch, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
+import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
 import {
   askedQuestionFields,
   engineAskQuestionId,
@@ -14651,9 +14654,10 @@ let settledGates = 0;
 // (prepareEmission). A run-stage delivered in parts carries them on its
 // steering payload, and `continue` restores them here (handleContinue).
 let settledNotices: string[] = [];
-// The jump this `next` made itself for the person's `--stage` or `--phase`
-// (emitJumpDirective): one at most, and the state digests it moved between,
-// which the step's publication binds a tracked Copilot claim over.
+// The jump this `next` made itself (jumpMadeInNext), for the person's `--stage`
+// or `--phase` (emitJumpDirective) or back to a stage the work owes (routeNext):
+// one at most, and the state digests it moved between, which the step's
+// publication binds a tracked Copilot claim over.
 let jumpsMade = 0;
 let ownJumpMove: { from: string; to: string } | null = null;
 // The routing question open when the agent ran `next` with only the person's
@@ -15359,7 +15363,8 @@ function resumeWithWords(flags: ParsedFlags, args: string[]): string[] | null {
 // `--single` adds only its synthetic audit start and cannot move the main
 // workflow pointer. Typed config commands execute their requested operation,
 // and so does a `--stage` or `--phase` jump over running work (once, outside
-// Code Generation); observers only describe that command and never execute it.
+// Code Generation) and the move back to a stage the work owes (once, at Code
+// Generation too); observers only describe that command and never execute it.
 function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   activeStageValidityAdvisory = undefined;
   activeRedefinedStages = null;
@@ -18096,11 +18101,36 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       return;
     }
   }
-  // Reverse Engineering went back on the plan behind the cursor (the person
-  // said this is existing code): run it now with a redo jump, which leaves the
-  // finished stages alone; once it is approved the walk returns here. The
-  // plan-approval guard reads the same move (owedJumpBack).
+  // A stage on the plan the work passed and has not run (owedJumpBack): Reverse
+  // Engineering went back on the plan behind the cursor (the person said this is
+  // existing code), or a stage was added after the work had just passed over it
+  // (their add, or an update's to an older record). The move back is
+  // mechanical, so this `next` makes it, at Code Generation too, where the
+  // plan-approval guard lets exactly this move through, and routes on as the
+  // bare `next` after it, so the stage's own step comes from this call. The
+  // jump's line rides that step: a step the agent leaves for a skip asked with
+  // the yes takes it along. Kiro CLI's prompt hook may never hand that step, so
+  // there it is kept for the chat.
   const owed = owedJumpBack(stateContent, pd);
+  if (owed !== null && !isReadOnlyEngineProbe() && jumpsMade === 0) {
+    const refused = jumpMadeInNext(
+      pd,
+      loadStateFileIfPresent(pd) ?? stateContent,
+      ["execute", "--target", owed.target, "--direction", owed.direction, "--scope", scope],
+      isHookPreDispatch() ? {} : { [JUMP_LINE_TO_CALLER_ENV]: "1" },
+    );
+    if (refused !== null) {
+      emit(refused);
+      return;
+    }
+    routingArgs = [];
+    routeNext([], projectDir);
+    return;
+  }
+  // A probe, which never moves the work, and a `next` that already made a jump
+  // name the move for the agent to run. Reverse Engineering runs with a redo,
+  // which leaves the finished stages alone; once it is approved the walk
+  // returns here.
   if (owed?.direction === "redo") {
     emit(printDirective(
       `Reverse Engineering is on the plan and has not run. Run \`${aidlcToolInvocation("jump")} execute --target reverse-engineering --direction redo --scope ${scopeArg(scope)}\` ` +
@@ -24649,6 +24679,33 @@ function jumpNotice(stdout: string): string | null {
   }
 }
 
+// A jump this `next` makes itself, with the `execute` arguments its print would
+// name, made on `before` (the state as the jump finds it): one a command, the
+// state move it made kept for the step's publication, and the lines the step it
+// lands on says with it, a kept request it carries out first, then the jump's
+// own line. That step may come in parts, and `continue` rebuilds it with this
+// `next`'s settled lines, never its narration. The error step when the jump
+// refused it.
+function jumpMadeInNext(
+  projectDir: string,
+  before: string,
+  args: readonly string[],
+  env: Record<string, string> = {},
+): ReturnType<typeof errorDirective> | null {
+  const jumped = runTool("aidlc-jump.ts", [...args, "--project-dir", projectDir], engineChildEnv(env));
+  if (!jumped.ok) return errorDirective(toolErrorMessage(jumped));
+  jumpsMade++;
+  if (activeKeptRequestLine !== null) {
+    settledNotices.push(activeKeptRequestLine);
+    activeKeptRequestLine = null;
+  }
+  const notice = jumpNotice(jumped.stdout);
+  if (notice) settledNotices.push(notice);
+  const after = loadStateFileIfPresent(projectDir);
+  if (after !== null) ownJumpMove = { from: stateDigest(before), to: stateDigest(after) };
+  return null;
+}
+
 // Returns "route" without emitting when the target is the step a solo
 // unit-major walk is already on; the caller then routes like a plain `next`.
 // Returns "jumped" without emitting once it made the jump itself; the caller
@@ -24741,28 +24798,16 @@ function emitJumpDirective(
     // on from the state it wrote, so their first step comes back from this
     // call. Its own line rides that step.
     if (!unitMajor?.before && !unitMajor?.flags && !unitMajor?.said && jumpRunsInNext(projectDir, unitMajorState)) {
-      const jumped = runTool("aidlc-jump.ts", [
-        "execute", "--target", targetSlug, "--direction", direction, "--scope", scope, "--project-dir", projectDir,
+      const refused = jumpMadeInNext(projectDir, unitMajorState, [
+        "execute", "--target", targetSlug, "--direction", direction, "--scope", scope,
       ]);
-      if (!jumped.ok) {
-        emit(errorDirective(toolErrorMessage(jumped)));
+      if (refused !== null) {
+        emit(refused);
         return;
       }
-      jumpsMade++;
-      // A kept request this jump carries out says so with the step, before the
-      // jump's own line: the step it lands on may come in parts, and `continue`
-      // rebuilds it with this `next`'s settled lines, never its narration.
-      if (activeKeptRequestLine !== null) {
-        settledNotices.push(activeKeptRequestLine);
-        activeKeptRequestLine = null;
-      }
-      const notice = jumpNotice(jumped.stdout);
-      if (notice) settledNotices.push(notice);
       const claimsLine = claimsOpenAtPlanChange(projectDir, unitMajorState, targetSlug);
       if (claimsLine) settledNotices.push(claimsLine);
       if (everyUnitSaid) settledNotices.push(everyUnitSaid);
-      const after = loadStateFileIfPresent(projectDir);
-      if (after !== null) ownJumpMove = { from: stateDigest(unitMajorState), to: stateDigest(after) };
       return "jumped";
     }
     // Everywhere else the jump is named (print) for the conductor to run with

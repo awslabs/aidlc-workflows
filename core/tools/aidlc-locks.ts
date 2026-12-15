@@ -324,6 +324,12 @@ export const ROUTE_CHECK_ENV = "AIDLC_ROUTE_CHECK";
 // yet heard.
 export const HOOK_PRE_DISPATCH_ENV = "AIDLC_HOOK_PRE_DISPATCH";
 
+// The env marker on a jump `next` runs and whose landing step it hands itself
+// (the move back to a stage the work owes): the jump prints its line for that
+// step instead of keeping it for the chat, so a step the agent leaves (a skip
+// asked for with the yes) takes the line with it.
+export const JUMP_LINE_TO_CALLER_ENV = "AIDLC_JUMP_LINE_TO_CALLER";
+
 // --- Engine observer mode -----------------------------------------------------
 //
 // An OBSERVER is an engine invocation whose whole purpose is to LEARN the

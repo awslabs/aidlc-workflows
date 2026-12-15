@@ -3,17 +3,17 @@
 // "Approve, and add <Stage> next" when the agent records the approval first: the approval moves the work past the
 // stage the plan skips and starts the next one, so the add then names a stage behind the cursor. While nothing after
 // it has started (the stage the work just entered has nothing in the record), recompose takes the add, the plan-change
-// step carries on, `next` goes back to the stage with the backward jump (which says nothing: the person never stood at
-// the stage the approval had just entered) and the stage runs, leaving the state the add-first order leaves
+// step carries on, `next` goes back to the stage itself with the backward jump (which says nothing: the person never
+// stood at the stage the approval had just entered) and the stage runs, leaving the state the add-first order leaves
 // (t-approve-and-add-walk). The Code Generation plan-approval guard lets that one jump through (it is the person's
 // add carried out, and nothing is built yet); any other jump, and the code, still wait for them. The rule's own words
 // cover the add typed in the next message, after a jump, or at a workflow's start, while nothing after it has
 // started. The jump's notice is also left out when the person themselves asks to go back to the added stage before
 // `next` ran the route: it would name a place they never were. Once anything after the stage has started, a stage
 // behind the cursor stays refused as before, and a scope change's stages behind the cursor stay as the scope change
-// leaves them. The same door, read from the same check as `next` (owedJumpBack), lets through the redo `next` names
-// to run Reverse Engineering the person left out at the plan pick and put back while Requirements Analysis ran, and
-// nothing wider.
+// leaves them. The same door, read from the same check as `next` (owedJumpBack), lets through the redo that runs
+// Reverse Engineering the person left out at the plan pick and put back while Requirements Analysis ran, which `next`
+// makes itself there too, and nothing wider.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -32,6 +32,7 @@ import {
   recordDir,
   setGuardPolicyLine,
   stateFilePath,
+  STOP_HOOK_PROBE_ENV,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { env, exec, next, projectAt, say, templateProjects, type Exec } from "../harness/aidlc-answers-corpus.ts";
 
@@ -39,7 +40,6 @@ setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
 const UTILITY = join(AIDLC_SRC, "tools", "aidlc-utility.ts");
-const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
 const POLICIES = ["off", "relaxed", "strict"] as const;
 type Policy = (typeof POLICIES)[number];
@@ -149,25 +149,25 @@ async function approveThenAdd(proj: string, gate: string, added: string): Promis
   return message;
 }
 
-// `next` names the backward jump to the added stage; the jump runs and keeps no line for the person; the stage starts.
+// `next` goes back to the added stage itself with the backward jump, which keeps no line for the person, and the
+// stage starts in that same call. A probe never moves the work: it names that jump, and the guards let the agent run
+// it as named (the Code Generation one arms on the stage the approval entered), as a step from before would.
 async function routedBack(proj: string, added: string, scope = "bugfix"): Promise<void> {
-  const route = await next(proj, []);
-  expect(route.status, route.out).toBe(0);
-  expect(route.directive?.kind, route.out).toBe("print");
-  expect(String(route.directive?.message), route.out).toContain(`execute --target ${added} --direction backward --scope ${scope}`);
-  // The guards let the agent run the step as named (the Code Generation one arms on the stage the approval entered).
-  const named = /`([^`]*aidlc-jump\.ts execute[^`]*)`/.exec(String(route.directive?.message))?.[1] ?? "";
+  const probe = await next(proj, [], { env: { [STOP_HOOK_PROBE_ENV]: "1" } });
+  expect(probe.directive?.kind, probe.out).toBe("print");
+  const named = /`([^`]*aidlc-jump\.ts execute[^`]*)`/.exec(String(probe.directive?.message))?.[1] ?? "";
+  expect(named, probe.out).toEndWith(`execute --target ${added} --direction backward --scope ${scope}`);
   const guard = guardAllows(proj, named);
   expect(guard.allowed, guard.said).toBe(true);
-  const jumped = await tool(proj, JUMP, ["execute", "--target", added, "--direction", "backward", "--scope", scope]);
-  expect(jumped.status, jumped.stdout + jumped.stderr).toBe(0);
-  expect(lastJson(jumped.stdout).notice, jumped.stdout).toBeUndefined();
+  const rows = events(proj).length;
   const started = await next(proj, []);
   expect(started.status, started.out).toBe(0);
   expect(started.directive?.kind, started.out).toBe("run-stage");
   expect(started.directive?.stage, started.out).toBe(added);
   expect(started.out).not.toContain("Moved back to");
   expect(current(proj)).toBe(added);
+  expect(events(proj).slice(rows).filter((row) => row.event === "STAGE_JUMPED")
+    .map((row) => [auditBlockField(row.block, "Direction"), auditBlockField(row.block, "Target")])).toEqual([["BACKWARD", added]]);
   expect(events(proj).filter((row) => row.event === "PLAN_APPROVAL_BLOCKED")).toEqual([]);
 }
 
@@ -250,7 +250,8 @@ describe("t-approve-then-add-next: the approval recorded first, the add of the s
     const other = { session: "01995000-7a11-7000-8000-00000000d0c2" };
     expect((await say(proj, "/aidlc", "claude", other)).status).toBe(0);
     const route = await next(proj, [], other);
-    expect(String(route.directive?.message), route.out).toContain("execute --target user-stories --direction backward");
+    expect(route.directive?.kind, route.out).toBe("run-stage");
+    expect(route.directive?.stage, route.out).toBe("user-stories");
   });
 
   test("after a jump past Requirements Analysis, the add of User Stories lands; one with a skipped row after it does not", async () => {
@@ -373,7 +374,8 @@ describe("t-approve-then-add-next: the approval recorded first, the add of the s
     expect(state(proj)).toMatch(/^- \[ \] reverse-engineering \u2014 EXECUTE/m);
     await approve(proj, "requirements-analysis");
     expect(current(proj)).toBe("code-generation");
-    const route = await next(proj, []);
+    // A probe names the redo that runs it now; the guard's door is that one command.
+    const route = await next(proj, [], { env: { [STOP_HOOK_PROBE_ENV]: "1" } });
     expect(route.directive?.kind, route.out).toBe("print");
     const named = /`([^`]*aidlc-jump\.ts execute[^`]*)`/.exec(String(route.directive?.message))?.[1] ?? "";
     expect(named, route.out).toEndWith("execute --target reverse-engineering --direction redo --scope bugfix");
@@ -390,8 +392,7 @@ describe("t-approve-then-add-next: the approval recorded first, the add of the s
     const guard = guardAllows(proj, named);
     expect(guard.allowed, guard.said).toBe(true);
     expect(events(proj).filter((row) => row.event === "PLAN_APPROVAL_BLOCKED").length).toBe(blocked);
-    const jumped = await tool(proj, JUMP, ["execute", "--target", "reverse-engineering", "--direction", "redo", "--scope", "bugfix"]);
-    expect(jumped.status, jumped.stdout + jumped.stderr).toBe(0);
+    // `next` makes that redo itself at Code Generation and hands Reverse Engineering.
     const run = await next(proj, []);
     expect(run.directive?.kind, run.out).toBe("run-stage");
     expect(run.directive?.stage, run.out).toBe("reverse-engineering");
