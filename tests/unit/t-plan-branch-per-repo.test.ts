@@ -16,7 +16,7 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { engineAskMark } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
@@ -151,6 +151,23 @@ describe("the share names each repo's branch and the plan carries it", () => {
     git(home.dir, ["push", "-q", "origin", "main"]);
     const plan = sharePlan(home);
     expect(planRepos(Object.values(plan.hosts)[0], plan.id8)).toMatchObject({ checkout: "develop", billing: "main" });
+    // Naming the workspace's own repository writes a line of its own; the plain line, which says where AI-DLC's
+    // records and the plan go, stays as it is.
+    git(home.dir, ["push", "-q", "origin", "main:release"]);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    expect(run(STATE, ["practices-branch", "--file", "team.md", "--repo", "checkout", "--branch", "release"], home.dir).status).toBe(0);
+    const team = readFileSync(join(home.dir, "aidlc", "spaces", "default", "memory", "team.md"), "utf-8");
+    expect(team).toContain("- **Integration branch**: develop\n");
+    expect(team).toContain("- **Integration branch (checkout)**: release\n");
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    expect(planRepos(Object.values(plan.hosts)[0], plan.id8)).toMatchObject({ checkout: "release", billing: "main" });
+  });
+
+  test("a repo the lead has no copy of, that the work names no branch for, is said as its default branch", () => {
+    const { home } = leadsHome(["- **Integration branch**: main"]);
+    renameSync(join(home.dir, "billing"), join(tempDir("billing-aside"), "billing"));
+    expect(unitTool.shareBranchLines(home.dir)[0]).toBe("Work on the Units starts from the main branch in checkout-api and the " +
+      "default branch in billing, and is merged back into the same branch; tell me if one of them should be a different branch.");
   });
 });
 
@@ -200,6 +217,15 @@ describe("the lead names a repo's branch in their own words", () => {
     expect(team.match(/Integration branch \(billing\)/g)).toHaveLength(1);
     expect(team).toContain("- **Integration branch (billing)**: release\r\n");
     expect(team.replace(/\r\n/g, "")).not.toContain("\n");
+  });
+
+  test("a line whose value a person wrapped onto the next line is replaced whole", () => {
+    const { home } = leadsHome(["- **Integration branch**: main", "- **Integration branch (billing)**: develop", "  for now"]);
+    const wrote = run(STATE, ["practices-branch", "--file", "team.md", "--repo", "billing", "--branch", "release"], home.dir);
+    expect(wrote.status, wrote.out).toBe(0);
+    const team = readFileSync(join(home.dir, "aidlc", "spaces", "default", "memory", "team.md"), "utf-8");
+    expect(team).toContain("- **Integration branch (billing)**: release\n");
+    expect(team).not.toContain("for now");
   });
 
   test("the line goes where a narrower layer already names that repo, and the wrong forms are the agent's to fix", () => {
@@ -301,6 +327,26 @@ describe("code the lead has in a repo that is not in its branch yet", () => {
     const asked = next(home.dir);
     expect(String(asked.question), JSON.stringify(asked).slice(0, 600)).toContain(BRANCHES_SAID);
     expect(String(asked.question)).not.toContain("commits you have here");
+  });
+
+  test("changes the lead has not committed in a repo are said alone, and beside a commit in the same sentence", () => {
+    const alone = leadsHome(TEAM_LINES).home;
+    refundsManifest(alone);
+    git(join(alone.dir, "billing"), ["switch", "-q", "develop"]);
+    writeFileSync(join(alone.dir, "billing", "README.md"), "# billing, changed here\n");
+    expect(String(next(alone.dir).question)).toContain("In billing, your changes to 1 file (changed: README.md) aren't committed yet, " +
+      "so anyone who takes a Unit there starts without them.");
+    const both = leadsHome(TEAM_LINES).home;
+    const billing = join(both.dir, "billing");
+    git(billing, ["switch", "-q", "develop"]);
+    mkdirSync(join(billing, "lib"), { recursive: true });
+    writeFileSync(join(billing, "lib", "refund.ts"), "export const refund = 1;\n");
+    git(billing, ["add", "-A"]);
+    git(billing, ["commit", "-q", "-m", "refund"]);
+    writeFileSync(join(billing, "README.md"), "# billing, changed here\n");
+    refundsManifest(both);
+    expect(String(next(both.dir).question)).toContain("In billing, 1 commit you have here and your changes to 1 file (changed: " +
+      "README.md) aren't in the develop branch your teammates start from yet, so anyone who takes a Unit there starts without them.");
   });
 
   test("the lead's commits squashed into the team's branch on its host say nothing, though the copy keeps its own commits", () => {
@@ -567,12 +613,33 @@ describe("the share-again question when a repo's branch changes after the share"
   test("asked once with the change, and the share again writes the new branch", () => {
     const { home } = leadsHome(["- **Integration branch**: main"]);
     const plan = sharePlan(home);
-    expect(run(STATE, ["practices-branch", "--file", "team.md", "--repo", "billing", "--branch", "develop"], home.dir).status).toBe(0);
+    const noted = run(STATE, ["practices-branch", "--file", "team.md", "--repo", "billing", "--branch", "develop"], home.dir);
+    expect(noted.status, noted.out).toBe(0);
+    expect(String(noted.json?.line)).toStartWith("Noted: once you share the plan again, work on the Units in billing starts from the " +
+      "develop branch and is merged back into it.");
     const asked = next(home.dir);
     expect(String(asked.question), JSON.stringify(asked).slice(0, 600)).toContain(BRANCH_CHANGE_ASKED);
     expect(String(asked.question)).not.toContain(STARTED);
+    // Not taken up: the next step does not ask it again.
+    expect(String(next(home.dir).question ?? "")).not.toContain(BRANCH_CHANGE_ASKED);
     expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
     expect(planRepos(Object.values(plan.hosts)[0], plan.id8).billing).toBe("develop");
+  });
+
+  test("two repos changed at once: one question names both, and the share again writes both", () => {
+    const { hosts, home } = leadsHome(["- **Integration branch**: main"]);
+    branchOn(hosts["checkout-api"], "release");
+    git(join(home.dir, "checkout-api"), ["fetch", "-q", "origin"]);
+    const plan = sharePlan(home);
+    for (const [repo, branch] of [["billing", "develop"], ["checkout-api", "release"]]) {
+      expect(run(STATE, ["practices-branch", "--file", "team.md", "--repo", repo, "--branch", branch], home.dir).status).toBe(0);
+    }
+    const asked = String(next(home.dir).question);
+    expect(asked).toStartWith("The plan in checkout-api still says work starts from the main branch in ");
+    for (const part of ["develop in billing", "release in checkout-api", "Do you want me to share the plan again, so everyone who takes a " +
+      "Unit there from now on starts from the new branches? Nothing is added to a branch or to your files."]) expect(asked).toContain(part);
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    expect(planRepos(Object.values(plan.hosts)[0], plan.id8)).toMatchObject({ "checkout-api": "release", billing: "develop" });
   });
 
   test("with a Unit in that repo already taken, it says where that Unit stands", () => {
