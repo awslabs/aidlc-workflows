@@ -19752,15 +19752,17 @@ function unitFirstStageAttempt(projectDir: string, slug: string, unit: string, s
 // files it names present, and its Step 5 source manifest reads as the review
 // command will read it, so the step it names can run. `issuing` reads the
 // build as the Unit's run-stage this `next` issues, whatever step is on record
-// now (a question there names no build).
+// now (a question there names no build). `ticksOnly` takes the ticked steps
+// without the files they name: a revision's step may name a file it removed.
 function unitWorkIsThisAttempts(
-  projectDir: string, slug: string, unit: string, stateContent: string, issuing = false,
+  projectDir: string, slug: string, unit: string, stateContent: string,
+  options: { issuing?: boolean; ticksOnly?: boolean } = {},
 ): boolean {
   if (unitFirstStageAttempt(projectDir, slug, unit, stateContent)) return true;
   if (slug !== "code-generation") return false;
-  const built = codeGenerationResume(projectDir, { unit }, issuing ? { issued: { kind: "run-stage", unit } } : {});
-  return built !== null && built.from === "ticks" && built.next === null && built.missing.length === 0 &&
-    readUnitSourceManifest(projectDir, slug, unit).ok;
+  const built = codeGenerationResume(projectDir, { unit }, options.issuing ? { issued: { kind: "run-stage", unit } } : {});
+  return built !== null && built.from === "ticks" && built.next === null &&
+    (options.ticksOnly === true || built.missing.length === 0) && readUnitSourceManifest(projectDir, slug, unit).ok;
 }
 
 // `next` for a Unit that owes only its completion receipt: that step, then
@@ -21557,9 +21559,11 @@ function teamWalkHeldUnits(projectDir: string): ReadonlySet<string> | null {
 // is skipped or complete in this attempt, this attempt's build reads as done
 // (unitWorkIsThisAttempts), or its review is final and the plan no longer
 // waits. With reviews off a plan that no longer waits says nothing of the
-// build, so only the build's own evidence or the Unit's record settles it.
-// Otherwise it is owed while the reviewer's repairs are, the lead's own work by
-// nextReviewStepFor. The walk keeps the gate as its step for every other reader.
+// build, so only the build's own evidence or the Unit's record settles it, and
+// that evidence is its ticked steps, not the files they name: a file a step
+// names may be one the revision removed. Otherwise it is owed while the
+// reviewer's repairs are, the lead's own work by nextReviewStepFor. The walk
+// keeps the gate as its step for every other reader.
 function teamUnitBuildOwed(
   projectDir: string,
   node: GraphStage,
@@ -21575,7 +21579,8 @@ function teamUnitBuildOwed(
   if (unitGateStatus(projectDir, node.slug, unit, gate, auditRows) === "revising") {
     const targets = codeGenerationReportTargets(projectDir, node, scope, stateContent, unit);
     if (
-      targets.length > 0 && !unitWorkIsThisAttempts(projectDir, node.slug, unit, stateContent, true) &&
+      targets.length > 0 &&
+      !unitWorkIsThisAttempts(projectDir, node.slug, unit, stateContent, { issuing: true, ticksOnly: review === null }) &&
       !(review?.unitVerdicts.has(unit) &&
         codeGenerationCompletionPlanWaits(projectDir, stateContent, targets) === false)
     ) return true;

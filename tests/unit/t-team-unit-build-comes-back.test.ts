@@ -287,7 +287,9 @@ function designSettled(p: Project, unit: string, rhythm?: "unit-end"): void {
 }
 
 // Team work at its first Unit's Code Generation, the lead's own checkout.
-function teamAtCodeGeneration(options: { rhythm?: "unit-end"; copilot?: boolean } = {}): Project & { unit: string } {
+function teamAtCodeGeneration(
+  options: { rhythm?: "unit-end"; copilot?: boolean; policyOff?: boolean } = {},
+): Project & { unit: string } {
   const proj = createTestProject();
   projects.push(proj);
   seedAidlcMemory(proj);
@@ -297,7 +299,11 @@ function teamAtCodeGeneration(options: { rhythm?: "unit-end"; copilot?: boolean 
     cpSync(join(tree, ".aidlc"), join(proj, ".aidlc"), { recursive: true });
     cpSync(join(tree, "aidlc"), join(proj, "aidlc"), { recursive: true, force: false });
   }
-  writeFileSync(seededStateFile(proj), stateText(options.rhythm));
+  // The Guard Policy the feature scope ships, as a new piece of work records it.
+  const state = stateText(options.rhythm);
+  writeFileSync(seededStateFile(proj), options.policyOff
+    ? state.replace("- **Revision Count**: 0\n", "- **Revision Count**: 0\n- **Guard Policy**: off (from scope feature)\n")
+    : state);
   seedBoltDag(proj, ["orders", "refunds"]);
   const chat = copilot ? COPILOT_CHAT : CHAT;
   const p: Project = {
@@ -503,6 +509,57 @@ describe("a team Unit's approved build comes back for the person's Request Chang
     expect(String(revised.message ?? ""), JSON.stringify(revised)).toContain("--result revised");
     expect(String(report(p, ["--result", "revised"]).message ?? "")).not.toContain("not approved yet");
     expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true, unit_gate: "per-stage" });
+  });
+
+  // The feature scope's own Guard Policy (off): the person's approval carries
+  // over their Request Changes once the plan is revised, so the revised plan is
+  // not asked again; the revision then goes on to the gate as on strict.
+  function revisedUnderScopePolicy(p: Project & { unit: string }, step2: string, reviewed = false): void {
+    approvedBuild(p);
+    built(p);
+    if (reviewed) review(p, "code-generation", p.unit, 1, "READY");
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true, unit_gate: "per-stage" });
+    report(p, ["--result", "awaiting-approval"]);
+    says(p, "Request Changes: make the slug lower-case");
+    report(p, ["--result", "rejected", "--user-input", "Request Changes", "--reason", "make the slug lower-case"]);
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, plan_approval: { status: "revise" } });
+    plan(p, step2);
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, plan_approval: { status: "approved" } });
+    expect(edit(p)).toBe(0);
+    built(p, "export const slugify = (s: string) => s.toLowerCase();\n");
+  }
+
+  function reviewsOff(p: Project & { unit: string }): void {
+    writeFileSync(seededStateFile(p.proj), readFileSync(seededStateFile(p.proj), "utf-8")
+      .replace("- **Test Strategy**: Standard\n", "- **Test Strategy**: Standard\n- **Review Override**: none\n"));
+  }
+
+  function gateAgain(p: Project & { unit: string }): void {
+    const revised = step(p);
+    expect(String(revised.message ?? ""), JSON.stringify(revised)).toContain("--result revised");
+    expect(String(report(p, ["--result", "revised"]).message ?? "")).not.toContain("not approved yet");
+    expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true, unit_gate: "per-stage" });
+  }
+
+  test("on the feature scope's own Guard Policy, with reviews off, the built revision reaches the gate again", () => {
+    const p = teamAtCodeGeneration({ policyOff: true });
+    reviewsOff(p);
+    revisedUnderScopePolicy(p, "- [ ] Step 2: lower-case the slug\n");
+    gateAgain(p);
+  });
+
+  test("on the feature scope's own Guard Policy, with reviews on, the reviewed revision reaches the gate again", () => {
+    const p = teamAtCodeGeneration({ policyOff: true });
+    revisedUnderScopePolicy(p, "- [ ] Step 2: lower-case the slug\n", true);
+    repairsReviewed(p, 1);
+    gateAgain(p);
+  });
+
+  test("on the feature scope's own Guard Policy, with reviews off, a revision whose plan names a file it removes reaches the gate again", () => {
+    const p = teamAtCodeGeneration({ policyOff: true });
+    reviewsOff(p);
+    revisedUnderScopePolicy(p, "- [ ] Step 2: remove the old helper `src/legacy-slug.ts`\n");
+    gateAgain(p);
   });
 
   test("with the Unit's start and completion recorded, the Request Changes still hands back the plan to revise", () => {

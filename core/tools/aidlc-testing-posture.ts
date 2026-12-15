@@ -2595,9 +2595,15 @@ export function codeGenerationResume(
     const questionsPath = join(authority.stageDir, "code-generation-questions.md");
     const fingerprint = existsSync(questionsPath)
       ? questionsFileApprovalFingerprint(readFileSync(questionsPath, "utf-8")) : null;
-    const receipt = fingerprint
+    const own = fingerprint
       ? readPlanApprovalReceipt(projectDir, { targetId: authority.targetId, runFloor: authority.runFloor, fingerprint })
       : null;
+    // An approval the person's own Request Changes carried into this attempt
+    // keeps its receipt at the attempt their rejection closed, and the build of
+    // the revision starts on it there (prepareCodeGenerationStart): it is this
+    // attempt's build, read from that receipt.
+    const continuation = own === null ? codeGenerationContinuation(projectDir, target, known.issued) : null;
+    const receipt = own ?? (continuation?.carried ? continuation.receipt : null);
     if (receipt?.status !== "generation" || receipt.delegation !== undefined) return null;
     const plan = known.plan ?? readFileSync(join(authority.stageDir, "code-generation-plan.md"), "utf-8");
     const content = known.content ?? buildContentFingerprint(
