@@ -538,6 +538,24 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     }]]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // An approval has no revision feedback to leave, so the refusal of a
+  // reopening for a point the reviewer did not mark fixed does not point at one.
+  test("a reopening asked as the Unit is approved, for a point not marked fixed, is refused without pointing at a change request", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const session = askUnit(p, "alpha", false);
+    human(p, "Approve, but R-01 isn't fixed, rule 3 still has no test", session);
+    const refused = checkpoint(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve",
+      "--reopen-finding", "functional-spec#R-01=rule 3 still has no test",
+    ]);
+    expect(refused.status, refused.out).toBe(1);
+    expect(refused.out).toContain("only a Resolved (reviewer) finding can be reopened. Choose a resolved reviewer finding.");
+    expect(refused.out).not.toContain("leave ordinary revision feedback");
+    expect(unitApprovals(p, "alpha")).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   // A misspelled finding flag would otherwise be dropped and the point
   // recorded as left open, not what the person said.
   test("a misspelled finding flag is refused with no row, and the retry approves with no new question", () => {
