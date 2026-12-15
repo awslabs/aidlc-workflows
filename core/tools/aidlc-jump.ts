@@ -16,7 +16,9 @@ import { stageLabel } from "./aidlc-validity.ts";
 import {
   addedStagesPassedOver,
   addPendingPersonLines,
+  approvedConstructionUnits,
   type CheckboxState,
+  constructionCheckpointsApply,
   countCheckboxes,
   emitError,
   errorMessage,
@@ -64,6 +66,7 @@ import {
   effectiveUnitGateRhythm,
   isTeamUnitOwnership,
   unitMajorConstructionStageSlugs,
+  unitSkippedItsCode,
 } from "./aidlc-lib.js";
 
 // The EFFECTIVE per-stage action: the live state file's EXECUTE/SKIP suffix
@@ -193,14 +196,16 @@ export interface ForwardJumpUnitSteps {
 // come back: jumping back to where they were resets those stages again. In a
 // Construction that runs one unit at a time it names, per unit, the steps it
 // skips and the ones that start over, and the way back is the earliest
-// skipped step. A plugin's stage is named by its slug, never by its own
-// display text.
+// skipped step. When it skips Code Generation after a Unit checkpoint was
+// approved, it says those approvals no longer count. A plugin's stage is named
+// by its slug, never by its own display text.
 export function forwardJumpNotice(
   target: { slug: string; name: string; plugin?: string },
   skipped: readonly { slug: string; name: string; plugin?: string }[],
   cameFrom: string,
   units: ForwardJumpUnitSteps | null = null,
   wayBack = true,
+  approvalsLost = false,
 ): string {
   const and = (names: readonly string[]): string =>
     names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -235,6 +240,7 @@ export function forwardJumpNotice(
   return [
     `Moved to ${stageLabel(target, target.slug) ?? "that stage"}${list ? `; skipped ${list}` : ""}.`,
     ...sentences,
+    ...(approvalsLost ? ["With Code Generation skipped, the Unit checkpoints already approved no longer count."] : []),
     ...(wayBack ? [`You can go back to ${stageLabel(stageOrNone(back), back) ?? "where you were"} any time.`] : []),
   ].join(" ");
 }
@@ -528,21 +534,18 @@ function handleResolve(args: string[]): void {
     error("Usage: resolve --stage <slug|#> [--allow-skipped] or --phase <name|#> [--scope <scope>]");
   }
 
-  const currentIdx = stageIndex(currentStage.slug);
-  const targetIdx = stageIndex(targetStage.slug);
   const graph = loadStageGraph();
   const direction = jumpDirection(graph, currentStage.slug, targetStage.slug);
 
   // Compute affected stages (against the EFFECTIVE plan, not the static grid)
-  const affectedSlugs: string[] = [];
+  let affectedSlugs: string[] = [];
 
   if (direction === "forward") {
-    for (let i = currentIdx + 1; i < targetIdx; i++) {
-      if (effectiveAction(suffixes, scopeMapping, graph[i].slug) === "EXECUTE") {
-        affectedSlugs.push(graph[i].slug);
-      }
-    }
+    const moved = movedState(content, targetStage.slug, targetStage, direction, scope, suffixes, scopeMapping,
+      keepsTeamUnitStagesOpen(content, scope, targetStage.slug));
+    affectedSlugs = moved.stagesSkipped;
   } else if (direction === "backward") {
+    const targetIdx = stageIndex(targetStage.slug);
     for (let i = targetIdx; i < graph.length; i++) {
       if (effectiveAction(suffixes, scopeMapping, graph[i].slug) === "EXECUTE") {
         affectedSlugs.push(graph[i].slug);
@@ -565,6 +568,14 @@ function handleResolve(args: string[]): void {
       valid: true,
     })
   );
+}
+
+function keepsTeamUnitStagesOpen(content: string, scope: string, targetSlug: string): boolean {
+  if (!isTeamUnitOwnership(content)) return false;
+  const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
+  return unitStages.length > 0 &&
+    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]) &&
+    unitMajorConstructionStageSlugs(scope, content).length > 0;
 }
 
 // The state a jump to `targetSlug` leaves: the stages it skips (forward) or
@@ -839,10 +850,7 @@ async function handleExecute(args: string[]): Promise<void> {
   // taken a Unit yet: the Units are the teams', and each still lands into them
   // as it finishes. With every Unit stage done the move is like any other. The
   // teams' claims are fetched first only so the line names who has each Unit.
-  const unitStages = unitMajorConstructionStageSlugs(scope, content, true);
-  const keepsUnitStages = direction === "forward" && isTeamUnitOwnership(content) && unitStages.length > 0 &&
-    stageIndex(targetSlug) > stageIndex(unitStages[unitStages.length - 1]) &&
-    unitMajorConstructionStageSlugs(scope, content).length > 0;
+  const keepsUnitStages = direction === "forward" && keepsTeamUnitStagesOpen(content, scope, targetSlug);
   if (keepsUnitStages) {
     try {
       // This work's claims, by the one quiet fetch the board reads.
@@ -872,6 +880,10 @@ async function handleExecute(args: string[]): Promise<void> {
     }
   }
   const moved = movedState(content, targetSlug, targetStage, direction, scope, suffixes, scopeMapping, keepsUnitStages);
+  // The Unit approvals the jump leaves with no Code Generation to stand on,
+  // read before it writes its rows. A Unit that skipped its code gave none.
+  const approvalsLost = direction === "forward" && !constructionCheckpointsApply(moved.content) &&
+    [...approvedConstructionUnits(pd, stateBefore)].some((unit) => !unitSkippedItsCode(pd, stateBefore, unit));
   content = moved.content;
   const { stagesSkipped, stagesReset, currentStageForPhase, crossesPhaseBoundary, phasesJumpedOver, completedCount, timestamp } = moved;
 
@@ -999,7 +1011,7 @@ async function handleExecute(args: string[]): Promise<void> {
     // Unit stages names no way back: once a team has taken a Unit, going back
     // reopens only the Units this checkout builds (teamRedoNarrowed). Through
     // the lead's plan going back is an ordinary jump, so the line names it.
-    notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages || ordinaryWayBack) +
+    notice = forwardJumpNotice(targetStage, skipped, cameFrom, unitSteps, !keepsUnitStages || ordinaryWayBack, approvalsLost) +
       (stillOpen ? ` ${stillOpen}` : "");
   } else if (direction === "redo" && targetSlug === "reverse-engineering" && from && from.slug !== targetSlug) {
     notice = reverseEngineeringRedoNotice(from);
