@@ -302,6 +302,26 @@ describe("code the lead has in a repo that is not in its branch yet", () => {
     expect(String(asked.question), JSON.stringify(asked).slice(0, 600)).toContain(BRANCHES_SAID);
     expect(String(asked.question)).not.toContain("commits you have here");
   });
+
+  test("the lead's commits squashed into the team's branch on its host say nothing, though the copy keeps its own commits", () => {
+    const { hosts, home } = leadsHome(TEAM_LINES);
+    leadsCommits(home);
+    const billing = join(home.dir, "billing");
+    git(billing, ["push", "-q", "origin", "HEAD:refund-work"]);
+    // Their pull request squashed into develop on the host; their copy stays on its own two commits.
+    const merger = join(tempDir("squash-develop"), "repo");
+    git(tempDir("squash-develop-parent"), ["clone", "-q", "--branch", "develop", hosts.billing, merger]);
+    git(merger, ["config", "user.name", "reviewer"]);
+    git(merger, ["config", "user.email", "reviewer@example.test"]);
+    git(merger, ["fetch", "-q", "origin", "refund-work"]);
+    git(merger, ["merge", "-q", "--squash", "origin/refund-work"]);
+    git(merger, ["commit", "-q", "-m", "refund (squashed)"]);
+    git(merger, ["push", "-q", "origin", "develop"]);
+    git(billing, ["fetch", "-q", "origin"]);
+    const asked = next(home.dir);
+    expect(String(asked.question), JSON.stringify(asked).slice(0, 600)).toContain(BRANCHES_SAID);
+    expect(String(asked.question)).not.toContain("you have here aren't in the develop branch");
+  });
 });
 
 describe("the lines that name a repo's branch today name the plan's", () => {
@@ -425,6 +445,76 @@ describe("every other reader of a repo's branch follows the plan's", () => {
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     const head = git(billing, ["rev-parse", "refs/heads/refunds"]);
     expect(engineAskMark(alice, unitTool.mainMovedMark("refunds", head))).not.toBeNull();
+  });
+
+  test("a teammate back on their clone's default, which has commits the plan's branch lacks, is not taken for a build of its own", () => {
+    const host = codeHost("billing");
+    branchOn(host, "develop");
+    const dir = join(tempDir("bea-billing"), "billing");
+    git(tempDir("bea-billing-parent"), ["clone", "-q", host, dir]);
+    git(dir, ["config", "user.name", "bea"]);
+    git(dir, ["config", "user.email", "bea@example.test"]);
+    git(dir, ["switch", "-q", "-c", "refunds", "origin/develop"]);
+    mkdirSync(join(dir, "lib"), { recursive: true });
+    writeFileSync(join(dir, "lib", "refund.ts"), "export const refund = 1;\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "refunds"]);
+    git(dir, ["push", "-q", "origin", "refunds"]);
+    // main moves on with a release develop does not have, and they switch back to it themselves.
+    git(dir, ["switch", "-q", "main"]);
+    writeFileSync(join(dir, "RELEASE.md"), "release\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "release"]);
+    git(dir, ["push", "-q", "origin", "main"]);
+    expect(unitTool.unitBuildOwnBranch(dir, "refunds", "origin/develop")).toBeNull();
+  });
+
+  test("a teammate's fork clone, the plan's repository as upstream: bringing the repo's branch into the Unit fetches it from there", () => {
+    const { hosts, home } = leadsHome(TEAM_LINES);
+    const plan = sharePlan(home);
+    const alice = teamWorkspace(hosts, "alice");
+    const billing = join(alice, "billing");
+    git(billing, ["switch", "-q", "develop"]);
+    // Her own fork of billing as origin, the team's repository as upstream, as a fork's clone has them.
+    const fork = join(tempDir("alice-fork"), "billing.git");
+    git(join(fork, ".."), ["clone", "-q", "--bare", hosts.billing, fork]);
+    git(billing, ["remote", "rename", "origin", "upstream"]);
+    git(billing, ["remote", "add", "origin", fork]);
+    git(billing, ["fetch", "-q", "origin"]);
+    const other = join(tempDir("carol-fork-case"), "repo");
+    git(tempDir("carol-fork-case-parent"), ["clone", "-q", "--branch", "develop", hosts.billing, other]);
+    git(other, ["config", "user.name", "carol"]);
+    git(other, ["config", "user.email", "carol@example.test"]);
+    mkdirSync(join(other, "lib"), { recursive: true });
+    writeFileSync(join(other, "lib", "refund.ts"), "export const refund = 0;\n");
+    git(other, ["add", "-A"]);
+    git(other, ["commit", "-q", "-m", "carol: refund"]);
+    git(other, ["push", "-q", "origin", "develop"]);
+    inSpace(alice, "payments");
+    const took = run(UNIT, ["take", "refunds", "--plan", plan.id8, "--from", hosts["checkout-api"]], alice);
+    expect(took.status, took.out).toBe(0);
+    const intents = join(alice, "aidlc", "spaces", "payments", "intents");
+    codeGenerated(alice, join(intents, readdirSync(intents).find((name) => name.endsWith("-refunds"))!));
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    const head = git(billing, ["rev-parse", "refs/heads/refunds"]);
+    expect(engineAskMark(alice, unitTool.mainMovedMark("refunds", head))).not.toBeNull();
+    const merged = run(UNIT, ["push", "--merge-main"], alice);
+    expect(merged.out).not.toContain("could not be fetched");
+  });
+
+  test("a teammate with no build of the work reads a Unit merged into the repo's branch as done when they take the one after it", () => {
+    const { hosts, home } = leadsHome(TEAM_LINES);
+    const plan = sharePlan(home);
+    const { alice } = refundsBuiltByAlice(hosts, plan.id8);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeInto(hosts["checkout-api"], "refunds", "main");
+    mergeInto(hosts.billing, "refunds", "develop");
+    // Before the lead's next step writes it on the plan.
+    const dana = teamWorkspace(hosts, "dana");
+    inSpace(dana, "data");
+    const took = run(UNIT, ["take", "reporting", "--plan", plan.id8, "--from", hosts["checkout-api"]], dana);
+    expect(took.status, took.out).toBe(0);
   });
 });
 
