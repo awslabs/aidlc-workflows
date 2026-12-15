@@ -53,6 +53,7 @@ import {
   agentsDir,
   classifyTerminalCommand,
   readNextLine,
+  resolveWorkflowSelection,
   decodeHarnessPlainText,
   terminalCommandRelay,
   hookDebug,
@@ -583,6 +584,20 @@ if (target === "verb-intercept") {
     });
     preface = hookContextText(recorded.stdout);
   } catch { /* presence best-effort - record-human-turn never blocks the turn */ }
+  // The lines waiting for this chat, read on the work it is on.
+  const session = validSessionId(kiro.session_id?.trim());
+  const onThisWork = <T>(read: (chat: string) => T, id = session): T | null => {
+    if (id === null) return null;
+    let restore = (): void => {};
+    try {
+      restore = enterHookWorkflow(projectDir, id).restore;
+      return read(id);
+    } catch {
+      return null; /* the lines wait for the next step; the output goes as it is */
+    } finally {
+      restore();
+    }
+  };
   if (cmd === null) {
     // Pure, explicit engine reads do not need the model to reconstruct the
     // first tool call. Dispatch them here with the exact recovered argv and
@@ -606,6 +621,7 @@ if (target === "verb-intercept") {
           command,
           { cwd, stdout: "pipe", stderr: "pipe", env: { ...projectEnv, [HOOK_PRE_DISPATCH_ENV]: "1" } },
         );
+        const ended = Date.now();
         const directive = new TextDecoder("utf-8").decode(
           run.stdout ?? new Uint8Array(),
         ).trim();
@@ -647,6 +663,22 @@ if (target === "verb-intercept") {
               } catch { /* config-alias latch is best-effort */ }
             }
             process.stdout.write(preface + packet);
+            // The lines the engine left waiting on this step are said now that
+            // this output holds it; on any other way out they wait for a later
+            // step. Counted on the chat the engine read them for, found the way
+            // the engine finds it; on the payload's chat when that finds none.
+            const step = parsed as { narration?: unknown; change_notices?: unknown };
+            const notices = (Array.isArray(step.change_notices) ? step.change_notices : [])
+              .filter((text): text is string => typeof text === "string");
+            const narration = typeof step.narration === "string" ? step.narration : "";
+            let chat = session;
+            try {
+              chat = resolveWorkflowSelection(projectDir, { bind: false }).sessionId ?? session;
+            } catch { /* the payload's chat */ }
+            onThisWork(
+              (id) => pendingPersonLines(projectDir, id, { carried: { notices, narration, by: ended } }).said(),
+              chat,
+            );
             return 0;
           }
         }
@@ -669,19 +701,6 @@ if (target === "verb-intercept") {
   // with a print, so the lines waiting for this chat that the print would
   // carry ride it, ahead of the output (personLinesForRelay owns which, and
   // their order). The engine is loaded only when a line is waiting.
-  const session = validSessionId(kiro.session_id?.trim());
-  const onThisWork = <T>(read: (chat: string) => T): T | null => {
-    if (session === null) return null;
-    let restore = (): void => {};
-    try {
-      restore = enterHookWorkflow(projectDir, session).restore;
-      return read(session);
-    } catch {
-      return null; /* the lines wait for the next step; the relay goes as it is */
-    } finally {
-      restore();
-    }
-  };
   let kept: { lead: string; said: () => void } | null = null;
   if (onThisWork((chat) => pendingPersonLines(projectDir, chat).lines.length > 0) === true) {
     try {
