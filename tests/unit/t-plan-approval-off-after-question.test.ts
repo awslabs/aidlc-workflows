@@ -462,7 +462,10 @@ describe("a request refused before the plan was shown is answered in the plan qu
     expect(refused.rc, refused.out).not.toBe(0);
     expect(refused.out).toContain("plan question");
     expect(refused.out).not.toContain(LINE);
-    expect(refused.out).not.toContain("say first");
+    // Only what the agent does: no reason for it to retell beside the question's own line.
+    expect(refused.out).toContain(
+      `Cannot turn plan approval off on message ${both} yet. Show them the plan question as it is (run next for it) and end the turn.`,
+    );
     const asked = planQuestion(proj);
     expect(asked.question).toBe("Approve the code plan?");
     expect(asked.plan_approval?.note).toBe(LINE);

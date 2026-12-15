@@ -547,15 +547,15 @@ export const PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE = "Turning plan approval off nee
 
 // The refusal's own words, which its ERROR_LOGGED row keeps (emitError) for
 // planApprovalOffLineOwed to find.
-const PLAN_APPROVAL_OFF_WAITS = "the code plan question waits, and only a message the person sends since it was " +
-  "shown can turn plan approval off";
+const PLAN_APPROVAL_OFF_WAITS = "Show them the plan question as it is (run next for it) and end the turn";
 
 // The step for an agent turning plan approval off on what came before the
 // waiting plan question (planApprovalOffStands): the question, fetched again
-// if it already went out, as it then says the line itself.
+// if it already went out. It gives no reason: after the setter's refusal the question
+// says why to the person, and a reason here is one the agent would tell them as well.
 export function planApprovalOffWaitsStep(messageId?: string): string {
-  return `${messageId === undefined ? "Plan approval stays on for now" : `Cannot turn plan approval off on message ${messageId}`}: ` +
-    `${PLAN_APPROVAL_OFF_WAITS}. Show them the plan question as it is (run next for it) and end the turn.`;
+  return `${messageId === undefined ? "Plan approval stays on for now" : `Cannot turn plan approval off on message ${messageId} yet`}. ` +
+    `${PLAN_APPROVAL_OFF_WAITS}.`;
 }
 
 // Whether the plan question shown now owes the person that line: the latest
