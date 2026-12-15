@@ -19911,9 +19911,7 @@ function attachBoundedWave(
   // for every step whose body does not run here.
   listLeadPersona(directive);
   directive.wave = { batch_index: wave.batch_index, entries: wave.entries };
-  // A large batch degrades to deterministic same-batch prefixes across
-  // successive next calls; it never spills into a dependent batch merely to
-  // fit one directive.
+  // Emit the prefix that fits. The next call resumes from the unsettled Units.
   fitWave(directive);
   directive.protocol_modules = [...(directive.protocol_modules ?? []), "wave"];
 }
@@ -20131,17 +20129,23 @@ function activePerUnitWave(
     // its questions asked in the chat first, one Unit at a time in batch
     // order (the stage file's QUESTION-ONLY mode); the builders then work
     // from the answered file.
+    let waveEntries = entries;
     for (const entry of entries) {
       if (!entry.build_required) continue;
       const questions = waveUnitQuestions(projectDir, node, entry.unit, scope, stateContent);
-      if (questions.state === "open") return { state: "questions", unit: entry.unit };
+      if (questions.state === "open") {
+        // A sibling's unanswered questions cannot revoke work already ready for review or completion.
+        waveEntries = entries.filter(candidate => !candidate.build_required);
+        if (waveEntries.length === 0) return { state: "questions", unit: entry.unit };
+        break;
+      }
       if (questions.state !== "asked") return questions;
       if (questions.path !== null) entry.questions_file = questions.path;
     }
     return {
       state: "active",
-      unit: entries[0].unit,
-      wave: { batch_index: 0, entries },
+      unit: waveEntries[0].unit,
+      wave: { batch_index: 0, entries: waveEntries },
     };
   }
   return { state: "settled" };
