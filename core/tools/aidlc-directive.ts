@@ -53,8 +53,9 @@ import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE }
 // Skeleton` practices prose (no parser turns free English into a stance). The
 // engine cannot decide it without smuggling an LLM into routing, so it DEFERS:
 // it emits `gate: "unresolved"` for that one stage (and for team work whose own
-// answer is still to be read, on the stage the work is on), the conductor classifies
-// the prose and feeds the stance back via `aidlc-orchestrate report
+// answer is still to be read, on the stage the work is on), the conductor settles
+// it (the person's own word for this work, else the prose) and feeds the stance
+// back via `aidlc-orchestrate report
 // --skeleton-stance`, and the NEXT `next` emits the now-determined boolean gate.
 // The engine still owns the transition — only a typed stance ever crosses back
 // in. Every OTHER run-stage carries a boolean gate; the sentinel is exclusively
@@ -1561,10 +1562,15 @@ export function planOfferQuestionNote(invocation: string): string {
     "they pick or name.";
 }
 
+// The person's own word for this work comes before the team's memory text: the
+// reading step here and the share's own step (shareMain) both say it with this.
+export const PERSONS_STANCE_FIRST = "when the person has said whether this work builds a thin end-to-end slice " +
+  "first, that is the stance: on if they want one, off if they do not. Otherwise";
+
 export function unresolvedGateNote(invocation: string): string {
-  return 'Do no work on this stage yet: read the "## Walking Skeleton" section of the memory text (project.md over ' +
-    "team.md over org.md) and settle what the team says it does: on if the team always runs a walking skeleton, off " +
-    "if it says it does not run one, scope-dependent if it says neither. Run " +
+  return `Do no work on this stage yet: ${PERSONS_STANCE_FIRST} read the "## Walking Skeleton" section of the memory ` +
+    "text (project.md over team.md over org.md) and settle what the team says it does: on if the team always runs a " +
+    "walking skeleton, off if it says it does not run one, scope-dependent if it says neither. Run " +
     `\`${invocation} report --skeleton-stance <on|off|scope-dependent>\` with that stance, then run \`${invocation} next\` ` +
     "and follow the step it returns.";
 }

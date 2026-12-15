@@ -781,6 +781,7 @@ import {
   skeletonHeldBackOnShare,
   teamsClone,
   teamStanceToRead,
+  readsLeadsRecord,
   shareOfferTarget,
   changesReachMain,
   shareTarget,
@@ -12580,12 +12581,14 @@ function isFirstRunStageOfWorkflow(
 // reports the stance (recorded in the state field below), and the next `next`
 // resolves the gate from the recorded stance. Team work whose own answer is
 // still to be read gets the same step on whichever stage it is on
-// (teamStanceReadStep), before a team step decides from it. Every OTHER
+// (teamStanceReadStep), before a team step decides from it. The person's own
+// word for this work comes before the memory text, and the report takes it at
+// any step before Construction (handleSkeletonStanceReport). Every OTHER
 // run-stage keeps its boolean gate.
 
-// The state field the conductor's classified stance is recorded in (written by
+// The state field the stance the conductor settles is recorded in (written by
 // `report --skeleton-stance`, read by the next `next`). One of the three stance
-// values, or absent before the round-trip completes.
+// values, or absent before the person or the round-trip settles it.
 const SKELETON_STANCE_FIELD = "Skeleton Stance";
 type SkeletonStance = "on" | "off" | "scope-dependent";
 const VALID_SKELETON_STANCES: ReadonlySet<string> = new Set(SKELETON_STANCES);
@@ -25293,9 +25296,10 @@ const REPORT_FLAGS = [
 // rejection feedback or an early completion reason. --park records that the
 // person also asked to stop for now. --message names the one message of theirs
 // the decision was read from, when it is not every reply since the last one.
-// --skeleton-stance carries the conductor's classified walking-skeleton stance
-// (the classify round-trip): it does NOT commit a transition — it records the
-// stance so the next `next` resolves the deferred gate.
+// --skeleton-stance carries the walking-skeleton stance the conductor settled
+// (the person's word for this work, else the classify round-trip): it does NOT
+// commit a transition; it records the stance so the next `next` resolves the
+// deferred gate.
 //
 // Anything else is refused through parseError rather than dropped. A dropped
 // argument is the worst outcome available: a report carrying a mistyped flag
@@ -25926,24 +25930,23 @@ function appendSingleStageAuditEvents(
   }
 }
 
-// Record the conductor's classified walking-skeleton stance (the classify
-// round-trip's hand-back) and name the next move. Validates the stance value,
-// confirms a workflow exists AND its current stage is the skeleton-gate stage
-// awaiting an unresolved gate (so a stray stance report cannot scribble the
-// field at the wrong moment), writes the `Skeleton Stance` field via the atomic
-// `aidlc-state.ts set` subcommand, then emits a `print` telling the conductor to
-// re-run `next` — the follow-up `next` reads the recorded stance and emits the
-// determined gate. The write lives in the spawned tool; the engine writes
-// nothing itself (mirrors the scope-change/jump pattern: name the move, the
-// conductor's tool mutates).
+// Record the walking-skeleton stance the agent hands back (the person's own
+// word for this work, else what the team's memory says) and name the next move.
+// The person's word counts from when they give it: any step takes it while
+// Construction has not started, except in a copy of team work that follows the
+// lead's record (readsLeadsRecord). Past that, only the first Construction stage and team
+// work's still unread answer take one: a later solo change would re-key the
+// checkpoints already approved, and a later on would hold back a Unit a team
+// took. The write lives in the spawned tool; the engine writes nothing itself
+// (mirrors the scope-change/jump pattern: name the move, the conductor's tool
+// mutates).
 function handleSkeletonStanceReport(
   stance: string,
   projectDir: string | undefined,
 ): void {
   if (!VALID_SKELETON_STANCES.has(stance)) {
     emit(errorDirective(
-      `Unknown --skeleton-stance "${stance}". Accepted: ${[...VALID_SKELETON_STANCES].join(", ")} ` +
-        "(the walking-skeleton stance classified from the team's ## Walking Skeleton prose).",
+      `Unknown --skeleton-stance "${stance}". Accepted: ${[...VALID_SKELETON_STANCES].join(", ")}.`,
     ));
     return;
   }
@@ -25957,10 +25960,6 @@ function handleSkeletonStanceReport(
     return;
   }
 
-  // Defensive: a stance only makes sense where `next` asks for it: on the
-  // skeleton-gate stage with an unresolved gate, or for team work whose own
-  // answer is still to be read (teamStanceToRead). Anywhere else the conductor
-  // mis-fired: surface it rather than write the field at the wrong moment.
   const slug = getField(stateContent, "Current Stage");
   const scope = getField(stateContent, "Scope");
   if (!slug || slug.length === 0) {
@@ -25977,10 +25976,20 @@ function handleSkeletonStanceReport(
   }
   const node = nodeForSlug(slug);
   const forTeams = teamStanceToRead(pd, stateContent);
-  if (!node || !(isSkeletonGateStage(node, scope, stateContent) || forTeams)) {
+  const started = constructionHasStarted(stateContent, recordDir(pd));
+  const followsLead = isTeamUnitOwnership(stateContent) && readsLeadsRecord(pd, stateContent);
+  if (!node || !(isSkeletonGateStage(node, scope, stateContent) || forTeams || (!started && !followsLead))) {
     emit(errorDirective(
-      `Current stage "${slug}" is not the skeleton-gate stage for scope "${scope}" - ` +
-        "a skeleton stance is only reported for the first Construction Bolt's gate.",
+      followsLead
+        ? "Nothing was changed: whether this work builds a thin end-to-end slice first is set in the lead's project, " +
+          "and your copy follows the lead's plan. To have it changed, ask the lead; if you are the lead, say it in " +
+          "that project."
+        : !node
+        ? `Nothing was changed: AI-DLC has this work at "${slug}", which is not a step in its plan, so the choice ` +
+          `about a thin end-to-end slice first could not be set. Run \`${entrySkillInvocation()} --doctor\` to see why.`
+        : "Nothing was changed: building has started on this work, and what was built and approved so far was " +
+          "planned with this choice about a thin end-to-end slice first, so it stays as it is. You can carry on from " +
+          "where you are.",
     ));
     return;
   }
@@ -27421,8 +27430,9 @@ function handleReport(args: string[], projectDir: string | undefined): void {
 
   // Branch 0 — the classify round-trip (per the engine design). `report
   // --skeleton-stance <on|off|scope-dependent>` is NOT a transition commit: the
-  // conductor classified the team's `## Walking Skeleton` prose (knowledge work
-  // the engine cannot do) and hands the typed stance back. We RECORD it in the
+  // conductor read the person's own word for this work, else the team's
+  // `## Walking Skeleton` prose (knowledge work the engine cannot do), and hands
+  // the typed stance back. We RECORD it in the
   // state field the next `next` reads, then name the move (re-run `next`) — the
   // next `next` resolves the now-determined gate. Recording is a state write, so
   // it goes through the atomic `aidlc-state.ts set` subcommand (the engine never

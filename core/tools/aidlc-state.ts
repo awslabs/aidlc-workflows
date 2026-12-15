@@ -1571,14 +1571,15 @@ function requireHumanConstructionPolicyChange(
   return id === null ? null : { words: auditBlockField(receipt.block, PERSONS_WORDS_FIELD), message: id };
 }
 
-// set-skeleton-stance <on|off|scope-dependent> — record the conductor's
-// classified walking-skeleton stance (the classify round-trip). The
-// `Skeleton Stance` field is runtime metadata (like Revision Count): it is NOT
-// in the base state template, so we use setOrInsertField to update-if-present /
-// insert-under-`## Runtime State`-if-absent (mirrors aidlc-bolt.ts's Merge-Held
-// pattern for a runtime-only field). No audit row — the stance is metadata the
-// next `aidlc-orchestrate next` reads to resolve the deferred Construction
-// Bolt-1 gate, not a state-machine transition; it rides no event, exactly like
+// set-skeleton-stance <on|off|scope-dependent>: record the walking-skeleton
+// stance the conductor settled (the person's own word for this work, else the
+// classify round-trip). The `Skeleton Stance` field is runtime metadata (like
+// Revision Count): it is NOT in the base state template, so we use
+// setOrInsertField to update-if-present / insert-under-`## Runtime State`-if-absent
+// (mirrors aidlc-bolt.ts's Merge-Held pattern for a runtime-only field). No audit
+// row: the stance is metadata `aidlc-orchestrate next` and the team steps read
+// (the deferred Construction Bolt-1 gate, which Units wait on a walking
+// skeleton), not a state-machine transition; it rides no event, exactly like
 // `set` itself. The orchestration engine shells out to THIS subcommand rather
 // than writing state itself (the engine writes nothing).
 function handleSetSkeletonStance(args: string[]): void {
