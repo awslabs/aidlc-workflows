@@ -903,10 +903,10 @@ describe("t248 codekb-scope-diff verb: check mode", () => {
     for (const flag of ["--check", "--compare"]) {
       const missing = runVerbFrom(cwd, proj, flag, "only-local.md");
       expect(missing.status).not.toBe(0);
-      expect(missing.stderr + missing.stdout).toContain(join(proj, "only-local.md"));
+      expect(JSON.parse(missing.stderr).error).toContain(join(proj, "only-local.md"));
       const omitted = runVerbFrom(cwd, proj, flag);
       expect(omitted.status).not.toBe(0);
-      expect(omitted.stderr + omitted.stdout).toContain("(missing path)");
+      expect(JSON.parse(omitted.stderr).error).toContain("(missing path)");
     }
   });
 
