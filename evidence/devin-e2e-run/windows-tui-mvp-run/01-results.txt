@@ -1,0 +1,70 @@
+Windows Terminal TUI MVP — selected results
+
+TUI:
+  Claude Haiku 5.5 Medium
+  /hooks: 16 hooks loaded
+  /aidlc --doctor: 0 problems, 0 warnings
+
+Successful commands observed in the TUI (selected, receipts omitted):
+  bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate next
+  bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate continue <receipt>
+  bun --config=.devin/tools/aidlc-bunfig.toml --no-env-file .devin/tools/aidlc.ts engine orchestrate report --stage user-stories --result approved …
+
+Generated Unit DAG (inspected before each Plan Approval; selected fields):
+  u1-stats-core: kind: library,   depends_on: []
+  u2-stats-cli:  kind: packaging, depends_on: [u1-stats-core]
+
+Audit (selected fields):
+  PLAN_APPROVAL_RECORDED | code-generation | u1-stats-core | Approve Plan
+  CHECKPOINT_VERIFICATION_RECORDED | u1-stats-core | Exit Code: 0 | Verified: true
+  GATE_APPROVED | code-generation | u1-stats-core | construction-unit
+  PLAN_APPROVAL_RECORDED | code-generation | u2-stats-cli | Approve Plan
+  CHECKPOINT_VERIFICATION_RECORDED | u2-stats-cli | Exit Code: 0 | Verified: true
+  GATE_REJECTED | code-generation | u2-stats-cli | construction-unit
+  PLAN_APPROVAL_RECORDED | code-generation | u2-stats-cli | Approve Plan (coverage revision)
+  CHECKPOINT_VERIFICATION_RECORDED | u2-stats-cli | Exit Code: 0 | Verified: true (after revision)
+  GATE_APPROVED | code-generation | u2-stats-cli | construction-unit
+  GATE_APPROVED | build-and-test
+  GATE_APPROVED | ci-pipeline
+  WORKFLOW_COMPLETED | Scope: mvp, 20 stages completed
+
+/aidlc --status (selected lines):
+  Scope: mvp
+  Phase: CONSTRUCTION
+  Current Stage: CI Pipeline (3.7)
+  Status: Completed
+  Guard Policy: off (from scope mvp)
+  Summary Confirmation: on (from scope mvp)
+  Plan Approval: on (from scope mvp)
+  Completion: 17/17 stages (100%), skipped: Refined Mockups, Infrastructure Design
+
+Status still surfaced the post-Code Generation traceability.json edit and
+named Build and Test and CI Pipeline as affected. The workflow was not reopened.
+
+Final local tests after workflow completion (summary lines):
+
+$ bun test
+bun test v1.4.4 (38afee6c8)
+
+ 42 pass
+ 0 fail
+ 73 expect() calls
+Ran 42 tests across 2 files. [447.00ms]
+Exit code: 0
+
+$ bun test --coverage
+bun test v1.4.4 (38afee6c8)
+
+--------------|---------|---------|-------------------
+File          | % Funcs | % Lines | Uncovered Line #s
+--------------|---------|---------|-------------------
+All files     |   87.50 |   90.91 |
+ src\cli.ts   |   75.00 |   81.82 | 56-57,95-96,101-103,105-106,108
+ src\stats.ts |  100.00 |  100.00 |
+--------------|---------|---------|-------------------
+
+ 42 pass
+ 0 fail
+ 73 expect() calls
+Ran 42 tests across 2 files. [388.00ms]
+Exit code: 0
