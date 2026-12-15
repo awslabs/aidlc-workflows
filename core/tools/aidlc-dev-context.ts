@@ -215,19 +215,10 @@ function docsMentioning(id: string, limit = 8): string[] {
 
 // --- protocol modules -------------------------------------------------------
 
-/** The modules the engine derives from the NODE alone. Mirrors three of the four
- *  conditions in aidlc-orchestrate.ts (search `protocolModules.push`); the fourth,
- *  `learnings`, depends on the active scope's ceremony policy rather than the node,
- *  so it is resolved separately by learningsScopes() below.
- *
- *  Duplicated rather than imported because the engine's version is internal to a
- *  directive build that needs live workflow state, which a developer query has
- *  none of. t340 enumerates the engine's pushes from source and fails if this file
- *  stops accounting for one - that guard is what caught `learnings` being added by
- *  the scope-owned ceremony switches. */
+/** Modules relevant when editing a stage with its declared agents enabled. */
 export function protocolModulesFor(node: GraphNode): string[] {
   const modules: string[] = [];
-  if (node.reviewer && node.review_class) modules.push("reviewer");
+  if (node.reviewer && node.review_class) modules.push("reviewer", "reviewer-repair");
   if (
     node.mode === "subagent" ||
     node.mode === "pipeline" ||
@@ -236,7 +227,9 @@ export function protocolModulesFor(node: GraphNode): string[] {
   ) {
     modules.push("ensemble");
   }
+  if (node.mode !== "inline" && node.support_agents?.length) modules.push("collaborators");
   if (node.phase === "construction") modules.push("construction");
+  if (node.slug === "code-generation" || node.slug === "build-and-test") modules.push("loopback");
   return modules;
 }
 
@@ -304,17 +297,14 @@ function buildStage(slug: string): Bundle {
       `stage file        ${surfacePath("aidlc-common", "stages", node.phase ?? "?", `${slug}.md`)}`,
       `stage protocol    ${surfacePath("aidlc-common", "protocols", "stage-protocol.md")}  (always)`,
       ...protocolModulesFor(node).map((m) =>
-        `protocol module   ${surfacePath("aidlc-common", "protocols", `stage-protocol-${m}.md`)}`
+        `protocol module   ${surfacePath("aidlc-common", "protocols", `stage-protocol-${m}.md`)}${m === "reviewer-repair" ? "  (when the review allows repair)" : m === "collaborators" ? "  (when support agents are dispatched)" : ""}`
       ),
       ...(() => {
         const on = learningsScopes(node);
         if (on.length === 0) return [];
         const all = (node.scopes ?? []).length;
         const where = on.length === all ? "every scope here" : on.join(", ");
-        // Named without a path on purpose: §13 lives inside stage-protocol.md, which
-        // is already listed above, and a second path line would just be redundant.
-        return [`learnings ritual  stage-protocol.md §13 - applies under ${where}`
-          + ` (scope ceremony policy)`];
+        return [`learnings ritual  ${surfacePath("aidlc-common", "protocols", "stage-protocol-learnings.md")}  (default for ${where})`];
       })(),
       ...(node.lead_agent ? [`lead persona      ${agentPath(node.lead_agent)}`] : []),
       ...(node.support_agents ?? []).map((a) => `support persona   ${agentPath(a)}`),
@@ -557,12 +547,11 @@ function buildTest(file: string): Bundle {
   };
   const cov = loadCoverage();
   if (!cov) {
-    bundle.notes.push("Reverse lookup needs tests/.coverage-registry.json (source checkout only).");
-    return bundle;
+    bundle.notes.push("Registry lookup unavailable. In a source checkout, run bun tests/gen-coverage-registry.ts.");
   }
   const needle = basename(file);
   const claimed: string[] = [];
-  for (const u of cov) {
+  for (const u of cov ?? []) {
     for (const c of u.coveredBy ?? []) {
       if (basename(c.file) === needle || c.file === file) {
         claimed.push(`${u.unitClass.padEnd(14)} ${u.unitId}`);

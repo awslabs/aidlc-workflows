@@ -105,14 +105,18 @@ describe("t340 dev-context bundles", () => {
     expect(nodes.length).toBeGreaterThan(20);
     for (const node of nodes) {
       const expected: string[] = [];
-      if (node.reviewer && node.review_class) expected.push("reviewer");
+      if (node.reviewer && node.review_class) expected.push("reviewer", "reviewer-repair");
       if (
         node.mode === "subagent" || node.mode === "pipeline" || node.mode === "mob" ||
         (node.support_agents?.length ?? 0) > 0
       ) {
         expected.push("ensemble");
       }
-      if (node.phase === "construction") expected.push("construction");
+      if (node.mode !== "inline" && node.support_agents?.length) expected.push("collaborators");
+      if (["code-generation", "build-and-test"].includes(node.slug)) {
+        if (node.phase === "construction") expected.push("construction");
+        expected.push("loopback");
+      } else if (node.phase === "construction") expected.push("construction");
       expect(protocolModulesFor(node), `modules for ${node.slug}`).toEqual(expected);
     }
   });
