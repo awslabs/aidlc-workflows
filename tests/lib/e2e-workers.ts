@@ -17,7 +17,7 @@ import {
   NATIVE_PROCESS_CLEANUP_TIMEOUT_MS,
 } from "../harness/test-budget.ts";
 import type { IsolatedProcessRetirement } from "./e2e-process.ts";
-import { retainDeferredCodexFixtures } from "./e2e-deferred-cleanup.ts";
+import { e2eTemporaryRootName, retainDeferredCodexFixtures } from "./e2e-deferred-cleanup.ts";
 
 export interface E2eWorker {
   id: number;
@@ -119,6 +119,15 @@ function defaultTemporaryRoots(): string[] {
   return [shortTemporaryRoot(), tmpdir(), join(process.env.SystemRoot || "C:\\Windows", "Temp")];
 }
 
+// The root's name is plain and never reused by this runner: a project under
+// folders with random names is not where a person's project sits, and an agent
+// building a path from such a folder can drop one of them. Never reused, so a
+// late writer from an earlier file, or a folder Windows is still deleting, is
+// never the next file's. A name already there (a folder or a link) is passed
+// over, so a file only ever works in a folder it made.
+let rootCount = 0;
+const ROOT_NAME_TRIES = 1000;
+
 /** Some applications discover .git markers even when Git rejects the marker.
  * Avoid both valid repositories and incomplete markers without modifying them. */
 export async function createE2eTemporaryRoot(candidates?: string[]): Promise<string> {
@@ -136,7 +145,16 @@ export async function createE2eTemporaryRoot(candidates?: string[]): Promise<str
     }
     if (insideRepository) continue;
     try {
-      return await mkdtemp(join(base, "aidlc-e2e-fixtures-"));
+      for (let tries = 0; tries < ROOT_NAME_TRIES; tries++) {
+        const root = join(base, e2eTemporaryRootName(++rootCount));
+        try {
+          await mkdir(root, { mode: 0o700 });
+          return root;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      throw new Error(`isolated e2e found ${ROOT_NAME_TRIES} fixture folder names already taken in ${base}`);
     } catch (error) {
       if (!["EACCES", "EPERM", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
     }
