@@ -10,13 +10,19 @@
 //     unchanged, for the agent to re-present (the fallback is the engine's, not
 //     the conductor's to reconstruct);
 //   - end the turn (exit 0, no answer recorded).
+//
+// Which box results read as unanswered is decided by shape alone
+// (emptyPickerResult): answers holding nothing, in Codex's exact shape or beside
+// the afkTimeoutMs Claude Code adds when its box runs out on its question
+// timeout. A Claude Code box the person submits with nothing picked carries no
+// afkTimeoutMs and stays their turn.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAuditShardEvents } from "../../dist/codex/.codex/tools/aidlc-lib.ts";
+import { emptyPickerResult, readAuditShardEvents } from "../../dist/codex/.codex/tools/aidlc-lib.ts";
 import { REPO_ROOT, seedAidlcMemory, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
 import { NATIVE_RUNTIME_CASE_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
@@ -163,4 +169,35 @@ describe("Codex empty structured-question result falls back to numbered prose (#
     expect(prose).toContain("2. Contract Design");
     expect(prose).toContain("Reply with the numbers you want");
   }, NATIVE_RUNTIME_CASE_TIMEOUT_MS);
+});
+
+describe("a box that ran out, its answers holding nothing, is unanswered; the person's empty Submit is their turn", () => {
+  const Q = "Reverse Engineering complete. How would you like to proceed?";
+  const questions = [{
+    question: Q, header: "Approval", multiSelect: false,
+    options: [{ label: "Approve", description: "Continue" }, { label: "Request Changes", description: "Provide feedback" }],
+  }];
+  // Claude Code 2.1.340, its question auto-continue timeout on, the box left unanswered.
+  const ranOut = { questions, answers: {}, annotations: {}, afkTimeoutMs: 60000 };
+  test.each([
+    ["Codex's box that ran out", { answers: {} }, true],
+    ["Codex's box that ran out, as text", JSON.stringify({ answers: {} }), true],
+    ["Claude Code's box that ran out", ranOut, true],
+    ["Claude Code's box that ran out, as text", JSON.stringify(ranOut), true],
+    ["Claude Code's box with a pick", { questions, answers: { [Q]: "Approve" }, annotations: {} }, false],
+    ["Claude Code's box with the person's typed words", { questions, answers: { [Q]: "Keep approvals after every stage." }, annotations: {} }, false],
+    ["Claude Code's box answered with blank text", { questions, answers: { [Q]: "" }, annotations: {} }, false],
+    ["Codex's box with a pick", { answers: { approval: { answers: ["Approve"] } } }, false],
+    ["Codex's box with a question moved past", { answers: { approval: { answers: [] } } }, false],
+    ["Claude Code's box that ran out with a note beside it", { ...ranOut, annotations: { [Q]: { notes: "later" } } }, true],
+    // Claude Code lets the person press Submit answers on a box of several
+    // questions, or a multi-select one, with nothing picked: that is their turn.
+    ["Claude Code's box the person submitted with nothing picked", { questions, answers: {}, annotations: {} }, false],
+    ["no answers at all", {}, false],
+    ["answers that are a list", { answers: [] }, false],
+    ["words, not a box", "Approve", false],
+    ["nothing", null, false],
+  ] as const)("%s", (_shape, response, unanswered) => {
+    expect(emptyPickerResult(response)).toBe(unanswered);
+  });
 });

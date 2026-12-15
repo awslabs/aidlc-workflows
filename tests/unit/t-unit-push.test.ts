@@ -1031,6 +1031,92 @@ describe("the push", () => {
     expect(next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: "second" }).ask_type).toBe("unit-push");
   });
 
+  // A tester's run: after a turn-down and the redo the push question came back,
+  // "push it to my fork" brought the same question again, and only the second
+  // ask pushed there. The person's fork is a remote beside the plan's address.
+  function withForks(alice: string): Record<string, string> {
+    const forks: Record<string, string> = {};
+    for (const repo of ["checkout-api", "billing"]) {
+      forks[repo] = codeHost(`${repo}-fork`);
+      git(join(alice, repo), ["remote", "add", "fork", forks[repo]]);
+    }
+    return forks;
+  }
+  const FORK_PAIRS = "--remote checkout-api=fork,billing=fork";
+  const noteOf = (step: Record<string, unknown>): string => String(step.board_note ?? "");
+
+  for (const redone of [false, true]) {
+    test(`while the push is due${redone ? " after a turn-down and the redo" : ""}, the question and the words step name the push to the person's fork, and that command pushes there`, () => {
+      const { hosts, home, alice, record } = refundsTakenInClone();
+      codeGenerated(alice, record);
+      finishBuild(record);
+      if (redone) {
+        expect(run(UNIT, ["push"], alice).status).toBe(0);
+        git(home.dir, ["fetch", "-q", "origin"]);
+        expect(run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", "the refund cap is wrong"], home.dir).status).toBe(0);
+        expect(next(alice).ask_type).toBe("unit-turned-down");
+        codeGeneratedAgain(alice);
+        appendAuditEntry("GATE_APPROVED", { Stage: "code-generation" }, alice, basename(record), "payments");
+      }
+      const forks = withForks(alice);
+      const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-fork" };
+      const ask = next(alice, chat);
+      expect(ask.ask_type, JSON.stringify(ask).slice(0, 500)).toBe("unit-push");
+      // The push question offers only its own two choices: the push to the fork is in the note for the agent.
+      expect((ask.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual(["Push", "Not now"]);
+      expect(noteOf(ask)).toContain(`add \`${FORK_PAIRS}\` to the push choice's command`);
+      const words = next(alice, chat, ["--resume", "push it to my fork please"]);
+      expect(words.kind, JSON.stringify(words).slice(0, 500)).toBe("print");
+      const command = new RegExp(`\`([^\`]*aidlc-unit\\.ts push ${FORK_PAIRS} --commit-message-file [^\`]+)\``).exec(noteOf(words))?.[1];
+      expect(command, noteOf(words)).toBeDefined();
+      const pushed = run(UNIT, command!.replace(/^.*aidlc-unit\.ts /, "").split(" "), alice, chat);
+      expect(pushed.status, pushed.out).toBe(0);
+      for (const repo of ["checkout-api", "billing"]) {
+        expect(git(forks[repo], ["rev-parse", "refunds"])).toBe(git(join(alice, repo), ["rev-parse", "refunds"]));
+      }
+      // The plan's own repositories keep what they had: the first push, or nothing.
+      const there = spawnSync("git", ["rev-parse", "--verify", "--quiet", "refs/heads/refunds"], { cwd: hosts.billing, encoding: "utf-8" });
+      expect(there.status === 0 && there.stdout.trim() === git(join(alice, "billing"), ["rev-parse", "refunds"])).toBe(false);
+    });
+  }
+
+  test("while the push is due, a clone whose only remote is the plan's address, or one whose remotes the question names, gets no push to another remote", () => {
+    const { alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 500)).toBe("unit-push");
+    expect(noteOf(ask)).not.toContain("--remote");
+    expect(noteOf(next(alice, ENV, ["--resume", "push it to my fork please"]))).not.toContain("--remote");
+    // No origin: the question asks which remote, each choice naming its own.
+    const billing = join(alice, "billing");
+    git(billing, ["remote", "rename", "origin", "team"]);
+    git(billing, ["remote", "add", "fork", codeHost("billing-fork")]);
+    const pick = next(alice);
+    expect((pick.choices as Array<{ label: string }>).map((choice) => choice.label)).toContain("Push to fork");
+    expect(noteOf(pick)).not.toContain("--remote");
+  });
+
+  test("a fork whose name a shell would read is quoted in the push the steps name, as the push question quotes a remote", () => {
+    const { alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    const forks: Record<string, string> = {};
+    for (const repo of ["checkout-api", "billing"]) {
+      forks[repo] = codeHost(`${repo}-fork`);
+      git(join(alice, repo), ["remote", "add", "fork(2)", forks[repo]]);
+    }
+    const pairs = "checkout-api=fork(2),billing=fork(2)";
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 500)).toBe("unit-push");
+    expect(noteOf(ask)).toContain(`add \`--remote '${pairs}'\` to the push choice's command`);
+    const words = noteOf(next(alice, ENV, ["--resume", "push it to my fork please"]));
+    expect(words).toContain(`push --remote '${pairs}' --commit-message-file ${commitMessageFile(record)}\``);
+    const pushed = run(UNIT, ["push", "--remote", pairs, "--commit-message-file", commitMessageFile(record)], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(git(forks.billing, ["rev-parse", "refunds"])).toBe(git(join(alice, "billing"), ["rev-parse", "refunds"]));
+  });
+
   // A live run on Kiro CLI: the redo after a turn-down was built on a new
   // branch from the newer main; the push switched back to the Unit's first
   // branch, committed the redo there without main's newer code, and pushed it.

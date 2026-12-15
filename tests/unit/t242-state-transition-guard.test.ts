@@ -331,6 +331,15 @@ describe("t242 state-transition ownership guard", () => {
       ],
       ["aidlc intent archive other-intent", "aidlc intent archive"],
       [
+        "bun .claude/tools/aidlc-utility.ts intent delete other-intent",
+        "aidlc-utility.ts intent delete",
+      ],
+      [
+        "bun .claude/tools/aidlc.ts intent delete other-intent --yes",
+        "aidlc.ts intent delete",
+      ],
+      ["aidlc intent delete other-intent", "aidlc intent delete"],
+      [
         "bun .claude/tools/aidlc.ts space create other-space",
         "aidlc.ts space create",
       ],
@@ -363,6 +372,9 @@ describe("t242 state-transition ownership guard", () => {
       ["bun .claude/tools/aidlc-unit.ts gate u1 --decision approve", "aidlc-unit.ts gate"],
       ["bun .claude/tools/aidlc-unit.ts land u1", "aidlc-unit.ts land"],
       ["aidlc unit pin u1", "aidlc unit pin"],
+      // The lead's sign-off setting is the lead's own word, as the approval rhythm's setter is.
+      ["bun .claude/tools/aidlc-unit.ts lead-sign-off off", "aidlc-unit.ts lead-sign-off"],
+      ["aidlc unit lead-sign-off off", "aidlc unit lead-sign-off"],
       ["bun .claude/tools/aidlc-utility.ts claim u1", "aidlc-utility.ts claim"],
       ["bun .claude/tools/aidlc-bolt.ts set-autonomy --mode gated", "aidlc-bolt.ts set-autonomy"],
       ["bun .claude/tools/aidlc-swarm.ts finalize", "aidlc-swarm.ts finalize"],

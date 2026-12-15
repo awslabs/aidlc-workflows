@@ -1,10 +1,15 @@
-// covers: function:gateNoticesInBox, function:gateNoticeBoxInput, function:gateNoticeBoxShown, subcommand:aidlc-orchestrate:report
+// covers: function:gateNoticesInBox, function:gateNoticeBoxInput, function:gateNoticeBoxShown, function:gateBoxAsked, function:openGateProducedLine, subcommand:aidlc-orchestrate:report
 //
 // t-gate-notice-in-box: on Claude Code's interactive CLI a stage gate's own lines for the person (the no-git line, a
 // review that did not finish) were handed to the agent to say as written, and the agent retold them in its own words
 // beside the question box. Where the box can carry them, the gate step no longer hands them to the agent: the box
 // shows them under the agent's question, word for word, and the answer takes them off the list, so each is said
 // once. Everywhere else (the SDK, an unattended run, another harness) the step carries them as before.
+//
+// The approval box also opened before the agent had said anything of what the stage made, so the person picked
+// Approve having read nothing about it. On every Claude Code entry the box that offers Approve shows the gate's own
+// line naming what the stage produced, right under the agent's question and before the gate's own lines; the step
+// still carries that line as its narration, and a line that names nothing stays off the box.
 //
 // Mechanism: cli over the answers corpus Requirements Analysis gate in a project with no git (the real report and
 // next), the shipped Claude guard row before the box and the human-turn hook after it.
@@ -16,7 +21,7 @@ import { dirname, join } from "node:path";
 import { STAGE } from "../harness/aidlc-answers-corpus.ts";
 import { DISPATCHER, env, exec, next, ORCHESTRATE, reviewedStage, say, SESSION } from "../harness/aidlc-input-corpus.ts";
 import { cleanupTestProject, createOrchestrationTestProject, seededRecordDir } from "../harness/fixtures.ts";
-import { addPendingPersonLines, auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { addPendingPersonLines, auditBlockField, composeGateOpen, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -26,7 +31,10 @@ const SAID = join("aidlc", ".aidlc-engine", "sessions", "no-git-said");
 const KEPT = join("aidlc", ".aidlc-engine", "sessions", `${SESSION}.person-lines`);
 const NOTE = "Say each notice listed beside this note to the person once";
 const CLI = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+// The entry the Agent SDK names when it starts Claude Code.
+const SDK = { CLAUDE_CODE_ENTRYPOINT: "sdk-ts" };
 const QUESTION = "Requirements Analysis complete. How would you like to proceed?";
+const PRODUCED = "Requirements Analysis is ready for your review. It produced ";
 
 const projects: string[] = [];
 afterEach(() => {
@@ -113,6 +121,13 @@ function saidOnce(proj: string, step: Step, lines: string[]): void {
 
 const heard = (step: Step | null): string => [...(step?.change_notices ?? []), step?.narration ?? "", step?.message ?? ""].join("\n");
 
+// What the stage produced, as the gate step's narration says it first.
+function producedOf(step: Step | null): string {
+  const line = step?.narration?.split("\n")[0] ?? "";
+  expect(line, JSON.stringify(step)).toStartWith(PRODUCED);
+  return line;
+}
+
 // The gate's own lines as main's path hands them to the agent: the same gate under the SDK.
 let ownLines: string[] | null = null;
 async function gateLines(): Promise<string[]> {
@@ -136,7 +151,131 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     expect(step.change_notices_note).toBeUndefined();
     expect(heard(step)).not.toContain("no git");
     const shown = beforeBox(proj, gateBox());
-    expect(shown).toEqual({ ...gateBox(), question: [QUESTION, ...lines].join("\n\n") });
+    expect(shown).toEqual({ ...gateBox(), question: [QUESTION, producedOf(step), ...lines].join("\n\n") });
+  });
+
+  test("under the Agent SDK the box shows what the stage produced under the agent's question, and the step is as before", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    const step = await report(proj, "awaiting-approval", SDK);
+    const produced = producedOf(step);
+    expect(step.change_notices).toEqual(lines);
+    expect(step.change_notices_note).toStartWith(NOTE);
+    expect(existsSync(join(proj, KEPT))).toBe(false);
+    expect(beforeBox(proj, gateBox(), SDK)).toEqual({ ...gateBox(), question: [QUESTION, produced].join("\n\n") });
+    // The gate shown again carries it again, as its step does.
+    const again = await next(proj, [], { env: SDK });
+    expect((again.directive as Step | null)?.gate_only, again.out).toBe(true);
+    expect(producedOf(again.directive as Step)).toBe(produced);
+    expect(beforeBox(proj, gateBox(), SDK)?.question).toBe([QUESTION, produced].join("\n\n"));
+  });
+
+  test("under the Agent SDK the answer is recorded with the box as shown and approves the gate with no second ask", async () => {
+    const proj = await atGate();
+    const produced = producedOf(await report(proj, "awaiting-approval", SDK));
+    const shown = beforeBox(proj, gateBox(), SDK);
+    expect(shown?.question).toBe([QUESTION, produced].join("\n\n"));
+    answered(proj, shown ?? gateBox(), "Approve", SDK);
+    const replied = readAuditShardEvents(proj).filter((row) => row.event === "QUESTION_REPLIED");
+    // The audit keeps a field on one line, its line breaks written as \n.
+    expect(replied.map((row) => auditBlockField(row.block, "Question"))).toEqual([[QUESTION, produced].join("\\n\\n")]);
+    const approved = await report(proj, "approved", SDK, ["--user-input", "Approve"]);
+    expect(approved.kind, JSON.stringify(approved)).not.toBe("error");
+    expect(auditText(proj)).toContain("GATE_APPROVED");
+  });
+
+  test("under the Agent SDK a line kept for the reply or for the next step stays out of the box, and its answer takes neither", async () => {
+    const proj = await atGate();
+    const landed = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
+    expect(addPendingPersonLines(proj, SESSION, [landed], { forReply: true })).toBe(true);
+    const saved = JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { lines: Array<Record<string, unknown>> };
+    for (const entry of saved.lines) if (entry.line === landed) entry.tool = true;
+    writeFileSync(join(proj, KEPT), `${JSON.stringify(saved)}\n`);
+    const produced = producedOf(await report(proj, "awaiting-approval", SDK));
+    const other = "Your earlier switch is off for this piece of work.";
+    expect(addPendingPersonLines(proj, SESSION, [other])).toBe(true);
+    const shown = beforeBox(proj, gateBox(), SDK);
+    expect(shown?.question).toBe([QUESTION, produced].join("\n\n"));
+    answered(proj, shown ?? gateBox(), "Request Changes", SDK);
+    const kept = JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { lines: Array<{ line: string }> };
+    expect(kept.lines.map((entry) => entry.line)).toEqual(expect.arrayContaining([landed, other]));
+  });
+
+  test("an agent question that already says what the stage produced gets it once", async () => {
+    const lines = await gateLines();
+    const sdk = await atGate();
+    const holding = `${QUESTION}\n\n${producedOf(await report(sdk, "awaiting-approval", SDK))}`;
+    expect(beforeBox(sdk, gateBox(holding), SDK)).toBeNull();
+    const cli = await atGate();
+    await report(cli, "awaiting-approval", CLI);
+    expect(beforeBox(cli, gateBox(holding))?.question).toBe([holding, ...lines].join("\n\n"));
+  });
+
+  test("an agent question with no room beside what the stage produced: the box as written, or the gate's own lines alone", async () => {
+    const lines = await gateLines();
+    const sdk = await atGate();
+    const produced = producedOf(await report(sdk, "awaiting-approval", SDK));
+    const tight = `${QUESTION} ${"x".repeat(2000 - QUESTION.length - produced.length - 2)}`;
+    expect(`${tight}\n\n${produced}`.length).toBe(2001);
+    expect(beforeBox(sdk, gateBox(tight), SDK)).toBeNull();
+    const cli = await atGate();
+    await report(cli, "awaiting-approval", CLI);
+    const room = `${QUESTION} ${"x".repeat(2000 - QUESTION.length - lines.join("\n\n").length - 3)}`;
+    expect([room, ...lines].join("\n\n").length).toBe(2000);
+    expect(beforeBox(cli, gateBox(room))?.question).toBe([room, ...lines].join("\n\n"));
+  });
+
+  test("a box at the open gate that does not offer Approve gets no line of what the stage produced", async () => {
+    const lines = await gateLines();
+    const other = {
+      ...gateBox("Which depth should the next documents take?"),
+      options: [{ label: "Minimal", description: "" }, { label: "Standard", description: "" }],
+    };
+    const sdk = await atGate();
+    await report(sdk, "awaiting-approval", SDK);
+    expect(beforeBox(sdk, other, SDK)).toBeNull();
+    const cli = await atGate();
+    await report(cli, "awaiting-approval", CLI);
+    expect(beforeBox(cli, other)?.question).toBe([other.question, ...lines].join("\n\n"));
+  });
+
+  test("the composer's box for a plan change, asked while a stage awaits approval, is left as the agent wrote it", async () => {
+    const composerBox = {
+      question: "Here is the plan with the change you asked for. Shall I apply it?", header: "Plan change", multiSelect: false,
+      options: [
+        { label: "Approve", description: "Apply the change" }, { label: "Edit the plan", description: "Change it first" },
+        { label: "Reject", description: "Keep the plan as it is" },
+      ],
+    };
+    for (const extra of [SDK, CLI]) {
+      const proj = await atGate();
+      await report(proj, "awaiting-approval", extra);
+      // The gate's own lines waiting for its box age out, so on the terminal only the stage's line could be added.
+      if (extra === CLI) ageKeptLines(proj);
+      expect(beforeBox(proj, composerBox, extra)?.question).toStartWith(`${composerBox.question}\n\n${PRODUCED}`);
+      const compose = await next(proj, ["compose", "skip the review of the requirements next time"], { env: extra });
+      expect(compose.status, compose.out).toBe(0);
+      expect(composeGateOpen(proj), compose.out).toBe(true);
+      expect(beforeBox(proj, composerBox, extra)).toBeNull();
+    }
+  });
+
+  test("a box asked while the stage is still running gets nothing, and the hook says nothing", async () => {
+    const proj = await atGate();
+    expect(beforeBox(proj, gateBox(), SDK)).toBeNull();
+  });
+
+  test("with none of the stage's files on disk when the box is asked, the box carries no line, as it names nothing", async () => {
+    const proj = await atGate();
+    const step = await report(proj, "awaiting-approval", SDK);
+    // The two files the fixture wrote for the stage, in the stage's folder of the record the fixture made.
+    const folder = join(seededRecordDir(proj), "inception", STAGE);
+    const files = ["requirements.md", `${STAGE}-questions.md`];
+    const produced = producedOf(step);
+    expect(produced).toStartWith(`${PRODUCED}${files[0]} and ${files[1]} (`);
+    expect(beforeBox(proj, gateBox(), SDK)?.question).toBe([QUESTION, produced].join("\n\n"));
+    for (const name of files) rmSync(join(folder, name));
+    expect(beforeBox(proj, gateBox(), SDK)).toBeNull();
   });
 
   // The gate shown again says what Approve accepts on each showing, as on main; the no-git line is said once per
@@ -144,29 +283,29 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
   test("said once: the answer takes them off, a second box gets none, the gate shown again never says the no-git line", async () => {
     const lines = await gateLines();
     const proj = await atGate();
-    await report(proj, "awaiting-approval", CLI);
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
     // Kept is not said: the record waits for the box's answer.
     expect(existsSync(join(proj, SAID))).toBe(false);
     const shown = beforeBox(proj, gateBox())!;
     answered(proj, shown, "Request Changes");
     expect(existsSync(join(proj, SAID))).toBe(true);
-    expect(beforeBox(proj, gateBox())).toBeNull();
+    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, produced].join("\n\n"));
     const again = await next(proj, [], { env: CLI });
     expect((again.directive as Step | null)?.gate_only, again.out).toBe(true);
     expect(heard(again.directive as Step)).not.toContain("no git");
     const reshown = beforeBox(proj, gateBox());
-    expect(reshown?.question).toBe([QUESTION, ...lines.filter((line) => line !== NO_GIT)].join("\n\n"));
+    expect(reshown?.question).toBe([QUESTION, produced, ...lines.filter((line) => line !== NO_GIT)].join("\n\n"));
   });
 
   test("Esc (no answer comes back): the box shown again carries them while they wait, and none once they aged out", async () => {
     const lines = await gateLines();
     const proj = await atGate();
-    await report(proj, "awaiting-approval", CLI);
-    const question = [QUESTION, ...lines].join("\n\n");
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    const question = [QUESTION, produced, ...lines].join("\n\n");
     expect(beforeBox(proj, gateBox())?.question).toBe(question);
     expect(beforeBox(proj, gateBox())?.question).toBe(question);
     ageKeptLines(proj);
-    expect(beforeBox(proj, gateBox())).toBeNull();
+    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, produced].join("\n\n"));
   });
 
   // The rare side of the room (no recorded interactive gate question came near it): the lines wait for the next step.
@@ -201,7 +340,7 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     expect(step.change_notices).toEqual([approve]);
     expect(step.change_notices_note).toStartWith(NOTE);
     const shown = beforeBox(proj, gateBox())!;
-    expect(shown.question).toBe([QUESTION, NO_GIT].join("\n\n"));
+    expect(shown.question).toBe([QUESTION, producedOf(step), NO_GIT].join("\n\n"));
     answered(proj, shown, "Approve");
     await say(proj, "Approve", "claude", { env: CLI });
     const approved = await report(proj, "approved", CLI, ["--user-input", "Approve"]);
@@ -263,13 +402,15 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     ["on Codex", { ...CLI, AIDLC_HARNESS_NAME: "codex" }],
     ["on Kiro CLI", { ...CLI, AIDLC_HARNESS_NAME: "kiro" }],
   ] as Array<[string, Record<string, string>]>) {
-    test(`${name} the step carries them with the note as before, and nothing is kept for a box`, async () => {
+    test(`${name} the step carries them with the note as before, nothing is kept for a box, and a Claude Code box shows only what the stage produced`, async () => {
       const lines = await gateLines();
       const proj = await atGate();
       const step = await report(proj, "awaiting-approval", extra);
       expect(step.change_notices).toEqual(lines);
       expect(step.change_notices_note).toStartWith(NOTE);
       expect(existsSync(join(proj, KEPT))).toBe(false);
+      if (extra.AIDLC_HARNESS_NAME !== undefined) expect(beforeBox(proj, gateBox(), extra)).toBeNull();
+      else expect(beforeBox(proj, gateBox(), extra)?.question).toBe([QUESTION, producedOf(step)].join("\n\n"));
     });
   }
 
@@ -281,36 +422,159 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     const step = await report(proj, "awaiting-approval", CLI);
     expect(step.change_notices).toEqual([other]);
     expect(step.change_notices_note).toStartWith(NOTE);
-    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, ...lines].join("\n\n"));
+    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, producedOf(step), ...lines].join("\n\n"));
   });
 
   test("a box that is another question open in this chat is left as the agent wrote it", async () => {
     const proj = await atGate();
     await report(proj, "awaiting-approval", CLI);
+    // It offers Approve, so only its being an open logged question keeps the stage's line out of it.
     const asked = await exec([process.execPath, join(dirname(ORCHESTRATE), "aidlc-log.ts"), "decision", "--stage", STAGE,
-      "--decision", "Which name should the command use?", "--options", "greet,hello", "--project-dir", proj], { cwd: proj, env: env(proj, { env: CLI }) });
+      "--decision", "Should the command be named greet?", "--options", "Approve,Use hello", "--project-dir", proj], { cwd: proj, env: env(proj, { env: CLI }) });
     expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
-    const box = { ...gateBox("Which name should the command use?"), options: [{ label: "greet", description: "" }, { label: "hello", description: "" }] };
+    const box = { ...gateBox("Should the command be named greet?"), options: [{ label: "Approve", description: "" }, { label: "Use hello", description: "" }] };
     expect(beforeBox(proj, box)).toBeNull();
+    expect(beforeBox(proj, box, SDK)).toBeNull();
   });
 
   test("the answer is recorded with the box as shown, approves the gate with no second ask, and the same after the lines aged out", async () => {
     const lines = await gateLines();
     for (const aged of [false, true]) {
       const proj = await atGate();
-      await report(proj, "awaiting-approval", CLI);
+      const produced = producedOf(await report(proj, "awaiting-approval", CLI));
       const shown = beforeBox(proj, gateBox())!;
       if (aged) ageKeptLines(proj);
       answered(proj, shown, "Approve");
       const rows = readAuditShardEvents(proj);
       const replied = rows.filter((row) => row.event === "QUESTION_REPLIED");
       // The audit keeps a field on one line, its line breaks written as \n.
-      expect(replied.map((row) => auditBlockField(row.block, "Question"))).toEqual([[QUESTION, ...lines].join("\\n\\n")]);
+      expect(replied.map((row) => auditBlockField(row.block, "Question"))).toEqual([[QUESTION, produced, ...lines].join("\\n\\n")]);
       expect(rows.some((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Source") === "picker")).toBe(true);
       const approved = await report(proj, "approved", CLI, ["--user-input", "Approve"]);
       expect(approved.kind, JSON.stringify(approved)).not.toBe("error");
       expect(auditText(proj)).toContain("GATE_APPROVED");
       expect(heard(approved)).not.toContain("no git");
     }
+  });
+});
+
+// A landing settled by hand under Continue automatically keeps its line for the reply the person reads, marked `tool`.
+// Where the box can carry it, the next stage gate's box shows it after the gate's own lines when both fit, and its
+// answer takes it; otherwise a stop that ends the turn shows it. Never both, and never lost.
+describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gate's box, else at the turn's end", () => {
+  const LANDED = "Landed Unit beta with src/shared.ts settled by hand against what was already on main. " +
+    "`git show 1234567 -- src/shared.ts` shows how, and `git revert 1234567` undoes the landing.";
+  const waits = (proj: string, line = LANDED): boolean =>
+    existsSync(join(proj, KEPT)) &&
+    (JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { lines: Array<{ line: string }> }).lines.some((entry) => entry.line === line);
+
+  // The landing's line as the merge keeps it.
+  function keep(proj: string, line = LANDED): void {
+    expect(addPendingPersonLines(proj, SESSION, [line], { forReply: true })).toBe(true);
+    const saved = JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { lines: Array<Record<string, unknown>> };
+    for (const entry of saved.lines) if (entry.line === line) entry.tool = true;
+    writeFileSync(join(proj, KEPT), `${JSON.stringify(saved)}\n`);
+  }
+
+  // Claude Code's Stop hook when the agent ends its turn at the gate.
+  function stopped(proj: string): string {
+    const result = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "continue-workflow"], {
+      cwd: proj, env: env(proj, { env: CLI }), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "Stop", stop_hook_active: false, session_id: SESSION, cwd: proj }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  }
+  const shownAtStop = (line = LANDED): string => JSON.stringify({ systemMessage: line });
+
+  test("after the gate's own lines when both fit; the answer takes it, and the stop then shows nothing", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    const step = await report(proj, "awaiting-approval", CLI);
+    expect(heard(step)).not.toContain("Landed Unit beta");
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, producedOf(step), ...lines, LANDED].join("\n\n"));
+    expect(waits(proj)).toBe(true);
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj)).toBe(false);
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("after what the stage produced alone when the gate has none of its own lines left to say, and the answer takes it", async () => {
+    const proj = await atGate();
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    answered(proj, beforeBox(proj, gateBox())!, "Request Changes");
+    keep(proj);
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, produced, LANDED].join("\n\n"));
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj)).toBe(false);
+  });
+
+  // A landing that settled many files by hand names them all, so its line can be longer than the box has room for.
+  const MANY_FILES = `Landed Unit beta with ${Array.from({ length: 130 }, (_, i) => `src/part-${i + 1}.ts`).join(", ")} ` +
+    "settled by hand against what was already on main. `git show 1234567 --stat` shows how, and `git revert 1234567` " +
+    "undoes the landing.";
+
+  test("a reply line past the room beside the gate's own: the box shows the gate's lines alone, the answer leaves the reply line, and the stop shows it once", async () => {
+    expect(MANY_FILES.length).toBeGreaterThan(1900);
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj, MANY_FILES);
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, produced, ...lines].join("\n\n"));
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj, MANY_FILES)).toBe(true);
+    expect(stopped(proj)).toBe(shownAtStop(MANY_FILES));
+    expect(stopped(proj)).toBe("");
+  });
+
+  // The box main shows comes first: what the stage produced gives way before a reply line that fits only without it.
+  test("a reply line that fits beside the gate's own only without what the stage produced: the box is main's, and the answer takes it", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    const room = 2000 - [QUESTION, ...lines].join("\n\n").length - 2;
+    const lead = "Landed Unit beta with src/shared.ts settled by hand. ";
+    const band = `${lead}${"x".repeat(room - lead.length)}`;
+    expect([QUESTION, ...lines, band].join("\n\n").length).toBe(2000);
+    keep(proj, band);
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    expect([QUESTION, produced, ...lines].join("\n\n").length).toBeLessThan(2000);
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, ...lines, band].join("\n\n"));
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj, band)).toBe(false);
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("a reply line past the room with no gate lines left: the box shows what the stage produced alone and the stop shows the line once", async () => {
+    const proj = await atGate();
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    answered(proj, beforeBox(proj, gateBox())!, "Request Changes");
+    keep(proj, MANY_FILES);
+    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, produced].join("\n\n"));
+    expect(stopped(proj)).toBe(shownAtStop(MANY_FILES));
+  });
+
+  test("an agent question past the room: the box goes out as written, the line waits, and the stop shows it once", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    const long = `${QUESTION} ${"x".repeat(2000 - QUESTION.length - 1)}`;
+    expect(beforeBox(proj, gateBox(long))).toBeNull();
+    expect(waits(proj)).toBe(true);
+    expect(stopped(proj)).toBe(shownAtStop());
+    expect(stopped(proj)).toBe("");
+  });
+
+  test("a box never answered (Esc): the stop shows it once", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    expect(beforeBox(proj, gateBox())?.question).toContain(LANDED);
+    expect(stopped(proj)).toBe(shownAtStop());
+    expect(waits(proj)).toBe(false);
   });
 });

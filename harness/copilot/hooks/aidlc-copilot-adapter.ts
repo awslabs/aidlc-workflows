@@ -137,7 +137,9 @@ import {
   stateFilePath,
   stateFilePathForSelection,
   validSessionId,
+  writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { appendCoordinationStoodAside, appendSubagentPromptUnmatched } from "../tools/aidlc-audit.ts";
 import { patchTargets } from "./review-freeze-command.ts";
 import { keptRestartRun } from "../tools/aidlc-question-store.ts";
@@ -200,6 +202,25 @@ interface CopilotHookInput {
 // Nothing here reads meaning.
 const ARGUMENTS_TOKEN = "$ARGUMENTS";
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Copilot desktop on Windows reports its session root as an extended-length
+// path (\\?\C:\...), while the agent writes ordinary C:\... paths. Node and
+// Bun keep that spelling through realpath(), so the two forms land in
+// different path namespaces: relative() returns the target unchanged and
+// confinedPath() drops every in-project write. The same raw root is pinned as
+// AIDLC_PROJECT_DIR, where core hooks compare it with startsWith() against
+// plain paths and miss there too. Fold both forms into the ordinary one at
+// the trust boundary, for the root and for every target. Drive-letter case
+// is normalized separately by core's normalizeDriveLetter().
+function normalizeExtendedLengthPath(input: string): string {
+  if (platform() !== "win32") return input;
+  // Windows takes either slash in the prefix: //?/C:/x names C:\x too.
+  const drive = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/.exec(input);
+  if (drive) return drive[1].replace(/\//g, "\\");
+  const unc = /^[\\/]{2}\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)([\\/].*)?$/i.exec(input);
+  if (unc) return `\\\\${unc[1]}\\${unc[2]}${unc[3] ?? ""}`.replace(/\//g, "\\");
+  return input;
+}
 
 function copilotSkillInvocationLine(prompt: string, projectDir: string): string {
   const named = /<skill-context name="([^"]+)">/.exec(prompt)?.[1] ??
@@ -286,7 +307,9 @@ export async function run(
     }
   }
 
-  const projectDirRaw = process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd();
+  const projectDirRaw = normalizeExtendedLengthPath(
+    process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd(),
+  );
   const projectDir = isAbsolute(projectDirRaw)
     ? projectDirRaw
     : resolve(process.cwd(), projectDirRaw);
@@ -1471,7 +1494,8 @@ export async function run(
 
   function confinedPath(raw: string): string | null {
     if (!PROJECT_ROOT) return null;
-    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(PROJECT_ROOT_LEXICAL, raw);
+    const normalized = normalizeExtendedLengthPath(raw);
+    const candidate = isAbsolute(normalized) ? resolve(normalized) : resolve(PROJECT_ROOT_LEXICAL, normalized);
     const missingSegments: string[] = [];
     let cursor = candidate;
     let canonical: string | null = null;
@@ -2386,6 +2410,19 @@ export async function run(
       // Shell calls run the state-transition guard first, then reviewer-scope.
       // Either block converts to the deny JSON (difference #4).
       if (toolName === "Bash") {
+        // The chats of one VS Code window share its processes, and an AI-DLC
+        // command finds its chat by the nearest of them on record, which the
+        // chat-start hook writes. A shell call is the last moment Copilot
+        // names the chat the command belongs to, so a chat's call puts it there
+        // unless the record already names it; a CLI helper's own session and a
+        // per-call id are no chat to put.
+        if (coreSessionId && !inSubagentSession()) {
+          try {
+            writeChatUnlessNamed(projectDir, coreSessionId, writeSessionPidAncestry);
+          } catch {
+            // The record stays as it was; the call goes on either way.
+          }
+        }
         // Layer 3: a call under `.aidlc/bin/` is the launcher alone, from the
         // project folder, the shipped file, outside a Windows terminal, naming
         // a route; anything else is refused before any dialog with the plain

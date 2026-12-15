@@ -236,8 +236,11 @@ names found on compiled nodes and scope files) while holding the workspace
 mutation lock. It copies the project surfaces to staging, strips disabled
 contributions there, writes `harness.json`, recompiles the graph/grid,
 regenerates stage/scope runners, and refreshes the generated tables in `tables.md`, beside the orchestrator skill.
-Only then does it diff staging against the live project and submit the complete
-set of changed files to `aidlc-transaction.ts`. The audit append is the
+Only then does it compare staging with the copy it started from and submit every
+file the selection changed to `aidlc-transaction.ts`, each checked against what
+the copy saw. If another session changed one of those files in the meantime, it
+starts once more from a fresh copy; if one changed again, it changes nothing and
+names the file and the command to run again. The audit append is the
 transaction's committed validator: if it fails, the engine restores every
 selection, graph, runner, table, contribution, and sidecar byte. This replaces
 the older three-file snapshot convention. `/aidlc --doctor` reports the enabled
@@ -328,14 +331,22 @@ A plugin installed twice, an old `aidlc-<name>` copy beside its rebuilt one, is
 
 `aidlc engine plugin sync` composes every enabled installed plugin in a staged project,
 bases first (§8), regenerates graph and runner surfaces, writes composition and ownership records,
-diffs the staged project, and submits one project transaction. Expected-state
-checks reject concurrent live edits; a commit failure rolls back all bytes,
-modes, stamps, and ownership records. The staged copy holds no links: a link on
+diffs the staged project against the copy it started from, and submits one
+project transaction. Expected-state checks reject a file sync would write that
+another session changed meanwhile (edits to other files are kept); sync then
+starts once more from a fresh copy, and if one changed again it changes nothing
+and names the file and the command to run again. A commit failure rolls back all
+bytes, modes, stamps, and ownership records. The staged copy holds no links: a link on
 the way to or inside AI-DLC's own folders, or on the way to a file sync would
 write, stops sync before anything changes and names the link, or the AI-DLC
 folder that holds it when the link sits deeper inside. A supported host
 hook with an injected current root uses the same implementation for only that
-plugin. Plain sync never
+plugin. Two routes write a plugin's rules and templates straight into the
+project, not into a staged copy: the `rules --plugin-root` command a compose
+hook runs when sync did not start it, and the `plugin-sync` utility verb. Both
+exit 1 with the same line at a link on the way to or inside `aidlc/`, before
+any rule or template file is written; what `compose.ts` wrote before that
+stays. Plain sync never
 deletes content for a missing installed source. Explicit
 `aidlc engine plugin sync --prune-missing` requires a proved full inventory,
 `--yes` when non-interactive, and hash-proven ownership; it refuses locally
@@ -421,7 +432,19 @@ directly with Bun, no shell, with `AIDLC_PROJECT_DIR`, `AIDLC_HARNESS_DIR`, and
 `AIDLC_PLUGIN_NAME` set. On a native install that Bun is the `aidlc` binary
 run with `BUN_BE_BUN=1`; the preload shipped beside the binary
 (`aidlc-plugin-script-preload.ts`) takes the variable out before the script
-runs, so an `aidlc` command the script runs reaches the engine. The launch is
+runs, so an `aidlc` command the script runs reaches the engine. On both
+installs the script starts with Bun's `--no-env-file`, so the project's `.env`
+files are not loaded, and with `--config=` naming AI-DLC's own
+`aidlc-bunfig.toml`, which holds no settings (in the harness folder's `tools/`
+on a copy install, beside the binary on a native one), so the project's
+`bunfig.toml` is not read. A `preload` in the project's `bunfig.toml` would
+otherwise run a file of the project's before the script. Both options cover the
+script's own start only: a doctor run or plugin command typed with plain `bun`
+on a copy install has already loaded the project's `.env` and run that
+`preload` in the dispatcher's own process, and the script inherits that
+process's environment, so the `.env` values reach it, except the names AI-DLC
+drops from a project file, which [Hooks and Tools](06-hooks-and-tools.md)
+lists. The launch is
 one function, `pluginScriptLaunch` in `aidlc-plugin-script.ts`, which plugin
 commands use too (below). A disabled plugin's script remains inert. When
 `harness.json` has no `plugins` selection, every installed plugin is eligible:

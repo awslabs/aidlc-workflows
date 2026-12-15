@@ -562,6 +562,78 @@ describe("the stable page", () => {
   });
 });
 
+// GitHub drops a tag it does not allow when it draws Markdown, so a
+// placeholder such as <unit> outside backticks reads as a gap on the release
+// page and in CHANGELOG.md. The 2.12.0 notes shipped 29 of them.
+describe("placeholders GitHub would hide", () => {
+  const RELEASED = readFileSync(join(FIXTURES, "entry-2.12.0.md"), "utf8");
+  // The refusal's words: its first line, then one line per line of the notes.
+  const refusal = (tags: string) => "notes: GitHub reads a word in angle brackets as an HTML tag and leaves out the ones it " +
+    `does not allow, so readers would not see ${tags}. Put each one in backticks, as \`${tags.split(", ")[0]}\`:`;
+  const holds = (line: number, text: string, tags: string) => `line ${line}: "${text}" holds ${tags}`;
+
+  test("the 2.12.0 notes as released are refused, naming each line that holds one", () => {
+    let message = "";
+    try { validateNotes(RELEASED); } catch (error) { message = error instanceof Error ? error.message : String(error); }
+    const [first, ...lines] = message.split("\n");
+    expect(first).toBe(refusal("<repo>, <unit>, <space>, <work>, <stage>, <files>, <file>, <version>, <folder>, <release>, " +
+      "<path>, <host>, <stages>"));
+    expect(lines).toHaveLength(12);
+    expect(lines[0]).toBe(holds(14, "The lead shares the plan once: \"Do you want me to share the plan? I'd put it in ", "<repo>"));
+    expect(lines.at(-1)).toBe(holds(109, "Claude Code: on the interactive CLI, a move forward's line (\"Moved to <stage>; s", "<stage>, <stages>"));
+  });
+
+  test("the 2.12.0 entry in CHANGELOG.md shows each one", () => {
+    const changelog = readFileSync(join(REPO_ROOT, "CHANGELOG.md"), "utf8");
+    const start = changelog.indexOf("## [2.12.0]");
+    const entry = changelog.slice(changelog.indexOf("\n", start) + 1, changelog.indexOf("\n## [", start)).trim();
+    expect(validateNotes(entry)).toBe(entry);
+  });
+
+  test("one is refused before any version is reserved, and the page preview refuses it too", () => {
+    const f = fixture();
+    const notes = `${NOTES}\n- Run it on <unit> again.`;
+    const message = `${refusal("<unit>")}\n${holds(8, "Run it on <unit> again.", "<unit>")}`;
+    expect(() => f.prepare({ notes })).toThrow(message);
+    expect(f.commands.some((args) => args.includes("commit-tree") || args.includes("push"))).toBe(false);
+    expect(() => previewPage({ repository: REPOSITORY, preview: PREVIEW, version: "2.11.1", notes }, f.run)).toThrow(message);
+  });
+
+  // The notes file the maintainer edits keeps its leading blank lines.
+  test("the line named is the line of the notes as given", () => {
+    expect(() => validateNotes(`\n\n${NOTES}\r\n- Run it on <unit> again.`)).toThrow(`\n${holds(10, "Run it on <unit> again.", "<unit>")}`);
+  });
+
+  // GitHub shows <title> as text: it is one of the tags GFM's tag filter escapes.
+  test("a tag GitHub keeps or shows as text, an autolink and a comment pass", () => {
+    const notes = `${NOTES}\n- Press <kbd>Ctrl</kbd>+<kbd>C</kbd> for H<sub>2</sub>O<br>, <details><summary>More</summary>text</details>, ` +
+      "the PR <title>, <https://example.com/guide> or <someone@example.com> <!-- not on the page -->.";
+    expect(validateNotes(notes)).toBe(notes);
+  });
+
+  test("one in backticks or in a code block passes", () => {
+    const notes = `${NOTES}\n- Run \`aidlc unit take <unit>\`.\n\n  \`\`\`bash\n  aidlc use <version>\n  \`\`\``;
+    expect(validateNotes(notes)).toBe(notes);
+  });
+
+  // A reserved tag cannot change, so its record is read as it was made.
+  test("a release reserved with one still verifies, keeps its page and syncs", () => {
+    const f = fixture();
+    const { sha, promotion } = f.prepare();
+    const notes = `${NOTES}\n- Run it on <unit> again.`;
+    const files = Object.fromEntries(["core/tools/aidlc-version.ts", "README.md", "CHANGELOG.md"]
+      .map((path) => [path, f.git("git", ["show", `${f.source}:${path}`])])) as Parameters<typeof metadataFiles>[0];
+    f.amend(sha, {
+      "CHANGELOG.md": metadataFiles(files, "2.11.1", promotion.date, notes)["CHANGELOG.md"],
+      [PROMOTION_FILE]: `${JSON.stringify({ ...promotion, notes }, null, 2)}\n`,
+    });
+    const read = verifyPromotion("v2.11.1", REPOSITORY, f.run);
+    expect(read.notes).toBe(notes);
+    expect(promotionNotes(read)).toContain("\n- Run it on <unit> again.\n");
+    expect(syncMetadata("v2.11.1", REPOSITORY, f.run)).toContain("release-metadata/v2.11.1");
+  });
+});
+
 describe("promotion workflow boundaries", () => {
   type Job = { uses?: string; needs?: string[] | string; permissions?: Record<string, string>; steps?: Array<{ run?: string; env?: Record<string, string>; with?: Record<string, string> }> };
   const release = Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows/release.yml"), "utf8")) as { on: Record<string, unknown>; jobs: Record<string, Job> };

@@ -16,9 +16,12 @@
 ### Lead Stages
 
 This agent has no lead stages. It operates exclusively in a support role across
-multiple stages in the Inception, Construction, and Operation phases.
+multiple stages in the Inception, Construction, and Operation phases when
+collaborators are on; with collaborators off it takes no part in the work.
 
 ### Support Stages
+
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
 
 | Stage | Name | What This Agent Contributes |
 |-------|------|-----------------------------|

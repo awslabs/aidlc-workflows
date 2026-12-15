@@ -11,15 +11,24 @@
 // build reads (classifyStateVersion) and the two writes that raise a record to
 // 9: team work's Home Location (recordHomeLocation) and the approval of a Unit
 // plan with a `repos:` line under a Unit, an empty list too (unitPlanApproved).
-import { existsSync, renameSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { findStageBySlug, nextInScopeStage, setOrInsertField } from "./aidlc-lib.ts";
-import { isReadOnlyEngineProbe, withAuditLock, writeFileAtomic } from "./aidlc-locks.ts";
-import { auditBlockField, getField, readAuditShardEvents, setField, writeStateFile } from "./aidlc-record-core.ts";
+import { compareVersions, parseVersion, VERSION_ID } from "./aidlc-channel.ts";
+import { findStageBySlug, nextInScopeStage, runningWorkflows, setOrInsertField, workflowDisplayName } from "./aidlc-lib.ts";
+import { activeSpace, isReadOnlyEngineProbe, withAuditLock, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeIntent, auditBlockField, getField, readAuditShardEvents, setField, stateFilePath, writeStateFile } from "./aidlc-record-core.ts";
 import { packageManagerForExecutable } from "./aidlc-install-paths.ts";
 import { releaseHostLabel } from "./aidlc-release.ts";
-import { aidlcInvocation, compiledExecutable, entrySkillInvocation, runtimeHarnessName, typedHarnessName } from "./aidlc-runtime-paths.ts";
+import {
+  aidlcInvocation,
+  compiledExecutable,
+  discoverProjectHarnesses,
+  entrySkillInvocation,
+  type ProjectHarness,
+  runtimeHarnessName,
+  typedHarnessName,
+} from "./aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { parseBoltDag } from "./aidlc-unit-dag.ts";
 import { HOME_LOCATION_FIELD } from "./aidlc-unit-teams.ts";
@@ -317,6 +326,60 @@ export function newerWorkInstall(projectDir: string): NewerWorkInstall {
   return manager ? { kind: "managed", ...manager } : { kind: "native" };
 }
 
+// Kiro CLI's agent-v1 row and the KAS row project into the same .kiro
+// directory and own disjoint host files there, so either replaces the other in
+// place through its ownership baseline. OpenCode and Copilot also share .aidlc,
+// but they write host files outside it (.opencode/, .github/,
+// .vscode/settings.json) and Copilot's AGENTS.md block is exclusive, so they
+// are not switched.
+const IN_PLACE_SWITCHABLE: ReadonlySet<string> = new Set(["kiro", "kiro-ide"]);
+// The one directory both rows project into.
+export const KIRO_SWITCH_DIR = ".kiro";
+
+export function switchesInPlace(installed: string, requested: string): boolean {
+  return installed !== requested &&
+    IN_PLACE_SWITCHABLE.has(installed) &&
+    IN_PLACE_SWITCHABLE.has(requested);
+}
+
+// The release a newer AI-DLC set up the tree a run refreshes with (the named
+// harness's, the one a named harness switches in place, or the only one), on a
+// native or package manager's install with no pin and no source named. A copied
+// project runs its tree's own tool, whose refresh fetches that release. Config
+// reads it before a refresh, and next where a newer release's skill sent a
+// flag this build does not take. It lives here, not in aidlc-init.ts, because
+// a compiled binary cannot load init's modules from next: one of them has a
+// top-level await.
+export function newerSetUpOf(
+  projectDir: string,
+  requested: string | undefined,
+  from: string | undefined,
+): { tree: ProjectHarness; version: string } | undefined {
+  if (aidlcInvocation() !== "aidlc" || from || pinFilePresent(projectDir)) return undefined;
+  const trees = discoverProjectHarnesses(projectDir);
+  const tree = requested
+    ? trees.find((candidate) => candidate.distribution === requested) ??
+      trees.find((candidate) => candidate.harnessDir === KIRO_SWITCH_DIR && switchesInPlace(candidate.distribution, requested))
+    : trees.length === 1
+    ? trees[0]
+    : undefined;
+  const version = tree?.frameworkVersion;
+  return tree && version !== undefined && VERSION_ID.test(version) && compareVersions(AIDLC_VERSION, version) < 0
+    ? { tree, version }
+    : undefined;
+}
+
+// `.aidlc-version` as config reads a path: there when anything is, a link
+// that points nowhere included.
+function pinFilePresent(projectDir: string): boolean {
+  try {
+    lstatSync(join(projectDir, ".aidlc-version"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The project's own refresh, for the harness this runs in.
 function refreshCommand(projectDir: string): string {
   return `${aidlcInvocation()} config --harness ${typedHarnessName(runtimeHarnessName(projectDir))}`;
@@ -330,6 +393,11 @@ export function newerWorkRefresh(projectDir: string): string {
 /** What the work's first sentence names: the plan asked about, or the work selected when the request is new work. */
 export function newerWorkLead(version: string, newWork = false): string {
   return `${newWork ? "The work selected here" : "This plan"} was set up with ${newerStateRelease(version)}`;
+}
+
+/** The first sentence for a project whose AI-DLC files a newer release set up (newerSetUpOf names it). */
+export function newerSetUpLead(release: string): string {
+  return `This project was set up with a newer AI-DLC, ${release}`;
 }
 
 // The release host a copy's runtime comes from, as config names it; an
@@ -363,6 +431,11 @@ export function newerRecordStep(projectDir: string, unit: string, repo: string):
   return newerWorkStep(projectDir, `${unit}'s record in ${repo} was written by a newer AI-DLC`, "a newer AI-DLC");
 }
 
+// The same step for a project whose AI-DLC files a newer release set up.
+export function newerSetUpWorkStep(projectDir: string, release: string): string {
+  return newerWorkStep(projectDir, newerSetUpLead(release), `AI-DLC ${release}`);
+}
+
 function newerWorkStep(projectDir: string, lead: string, needs: string): string {
   const install = newerWorkInstall(projectDir);
   const refresh = `\`${newerWorkRefresh(projectDir)}\``;
@@ -386,4 +459,64 @@ function newerWorkStep(projectDir: string, lead: string, needs: string): string 
 /** The one step to a newer AI-DLC: `update` natively, a package manager's own update, then `refresh`. */
 export function carryOnStep(install: NewerWorkInstall, update: string, refresh: string, how = ""): string {
   return `To carry on${how}: ${install.kind === "managed" ? install.remediation : update}, then ${refresh} in this project.`;
+}
+
+// --- A pin to a release that cannot carry on the work here ---
+
+// Whether a pinned release can be judged by its number against the release
+// that first writes a State Version: a stable release older than the one
+// running, below that release's major.minor. A preview's number cannot say what
+// it reads (previews of a release are numbered below it), so it is never judged.
+function stableBefore(release: string, firstWriter: string): boolean {
+  const pinned = parseVersion(release);
+  const [major, minor] = firstWriter.split(".").map(Number);
+  return pinned.channel === "stable" && compareVersions(release, AIDLC_VERSION) < 0 &&
+    (pinned.major < major || (pinned.major === major && pinned.minor < minor));
+}
+
+/**
+ * The one line `aidlc config --pin` adds when the release it pinned cannot
+ * carry on work in this project: the open work and the work selected in this
+ * clone, by the State Version each record says (classifyStateVersion). A record
+ * counts when this build does not read its number and the pin is this release
+ * or an earlier one, or when this build reads it and the pin is a stable
+ * release from before the one that first wrote it (STATE_VERSION_RELEASES).
+ * A record whose state cannot be read is left out; null when no record counts
+ * or the work cannot be listed.
+ */
+export function newerWorkGoingBackLine(projectDir: string, release: string): string | null {
+  try {
+    const space = activeSpace(projectDir);
+    const selected = activeIntent(projectDir, space);
+    const records = runningWorkflows(projectDir);
+    if (selected !== null && !records.some((record) => record.space === space && record.dirName === selected)) {
+      records.push({ space, dirName: selected, slug: "" });
+    }
+    const named: string[] = [];
+    const needs = new Set<string>();
+    for (const record of records) {
+      let verdict: StateVersionClassification;
+      try {
+        verdict = classifyStateVersion(readFileSync(stateFilePath(projectDir, record.dirName, record.space), "utf-8"));
+      } catch {
+        continue;
+      }
+      if (verdict.kind !== "future" && verdict.kind !== "ok") continue;
+      const cannot = verdict.kind === "future"
+        ? compareVersions(release, AIDLC_VERSION) <= 0
+        : Object.hasOwn(STATE_VERSION_RELEASES, verdict.version) &&
+          stableBefore(release, STATE_VERSION_RELEASES[verdict.version]);
+      if (!cannot) continue;
+      named.push(workflowDisplayName(record.space, record));
+      needs.add(newerStateRelease(verdict.version));
+    }
+    if (named.length === 0) return null;
+    const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+    const writer = needs.size === 1 ? [...needs][0] : "a newer AI-DLC";
+    return `But AI-DLC ${release} can't carry on the work already in this project (${list}), because that work was ` +
+      `set up with ${writer}. To take the pin off, run \`${aidlcInvocation()} config --unpin\`; if the pin was already ` +
+      "committed, commit that change too and it comes off for everyone on the project.";
+  } catch {
+    return null;
+  }
 }

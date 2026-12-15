@@ -252,7 +252,7 @@ The welcome message is rendered at session start via `companyAnnouncements` in `
 | 2.2 Practices Discovery | `team-practices.md`, `discovered-rules.md`, `evidence.md`, `practices-discovery-timestamp.md`, plus quality/developer/devsecops contribution files (promoted to `aidlc/spaces/<active-space>/memory/team.md` and `project.md` after approval) | Conditional |
 | 2.3 Requirements Analysis | `requirements.md` | Always |
 | 2.4 User Stories | `stories.md`, `personas.md` | User-facing features |
-| 2.5 Refined Mockups | `mockups.md`, `interaction-spec.md`, `accessibility-checklist.md` | UI projects |
+| 2.5 Refined Mockups | `mockups.md`, `interaction-spec.md`, `design-system-mapping.md`, `accessibility-checklist.md`, and `mockups-preview.html` when there are screens to show | UI or API projects |
 | 2.6 Domain Design | `components.md` (consolidated component catalogue), `decisions.md` (ADR log) | When new components needed |
 | 2.7 Units Generation | `unit-of-work.md`, `unit-of-work-dependency.md`, `unit-of-work-story-map.md` | Always |
 | 2.8 Contract Design | `contract-summary.md` (inter-unit contracts and public or external APIs) | More than one unit, or a unit with an API used outside the system |
@@ -302,6 +302,8 @@ You choose how to answer at each stage:
 | **I'll edit the file** | Edit the question file directly, then tell the agent you are done |
 | **Chat** | Freeform conversation; decisions are extracted and written to the file |
 
+You can also leave the questions to the agent for the later stages too: say so in your own words, and it chooses the recommended answers at each later stage and tells you what it chose.
+
 Later stages reuse the way you chose, and you can switch mid-stage. The question file is always the source of truth. See [Interaction Modes](07-interaction-modes.md).
 
 ---
@@ -325,6 +327,7 @@ settings, and machine-local derived state are ignored.
 | A Unit's build: `approved-inputs.md` (what it was approved with by the lead) and `aidlc-intent.json` (its registry entry, kept in its own folder) | |
 | | `aidlc/.aidlc-engine/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh) |
 | | `aidlc/.aidlc-engine/request-text/` (a request the agent wrote to a file for the engine to read; removed once the command goes ahead, left there when it did not) |
+| | `aidlc/.aidlc-engine/approved-check-commands` (a fingerprint of each check command you said yes to in this copy of the project; your yes counts for this copy only) |
 | | `.aidlc/worktree-meta.json`, `.aidlc/base-source-listing.tsv` (the metadata inside a side-by-side Unit's checkout; machine-local, and never carried by a Unit's landing) |
 
 ---

@@ -3738,8 +3738,9 @@ function handleMerge(args: string[]): void {
       // The line on their change carries the way back itself, in either run.
       const wayBack = gone ?? (granted && !noCommit ? landingWayBack(commitSha, combined, repoTarget.repo, strategy === "merge") : null);
       const said = wayBack ? `${line} ${wayBack}` : line;
+      // Where the host draws it, the next gate's box or the turn's end shows it (markedLinesMessage).
       const kept = granted && selection.sessionId !== null &&
-        addPendingPersonLines(pd, selection.sessionId, [said], { forReply: true });
+        addPendingPersonLines(pd, selection.sessionId, [said], { forReply: true, tool: true });
       if (!kept) landingNotices.push(said);
     }
     const landedChanges = [...new Set([...landed.changed, ...settled])].sort();

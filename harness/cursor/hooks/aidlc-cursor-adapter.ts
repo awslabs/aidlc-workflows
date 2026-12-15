@@ -67,8 +67,10 @@ import {
   runHookHere,
   sessionsDir,
   takeSessionSelectionNotice,
+  writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { aidlcDispatcherInvocation, aidlcInvocation, bunLaunchFlags, CURSOR_WITNESS_DIR, knownActiveSpace, workspaceEnginePath } from "../tools/aidlc-runtime-paths.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1834,6 +1836,19 @@ export async function run(
       // Cursor's {"permission":"deny","agent_message"} stdout JSON
       // (live-verified: the deny blocks the call and relays the reason).
       // Allow paths write {"permission":"allow"} — required under failClosed.
+      //
+      // The chats of one window share its processes, and an AI-DLC command
+      // finds its chat by the nearest of them on record. A Shell call is the
+      // last moment Cursor names the chat the command belongs to, so a
+      // top-level chat's call puts it there unless the record already names
+      // it; a Task helper or a background agent has no chat of its own to put.
+      if (toolName === "Bash" && sessionId && isKnownMain(cursor.conversation_id ?? "") && !isBackground()) {
+        try {
+          writeChatUnlessNamed(projectDir, sessionId, writeSessionPidAncestry);
+        } catch {
+          // The record stays as it was; the call goes on either way.
+        }
+      }
       if (toolName === "Task") {
         const parentAgent = activeSubagent();
         if (parentAgent) {

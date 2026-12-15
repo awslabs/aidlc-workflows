@@ -1361,6 +1361,15 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     }
   });
 
+  test("23c: runtime-graph-missing still warns with no state when the trail shows a stage ran or the workflow started", () => {
+    const row = (event: string, stage?: string): string =>
+      ["## x", "**Timestamp**: 2026-05-19T10:00:00Z", `**Event**: ${event}`, ...(stage ? [`**Stage**: ${stage}`] : []), ""].join("\n");
+    for (const audit of [row("STAGE_STARTED", "requirements-analysis"), row("STAGE_SKIPPED", "user-stories"), row("WORKFLOW_STARTED")]) {
+      const findings = runDiagnosis(diagInput({ runtimeGraphExists: false, timeline: reconstructTimeline(audit, "") }));
+      expect(findings.some((f) => f.id === "runtime-graph-missing"), audit).toBe(true);
+    }
+  });
+
   describe("stage-level state/audit drift (#1190)", () => {
     const ev = (event: string, stage: string, ts: string, workflow?: string) =>
       `## x\n**Timestamp**: ${ts}\n**Event**: ${event}\n**Stage**: ${stage}` +

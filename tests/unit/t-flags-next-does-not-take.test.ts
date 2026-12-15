@@ -601,7 +601,7 @@ describe("creation takes a lowering flag the command passes when the person aske
     const proj = emptyProject();
     // Their own shell: no host of an agent marks it, and no chat is bound to it.
     // The runner's own environment carries its host's marks, so they are cleared
-    // here the way the person's terminal has none (agentHostMark in aidlc-lib.ts).
+    // here the way the person's terminal has none (agentHostMark in aidlc-record-core.ts).
     const ownTerminal: NodeJS.ProcessEnv = { AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: undefined };
     for (const key of Object.keys(process.env)) {
       if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) {

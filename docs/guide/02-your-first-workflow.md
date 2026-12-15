@@ -219,10 +219,6 @@ Review outcome: Concerns remain for your decision.
 > R-03 Required action: Human should confirm at the gate that a single integration-adoption
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
-Decision options:
-- Approve - continue.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
-
 Approve accepts the open review findings R-01 (...), R-02 (...) and R-03 (The table carries a
 single, binary success metric ("at least one real...) as risk; you can also approve and ask for
 one to be fixed, or reject one as not applying, saying why.
@@ -292,7 +288,10 @@ During Delivery Planning, the conductor proposes a real project check, such as
 completed Unit?** with the actual command and **Approve** / **Request Changes**.
 Your approval is recorded before the intent's `Construction Verification Command`
 is set. That same command is reused at every Unit/batch checkpoint; changing it
-requires another recorded human approval. If a greenfield project has no runnable
+requires another recorded human approval. In another copy of the project (a
+teammate's, yours on another computer, or another checkout of it), AI-DLC shows
+you the command and asks once before running it there, because it would run on
+that computer; you can approve it or propose another. If a greenfield project has no runnable
 check yet, you may defer selection; the first checkpoint asks before running any
 verification (on Kiro IDE and Kiro CLI v3, a side-by-side build asks once its plans
 are approved, before its workers start). The conductor never invents or auto-approves a command.

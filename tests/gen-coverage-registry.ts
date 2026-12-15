@@ -107,6 +107,7 @@ const AUDIT_PATH = join(TOOLS_DIR, "aidlc-audit.ts");
 const LIB_PATH = join(TOOLS_DIR, "aidlc-lib.ts");
 const GUARD_OPERATION_PATH = join(TOOLS_DIR, "aidlc-guard-operation.ts");
 const REPLY_READER_PATH = join(TOOLS_DIR, "aidlc-reply-reader.ts");
+const ANSWER_MODE_PATH = join(TOOLS_DIR, "aidlc-answer-mode.ts");
 const MARKDOWN_PATH = join(TOOLS_DIR, "aidlc-markdown.ts");
 const LOCKS_PATH = join(TOOLS_DIR, "aidlc-locks.ts");
 const GIT_PATH = join(TOOLS_DIR, "aidlc-git.ts");
@@ -601,6 +602,7 @@ export function enumerateExportedFunctions(): Unit[] {
     [LIB_PATH, "dist/claude/.claude/tools/aidlc-lib.ts"],
     [GUARD_OPERATION_PATH, "dist/claude/.claude/tools/aidlc-guard-operation.ts"],
     [REPLY_READER_PATH, "dist/claude/.claude/tools/aidlc-reply-reader.ts"],
+    [ANSWER_MODE_PATH, "dist/claude/.claude/tools/aidlc-answer-mode.ts"],
     [MARKDOWN_PATH, "dist/claude/.claude/tools/aidlc-markdown.ts"],
     [LOCKS_PATH, "dist/claude/.claude/tools/aidlc-locks.ts"],
     [GIT_PATH, "dist/claude/.claude/tools/aidlc-git.ts"],

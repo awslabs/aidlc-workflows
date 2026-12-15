@@ -242,6 +242,32 @@ describe("the push of a Unit's branch early to the person's fork", () => {
       "No push of refunds to a fork was offered or asked for, so nothing was pushed.");
   });
 
+  // A first run that stops before anything is pushed leaves their word for the same message run again.
+  test("asked in their own words, the fork refuses the first push: the same message run again pushes, and its one row is written by that run", () => {
+    const { alice, fork } = forked();
+    const chat = personsChat("t-unit-to-fork-words-rerun");
+    const words = "push my refunds branch to my fork";
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "t-unit-to-fork-words-rerun", prompt: words }).status).toBe(0);
+    const rows = (): string[] => readAuditShardEvents(alice)
+      .filter((row) => row.event === "QUESTION_ANSWERED" && auditBlockField(row.block, "Question Type") === "unit-to-fork")
+      .map((row) => String(auditBlockField(row.block, "Answer")));
+    const refuses = join(fork, "hooks", "pre-receive");
+    writeFileSync(refuses, "#!/bin/sh\necho 'pushes are paused' >&2\nexit 1\n");
+    chmodSync(refuses, 0o755);
+    const stopped = run(UNIT, ["push", "--to-fork"], alice, chat);
+    expect(String(stopped.json?.error)).toStartWith("The push of refunds to origin in checkout-api was refused: ");
+    expect(rows()).toEqual([]);
+    writeFileSync(refuses, "#!/bin/sh\nexit 0\n");
+    const again = run(UNIT, ["push", "--to-fork"], alice, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(String(again.json?.notice)).toStartWith("Pushed branch refunds to origin in checkout-api. It starts from upstream/main");
+    expect(onFork(fork)).toBe(0);
+    expect(rows()).toEqual([words]);
+    expect(String(run(UNIT, ["push", "--to-fork"], alice, chat).json?.notice)).toBe(
+      "No push of refunds to a fork was offered or asked for, so nothing was pushed.");
+    expect(rows()).toEqual([words]);
+  });
+
   test("asked or offered with that repository not cloned here: said, with the way on", () => {
     const { alice } = refundsTakenInClone((alice) => {
       renameSync(join(alice, "checkout-api"), join(alice, "..", "checkout-api-elsewhere"));
@@ -249,7 +275,7 @@ describe("the push of a Unit's branch early to the person's fork", () => {
     offered(alice);
     const said = String(run(UNIT, ["push", "--to-fork"], alice).json?.notice);
     expect(said).toStartWith("checkout-api is not cloned here, so nothing was pushed. Tell me your fork's address and I'll clone that into " +
-      "checkout-api and push refunds there; or say if you want checkout-api cloned from the plan's address.");
+      `${join(alice, "checkout-api").replaceAll("\\", "/")} and push refunds there; or say if you want checkout-api cloned from the plan's address.`);
   });
 
   test("asked or offered where no one fork can be told: what the clone has, the way on, and the remote the person names", () => {
@@ -345,13 +371,13 @@ describe("the push of a Unit's branch early to the person's fork", () => {
       git(alice, ["config", `url.${join(tempDir("no-access"), "none.git")}.pushInsteadOf`, host]);
     });
     const clone = cloneStep(alice);
+    const at = join(alice, "checkout-api").replaceAll("\\", "/");
     expect(String(clone?.question)).toStartWith("checkout-api takes no push from you. If you will push refunds through a fork of your own, " +
-      "tell me its address and I'll clone that into checkout-api, then offer to push a branch for refunds there for an early pull " +
-      "request. Or I can clone checkout-api from the plan's address, and your fork is added before the push. checkout-api is not at " +
-      "checkout-api in this workspace yet.");
+      `tell me its address and I'll clone that into ${at}, then offer to push a branch for refunds there for an early pull ` +
+      `request. Or I can clone checkout-api from the plan's address, and your fork is added before the push. checkout-api is not at ${at} yet.`);
     const choices = clone?.choices as Array<{ label: string; detail?: string; command?: string }>;
     expect(choices.map((choice) => choice.label)).toEqual(["Clone checkout-api", "Clone my fork", "Not now"]);
-    expect(choices[1]).toEqual({ label: "Clone my fork", detail: "Clones your fork into checkout-api with git, once you give its address." });
+    expect(choices[1]).toEqual({ label: "Clone my fork", detail: `Clones your fork into ${at} with git, once you give its address.` });
     // Not now to the clone; then the person clones their own fork there.
     const fork = join(tempDir("fork"), "checkout-api.git");
     git(join(fork, ".."), ["clone", "-q", "--bare", host, fork]);
@@ -366,7 +392,7 @@ describe("the push of a Unit's branch early to the person's fork", () => {
       renameSync(join(alice, "checkout-api"), join(alice, "..", "checkout-api-elsewhere"));
     });
     const clone = cloneStep(alice);
-    expect(String(clone?.question)).toStartWith("checkout-api is not at checkout-api in this workspace yet.");
+    expect(String(clone?.question)).toStartWith(`checkout-api is not at ${join(alice, "checkout-api").replaceAll("\\", "/")} yet.`);
   });
 
   test("the Unit's own push refused for access names the fork as the way on, and that way pushes there; a host rule does not", () => {

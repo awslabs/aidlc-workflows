@@ -1,6 +1,7 @@
 // Where a workspace's repos sit, for the checks that only reach inside the
-// project and for the offer to write repos.json. repoDir in aidlc-lib.ts is the
-// one resolver; this module builds on it.
+// project and for the offer to write repos.json. repoDir, in
+// aidlc-workspace-manifest.ts and exported by aidlc-lib.ts, is the one
+// resolver; this module builds on it.
 
 import { createHash } from "node:crypto";
 import { mkdirSync, lstatSync, readFileSync, realpathSync, existsSync } from "node:fs";

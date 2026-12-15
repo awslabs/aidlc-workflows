@@ -241,8 +241,8 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   "catch-up": { name: false, options: [], usage: "unit catch-up" },
   claim: {
     name: true,
-    options: ["team", "request-file", "rhythm"],
-    usage: "unit claim <unit> [--team <label> | --request-file <file>] [--rhythm per-stage|unit-end]",
+    options: ["team", "request-file", "rhythm", "message"],
+    usage: "unit claim <unit> [--team <label> | --request-file <file>] [--rhythm per-stage|unit-end] [--message <id>]",
   },
   "commit-record": {
     name: false,
@@ -271,8 +271,10 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   "lead-sign-off": {
     name: false,
     word: "on|off",
-    options: ["request-file", "person-words"],
-    usage: "unit lead-sign-off on|off [--request-file <file> | --person-words <text>]",
+    // The two word options are taken and left unread, so a script or an older step's line still runs: the row's
+    // words come only from the message --message names.
+    options: ["message", "request-file", "person-words"],
+    usage: "unit lead-sign-off on|off [--message <id>] [--request-file <file> | --person-words <text>]",
   },
   "merge-status": { name: true, options: [], usage: "unit merge-status <unit>" },
   merged: {
@@ -408,12 +410,16 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
 
 type DispatcherWorkspaceNoun = "intent" | "space";
 
-const DISPATCHER_INTENT_VERBS = new Set([
+// The intent verbs: the one list the engine's parser here and the library's
+// parseWorkspaceCommand both read. A verb is grammar, so it is also a name no
+// record or space may take (RESERVED_RECORD_NAME_LIST).
+export const INTENT_VERBS: ReadonlySet<string> = new Set([
   "list",
   "switch",
   "create",
   "archive",
   "unarchive",
+  "delete",
   "add-repo",
   "remove-repo",
   "set-repos",
@@ -422,13 +428,22 @@ const DISPATCHER_INTENT_VERBS = new Set([
 ]);
 const DISPATCHER_SPACE_VERBS = new Set(["list", "switch", "create"]);
 
-type DispatcherIntentLifecycleVerb = "archive" | "unarchive";
+// The two verbs that retire and revive a record without touching its files:
+// `archive` moves an in-flight or completed intent to `archived`, `unarchive`
+// brings it back to the status it had. `delete`, which takes archived work out
+// of the project, is not one of them.
+export type IntentLifecycleVerb = "archive" | "unarchive";
+
+export function isIntentLifecycleVerb(token: string | undefined): token is IntentLifecycleVerb {
+  return token === "archive" || token === "unarchive";
+}
+
 type DispatcherIntentRepoVerb = "add-repo" | "remove-repo" | "set-repos" | "add-checkout" | "remove-checkout";
 
 export type DispatcherWorkspaceCommand =
   | { kind: "list"; noun: DispatcherWorkspaceNoun; json: boolean; all?: true }
   | {
-      kind: DispatcherIntentLifecycleVerb | DispatcherIntentRepoVerb;
+      kind: IntentLifecycleVerb | "delete" | DispatcherIntentRepoVerb;
       noun: "intent";
       name: string;
       rest: string[];
@@ -451,7 +466,7 @@ export type DispatcherWorkspaceCommand =
 
 function missingDispatcherWorkspaceName(
   noun: DispatcherWorkspaceNoun,
-  verb: "switch" | "create" | "space-create" | DispatcherIntentLifecycleVerb | DispatcherIntentRepoVerb,
+  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | DispatcherIntentRepoVerb,
 ): DispatcherWorkspaceCommand {
   const usage = verb === "space-create"
     ? "space-create <name>"
@@ -469,12 +484,6 @@ function isDispatcherWorkspaceNoun(
   token: string | undefined,
 ): token is DispatcherWorkspaceNoun {
   return token === "intent" || token === "space";
-}
-
-function isDispatcherIntentLifecycleVerb(
-  token: string | undefined,
-): token is DispatcherIntentLifecycleVerb {
-  return token === "archive" || token === "unarchive";
 }
 
 function isDispatcherIntentRepoVerb(
@@ -534,7 +543,7 @@ export function parseDispatcherWorkspaceCommand(
     if (verbOrName === "create") {
       return { kind: "create-intent", noun, rest: tokens.slice(2) };
     }
-    if (isDispatcherIntentLifecycleVerb(verbOrName) || isDispatcherIntentRepoVerb(verbOrName)) {
+    if (isIntentLifecycleVerb(verbOrName) || verbOrName === "delete" || isDispatcherIntentRepoVerb(verbOrName)) {
       const name = tokens[2];
       return name === undefined || (name.startsWith("--") && !(verbOrName === "set-repos" && name === "--all"))
         ? missingDispatcherWorkspaceName(noun, verbOrName)
@@ -559,7 +568,7 @@ export function parseDispatcherWorkspaceCommand(
     }
   }
   if (
-    (noun === "intent" && DISPATCHER_INTENT_VERBS.has(verbOrName)) ||
+    (noun === "intent" && INTENT_VERBS.has(verbOrName)) ||
     (noun === "space" && DISPATCHER_SPACE_VERBS.has(verbOrName))
   ) {
     return { kind: "error", noun, message: `invalid ${noun} command` };
@@ -580,6 +589,7 @@ export function dispatcherWorkspaceUtilityArgv(
     }
     case "archive":
     case "unarchive":
+    case "delete":
     case "add-repo":
     case "remove-repo":
     case "set-repos":

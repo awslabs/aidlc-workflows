@@ -4,7 +4,8 @@
 // A live run on Claude Code: the lead built her Units, a teammate took one and
 // it merged, and every /aidlc then handed out Build and Test while its gate was
 // refused ("Stage build-and-test is pending"), the per-Unit stages still open in
-// the record: a dead end with every Unit done.
+// the record: a dead end with every Unit done. While the lead waits on the
+// teammate's Unit, status names that wait, never a plan to share.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,6 +27,7 @@ import {
   run,
   STATE,
   UNIT,
+  UTILITY,
 } from "../harness/team-build.ts";
 
 setDefaultTimeout(20 * 60_000);
@@ -95,6 +97,10 @@ describe("solo work a teammate joined", () => {
     expect(rhythm.status, rhythm.out).toBe(0);
     const afterReport = agent.drive(switched);
     expect(isBoard(afterReport), JSON.stringify(afterReport).slice(0, 600)).toBe(true);
+    // The Unit left is taken: status says so, never that the plan is not shared.
+    const waiting = run(UTILITY, ["status"], home.dir);
+    expect(waiting.status, waiting.out).toBe(0);
+    expect(waiting.out).toContain("Current Stage:  none here: the Units left are taken or open to take (below)\n");
 
     // web-ui comes back and merges.
     teammateBuilds(bob);

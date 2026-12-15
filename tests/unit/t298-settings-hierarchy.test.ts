@@ -34,6 +34,7 @@ import {
   resolveAidlcSettings,
 } from "../../core/tools/aidlc-settings.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -687,7 +688,8 @@ describe("t298 aidlc.settings hierarchy", () => {
       ], installed, env);
       expect(outsideResult.status, flag).toBe(2);
       expect(installedResult.status, flag).toBe(2);
-      expect(outsideResult.stdout, flag).toBe(installedResult.stdout);
+      expect(outsideResult.stdout.replaceAll("bun .claude/tools/aidlc.ts", withCopyLaunchOptions("bun .claude/tools/aidlc.ts")), flag)
+        .toBe(installedResult.stdout);
       expect(outsideResult.stderr, flag).toBe(installedResult.stderr);
       expect(outsideResult.stdout + outsideResult.stderr, flag).toContain(
         `--reset cannot be combined with ${flag}`,

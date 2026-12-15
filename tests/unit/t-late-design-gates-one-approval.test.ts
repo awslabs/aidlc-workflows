@@ -573,7 +573,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     expect(shared).not.toContain("Approve accepts");
     expect(shared).toContain("**Stages:** Functional Design, NFR Requirements\n");
     expect(shared).toContain("No rate limit is said");
-    expect(shared).toContain("- **Approve** - continue.\n");
+    expect(shared).not.toContain("**Decision options:**");
 
     const first = seedBuiltProject({ checkpoints: "disabled" }, [["functional-design", "alpha"]]);
     logReviewReady(first, "functional-design", "alpha", "An empty cart is not covered");
@@ -1060,7 +1060,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     expect(shown).toContain("**Stages:** Functional Design, NFR Requirements\n");
     expect(shown).toContain("construction/alpha/nfr-requirements/security-requirements.md");
     expect(shown).toContain("No rate limit is said");
-    expect(shown).toContain("- **Approve** - continue.\n");
+    expect(shown).not.toContain("**Decision options:**");
     Bun.sleepSync(1100);
     says(proj, "approve");
     const done = runReport(proj, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve"]);

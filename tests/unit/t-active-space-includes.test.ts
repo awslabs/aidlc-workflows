@@ -14,8 +14,9 @@
 //      ships no AIDLC_RULES_DIR seam.
 //   2. Every harness's shipped .gitignore ignores the copy.
 //   3. refreshActiveMemory writes the requested space's files into the copy,
-//      removes files that space no longer has, is a no-op when current, and
-//      never writes through a link.
+//      removes files that space no longer has, is a no-op when current,
+//      never writes through a link, and makes nothing where there is no
+//      aidlc/ folder.
 //   4. Through the real CLI: `space switch` in a git repo leaves `git status`
 //      clean while the copy holds the switched space's text, and the
 //      session-start hook brings an edit of a memory file into the copy.
@@ -306,6 +307,15 @@ describe("t-active-space-includes: refreshActiveMemory writes the space's memory
     symlinkSync(outside, join(root, ...COPY.split("/")), process.platform === "win32" ? "junction" : "dir");
     expect(refreshActiveMemory(root, "teamB")).toEqual([]);
     expect(readdirSync(outside)).toEqual([]);
+  });
+
+  // The doctor and a session start refresh wherever they run; a folder with
+  // no project in it (a home folder, a repository without AI-DLC) is the
+  // person's own.
+  test("where there is no aidlc/ folder, a refresh makes nothing", () => {
+    const bare = freshRoot();
+    expect(refreshActiveMemory(bare, "default")).toEqual([]);
+    expect(readdirSync(bare)).toEqual([]);
   });
 });
 

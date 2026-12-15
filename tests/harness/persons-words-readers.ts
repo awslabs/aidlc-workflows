@@ -954,6 +954,7 @@ const ORCH = "core/tools/aidlc-orchestrate.ts";
 const ASK = "core/tools/aidlc-plan-approval-ask.ts";
 const POSTURE = "core/tools/aidlc-testing-posture.ts";
 const READER = "core/tools/aidlc-reply-reader.ts";
+const ANSWER_MODE = "core/tools/aidlc-answer-mode.ts";
 const AUDIT = "core/tools/aidlc-audit.ts";
 const UNIT_CP = "core/tools/aidlc-construction-checkpoints.ts";
 const SWARM_CP = "core/tools/aidlc-swarm-checkpoints.ts";
@@ -990,7 +991,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${STORE}#messageIsReply`]: { use: "keeps", why: "the presence shape: a message with words or none (words === null)" },
   [`${STORE}#noReplySince`]: { use: "keeps", why: "the presence shape: a line of settings alone is no reply (words === null)" },
   [`${ORCH}#handOutSettingsLine`]: { use: "keeps", why: "the presence shape: a line of settings alone (words === null) is handed to its setter once" },
-  [UNWRAP]: { use: "keeps", why: "the brand's one way back to text, for the places below that read the message store or the gate-words record", from: [`${TURN}#settleClaudeTurns`, `${LIB}#gateWordsSinceUnitReview`, `${LIB}#personsGateReply`, `${LIB}#requireProtectedResponse`, `${LOG}#answerEnginePlanApproval`, `${ORCH}#takePersonsOwnLine`, `${ORCH}#offerOnTheirWords`, `${STATE}#parkedWords`, `${STATE}#personsWordsFields`, `${GUARD_SWITCH}#saidInChat`, `${ORCH}#emit`, `${ORCH}#entryTokens`, `${ORCH}#entryLine`, `${ORCH}#namedMessageWords`, `${SWITCHES}#recordSwitchChange`, `${STATE}#requireHumanConstructionPolicyChange`, "core/tools/aidlc-utility.ts#handleReclassify", `${STATE}#handleReject`, `${LOG}#handleAnswer`, `${LIB}#keptRepliesSinceStageStart`, `${LIB}#latestReplyAfter`, `${UNIT_CP}#approveConstructionCheckpoint`, `${LIB}#personsWordsKept`, `${SWARM}#handleAllowChange`, `${STORE}#recordStandingTurnRow`, "core/tools/aidlc-jump.ts#changeAsked", "core/tools/aidlc-unit.ts#leadsWord", `${SWARM}#handleTakeOver`, `${LOG}#handleInstall`, `${LOG}#handleChange`] },
+  [UNWRAP]: { use: "keeps", why: "the brand's one way back to text, for the places below that read the message store or the gate-words record", from: [`${TURN}#settleClaudeTurns`, `${LIB}#gateWordsSinceUnitReview`, `${LIB}#personsGateReply`, `${LIB}#requireProtectedResponse`, `${LOG}#answerEnginePlanApproval`, `${ORCH}#takePersonsOwnLine`, `${ORCH}#offerOnTheirWords`, `${STATE}#parkedWords`, `${STATE}#personsWordsFields`, `${STORE}#saidInChat`, `${ORCH}#emit`, `${ORCH}#entryTokens`, `${ORCH}#entryLine`, `${ORCH}#namedMessageWords`, `${SWITCHES}#recordSwitchChange`, `${STORE}#settingAskedIn`, "core/tools/aidlc-utility.ts#handleReclassify", "core/tools/aidlc-utility.ts#typedTheirYes", `${STATE}#handleReject`, `${LOG}#handleAnswer`, `${LIB}#keptRepliesSinceStageStart`, `${LIB}#latestReplyAfter`, `${UNIT_CP}#approveConstructionCheckpoint`, `${LIB}#personsWordsKept`, `${SWARM}#handleAllowChange`, `${STORE}#recordStandingTurnRow`, "core/tools/aidlc-jump.ts#changeAsked", "core/tools/aidlc-unit.ts#leadsWord", `${SWARM}#handleTakeOver`, `${LOG}#handleInstall`, `${LOG}#handleChange`, `${LOG}#questionAnsweredWithCommand`] },
   [`${LIB}#keptRepliesSinceStageStart`]: { use: "keeps", why: "the resume re-show: every reply since the stage started that nothing has used yet, a typed message's words and a box's replies, unpaired (R26: the agent pairs them)" },
   [`${LIB}#latestReplyAfter`]: { use: "keeps", why: "the audit writer: the plan override receipt's Person Reply, their latest reply since the offer, with its message" },
   [`${LIB}#protectedResponseFields`]: { use: "keeps", why: "the audit writer: a protected question's decision row, the response's words with every message they came in (Message Ids)" },
@@ -1017,6 +1018,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LOG}#handleReview`]: { use: "keeps", why: "the audit writer: the review request's Person Reply" },
   [`${LOG}#handleAnswers`]: { use: "keeps", why: "the audit writer: a batch of answers, blank details left out" },
   [`${LOG}#handleAnswer`]: { use: "keeps", why: "the audit writer: an answer's Person Reply, the message named or every unspent reply of this chat an earlier answer did not record" },
+  [`${LOG}#questionAnsweredWithCommand`]: { use: "decides", why: "a check command question's answer when the command handed in is not the one asked about: whether that command stands, character for character and as whole words, in the reply the question's answer takes (the agent read that the reply approves it), never what the words mean" },
   "core/tools/aidlc-jump.ts#handleReopen": { use: "keeps", why: "the audit writer: a reopen for a change keeps their words as Feedback" },
   "core/tools/aidlc-jump.ts#changeAsked": { use: "keeps", why: "a reopen's change on finished work: every message kept in this chat since the finish (keptSinceFinished), read as personsGateReply reads a gate's window, kept as Feedback" },
   "core/tools/aidlc-unit.ts#mergeGateReplyFields": { use: "keeps", why: "the audit writer: the pinned merge gate row's Person Reply and Message Id from S1's window, kept only when every reply in it came after the pin" },
@@ -1028,7 +1030,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-unit.ts#amendInput": { use: "keeps", why: "the audit writer: SHARED_INPUT_AMENDED's Person Words; what the teams hear stays the agent's relay" },
   "core/tools/aidlc-unit.ts#turnedDown": { use: "keeps", why: "the claim writer: the turn-down keeps the lead's typed words as person_reply, read by no line" },
   "core/tools/aidlc-unit.ts#saidMerged": { use: "decides", why: "the plan writer: the lead's word that a repo merged, kept on the plan for the lead's own merge check; it decides only through saidMergedWithNoRecord" },
-  "core/tools/aidlc-unit.ts#saidPullRequest": { use: "keeps", why: "the plan writer: the lead's words naming a pull request as a Unit's build, kept whole on the plan; a merged-by-word entry for that repository is taken off by its repository only", from: ["core/tools/aidlc-unit.ts#saidMerged"] },
+  "core/tools/aidlc-unit.ts#saidPullRequest": { use: "keeps", why: "the plan writer: the lead's words naming a pull request as a Unit's build, kept whole on the plan but for key shapes, which the plan's writer masks; a merged-by-word entry for that repository is taken off by its repository only", from: ["core/tools/aidlc-unit.ts#saidMerged"] },
   "core/tools/aidlc-unit.ts#signOffNamed": { use: "keeps", why: "the plan and audit writer: the sign-off of a Unit whose build is a named pull request keeps the lead's typed words, as signOff does" },
   "core/tools/aidlc-unit.ts#openAgain": { use: "keeps", why: "the lead's open-again: whether the plan holds a merged-by-word entry for a Unit, by presence only, routes it to the take-back" },
   "core/tools/aidlc-unit.ts#openAgainNamed": { use: "decides", why: "the take-back's plan writer: the lead's merged-by-word entries come off the plan, and its line names their repositories, the workspace's own (\".\") said as the repo: the repository each entry names, never what the words say" },
@@ -1044,6 +1046,8 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LIB}#offeredChoiceLabel`]: { use: "decides", why: "the agent's --details, or a recorded answer's Details, against the labels the question offered (O4)", from: [`${LIB}#blockingSensorPicks`, `${ORCH}#learningsSinceStageStart`, "core/tools/aidlc-sensor-claim-sources.ts#assumptionsAcceptedOnRecord"] },
   "core/tools/aidlc-sensor-claim-sources.ts#assumptionsAcceptedOnRecord": { use: "decides", why: "the claim-sources sensor reads whether the Intent Capture assumptions were accepted from the recorded answer to that question" },
   [`${STATE}#requireHumanConstructionPolicyChange`]: { use: "keeps", why: "the audit writer: the Construction policy row's Person Reply" },
+  [`${STORE}#settingAskedIn`]: { use: "keeps", why: "the one rule for a setting the person asks for: the named message's words, proved, handed to the setting's row" },
+  [`${STATE}#handleSetUnitGateRhythm`]: { use: "keeps", why: "the audit writer: the approval rhythm row's Person Reply, the words of the message the setter names" },
   [`${STATE}#emitConstructionPolicySet`]: { use: "keeps", why: "the audit writer: the Construction policy row's Person Reply, the words of the message the setter names" },
   [`${SWITCHES}#recordSwitchChange`]: { use: "keeps", why: "the switch record keeps the words that switched a check off" },
   [`${SWITCHES}#switchOffLine`]: { use: "keeps", why: "status: says a check is off with the words that switched it off" },
@@ -1098,7 +1102,7 @@ export const ALLOWED: Record<string, Allowed> = {
   // A question box's labels, host structure: the box's own labels the agent gave it, never the person's reply.
   [`${READER}#recommendedChoices`]: { use: "decides", why: "a question box's labels, host structure: which of the labels the box showed carry the agent's \"(Recommended)\" mark, kept as the reply row's Recommended", from: [`${HOOK}#respond`] },
   [`${LOG}#questionView`]: { use: "decides", why: "log answers: lists a question row's Recommended, the labels the agent marked, beside its Options; nothing of the reply" },
-  [`${LIB}#optionsList`]: { use: "decides", why: "the one splitter of a choices list: splits a row's Recommended as it splits Options", from: [`${LOG}#questionView`] },
+  [`${READER}#optionsList`]: { use: "decides", why: "the one splitter of a choices list: splits a row's Recommended as it splits Options", from: [`${LOG}#questionView`] },
   [`${READER}#isOneOfChoices`]: { use: "decides", why: "a question box's pick, host structure: whether the box offered the protected question's own labels", from: [`${POSTURE}#pickerAsksProtectedQuestion`] },
   [`${POSTURE}#pickerAsksProtectedQuestion`]: { use: "decides", why: "a question box's pick, host structure (DESIGN 2.2 item 6: a box pick stays structure)", from: [`${POSTURE}#recordProtectedHumanResponse`] },
   [`${LIB}#guardRecoveryTextSha256`]: { use: "keeps", why: "the digest of the guard-recovery reply its record keeps (consumeSharedDirectiveAsk writes it)", from: [`${LIB}#consumeSharedDirectiveAsk`, `${TURN}#withdrawGuardRecoveryReply`] },
@@ -1120,7 +1124,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LIB}#requireProtectedResponse`]: { use: "keeps", why: "the audit writer: a named message's words become the protected response's" },
   // The setters (S6): a setting the person asked for keeps the words of the message the agent names, as Person Reply
   // and in the line that says it is set by them; nothing compares them.
-  [`${GUARD_SWITCH}#saidInChat`]: { use: "keeps", why: "a setting is theirs on the message the agent names: its words for the record" },
+  [`${STORE}#saidInChat`]: { use: "keeps", why: "a setting is theirs on the message the agent names: its words for the record" },
   [`${GUARD_SWITCH}#applyIntentSettings`]: { use: "keeps", why: "the audit writer: a setting's Person Reply, the named message's words" },
   [`${GUARD_SWITCH}#askedSwitchLine`]: { use: "keeps", why: "the line that says a check is off quotes the words they asked in", from: [`${GUARD_SWITCH}#applyIntentSettings`] },
   "core/tools/aidlc-utility.ts#writeSettings": { use: "keeps", why: "hands the setter's lines on to its output" },
@@ -1130,6 +1134,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LIB}#sayOnceNoteLine`]: { use: "keeps", why: "the say-once note's own read: hands the setter's lines to the model as written, or drops them; it takes the note by its chat and message id, never by its text" },
   "core/tools/aidlc-utility.ts#handleIntent": { use: "keeps", why: "prints the lines of the settings kept for the work they pick" },
   "core/tools/aidlc-utility.ts#handleSpace": { use: "keeps", why: "as above, for the space they pick" },
+  "core/tools/aidlc-utility.ts#handleConfigKept": { use: "keeps", why: "prints the setter's refusal of the settings kept for the Unit they take" },
   "core/tools/aidlc-utility.ts#handleRecompose": { use: "keeps", why: "prints the setter's lines with the plan change" },
   "core/tools/aidlc-utility.ts#handleScopeChange": { use: "decides", why: "prints the setter's lines, each ended with a full stop when it has none (the line's last character) for the person's next line" },
   "core/tools/aidlc-utility.ts#handleReclassify": { use: "keeps", why: "the audit writer: the reclassify row's Person Reply, the named message's words" },
@@ -1203,7 +1208,8 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${HOOK}#messageParse`]: { use: "keeps", why: "the /aidlc parse: the flags the engine's own parser finds, and the words after them", from: [`${HOOK}#respond`] },
   [`${HOOK}#helpRelay`]: { use: "keeps", why: "the /aidlc parse: a typed help request relays AI-DLC's help", from: [`${HOOK}#respond`] },
   [`${LIB}#terminalCommandRelay`]: { use: "keeps", why: "the /aidlc parse: the relayed command line", from: [`${HOOK}#helpRelay`] },
-  [`${GUARD_SWITCH}#setterCommandNames`]: { use: "keeps", why: "the /aidlc parse (reading-lead, S7a answers Q3): whether the typed line is the setter command itself, by the dispatcher's own parse", from: [`${GUARD_SWITCH}#saidInChat`] },
+  [`${STORE}#setterCommandNames`]: { use: "keeps", why: "the /aidlc parse (reading-lead, S7a answers Q3): whether the typed line is the setter command itself, by the dispatcher's own parse", from: [`${STORE}#saidInChat`] },
+  "core/tools/aidlc-utility.ts#typedTheirYes": { use: "keeps", why: "the /aidlc parse of the chat's latest line, by the dispatcher's own parse: whether it is the delete of this work with its --yes, so a --yes they typed stays theirs; never what the words mean" },
   // The host-text identities kept where the host gives no mark (Arden 2026-10-22, DESIGN section 3 item 4).
   [`${LIB}#hostEnvelopeTurnText`]: { use: "decides", why: "host-text identity: Kiro Crew's request header (P2)", from: [`${HOOK}#respond`] },
   [`${LIB}#hostTemplateOrigin`]: { use: "decides", why: "host-text identity: the Kiro CLI v2, Claude no-row and Kiro workflow brief templates (P1)", from: [`${HOOK}#respond`] },
@@ -1216,8 +1222,12 @@ export const ALLOWED: Record<string, Allowed> = {
   // The legacy Kiro IDE nonce match, while that window exists (DESIGN 2.2a R11).
   [`${POSTURE}#recordPlanApprovalHumanResponse`]: { use: "decides", why: "the legacy Kiro IDE nonce match: the hash of their text against the hashed nonce labels, the only chat proof where no box exists", from: [`${HOOK}#respond`] },
   // The agent's own recorded answer (O4): the agent-argument checks over what the agent recorded, never a message.
-  [`${LIB}#latestRecordedAnswerMode`]: { use: "decides", why: "O4: the answer mode the agent recorded (QUESTION_ANSWERED Details)" },
-  [`${LIB}#answerModeFromReply`]: { use: "decides", why: "O4: reads the agent's recorded answer mode", from: [`${LIB}#latestRecordedAnswerMode`] },
+  [`${ANSWER_MODE}#wayRows`]: { use: "decides", why: "O4: every answer mode the agent recorded (QUESTION_ANSWERED Details), with the message and Person Reply its row kept" },
+  [`${ANSWER_MODE}#recordedAnswerModes`]: { use: "keeps", why: "the recorded answer modes, each with the Git Name of who works in the clone that wrote it" },
+  [`${ANSWER_MODE}#latestRecordedAnswerMode`]: { use: "keeps", why: "the latest of the recorded answer modes" },
+  [`${ANSWER_MODE}#answerModeFromReply`]: { use: "decides", why: "O4: reads the agent's recorded answer mode", from: [`${ANSWER_MODE}#wayRows`] },
+  [`${ANSWER_MODE}#stageAnswerMode`]: { use: "keeps", why: "the recorded way a stage runs with, its message and words kept for an answer that stands on Use your recommendations" },
+  [`${ANSWER_MODE}#recommendedAnswerSetting`]: { use: "keeps", why: "the message and Person Reply of the person's Use your recommendations, which a later stage's answer row carries" },
   [`${LIB}#blockingSensorPicks`]: { use: "decides", why: "O4: the agent's recorded Fix findings or override choice (QUESTION_ANSWERED Details) against the engine's labels or their number on the decision's own Options list" },
   [`${ORCH}#learningsSinceStageStart`]: { use: "decides", why: "O4 and a question box's pick, host structure: whether every learnings pick since the stage started is exactly \"Nothing to add\" or \"Keep none of these\", from the recorded answer's Details and the box reply's labels for the ritual's two questions; never typed words" },
 };

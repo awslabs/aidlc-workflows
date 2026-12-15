@@ -14,9 +14,11 @@
 // MECHANISM = none. gen-coverage-registry derives mechanism from the DRIVERS a
 // test body calls: this test calls NO driver (no driveAidlc, no tui-drive.ts,
 // no spawn of an aidlc-*.ts tool or run-tests.sh), so its derived set is the
-// deterministic `none` floor. Every assertion is readFileSync + JSON.parse + a
-// value check on the real bytes of the shipped file; JSON.parse throws on
-// malformed JSON, which is the "valid JSON" assertion.
+// deterministic `none` floor. Every assertion is a value check on the real
+// bytes of shipped files (the copy and native settings.json, and the two guide
+// pages that give the native list's size) or on the dispatcher's own route
+// resolver, which runs nothing; JSON.parse throws on malformed JSON, which is
+// the "valid JSON" assertion.
 //
 // FIXTURE DISCIPLINE: the input is the REAL generated shipped file at
 // dist/claude/.claude/settings.json, read-only, resolved through AIDLC_SRC from
@@ -40,7 +42,13 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_SECTIONS } from "../../core/tools/aidlc-command.ts";
-import { copyChannelDispatcherCommands, copyChannelToolScripts, ROUTES } from "../../core/tools/aidlc.ts";
+import {
+  copyChannelDispatcherCommands,
+  copyChannelToolScripts,
+  machineReachingTools,
+  resolveAction,
+  ROUTES,
+} from "../../core/tools/aidlc.ts";
 import { RECORDABLE_PROJECT_BYPASSES } from "../../core/tools/aidlc-settings.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { AIDLC_SRC, REPO_ROOT } from "../harness/fixtures.ts";
@@ -127,6 +135,8 @@ describe("permissions.allow — pre-approved tool list [.sh tests 2-9]", () => {
       "Edit(/**)",
       `Bash(${BUN} .claude/tools/aidlc.ts engine *)`,
       ...copyChannelDispatcherCommands().map((command) => `Bash(${BUN} .claude/tools/aidlc.ts ${command})`),
+      `Bash(${BUN} .claude/tools/aidlc.ts team-board)`,
+      `Bash(${BUN} .claude/tools/aidlc.ts team-board *)`,
       ...copyChannelToolScripts().flatMap((script) => [
         `Bash(${BUN} .claude/tools/${script})`,
         `Bash(${BUN} .claude/tools/${script} *)`,
@@ -222,6 +232,15 @@ describe("permissions.allow — pre-approved tool list [.sh tests 2-9]", () => {
     }
   });
 
+  // `/aidlc team-board` hands the agent the board as the dispatcher's own
+  // command; the person asked for it, so Claude Code does not ask again.
+  test("the team board the step names runs with no prompt on the copy channel", () => {
+    for (const form of ["team-board", "team-board --snapshot", "team-board --space default --intent x"]) {
+      expect(claudeBashEffect(`${BUN} .claude/tools/aidlc.ts ${form}`), form).toBe("allow");
+    }
+    expect(claudeBashEffect(`${BUN} .claude/tools/aidlc.ts team-boardx`)).toBe("prompt");
+  });
+
   test("the scripts behind every machine-changing command prompt", () => {
     const machine = new Set(
       ROUTES.filter((route) => route.mutationScope === "machine" || route.mutationScope === "project-and-machine")
@@ -313,11 +332,53 @@ describe("permissions.allow on the native release", () => {
   }
   const check = "AIDLC_DISABLE_REVIEW_FREEZE_HOOK";
 
-  test("the engine prefix and each exact read-only and turn-back-on command are the only AI-DLC entries", () => {
+  test("the engine prefix, each exact read-only and turn-back-on command and the team board are the only AI-DLC entries", () => {
     expect(nativeAllow.filter((entry) => entry.includes("aidlc"))).toEqual([
       "Bash(aidlc engine *)",
       ...copyChannelDispatcherCommands().map((command) => `Bash(aidlc ${command})`),
+      "Bash(aidlc team-board)",
+      "Bash(aidlc team-board *)",
     ]);
+  });
+
+  // The guide gives this list's size in its Tool Permissions section and in
+  // Claude Code's trust dialog, quoted in two pages; each number is read
+  // against what this build ships, so the guide cannot drift from it.
+  test("the guide's counts of this list are what the native release ships", () => {
+    const pages = ["13-customization.md", "01-getting-started.md"].map((page) =>
+      readFileSync(join(REPO_ROOT, "docs", "guide", page), "utf-8")
+    );
+    expect(/\((\d+) entries in all\)/.exec(pages[0])?.[1]).toBe(String(nativeAllow.length));
+    for (const page of pages) {
+      const dialog = /pre-approves (\d+) tool permissions in \.claude\/settings\.json:\r?\n([^\r\n]*)\r?\n([^\r\n]*), and (\d+) more\r?\n/.exec(page);
+      expect(dialog?.[1]).toBe(String(nativeAllow.length));
+      const named = `${dialog?.[2]} ${dialog?.[3]}`.split(", ").filter((name) => name.trim() !== "");
+      expect(Number(dialog?.[4])).toBe(nativeAllow.length - named.length);
+    }
+  });
+
+  test("the team board the step names runs with no prompt", () => {
+    for (const command of ["aidlc team-board", "aidlc team-board --snapshot", "aidlc team-board --space default --intent x"]) {
+      expect(nativeEffect(command), command).toBe("allow");
+    }
+  });
+
+  // The team board's two entries are the only native ones outside the engine
+  // namespace and the exact list, and each lets through only what its engine
+  // spelling, which the engine prefix allows, already runs: the same tool and
+  // words, never one that changes the machine.
+  test("the team board's entries are the only ones outside the engine, and run only what its engine spelling runs", () => {
+    const exact = new Set(copyChannelDispatcherCommands().map((command) => `Bash(aidlc ${command})`));
+    const outside = nativeAllow.filter((entry) =>
+      entry.startsWith("Bash(aidlc ") && !entry.startsWith("Bash(aidlc engine ") && !exact.has(entry)
+    );
+    expect(outside).toEqual(["Bash(aidlc team-board)", "Bash(aidlc team-board *)"]);
+    for (const tail of [[], ["--snapshot"], ["--space", "s", "--intent", "i"], ["x"]]) {
+      const action = resolveAction(["team-board", ...tail]);
+      expect(action, tail.join(" ")).toEqual(resolveAction(["engine", "orchestrate", "team-board", ...tail]));
+      expect(action.type).toBe("delegate");
+      expect(machineReachingTools()).not.toContain(action.type === "delegate" ? action.tool : "");
+    }
   });
 
   test("reading a setting, doctor, status, version and turning a check back on run with no prompt", () => {
@@ -365,6 +426,15 @@ describe("permissions.allow on the native release", () => {
       "aidlc use 2.10.0",
       "aidlc uninstall --yes",
       "aidlc system config global set offline true",
+      // The team board's name is a word of its own; the other public
+      // commands a step names keep Claude Code's own prompt.
+      "aidlc team-boardx",
+      "aidlc unit share --plan",
+      "aidlc unit share --branch --plan",
+      "aidlc config --statusline off --harness claude",
+      "aidlc system workspace-sync --write-manifest",
+      "aidlc next",
+      "aidlc park",
     ]) {
       expect(nativeEffect(command), command).toBe("prompt");
     }

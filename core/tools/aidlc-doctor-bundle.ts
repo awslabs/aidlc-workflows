@@ -857,12 +857,15 @@ export function runDiagnosis(input: DiagnosisInput): DoctorFinding[] {
   if (
     !runtimeGraphExists &&
     (stateContent !== "" ||
-      timeline.stages.length > 0 ||
+      timeline.stages.some((s) => s.startedRaw !== UNKNOWN || s.completedRaw !== UNKNOWN) ||
       timeline.workflowStartedRaw !== UNKNOWN)
   ) {
-    // Only warn about a missing runtime graph when a workflow actually exists.
-    // A fresh install (no intent, no state, empty timeline) has no graph to
-    // compile yet, so the warning would be a false alarm (Arden round-3 #7).
+    // Only warn about a missing runtime graph when a workflow actually exists:
+    // a state file, a recorded start, or a stage the trail shows starting or
+    // ending. A row that only names a stage is no workflow: with no work in
+    // hand doctor reads the space's own audit, where handleIntentDelete
+    // (aidlc-utility.ts) records the stage the deleted work stood at. A fresh
+    // install (no intent, no state, empty timeline) has no graph to compile yet.
     findings.push({
       id: "runtime-graph-missing",
       severity: "warning",

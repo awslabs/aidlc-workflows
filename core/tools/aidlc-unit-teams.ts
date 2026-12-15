@@ -20,6 +20,7 @@ import {
   engineDir,
   filterProducesByKind,
   getField,
+  GUARD_POLICY_VALUES,
   hasAnyUnitClaimRefs,
   intentDisplayLabel,
   intentRepos,
@@ -49,12 +50,14 @@ import {
   removeRecordFileNoFollow,
   repoDir,
   REQUEST_TEXT_DIR,
+  REVIEW_CLASSES,
   shellArg,
   sourceCheckoutListingRel,
   sourceWalkReach,
   stateDigest,
   UNIT_GATE_RHYTHM_FIELD,
   unitDependencyPath,
+  validSessionId,
   workspaceSourceState,
   writeEngineFileNoFollow,
 } from "./aidlc-lib.ts";
@@ -456,6 +459,24 @@ export const PLAN_SETTINGS = [
   "Project Type", UNIT_GATE_RHYTHM_FIELD, "Lead Sign-off",
 ] as const;
 
+// The plan settings a team's build can run with otherwise than the plan (a setting of the person's, kept for the work
+// they take or changed on the build), each with the values it takes, lowercased: all the plan settings a pushed
+// result's own_settings may name, beside the checks under Guards Off and Guards On (named by the check lists). Anyone
+// who can push to the record's repository writes that field, so the lead's side says nothing else.
+const SWITCH_VALUES = ["on", "off"] as const;
+const LEVEL_VALUES = ["minimal", "standard", "comprehensive"] as const;
+export const OWN_SETTING_VALUES: Readonly<Record<string, readonly string[]>> = {
+  Depth: LEVEL_VALUES, "Test Strategy": LEVEL_VALUES, "Review Override": REVIEW_CLASSES, "Guard Policy": GUARD_POLICY_VALUES,
+  Sensors: SWITCH_VALUES, Learnings: SWITCH_VALUES, "Summary Confirmation": SWITCH_VALUES, "Plan Approval": SWITCH_VALUES,
+  Collaborators: SWITCH_VALUES,
+};
+
+// A plan setting as a person reads its name: Guard Policy by its own name, the review override as the reviews, the
+// rest lowercased (sensors, depth, plan approval).
+export function planSettingName(field: string): string {
+  return field === "Guard Policy" ? field : field === "Review Override" ? "the reviews" : field.toLowerCase();
+}
+
 // The one reading of plan.json: the format its text carries (0 when it has
 // none or does not read), and the plan, null above PLAN_FORMAT or when any
 // part of it is not what a plan holds. Anyone who can push to the plan's
@@ -471,7 +492,11 @@ export interface PlanPointer {
 }
 
 // `moved`: the text is a moved plan's pointer (plan is null then).
-export function planJsonOf(text: string): { format: number; plan: PlanJson | null; moved?: PlanPointer } {
+// `refusedLeftOut`: a plan an older AI-DLC wrote with an address its readers
+// now refuse is read with each listed one left out and its own repository's as
+// it is, so the lead's own write carries the lead's decisions, and the line
+// for such a plan can say which address it was (planRefusedAddress).
+export function planJsonOf(text: string, options: { refusedLeftOut?: true } = {}): { format: number; plan: PlanJson | null; moved?: PlanPointer } {
   let read: unknown;
   try {
     read = JSON.parse(text);
@@ -479,11 +504,16 @@ export function planJsonOf(text: string): { format: number; plan: PlanJson | nul
     return { format: 0, plan: null };
   }
   const value = read as Record<string, unknown> | null;
+  const tolerant = options.refusedLeftOut === true;
+  if (tolerant && value !== null && Array.isArray(value.repos)) {
+    value.repos = value.repos.map((repo) =>
+      isObject(repo) && isString(repo.address) && !isAddress(repo.address) ? { ...repo, address: null } : repo);
+  }
   const format = typeof value?.format === "number" && Number.isInteger(value.format) ? value.format : 0;
-  if (format >= 1 && format <= PLAN_FORMAT && value !== null && pointerShaped(value)) {
+  if (format >= 1 && format <= PLAN_FORMAT && value !== null && pointerShaped(value, tolerant)) {
     return { format, plan: null, moved: value as unknown as PlanPointer };
   }
-  if (!(format >= 1 && format <= PLAN_FORMAT && value !== null && planShaped(value))) return { format, plan: null };
+  if (!(format >= 1 && format <= PLAN_FORMAT && value !== null && planShaped(value, tolerant))) return { format, plan: null };
   const plan = value as PlanJson;
   // An amendment's text is written at its input in a build: kept only for one
   // of this plan's own inputs, by its full object id.
@@ -495,6 +525,28 @@ export function planJsonOf(text: string): { format: number; plan: PlanJson | nul
     }
   }
   return { format, plan };
+}
+
+// Why a plan's text reads as no plan, where the one reason is an address with
+// a quote mark in it, which an older AI-DLC wrote: whose it is (the plan's own
+// repository, a listed one, or where a moved plan's note points), the address
+// and the mark. Null for a plan that reads, or one that does not for any other reason.
+export function planRefusedAddress(text: string | null):
+  { whose: "own" | "listed" | "moved"; repo: string; address: string; mark: string } | null {
+  if (text === null) return null;
+  const strict = planJsonOf(text);
+  if (strict.plan !== null || strict.moved !== undefined) return null;
+  const read = planJsonOf(text, { refusedLeftOut: true });
+  const marked = (whose: "own" | "listed" | "moved", repo: string, address: string) => {
+    const mark = quoteMarkIn(address);
+    return mark === null ? null : { whose, repo, address, mark };
+  };
+  if (read.moved !== undefined) return marked("moved", read.moved.moved_to.name, read.moved.moved_to.address);
+  if (read.plan === null) return null;
+  if (!isAddress(read.plan.plan_repo.address)) return marked("own", read.plan.plan_repo.name, read.plan.plan_repo.address);
+  const listed = (JSON.parse(text) as { repos: Array<{ name: string; address: unknown }> }).repos
+    .find((repo) => isLine(repo.address) && quoteMarkIn(repo.address) !== null);
+  return listed === undefined ? null : marked("listed", listed.name, listed.address as string);
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
@@ -511,11 +563,26 @@ const isRecordPath = (value: unknown): boolean =>
   value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.trim() === part && !part.endsWith("."));
 
 // One line of text: a value that goes into a state field or a message.
-const isLine = (value: unknown): value is string => isString(value) && !/[\r\n]/.test(value);
+export const isLine = (value: unknown): value is string => isString(value) && !/[\r\n]/.test(value);
+// A person's name in a Unit's record (who took it, pushed it, proposed a
+// change): one line of at most 100 characters, room for a person's real name.
+// A record is written by anyone who can push to its repository, and its names
+// are said in the lines the agent speaks from.
+export const isRecordName = (value: unknown): value is string => isLine(value) && value.length <= 100;
 const isRepo = (value: unknown): value is string => isString(value) && isValidRepoName(value);
 const isUnit = (value: unknown): value is string => isString(value) && validateUnitName(value) === null;
 const isStage = (value: unknown): value is string => isString(value) && /^[a-z0-9][a-z0-9-]*$/.test(value);
-const isAddress = (value: unknown): value is string => isLine(value) && value !== "" && !value.startsWith("-");
+// A repository's address as a plan or a record gives it: one line git would not
+// read as an option, with no quote mark, which would end the quotes of a
+// command printed with it in one shell or another (PowerShell reads the
+// typographic ones as quotes). A local path's backslashes, colons and spaces stay.
+export const isAddress = (value: unknown): value is string =>
+  isLine(value) && value !== "" && !value.startsWith("-") && quoteMarkIn(value) === null;
+
+// The first quote mark an address holds, as isAddress reads one, or null.
+export function quoteMarkIn(address: string): string | null {
+  return /['"`\u{2018}-\u{201f}]/u.exec(address)?.[0] ?? null;
+}
 const isOid = (value: unknown): boolean => isString(value) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
 
 // The lead's word on a Unit as UnitWord holds it: each field
@@ -550,19 +617,20 @@ const isWork = (work: unknown): boolean =>
   isObject(work) && isLine(work.id) && isLine(work.label) && isString(work.space) && SPACE_NAME_REGEX.test(work.space);
 
 // Exactly a pointer's three keys, so no plan reads as one and no pointer as a plan.
-function pointerShaped(value: Record<string, unknown>): boolean {
+// `refusedTaken`: an address its readers refuse is taken as it is.
+function pointerShaped(value: Record<string, unknown>, refusedTaken = false): boolean {
   const to = value.moved_to;
   return Object.keys(value).sort().join(",") === "format,moved_to,work" && isWork(value.work) &&
-    isObject(to) && Object.keys(to).sort().join(",") === "address,name" && isRepo(to.name) &&
-    isAddress(to.address) && withoutCredentials(to.address) === to.address;
+    isObject(to) && Object.keys(to).sort().join(",") === "address,name" && isRepo(to.name) && isString(to.address) &&
+    (refusedTaken ? isLine(to.address) && to.address !== "" : isAddress(to.address)) && withoutCredentials(to.address) === to.address;
 }
 
-function planShaped(plan: Record<string, unknown>): boolean {
+function planShaped(plan: Record<string, unknown>, refusedTaken = false): boolean {
   const work = plan.work;
   const home = plan.plan_repo;
   return Number.isInteger(plan.version) &&
     isWork(work) &&
-    isObject(home) && isRepo(home.name) && isAddress(home.address) &&
+    isObject(home) && isRepo(home.name) && (refusedTaken ? isLine(home.address) && home.address !== "" : isAddress(home.address)) &&
     Array.isArray(plan.repos) && plan.repos.every((repo) => isObject(repo) && isRepo(repo.name) &&
       (repo.address === null || isAddress(repo.address)) && (repo.branch === null || isPlainBranch(repo.branch))) &&
     Array.isArray(plan.units) && plan.units.every((unit) => isObject(unit) && isUnit(unit.name) &&
@@ -1246,6 +1314,10 @@ export function arrivedAtLastPull(
   const me = gitUserName(projectDir);
   // Each record once per person who changed it, newest first as git lists them.
   const byPerson = new Map<string, string[]>();
+  // Each record's label made once, whoever changed it and however many of its
+  // files the pull brought: where a build stands is a look at its repos, and a
+  // second look could answer differently.
+  const byRecord = new Map<string, string>();
   for (const commit of log.stdout.split("\u0001").slice(1)) {
     const [author, ...paths] = commit.split("\n");
     const who = author.trim();
@@ -1254,15 +1326,20 @@ export function arrivedAtLastPull(
       const match = /^aidlc\/spaces\/([^/]+)\/intents\/([^/]+)\//.exec(path.trim());
       if (match === null) continue;
       const [, space, dirName] = match;
-      let label = dirName;
-      try {
-        const state = readStateFile(projectDir, dirName, space);
-        const entry = listIntents(projectDir, space).find((intent) => intent.dirName === dirName);
-        const unit = unitBuildOf(state)?.unit;
-        const where = unit === undefined ? null : standing?.({ space, dirName }) ?? null;
-        label = unit === undefined ? (entry !== undefined ? intentDisplayLabel(entry) : dirName) : where === null ? unit : `${unit} (${where})`;
-      } catch {
-        // A record no longer here keeps its folder name.
+      const record = `${space}/${dirName}`;
+      let label = byRecord.get(record);
+      if (label === undefined) {
+        label = dirName;
+        try {
+          const state = readStateFile(projectDir, dirName, space);
+          const entry = listIntents(projectDir, space).find((intent) => intent.dirName === dirName);
+          const unit = unitBuildOf(state)?.unit;
+          const where = unit === undefined ? null : standing?.({ space, dirName }) ?? null;
+          label = unit === undefined ? (entry !== undefined ? intentDisplayLabel(entry) : dirName) : where === null ? unit : `${unit} (${where})`;
+        } catch {
+          // A record no longer here keeps its folder name.
+        }
+        byRecord.set(record, label);
       }
       const theirs = byPerson.get(who) ?? [];
       if (!theirs.includes(label)) byPerson.set(who, [...theirs, label]);
@@ -1363,6 +1440,16 @@ export function catchUpAsk(
     `\`${command} --commit-message-file ${offer.messageFile}\` ${yes}`;
 }
 
+// The question after an update is an engine question of its own: the reply to it names it on its row (Open Question),
+// so no question beneath takes it. The mark under the work's .aidlc-engine/ says it was put to `chat` (the shape
+// noteEngineAskMark writes), from the chat's start or opencode's step until that chat's reply
+// (handedEngineQuestion); a chat id that is not already safe as a file name gets none.
+export const UPDATE_COMMIT_ASK = "update-commit";
+export function updateCommitAskedMark(chat: string | null | undefined): string | null {
+  const id = chat ? validSessionId(chat) : null;
+  return id === null ? null : `${UPDATE_COMMIT_ASK}-asked-${id}.json`;
+}
+
 // The clause of the line solo work's switch to teams says, while the lead's
 // sign-off is off: the step carrying it carries the setter too.
 export const SIGN_OFF_CLAUSE = "and you can ask to sign off each taken Unit's result yourself before it counts as done";
@@ -1399,6 +1486,12 @@ export interface UnitResult {
   // Shared inputs the team's own edit was kept for, made on the version before
   // the home's change (record-relative).
   kept_edits?: string[];
+  // The plan settings the build ran with otherwise than the plan it was taken
+  // from, by name (OWN_SETTING_VALUES), as the build reads them (ownSettingsOf),
+  // and under Guards Off and Guards On the checks its own lists switch from
+  // what the plan's Guard Policy gives them; said to the lead where they judge
+  // the Unit.
+  own_settings?: Record<string, string>;
 }
 
 function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
@@ -1721,7 +1814,7 @@ export function writesByRepo(projectDir: string, writes: ReadonlyArray<{ path: s
 
 export interface UnitBoardRow {
   unit: string;
-  /** Where it is built: a take's space ("payments space"), "here", "" for a take in a default space (no column), null when open. */
+  /** Where it is built: a take's space ("payments space"), "here", "" for no column (a take in a default space, a build the lead named, a Unit nobody took that waits for one not done), null when open. */
   team: string | null;
   status: string;
 }
@@ -1793,7 +1886,15 @@ export function leadWaitsOnTeams(projectDir: string, stateContent: string): Wait
 
 // The wait in the person's words: some hosts show a hook's refusal to them as
 // written, so it is their sentence and names no step (the step is theirs).
-export function leadWaitSentence(waiting: readonly WaitingUnit[]): string {
+// `planNotShared`: nobody can take a Unit yet (planNotSharedHere, which
+// aidlc-unit.ts owns), so Units nobody holds wait on the plan, not on a taker.
+export function leadWaitSentence(waiting: readonly WaitingUnit[], planNotShared = false): string {
+  if (planNotShared && waiting.length > 0 && waiting.every(({ team }) => team === null)) {
+    const names = waiting.map(({ unit }) => unit);
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+    return `The plan is not shared yet, so nobody can take ${list}, and nothing is built here meanwhile: ` +
+      "the files here change only when you ask for a change.";
+  }
   const parts = waiting.map(({ unit, team }, at) =>
     `${unit}${at === 0 ? " waits" : ""} ${team === null ? "for someone to take it" : `on its build${spaceWords(team)}`}`);
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;

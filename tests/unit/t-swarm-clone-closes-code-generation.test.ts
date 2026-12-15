@@ -2,7 +2,8 @@
 //
 // A Code Generation built side by side and carried on from a teammate's clone:
 // the lead builds batch 1, approves it, lands it and pushes main; the teammate
-// clones, builds and approves batch 2. The written reviews of the lead's Units
+// clones, approves the check command once (the lead approved it in the lead's
+// copy, not this one), builds and approves batch 2. The written reviews of the lead's Units
 // are not on the clone (the .gitignore AI-DLC ships keeps them out of Git; the
 // audit, which records each review's result, is committed). Once every
 // batch is approved, the close keeps each such review's recorded verdict under
@@ -20,13 +21,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { auditBlockField, readAuditShardEvents, recordDir } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  auditBlockField, authorizedVerificationCommand, readAuditShardEvents, recordDir,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { resolveSwarmCheckpoint } from "../../dist/claude/.claude/tools/aidlc-swarm-checkpoints.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { seedBoltDagBatches, seededStateFile } from "../harness/fixtures.ts";
 import {
-  approvePlan, cleanupCheckpointFixtures, fixtureWithShippedGitignore, git, humanChoice, nextDirective, prepare,
-  projects, publish, reviewRevisedSource, runCheckpointTool, STAGE, swarm, writeUnitSource, wt,
+  approvePlan, CHECK, cleanupCheckpointFixtures, fixtureWithShippedGitignore, git, humanChoice, nextDirective, prepare,
+  projects, publish, recordCommand, reviewRevisedSource, runCheckpointTool, STAGE, swarm, writeUnitSource, wt,
 } from "../harness/swarm-checkpoint.ts";
 import { land, ok, type Run, UNITS } from "../harness/swarm-landing-list.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
@@ -165,6 +168,8 @@ function buildsLater(pd: string, twoPasses = false): void {
   git(pd, [...ID, "commit", "-qm", "plan for later"]);
   ok(swarm(pd, ["prepare", "--batch", "2", "--units", "later", "--base", "main"]));
   writeUnitSource(pd, "later", 2);
+  // A copy with no approval of the command is asked once before its first check: the person approves it here.
+  if (!authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))) recordCommand(pd, CHECK);
   ok(swarm(pd, ["check", "later"]));
   if (twoPasses) reviewInTwoPasses(pd, "later");
   else reviewRevisedSource(pd, "later");

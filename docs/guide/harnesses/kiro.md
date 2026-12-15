@@ -400,6 +400,16 @@ a workflow. It does not change which AI-DLC checkpoints stop for you.
   `/permissions` → **Policies**, where Kiro offers it: **approve for me** works
   as in Kiro IDE, Kiro keeps the choice for this project, and the status line
   shows **approve for me** while it is on.
+- A command Approve for me blocks does not run, and Kiro shows no card for
+  it. For example, when a team rule says to push after every commit, the
+  agent runs `git push` as its own step, and Kiro can block that push to a
+  shared branch. When the blocked command also held other steps, such as an
+  edit or a commit, the `aidlc` agent runs those on their own, then names the
+  blocked command and stops. To let it through, run it yourself in a terminal
+  in the project folder, or switch to Accept file changes or Supervised (in
+  Kiro CLI 2.36 or later, turn approve for me off under `/permissions` →
+  **Policies**) and ask the agent to try again: Kiro then asks you to
+  **Allow** it.
 - In Supervised and Accept file changes (Autopilot), Kiro asks you to **Allow**
   any command that the `aidlc` agent does not already allow, such as your
   project's test command, a `git push` or a recursive delete. Your own commands
@@ -1276,7 +1286,11 @@ Kiro said nothing about it on screen. After that, the hooks run on v3 too.
 `aidlc doctor --verbose` counts those agent JSON files as upgraded by Kiro, not as
 your changes, and a refresh keeps them as Kiro left them except where
 [Refresh Safety](../18-install-and-lifecycle.md#refresh-safety) says
-otherwise. To undo the upgrade, first run `kiro-cli settings
+otherwise. AI-DLC tells Kiro's upgrade of an agent file from your own edit by
+the backup beside it. Keep the backups, and commit them with the upgraded agent
+files so every clone of the project has them: an upgraded file with no backup
+beside it counts as your own change, and `aidlc config` stops rather than
+replace it. To undo the upgrade, first run `kiro-cli settings
 chat.enableAutoAgentUpgrade false`, or Kiro upgrades the files again at its
 next start on v3, then rename each agent JSON file's newest backup (the highest
 `.json.bak.N`, or `.json.bak` when there is no other) back to `.json`, and

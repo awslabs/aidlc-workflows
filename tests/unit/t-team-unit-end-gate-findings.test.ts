@@ -406,7 +406,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
     expect(shown).not.toContain("Approve accepts");
-    expect(shown).toContain("- **Approve** - continue.");
+    expect(shown).not.toContain("**Decision options:**");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
 
@@ -419,6 +419,18 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
       expect(entry).toContain("/construction/alpha/nfr-design/");
       expect(entry).toEndWith(" Accepted risk");
     }
+  });
+
+  // A review that found nothing asks nothing of the person: the gate shows the
+  // reviews with findings under their files, and no empty table for the rest.
+  test("beside an earlier stage's open findings, Code Generation's clean review shows no table and no plan", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": NFR_DESIGN_FINDINGS });
+    const shown = brief(proj, "code-generation");
+    expect(shown).toContain(`**Review artifact:** \`${recordedArtifact(proj, "nfr-design")}\``);
+    expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
+    expect(shown).not.toContain(recordedArtifact(proj, "code-generation"));
+    expect(shown).not.toContain("| - | - | - | No findings |");
   });
 
   test("findings open on two stages are named with their stage, and a fix asked for one leaves the other accepted", () => {
@@ -486,21 +498,14 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     const proj = seedProject("unit-end");
     walkToGate(proj, {});
     expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
-    const plan = `${relative(proj, stageDir(proj, "code-generation")).replaceAll("\\", "/")}/code-generation-plan.md`;
     expect(brief(proj, "code-generation")).toBe(
       [
         "**Stage:** Code Generation",
         "**Review outcome:** No blocking concerns were found.",
         "",
-        `**Review artifact:** \`${plan}\``,
-        "",
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
         "| - | - | - | No findings |",
-        "",
-        "**Decision options:**",
-        "- **Approve** - continue; no findings are open.",
-        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
         "",
       ].join("\n"),
     );
@@ -799,21 +804,14 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
   test("with no open findings the checkpoint's brief reads as before and records none", () => {
     const proj = seedSoloProject();
     const shown = soloCheckpointBrief(proj, {});
-    const plan = `${relative(proj, stageDir(proj, "code-generation")).replaceAll("\\", "/")}/code-generation-plan.md`;
     expect(shown).toBe(
       [
         "**Stage:** Code Generation",
         "**Review outcome:** No blocking concerns were found.",
         "",
-        `**Review artifact:** \`${plan}\``,
-        "",
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
         "| - | - | - | No findings |",
-        "",
-        "**Decision options:**",
-        "- **Approve** - continue; no findings are open.",
-        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
         "",
       ].join("\n"),
     );

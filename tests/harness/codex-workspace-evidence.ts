@@ -12,34 +12,60 @@ const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a
 const CODEX_TOOL = /^(?:\.\/)?\.codex\/tools\/aidlc\.ts$|^\/[^\s'"]*\/\.codex\/tools\/aidlc\.ts$/;
 const UNQUOTED_WORD = /^[A-Za-z0-9_./:=@,+%-]+$/;
 
-/** The argv of ONE literal `bun .codex/tools/aidlc.ts ...` invocation, or null.
+/** The argv of ONE literal `bun .codex/tools/aidlc.ts ...` invocation, or null. */
+export function exactCodexUtilityArgv(command: string): string[] | null {
+  const chain = exactCodexUtilityChain(command);
+  return chain !== null && chain.length === 1 ? chain[0] : null;
+}
+
+/** The argv of each literal `bun .codex/tools/aidlc.ts ...` invocation in one
+ * command, or null.
  * Codex reports commands through its own `<shell> -lc '<command>'` wrapper, or
  * `"C:\\...\\pwsh.exe" -Command '<command>'` on Windows. The model chooses per
  * call whether the shell is a login shell; a non-login call is `<shell> -c` or
- * `pwsh.exe -NoProfile -Command`. The wrapped text must be a single command
- * with plain words and quotes only. Shell composition, substitutions,
- * redirections, comments, globs, expansions, and any other executable leave
- * nothing to attribute the route to. */
-export function exactCodexUtilityArgv(command: string): string[] | null {
+ * `pwsh.exe -NoProfile -Command`. The wrapped text must be one invocation, or
+ * several, each on its own line or joined by a standalone `&&`, with plain
+ * words and quotes only. Any other shell composition, substitutions,
+ * redirections, comments, globs, expansions, an empty link, and any other
+ * executable leave nothing to attribute the route to.
+ * Codex reports the whole chain with one exit code, the last line's: an exit 0
+ * means every link on the last line ran and exited 0, since `&&` stops at the
+ * first failure. A failed call before the last line break is not seen: only the
+ * caller's disk checks hold it, and they pass when the state is right at the
+ * end, whatever built it. A failing last line still fails the chain. */
+function exactCodexUtilityChain(command: string): string[][] | null {
   const wrapped = /^(?:(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh -l?c|"[A-Za-z]:(?:\\\\[^"\\]+)*\\\\pwsh\.exe" (?:-NoProfile )?-Command) (?:'([^']*)'|"((?:[^"\\$`]|\\")*)")$/.exec(command);
   const text = (wrapped ? (wrapped[1] ?? wrapped[2].replaceAll('\\"', '"')) : command);
-  if (/[\0\r\n]/.test(text)) return null;
-  const words: string[] = [];
+  if (/[\0\r]/.test(text)) return null;
+  const chain: string[][] = [];
+  let words: string[] = [];
+  const endLink = () => {
+    const argv = utilityArgv(words);
+    words = [];
+    return argv !== null && chain.push(argv) > 0;
+  };
   for (let i = 0; i < text.length;) {
     if (text[i] === " " || text[i] === "\t") { i++; continue; }
+    const joiner = text[i] === "\n" ? 1
+      : text.startsWith("&&", i) && (i + 2 === text.length || " \t\n".includes(text[i + 2])) ? 2 : 0;
+    if (joiner > 0) {
+      if (!endLink()) return null;
+      i += joiner;
+      continue;
+    }
     let word = "";
-    while (i < text.length && text[i] !== " " && text[i] !== "\t") {
+    while (i < text.length && !" \t\n".includes(text[i])) {
       const quote = text[i];
       if (quote === "'" || quote === '"') {
         const end = text.indexOf(quote, i + 1);
         if (end < 0) return null;
         const quoted = text.slice(i + 1, end);
-        if (quote === '"' && /[$`\\]/.test(quoted)) return null;
+        if (quoted.includes("\n") || (quote === '"' && /[$`\\]/.test(quoted))) return null;
         word += quoted;
         i = end + 1;
       } else {
         const start = i;
-        while (i < text.length && !" \t'\"".includes(text[i])) i++;
+        while (i < text.length && !" \t\n'\"".includes(text[i])) i++;
         const bare = text.slice(start, i);
         if (!UNQUOTED_WORD.test(bare)) return null;
         word += bare;
@@ -47,6 +73,10 @@ export function exactCodexUtilityArgv(command: string): string[] | null {
     }
     words.push(word);
   }
+  return endLink() ? chain : null;
+}
+
+function utilityArgv(words: string[]): string[] | null {
   if (words[0] !== "bun") return null;
   // The copy launch's two Bun options, its config file beside the tool's.
   const at = /^--config=(?:\.\/)?(?:\/[^\s'"]*\/)?\.codex\/tools\/aidlc-bunfig\.toml$/.test(words[1] ?? "") && words[2] === "--no-env-file" ? 3 : 1;
@@ -74,14 +104,15 @@ export function expectCliSuccess<T>(
     const item = event.item;
     if (item?.type !== "command_execution" || typeof item.command !== "string" ||
       !item.command.includes(".codex/tools/aidlc.ts")) continue;
-    // Only an exact utility invocation can carry the route. A compound or decoy
-    // command naming the route could build the disk state by other means.
-    const argv = exactCodexUtilityArgv(item.command);
-    if (argv === null) {
+    // Only exact utility invocations, alone or chained, can carry the route. Any
+    // other compound or decoy command naming the route could build the disk
+    // state by other means.
+    const chain = exactCodexUtilityChain(item.command);
+    if (chain === null) {
       expect(route.test(item.command), `${diagnostic}\nnot one exact utility invocation: ${item.command}`).toBe(false);
       continue;
     }
-    if (!route.test(argv.join(" "))) continue;
+    if (!chain.some(argv => route.test(argv.join(" ")))) continue;
     expect(typeof item.id, diagnostic).toBe("string");
     expect(item.id.length, diagnostic).toBeGreaterThan(0);
     if (event.type === "item.completed") {

@@ -11,13 +11,14 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { auditBlockField, nextInScopeStage, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, getField, nextInScopeStage, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { AIDLC_SRC, fixtureIntentId8, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import { builtHere, oneRepoTeams } from "../harness/own-repo-teams.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, UNIT, UTILITY } from "../harness/team-build.ts";
+import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { claimPayload, cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, stateOf, tempDir, UNIT, UTILITY } from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -933,5 +934,425 @@ describe("a Unit on the workspace's own repository", () => {
     next(home.dir, personsChat(session));
     const id = amendsLater(home.dir, session, "refunds", "approve", "approve alice's change to the requirements");
     expect(named(home.dir, "QUESTION_ANSWERED")).toEqual([id, "approve alice's change to the requirements"]);
+  });
+
+  // Off means a team's result no longer waits for the lead: it goes only on their message or their own command,
+  // never on an unattended run's, while turning it on needs nobody's word. Each command a case runs itself (the
+  // fixture's own setup aside) runs with a home folder the case made.
+  describe("the lead's sign-off goes off only when the lead asks", () => {
+    const leadSignOff = (dir: string): string | undefined => /^- \*\*Lead Sign-off\*\*: ?(.*)$/m.exec(stateOf(dir))?.[1]?.trim();
+    const ownHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+      const scratch = tempDir("lead-home");
+      return { ...env, HOME: scratch, USERPROFILE: scratch };
+    };
+    const asks = (dir: string, env: NodeJS.ProcessEnv, session: string, prompt: string): string => {
+      const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", session_id: session, prompt });
+      expect(said.status, said.out).toBe(0);
+      const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+      return auditBlockField(turn!.block, "Message Id") ?? "";
+    };
+    const signedOffOn = (): ReturnType<typeof makeHome> => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      expect(leadSignOff(home.dir)).toBe("on");
+      return home;
+    };
+
+    test("with no message of the lead's named, turning it off is refused and it stays on", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-unasked";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "how are the teams doing?");
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(off.status, off.out).not.toBe(0);
+      expect(String(off.json?.error)).toContain("No message of the person's that asks to change the sign-off setting is named.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    // The message the retry names may be the reply that asked for it, so nothing after the retry says they have not answered.
+    test("with a message of the lead's on record and none named, the refusal names that message to run it again with, and says nothing after it", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-retry";
+      const chat = ownHome(personsChat(session));
+      const id = asks(home.dir, chat, session, "stop asking me to sign off each result");
+      const at = listMessages(home.dir).find((message) => message.id === id)?.at;
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(off.status, off.out).not.toBe(0);
+      expect(String(off.json?.error)).toBe(`If their message ${id} (sent ${at}) asked for it, run the same command with ` +
+        "--message <id>. Otherwise: No message of the person's that asks to change the sign-off setting is named. " +
+        "Change it only when they ask for it, never to clear a refusal or on your own.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("with no message of the lead's that can stand and none named, the refusal still ends with the step to wait for their reply", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-said-elsewhere";
+      asks(home.dir, ownHome(personsChat(session)), session, "how are the teams doing?");
+      // From a second chat where nothing was typed, no message of theirs can stand.
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(personsChat(`${session}-second`)));
+      expect(off.status, off.out).not.toBe(0);
+      expect(String(off.json?.error)).toBe("No message of the person's that asks to change the sign-off setting is named. " +
+        "Change it only when they ask for it, never to clear a refusal or on your own. The person has not answered yet: " +
+        "end your turn; their next reply answers it.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("on the lead's own message it goes off, and the record keeps their words and that message", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-asked";
+      const chat = ownHome(personsChat(session));
+      const id = asks(home.dir, chat, session, "stop asking me to sign off each result");
+      const off = run(UNIT, ["lead-sign-off", "off", "--message", id], home.dir, chat);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+      const row = readAuditShardEvents(home.dir).findLast((entry) => entry.event === "LEAD_SIGN_OFF_SET")!;
+      expect(["Mode", "Message Id", "Person Words"].map((name) => auditBlockField(row.block, name)))
+        .toEqual(["off", id, "stop asking me to sign off each result"]);
+    });
+
+    test("an unattended run never turns it off, whatever presence bypass is in force", () => {
+      const home = signedOffOn();
+      const unattended = ownHome({ ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-sign-off-off-unattended", AIDLC_UNATTENDED: "1" });
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, unattended);
+      expect(off.status, off.out).not.toBe(0);
+      // The line ends with the presence step an unattended run gets wherever the person's word is needed.
+      expect(String(off.json?.error)).toStartWith("An unattended run does not change the sign-off setting: it changes when the " +
+        "person asks for it. AIDLC_UNATTENDED=1 is set, so automated prompt submissions cannot count as a human reply.");
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("typed as the lead's own command, it goes off with no message named", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-typed";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "/aidlc unit lead-sign-off off");
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    // The typed line carries no words of theirs, so no message proof stands behind it: named with --message it is
+    // still their own command.
+    test("typed as the lead's own command and that line named with --message, it goes off", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-typed-named";
+      const chat = ownHome(personsChat(session));
+      const typed = asks(home.dir, chat, session, "/aidlc unit lead-sign-off off");
+      expect(typed).toMatch(/^[0-9a-f]{8}$/);
+      const off = run(UNIT, ["lead-sign-off", "off", "--message", typed], home.dir, chat);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    test("run at the lead's own terminal, it goes off with no message named", () => {
+      const home = signedOffOn();
+      const terminal = ownHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "" });
+      for (const key of Object.keys(terminal)) {
+        if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete terminal[key];
+      }
+      for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete terminal[key];
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, terminal);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    test("turning it on needs nobody's word: in a chat where nothing was said, and in an unattended run", () => {
+      const home = oneRepoTeams();
+      const on = run(UNIT, ["lead-sign-off", "on"], home.dir, ownHome(personsChat("t-unit-own-repo-sign-off-on-unasked")));
+      expect(on.status, on.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("on");
+      expect(run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(ENV)).status).toBe(0);
+      const unattended = ownHome({ ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-own-repo-sign-off-on-unattended", AIDLC_UNATTENDED: "1" });
+      const again = run(UNIT, ["lead-sign-off", "on"], home.dir, unattended);
+      expect(again.status, again.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("on");
+    });
+
+    test("typed as the lead's own command where the command names no chat, it goes off with no message named", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-typed-no-chat";
+      asks(home.dir, ownHome(personsChat(session)), session, "/aidlc unit lead-sign-off off");
+      const unnamed = ownHome(personsChat(session));
+      for (const key of ["AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete unnamed[key];
+      const off = run(UNIT, ["lead-sign-off", "off"], home.dir, unnamed);
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+
+    // Their words go on the row only from the message the agent names: an
+    // earlier reply of theirs never stands in for words they did not give.
+    test("an earlier reply of the lead's never goes on the row: on with no message named, off when already off, and a typed off", () => {
+      const home = oneRepoTeams();
+      const session = "t-unit-own-repo-sign-off-no-borrowed-words";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "Not now");
+      expect(run(UNIT, ["lead-sign-off", "on"], home.dir, chat).status).toBe(0);
+      expect(run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(ENV)).status).toBe(0);
+      expect(run(UNIT, ["lead-sign-off", "off"], home.dir, chat).status).toBe(0);
+      expect(run(UNIT, ["lead-sign-off", "on"], home.dir, ownHome(ENV)).status).toBe(0);
+      asks(home.dir, chat, session, "/aidlc unit lead-sign-off off");
+      const typed = run(UNIT, ["lead-sign-off", "off"], home.dir, chat);
+      expect(typed.status, typed.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+      const rows = readAuditShardEvents(home.dir).filter((row) => row.event === "LEAD_SIGN_OFF_SET");
+      expect(rows).toHaveLength(5);
+      for (const row of rows) {
+        expect(["Message Id", "Person Words", "Person Reply"].map((name) => auditBlockField(row.block, name)), row.block)
+          .toEqual([null, null, null]);
+      }
+    });
+
+    test("turning it on with a message named that does not stand for it: on, with no words on the row", () => {
+      const home = oneRepoTeams();
+      const session = "t-unit-own-repo-sign-off-on-unproved";
+      const chat = ownHome(personsChat(session));
+      asks(home.dir, chat, session, "sign off each result yourself first");
+      const unknown = "deadbeef";
+      expect(listMessages(home.dir).map((message) => message.id)).not.toContain(unknown);
+      const on = run(UNIT, ["lead-sign-off", "on", "--message", unknown], home.dir, chat);
+      expect(on.status, on.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("on");
+      const row = readAuditShardEvents(home.dir).findLast((entry) => entry.event === "LEAD_SIGN_OFF_SET")!;
+      expect(["Message Id", "Person Words"].map((name) => auditBlockField(row.block, name))).toEqual([null, null]);
+    });
+
+    // A terminal an AI tool runs for its agent, or a shell that carries such a
+    // tool's variable, is no terminal of the person's own: there the line says
+    // where to ask, and a message the agent names still stands.
+    const hostTerminal = (mark: Record<string, string>): NodeJS.ProcessEnv => {
+      const env = ownHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "" });
+      for (const key of Object.keys(env)) {
+        if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete env[key];
+      }
+      for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete env[key];
+      return { ...env, ...mark };
+    };
+    for (const [where, mark, host] of [
+      ["a terminal VS Code runs", { TERM_PROGRAM: "vscode" }, "VS Code"],
+      ["a shell that carries Claude Code's variable", { CLAUDECODE: "1" }, "Claude Code"],
+    ] as const) {
+      test(`in ${where}, turning it off with no message named says to ask in the ${host} chat, and turning it on is done`, () => {
+        const home = signedOffOn();
+        const terminal = hostTerminal(mark);
+        const off = run(UNIT, ["lead-sign-off", "off"], home.dir, terminal);
+        expect(off.status, off.out).not.toBe(0);
+        expect(String(off.json?.error)).toBe(`To turn the lead's sign-off off, ask for it in your ${host} chat.`);
+        expect(leadSignOff(home.dir)).toBe("on");
+        expect(run(UNIT, ["lead-sign-off", "off"], home.dir, ownHome(ENV)).status).toBe(0);
+        const on = run(UNIT, ["lead-sign-off", "on"], home.dir, terminal);
+        expect(on.status, on.out).toBe(0);
+        expect(leadSignOff(home.dir)).toBe("on");
+      });
+    }
+
+    test("in a terminal VS Code runs, a message of the lead's the agent names still turns it off", () => {
+      const home = signedOffOn();
+      const session = "t-unit-own-repo-sign-off-off-host-named";
+      const id = asks(home.dir, ownHome(personsChat(session)), session, "stop asking me to sign off each result");
+      const off = run(UNIT, ["lead-sign-off", "off", "--message", id], home.dir, { ...hostTerminal({ TERM_PROGRAM: "vscode" }), AIDLC_SESSION_OVERRIDE: session });
+      expect(off.status, off.out).toBe(0);
+      expect(leadSignOff(home.dir)).toBe("off");
+    });
+  });
+});
+
+// A teammate who built their Unit with a setting the lead's plan has otherwise (set for their next work before the
+// take, or changed during the build): the result they push says so, and the lead hears it where they judge the Unit.
+describe("the lead sees the settings a Unit was built with that the plan has otherwise", () => {
+  const says = (dir: string, session: string, words: string): void => {
+    const said = hook(dir, personsChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words });
+    expect(said.status, said.out).toBe(0);
+  };
+  const shown = (d: Record<string, unknown>): string => JSON.stringify(d).slice(0, 1500);
+  // refunds built by alice, with each setting changed on her build before the push.
+  const pushedWith = (home: ReturnType<typeof makeHome>, settings: string[]): void => {
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    if (settings.length > 0) {
+      const changed = run(UTILITY, ["config-change", ...settings], alice);
+      expect(changed.status, changed.out).toBe(0);
+    }
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+  };
+  const resultOf = (home: ReturnType<typeof makeHome>): Record<string, unknown> =>
+    (claimPayload(home.remote, fixtureIntentId8(home.dir, undefined, "default"), "refunds")?.result ?? {}) as Record<string, unknown>;
+
+  test("the pushed result names the settings the build had otherwise, and the sign-off question says them", () => {
+    const home = oneRepoTeams();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, ["--sensors", "off"]);
+    expect(resultOf(home).own_settings).toEqual({ Sensors: "off" });
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-signoff";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with sensors off, " +
+      "even though your plan has them on. Sign it off?");
+  });
+
+  test("several settings are said in one sentence in the sign-off question", () => {
+    const home = oneRepoTeams();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, ["--sensors", "off", "--learnings", "off"]);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-several";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with sensors off and " +
+      "learnings off, even though your plan has them set differently. Sign it off?");
+  });
+
+  const SAID_OFF = "alice built refunds with sensors off, even though your plan has them on. It is your call whether refunds is fine as it is.";
+  const stepIn = (home: ReturnType<typeof makeHome>, session: string, words: string): Record<string, unknown> => {
+    says(home.dir, session, words);
+    return next(home.dir, personsChat(session));
+  };
+  const timesSaid = (step: Record<string, unknown>): number => JSON.stringify(step).split(SAID_OFF).length - 1;
+
+  test("with the sign-off off, the lead hears it once in each chat and with the merge, then no more", () => {
+    const home = oneRepoTeams();
+    pushedWith(home, ["--sensors", "off"]);
+    const first = stepIn(home, "t-unit-own-settings-said-once", "/aidlc");
+    expect(timesSaid(first), shown(first)).toBe(1);
+    const again = stepIn(home, "t-unit-own-settings-said-once", "carry on");
+    expect(timesSaid(again), shown(again)).toBe(0);
+    const second = stepIn(home, "t-unit-own-settings-second-chat", "/aidlc");
+    expect(timesSaid(second), shown(second)).toBe(1);
+    mergeOnHost(home.remote, "refunds", "merge");
+    // The step that finds the merge says it once more, beside the merge; after that the Unit is done.
+    const third = stepIn(home, "t-unit-own-settings-third-chat", "/aidlc");
+    expect(timesSaid(third), shown(third)).toBe(1);
+    const fourth = stepIn(home, "t-unit-own-settings-fourth-chat", "/aidlc");
+    expect(timesSaid(fourth), shown(fourth)).toBe(0);
+  });
+
+  test("with the sign-off off, a Unit merged before the lead looks is said once, with its merge", () => {
+    const home = oneRepoTeams();
+    pushedWith(home, ["--sensors", "off"]);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const first = stepIn(home, "t-unit-own-settings-merged-first", "/aidlc");
+    expect(timesSaid(first), shown(first)).toBe(1);
+    const later = stepIn(home, "t-unit-own-settings-merged-later", "/aidlc");
+    expect(timesSaid(later), shown(later)).toBe(0);
+  });
+
+  test("a push with nothing set otherwise carries no such field, and the sign-off question is as before", () => {
+    const home = oneRepoTeams();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, []);
+    expect(Object.hasOwn(resultOf(home), "own_settings")).toBe(false);
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-none";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. Sign it off?");
+  });
+
+  test("a name or a value the lead's side does not know is never said, and nothing fails on it", () => {
+    const plan = { Sensors: "on", "Guard Policy": "strict", Depth: "Standard" };
+    expect(unitTool.ownSettingsSaid({ Sensors: "off", Colour: "red", "Guard Policy": "maybe `rm`", Depth: "Minimal\"; x" }, plan))
+      .toEqual([{ name: "sensors", now: "off", was: "on" }]);
+    for (const odd of [null, "Sensors: off", ["Sensors", "off"], { Sensors: 1 }, { Sensors: { now: "off" } }]) {
+      expect(unitTool.ownSettingsSaid(odd, plan)).toEqual([]);
+    }
+  });
+
+  // The lead's plan with Guard Policy strict, so every check is on by the plan: shared again after the lead sets it.
+  const strictPlan = (): ReturnType<typeof makeHome> => {
+    const home = oneRepoTeams();
+    const strict = run(UTILITY, ["config-change", "--guard-policy", "strict"], home.dir);
+    expect(strict.status, strict.out).toBe(0);
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    return home;
+  };
+
+  test("a check switched off on the build is in the pushed result and said in the sign-off question", () => {
+    const home = strictPlan();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    pushedWith(home, ["--guard.review-freeze", "off"]);
+    expect(resultOf(home).own_settings).toEqual({ "Guards Off": "review-freeze" });
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-check-signoff";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with the review " +
+      "freeze check off, even though your plan has it on. Sign it off?");
+  });
+
+  test("a check switched off on the build is said once with the sign-off off", () => {
+    const home = strictPlan();
+    pushedWith(home, ["--guard.review-freeze", "off"]);
+    const session = "t-unit-own-settings-check-once";
+    const line = "alice built refunds with the review freeze check off, even though your plan has it on. It is your call " +
+      "whether refunds is fine as it is.";
+    says(home.dir, session, "/aidlc");
+    const first = next(home.dir, personsChat(session));
+    expect(JSON.stringify(first).split(line).length - 1, shown(first)).toBe(1);
+    says(home.dir, session, "carry on");
+    expect(JSON.stringify(next(home.dir, personsChat(session)))).not.toContain(line);
+  });
+
+  test("a check the plan's Guard Policy already has off is not listed in the pushed result", () => {
+    // The fixture's plan runs Guard Policy off, which has the review freeze check off already. The build runs strict and
+    // has the check on its own off list, so only its Guard Policy is the plan's other way.
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    const record = builtHere(alice, "refunds", "refunds.ts");
+    for (const settings of [["--guard-policy", "strict"], ["--guard.review-freeze", "off"]]) {
+      const changed = run(UTILITY, ["config-change", ...settings], alice);
+      expect(changed.status, changed.out).toBe(0);
+    }
+    expect(getField(readFileSync(join(record, "aidlc-state.md"), "utf-8"), "Guards Off") ?? "").toContain("review-freeze");
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(resultOf(home).own_settings).toEqual({ "Guard Policy": "strict" });
+  });
+
+  test("reviews built at the level the scope runs them, where the plan has a class, are in the pushed result and said", () => {
+    const home = oneRepoTeams();
+    const advisory = run(UTILITY, ["config-change", "--review", "advisory"], home.dir);
+    expect(advisory.status, advisory.out).toBe(0);
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    // The feature scope runs the reviews adversarial with no class of its own, so the build's setter clears the plan's.
+    pushedWith(home, ["--review", "adversarial"]);
+    expect(resultOf(home).own_settings).toEqual({ "Review Override": "adversarial" });
+    mergeOnHost(home.remote, "refunds", "merge");
+    const session = "t-unit-own-settings-reviews";
+    says(home.dir, session, "/aidlc");
+    const ask = next(home.dir, personsChat(session));
+    expect(ask.question, shown(ask)).toBe("refunds came back from alice: the repo merged. alice built it with the reviews set " +
+      "to adversarial, even though your plan has them set to advisory. Sign it off?");
+  });
+
+  test("a check name the lead's side does not know is never said, and nothing fails on it", () => {
+    const named = (fence: string): string => `${fence.replaceAll("-", " ")} check`;
+    const plan = { "Guard Policy": "strict" };
+    expect(unitTool.ownSettingsSaid({ "Guards Off": "review-freeze, no-such-check, `rm`" }, plan, named))
+      .toEqual([{ name: "the review freeze check", now: "off", was: "on" }]);
+    // A check the plan's own Guard Policy already has off is not said either, whatever the result lists.
+    expect(unitTool.ownSettingsSaid({ "Guards Off": "review-freeze" }, { "Guard Policy": "off" }, named)).toEqual([]);
+    expect(unitTool.ownSettingsSaid({ "Guards Off": 7, "Guards On": ["review-freeze"] }, plan, named)).toEqual([]);
+  });
+
+  test("one Guard Policy, one level, a review class and a level among several are each said as the lead reads them", () => {
+    const words = (own: Array<{ name: string; now: string; was: string }>): string => unitTool.ownSettingsWords(own, "alice", "it");
+    expect(words([{ name: "Guard Policy", now: "relaxed", was: "strict" }]))
+      .toBe("alice built it with Guard Policy relaxed, even though your plan has it strict.");
+    expect(words([{ name: "depth", now: "minimal", was: "standard" }]))
+      .toBe("alice built it with depth set to minimal, even though your plan has it set to standard.");
+    expect(words([{ name: "the reviews", now: "advisory", was: "adversarial" }]))
+      .toBe("alice built it with the reviews set to advisory, even though your plan has them set to adversarial.");
+    expect(words([{ name: "the reviews", now: "off", was: "advisory" }]))
+      .toBe("alice built it with the reviews off, even though your plan has them set to advisory.");
+    expect(words([{ name: "the reviews", now: "advisory", was: "off" }]))
+      .toBe("alice built it with the reviews set to advisory, even though your plan has them off.");
+    expect(words([{ name: "the reviews", now: "off", was: "" }]))
+      .toBe("alice built it with the reviews off, even though your plan has them set differently.");
+    expect(words([{ name: "sensors", now: "off", was: "on" }, { name: "depth", now: "minimal", was: "standard" }]))
+      .toBe("alice built it with sensors off and depth set to minimal, even though your plan has them set differently.");
   });
 });

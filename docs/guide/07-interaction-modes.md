@@ -88,6 +88,13 @@ To change it, just say so ("let me edit the file this time"). The agent switches
 and later stages use your new choice. However you word your answer, the agent
 records the mode you meant, so you are not asked again because of the wording.
 
+You can also leave the questions to the agent for the rest of the work: say so, for example
+"use your recommended answers for the later stages too". At each later stage the agent then
+chooses the recommended answers and tells you in one line what it chose; say if you want any
+changed, or if you'd rather answer the questions yourself again. Approvals stay yours, and where
+the summary confirmation is on, the agent still reads the answers back for you to confirm before
+it writes the stage's documents.
+
 ---
 
 ## Approval Gates

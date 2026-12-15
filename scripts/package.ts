@@ -101,7 +101,13 @@ import {
   TRUSTED_ROUTE_NAMESPACE,
   trustedCommand,
 } from "../core/tools/aidlc-command.ts";
-import { copyChannelDispatcherCommands, copyChannelToolScripts, ROUTES, TOOLS } from "../core/tools/aidlc.ts";
+import {
+  claudeDispatcherPrefixes,
+  copyChannelDispatcherCommands,
+  copyChannelToolScripts,
+  ROUTES,
+  TOOLS,
+} from "../core/tools/aidlc.ts";
 import { BUN_LAUNCH_CONFIG, copyLaunchPrefix } from "../core/tools/aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "../core/tools/aidlc-version.ts";
 import { BUILD_VERSION_ENV, releaseBuildVersion } from "../core/tools/aidlc-channel.ts";
@@ -1123,6 +1129,7 @@ function buildTree(
   expandKiroToolAllows(treeRoot, m, invoke !== "aidlc");
   expandKiroIdeConductorAllows(treeRoot, m, invoke);
   if (invoke !== "aidlc") rewriteCopyLaunches(outRoot, m);
+  writeFileSync(join(outRoot, m.harnessDir, "tools", BUN_LAUNCH_CONFIG), LAUNCH_CONFIG_TEXT);
   writeProjectionData(outRoot, treeRoot, m);
 
   // 6. Generated table regions are build products, not authored prose. Refresh
@@ -1135,8 +1142,11 @@ function buildTree(
   return [...walk(outRoot)];
 }
 
-// The empty Bun config file every copy tree ships (BUN_LAUNCH_CONFIG), its one line.
-const COPY_LAUNCH_CONFIG_TEXT =
+// The empty Bun config file every tree ships (BUN_LAUNCH_CONFIG), its one line:
+// a copy tree's launches name it, and on a native install the copy in the
+// runtime beside the binary is the one a plugin's script starts with, the
+// binary run as Bun (aidlc-plugin-script.ts).
+const LAUNCH_CONFIG_TEXT =
   "# AI-DLC starts its own Bun with this file in place of your project's bunfig.toml. It holds no settings on purpose.\n";
 
 // A copy tree starts Bun with that file and `--no-env-file` (copyLaunchPrefix),
@@ -1166,7 +1176,6 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
       .replaceAll(cursorShell, `Shell(bun:${options} ${m.harnessDir}/`);
     if (rewritten !== value) writeFileSync(file, rewritten);
   }
-  writeFileSync(join(outRoot, m.harnessDir, "tools", BUN_LAUNCH_CONFIG), COPY_LAUNCH_CONFIG_TEXT);
 }
 
 // The finished copy tree, every file but the TypeScript ones, whatever wrote it
@@ -1281,8 +1290,8 @@ function rewriteClaudeNativePermissions(outRoot: string, m: HarnessManifest): vo
   if (!Array.isArray(allow)) throw new Error("[claude] settings.json has no permissions.allow list");
   // The copy channel's AI-DLC command entries (the tool rewrite above has
   // already turned their `bun <dir>/tools/aidlc...` into `aidlc engine ...`)
-  // give way to the one trusted prefix and the exact read-only and
-  // turn-back-on commands, run as the installed aidlc command.
+  // give way to the one trusted prefix, the exact read-only and turn-back-on
+  // commands and the Claude-only prefixes, run as the installed aidlc command.
   value.permissions!.allow = [
     ...allow.filter((entry) =>
       entry !== "Bash" &&
@@ -1290,18 +1299,20 @@ function rewriteClaudeNativePermissions(outRoot: string, m: HarnessManifest): vo
     ),
     `Bash(${trustedCommand("*")})`,
     ...nativeDispatcherCommands().map((command) => `Bash(${command})`),
+    ...claudeDispatcherPrefixes().flatMap((command) => [`Bash(aidlc ${command})`, `Bash(aidlc ${command} *)`]),
   ];
   writeFileSync(settingsPath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 // Claude's authored settings.json names AI-DLC's tool scripts with one glob.
 // The projection lists, in its place, each dispatcher command a copy channel
-// pre-approves exactly as AI-DLC runs it (copyChannelDispatcherCommands), and
-// each tool script it pre-approves (copyChannelToolScripts), bare or followed
-// by arguments, never a longer file name. A script behind a machine-changing
-// command, and any config command but the read-only forms, then shows Claude
-// Code's own prompt. Both trees get it; the native rewrite then drops every
-// bun entry.
+// pre-approves exactly as AI-DLC runs it (copyChannelDispatcherCommands), each
+// dispatcher command only Claude Code pre-approves bare or followed by its
+// words (claudeDispatcherPrefixes), and each tool script it pre-approves
+// (copyChannelToolScripts), bare or followed by arguments, never a longer file
+// name. A script behind a machine-changing command, and any config command but
+// the read-only forms, then shows Claude Code's own prompt. Both trees get it;
+// the native rewrite then drops every bun entry.
 function expandClaudeToolAllows(treeRoot: string, m: HarnessManifest): void {
   if (m.tierFlavor !== "claude") return;
   const settingsPath = join(treeRoot, "settings.json");
@@ -1323,6 +1334,7 @@ function expandClaudeToolAllows(treeRoot: string, m: HarnessManifest): void {
     entry === glob
       ? [
         ...copyChannelDispatcherCommands().map((command) => `${tool("aidlc.ts")} ${command})`),
+        ...claudeDispatcherPrefixes().flatMap((command) => [`${tool("aidlc.ts")} ${command})`, `${tool("aidlc.ts")} ${command} *)`]),
         ...copyChannelToolScripts().flatMap((script) => [`${tool(script)})`, `${tool(script)} *)`]),
       ]
       : [entry]

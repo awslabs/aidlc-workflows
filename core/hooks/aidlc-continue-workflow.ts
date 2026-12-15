@@ -18,7 +18,9 @@
 // stop and injects the directive back via `reason`. In an attended, gated run
 // the person is there, and the record cannot tell their question asked in
 // prose from a quit, so the turn ends (carve-out 12). A problem the engine hit
-// is said once in any run.
+// is said once in any run. On Claude Code's interactive CLI a stop it lets
+// through that ends the turn also shows the chat's marked lines kept for the
+// reply, as the stop's one line (showKeptLines).
 //
 // The reason is ONE PLAIN LINE naming where the work carries on ("AI-DLC is
 // carrying on with Requirements Analysis."). Hosts show it to the person
@@ -260,6 +262,7 @@ import {
   writeCurrentTranscriptPath,
 } from "../tools/aidlc-usage.ts";
 import { questionsFileHasPendingPlanApproval } from "./aidlc-plan-approval-guard.ts";
+import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
 
 const HOOK_NAME = "continue-workflow";
 
@@ -318,7 +321,12 @@ const KNOWN_DIRECTIVE_KINDS = new Set([
   "rehydrate",
 ]);
 
-function allowStop(): number {
+// Set when this stop is let through and ends the turn, so the chat's marked
+// lines kept for the reply are shown then (run); a block never shows them, and
+// neither does a stop the work carries on from by itself (`turnEnds` false).
+let turnEndsHere = false;
+function allowStop(turnEnds = true): number {
+  turnEndsHere = turnEnds;
   return 0;
 }
 
@@ -1663,6 +1671,7 @@ function stageName(slug: string): string | null {
 // --- Main ---------------------------------------------------------------------
 
 export async function run(input: string): Promise<number> {
+  turnEndsHere = false;
   const projectDir = resolveProjectDirFromHook(import.meta.url);
   let payloadSession: unknown;
   try {
@@ -1677,6 +1686,26 @@ export async function run(input: string): Promise<number> {
     return await stop(input, projectDir);
   } finally {
     workflow.restore();
+    if (turnEndsHere) await showKeptLines(projectDir, payloadSession);
+  }
+}
+
+// On a stop it lets through, the chat's marked lines kept for the reply
+// (markedLinesMessage), as a `systemMessage` Claude Code draws when the turn
+// ends without carrying it on. It prints nothing else, so that line is the
+// stop's whole output. A chat with no waiting-lines record loads nothing more.
+async function showKeptLines(projectDir: string, session: unknown): Promise<void> {
+  try {
+    const chat = typeof session === "string" ? validSessionId(session) : null;
+    const record = chat ? pendingPersonLinesPath(projectDir, chat) : "";
+    if (!record || !existsSync(record)) return;
+    const { markedLinesMessage } = await import("../tools/aidlc-plan-approval-ask.ts");
+    const line = markedLinesMessage(projectDir, session, { reply: true });
+    if (line === null) return;
+    recordHookTrace(projectDir, HOOK_NAME, "showed the chat's kept lines for the reply on a stop that ends the turn");
+    process.stdout.write(line);
+  } catch {
+    // The lines wait for the next box or stop.
   }
 }
 
@@ -2163,7 +2192,8 @@ if (isPendingSubagentStop(projectDir, stateContent, rawSessionId)) {
     HOOK_NAME,
     "a background subagent is still in flight for this session; allowing the stop (pending-subagent carve-out)",
   );
-  return allowStop();
+  // The helper's result carries the work on, so a line kept for the reply waits.
+  return allowStop(false);
 }
 
 // Conversational carve-out (tier 3, issue #365 broader reading): the ending turn

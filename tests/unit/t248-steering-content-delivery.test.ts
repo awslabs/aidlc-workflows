@@ -447,6 +447,7 @@ function runDispatchHook(
 function runSubagentStart(
   proj: string,
   agentType: string,
+  sessionId?: string,
 ): { code: number; stdout: string; stderr: string } {
   const result = spawnSync(
     BUN,
@@ -456,6 +457,7 @@ function runSubagentStart(
       cwd: proj,
       input: JSON.stringify({
         hook_event_name: "SubagentStart",
+        ...(sessionId ? { session_id: sessionId } : {}),
         agent_id: "agent-1",
         agent_type: agentType,
         cwd: proj,
@@ -2496,6 +2498,40 @@ describe("t248 deterministic steering delivery", () => {
     expect(read).toBeLessThan(2000);
     expect(dispatchedRows(proj)).toHaveLength(0);
     expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
+  });
+
+  // Claude Code saves a start context over 10,000 characters to a file; one
+  // that fits is shown whole, so it is handed whole, with no line about a file,
+  // even where the chat's own load already holds every file of it.
+  test("on Claude Code rules that fit inline come whole, with no line about a saved file", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    const rule = "- Every document starts with a one-line summary of what it decides.";
+    writeFileSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"), `# Org-Level Rules\n\n## Mandated\n\n${rule}\n`);
+    const session = "01995000-7a11-7000-8000-0000000f17ed";
+    // The first start writes the engine's copy the chat reads; the second finds it current.
+    for (let start = 0; start < 2; start++) {
+      const started = spawnSync(BUN, [join(proj, ".claude", "hooks", "aidlc-session-start.ts")], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        cwd: proj,
+        input: JSON.stringify({ hook_event_name: "SessionStart", session_id: session, source: "startup", cwd: proj }),
+        encoding: "utf-8",
+        env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
+      });
+      expect(started.status, started.stderr).toBe(0);
+    }
+    // The chat's load holds every file: what follows is the bundle that fits, not a fallback.
+    const loaded = JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", `${session}.rules-held.json`), "utf-8")) as
+      { stale?: boolean; files?: Record<string, string> };
+    expect(loaded.stale).toBeUndefined();
+    expect(Object.keys(loaded.files ?? {})).toContain("aidlc/spaces/default/memory/org.md");
+    const result = runSubagentStart(proj, "aidlc-product-lead-agent", session);
+    expect(result.code, result.stderr).toBe(0);
+    const context = String((JSON.parse(result.stdout) as HookContext).hookSpecificOutput?.additionalContext ?? "");
+    expect(context).toContain(rule);
+    expect(context).toContain("\n### aidlc/spaces/default/memory/org.md\n");
+    expect(context).toContain("\n### aidlc/spaces/default/memory/phases/inception.md\n");
+    expect(context).not.toContain("read that whole file");
+    expect(context).not.toContain("their text is already in your project instructions");
   });
 
   test("on Claude Code an agent that is not one of AI-DLC's starts with nothing added", () => {

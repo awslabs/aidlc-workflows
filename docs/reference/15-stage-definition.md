@@ -439,10 +439,10 @@ consumes:
 ### `optional_produces`
 
 A plain kebab-case string list, parallel to `produces:`. It names artifacts
-the stage **may** write per unit but is **not required** to. Absent means
-none; only the one stage that needs it (`functional-design`, for
-`frontend-components`) declares it, so the compiled `stage-graph.json` stays
-minimal.
+the stage **may** write (per unit, for a per-unit stage) but is **not
+required** to. Absent means none. `functional-design` declares
+`frontend-components`, written only for a Unit with a UI, and Requirements
+Analysis and Build and Test declare outputs a run may not need.
 
 Why it exists: a per-unit Construction stage (`for_each: unit-of-work`) is
 COVERED for a unit only when every `produces[]` artifact exists on disk under
@@ -597,7 +597,7 @@ class at runtime is the stage declaration lowered by one ceiling: the per-work
 `advisory`, while `express` caps to `none`). A ceiling can lower a class but
 never raise one past the stage's declaration; an override set for a piece of
 work replaces the scope's ceiling, so `--review adversarial` on a capped scope
-runs each stage's own class. Autonomous swarm reviews are exempt from caps and overrides:
+runs each stage's own class. Swarm reviews are exempt from caps and overrides:
 inside a Bolt the reviewer is the only pre-merge verification, so the declared
 class always applies there. Like the cap, `review_class` requires a `reviewer`
 (schema error `review_class requires a reviewer`).

@@ -70,7 +70,8 @@ for a person or a team to take; when that is asked for later, the Units not star
 started stays with this session. Team approvals come after every stage (`per-stage`)
 unless the lead asks for one approval at the end of each Unit
 (`set-unit-gate-rhythm unit-end`) before the first team approval question;
-the first team step offers it. On the claim flow, while nobody has
+the first team step offers it. That change is made only when the lead asks for it; the agent cannot
+make it on its own, and a run with nobody there never does, because it means fewer approvals. On the claim flow, while nobody has
 taken a Unit, that step also says once that this session builds the Units
 here, starting with the first DAG Unit (the walking skeleton, when the scope
 runs one). With a shared remote, the step that would start a Unit here asks
@@ -103,7 +104,11 @@ a protected main, before any team starts.
 
 When the scope records `skeleton: on`, the first DAG Unit is the walking
 skeleton. It runs on unscoped main before claims open and needs no merge-back
-gate; claims open once its Unit Progress row on the pushed main is complete.
+gate. Claims open once you have approved it. Where the work has code repos of
+its own, that is when you share the plan, or at your approval when that comes
+later. Where it has none and its code is in the workspace's own repository, it
+is once that code is in the branch the work merges into; the share sends it
+there with the plan.
 With `skeleton: off`, or `Skeleton Stance: off` recorded in the work's state,
 dependency-ready Units open immediately. When the team's practices answer
 whether to build a thin end-to-end slice first, that answer is read at the
@@ -156,7 +161,9 @@ chosen asks once whether to share the plan, naming the code repository it goes t
 and each Unit's repositories: **Share the plan** runs `aidlc unit share
 --plan`, which puts the plan in that repository as a ref of its own, one push
 with your own git; nothing is added to a branch or to your files, and nothing
-is committed here. **Not now** leaves it until you say you want it shared. To
+is committed here. **Not now** leaves it until you say you want it shared;
+until then nobody can take a Unit, and the board shows each Unit not built
+here as waiting because the plan is not shared yet. To
 put it in another repository everyone who takes a Unit can read, say so: the share takes
 `--repo <name or address>`, and once the plan is shared it moves the plan
 there, leaving a note in the old repository that says where it went (its
@@ -168,7 +175,11 @@ question is not put again; ask again when it can be reached. A Unit you add to
 the plan after sharing it is not in the shared plan until you share again, so
 the question comes back once, naming it. Until
 you answer it, the board asks whether whoever builds a Unit approves it after every
-stage, as it does by default, or once at the end of each Unit.
+stage, as it does by default, or once at the end of each Unit. Whoever takes a
+Unit needs AI-DLC 2.12 or newer on their computer. On an older one, asking which
+Units they can take is answered once with the question whether to update AI-DLC
+now and carry on; AI-DLC itself asks them to update only once your records under
+`aidlc/` are on main (commit and push them, as `aidlc doctor` says).
 
 Claims open by dependency batch. "Delivery planning is complete" does not mean
 every Unit is claimable; a Unit remains blocked until every `depends_on` row is
@@ -335,7 +346,7 @@ Run `/aidlc` in the claimed checkout. The engine routes only the stamped Unit:
 4. Infrastructure Design (3.4)
 5. Code Generation (3.5)
 
-Plan Approval remains mandatory during Code Generation.
+Code Generation normally waits for your approval of the Unit's code plan, and can build it without asking when [plan approval](13-customization.md#plan-approval) is off.
 
 You can ask for changes to the step your Unit is on, even if you paused it. Other Units keep their work.
 
@@ -408,7 +419,8 @@ with git object plumbing, not by merging or creating a worktree:
   `reviewers_approved_over_concerns` names every stage approved with a finding
   open, under either verdict, with each finding's id, severity and what the
   approval recorded for it;
-- Plan Approval fingerprint and explicit approval;
+- for a Unit that ran Code Generation, the plan fingerprint and either its
+  approval or the record that it was built with plan approval off;
 - the candidate state row;
 - the transportable team audit shard;
 - a merge with main that leaves no file in conflict, tried with
@@ -676,6 +688,15 @@ code repos can live anywhere on disk: `repos.json` gives each one's path, and
 one person's `repos.local.json` their own
 ([Declaring the repo set](03-spaces-and-intents.md#declaring-the-repo-set-optional-manifest)).
 
+**Trying teams on one machine.** Use one clone for each teammate, and give each
+clone its own git name and email: in that clone, run
+`git config user.name "<name>"` and `git config user.email "<email>"` (without
+`--global`, which sets them for every clone on the machine). That is how AI-DLC
+knows who took a Unit: by the git name, or the git email, of the clone it was
+taken in. Two clones with the same name and email are one person to AI-DLC, so a
+Unit taken in one shows in the other as yours, not a teammate's. Worktrees of
+one clone share its name and email, so give each teammate a clone of their own.
+
 ### Take a Unit as your team's own work
 
 When the lead's project records `Home Location`, each team builds its Unit as a piece of
@@ -702,6 +723,8 @@ another, ask about one) act on it at once, and words that ask what is left get
 the Units it can start. At the lead's
 project, the learnings question's first choice
 reads **Yes, for this project, and offered to whoever takes a Unit**.
+Taking a Unit needs AI-DLC 2.12 or newer on your computer; with an older one,
+AI-DLC asks once whether to update it now and carry on.
 
 - **A clone of the lead's own workspace**: the lead's work is here too, and its
   Units are offered to take. **Carry on <work> here, as the lead** is offered
@@ -753,7 +776,13 @@ the lead changed it, and the take says so ("from what the lead approved, with
 the requirements as the lead changed them since"): its stage gets no approval
 time in `approved-inputs.md`, and at that share the lead hears that anyone
 already building keeps the version they have until the lead redoes that stage,
-which then sends it to them. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
+which then sends it to them. The take also says who last changed the plan and
+when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
+where ana is the lead), and names any check the plan has off that you normally
+have on, such as plan approval, and that you can turn it back on
+(`/aidlc --plan-approval on`, or say so in the chat). A check that a strict
+Guard Policy in your team's rules keeps on is not named: it stays on. A check you
+turned off yourself for your next work is not named either. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
 yet. The lead's Inception shows as done there and does not run again, and its
 approvals stay the lead's. Your team approves its Unit the way the lead's
 work does: after every stage, or once at its end.
@@ -780,7 +809,9 @@ work does: after every stage, or once at its end.
   address) answers, one line says so and nothing is taken or sent. Once the
   lead's project records your Unit merged, the look that first brings that news
   says once "Your <unit> is merged."; status lists it as merged among your own
-  builds.
+  builds. Once the plan is closed, a bare `/aidlc` in your Unit's build tells you
+  when there is nothing left to take, with "Your <unit> is merged." once in each
+  chat.
 - A lead's project you can read but not push to, with nowhere else to push: the
   take goes on and the build starts, and one line, said once, gives git's reason
   and says your take is not written there, so someone else could still take the
@@ -795,7 +826,7 @@ work does: after every stage, or once at its end.
 - A repo the lead's work records that your workspace has no checkout of is
   said once, with where to clone it or how to give its path in
   `aidlc/repos.local.json`. When `repos.json` has its address, the build's first step
-  asks instead, once: "billing is not at ../billing yet, where repos.json puts
+  asks instead, once: "billing is not at /home/you/src/billing yet, where repos.json puts
   it. Do you want me to clone it there?" On your yes it is cloned there with your own git, and its
   files are nobody's change at the Unit's gates. While your own
   `repos.local.json` cannot be read, the take says what is wrong with it and
@@ -918,9 +949,11 @@ hook or your host refuses the record, the code stays pushed, the branch stays
 where the code's push left it, the line says so once in their words, and the
 record is yours to check in. The lead's merge check reads only the Unit's code.
 Pull and merge requests from branches made after AI-DLC's `.gitattributes` is
-on your default branch show that record folded and the code open (on GitHub,
-and on GitLab 16.11 or newer); a line of yours below AI-DLC's part in that file
-wins.
+on your default branch show the documents in AI-DLC's notes on the work folded
+and leave open, with the code, the work's audit trail, its entry in the list of
+work and where it stands (on GitHub, and on GitLab 16.11 or newer), so a
+reviewer reads what was approved and decided; a line of yours below AI-DLC's
+part in that file wins.
 
 Get it merged in each repo your usual way (a pull request, where your host has
 them): a merge commit, a squash or a rebase. The push also sends the result
@@ -941,7 +974,7 @@ remote cannot be reached, one line says the board may be behind):
 Units of checkout-revamp:
 - refunds, payments space: built by bea, checkout-api merged, billing not merged yet (1 of 2 merged)
 - checkout-ui, web space: building since 14 Nov, taken by sam
-- reporting, open: waiting for someone to take it
+- reporting: waiting for refunds
 ```
 
 Each take's row names the space its build is in (a take in a default space has
@@ -951,14 +984,22 @@ gone quiet is plain to see.
 
 A Unit the lead's project builds itself reads where its Unit Progress has it:
 done once it is through its gate, the stage it is at, waiting for your
-approval while its gate is open, or not started yet. A look at the board on its
+approval while its gate is open, or not started yet. The shared plan shows it
+done from the moment you share the plan, or from your approval when that comes
+later (where it wrote code in the workspace's own repository, once that code is
+in the branch the work merges into), and the Units waiting on it open for the
+teams then. If the plan's
+repository cannot be reached or refuses the change, or after a run of one stage
+on its own, its row says so as a team's merge does ("not recorded yet: ...")
+and the Units waiting on it read "waiting for refunds". A look at the board on its
 own (`/aidlc team-board`) records nothing: a Unit whose repos it sees merged reads
 "not recorded yet", and the next step at the lead's project records it and opens
 the Units waiting on it; with no Unit of its own to build, that step starts
 nothing. While the lead's project builds nothing, `/aidlc --status` says so: its
-Current Stage reads "none here: the Units left are taken or open to take
-(below)", its Status "Waiting on the Units below", and it names no agent or next
-stage.
+Status reads "Waiting on the Units below", and it names no agent or next stage.
+Its Current Stage reads "none here: the plan is not shared yet, so nobody can
+take the Units left (below)" until the plan is shared, and "none here: the Units
+left are taken or open to take (below)" from then on.
 
 A Unit is done when every repo it changed has merged, however it merged (when a
 repo merged it in a way the board cannot see, tell the lead's chat and
@@ -1058,7 +1099,7 @@ there (`aidlc unit push --branch <name>`), keeps it for later pushes, and uses
 git's own push remote for that branch. A team that pushes to a fork starts the
 Unit's branch from the repo's own main, not the fork's.
 
-**The workspace repo.** AI-DLC keeps each Unit's record (who took it, what was
+**What AI-DLC keeps in a code repo.** AI-DLC keeps each Unit's record (who took it, what was
 pushed, a change the team proposes) in the repository the shared plan names for
 that Unit, the one its code goes to, under
 `refs/aidlc/claims/<intent-id8>/<unit>`, a ref of its own beside the branches.
@@ -1090,11 +1131,21 @@ closed.
 
 **The plan and the records.** When the host takes no direct push to main, the
 lead's share says so once, with the host's words: "origin takes no direct push
-to main (<host words>), so the plan is not shared yet." The next step offers
-once to put the plan on its own branch and push that, as **Share by pull
-request** does; until the plan is in main, each look and status say where it
-waits in place of the board. Once it is in main, AI-DLC offers once to switch
-you back to main (`aidlc unit share --back`): it brings your main level with
+to main (<host words>), so the plan is not shared yet." When the plan is
+already shared with the teams and no Unit's code is built here, the line says so
+instead: "The plan is shared in `<repo>`, and this workspace's origin takes no
+direct push to main (`<host words>`), so AI-DLC's notes on the work are not in
+main yet.", and the next step offers once to put those notes on their own
+branch; while that branch waits for its pull request you see the board as
+usual. Where the plan reaches the teams without going through main (the share
+question says "I'd put it in `<repo>`"), no Unit's code is built here and the
+plan is not shared yet, the next step asks whether to share the plan instead,
+and the offer to put AI-DLC's notes on the work on their own branch comes once
+it is shared. Otherwise the next step offers once to put the plan on its own
+branch and push that, as **Share by pull request** does; until the plan is in
+main, each look and status say where it waits in place of the board. Once the
+plan or the notes are in main, AI-DLC offers once to switch you back to main
+(`aidlc unit share --back`): it brings your main level with
 origin's and keeps your own changes, or says git's reason and you stay where you are.
 A lead working on another branch is asked once whether to commit the plan
 there, so they can push it on a branch and get it merged their usual way;
@@ -1162,10 +1213,11 @@ An approved change is written into the lead's record, and the stages there
 that used it stay current, so nothing at the lead's project is asked again. Every team
 whose Unit's stages read it gets the new version on its claim (a Unit's build
 fetches its claim from the lead's project once per chat, and when it takes or pushes) and
-hears it once, on every Guard Policy; a team that pushed already hears it as a
+hears it once, on every Guard Policy, with who made the change; a team that pushed already hears it as a
 fact, and the others hear the offer to redo a stage that used it:
-"Something Functional Design used changed after it finished. I'm carrying on
-with it as it is. Do you want me to redo Functional Design with the change?"
+"ana changed the requirements after Functional Design used them. I'm keeping
+Functional Design as it is and carrying on. Do you want me to redo it with the
+new requirements?"
 A team that edited its own copy and never sent that edit to the lead keeps its copy as
 it left it: the new version is put beside it (`<file>.from-lead.md`), said once,
 and when its result comes to the lead's project the lead hears once that the team's copy has its
@@ -1179,6 +1231,12 @@ words.
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
 take hears "Nothing to take: the plan of <work> in <repository> is closed."
+A teammate whose Unit is merged hears the same at the end of their build when
+nothing is left to take; asking which Units they can take shows what any other
+plan in the workspace offers. While the plan is closed, every Unit the lead built with
+code in this repository is merged, and the lead is on the branch the work merges
+into, which holds those Units' files as last fetched from its remote, the end of
+their work names those Units and the branch each time they type `/aidlc`.
 A team with a Unit under way hears once who closed it and when, and its build
 stays: carry it on, or hand it back. An unarchive, or a step back at the lead's
 project, opens the plan again.
@@ -1221,11 +1279,27 @@ as the result arrives ("refunds came back from bea: ... Sign it off?"),
 and the Unit counts as done only once it is signed off and every repo it
 changed has merged; the board says "waiting for your sign-off" meanwhile. The
 answer counts: after a **Not now** the question is not put again, and the board
-offers **Sign it off** once in each later chat. When solo work switches to
+offers **Sign it off** once in each later chat. When the team built the Unit
+with a setting your plan has otherwise (their own, for the work they took, or
+one they changed while building it), the question says so ("bea built it with
+sensors off, even though your plan has them on."); with the sign-off off, you
+hear it once in each chat until the Unit is merged. When solo work switches to
 teams because a teammate took a Unit, the one line the lead hears says they can
 ask for this; asked in their own words ("I want to sign off Bob's part myself"),
 AI-DLC switches it on, and the record keeps their words whole
 (`LEAD_SIGN_OFF_SET`).
+
+When the shared plan has a change that was not made here, in the copy of the project you lead from (one from your
+other computer, say, or from someone who leads the work with you), your project asks you once whether to keep it,
+because your next plan updates would go on top of it: **Keep it**, **Take it out** or **Not now**. **Take it out**
+undoes the change the next time your project updates the plan; that is done as a new commit, so the change can
+still be seen in the plan's history. After **Not now** the question is not put again by itself. The board and
+status say: "The plan in <repo> has a change that was not made here. Keep that change or take it out? Your own
+plan updates wait until you decide." The board offers the same choice once in each later chat, and the end of the
+work says that line once too. Until you decide, your own updates to the plan (switching the lead's sign-off on,
+say) wait: ask for one and you are asked first, with **Keep it** and **Take it out** only. If another change
+arrives before the one you said to take out has been undone, you are asked about the newer one on its own:
+keeping it keeps the earlier one too, and taking it out undoes both.
 
 ---
 

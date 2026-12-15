@@ -67,6 +67,7 @@ import {
   singleOrSyncUploadLinked,
   singleOrSyncUploadLinkedArtifact,
   typedHarnessName,
+  verificationCommandRecovery,
   WORKSPACE_ENGINE_DIR,
   workspaceEngineFile,
   workspaceEnginePath,
@@ -82,15 +83,24 @@ export {
   repoNameProblem,
   repoNameRefusal,
   SPACE_NAME_REGEX,
+  verificationCommandRecovery,
   WORKSPACE_ENGINE_DIR,
   workspaceEngineFile,
   workspaceEnginePath,
 } from "./aidlc-runtime-paths.ts";
-import { gitUserName, humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
+import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
 import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
-import { NEXT_VALUELESS_FLAGS, nextFlagTakesFollowing, unitCommandArgv } from "./aidlc-command.ts";
+import {
+  INTENT_VERBS,
+  type IntentLifecycleVerb,
+  isIntentLifecycleVerb,
+  NEXT_VALUELESS_FLAGS,
+  nextFlagTakesFollowing,
+  unitCommandArgv,
+} from "./aidlc-command.ts";
+export { INTENT_VERBS, type IntentLifecycleVerb } from "./aidlc-command.ts";
 import { pluginCommandOnLine, projectPluginCommands } from "./aidlc-plugin-commands.ts";
 import {
   type EngineInvocation,
@@ -145,6 +155,7 @@ import {
   formatReceivedReply,
   isNonAnswer,
   offeredProtectedChoices,
+  optionsList,
   pickerOffersChoices,
   type ProtectedChoice,
   protectedChoiceDigests,
@@ -154,6 +165,7 @@ import {
 export {
   formatReceivedReply,
   isNonAnswer,
+  optionsList,
   stripRecommendedDecorator,
 } from "./aidlc-reply-reader.ts";
 import {
@@ -178,12 +190,16 @@ import {
   activeIntent,
   activeIntentUuid,
   addPendingPersonLines,
+  agentTerminalHost,
   applicableTeamUnitScopeStamp,
   attemptEventDefinitelyBefore,
   AUDIT_SHARD_FILE_RE,
   auditBlockField,
+  DECISION_PAIRING_EVENTS,
+  decisionAnsweredBy,
   gateStagesFromBlock,
   gateStagesReopened,
+  jumpDirection,
   auditFilePath,
   type AuditMark,
   auditShardBlocks,
@@ -202,6 +218,7 @@ import {
   clearSessionProcessTable,
   cloneIdentity,
   cloneIdPath,
+  commandAtPersonsTerminal,
   CONFLICT_START,
   conflictSide,
   copiedAuditBlocks,
@@ -229,7 +246,9 @@ import {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  listSpaces,
   maximalAttemptEvents,
+  nextOpenDecision,
   OUT_OF_DATE_MAX_CHANGED,
   OUT_OF_DATE_TEXT,
   parseAuditShardEvents,
@@ -237,6 +256,7 @@ import {
   type ProcessIdentity,
   processIdentityReader,
   processIsAlive,
+  QUESTION_KIND_FIELD,
   readActiveIntentCursor,
   readAuditShardEvents,
   readAuditShardTexts,
@@ -297,9 +317,17 @@ export {
   activeIntent,
   activeIntentUuid,
   addPendingPersonLines,
+  agentHostMark,
+  agentTerminalHost,
   ARCHIVED_INTENT_STATUS,
+  atATerminal,
   attemptEventDefinitelyBefore,
   auditBlockField,
+  DECISION_CLOSING_EVENTS,
+  DECISION_GATE_ANSWER_EVENTS,
+  DECISION_PAIRING_EVENTS,
+  decisionAnsweredBy,
+  GATE_ANSWERED_DECISION_CHECKPOINTS,
   GATE_SKIPPED_STAGES_FIELD,
   gateStagesFromBlock,
   gateStagesReopened,
@@ -325,6 +353,7 @@ export {
   CLONE_ID_FILE,
   cloneIdFileContent,
   cloneIdPath,
+  commandAtPersonsTerminal,
   copiedAuditBlocks,
   delegatedWorktreeIntent,
   displaySlugFromDirName,
@@ -347,9 +376,11 @@ export {
   legacyBoltName,
   legacyWorktreePath,
   listIntents,
+  listSpaces,
   markPersonLineHeardThisTurn,
   markPersonLinesHeard,
   maximalAttemptEvents,
+  nextOpenDecision,
   parseAuditShardEvents,
   parseCheckboxes,
   pendingPersonLines,
@@ -358,6 +389,7 @@ export {
   personLineHeardThisTurn,
   type ProcessIdentity,
   projectStateForDigest,
+  QUESTION_KIND_FIELD,
   readActiveIntentCursor,
   readAuditShardEvents,
   readIntentRegistry,
@@ -386,6 +418,7 @@ export {
   setCheckbox,
   setField,
   sortAttemptEvents,
+  type SpaceInfo,
   spacesRoot,
   stateDigest,
   stateFilePath,
@@ -406,6 +439,19 @@ export {
   writeStateFile,
   COMPOSE_ASK_TYPE,
 } from "./aidlc-record-core.ts";
+export {
+  ANSWER_MODE_FIELD,
+  ANSWER_MODE_LABELS,
+  ANSWER_MODE_QUESTION_KIND,
+  type AnswerModeChoice,
+  answerModeFromReply,
+  answerModeStageStartedFields,
+  isAnswerModeDecision,
+  latestRecordedAnswerMode,
+  type RecordedAnswerMode,
+  resolveStageAnswerMode,
+  type StageAnswerMode,
+} from "./aidlc-answer-mode.ts";
 import {
   isReviewRecordRelativePath,
   REVIEW_RECORDS_DIR,
@@ -601,7 +647,8 @@ export {
 // imports loadScopeMapping/loadStageGraph from this file). Type-only
 // imports are erased at runtime so they don't create the cycle.
 import { claudeSettingsHookTargets, readRootIntegrations, withoutBom } from "./aidlc-distribution.ts";
-import { clonedRepoListing, mappedRepoDir, readWorkspaceRepos, repoNotThereLine, REPOS_FILE, rootReposManifestIsAidlcs } from "./aidlc-workspace-manifest.ts";
+import { clonedRepoListing, readWorkspaceRepos, repoDir, repoNotThereLine, REPOS_FILE, rootReposManifestIsAidlcs } from "./aidlc-workspace-manifest.ts";
+export { repoDir } from "./aidlc-workspace-manifest.ts";
 import type { subgraphForScope as SubgraphForScope } from "./aidlc-graph.ts";
 import type * as SwarmCheckpoints from "./aidlc-swarm-checkpoints.ts";
 import type { ConstructionEvidence } from "./aidlc-construction-checkpoints.ts";
@@ -1768,29 +1815,11 @@ export const UTILITY_COMMANDS = [
   "resolve-env-scope", "scope-table", "stage-table", "skill-text", "upgrade",
 ] as const;
 
-export const INTENT_VERBS: ReadonlySet<string> = new Set([
-  "list",
-  "switch",
-  "create",
-  "archive",
-  "unarchive",
-  "add-repo",
-  "remove-repo",
-  "set-repos",
-  "add-checkout",
-  "remove-checkout",
-]);
-
 export const SPACE_VERBS: ReadonlySet<string> = new Set([
   "list",
   "switch",
   "create",
 ]);
-
-// The two intent lifecycle verbs that retire and revive a record without
-// touching its files: `archive` moves an in-flight or completed intent to the
-// `archived` status, `unarchive` brings it back to the status it had.
-export type IntentLifecycleVerb = "archive" | "unarchive";
 
 // The verbs that change where a piece of work's code is, by name: `add-repo`
 // and `remove-repo` one of its sibling repos, `set-repos` the whole set (an
@@ -1811,21 +1840,21 @@ export type WorkspaceCommand =
   | { kind: "create-intent"; noun: "intent"; rest: string[] }
   // `rest` carries the verb's trailing flags (`--reason <text>`) through to the
   // utility argv verbatim, the same way `create-intent` forwards its args.
-  | { kind: IntentLifecycleVerb; noun: "intent"; name: string; rest: string[] }
+  | { kind: IntentLifecycleVerb | "delete"; noun: "intent"; name: string; rest: string[] }
   | { kind: IntentRepoVerb; noun: "intent"; name: string; rest: string[] }
   | { kind: "help"; noun: WorkspaceNoun }
   | {
       kind: "error";
       noun: WorkspaceNoun;
       code: "missing-name" | "unexpected-arguments";
-      verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | IntentRepoVerb;
+      verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | IntentRepoVerb;
       message: string;
     }
   | { kind: "not-workspace" };
 
 function missingWorkspaceName(
   noun: WorkspaceNoun,
-  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | IntentRepoVerb,
+  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | IntentRepoVerb,
 ): WorkspaceCommand {
   const usage = verb === "space-create"
     ? "space-create <name>"
@@ -1859,10 +1888,6 @@ function unexpectedWorkspaceArguments(
 
 export function isWorkspaceNoun(token: string | undefined): token is WorkspaceNoun {
   return (WORKSPACE_NOUNS as readonly (string | undefined)[]).includes(token);
-}
-
-function isIntentLifecycleVerb(token: string | undefined): token is IntentLifecycleVerb {
-  return token === "archive" || token === "unarchive";
 }
 
 function isIntentRepoVerb(token: string | undefined): token is IntentRepoVerb {
@@ -1923,7 +1948,7 @@ export function parseWorkspaceCommand(tokens: readonly string[]): WorkspaceComma
     if (verbOrName === "create") {
       return { kind: "create-intent", noun, rest: tokens.slice(2) };
     }
-    if (isIntentLifecycleVerb(verbOrName) || isIntentRepoVerb(verbOrName)) {
+    if (isIntentLifecycleVerb(verbOrName) || verbOrName === "delete" || isIntentRepoVerb(verbOrName)) {
       const name = tokens[2];
       if (name === undefined || (name.startsWith("--") && !(verbOrName === "set-repos" && name === "--all"))) {
         return missingWorkspaceName(noun, verbOrName);
@@ -1975,6 +2000,7 @@ export function workspaceCommandUtilityArgv(
     }
     case "archive":
     case "unarchive":
+    case "delete":
     case "add-repo":
     case "remove-repo":
     case "set-repos":
@@ -2461,8 +2487,9 @@ export function classifyTerminalCommand(argv: string[], projectDir?: string, ses
     // Intent creation mutates workflow state and must remain on the normal
     // engine/conductor/shell path. In particular, Kiro's prompt interceptor has
     // no session_id, while the shell PostToolUse event does; executing creation
-    // off-band would make exact session ownership impossible.
-    if (workspaceCommand.kind === "create-intent") return null;
+    // off-band would make exact session ownership impossible. A delete waits
+    // for the engine's one question, which no seam can ask.
+    if (workspaceCommand.kind === "create-intent" || workspaceCommand.kind === "delete") return null;
     // A switch is terminal only when it is exactly a record's name: words after
     // the name are the agent's to read (the engine hands them over with the
     // switch), and a name that is no record goes to the agent with the noun's
@@ -4961,7 +4988,7 @@ export function codekbStoreIsCurrent(
 // One spelling of a scope path for comparing: a leading "./" and a trailing "/" go, and
 // the repo root ("." or "./") becomes "". `a`, `a/` and `./a/` name the same entry. A
 // backslash is left alone: the source fingerprint turns a backslash into / before it calls
-// this; nothing else does.
+// this.
 export function normalizeScopePath(path: string): string {
   const normalized = path.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
   return normalized === "." ? "" : normalized;
@@ -5232,36 +5259,6 @@ function keepUnreadableRegistry(path: string, bytes: Buffer): string {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-}
-
-// --- The deterministic query layer: "what exists" (one source, two modes) ----
-//
-// listSpaces()/listIntents() are the single shared readers the verb handlers,
-// the auto-create gate, the resume-rebind, and the statusline all call (P4
-// query-layer box). Pure reads — they never mutate. A space exists iff its dir
-// is present under aidlc/spaces/; an intent's authoritative row is the
-// registry, joined with the on-disk record presence.
-
-export interface SpaceInfo {
-  name: string;
-  active: boolean;
-}
-
-// Enumerate the spaces (dir names under aidlc/spaces/), sorted, each flagged
-// active per the active-space cursor. "default" is always reported even when no
-// spaces dir exists yet (the resolver treats it as always-valid — activeSpace()
-// returns it), so the listing never claims zero spaces on a fresh shell.
-export function listSpaces(projectDir: string, activeOverride?: string): SpaceInfo[] {
-  const active = activeOverride ?? activeSpace(projectDir);
-  const names = new Set<string>([DEFAULT_SPACE]);
-  try {
-    for (const name of readdirSync(spacesRoot(projectDir))) {
-      if (statSync(join(spacesRoot(projectDir), name)).isDirectory()) names.add(name);
-    }
-  } catch {
-    // no spaces dir → just the always-present default
-  }
-  return [...names].sort().map((name) => ({ name, active: name === active }));
 }
 
 // Enumerate a space's intents from the registry, joined with the on-disk record
@@ -7511,7 +7508,7 @@ export function enterHookWorkflow(
 // This conversation has not joined the selected record, or participation cannot
 // be decided. A selection with no record (a cold workspace) has not failed to
 // join one: there is nothing to protect.
-function conversationHasNotJoined(workflow: ReturnType<typeof enterHookWorkflow>): boolean {
+export function conversationHasNotJoined(workflow: ReturnType<typeof enterHookWorkflow>): boolean {
   if (workflow.selection === null) return true;
   if (workflow.selection.intent !== null) return workflow.participation !== "participant";
   // Bound to no record because the record it found was not joined: still outside
@@ -12062,7 +12059,7 @@ export function blockingSensorOverrideReport(slug: string, result: "awaiting-app
     `--override-blocking-sensors --user-input "${BLOCKING_SENSOR_OVERRIDE_CHOICE}"`;
 }
 
-const GATE_RESOLUTION_EVENTS = new Set([
+export const GATE_RESOLUTION_EVENTS = new Set([
   "GATE_APPROVED",
   "GATE_REJECTED",
   "QUESTION_ANSWERED",
@@ -12089,8 +12086,8 @@ export const MESSAGE_SPENDING_EVENTS: ReadonlySet<string> = new Set([
   // A routing answer sends the words before it to the work they named.
   "REQUEST_ROUTED",
 ]);
-// A question box that came back with nothing picked: Codex returns exactly
-// {"answers":{}} when its box runs out unattended. Nobody answered.
+// A box that ran out, nobody answering: Codex's {"answers":{}}, or Claude
+// Code's with afkTimeoutMs; a person's empty Submit has none.
 export function emptyPickerResult(toolResponse: unknown): boolean {
   let response = toolResponse;
   if (typeof response === "string") {
@@ -12098,7 +12095,7 @@ export function emptyPickerResult(toolResponse: unknown): boolean {
   }
   if (response === null || typeof response !== "object" || Array.isArray(response)) return false;
   const keys = Object.keys(response);
-  if (keys.length !== 1 || keys[0] !== "answers") return false;
+  if (keys.length > 1 && !keys.includes("afkTimeoutMs")) return false;
   const answers = (response as Record<string, unknown>).answers;
   return answers !== null && typeof answers === "object" && !Array.isArray(answers) &&
     Object.keys(answers).length === 0;
@@ -12300,14 +12297,7 @@ export function personSaidProjectType(
 ): boolean {
   if (projectTypeTurnOnRecord(projectDir)) return true;
   if (said === undefined) return false;
-  // Typed by hand: any type import of the setter module from here takes the
-  // tests' typecheck past its heap.
-  const { saidInChat } = require("./aidlc-guard-switch.ts") as {
-    saidInChat(
-      projectDir: string, sessionId: string | null, key: string, value: string | undefined,
-      message?: import("./aidlc-message-store.ts").StoredMessage, selection?: { intent?: string; space?: string },
-    ): { words: string | null } | null;
-  };
+  const { saidInChat } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
   return saidInChat(projectDir, said.chat, "project-type", said.type, said.message, { intent: said.intent, space: said.space }) !== null;
 }
 
@@ -12921,6 +12911,8 @@ export function authorizedVerificationCommand(
   projectDir: string,
   stateContent: string,
   rows?: AuditShardEvent[],
+  // "elsewhere": the command when it is approved on the record but not in this copy, so a step can name it.
+  approval: "here" | "elsewhere" = "here",
 ): VerificationCommand | null {
   const field = getField(stateContent, VERIFICATION_COMMAND_CHECKPOINT);
   if (!field || !activeIntentUuid(projectDir)) return null;
@@ -12940,30 +12932,17 @@ export function authorizedVerificationCommand(
   const receipts = maximalAttemptEvents(events.filter((row) => row.event === "VERIFICATION_COMMAND_RECORDED"));
   if (receipts.length !== 1) return null;
   const receipt = receipts[0];
-  return attemptEventDefinitelyBefore(workflows[0], receipt) &&
+  if (!(attemptEventDefinitelyBefore(workflows[0], receipt) &&
     auditBlockField(receipt.block, "Checkpoint") === VERIFICATION_COMMAND_CHECKPOINT &&
     auditBlockField(receipt.block, "Command SHA-256") === command.sha256 &&
-    auditBlockField(receipt.block, "User Input") === "Approve"
-    ? command : null;
-}
-
-// The same sequence rides with an unauthorized checkpoint and its refusals.
-// Registering the question after showing it loses the reply to that question.
-export function verificationCommandRecovery(
-  stage = "<stage>",
-  logInvocation = aidlcToolInvocation("log"),
-  stateInvocation = aidlcToolInvocation("state"),
-): string {
-  const identity = `--stage ${quoteCommandArgument(stage)} --checkpoint verification-command --command-file verification-command.txt`;
-  return "If this command already has a current approval receipt, apply it without asking again. Otherwise, " +
-    "write the proposed command to <record>/verification-command.txt with the harness file-write tool (never shell echo or a heredoc); never interpolate repo-derived command text into a shell line. " +
-    `Before showing the question, register it with \`${logInvocation} decision ${identity} ` +
-    '--decision "Use this command to verify each completed Unit?" --options "Approve,Request Changes"`. ' +
-    "Show the returned canonical command and the question with its choices, then end the turn and wait for the person's reply. " +
-    "If that question is already pending, keep it: do not register it again after the reply. " +
-    `Record the choice they made with \`${logInvocation} answer ${identity} --details '<their choice>'\`. ` +
-    "Both commands find the session they run in. Only an Approve receipt authorizes " +
-    `\`${stateInvocation} set-construction-verification-command --command-file verification-command.txt\`.`;
+    auditBlockField(receipt.block, "User Input") === "Approve")) return null;
+  // Nobody is asked in an unattended run: the approval on the record stands.
+  if (!humanTurnMintAllowed()) return approval === "here" ? command : null;
+  // A row that came with the project, its shard's name included, says nothing of where it was approved: the command
+  // runs in this copy once the person approved it here, which this copy's own list keeps.
+  const here = (require("./aidlc-construction-checkpoints.ts") as typeof import("./aidlc-construction-checkpoints.ts"))
+    .commandApprovedHere(projectDir, command.sha256);
+  return here === (approval === "here") ? command : null;
 }
 
 export const CONSTRUCTION_POLICY_CHECKPOINT = "Construction Policy";
@@ -14279,20 +14258,6 @@ export function isSummaryConfirmationChoice(text: string | undefined): boolean {
 }
 
 /** A decision whose offered options are the summary's two choices. */
-/**
- * The choices a question's Options field (or the `--options` it was logged
- * with, its `--option` choices joined in) lists, in order and trimmed. A list that starts with `|` separates
- * its choices with `|`, so a choice may hold a comma ("|Refuse it, with a
- * message|Save it as Untitled"); any other list is split on commas, as every
- * list was written before, and a `|` inside it is part of its choice ("Use
- * string | null"). Empty pieces are kept for the callers that number them; the
- * one owner of the grammar.
- */
-export function optionsList(text: string | null | undefined): string[] {
-  const value = (text ?? "").trimStart();
-  return (value.startsWith("|") ? value.slice(1).split("|") : value.split(",")).map((option) => option.trim());
-}
-
 export function isSummaryConfirmationOptions(options: string | undefined): boolean {
   if (options === undefined) return false;
   const offered = optionsList(options).filter(Boolean);
@@ -15022,93 +14987,6 @@ export const DOCTOR_RUN_AUDIT_EVENTS: ReadonlySet<string> = new Set(["GUARDRAIL_
 export function rejectionIsFreshAttempt(block: string): boolean {
   const reopen = auditBlockField(block, "Reopen");
   return reopen !== null && reopen !== "change";
-}
-
-// The audit events that close a DECISION_RECORDED. `aidlc-log answer` answers
-// an ordinary question with QUESTION_ANSWERED, but a Consolidated Summary
-// Confirmation, an approved verification command, an approved construction
-// policy and a Plan Approval recorded through `aidlc-log answer --checkpoint
-// plan-approval` (the legacy Kiro IDE picker path; the engine-asked flow logs
-// no DECISION_RECORDED) are each opened by DECISION_RECORDED and approved with
-// their own event. Request Changes uses QUESTION_ANSWERED for verification,
-// policy and plan approval; summary confirmation keeps its own event.
-// Each of these closes whichever decision is open.
-export const DECISION_CLOSING_EVENTS: ReadonlySet<string> = new Set([
-  "QUESTION_ANSWERED",
-  "SUMMARY_CONFIRMATION_RECORDED",
-  "VERIFICATION_COMMAND_RECORDED",
-  "CONSTRUCTION_POLICY_RECORDED",
-  "PLAN_APPROVAL_RECORDED",
-]);
-
-// Two checkpoints are answered by a gate row instead: `bolt swarm-checkpoint
-// --action ask` opens "Swarm Batch Approval" and `approve`/`reject` close it
-// with GATE_APPROVED / GATE_REJECTED (Checkpoint: swarm-batch, same Batch
-// number); `bolt checkpoint --action ask` opens "Construction Unit Approval"
-// and closes it the same way (Checkpoint: construction-unit or
-// walking-skeleton, same Unit and Kind). GATE_APPROVED / GATE_REJECTED also end
-// ordinary stage gates and other Units' checkpoints, so a gate row closes a
-// decision only when it belongs to that decision's own checkpoint and matches
-// the Fingerprint of the evidence presented, when recorded.
-export const GATE_ANSWERED_DECISION_CHECKPOINTS: Readonly<
-  Record<string, { readonly gateCheckpoints: readonly string[]; readonly key: string }>
-> = {
-  "Swarm Batch Approval": { gateCheckpoints: ["swarm-batch"], key: "Batch number" },
-  "Construction Unit Approval": {
-    gateCheckpoints: ["construction-unit", "walking-skeleton"],
-    key: "Unit",
-  },
-};
-export const DECISION_GATE_ANSWER_EVENTS: ReadonlySet<string> = new Set([
-  "GATE_APPROVED",
-  "GATE_REJECTED",
-]);
-// Every event a decision/answer reader must look at.
-export const DECISION_PAIRING_EVENTS: ReadonlySet<string> = new Set([
-  "DECISION_RECORDED",
-  ...DECISION_CLOSING_EVENTS,
-  ...DECISION_GATE_ANSWER_EVENTS,
-]);
-
-// True when `event` (with audit block `eventBlock`) answers the open decision
-// `openDecision` (its DECISION_RECORDED block, or null when none is open).
-export function decisionAnsweredBy(
-  openDecision: string | null,
-  event: string,
-  eventBlock: string,
-): boolean {
-  if (DECISION_CLOSING_EVENTS.has(event)) return true;
-  if (openDecision === null || !DECISION_GATE_ANSWER_EVENTS.has(event)) return false;
-  const checkpoint = auditBlockField(openDecision, "Checkpoint") ?? "";
-  if (!Object.hasOwn(GATE_ANSWERED_DECISION_CHECKPOINTS, checkpoint)) return false;
-  const rule = GATE_ANSWERED_DECISION_CHECKPOINTS[checkpoint];
-  const gateCheckpoint = auditBlockField(eventBlock, "Checkpoint");
-  if (gateCheckpoint === null || !rule.gateCheckpoints.includes(gateCheckpoint)) return false;
-  const want = auditBlockField(openDecision, rule.key);
-  if (want === null || want !== auditBlockField(eventBlock, rule.key)) return false;
-  if (checkpoint === "Construction Unit Approval") {
-    const kind = auditBlockField(openDecision, "Kind");
-    const expected = kind === "unit" ? "construction-unit"
-      : kind === "skeleton" ? "walking-skeleton" : null;
-    if (kind !== null && gateCheckpoint !== expected) return false;
-  }
-  // Preserve matching for rows without a fingerprint, but never ignore one
-  // that was recorded: a receipt for earlier evidence cannot answer it.
-  const fingerprint = auditBlockField(openDecision, "Fingerprint");
-  return fingerprint === null || fingerprint === auditBlockField(eventBlock, "Fingerprint");
-}
-
-// One step of the decision/answer pairing every reader shares
-// (hasPendingDecision below, hasPendingDecisionAtGate in aidlc-log.ts): the
-// open DECISION_RECORDED block after `event`, or null when nothing is open. An
-// unrelated row leaves the open decision as it was.
-export function nextOpenDecision(
-  openDecision: string | null,
-  event: string,
-  eventBlock: string,
-): string | null {
-  if (event === "DECISION_RECORDED") return eventBlock;
-  return decisionAnsweredBy(openDecision, event, eventBlock) ? null : openDecision;
 }
 
 // A DECISION_RECORDED followed by the event that answers it (nextOpenDecision)
@@ -21138,10 +21016,7 @@ export function legacyParkedRefPrefix(slug: string): string {
 // repos.json gives them a `path`: beside the workspace, elsewhere on disk, or the
 // workspace folder itself. An intent records the repos it touches in its
 // intents.json row (`repos`); construction targets a specific one with
-// `--repo <name>`.
-//
-// repoDir resolves the on-disk dir for a repo name; it does NOT validate that the
-// dir exists or is a git repo (the caller does, where the git op runs).
+// `--repo <name>`. repoDir (aidlc-workspace-manifest.ts) resolves a repo's folder.
 
 // The shape of a name the engine coins itself (folderRepoName): letters,
 // digits, ".", "_" and "-", starting with a letter or digit. A repo folder's own
@@ -21150,15 +21025,6 @@ export const REPO_NAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export function isValidRepoName(name: string): boolean {
   return repoNameProblem(name) === null;
-}
-
-// Where a repo's checkout lives: the one resolver. The `path` repos.json (or
-// one person's repos.local.json) gives it, against the workspace ("." is the
-// workspace itself); else the immediate child `<workspace>/<name>`.
-// A path written on Windows ("..\\billing") reads the same on every platform.
-export function repoDir(projectDir: string, repoName: string): string {
-  const mapped = readWorkspaceRepos(projectDir).entries.get(repoName)?.path;
-  return mapped === undefined ? join(projectDir, repoName) : mappedRepoDir(projectDir, mapped);
 }
 
 // The repo is the workspace folder itself (repos.json gives it `"path": "."`).
@@ -28167,76 +28033,6 @@ export function hooksOffAgentStep(projectDir?: string, next?: string, keep?: () 
   return `${HOOKS_OFF_AGENT_RULES} ${fillHookActivationText(step, startedInside !== null ? project : projectDir, next, entry)}`;
 }
 
-/**
- * This command is one the person typed at their own terminal: both ends of it are
- * a terminal, nothing marks it as a chat's own command (no hook-injected session,
- * no thread id a host gives the commands it runs), and no IDE or agent host marks
- * the environment. The last part is load-bearing: Copilot in VS Code, Kiro IDE and
- * Cursor run their agent's commands in real integrated terminals, so a terminal
- * alone says nothing about who typed it.
- *
- * It is the one test for "the person's own command", used wherever that decides
- * what a line says or whose act is recorded. An agent's tool call is never read
- * as this.
- */
-export function commandAtPersonsTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!atATerminal(env)) return false;
-  if (validSessionId(env.AIDLC_SESSION_OVERRIDE) !== null || validSessionId(env.CODEX_THREAD_ID) !== null) return false;
-  return agentHostMark(env) === null;
-}
-
-// Both ends of this command are a terminal. On its own this says nothing about
-// who typed it: an IDE runs its agent's commands in a terminal too.
-export function atATerminal(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (process.stdin.isTTY === true && process.stdout.isTTY === true) || env.AIDLC_TEST_CONFIG_TTY === "1";
-}
-
-/**
- * The host to name when this command came from a terminal that host runs: the
- * person works in its chat rather than in a shell of their own, so a line can
- * tell them where to ask. Null when this is no terminal, or carries no mark.
- */
-export function agentTerminalHost(env: NodeJS.ProcessEnv = process.env): string | null {
-  return atATerminal(env) ? agentHostMark(env) : null;
-}
-
-/**
- * The host whose mark is on this environment, as the person knows it, or null for
- * none. A host marks the processes it starts; a person's own shell may still carry
- * a tool's settings (where it keeps its config), which say nothing about who is
- * typing.
- */
-export function agentHostMark(env: NodeJS.ProcessEnv = process.env): string | null {
-  const terminal = (env.TERM_PROGRAM ?? "").toLowerCase();
-  const named = AGENT_HOST_TERMINALS[terminal];
-  if (named !== undefined) return named;
-  for (const key of Object.keys(env)) {
-    if (/^(?:CODEX_HOME|COPILOT_HOME|OPENCODE_CONFIG_DIR|OPENCODE_CONFIG)$/i.test(key)) continue;
-    const prefix = Object.keys(AGENT_HOST_PREFIXES).find((candidate) =>
-      key.toUpperCase().startsWith(candidate));
-    if (prefix !== undefined) return AGENT_HOST_PREFIXES[prefix];
-  }
-  return null;
-}
-
-// The hosts that run their agent's commands in a terminal of their own, named the
-// way the person knows them, so a line can tell them where to ask.
-const AGENT_HOST_TERMINALS: Readonly<Record<string, string>> = Object.freeze({
-  vscode: "VS Code",
-  cursor: "Cursor",
-  kiro: "Kiro",
-});
-const AGENT_HOST_PREFIXES: Readonly<Record<string, string>> = Object.freeze({
-  CLAUDECODE: "Claude Code",
-  CLAUDE_CODE_: "Claude Code",
-  CODEX_: "Codex",
-  CURSOR_: "Cursor",
-  KIRO_: "Kiro",
-  OPENCODE: "opencode",
-  COPILOT_: "Copilot",
-  VSCODE_: "VS Code",
-});
-
 // A person typing AI-DLC commands at their own terminal in a project where no
 // chat has ever been recorded, which is when the terminal step below (naming the
 // supervised presence switch) is the one thing that helps them.
@@ -31282,7 +31078,7 @@ export function setFieldStrict(content: string, field: string, value: string): s
       `Field not found in state file: "${field}". Cannot update - refusing to silently no-op.`
     );
   }
-  return content.replace(regex, `$1 ${value}`);
+  return setField(content, field, value);
 }
 
 // setPhaseProgress: flip one `- **<Phase>**: <status>` row in the state
@@ -31317,7 +31113,7 @@ export function setOrInsertField(
     "m"
   );
   if (regex.test(content)) {
-    return content.replace(regex, `$1 ${value}`);
+    return setField(content, field, value);
   }
   return appendUnderHeading(content, heading, `- **${field}**: ${value}\n`);
 }
@@ -31796,14 +31592,14 @@ function redoUnitStepRemedy(stage: string, unit: string): GuardRemedy {
   };
 }
 
-function reopenUnitStepRemedy(stage: string, unit: string): GuardRemedy {
+function reopenUnitStepRemedy(stage: string, unit: string, via?: "redo"): GuardRemedy {
   return {
     op: "reopen-unit-step",
     action:
       `Start "${stage}" again for unit "${unit}" only, then re-run next. Unit "${unit}" does that ` +
       "step again; the other units keep their finished work, reviews, Plan Approvals and " +
       "checkpoint approvals.",
-    ...guardOperation({ kind: "reopen-unit", stage, unit }),
+    ...guardOperation({ kind: "reopen-unit", stage, unit, ...(via ? { via } : {}) }),
     requiresHuman: true,
     executableNow: true,
   };
@@ -32017,22 +31813,21 @@ function lifecycleResetRemedies(
   const cost = (reset: "jump" | "reject"): string =>
     walk ? unitMajorResetCost(reset, input.stage) : "";
   if (state === "pending" || state === "skipped") {
-    if (!walk) return [restartStageRemedy(input.stage)];
-    if (walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
+    if (walk !== null && walk.unit !== null && walk.live && unitStepRedoClears(input.code, input.attempt)) {
       return [redoUnitStepRemedy(input.stage, walk.unit)];
     }
-    // Restarting the first block stage is not a forward jump, so it is still
-    // offered with its cost. A later block stage's restart either lands back on
-    // the same step (when the walk is on it), which cannot clear the refusal, or
-    // jumps and starts every Unit's finished work over. So the Unit on this
-    // step starts it again on its own: a new attempt, which clears every
-    // refusal about the old one unless this work allows no review at all. With
-    // no such Unit nothing is offered and a repeated refusal reaches the
-    // terminal ask, where the person decides.
-    if (!walk.firstStage) {
-      return walk.unit !== null && walk.live && input.attempt.reviewBudget?.limit !== 0
-        ? [reopenUnitStepRemedy(input.stage, walk.unit)]
-        : [];
+    // Solo work gets no restart that jumps forward, skipping the stages between for
+    // every Unit: the Unit the refusal names starts its step again instead, unless no
+    // review is allowed; with no such Unit, or a skipped stage, nothing is offered.
+    let graph: StageEntry[] = [];
+    try { graph = loadStageGraph(); } catch { /* unreadable: restart */ }
+    if (walk ? !walk.firstStage : input.teamGate === undefined && !isTeamUnitOwnership(input.stateContent) &&
+      jumpDirection(graph, getField(input.stateContent, "Current Stage"), input.stage) === "forward") {
+      const stage = graph.find((entry) => entry.slug === input.stage);
+      const unit = walk ? (walk.live ? walk.unit : null)
+        : state === "pending" && stage && isPerUnitStage(stage) ? input.unit ?? null : null;
+      return unit !== null && input.attempt.reviewBudget?.limit !== 0
+        ? [reopenUnitStepRemedy(input.stage, unit, !walk && input.code === "SUMMARY_QUESTIONS_MISSING" ? "redo" : undefined)] : [];
     }
     const restart = restartStageRemedy(input.stage);
     return [{ ...restart, action: restart.action + cost("jump") }];
@@ -39997,17 +39792,6 @@ export function learningsRitualRuns(learnings: CeremonyPolicy["learnings"]): boo
   return learnings === "on";
 }
 
-// --- Answer mode (stage-protocol.md section 3, Step 2) ---
-//
-// How the person answers a stage's questions: Guide me, I'll edit the file, or
-// Chat. The first stage with questions asks; later stages in the same piece of
-// work reuse the person's choice and say so in one line. The person changes it
-// by saying so, and the agent records the new choice the same way.
-export type AnswerModeChoice = "guide" | "file" | "chat";
-/** The STAGE_STARTED field recording the mode a stage starts with. */
-export const ANSWER_MODE_FIELD = "Answer Mode";
-/** The DECISION_RECORDED field naming which of the engine's own questions a row is. */
-export const QUESTION_KIND_FIELD = "Question Kind";
 /**
  * The learnings step's question about one correction the person made
  * (stage-protocol-learnings.md section 13): their change, as it follows "You
@@ -40031,32 +39815,8 @@ export const LEARNINGS_NOTE_QUESTION = "Anything to add for next time?";
 export const LEARNINGS_NOTE_CHOICES = ["Nothing to add", "Add a note"] as const;
 export const LEARNINGS_KEEP_QUESTION = "Which notes from this step should I keep as practices for future work?";
 export const LEARNINGS_KEEP_NONE = "Keep none of these";
-/** Its value for the mode question, written by the command the step note hands the agent. */
-export const ANSWER_MODE_QUESTION_KIND = "answer-mode";
 /** Its value for the learnings step's question, written by the command that module names. */
 export const LEARNINGS_NOTE_QUESTION_KIND = "learnings-note";
-export const ANSWER_MODE_LABELS: Record<AnswerModeChoice, string> = {
-  guide: "Guide me",
-  file: "I'll edit the file",
-  chat: "Chat",
-};
-
-/**
- * True when a DECISION_RECORDED block is the mode question: its Question Kind
- * says so (the engine's own command writes it). A row recorded before that
- * field existed is the mode question when it offers exactly the three ways to
- * answer. Its wording never decides: a stage's own question may start the
- * same way ("How would you like to answer support tickets?").
- */
-export function isAnswerModeDecision(block: string): boolean {
-  if (auditBlockField(block, "Checkpoint") !== null) return false;
-  const kind = auditBlockField(block, QUESTION_KIND_FIELD);
-  if (kind !== null) return kind === ANSWER_MODE_QUESTION_KIND;
-  const plain = (text: string) => text.trim().replace(/\u2019/g, "'").toLowerCase();
-  const offered = optionsList(auditBlockField(block, "Options")).map(plain).filter((option) => option !== "");
-  const labels = Object.values(ANSWER_MODE_LABELS).map(plain);
-  return offered.length === labels.length && labels.every((label) => offered.includes(label));
-}
 /**
  * True when a DECISION_RECORDED block is the learnings step's question: its
  * Question Kind says so. A row with no kind is that question when it offers
@@ -40143,192 +39903,6 @@ export function boxPicksAddANote(projectDir: string, messageId?: string): boolea
     return replies.some((reply) => reply.split(", ").includes(LEARNINGS_NOTE_CHOICES[1]));
   } catch {
     return null;
-  }
-}
-const ANSWER_MODE_OTHERS: Record<AnswerModeChoice, string> = {
-  guide: "edit the file or chat",
-  file: "be guided through them here or chat",
-  chat: "be guided through them here or edit the file",
-};
-
-/**
- * The mode a recorded answer to the mode question names: the option label the
- * agent recorded, or its option number. The agent reads what the person meant
- * and records the label; this reads only that exact label or number, so it
- * never judges the person's own words. Anything else names no mode.
- */
-export function answerModeFromReply(details: string | null | undefined): AnswerModeChoice | null {
-  if (!details) return null;
-  const text = details
-    .trim()
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\u2019/g, "'")
-    .trim()
-    .toLowerCase();
-  const numbered = /^([123])(?:\s*[.):]\s*(.*))?$/.exec(text);
-  const label = numbered ? (numbered[2] ?? "").trim() : text;
-  const byLabel = (Object.keys(ANSWER_MODE_LABELS) as AnswerModeChoice[])
-    .find((mode) => ANSWER_MODE_LABELS[mode].toLowerCase() === label);
-  if (numbered) {
-    const byNumber = (["guide", "file", "chat"] as const)[Number(numbered[1]) - 1];
-    return label === "" || byLabel === byNumber ? byNumber : null;
-  }
-  return byLabel ?? null;
-}
-
-export interface RecordedAnswerMode {
-  mode: AnswerModeChoice;
-  stage: string;
-  timestamp: string;
-  /** The audit shard (the clone) the answer is in. */
-  shard?: string;
-  /** Who works in that clone, by the newest Git Name its rows recorded, when one did. */
-  by?: string;
-}
-
-/**
- * The person's latest answer to the mode question in this piece of work's
- * main workflow: a QUESTION_ANSWERED that closes an open DECISION_RECORDED
- * whose Decision is the mode question (the same pairing hasPendingDecision
- * reads). Isolated `--single` rows never count. Null when none names a mode.
- */
-export function latestRecordedAnswerMode(
-  projectDir: string,
-  intent?: string,
-  space?: string,
-): RecordedAnswerMode | null {
-  let rows: AuditShardEvent[];
-  try {
-    rows = readAuditShardEvents(projectDir, intent, space);
-  } catch {
-    return null;
-  }
-  const events = rows
-    .filter((row) => DECISION_PAIRING_EVENTS.has(row.event))
-    .filter((row) => !(auditBlockField(row.block, "Workflow") ?? "").startsWith("single-stage:"))
-    .sort((a, b) => {
-      if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? -1 : 1;
-      if (a.shardIndex !== b.shardIndex) return a.shardIndex - b.shardIndex;
-      return a.pos - b.pos;
-    });
-  const open = new Map<string, string | null>();
-  let latest: RecordedAnswerMode | null = null;
-  for (const row of events) {
-    const stage = auditBlockField(row.block, "Stage");
-    if (stage === null) continue;
-    const key = `${stage}\u0000${auditBlockField(row.block, "Unit") ?? ""}`;
-    const before = open.get(key) ?? null;
-    const after = nextOpenDecision(before, row.event, row.block);
-    if (
-      before !== null && after === null && row.event === "QUESTION_ANSWERED" && isAnswerModeDecision(before)
-    ) {
-      const mode = answerModeFromReply(auditBlockField(row.block, "Details"));
-      if (mode !== null) latest = { mode, stage, timestamp: row.timestamp, shard: row.shard };
-    }
-    open.set(key, after);
-  }
-  // An answer row carries no name: the clone's newest named row says who works there.
-  const named = latest === null ? undefined
-    : rows.findLast((row) => row.shard === latest?.shard && auditBlockField(row.block, "Git Name"));
-  const by = named === undefined ? null : auditBlockField(named.block, "Git Name");
-  return latest === null || by === null ? latest : { ...latest, by };
-}
-
-export interface StageAnswerMode {
-  /** The mode this stage uses without asking; null when it asks. */
-  mode: AnswerModeChoice | null;
-  /** True when this stage presents the mode question before its questions. */
-  ask: boolean;
-  /** The stage whose recorded answer is reused, when the mode came from one. */
-  reused_from: string | null;
-  /** The one line the conductor shows the person about the mode. */
-  notice: string;
-}
-
-/**
- * The answer mode one stage runs with. `projectDir` null skips the recorded
- * choice (a piece of work being created, or an isolated run, has none).
- */
-export function resolveStageAnswerMode(
-  projectDir: string | null,
-  options: { intent?: string; space?: string } = {},
-): StageAnswerMode {
-  let recorded = projectDir === null ? null : latestRecordedAnswerMode(projectDir, options.intent, options.space);
-  // A Unit's build with no answer yet takes this person's newest answer on
-  // their other builds of the same lead's work (answered in this clone, its own
-  // audit shard), since they were told later stages keep it; a teammate's
-  // choice is never theirs.
-  if (recorded === null && projectDir !== null) {
-    try {
-      const own = readStateFile(projectDir, options.intent, options.space);
-      const home = getField(own, "Home Work")?.trim();
-      if (getField(own, "Unit Build") !== null && home) {
-        const shard = auditShardName(projectDir);
-        for (const { name: space } of listSpaces(projectDir)) {
-          for (const entry of listIntents(projectDir, space)) {
-            if (!entry.dirName) continue;
-            const other = readStateFile(projectDir, entry.dirName, space);
-            if (getField(other, "Unit Build") === null || getField(other, "Home Work")?.trim() !== home) continue;
-            const theirs = latestRecordedAnswerMode(projectDir, entry.dirName, space);
-            if (theirs?.shard === undefined || basename(theirs.shard) !== shard) continue;
-            if (recorded === null || theirs.timestamp > recorded.timestamp) recorded = theirs;
-          }
-        }
-      }
-    } catch {
-      // Unreadable: the stage asks, as before.
-    }
-  }
-  if (recorded !== null) {
-    // A Unit's build (its Unit Build field) carried on from someone else: the
-    // answer is another clone's (as buildLastWorked reads a build's last hand)
-    // and the one who works there is not this person, so the choice is theirs.
-    const carriedOn = (): boolean => {
-      try {
-        if (projectDir === null || getField(readStateFile(projectDir), "Unit Build") === null) return false;
-      } catch {
-        return false;
-      }
-      if (recorded.shard === undefined || basename(recorded.shard) === auditShardName(projectDir)) return false;
-      const me = gitUserName(projectDir);
-      return me !== null && me !== recorded.by;
-    };
-    const chose = recorded.by !== undefined && carriedOn()
-      ? `Answering the way ${recorded.by} chose for this build`
-      : "Answering the way you chose earlier";
-    return {
-      mode: recorded.mode,
-      ask: false,
-      reused_from: recorded.stage,
-      notice: `${chose}: ${ANSWER_MODE_LABELS[recorded.mode]}. ` +
-        `Say if you'd rather ${ANSWER_MODE_OTHERS[recorded.mode]}.`,
-    };
-  }
-  return {
-    mode: null,
-    ask: true,
-    reused_from: null,
-    notice: "Later stages will use this way too. Say any time if you'd rather switch.",
-  };
-}
-
-/**
- * STAGE_STARTED fields recording a reused answer mode, e.g.
- * `Answer Mode: guide (reused from requirements-analysis)`, so the audit shows
- * how a stage that asked no mode question was answered. Empty when the stage
- * asks (its own question and answer are the record) and on any read error.
- */
-export function answerModeStageStartedFields(
-  projectDir: string | null,
-  options: { intent?: string; space?: string } = {},
-): Record<string, string> {
-  try {
-    const mode = resolveStageAnswerMode(projectDir, options);
-    return mode.mode !== null && mode.reused_from !== null
-      ? { [ANSWER_MODE_FIELD]: `${mode.mode} (reused from ${mode.reused_from})` }
-      : {};
-  } catch {
-    return {};
   }
 }
 
@@ -40632,8 +40206,10 @@ export function fencesLoweredByPolicy(policy: GuardPolicy): readonly GuardFence[
 
 export function guardSwitchRefusal(
   // A check with no per-work key (a project switch such as the human presence
-  // check) is named by its own words.
-  wanted: GuardSwitch | { check: string },
+  // check) is named by its own words; `what`, when a setting is no check by
+  // name (the lead's sign-off), is what the person asked for, as the host line
+  // says it.
+  wanted: GuardSwitch | { check: string; what?: string },
   projectDir?: string,
 ): string {
   // The setter carries a lowering out on the message the person asked in
@@ -40652,7 +40228,7 @@ export function guardSwitchRefusal(
   const host = agentTerminalHost();
   if (host !== null) {
     const what = "check" in wanted
-      ? `turn the ${wanted.check} check off`
+      ? wanted.what ?? `turn the ${wanted.check} check off`
       : wanted.key === "guard-policy"
       ? `set Guard Policy ${wanted.value}`
       : wanted.key === "plan-approval"
@@ -41352,19 +40928,19 @@ export function sayOnceNoteLine(
  * hook prints to hand the agent context. Claude Code reads it only from hookSpecificOutput and drops a
  * top-level additionalContext without a word; every other harness's adapter,
  * including an older one still installed in a project, reads the top-level key
- * and rewraps it for its own host. So the line carries both, with the same text.
+ * and rewraps it for its own host.
  * `firstStepNote` goes only to an adapter that asked the human-turn hook for
- * it, to say its own way (opencode).
+ * it, to say its own way (opencode). `contextRest` too, from session-start (Kiro IDE).
  */
 export function hookContextLine(
   event: "SessionStart" | "UserPromptSubmit" | "PostToolUse",
   context: string,
-  firstStepNote?: string,
+  asked: { firstStepNote?: string; contextRest?: string } = {},
 ): string {
   return `${JSON.stringify({
     additionalContext: context,
     hookSpecificOutput: { hookEventName: event, additionalContext: context },
-    ...(firstStepNote === undefined ? {} : { firstStepNote }),
+    ...asked,
   })}\n`;
 }
 

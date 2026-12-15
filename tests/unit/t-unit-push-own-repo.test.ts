@@ -2071,7 +2071,7 @@ describe("a Unit on the workspace's own repository", () => {
       expect(readFileSync(trackedLog(record), "utf-8")).toBe(committedText(alice, trackedLog(record)));
       // What was written after the record commit is in the build's own log.
       expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: QUESTION_ASKED") && row.includes("unit-take"))).toBe(true);
-      expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: SESSION_STARTED"))).toBe(true);
+      expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: SESSION_STARTED"))).toBe(false);
       expect(readAuditShardEvents(alice).filter((row) => row.event === "QUESTION_ASKED").length).toBeGreaterThan(0);
       const back = spawnSync("git", ["switch", "main"], { cwd: alice, encoding: "utf-8", env: ENV });
       expect(back.status, back.stderr).toBe(0);
@@ -2975,6 +2975,28 @@ describe("a Unit on the workspace's own repository", () => {
     expect((after.change_notices ?? []) as string[], JSON.stringify(after).slice(0, 800)).toContain(SWITCHED);
   });
 
+  // With rules short enough that Functional Design's step fits one message, the
+  // `next` after the take is handed the step already issued, unchanged: the
+  // switch's line rides it all the same, once.
+  test("kept by a file of theirs in a chat, on a step that fits one message: the step after the switch says where they are, once", () => {
+    const { home, dana } = refundsPushedTwoFiles();
+    ownFile(dana, "src/refunds.ts");
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-1" };
+    expect(takeEarly(dana, home, true, chat).status).toBe(0);
+    writeFileSync(join(dana, "aidlc", "spaces", "data", "memory", "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
+    const step = next(dana, chat);
+    expect(step.kind, JSON.stringify(step).slice(0, 400)).toBe("run-stage");
+    expect(step.rules_content, JSON.stringify(step).slice(0, 400)).toBeDefined();
+    moveAside(dana, "src/refunds.ts");
+    const ran = takeEarly(dana, home, true, chat);
+    expect(ran.status, ran.out).toBe(0);
+    expect(git(dana, ["branch", "--show-current"])).toBe("reporting");
+    const after = next(dana, chat);
+    expect(((after.change_notices ?? []) as string[]).filter((line) => line === SWITCHED), JSON.stringify(after).slice(0, 800)).toHaveLength(1);
+    expect(String(after.change_notices_note)).toStartWith("Say each notice listed beside this note to the person once");
+    expect((next(dana, chat).change_notices ?? []) as string[]).not.toContain(SWITCHED);
+  });
+
   // A review on GitLab: a suggestion committed on the Unit's branch, then a
   // squash under GitLab's merge commit with the branch deleted, before the
   // lead's look. The team's own look reads the merge request's last head, as
@@ -3472,7 +3494,7 @@ describe("a Unit on the workspace's own repository", () => {
     expect(workToCommit(alice).paths).not.toContain(".gitattributes");
   });
 
-  test("with the part on main, every path of the work's record in the Unit's request reads as generated, the rules and the code do not", () => {
+  test("with the part on main, the Unit's request shows the build's documents folded and its audit trail, its row and its state file open, the rules and the code as they are", () => {
     const home = oneRepoTeams();
     configured(home.dir, "codex");
     git(home.dir, ["add", "--", ".gitattributes"]);
@@ -3491,9 +3513,16 @@ describe("a Unit on the workspace's own repository", () => {
     expect(read.status, `git check-attr: ${read.stderr}`).toBe(0);
     const checked = read.stdout.split("\n").filter(Boolean);
     const work = changed.filter((path) => /^aidlc\/spaces\/[^/]+\/intents\//.test(path));
-    expect(work.length).toBeGreaterThan(0);
+    // What a reviewer reads in full: the audit trail, the list of work, a build's row and the file that says where a
+    // piece of work stands; the rest of the work, its documents, folds.
+    const open = (path: string): boolean =>
+      /^aidlc\/spaces\/[^/]+\/intents\/(?:[^/]+\/)?audit\//.test(path) ||
+      /^aidlc\/spaces\/[^/]+\/intents\/intents\.json$/.test(path) ||
+      /^aidlc\/spaces\/[^/]+\/intents\/[^/]+\/(?:aidlc-intent\.json|aidlc-state\.md)$/.test(path);
+    expect(work.filter(open).length, work.join("\n")).toBeGreaterThan(0);
+    expect(work.filter((path) => !open(path)).length, work.join("\n")).toBeGreaterThan(0);
     for (const path of changed) {
-      const value = work.includes(path) ? "set" : "unspecified";
+      const value = !work.includes(path) ? "unspecified" : open(path) ? "unset" : "set";
       expect(checked).toContain(`${path}: linguist-generated: ${value}`);
       expect(checked).toContain(`${path}: gitlab-generated: ${value}`);
     }
@@ -3883,5 +3912,28 @@ describe("a teammate's build of work that lists the workspace beside its first r
     const { pushed } = teammateBuilds((): Array<Record<string, string>> => [{ repo: "billing", path: "lib/refund.ts" }, { path: "src/refunds.ts" }]);
     expect(pushed.status).not.toBe(0);
     expect(pushed.out).toContain("refunds's Code Generation record names what it wrote in a way its repos do not have, so nothing was pushed.");
+  });
+});
+
+// Over a teammate's finished, pushed build in a workspace whose own repository is the one the plan names, the steps
+// name AI-DLC's command for bringing main in, and never the push to a fork, which finds no fork place there.
+describe("the commands each step names over a finished, pushed build on the workspace's own repository", () => {
+  test("the merge is named; the push to a fork is not, with a fork remote in the clone or without one", () => {
+    const home = oneRepoTeams();
+    const alice = cloneOf(home.remote, "alice");
+    const record = builtHere(alice, "refunds", "refunds.ts");
+    finishBuild(record);
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    const fork = join(tempDir("fork"), "shop-fork.git");
+    git(tempDir("fork-parent"), ["init", "-q", "--bare", fork]);
+    for (const withFork of [false, true]) {
+      if (withFork) git(alice, ["remote", "add", "fork", fork]);
+      for (const step of [next(alice), next(alice)]) {
+        expect(String(step.board_note ?? ""), JSON.stringify(step).slice(0, 600))
+          .toMatch(/`[^`]+\/aidlc-unit\.ts push --merge-main`, which merges it in and pushes; tell them in plain words what it reports\./);
+        expect(JSON.stringify(step)).not.toContain("push --to-fork");
+      }
+    }
   });
 });

@@ -100,6 +100,14 @@ function latest(rows: readonly AuditShardEvent[]): AuditShardEvent | null {
   return frontier.length === 1 ? frontier[0] : null;
 }
 
+// The files a landing's row names under Landed changes or Settled by hand,
+// joined with ", " as aidlc-worktree.ts writes them; null for no field and for
+// a row that names some and then " +N more", past which no file can be told
+// apart.
+function landedNames(value: string | null): Set<string> | null {
+  return !value || / \+\d+ more$/.test(value) ? null : new Set(value.split(", "));
+}
+
 // Asked only after the commit could not be read, so a commit that is here
 // keeps the answer it has.
 const commitMissing = (repo: string, oid: string) => /^[0-9a-f]{40,64}$/.test(oid) && git(repo, ["cat-file", "-e", `${oid}^{commit}`]) === null;
@@ -213,7 +221,10 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     (row) => !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
   ));
   if (unreadable.length) throw new Error("Swarm checkpoint audit evidence is unreadable.");
-  const verificationCommand = shared ? shared.verificationCommand : authorizedVerificationCommand(pd, state, rows);
+  // Batches already checked and approved are read with the command the record approved, in this copy or another:
+  // only running it needs this copy's approval, and swarm check and finalize ask for that.
+  const verificationCommand = shared ? shared.verificationCommand ?? shared.approvedElsewhere
+    : authorizedVerificationCommand(pd, state, rows) ?? authorizedVerificationCommand(pd, state, rows, "elsewhere");
   const workflow = shared ? shared.workflow : latest(rows.filter((row) => row.event === "WORKFLOW_STARTED"));
   if (!workflow) errors.push("A current, unambiguous WORKFLOW_STARTED record is required.");
   const floor = latestMainWorkflowStageRunFloorForProject(pd, STAGE, false, undefined, rows);
@@ -232,6 +243,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
   // Units checked with an earlier approved command: an already approved batch
   // keeps its approval; any other batch needs the current command.
   const olderCommand = new Set<string>();
+  const landings: AuditShardEvent[] = [];
   const evidence = units.map((unit) => {
     const unitFloor = latestMainWorkflowStageRunFloorForProject(pd, STAGE, false, unit, rows);
     floors[unit] = unitFloor;
@@ -242,6 +254,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     const merged = latest(rows.filter((row) => row.event === "SWARM_SOURCE_MERGED" &&
       auditBlockField(row.block, "Stage") === STAGE && auditBlockField(row.block, "Unit name") === unit &&
       auditBlockField(row.block, "Run floor") === floor));
+    if (merged) landings.push(merged);
     const rejection = latest(rows.filter((row) => row.event === "GATE_REJECTED" &&
       (auditBlockField(row.block, "Gate Stages") ?? auditBlockField(row.block, "Stage") ?? "")
         .split(",").map((stage) => stage.trim()).includes(STAGE) &&
@@ -402,10 +415,8 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       const namedByTheirGit = (paths: readonly string[]): boolean => {
         const block = merged?.block;
         if (!block || auditBlockField(block, "Settled by hand") !== "-") return false;
-        const named = auditBlockField(block, "Landed changes");
-        if (!named || / \+\d+ more$/.test(named)) return false;
-        const names = new Set(named.split(", "));
-        return paths.every((path) => names.has(path));
+        const names = landedNames(auditBlockField(block, "Landed changes"));
+        return names !== null && paths.every((path) => names.has(path));
       };
       if (now === unitSourceFingerprint(asChecked, parentClaims, manifest.rawBytesSha256)) source = checked;
       else {
@@ -486,7 +497,24 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     checked_with_earlier_command: checkedWithEarlierCommand,
     send_back_only: !ready && errors.every((error) => sendBackErrors.has(error)),
   };
-  return { result, root, intent, rows, floor, floors, enabled, verificationCommand, commandSha256s, accepted };
+  return { result, root, intent, rows, floor, floors, enabled, verificationCommand, commandSha256s, accepted, landings };
+}
+
+// The lines of kept changes that name only files the landings of this batch
+// made on this clone settled by hand: those landings' own lines named them
+// here, so the row is written and the line is not said again. A landing made
+// on a teammate's clone said its line there, so the kept line is said here.
+function retoldByLanding(pd: string, current: ReturnType<typeof snapshot>): Set<string> {
+  const settled = current.landings.flatMap((row) => {
+    const field = auditBlockField(row.block, "Settled by hand");
+    const names = field === "-" ? null : landedNames(field);
+    return names === null ? [] : [{ shard: row.shard, names }];
+  });
+  if (settled.length === 0 || current.accepted.length === 0) return new Set();
+  const mine = new Set(ownShardRows(pd).mine.map((row) => row.shard));
+  const here = new Set(settled.filter((landing) => mine.has(landing.shard)).flatMap((landing) => [...landing.names]));
+  return new Set(current.accepted.filter((change) => change.changed !== null && change.changed.length > 0 &&
+    change.changed.every((path) => here.has(path))).map((change) => change.notice));
 }
 
 export function resolveSwarmCheckpoint(
@@ -511,7 +539,8 @@ export function askSwarmCheckpoint(pd: string, batch: number, units: string[], s
     if (!current.result.ready && !current.result.send_back_only) {
       throw new Error(`Swarm checkpoint is not ready: ${current.result.errors.join(" ")}`);
     }
-    const notices = recordAcceptedChanges(pd, current.accepted);
+    const retold = retoldByLanding(pd, current);
+    const notices = recordAcceptedChanges(pd, current.accepted).filter((line) => !retold.has(line));
     withdrawProtectedQuestions(pd, session);
     const choices = current.result.ready ? APPROVAL_GATE_CHOICES : ["Request Changes" as const];
     const asked = askedQuestionFields(pd, {
@@ -583,7 +612,8 @@ export function approveSwarmCheckpoint(
       return current.result;
     }
     const after = recheck(pd, batch, units, current, selection.root);
-    const notices = recordAcceptedChanges(pd, after.accepted);
+    const retold = retoldByLanding(pd, after);
+    const notices = recordAcceptedChanges(pd, after.accepted).filter((line) => !retold.has(line));
     appendAuditEntryUnlocked("GATE_APPROVED", {
       ...fields(after),
       ...(humanRequired ? { Session: session } : {}),

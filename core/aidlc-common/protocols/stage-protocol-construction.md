@@ -310,8 +310,7 @@ gate, and fork operation must name the stamped Unit and current attempt
 generation. A terminal `notice` means main is acting as the fan-out dispatcher:
 print it verbatim and stop. A team's hand-overs (sharing the plan, taking a
 Unit, publishing it, reviewing a published one, pushing main after a land) come
-as `ask_type: team-handover` questions with a command for each choice. Release runs only from unscoped main via
-`{{INVOKE}} unit release <unit>` and leaves a generation-bumping tombstone ref.
+as `ask_type: team-handover` questions with a command for each choice.
 Scoped `next`, lifecycle, decision, review, and gate writes trust the locally
 validated claim-time stamp and never require the network. Fork/release are
 claim-sensitive boundaries: recheck the registry when reachable, refuse an

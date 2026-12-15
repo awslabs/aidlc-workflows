@@ -1,9 +1,10 @@
 // covers: function:ownFilesToCommit, function:writtenByInstall, function:reposMoveToCommit, function:recordCommitBlock, function:updateCommitStep, subcommand:aidlc-unit:commit-record, file:core/tools/aidlc-brought-files.ts
 //
 // After an update, AI-DLC's own files that git shows changed are worked out
-// from the install record and git alone: the ones that still hold exactly what
-// AI-DLC wrote, with nothing of the person's changed since the last commit, are
-// what the update's own commit takes; every other file of AI-DLC's that changed
+// from the install record, the installed release's own harness.json and git:
+// the ones that still hold exactly what AI-DLC wrote, with nothing of the
+// person's changed since the last commit, are what the update's own commit
+// takes; every other file of AI-DLC's that changed
 // is left for the person. Their uncommitted words in a shared file, their own
 // scope file rendered into the stage tables, and a file they edited after the
 // refresh are never taken. The same release committed from an LF checkout and
@@ -18,18 +19,25 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ownFilesToCommit } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
 import { catchUpChangedLine } from "../../dist/claude/.claude/tools/aidlc-workspace-manifest.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
-import { FIXTURES_DIR, REPO_ROOT, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
+import { readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { AIDLC_SRC, FIXTURES_DIR, REPO_ROOT, seededStateFile, seedWorkspaceShell } from "../harness/fixtures.ts";
 import { cleanupTeamBuild, ENV, git, ORCH, run, tempDir, UNIT } from "../harness/team-build.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
+
+// What the update's commit takes reads the machine's installed release, so this file never reads a real one: the
+// runner gives each file its own machine root, and run any other way it gets one here.
+if (!process.env.AIDLC_INSTALL_ROOT) process.env.AIDLC_INSTALL_ROOT = mkdtempSync(join(tmpdir(), "aidlc-update-offer-machine-"));
+ENV.AIDLC_INSTALL_ROOT ??= process.env.AIDLC_INSTALL_ROOT;
 
 const DIRS = { claude: ".claude", codex: ".codex", cursor: ".cursor" } as const;
 type Harness = keyof typeof DIRS;
@@ -123,6 +131,29 @@ function refresh(dir: string, harness: Harness): (path: string) => boolean {
   return (path) => before.has(path);
 }
 
+// A machine that has this release installed natively, with its own harness.json where a refresh copies AI-DLC's
+// keys from; `body` runs with this process and its env pointed at it.
+function withInstalledRelease<T>(harness: Harness, body: (env: NodeJS.ProcessEnv) => T): T {
+  const machine = tempDir("machine");
+  const data = join(machine, "versions", AIDLC_VERSION, "runtime", harness, DIRS[harness], "tools", "data");
+  mkdirSync(data, { recursive: true });
+  cpSync(join(REPO_ROOT, "dist", harness, DIRS[harness], "tools", "data", "harness.json"), join(data, "harness.json"));
+  const before = process.env.AIDLC_INSTALL_ROOT;
+  process.env.AIDLC_INSTALL_ROOT = machine;
+  try {
+    return body({ ...ENV, AIDLC_INSTALL_ROOT: machine });
+  } finally {
+    if (before === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+    else process.env.AIDLC_INSTALL_ROOT = before;
+  }
+}
+
+// A change of the person's to a key of harness.json that a refresh takes from the release.
+function editHarnessIdentity(dir: string, harness: Harness): void {
+  const path = join(dir, DIRS[harness], "tools", "data", "harness.json");
+  writeFileSync(path, `${JSON.stringify({ ...JSON.parse(readFileSync(path, "utf-8")), productName: "Our own name" }, null, 2)}\n`);
+}
+
 describe("what the update's own commit takes", () => {
   test("every file the refresh wrote, the data files and a file it removed; nothing left", () => {
     const { dir } = projectBehind("claude");
@@ -184,6 +215,35 @@ describe("what the update's own commit takes", () => {
     const { commit, left } = ownFilesToCommit(dir, changedBefore);
     expect(left).toEqual([".claude/skills/aidlc/SKILL.md"]);
     expect(commit).toContain(".claude/tools/data/aidlc-stamp.json");
+  });
+
+  test("a harness.json changed by hand after the refresh in a key AI-DLC takes from the release is left; the rest still goes", () => {
+    const { dir } = projectBehind("claude");
+    const changedBefore = refresh(dir, "claude");
+    editHarnessIdentity(dir, "claude");
+    withInstalledRelease("claude", () => {
+      // The session start's test, the yes to its offer, opencode's ask, and a yes with no offer drafted.
+      for (const asked of [changedBefore, () => false, () => true, null]) {
+        const { commit, left } = ownFilesToCommit(dir, asked);
+        // The graph and the grid are rendered with harness.json's plugins, so they wait with it.
+        for (const path of [".claude/tools/data/harness.json", ".claude/tools/data/stage-graph.json", ".claude/tools/data/scope-grid.json"]) {
+          expect(left).toContain(path);
+          expect(commit).not.toContain(path);
+        }
+        expect(commit).toContain(".claude/skills/aidlc/SKILL.md");
+        expect(commit).toContain(".claude/tools/data/aidlc-manifest.json");
+      }
+    });
+  });
+
+  test("a harness.json as the release wrote it goes in, also asked with nothing known of before the refresh", () => {
+    const { dir } = projectBehind("claude");
+    refresh(dir, "claude");
+    withInstalledRelease("claude", () => {
+      const { commit, left } = ownFilesToCommit(dir, null);
+      expect(commit).toContain(".claude/tools/data/harness.json");
+      expect(left).toEqual([".claude/settings.json"]);
+    });
   });
 
   test("the person's own scope file rendered into the tables leaves the tables, the graph and the grid out", () => {
@@ -362,6 +422,22 @@ describe("unit commit-record --update", () => {
     expect(git(dir, ["status", "--porcelain"])).toBe("A  notes.txt");
     expect(existsSync(join(dir, ...draft.split("/")))).toBe(false);
     expect(git(remote, ["rev-parse", "main"])).toBe(pushed);
+  });
+
+  test("the yes to the offer leaves a harness.json changed by hand after the refresh and says so", () => {
+    const { dir } = projectBehind("claude");
+    refresh(dir, "claude");
+    drafted(dir);
+    editHarnessIdentity(dir, "claude");
+    withInstalledRelease("claude", (env) => {
+      const yes = run(UNIT, ["commit-record", "--update", "--commit-message-file", draft], dir, env);
+      expect(yes.status, yes.out).toBe(0);
+      expect(yes.json?.committed).toBe(true);
+      expect(String(yes.json?.notice)).toContain(".claude/tools/data/harness.json");
+      expect(shown(dir)).not.toContain(".claude/tools/data/harness.json");
+      expect(shown(dir)).toContain(".claude/skills/aidlc/SKILL.md");
+      expect(git(dir, ["status", "--porcelain", "--", ".claude/tools/data/harness.json"])).toBe("M .claude/tools/data/harness.json");
+    });
   });
 
   test("asked with no offer drafted for this release, the settings file config merges stays out", () => {
@@ -797,6 +873,24 @@ describe("on opencode, the engine's next step puts the update's question", () =>
     const dir = updatedWithWork();
     unlinkSync(join(dir, ...draft.split("/")));
     expect(JSON.stringify(step(dir))).not.toContain("AI-DLC updated its own files");
+  });
+
+  // The person's reply in the chat the step ran in is that question's on the record, so no question of the stage
+  // takes it: live on opencode their "yes please" was joined into their answer to the stage's questions.
+  test("the reply to the step's question is on record as that question's", () => {
+    const dir = updatedWithWork();
+    const chat = "01995000-7a11-7000-8000-0000000000c1";
+    expect(String(step(dir, { ...opencode, AIDLC_SESSION_OVERRIDE: chat, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" }).message))
+      .toContain("AI-DLC updated its own files");
+    const said = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: dir,
+      encoding: "utf-8",
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: chat, cwd: dir, prompt: "yes" }),
+      env: { ...opencode, AIDLC_UNATTENDED: "0", AIDLC_PROJECT_DIR: dir },
+    });
+    expect(said.status, said.stderr).toBe(0);
+    const turn = readAuditShardEvents(dir).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    expect(turn?.block ?? "").toContain("**Open Question**: update-commit");
   });
 });
 

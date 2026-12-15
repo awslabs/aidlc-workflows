@@ -72,6 +72,28 @@ describe("registeredRepoDoctorChecks", () => {
     expect(rows[0].fix).toContain("engine intent remove-repo web");
   });
 
+  // AI-DLC clones no repo from repos.json into a folder whose name starts with
+  // a dot, so the fix does not say to.
+  test("a registered repo repos.json puts in a folder whose name starts with a dot: the fix gives the path, never a clone there", () => {
+    const project = projectWithRepos(["web"]);
+    writeFileSync(join(project, "repos.json"), `${JSON.stringify({ repos: [{ name: "web", url: "git@example.test:acme/web.git", path: ".claude/web" }] })}\n`);
+    const rows = registeredRepoDoctorChecks(project);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).toContain('Registered repo "web" has no folder at .claude/web, where repos.json puts it');
+    expect(rows[0].fix).toStartWith("give its path in aidlc/repos.local.json; if this work no longer covers it, ");
+    expect(rows[0].fix).not.toContain("clone it there");
+  });
+
+  test("a registered repo repos.json names with a leading dot and no path: the fix gives the path, never a clone into the workspace", () => {
+    const project = projectWithRepos([".github"]);
+    writeFileSync(join(project, "repos.json"), `${JSON.stringify({ repos: [{ name: ".github", url: "git@example.test:acme/.github.git" }] })}\n`);
+    const rows = registeredRepoDoctorChecks(project);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).toContain('Registered repo ".github" has no folder in the workspace');
+    expect(rows[0].fix).toStartWith("give its path in aidlc/repos.local.json; if this work no longer covers it, ");
+    expect(rows[0].fix).not.toContain("clone");
+  });
+
   test("says nothing for a folder that is there without .git: Reverse Engineering reads that folder", () => {
     const project = projectWithRepos(["api"]);
     mkdirSync(join(project, "api"));

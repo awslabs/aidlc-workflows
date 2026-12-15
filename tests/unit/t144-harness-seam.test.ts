@@ -73,6 +73,7 @@ const LIB_SIBLINGS = [
   "aidlc-guard-switch.ts",
   "aidlc-guard-operation.ts",
   "aidlc-reply-reader.ts",
+  "aidlc-answer-mode.ts",
   "aidlc-stage-schema.ts",
   "aidlc-version.ts",
   "aidlc-workspace-manifest.ts",

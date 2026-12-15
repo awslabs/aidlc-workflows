@@ -2114,9 +2114,22 @@ export function renderFindingsContext(
   if (contexts.length === 0) return "_No review findings were recorded._";
   const reviewer = audience === "reviewer";
   const lines: string[] = reviewer ? [PRIOR_FINDINGS_AS_DATA, ""] : [];
-  for (const context of contexts) {
-    lines.push(`**Review artifact:** \`${context.artifact}\``);
-    lines.push("");
+  // At the gate the file a review is filed under (Code Generation's is its
+  // plan, not the code it read) heads only a review that lists findings: there
+  // it tells the tables apart and is the name the finding flags take. A review
+  // that found nothing asks nothing of the person, so it shows no table of its
+  // own; when none lists anything, one No findings table says so.
+  const listsFindings = (context: ReviewArtifactContext): boolean =>
+    context.findings.length > 0 || context.findingsText !== undefined;
+  const shown = audience !== "gate"
+    ? contexts
+    : contexts.some(listsFindings)
+      ? contexts.filter(listsFindings)
+      : contexts.slice(0, 1);
+  for (const context of shown) {
+    if (audience !== "gate" || listsFindings(context)) {
+      lines.push(`**Review artifact:** \`${context.artifact}\``, "");
+    }
     if (reviewer) {
       const open = context.findings.filter((finding) =>
         finding.status === "New" || finding.status === "Unresolved"
@@ -2803,36 +2816,34 @@ export function renderReviewBrief(
       );
     }
   }
-  // Approve says what it records: the open findings accepted, and those on
-  // work changed after its review as that change. At the stage's gate and at a
-  // team Unit's end-of-Unit gate the step that shows the gate says the line
-  // naming the ones it accepts (gateApproveAcceptsLine), so neither the option
-  // nor the brief says it again: an agent retelling the brief in its own words
-  // lost it. A Unit's Construction checkpoint (its command takes no finding
-  // flag) and a per-stage team Unit gate keep the option as it was.
+  // The gate's own question lists the choices, so the brief lists them too
+  // only where Approve records what no other line says: open findings when
+  // the step names none of them, and those on work changed after its review
+  // as that change. At the stage's gate and at a team Unit's end-of-Unit gate
+  // the step that shows the gate says the line naming the ones it accepts
+  // (gateApproveAcceptsLine), so the brief does not say it again: an agent
+  // retelling the brief in its own words lost it. A Unit's Construction
+  // checkpoint and a per-stage team Unit gate keep the list.
   const acceptsLine = gateApproveAcceptsLine(projectDir, stage, unit);
   const openChanged = shown.flatMap((context) =>
     context.findings.filter(findingIsOpen).map((finding) => context.changedAfterReview?.includes(finding.id) === true)
   );
   const accepted = openChanged.includes(false) && acceptsLine === null;
   const changed = openChanged.includes(true);
-  const approve = accepted && changed
-    ? "continue with the open findings accepted and the work as changed after review."
-    : accepted
-      ? "continue with the open findings accepted."
-      : changed
-        ? "continue with the work as changed after review."
-        : acceptsLine !== null
-          ? "continue."
-          : "continue; no findings are open.";
-  lines.push(
-    "",
-    renderFindingsContext(shown),
-    "",
-    "**Decision options:**",
-    `- **Approve** - ${approve}`,
-    "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
-  );
+  lines.push("", renderFindingsContext(shown));
+  if (accepted || changed) {
+    const approve = accepted && changed
+      ? "continue with the open findings accepted and the work as changed after review."
+      : accepted
+        ? "continue with the open findings accepted."
+        : "continue with the work as changed after review.";
+    lines.push(
+      "",
+      "**Decision options:**",
+      `- **Approve** - ${approve}`,
+      "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
+    );
+  }
   return lines.join("\n");
 }
 

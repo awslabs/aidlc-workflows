@@ -14,12 +14,13 @@ import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { loadStageGraph, repoDir, resolveIntentRepoSet, sourceKeyRegistryFiles, sourcePathKey } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { artifactFilename } from "../../dist/claude/.claude/tools/aidlc-artifact-vocabulary.ts";
 import {
   localRepoOverrideLines,
   parseWorkspaceManifest,
+  repoCloneable,
   repoNotThereLine,
   workspaceGitignoreEntries,
 } from "../../dist/claude/.claude/tools/aidlc-workspace-manifest.ts";
@@ -100,6 +101,20 @@ function bareWithCommit(root: string, name: string): string {
   mkdirSync(join(root, "hosts"), { recursive: true });
   git(root, ["clone", "-q", "--bare", seed, bare]);
   return bare;
+}
+
+// A folder as the lines a person reads say it: forward slashes on every platform.
+function shown(dir: string): string {
+  return dir.replaceAll("\\", "/");
+}
+
+// What a person reads for a repo the team's list puts inside a folder whose
+// name starts with a dot: the folder repoDir resolves, and the dot-folder.
+// A repo the list names with no path is not put there by a path.
+function dotFolderLine(ws: string, name: string, folder: string, byPath = true): string {
+  return `${name} is not at ${shown(repoDir(ws, name))}${byPath ? ", where repos.json puts it," : ","} and AI-DLC does not clone it there: ` +
+    `${folder} starts with a dot, and folders like that are where tools keep their own settings. ` +
+    "To have your copy there, or anywhere else, give its path in aidlc/repos.local.json.";
 }
 
 function sync(ws: string, args: string[] = []): { status: number; out: string } {
@@ -197,6 +212,17 @@ describe("repoDir is the one resolver", () => {
     expect(repoNotThereLine(ws, "ghost")).toBe(
       "ghost is not at ghost in this workspace. Clone it there, or list it in repos.json with its path.",
     );
+  });
+
+  test("a repo repos.json puts in a folder whose name starts with a dot is said with why and the way to your own copy, and no clone is offered", () => {
+    const { ws } = layout();
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({ repos: [{ name: "tools", url: "/nowhere/tools.git", path: ".claude/tools" }] }));
+    expect(repoNotThereLine(ws, "tools")).toBe(dotFolderLine(ws, "tools", ".claude"));
+    expect(repoCloneable(ws, "tools")).toBe(false);
+    // Your own repos.local.json may put it there.
+    mkdirSync(join(ws, "aidlc"), { recursive: true });
+    writeFileSync(join(ws, "aidlc", "repos.local.json"), JSON.stringify({ repos: [{ name: "tools", path: ".claude/tools" }] }));
+    expect(repoCloneable(ws, "tools")).toBe(true);
   });
 });
 
@@ -335,6 +361,8 @@ describe("workspace-sync clones to the path, by path", () => {
     expect(result.status, result.out).toBe(0);
     expect(existsSync(join(root, "work", "billing", ".git"))).toBe(true);
     expect(existsSync(join(ws, "billing"))).toBe(false);
+    expect(result.out).toContain(`cloning billing from ${bare} into ${shown(join(root, "work", "billing"))} ...`);
+    expect(result.out).toContain(`cloned billing into ${shown(join(root, "work", "billing"))}`);
     const ignore = readFileSync(join(ws, ".gitignore"), "utf-8");
     expect(ignore).not.toContain("/billing/");
     const workspaceFile = JSON.parse(readFileSync(join(ws, "aidlc.code-workspace"), "utf-8"));
@@ -351,6 +379,136 @@ describe("workspace-sync clones to the path, by path", () => {
     expect(result.status, result.out).toBe(0);
     expect(existsSync(join(root, "src", "billing", ".git"))).toBe(true);
     expect(existsSync(join(root, "work", "billing"))).toBe(false);
+  });
+
+  test("a repos.json path into a folder whose name starts with a dot is not cloned, in the workspace or outside it, and one line says why", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "tools");
+    mkdirSync(join(root, "home", ".kiro"), { recursive: true });
+    const keys = join(root, "home", ".kiro", "keys");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({
+      repos: [
+        { name: "tools", url: bare, path: ".claude/tools" },
+        { name: "notes", url: bare, path: relative(ws, join(root, "home", ".config", "notes")) },
+        { name: "keys", url: bare, path: keys },
+        { name: "web", url: bare },
+      ],
+    }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(existsSync(join(ws, ".claude"))).toBe(false);
+    expect(existsSync(join(root, "home", ".config"))).toBe(false);
+    expect(existsSync(keys)).toBe(false);
+    expect(result.out).toContain(dotFolderLine(ws, "tools", ".claude"));
+    expect(result.out).toContain(dotFolderLine(ws, "notes", ".config"));
+    expect(result.out).toContain(dotFolderLine(ws, "keys", ".kiro"));
+    // The rest of the list still syncs.
+    expect(existsSync(join(ws, "web", ".git"))).toBe(true);
+  });
+
+  test("a repo named with a leading dot and no path is not cloned into the workspace", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "vscode");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({ repos: [{ name: ".vscode", url: bare }] }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(existsSync(join(ws, ".vscode"))).toBe(false);
+    expect(result.out).toContain(dotFolderLine(ws, ".vscode", ".vscode", false));
+  });
+
+  test("a folder that is no checkout at such a place is said the same way, left as it is, and the rest of the list still syncs", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "keys");
+    const home = join(root, "home");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(join(home, ".ssh", "config"), "Host example\n");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({
+      repos: [{ name: "keys", url: bare, path: relative(ws, join(home, ".ssh")) }, { name: "web", url: bare }],
+    }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(dotFolderLine(ws, "keys", ".ssh"));
+    expect(result.out).not.toContain("Remove or fix");
+    expect(readdirSync(join(home, ".ssh"))).toEqual(["config"]);
+    expect(readFileSync(join(home, ".ssh", "config"), "utf-8")).toBe("Host example\n");
+    expect(existsSync(join(ws, "web", ".git"))).toBe(true);
+  });
+
+  // The folder holds the project's own files (here standing for the tools a
+  // harness folder carries): the generated files leave the repo out, so the
+  // managed .gitignore block never hides them.
+  test("a repo left out where a folder that is no checkout holds its place is not written into the .gitignore block or aidlc.code-workspace", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "tools");
+    mkdirSync(join(ws, ".claude", "tools"), { recursive: true });
+    writeFileSync(join(ws, ".claude", "tools", "aidlc-x.ts"), "export const x = 1;\n");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({
+      repos: [{ name: "tools", url: bare, path: ".claude/tools" }, { name: "web", url: bare }],
+    }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(dotFolderLine(ws, "tools", ".claude"));
+    expect(existsSync(join(ws, "web", ".git"))).toBe(true);
+    expect(readdirSync(join(ws, ".claude", "tools"))).toEqual(["aidlc-x.ts"]);
+    const ignore = readFileSync(join(ws, ".gitignore"), "utf-8");
+    expect(ignore).toContain("/web/");
+    expect(ignore).not.toContain("/.claude/tools/");
+    const workspaceFile = JSON.parse(readFileSync(join(ws, "aidlc.code-workspace"), "utf-8"));
+    expect(workspaceFile.folders).toEqual([{ path: "." }, { path: "web" }]);
+  });
+
+  test("your own repos.local.json may put your copy in a folder whose name starts with a dot, and it is cloned there", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "billing");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({ repos: [{ name: "billing", url: bare, path: "../billing" }] }));
+    mkdirSync(join(ws, "aidlc"), { recursive: true });
+    const mine = join(root, "home", ".mine", "billing");
+    writeFileSync(join(ws, "aidlc", "repos.local.json"), JSON.stringify({ repos: [{ name: "billing", path: mine }] }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(0);
+    expect(existsSync(join(mine, ".git"))).toBe(true);
+    expect(result.out).toContain(`cloned billing into ${shown(mine)}`);
+  });
+
+  // A workspace can itself sit in a folder whose name starts with a dot, such
+  // as a worktree a tool keeps in its own folder: the folders inside it and
+  // its siblings are the person's; a path that climbs out of its own folder
+  // into the dot-folder is not.
+  test("a workspace in a folder whose name starts with a dot clones what its list puts inside it and beside it, and nothing that climbs into the dot-folder", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "aidlc-t-repos-")));
+    dirs.push(root);
+    const ws = join(root, ".tool", "worktrees", "checkout");
+    mkdirSync(ws, { recursive: true });
+    const bare = bareWithCommit(root, "billing");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({
+      repos: [
+        { name: "billing", url: bare, path: "src/billing" },
+        { name: "web", url: bare },
+        { name: "api", url: bare, path: "../api" },
+        { name: "x", url: bare, path: "../../skills/x" },
+      ],
+    }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(existsSync(join(ws, "src", "billing", ".git"))).toBe(true);
+    expect(existsSync(join(ws, "web", ".git"))).toBe(true);
+    expect(existsSync(join(root, ".tool", "worktrees", "api", ".git"))).toBe(true);
+    expect(existsSync(join(root, ".tool", "skills"))).toBe(false);
+    expect(result.out).toContain(dotFolderLine(ws, "x", ".tool"));
+  });
+
+  test("a repos.json path at a place this computer does not have is not cloned, and no folder is made for it", () => {
+    const { root, ws } = layout();
+    const bare = bareWithCommit(root, "billing");
+    const place = join(root, "gone", "src", "billing");
+    writeFileSync(join(ws, "repos.json"), JSON.stringify({ repos: [{ name: "billing", url: bare, path: place }] }));
+    const result = sync(ws);
+    expect(result.status, result.out).toBe(2);
+    expect(existsSync(join(root, "gone"))).toBe(false);
+    expect(result.out).toContain(
+      `repos.json puts billing at ${shown(place)}, which is not a place on this computer. Tell me where you keep it here, or where to clone it. ` +
+        "Or give its path on this computer in aidlc/repos.local.json.",
+    );
   });
 
   test("a blank url is not cloned, and one line names how to add a url", () => {

@@ -115,8 +115,15 @@ jobs:
             -f ref=main -f "inputs[ref]=$SOURCE_SHA" --jq '.workflow_run_id')"
           [[ "$run_id" =~ ^[1-9][0-9]*$ ]]
           echo "run_id=$run_id" >>"$GITHUB_OUTPUT"
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 60 --exit-status || true
-          result="$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion --jq '.conclusion')"
+          # A new run can answer 404 at first and the watch can end on an API error
+          # while the run goes on, so the result is read only from a completed run.
+          while :; do
+            gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 60 --exit-status || true
+            result="$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json status,conclusion \
+              --jq 'select(.status == "completed") | .conclusion')" || result=
+            [ -z "$result" ] || break
+            sleep 60
+          done
           if [ "$result" = success ]; then
             echo 'result=success' >>"$GITHUB_OUTPUT"
           else

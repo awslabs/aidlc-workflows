@@ -270,11 +270,13 @@ function registeredCommands(value: unknown): string[] {
 }
 
 describe("t-copy-launch-project-config: a copy install's own launches keep the project's bunfig.toml and .env out", () => {
-  test("every copy tree holds the empty config file, and no native tree does", () => {
+  // A native tree's own launches are `aidlc`; its copy is for the plugin scripts the aidlc binary starts as Bun.
+  test("every tree holds the empty config file, the native ones too", () => {
     for (const [harness, dir] of COPY_TREES) {
-      const file = join(REPO_ROOT, "dist", harness, dir, "tools", COPY_LAUNCH_CONFIG);
-      expect(existsSync(file) ? readFileSync(file, "utf-8") : null, harness).toBe(CONFIG_LINE);
-      expect(existsSync(join(REPO_ROOT, "dist-release", harness, dir, "tools", COPY_LAUNCH_CONFIG)), harness).toBe(false);
+      for (const tree of ["dist", "dist-release"]) {
+        const file = join(REPO_ROOT, tree, harness, dir, "tools", COPY_LAUNCH_CONFIG);
+        expect(existsSync(file) ? readFileSync(file, "utf-8") : null, `${tree} ${harness}`).toBe(CONFIG_LINE);
+      }
     }
   });
 

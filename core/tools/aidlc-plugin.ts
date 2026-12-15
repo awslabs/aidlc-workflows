@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -19,6 +19,7 @@ import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabular
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
+import { personsCheckout, repositoryWorktrees } from "./aidlc-git.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -72,6 +73,7 @@ import { HARNESS_PRODUCT_NAMES, isModelHarness } from "./aidlc-model-policy.ts";
 import {
   executePlan,
   TransactionBusyError,
+  TransactionTargetChangedError,
   withTransactionFix,
   transactionState,
   writeOperation,
@@ -1276,33 +1278,51 @@ function firstLinkInside(
   return null;
 }
 
+// `own` keeps the check, at the folder's top, to the entries that are AI-DLC's.
+function refuseLinkedFolder(projectDir: string, folder: string, own?: (name: string) => boolean): void {
+  refuseLinkOnTheWay(projectDir, folder);
+  const inside = firstLinkInside(folder, own);
+  if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
+}
+
 // A staged run reads AI-DLC's own folders and writes them back. A link on the
 // way to one, or anywhere inside one, would take what it reads or writes
 // outside this project, so the command stops before anything changes.
 function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
   const location = { mutable: true, projectDir, harnessDir };
-  const refuse = (folder: string, own?: (name: string) => boolean): void => {
-    refuseLinkOnTheWay(projectDir, folder);
-    const inside = firstLinkInside(folder, own);
-    if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
-  };
   for (const name of ["tools", "aidlc-common", "scopes", "sensors"]) {
-    refuse(resolveHarnessPath([name], location));
+    refuseLinkedFolder(projectDir, resolveHarnessPath([name], location));
   }
-  refuse(join(projectDir, "aidlc"));
+  refuseLinkedFolder(projectDir, join(projectDir, "aidlc"));
   // A person keeps their own agents and skills beside AI-DLC's.
   const aidlcNamed = (name: string): boolean => name.startsWith("aidlc");
-  refuse(resolveHarnessPath(["agents"], location), aidlcNamed);
-  refuse(resolveSkillsPath([], location), aidlcNamed);
+  refuseLinkedFolder(projectDir, resolveHarnessPath(["agents"], location), aidlcNamed);
+  refuseLinkedFolder(projectDir, resolveSkillsPath([], location), aidlcNamed);
 }
+
+type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
 
 export function copyProjectSurfaces(
   projectDir: string,
   stagedProject: string,
   harnessDir: string,
-): void {
+): SurfaceSnapshot {
   refuseLinkedOwnFolders(projectDir, harnessDir);
   mkdirSync(stagedProject, { recursive: true });
+  // A git worktree of the repository the project is in (a Claude Code
+  // worktree, say) holds nothing a sync composes, so it stays out of the copy,
+  // and so out of the plan, however large it is, whatever an install record
+  // names (one an earlier release wrote on a copied tree can name the files of
+  // one already there). Every other checkout is copied, and all of aidlc/, whose
+  // spaces a sync merges rules into. The repository is found from the project
+  // folder up, so a project in a subfolder of its repository tells its
+  // worktrees apart too.
+  const worktree = repositoryWorktrees(projectDir);
+  const aidlcHas = (path: string): boolean => {
+    const rel = relative(projectDir, path).split(sep).join("/");
+    if (rel === "aidlc" || rel.startsWith("aidlc/")) return true;
+    return !worktree(path);
+  };
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
     const source = join(projectDir, entry);
     // No link reaches the staged copy, so nothing a staged step writes can
@@ -1311,10 +1331,17 @@ export function copyProjectSurfaces(
     if (existsSync(source)) {
       cpSync(source, join(stagedProject, entry), {
         recursive: true,
-        filter: (path) => !lstatSync(path).isSymbolicLink(),
+        filter: (path) => !lstatSync(path).isSymbolicLink() && !personsCheckout(path, aidlcHas),
       });
     }
   }
+  // Compare composition with the exact copy it started from. Another session
+  // can change the live project even while those files are being copied.
+  const before: SurfaceSnapshot = new Map();
+  for (const [path, file] of allSurfaceFiles(stagedProject, harnessDir)) {
+    before.set(path, { hash: transactionState(file), mode: lstatSync(file).mode & 0o777 });
+  }
+  return before;
 }
 
 function composeEnvironment(
@@ -2372,14 +2399,17 @@ export function refreshRulesCopy(projectDir: string): void {
 }
 
 // The same merge for a plugin known only by its root (the utility's
-// plugin-sync front, which composes in the live project): its key is the
-// name in its own manifest.
+// plugin-sync front, which composes in the live project, and the rules
+// command a compose hook runs without sync): its key is the name in its own
+// manifest. Both write into the project itself, not a staged copy, so a link
+// in aidlc/ stops them first, as it stops sync, whatever there is to merge.
 export function mergePluginRulesFromRoot(
   projectDir: string,
   harnessDir: string,
   root: string,
   enabled?: (key: string) => boolean,
 ): string[] {
+  refuseLinkedFolder(projectDir, join(projectDir, "aidlc"));
   let key: unknown;
   try {
     key = (readJson(join(root, ".aidlc-plugin", "plugin.json")) as { name?: unknown }).name;
@@ -2839,28 +2869,25 @@ export function projectDiffPlan(
   projectDir: string,
   stagedProject: string,
   harnessDir: string,
+  before: SurfaceSnapshot,
 ): TransactionPlan {
-  const before = allSurfaceFiles(projectDir, harnessDir);
   const after = allSurfaceFiles(stagedProject, harnessDir);
   const operations: TransactionOperation[] = [];
   const paths = [...new Set([...before.keys(), ...after.keys()])].sort();
   for (const path of paths) {
-    const current = before.get(path);
+    const original = before.get(path);
     const staged = after.get(path);
     if (!staged) {
-      if (current) operations.push({ kind: "remove", path, expected: transactionState(current) });
+      if (original) operations.push({ kind: "remove", path, expected: original.hash, expectedMode: original.mode });
       continue;
     }
-    const stagedBytes = readFileSync(staged);
-    if (current && readFileSync(current).equals(stagedBytes) &&
-      (lstatSync(current).mode & 0o777) === (lstatSync(staged).mode & 0o777)) continue;
+    const mode = lstatSync(staged).mode & 0o777;
+    if (original?.mode === mode && original.hash === transactionState(staged)) continue;
     refuseLinkOnTheWay(projectDir, join(projectDir, ...path.split("/")));
-    operations.push(writeOperation(
-      path,
-      stagedBytes,
-      current ? transactionState(current) : "absent",
-      lstatSync(staged).mode & 0o777,
-    ));
+    operations.push({
+      ...writeOperation(path, readFileSync(staged), original?.hash ?? "absent", mode),
+      expectedMode: original?.mode,
+    });
   }
   return { schemaVersion: 1, root: projectDir, operations };
 }
@@ -3053,8 +3080,35 @@ export function noPluginListLine(projectDir: string, harnessDir: string): string
     `Run this once for each plugin, with the folder that plugin is in: ${commands.join(", ")}.`;
 }
 
-// That line, thrown: the command prints it with nothing before it.
-class NoPluginListError extends Error {}
+// The line for a sync that met a file changed while it ran, again after it
+// started once more. The command does what was asked: the person's own options
+// go with it, each plugin's rules level on the command that composes that
+// plugin and a level for a plugin not in this run on the first.
+function changedWhileSyncingLine(
+  path: string,
+  plugins: readonly InstalledPlugin[],
+  harnessName: string,
+  levels: ReadonlyMap<string, RulesLevel>,
+  pruneOptions: string,
+): string {
+  const keysByCommand = new Map<string, string[]>();
+  for (const plugin of plugins) {
+    const command = syncCommand(harnessName, plugin.key, plugin.root);
+    keysByCommand.set(command, [...(keysByCommand.get(command) ?? []), plugin.key]);
+  }
+  if (keysByCommand.size === 0) keysByCommand.set(syncCommand(harnessName, "plugin", null), []);
+  const inRun = new Set(plugins.map((plugin) => plugin.key));
+  const commands = [...keysByCommand].map(([command, keys], index) => {
+    const own = [...levels].filter(([key]) => keys.includes(key) || (index === 0 && !inRun.has(key)));
+    const rulesLevel = own.length > 0 ? ` --rules-level ${own.map(([key, level]) => `${key}=${level}`).join(",")}` : "";
+    return `\`${command}${pruneOptions}${rulesLevel}\``;
+  });
+  return `The file ${path} changed while AI-DLC was updating your plugins, so AI-DLC stopped rather than overwrite it, ` +
+    `and nothing was updated. Run ${commands.join(", then ")} in your terminal to update them.`;
+}
+
+// A line for the person, thrown: the command prints it with nothing before it.
+class PlainLineError extends Error {}
 
 // When a plugin composes next, for every line that says so. Kiro CLI and
 // opencode run no compose hook (opencode reads no hooks.json), so there it is
@@ -3250,11 +3304,11 @@ export function layerOrder(
 }
 
 // A session start runs every installed plugin's sync hook at the same time.
-// Each sync copies the project, composes on the copy, then diffs the copy
-// against the live project; a sync that commits in between makes the next
-// diff undo its work (a lost update) or fail with "source changed after
-// planning". One lock per project, held from the copy to the commit, keeps a
-// sync from planning against a project another sync is about to change.
+// Each sync copies the project, composes on the copy, and writes only what
+// composing changed there, each file checked against what the copy saw; a sync
+// that commits in between would make the next one meet changed files and start
+// again. One lock per project, held from the copy to the commit, keeps a sync
+// from planning against a project another sync is about to change.
 // The name sets this lock apart from the workspace and intent locks. It is
 // passed as both intent and space so the lock never reads the active space.
 const SYNC_LOCK_NAME = "plugin-sync";
@@ -3262,6 +3316,74 @@ const SYNC_LOCK_NAME = "plugin-sync";
 // The audit lock is per process and not re-entrant, so syncs started from one
 // process wait for each other here before they contend for it across processes.
 const SYNC_QUEUE = new Map<string, Promise<unknown>>();
+
+// The staging folders this process made. Bun runs a signal listener only when
+// the event loop turns, never inside cpSync or spawnSync, so a sync turns it at
+// a stop point after each step: a stop sent during a step removes the folders
+// there and ends the process by that signal; one that lands in the commit lets
+// the commit finish first. A kill nothing catches leaves them in the temp
+// folder. On Windows no stop is held: none there is proved to reach a
+// listener, so a stop ends the sync as it always has.
+const OWN_STAGING = new Set<string>();
+const STAGING_STOPS: NodeJS.Signals[] = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+let stagingStopsHeld = false;
+
+// The stop always ends the process, even when a folder cannot be removed: a
+// sync that went on over a half-removed copy would plan its missing files as
+// removals from the project.
+function stopWithStaging(signal: NodeJS.Signals): void {
+  try {
+    for (const folder of OWN_STAGING) {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // One that cannot be removed stays in the temp folder.
+      }
+    }
+  } finally {
+    holdStagingStops(false);
+    try {
+      process.kill(process.pid, signal);
+    } finally {
+      // Reached only when another listener keeps the process alive, or when
+      // the signal cannot be sent.
+      process.exit(128 + (osConstants.signals[signal] ?? 0));
+    }
+  }
+}
+
+function holdStagingStops(hold: boolean): void {
+  if (hold === stagingStopsHeld) return;
+  stagingStopsHeld = hold;
+  for (const stop of STAGING_STOPS) {
+    if (hold) process.on(stop, stopWithStaging);
+    else process.off(stop, stopWithStaging);
+  }
+}
+
+function makeStagingFolder(prefix: string): string {
+  const folder = mkdtempSync(join(tmpdir(), prefix));
+  OWN_STAGING.add(folder);
+  holdStagingStops(true);
+  return folder;
+}
+
+const stagingStopPoint = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
+
+async function removeStagingFolder(folder: string): Promise<void> {
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } finally {
+    // The last stop point: a stop that came during the last step ends the sync
+    // here, by its signal, before the failure it caused is printed.
+    try {
+      await stagingStopPoint();
+    } finally {
+      OWN_STAGING.delete(folder);
+      if (OWN_STAGING.size === 0) holdStagingStops(false);
+    }
+  }
+}
 
 export function syncPlugins(
   projectDir: string,
@@ -3300,6 +3422,7 @@ async function syncPluginsLocked(
   argv: string[],
   harnessDir: string,
   lockRetry = 0,
+  startedAgain = false,
 ): Promise<{
   synced: string[];
   pruned: string[];
@@ -3361,7 +3484,7 @@ async function syncPluginsLocked(
           synced: [], pruned: [], operations: 0, held: [], newlyHeld: [], paused: [], superseded: [], skippedCommands: [], rules: [],
           nothingToSync: true,
         };
-      if (line !== null) throw new NoPluginListError(line);
+      if (line !== null) throw new PlainLineError(line);
       throw new Error("host inventory unavailable; run sync through an installed plugin's host hook");
     }
     // An old aidlc-<name> copy's own hook leaves the composing to the rebuilt
@@ -3477,12 +3600,13 @@ async function syncPluginsLocked(
       rules: [],
     };
   }
-  const stagingRoot = mkdtempSync(join(tmpdir(), "aidlc-plugin-sync-"));
+  const stagingRoot = makeStagingFolder("aidlc-plugin-sync-");
   const stagedProject = join(stagingRoot, "project");
   try {
-    copyProjectSurfaces(projectDir, stagedProject, harnessDir);
+    const before = copyProjectSurfaces(projectDir, stagedProject, harnessDir);
     const priorOwnedPaths = new Map<string, Set<string>>();
     for (const plugin of plugins) {
+      await stagingStopPoint();
       priorOwnedPaths.set(
         plugin.key,
         replaceOwnedPluginPrimitives(
@@ -3541,7 +3665,8 @@ async function syncPluginsLocked(
     }
     const skippedCommands = recordSkippedCommands(plugins, stagedData, evidence);
     if (pruned.length > 0) regenerateAfterPrune(stagedProject, harnessDir);
-    const plan = projectDiffPlan(projectDir, stagedProject, harnessDir);
+    const plan = projectDiffPlan(projectDir, stagedProject, harnessDir, before);
+    await stagingStopPoint();
     const failAfter = Number(process.env.AIDLC_PLUGIN_SYNC_FAIL_AFTER ?? "0");
     try {
       executePlan(plan, {
@@ -3560,7 +3685,13 @@ async function syncPluginsLocked(
         ) {
           await Bun.sleep(50);
         }
-        return syncPluginsLocked(projectDir, argv, harnessDir, lockRetry + 1);
+        return syncPluginsLocked(projectDir, argv, harnessDir, lockRetry + 1, startedAgain);
+      }
+      // A file this sync writes changed after the copy: compose once more from a
+      // copy of the project as it is now. That run's own check before the copy
+      // also sees whether an asked rules level is in place; the one below does not.
+      if (error instanceof TransactionTargetChangedError && !startedAgain) {
+        return syncPluginsLocked(projectDir, argv, harnessDir, lockRetry, true);
       }
       const refreshedEvidence = projectEvidence(projectDir, harnessDir);
       if (
@@ -3580,6 +3711,15 @@ async function syncPluginsLocked(
           skippedCommands: [],
           rules: [],
         };
+      }
+      if (error instanceof TransactionTargetChangedError) {
+        throw new PlainLineError(changedWhileSyncingLine(
+          error.path,
+          plugins,
+          harnessName,
+          requestedLevels,
+          prune ? ` --prune-missing${argv.includes("--yes") ? " --yes" : ""}` : "",
+        ));
       }
       throw error;
     }
@@ -3611,7 +3751,7 @@ async function syncPluginsLocked(
       rules,
     };
   } finally {
-    rmSync(stagingRoot, { recursive: true, force: true });
+    await removeStagingFolder(stagingRoot);
   }
 }
 
@@ -3689,7 +3829,7 @@ export async function main(argv: string[]): Promise<void> {
     const message = withTransactionFix(error, errorMessage(error));
     const code = error instanceof PluginUsageError ? 2 : 1;
     if (flags.json === "true") process.stdout.write(jsonEnvelope(code, message, null));
-    else process.stderr.write(error instanceof NoPluginListError ? `${message}\n` : `aidlc engine plugin: ${message}\n`);
+    else process.stderr.write(error instanceof PlainLineError ? `${message}\n` : `aidlc engine plugin: ${message}\n`);
     process.exitCode = code;
   }
 }

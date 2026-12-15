@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { broughtFilesLine } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
 import { quoteCommandArgument } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { planTakeWords } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
@@ -54,6 +55,30 @@ describe("a Windows path with an apostrophe reads alike in both shells an agent 
     // What would expand inside double quotes keeps it too, backslashes or not.
     expect(quoteCommandArgument("C:\\O'B\\$x", "windows")).toBe("'C:\\O''B\\$x'");
     expect(quoteCommandArgument("C:\\O'B\\`x", "windows")).toBe("'C:\\O''B\\`x'");
+  });
+});
+
+// The take command is run by the agent through its harness, where a bare "@"
+// does not pass every shell (AI-DLC's opencode plugin refuses it under
+// PowerShell and cmd.exe), so the address is always quoted, in the form this
+// computer's shell reads.
+describe("a plan's address in the take command reads back whole in the shells an agent runs", () => {
+  const addresses = ["/srv/team share/plans.git", "git@example.com:shop/plans.git", "C:\\Users\\O'Brien\\plans.git", "C:\\Users\\O\u2019Brien\\plans.git"];
+  const fromWord = (address: string): string => planTakeWords("3f9c2a1b", address).replace(/^--plan 3f9c2a1b --from /, "");
+
+  test("never bare; on Windows the form PowerShell and Git Bash both read, elsewhere the POSIX form", () => {
+    const windows = process.platform === "win32";
+    expect(fromWord("git@example.com:shop/plans.git")).toBe("'git@example.com:shop/plans.git'");
+    expect(fromWord("C:\\Users\\O'Brien\\plans.git")).toBe(windows ? `"C:\\Users\\O'Brien\\plans.git"` : `'C:\\Users\\O'"'"'Brien\\plans.git'`);
+    expect(fromWord("C:\\Users\\O\u2019Brien\\plans.git")).toBe(windows ? `"C:\\Users\\O\u2019Brien\\plans.git"` : "'C:\\Users\\O\u2019Brien\\plans.git'");
+  });
+
+  test.skipIf(!HAS_BASH)("bash reads each address back whole", () => {
+    for (const address of addresses) expect(bashReads(fromWord(address)), address).toBe(address);
+  });
+
+  test.skipIf(process.platform !== "win32")("PowerShell reads each address back whole", () => {
+    for (const address of addresses) expect(powershellReads(fromWord(address)), address).toBe(address);
   });
 });
 

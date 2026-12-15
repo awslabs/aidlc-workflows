@@ -54,7 +54,9 @@ import { LAUNCHER_GLOBAL_FLAGS } from "./aidlc-command.ts";
 import { routePolicyFor } from "./aidlc.ts";
 import {
   displayRepoPath,
+  noCloneAtSharedPlace,
   parseWorkspaceManifest,
+  placeOfAnotherComputer,
   readWorkspaceRepos,
   REPOS_LOCAL_PLACE,
   reposManifestPath,
@@ -126,11 +128,14 @@ interface RemoteObjectProof {
   candidates: RemoteObjectCandidate[];
 }
 
-function git(dir: string, args: string[], input?: string): GitResult {
+function git(dir: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): GitResult {
   const result = spawnSync("git", args, {
     cwd: dir,
+    // Orphan checks enumerate the whole index before and after the move to recovery.
+    maxBuffer: 512 * 1024 * 1024,
     encoding: "utf-8",
     ...(input === undefined ? {} : { input }),
+    ...(env === undefined ? {} : { env }),
   });
   return {
     status: result.status,
@@ -188,6 +193,33 @@ export function workspaceCloneUrl(repo: WorkspaceRepoEntry): string | null {
 // transcript; git still gets the address as written.
 export function maskUserinfo(text: string): string {
   return text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#]*@/g, "$1***@");
+}
+
+// One more command-scope git setting, after the ones `env` holds (git reads
+// GIT_CONFIG_COUNT and its numbered KEY and VALUE pairs), so it never takes
+// the place of the person's own.
+export function gitConfigAfter(env: NodeJS.ProcessEnv, key: string, value: string): NodeJS.ProcessEnv {
+  const configured = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+  const index = Number.isSafeInteger(configured) && configured > 0 ? configured : 0;
+  return { GIT_CONFIG_COUNT: String(index + 1), [`GIT_CONFIG_KEY_${index}`]: key, [`GIT_CONFIG_VALUE_${index}`]: value };
+}
+
+// git's ext transport runs the command an address names: in this env git
+// never uses it, whatever the person's git setup allows. GIT_ALLOW_PROTOCOL
+// outranks every protocol setting, so ext leaves that list too; a list of only
+// ext stays set, and empty, so it still refuses what it refused.
+export function withoutExtTransport(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const allowed = env.GIT_ALLOW_PROTOCOL;
+  return {
+    ...env,
+    ...gitConfigAfter(env, "protocol.ext.allow", "never"),
+    ...(allowed === undefined ? {} : { GIT_ALLOW_PROTOCOL: allowed.split(":").filter((name) => name !== "ext").join(":") }),
+  };
+}
+
+// An address git's ext transport would take.
+export function isExtAddress(address: string): boolean {
+  return /^ext::/i.test(address);
 }
 
 function unique(values: string[]): string[] {
@@ -890,6 +922,15 @@ function preflight(
     // The person's own path, url and branch (repos.local.json) win for their disk.
     const repo = resolved.get(declared.name) ?? declared;
     const dir = repoDir(root, repo.name);
+    // Said before its url is asked about, and the rest of the list syncs.
+    if (leftAsItIs(root, repo.name)) {
+      // The sync runs in a terminal, where nobody hears "tell me": the way that needs no one comes after it.
+      notCloned.push(
+        repoNotThereLine(root, repo.name) +
+          (placeOfAnotherComputer(root, repo.name) ? ` Or give its path on this computer in ${REPOS_LOCAL_PLACE}.` : ""),
+      );
+      continue;
+    }
     if (!repoIsWorkspace(root, repo.name) && (!pathEntryExists(dir) || isEmptyDirectory(dir))) {
       if (cloneUrl(repo) === null) {
         notCloned.push(
@@ -963,6 +1004,31 @@ function preflight(
     return null;
   }
   return { toClone, toKeep, toRemove, branchWarnings, notCloned };
+}
+
+// A repo the shared list puts at a place where AI-DLC makes no clone, with no
+// checkout there: the sync says it and leaves it as it is. A checkout already
+// there is used.
+function leftAsItIs(root: string, name: string): boolean {
+  return !repoIsWorkspace(root, name) && noCloneAtSharedPlace(root, name) && !existsSync(join(repoDir(root, name), ".git"));
+}
+
+// The list the managed .gitignore block and aidlc.code-workspace are written
+// from, by the sync and by add-repo alike: repos.json less each repo left as it
+// is where something that is no checkout already holds its place, so the block
+// never hides what is in that folder. A place with nothing there keeps its
+// entry, as a repo with no url does, and so does one this computer cannot look
+// at (a parent that is a file, or a folder it may not enter): the block stays
+// the reading of repos.json except where it would hide a folder.
+export function generatedList(root: string, manifest: WorkspaceManifest): WorkspaceManifest {
+  const held = (dir: string): boolean => {
+    try {
+      return pathEntryExists(dir) && !isEmptyDirectory(dir);
+    } catch {
+      return false;
+    }
+  };
+  return { ...manifest, repos: manifest.repos.filter((repo) => !(leftAsItIs(root, repo.name) && held(repoDir(root, repo.name)))) };
 }
 
 // Windows refuses to rename a folder while another program has a file in it
@@ -1042,24 +1108,25 @@ export class CloneFailure extends SyncFailure {
   }
 }
 
+// Each clone into its staging folder, said with the folder it is installed in.
 function cloneIntoStage(
   root: string,
-  stagePaths: ReadonlyMap<string, string>,
+  staged: StagedClones,
   repos: WorkspaceRepoEntry[],
   log: (line: string) => void,
 ): void {
   for (const repo of repos) {
-    const destination = stagePaths.get(repo.name) ?? "";
+    const destination = staged.stagePaths.get(repo.name) ?? "";
     const url = cloneUrl(repo) ?? "";
     log(
-      `  staging clone ${repo.name} from ${maskUserinfo(url)}` +
+      `  cloning ${repo.name} from ${maskUserinfo(url)}` +
         (repo.branch ? ` (branch ${repo.branch})` : "") +
-        " ...",
+        ` into ${displayRepoPath(cloneDestination(root, staged, repo.name))} ...`,
     );
     const args = ["clone"];
     if (repo.branch) args.push("--branch", repo.branch);
     args.push("--", url, destination);
-    const result = git(root, args);
+    const result = git(root, args, undefined, withoutExtTransport(process.env));
     if (result.status !== 0) {
       const reason = maskUserinfo(
         result.stderr.split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("Cloning into ")).join(" ").trim(),
@@ -1202,7 +1269,7 @@ function stagePlan(
         staged.stagePaths.set(repo.name, join(stage, repo.name));
       }
     }
-    cloneIntoStage(root, staged.stagePaths, repos, log);
+    cloneIntoStage(root, staged, repos, log);
     return staged;
   } catch (err) {
     removeTransaction(staged);
@@ -1228,7 +1295,7 @@ function applyPlan(
 ): void {
   const before = snapshotOutputs(root);
   const staged = stagePlan(root, plan.toClone, console.log);
-  const { recoveryDir, retainedRecovery } = commitPlan(
+  const { recoveryDir, retainedRecovery, listed } = commitPlan(
     root,
     manifest,
     { path: manifestPath, raw: manifestRaw, next: null },
@@ -1237,12 +1304,13 @@ function applyPlan(
     before,
     (line) => console.error(yellow(line)),
   );
-  reportApplied(manifest, plan, recoveryDir, retainedRecovery);
+  reportApplied(root, listed, plan, staged, recoveryDir, retainedRecovery);
 }
 
 // Everything after the clones: the checks that nothing moved while they ran,
 // the renames into place, repos.json when `manifestFile.next` is set, the
-// generated files, and the rollback of all of it on any error.
+// generated files, and the rollback of all of it on any error. `listed` is
+// the list the generated files were written from.
 function commitPlan(
   root: string,
   manifest: WorkspaceManifest,
@@ -1251,7 +1319,7 @@ function commitPlan(
   staged: StagedClones,
   before: OutputSnapshots,
   warn: (line: string) => void,
-): { recoveryDir: string; retainedRecovery: boolean } {
+): { recoveryDir: string; retainedRecovery: boolean; listed: WorkspaceManifest } {
   const { transactionDir, stagePaths, outsideStages } = staged;
   const manifestPath = manifestFile.path;
   const manifestRaw = manifestFile.raw;
@@ -1259,9 +1327,10 @@ function commitPlan(
   const liveCodeWorkspace = join(root, CODE_WORKSPACE_NAME);
   const gitignoreBefore = before.gitignore;
   const codeWorkspaceBefore = before.codeWorkspace;
-  const gitignore = renderGitignore(gitignoreBefore.content, manifest);
+  const listed = generatedList(root, manifest);
+  const gitignore = renderGitignore(gitignoreBefore.content, listed);
   const codeWorkspace = renderCodeWorkspace(
-    manifest,
+    listed,
     codeWorkspaceBefore.exists ? codeWorkspaceBefore.content : null,
     copilotProject(root),
   );
@@ -1439,12 +1508,14 @@ function commitPlan(
       }
     }
   }
-  return { recoveryDir, retainedRecovery };
+  return { recoveryDir, retainedRecovery, listed };
 }
 
 function reportApplied(
+  root: string,
   manifest: WorkspaceManifest,
   plan: ReconcilePlan,
+  staged: StagedClones,
   recoveryDir: string,
   retainedRecovery: boolean,
 ): void {
@@ -1453,7 +1524,7 @@ function reportApplied(
   }
   for (const repo of plan.toClone) {
     console.log(
-      `  ${green("✓")} cloned ${repo.name}` +
+      `  ${green("✓")} cloned ${repo.name} into ${displayRepoPath(cloneDestination(root, staged, repo.name))}` +
         (repo.branch ? ` on '${repo.branch}'` : ""),
     );
   }

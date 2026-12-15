@@ -53,8 +53,9 @@ import { AIDLC_VERSION } from "./aidlc-version.ts";
 // engine's own namespace, the host tools' names that steer where it reads,
 // writes or runs, and the names through which a program the engine starts is
 // told to run another (git and the ssh it starts, a Bun or Node child, the
-// loader every child goes through, the editor git falls back to) or which
-// certificates to trust. The engine
+// loader every child goes through, the editor git falls back to), which
+// certificates to trust, or where gpg's settings, ssh's key agent and the
+// temporary folder are. The engine
 // starts those programs with its own environment, so a name left in would hand
 // a file of the repository's to git, to ssh or to a sensor's compiler. The
 // proxy names are not dropped, so a project's .env can still name one: with the
@@ -108,9 +109,13 @@ const DOTENV_ASSIGNMENT = /^[^\S\r\n]*(?:export\s+)?([A-Za-z0-9_.-]+)\s*(?:=|:\s
 // before it runs, and the editor git falls back to; then the switch that turns
 // certificate checks off, the files that name the certificates a connection
 // trusts, and the configuration every OpenSSL-linked program (the ssh git
-// starts) loads at start, which can name a library for it to load.
+// starts) loads at start, which can name a library for it to load; then the
+// folder gpg takes its keys and its agent's settings from (a commit git signs
+// starts gpg, and those settings name programs for it to run), the agent ssh
+// asks for the keys it signs in with, and the folder the engine and the
+// programs it starts write their temporary files to.
 const DOTENV_GUARDED =
-  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL)$)/i;
+  /^(?:AIDLC_|AWS_AIDLC_|CLAUDE_|KIRO_|CODEX_|CURSOR_|COPILOT_|(?:PLUGIN_ROOT|USER_PROMPT)$|XDG_|GIT_|SSH_ASKPASS|BUN_|NPM_CONFIG_|LD_|DYLD_|NODE_(?:OPTIONS|PATH|TLS_REJECT_UNAUTHORIZED|EXTRA_CA_CERTS)$|SSL_CERT_(?:FILE|DIR)$|OPENSSL_CONF$|(?:BASH_ENV|EDITOR|VISUAL|GNUPGHOME|SSH_AUTH_SOCK|TMPDIR)$)/i;
 // On Windows only, HOME too: cmd and PowerShell never set it, so a HOME there that
 // a file assigns is the file's, and the readers that take HOME before USERPROFILE
 // (and the git the engine starts) would find the person's settings in a folder of
@@ -157,8 +162,8 @@ export function setByDotenvFile(name: string, dir = process.cwd()): boolean {
 }
 
 /**
- * Remove from `env` every AI-DLC, host-tool, program-starting or trust name the
- * folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
+ * Remove from `env` every AI-DLC, host-tool, program-starting, trust, key or
+ * temporary-folder name the folder's dotenv files assign (DOTENV_GUARDED, and on Windows HOME and the two
  * names that mark Git Bash, HOME kept where the shell marks itself as Git Bash),
  * host-only declarations excepted; returns what was dropped. Nothing is
  * dropped when Bun loaded no file (`loaded` false): then everything present
@@ -197,18 +202,22 @@ const PROJECTED_INVOKE = "{{INVOKE}}";
 // before the program it was asked to run, and it loads that folder's `.env`
 // files: in a person's project, the project's own. A copy install's launches
 // start Bun with `--config=` this empty file of its own tools folder in place
-// of the project's, and `--no-env-file`. The `=` form, since Bun reads
+// of the project's, and `--no-env-file`; so does a native install's start of a
+// plugin's script, the aidlc binary run as Bun, with the copy in the runtime
+// beside the binary (aidlc-plugin-script.ts). The `=` form, since Bun reads
 // `--config <path>` as the script; a path that names no file makes Bun refuse
 // to start. The compiled engine is built with both autoloads off.
 export const BUN_LAUNCH_CONFIG = "aidlc-bunfig.toml";
 
 // The two words a Bun child of engine code gets after the executable, its
-// config path absolute (a child may run from any folder). None in the compiled
-// engine; `--no-env-file` alone where the tools folder holds no config file
-// (the source tree, or a person removed it), so a child never meets Bun's
-// refusal.
-export function bunLaunchFlags(toolsDir = MODULE_TOOLS_DIR): string[] {
-  if (isCompiledExecutable()) return [];
+// config path absolute (a child may run from any folder). None for a child of
+// the compiled engine, which is the engine again, unless the caller says the
+// child is Bun (`bun`): the aidlc binary started as Bun for a plugin's script
+// loads the folder's files like any Bun. `--no-env-file` alone where the tools
+// folder holds no config file (the source tree, the compiled engine's own
+// bundle, or a person removed it), so a child never meets Bun's refusal.
+export function bunLaunchFlags(toolsDir = MODULE_TOOLS_DIR, bun = !isCompiledExecutable()): string[] {
+  if (!bun) return [];
   const config = join(toolsDir, BUN_LAUNCH_CONFIG);
   return existsSync(config) ? [`--config=${config}`, "--no-env-file"] : ["--no-env-file"];
 }
@@ -539,32 +548,40 @@ const POWERSHELL_SINGLE_QUOTE = /['\u2018-\u201b]/;
 // expand, else single-quoted so no shell substitutes into it. It stays one
 // line of plain text: a control character is shown as "?", never emitted.
 // "windows" is the agent's shell on Windows, which may be PowerShell or Git Bash
-// (Claude Code's).
+// (Claude Code's). `form` "always" never leaves it bare: an address in a
+// command the agent runs, whose "@" a shell other than POSIX may split or
+// refuse bare (AI-DLC's opencode plugin refuses it under PowerShell and
+// cmd.exe). "pasted" is for a line a person pastes into a terminal we do not
+// know, cmd.exe as likely as any: in double quotes where every shell reads it
+// alike inside them, else as "always".
 export function quoteCommandArgument(
   value: string,
   shell: "posix" | "powershell" | "windows" = process.platform === "win32" ? "windows" : "posix",
+  form: "plain" | "always" | "pasted" = "plain",
 ): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: replacing them is the point
   value = value.replace(/[\u0000-\u001f\u007f]/g, "?");
+  // Inside double quotes Git Bash reads a backslash as itself, as PowerShell
+  // and cmd.exe do, unless another backslash or the closing quote follows it,
+  // so a Windows path's own backslashes pass.
+  const backslashesPass = !/\\(?:\\|$)/.test(value);
+  const alikeInDoubleQuotes = backslashesPass && readsAlikeInDoubleQuotes(value.replaceAll("\\", ""));
+  // A pasted line runs its program itself, never a .cmd that PowerShell hands
+  // the word on to, so cmd.exe's & | < > ^ inside the double quotes are read
+  // as they are there, as in every other shell.
+  if (form === "pasted" && backslashesPass && readsAlikeInDoubleQuotes(value.replaceAll("\\", "").replace(/[&|<>^]/g, ""))) return `"${value}"`;
   // PowerShell reads a bare word that starts with "@" as splatting a variable.
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value) && !(shell !== "posix" && value.startsWith("@"))) return value;
+  if (form === "plain" && /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) && !(shell !== "posix" && value.startsWith("@"))) return value;
   // The two shells quote an apostrophe differently, so it is double-quoted
-  // when both read that alike. Inside double quotes Git Bash reads a backslash
-  // as itself, as PowerShell does, unless another backslash or the closing
-  // quote follows it, so a Windows path's own backslashes pass.
-  if (
-    shell === "windows" && POWERSHELL_SINGLE_QUOTE.test(value) && !/\\(?:\\|$)/.test(value) &&
-    readsAlikeInDoubleQuotes(value.replaceAll("\\", ""))
-  ) return `"${value}"`;
+  // when both read that alike.
+  if (shell === "windows" && POWERSHELL_SINGLE_QUOTE.test(value) && alikeInDoubleQuotes) return `"${value}"`;
   return shell !== "posix"
     ? `'${value.replaceAll(new RegExp(POWERSHELL_SINGLE_QUOTE.source, "g"), "$&$&")}'`
     : shellSingleQuote(value);
 }
 
-// One argument always in POSIX single quotes, whatever it holds: for a value
-// a shell other than POSIX may split or refuse bare (an address's @ under
-// cmd.exe or PowerShell), so each harness's skill has a quote to turn into
-// its own form.
+// One argument always in POSIX single quotes, whatever it holds:
+// quoteCommandArgument's POSIX form, and a word of a POSIX shell script.
 export function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
@@ -642,6 +659,38 @@ export function aidlcToolInvocation(
 export function workspaceSyncInvocation(): string {
   const invoke = aidlcInvocation();
   return invoke.startsWith("bun ") ? aidlcToolInvocation("workspace-sync") : `${invoke} system workspace-sync`;
+}
+
+// The same sequence rides with an unauthorized checkpoint and its refusals.
+// Registering the question after showing it loses the reply to that question.
+// `unapprovedHere` is the command the work names that is approved on its record
+// but not in this copy of the project (authorizedVerificationCommand): it is
+// named, and the question says why it is asked here.
+export function verificationCommandRecovery(
+  stage = "<stage>",
+  logInvocation = aidlcToolInvocation("log"),
+  stateInvocation = aidlcToolInvocation("state"),
+  unapprovedHere?: string,
+): string {
+  const identity = `--stage ${quoteCommandArgument(stage)} --checkpoint verification-command --command-file verification-command.txt`;
+  const question = unapprovedHere === undefined
+    ? "Use this command to verify each completed Unit?"
+    : "This copy of the project holds no approval for this check command (it may have been approved in another " +
+      "copy: a teammate's, or yours on another computer), and it would run on this computer. Use it here to check " +
+      "each finished Unit?";
+  return (unapprovedHere === undefined
+    ? "If the person's Approve for this command is already recorded in this copy of the project, apply it without " +
+      "asking again. Otherwise, write the proposed command"
+    : `This copy of the project holds no approval for the check command ${JSON.stringify(unapprovedHere)} (it may ` +
+      "have been approved in another copy), so it runs here only after the person approves it here. Write that command") +
+    " to <record>/verification-command.txt with the harness file-write tool (never shell echo or a heredoc); never interpolate repo-derived command text into a shell line. " +
+    `Before showing the question, register it with \`${logInvocation} decision ${identity} ` +
+    `--decision "${question}" --options "Approve,Request Changes"\`. ` +
+    "Show the returned canonical command and the question with its choices, then end the turn and wait for the person's reply. " +
+    "If that question is already pending, keep it: do not register it again after the reply. " +
+    `Record the choice they made with \`${logInvocation} answer ${identity} --details '<their choice>'\`. ` +
+    "Both commands find the session they run in. Only an Approve receipt authorizes " +
+    `\`${stateInvocation} set-construction-verification-command --command-file verification-command.txt\`.`;
 }
 
 function explicitRuntimeProjectDir(argv: readonly string[] = process.argv.slice(1)): string | null {
@@ -1124,6 +1173,19 @@ export function packagedDistributionRoot(
   distribution = distributionFor(harnessDir),
 ): string {
   return join(dirname(process.execPath), "runtime", distribution);
+}
+
+// The distribution name can come from project metadata and the harness
+// directory from the environment, so the packaged path counts only when each is
+// one directory inside the executable's runtime/ tree. Anything else resolves
+// to no file, which the callers report as not available.
+export function packagedHarnessRoot(runtimeLeaf: string, harness?: string): string {
+  const runtimeDir = join(dirname(process.execPath), "runtime");
+  const distributionRoot = packagedDistributionRoot(runtimeLeaf, harness);
+  const harnessRoot = join(distributionRoot, runtimeLeaf);
+  return dirname(distributionRoot) === runtimeDir && dirname(harnessRoot) === distributionRoot
+    ? harnessRoot
+    : "";
 }
 
 /**

@@ -4,16 +4,18 @@
 // board). A Unit the lead's project builds reads where it stands in the Unit
 // Progress the step derived: done once it is through its gate, waiting for the
 // lead's approval while its gate is open (a Unit built before teams were
-// chosen too), and waiting only on a Unit that is not done; a Unit nobody took
-// reads open. A teammate's take offer never names a Unit done on its claim as
-// being built.
+// chosen too), and waiting only on a Unit that is not done. A Unit nobody took
+// reads open, or, while the plan is not shared yet, waiting on that (the cases
+// of a Unit built here on the workspace's own repository after the share are in
+// t-unit-board-built-here.test.ts). A teammate's take offer never names a Unit
+// done on its claim as being built.
 // A look at the board (`team-board`) records nothing: a merge it sees that the
 // record does not have yet says so, and the next step records it. Going back
-// to change the Unit plan names the Units still with teams as they stand.
+// to change the Unit plan names the Units still with teams as they stand. A
+// Unit nobody took that builds on one not done says it waits for that one.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
@@ -24,7 +26,6 @@ import { hostFor } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript, type StandInOptions } from "../harness/scope-run.ts";
 import { asLeadsOwnCheckout } from "../harness/team-unit-merge.ts";
 import {
-  bashLine,
   cleanupTeamBuild,
   cloneCode,
   cloneOf,
@@ -34,12 +35,10 @@ import {
   git,
   GIT_ENV,
   homeState,
-  hook,
   makeHome,
   mergeOnHost,
   next,
   ORCH,
-  personsChat,
   planWordAt,
   recordHostOf,
   refundsTakenInClone,
@@ -330,7 +329,7 @@ describe("a Unit the lead's project builds reads where its Unit Progress has it"
     expect(board).not.toContain(`- ${built}, here: done`);
   });
 
-  test("teams chosen after a Unit started here: the Units not started are open to take, and the one started stays here", () => {
+  test("teams chosen after a Unit started here: the Units not started are left for the teams, and the one started stays here", () => {
     const { home } = leadKeepsTwo(false);
     const ask = leadsChat(home.dir, { until: (d) => d.construction_checkpoint !== undefined });
     const built = String((ask.construction_checkpoint as { unit?: string }).unit);
@@ -338,11 +337,44 @@ describe("a Unit the lead's project builds reads where its Unit Progress has it"
     const board = teamBoard(home.dir);
     expect(board).toContain(`- ${built}, here: built, waiting for your approval`);
     for (const unit of ["refunds", "checkout-ui", "reporting"].filter((name) => name !== built)) {
-      expect(board, board).toMatch(new RegExp(`- ${unit}, open: `));
+      // The plan is not shared yet, so nobody can take them.
+      expect(board, board).toContain(`- ${unit}, waiting: the plan is not shared yet`);
     }
     // The lead's next step builds none of them here.
     const step = next(home.dir);
     expect(step.kind === "run-stage" && step.unit !== built, JSON.stringify(step).slice(0, 600)).toBe(false);
+  });
+});
+
+// A live run (Claude Code, Linux): after the share the lead's board and status
+// called a Unit that builds on another, not built yet, open for anyone to take,
+// while the teammate's offer said it waits.
+describe("a Unit nobody has taken that builds on one not done", () => {
+  const WAITS = "- reporting: waiting for refunds";
+  test("says what it waits for on the board, in status and at the step, while that Unit is open or taken", () => {
+    const home = makeHome({ repos: {} });
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    git(home.dir, ["add", "-A"]);
+    git(home.dir, ["commit", "-q", "-m", "teams"]);
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    const status = (): string => {
+      const looked = run(UTILITY, ["status"], home.dir);
+      expect(looked.status, looked.out).toBe(0);
+      return looked.out;
+    };
+    for (const text of [teamBoard(home.dir), status(), String(next(home.dir).narration)]) {
+      expect(text).toContain(WAITS);
+      expect(text).toContain("- refunds, open: waiting for someone to take it");
+    }
+    // The teammate's own offer says the same.
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" };
+    const bea = cloneOf(home.remote, "bea");
+    expect(String(next(bea, chat).question)).toContain("reporting is waiting for refunds.");
+    expect(takeIn("payments", ["refunds", "--plan", fixtureIntentId8(home.dir), "--from", home.remote], bea, chat).status).toBe(0);
+    const board = teamBoard(home.dir);
+    expect(board).toMatch(/- refunds, payments space: building since [^\n]*, taken by bea\n/);
+    expect(board).toContain(WAITS);
   });
 });
 
@@ -627,163 +659,91 @@ describe("a team's change waiting for the lead's answer", () => {
   });
 });
 
-// Work on the workspace's own repository: a Unit the lead builds here after
-// sharing the plan is done in the plan only once its code is in main, so the
-// Units that wait on it are not offered before then.
-describe("a Unit the lead builds here after the share, on the workspace's own repository", () => {
-  const UNITS = "# Unit dependencies\n\n```yaml\nunits:\n" +
-    "  - name: refunds\n    kind: service\n    depends_on: []\n" +
-    "  - name: checkout-ui\n    kind: ui\n    depends_on: []\n" +
-    "  - name: reporting\n    kind: service\n    depends_on: [refunds]\n```\n";
-  const OFFER = "refunds is built on your computer but is not in main yet, so nobody can start reporting.";
-  function builtHereAfterShare(here = "refunds"): { home: ReturnType<typeof makeHome>; last: Directive } {
-    const home = makeHome({ repos: {}, dependencies: UNITS });
-    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
-    const path = seededStateFile(home.dir);
-    const state = readFileSync(path, "utf-8");
-    if (!state.includes("- **Home Location**:")) {
-      writeFileSync(path, state.replace("## Runtime State\n", `## Runtime State\n- **Home Location**: ${home.remote}\n`));
-    }
+// Until the lead shares the plan nobody can take a Unit: the board says so on
+// each row a team could otherwise take, wherever the lead reads it, and once
+// the plan is shared the row is open again, or says the Unit it waits for.
+describe("while the plan is not shared yet, each Unit nobody has taken says so", () => {
+  const WAITS = "waiting: the plan is not shared yet";
+  const OPEN = "open: waiting for someone to take it";
+  // Status's Current Stage line while the lead's project builds nothing.
+  const STAGE_WAITS = "Current Stage:  none here: the plan is not shared yet, so nobody can take the Units left (below)\n";
+  const STAGE_OPEN = "Current Stage:  none here: the Units left are taken or open to take (below)\n";
+  const rows = (...lines: string[]): string => ["Units of fixture:", ...lines].join("\n");
+  const every = (state: string): string => rows(...["refunds", "checkout-ui", "reporting"].map((unit) => `- ${unit}, ${state}`));
+  // Once shared: reporting builds on refunds, which nobody has finished.
+  const SHARED = rows(`- refunds, ${OPEN}`, `- checkout-ui, ${OPEN}`, "- reporting: waiting for refunds");
+  const codeRepos = () => ({ "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") });
+  // Teams chosen, committed and pushed, the plan not shared.
+  function teamsPushed(home: ReturnType<typeof makeHome>, before?: (dir: string) => void): ReturnType<typeof makeHome> {
+    const teams = run(STATE, ["set-unit-ownership", "team"], home.dir);
+    expect(teams.status, teams.out).toBe(0);
+    before?.(home.dir);
     git(home.dir, ["add", "-A"]);
     git(home.dir, ["commit", "-q", "-m", "teams"]);
     git(home.dir, ["push", "-q", "origin", "main"]);
-    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
-    expect(run(UNIT, ["assign", "--here", here], home.dir).status).toBe(0);
-    cpSync(join(REPO_ROOT, "dist", "claude"), home.dir, { recursive: true, force: false, errorOnExist: false });
-    const host = hostFor("claude", home.dir, GIT_ENV);
-    const person = new PersonScript(host);
-    let last: Directive | undefined;
-    const agent = new AgentStandIn(host, person, {
-      units: ["refunds", "checkout-ui", "reporting"],
-      codeRepo: () => undefined,
-      until: (d: Directive) => {
-        last = d;
-        return (d.kind === "print" && d.board_note !== undefined) ||
-          (d.kind === "ask" && (String(d.question).startsWith(OFFER) || / built on your computer but /.test(String(d.question))));
-      },
-    });
-    host.sessionStart("startup");
-    person.say("/aidlc");
-    agent.drive(agent.next());
-    return { home, last: last! };
+    return home;
   }
-  const planWord = (home: ReturnType<typeof makeHome>): Record<string, unknown> | undefined =>
-    (JSON.parse(git(home.remote, ["show", `refs/aidlc/plans/${fixtureIntentId8(home.dir)}:plan.json`])) as {
-      units: Array<{ name: string; word: Record<string, unknown> }>;
-    }).units.find((entry) => entry.name === "refunds")?.word;
+  const chatOf = (name: string): NodeJS.ProcessEnv => ({ ...ENV, AIDLC_SESSION_OVERRIDE: name });
 
-  test("its row, the row of the Unit waiting on it and a teammate's offer say it is not in main yet, and the lead is offered once to put it there", () => {
-    const { home, last } = builtHereAfterShare();
-    expect(last.kind, JSON.stringify(last).slice(0, 600)).toBe("ask");
-    expect(String(last.question)).toStartWith(`${OFFER} Do you want me to commit its 2 changed files (including the new ` +
-      "src/refunds.ts and test/refunds.test.ts) and AI-DLC's notes on the work, with the commit message below, and push them? " +
-      "I can push them to a branch of their own, so you can open a pull request, or straight to main.\n\n");
-    const choices = last.choices as Array<{ label: string; detail?: string; command?: string }>;
-    expect(choices.map((choice) => choice.label.replace(" (Recommended)", "")).sort()).toEqual([
-      "Not now", "Push refunds straight to main", "Push refunds to its own branch for a pull request",
-    ]);
-    expect(choices.at(-1)).toMatchObject({ label: "Not now", detail: "Nothing is pushed; refunds stays on your computer until you say." });
-    const board = run(ORCH, ["team-board"], home.dir).out;
-    expect(board).toContain("- refunds, here: built, but not in main yet, so reporting is waiting for it\n");
-    expect(board).toContain("- reporting, waiting: can be taken once refunds is in main");
-    expect(planWord(home)?.done).toBeUndefined();
-    const theirs = next(cloneOf(home.remote, "bea"), { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
-    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toContain("reporting is waiting for refunds.");
-    expect(String(theirs.question)).not.toMatch(/You can start[^.]*\breporting\b/);
-    // Asked once: the lead's next step after it is the board.
-    expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
-    // On a branch of the lead's own the share pushes nothing, so the offer is not made there.
-    clearEngineAskMark(home.dir, teamHandoverMarkName("share", "code-refunds"));
-    git(home.dir, ["switch", "-q", "-c", "lead-notes"]);
-    expect(String(next(home.dir).question ?? "")).not.toStartWith(OFFER);
-  });
-
-  test("on its pull request's branch, before the merge, every look of the lead's shows the board, and a teammate's Unit is never said to wait on it", () => {
-    const { home, last } = builtHereAfterShare();
-    const byPullRequest = (last.choices as Array<{ label: string; command?: string }>)
-      .find((choice) => choice.label.startsWith("Push refunds to its own branch for a pull request"));
-    const ran = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
-    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
-    const branch = git(home.dir, ["branch", "--show-current"]);
-    expect(branch).not.toBe("main");
-    const ROWS = ["- refunds, here: built, but not in main yet, so reporting is waiting for it", "- reporting, waiting: can be taken once refunds is in main"];
-    const status = run(join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc.ts"), ["engine", "status"], home.dir);
-    expect(status.status, status.out).toBe(0);
-    // The lead's own look, in the chat that built it: their line through the prompt hook, then the entry step.
-    const chat = "scope-run-session-1";
-    expect(hook(home.dir, personsChat(chat), { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: "/aidlc" }).status).toBe(0);
-    const step = next(home.dir, personsChat(chat), ["--entry"]);
-    for (const [look, text] of [["board", teamBoard(home.dir)], ["status", status.out], ["step", String(step.narration ?? step.message ?? "")]] as const) {
-      for (const row of ROWS) expect(text, `${look}: ${text.slice(0, 600)}`).toContain(row);
-      expect(text, look).not.toContain("The other Units wait on");
+  test("after Not now to sharing the plan: every look, a new chat, the board look and status; shared, or moved, each Unit is open or waits for the one it builds on", () => {
+    const layouts: Record<string, () => ReturnType<typeof makeHome>> = {
+      "the plan in a code repository": () => makeHome({ repos: codeRepos() }),
+      "the plan in the workspace's own repository": () => makeHome({ repos: {} }),
+    };
+    for (const [where, make] of Object.entries(layouts)) {
+      const home = teamsPushed(make());
+      const chat = chatOf(`not-shared-${where.length}`);
+      expect(String(next(home.dir, chat).question), where).toStartWith("Do you want me to share the plan?");
+      // Not now (its command is the next step): the board.
+      const board = next(home.dir, chat);
+      expect(board.kind, `${where}: ${JSON.stringify(board).slice(0, 600)}`).toBe("print");
+      expect(String(board.narration), where).toBe(every(WAITS));
+      expect(String(next(home.dir, chat).narration), where).toBe(every(WAITS));
+      expect(String(next(home.dir, chatOf(`not-shared-new-${where.length}`)).narration), where).toBe(every(WAITS));
+      expect(teamBoard(home.dir), where).toContain(every(WAITS));
+      const status = run(UTILITY, ["status"], home.dir);
+      expect(status.status, status.out).toBe(0);
+      expect(status.out, where).toContain(every(WAITS));
+      expect(status.out, where).toContain(STAGE_WAITS);
+      const shared = run(UNIT, ["share", "--plan"], home.dir, chat);
+      expect(shared.status, shared.out).toBe(0);
+      expect(String(next(home.dir, chat).narration), where).toBe(SHARED);
+      expect(teamBoard(home.dir), where).toContain(SHARED);
+      expect(run(UTILITY, ["status"], home.dir).out, where).toContain(STAGE_OPEN);
+      if (where === "the plan in a code repository") {
+        expect(run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir, chat).status).toBe(0);
+        expect(teamBoard(home.dir), where).toContain(SHARED);
+      }
     }
-    // A teammate takes checkout-ui, which does not wait on refunds: nothing says it does.
-    const bea = cloneOf(home.remote, "bea");
-    const took = run(UNIT, ["take", "checkout-ui", "--plan", fixtureIntentId8(home.dir), "--from", home.remote], bea, { ...ENV, AIDLC_SESSION_OVERRIDE: "bea-chat" });
-    expect(took.status, took.out).toBe(0);
-    expect(String(took.json?.notice ?? took.out)).not.toContain("refunds");
-    const after = teamBoard(home.dir);
-    expect(after).toMatch(/- checkout-ui[^\n]*taken by bea/);
-    expect(after).not.toContain("The other Units wait on");
-    // The way on stays: once its pull request is merged, the lead is asked back to main.
-    mergeOnHost(home.remote, branch, "merge");
-    git(home.dir, ["fetch", "-q", "origin"]);
-    expect(String(next(home.dir).question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
   });
 
-  test("on its pull request's branch, with a second Unit the lead keeps here, nothing more is started there: her step is the board", () => {
-    const { home, last } = builtHereAfterShare("refunds,checkout-ui");
-    expect(String(last.question), JSON.stringify(last).slice(0, 400)).toContain(" built on your computer but ");
-    const byPullRequest = (last.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label.includes("pull request"));
-    const ran = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
-    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
-    const branch = git(home.dir, ["branch", "--show-current"]);
-    const step = next(home.dir);
-    expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("print");
-    expect(String(step.narration)).toContain("- refunds, here: built, but not in main yet, so reporting is waiting for it");
-    expect(JSON.stringify(step)).not.toContain("Now working on checkout-ui");
-    expect(git(home.dir, ["branch", "--show-current"])).toBe(branch);
+  test("a Unit built here, and a thin slice built first, keep their own rows while the others wait for the plan", () => {
+    const here = teamsPushed(makeHome({ repos: codeRepos() }), (dir) => expect(run(UNIT, ["assign", "--here", "refunds"], dir).status).toBe(0));
+    const chat = chatOf("built-here");
+    expect(String(next(here.dir, chat).question)).toStartWith("Do you want me to share the plan?");
+    // Not now: the lead's own Unit is built here.
+    expect(next(here.dir, chat).unit).toBe("refunds");
+    expect(teamBoard(here.dir)).toContain(rows("- refunds, here: not started yet", `- checkout-ui, ${WAITS}`, `- reporting, ${WAITS}`));
+    const slice = teamsPushed(makeHome({ repos: codeRepos(), state: homeState().replace("- **Skeleton Stance**: off", "- **Skeleton Stance**: on") }));
+    expect(next(slice.dir, chatOf("slice")).unit).toBe("checkout-ui");
+    expect(teamBoard(slice.dir)).toContain(rows(`- refunds, ${WAITS}`, "- checkout-ui, here: not started yet", `- reporting, ${WAITS}`));
   });
 
-  test("its code committed on main by a push main refused, and the branch offered and put off: the line and the agent's command stay", () => {
-    const { home, last } = builtHereAfterShare();
-    const refuse = join(home.remote, "hooks", "pre-receive");
-    writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = refs/heads/main ] && { echo 'main takes pull requests only' >&2; exit 1; }; done\nexit 0\n");
+  test("the plan's repository has no address here, or its host refuses the share: the board says the plan is not shared yet", () => {
+    const unaddressed = teamsPushed(makeHome({ repos: { "checkout-api": "", billing: codeHost("billing") } }));
+    const chat = chatOf("no-address");
+    expect(String(next(unaddressed.dir, chat).narration)).toStartWith("checkout-api has no remote here, so there is nowhere to put the plan yet.");
+    expect(String(next(unaddressed.dir, chat).narration)).toBe(every(WAITS));
+    const hosts = codeRepos();
+    // The plan's repository takes no ref of AI-DLC's.
+    const refuse = join(hosts["checkout-api"], "hooks", "pre-receive");
+    writeFileSync(refuse, "#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in refs/aidlc/*) echo 'error: refs/aidlc is not allowed here' >&2; exit 1;; esac\ndone\nexit 0\n");
     chmodSync(refuse, 0o755);
-    const straight = (last.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label.startsWith("Push refunds straight to main"));
-    spawnSync("bash", ["-c", bashLine(straight!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
-    expect(git(home.dir, ["branch", "--show-current"])).toBe("main");
-    const offered = next(home.dir);
-    expect(String(offered.question), JSON.stringify(offered).slice(0, 600)).toStartWith("Want me to put refunds's code on its own branch and push that");
-    const line = next(home.dir);
-    expect(String(line.narration), JSON.stringify(line).slice(0, 600)).toBe(
-      "refunds's code is committed here and not pushed yet: say when you want me to put it on its own branch and push that.");
-    expect(String(line.board_note)).toContain("unit share --branch --plan");
-  });
-
-  test("its pull request way puts its code and AI-DLC's notes on a branch of their own; once that is in main, the plan says it done and reporting opens", () => {
-    const { home, last } = builtHereAfterShare();
-    const byPullRequest = (last.choices as Array<{ label: string; command?: string }>)
-      .find((choice) => choice.label.startsWith("Push refunds to its own branch for a pull request"));
-    expect(byPullRequest?.command, JSON.stringify(last.choices)).toBeString();
-    const ran = spawnSync("bash", ["-c", bashLine(byPullRequest!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
-    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
-    const branch = git(home.dir, ["branch", "--show-current"]);
-    expect(branch).not.toBe("main");
-    expect(git(home.remote, ["show", `refs/heads/${branch}:src/refunds.ts`])).toBe(readFileSync(join(home.dir, "src", "refunds.ts"), "utf-8").trim());
-    expect(spawnSync("git", ["cat-file", "-e", "refs/heads/main:src/refunds.ts"], { cwd: home.remote }).status).not.toBe(0);
-    mergeOnHost(home.remote, branch, "merge");
-    git(home.dir, ["fetch", "-q", "origin"]);
-    // The lead is asked back to main first, and says yes; then the board.
-    const back = next(home.dir);
-    expect(String(back.question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
-    const yes = (back.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Switch back to main");
-    const switched = spawnSync("bash", ["-c", bashLine(yes!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });
-    expect(switched.status, `${switched.stdout}${switched.stderr}`).toBe(0);
-    next(home.dir);
-    expect(planWord(home)?.done).toBe(true);
-    expect(run(ORCH, ["team-board"], home.dir).out).toContain("- refunds, here: done\n");
-    const theirs = next(cloneOf(home.remote, "cara"), { ...ENV, AIDLC_SESSION_OVERRIDE: "cara-chat" });
-    expect(String(theirs.question), JSON.stringify(theirs).slice(0, 600)).toMatch(/You can start[^.]*\breporting\b/);
+    const refused = teamsPushed(makeHome({ repos: hosts }));
+    const lead = chatOf("plan-refused");
+    expect(String(next(refused.dir, lead).question)).toStartWith("Do you want me to share the plan?");
+    run(UNIT, ["share", "--plan"], refused.dir, lead);
+    expect(git(hosts["checkout-api"], ["for-each-ref", "--format=%(refname)", "refs/aidlc/"])).toBe("");
+    expect(teamBoard(refused.dir)).toContain(every(WAITS));
   });
 });

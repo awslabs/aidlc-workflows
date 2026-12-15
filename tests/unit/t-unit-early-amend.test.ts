@@ -24,6 +24,7 @@ import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude
 import { latestCompletionBasesFromAudit } from "../../dist/claude/.claude/tools/aidlc-validity.ts";
 import {
   fetchRecords,
+  finishBuild,
   cleanupTeamBuild,
   cloneCode,
   cloneOf,
@@ -55,7 +56,7 @@ import {
   finishInception,
   planRefOf,
 } from "../harness/team-build.ts";
-import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, teammateTakes } from "../harness/early-start.ts";
+import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, recordOf, teammateTakes } from "../harness/early-start.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -94,6 +95,21 @@ function refundsPushed(dependencies?: string) {
 
 function notices(step: Record<string, unknown>): string[] {
   return (step.change_notices ?? []) as string[];
+}
+
+// `count` commits by `who` on the plan's tip at its own host, each holding the plan as it is, as a later change on
+// the plan leaves an earlier change of an input in it.
+function planCommitsOnTop(home: PlanHome, who: string, count: number): void {
+  const host = Object.values(home.hosts)[0];
+  const env = { ...GIT_ENV, GIT_AUTHOR_NAME: who, GIT_AUTHOR_EMAIL: `${who}@example.test`, GIT_COMMITTER_NAME: who, GIT_COMMITTER_EMAIL: `${who}@example.test` };
+  let tip = git(host, ["rev-parse", planRefOf(home.id8)]);
+  const tree = git(host, ["rev-parse", `${tip}^{tree}`]);
+  for (let at = 1; at <= count; at++) {
+    const made = spawnSync("git", ["commit-tree", tree, "-p", tip, "-m", `note ${at}`], { cwd: host, encoding: "utf-8", env });
+    expect(made.status, made.stderr).toBe(0);
+    tip = made.stdout.trim();
+  }
+  git(host, ["update-ref", planRefOf(home.id8), tip]);
 }
 
 describe("starting early", () => {
@@ -293,6 +309,37 @@ describe("starting early", () => {
       "reporting is built on what is merged instead of refunds's branch.");
     expect(next(dana).kind).toBe("run-stage");
     expect(git(join(dana, "billing"), ["branch", "--show-current"])).toBe("reporting");
+  });
+
+  // A tester's run: an early Unit merged itself was still offered the move onto main once its dependency merged.
+  test("once the early Unit is done itself, its dependency's merge brings no offer to move it, and a move asked for moves nothing", () => {
+    const { home, hosts, dana } = refundsPushed();
+    expect(takeIn("data", ["reporting", ...planFrom(home), "--early"], dana).status).toBe(0);
+    const record = recordOf(dana, "data", "reporting");
+    mkdirSync(join(dana, "billing", "lib"), { recursive: true });
+    writeFileSync(join(dana, "billing", "lib", "report.ts"), "export const report = 1;\n");
+    const stage = join(record, "construction", "reporting", "code-generation");
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(join(stage, "source-manifest.json"),
+      `${JSON.stringify({ stage: "code-generation", unit: "reporting", version: 1, writes: [{ repo: "billing", path: "lib/report.ts" }] })}\n`);
+    writeFileSync(join(stage, "code-summary.md"), "# Code summary\n\nReporting.\n");
+    finishBuild(record);
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "dana-chat" };
+    expect(run(UNIT, ["push"], dana, chat).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "merge");
+    mergeOnHost(hosts.billing, "reporting", "squash");
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    expect(planWordAt(home, "reporting")).toMatchObject({ done: true });
+    fetchRecords(dana);
+    const steps = [next(dana, chat), next(dana, chat), next(dana, chat)];
+    expect(steps.map((step) => step.ask_type ?? step.kind), JSON.stringify(steps.map((step) => step.question))).not.toContain("unit-move-onto");
+    const tip = git(join(dana, "billing"), ["rev-parse", "reporting"]);
+    const moved = run(UNIT, ["rebase"], dana, chat);
+    expect(moved.status, moved.out).toBe(0);
+    expect(moved.json?.moved).toBe(false);
+    expect(git(join(dana, "billing"), ["rev-parse", "reporting"])).toBe(tip);
   });
 
   test("the early team hears once when its dependency is turned down, and nothing else changes", () => {
@@ -604,7 +651,7 @@ describe("a change to a shared input", () => {
     const step = next(alice);
     expect(readFileSync(copy, "utf-8")).toBe(edit);
     expect(notices(step).join(" ")).toContain(
-      "The lead changed the requirements, and your copy has your own edits, so I kept yours as you left it and put the new version beside it, at ",
+      "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it and put the new version beside it, at ",
     );
   });
 
@@ -682,15 +729,44 @@ describe("a change to a shared input", () => {
     // bob's build takes the new copy and hears it once; nothing is asked of him.
     fetchRecords(bob);
     const step = next(bob);
-    expect(notices(step)).toContain("The lead changed the requirements; checkout-ui uses the new one from here.");
+    expect(notices(step)).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
     expect(step.kind).toBe("run-stage");
     const intents = join(bob, "aidlc", "spaces", "web", "intents");
     const record = join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!);
     expect(readFileSync(join(record, ...REQUIREMENTS.split("/")), "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
-    expect(notices(next(bob))).not.toContain("The lead changed the requirements; checkout-ui uses the new one from here.");
+    expect(notices(next(bob))).not.toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
     // The team that proposed it hears the answer.
     fetchRecords(alice);
     expect(notices(next(alice))).toContain("The lead approved your change to the requirements.");
+  });
+
+  test("an approved change names who put it on the plan, by the name git gives that change, with later changes on top", () => {
+    const { home } = proposed();
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    git(home.dir, ["config", "--local", "user.name", "morgan"]);
+    const amended = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], home.dir);
+    expect(amended.status, amended.out).toBe(0);
+    planCommitsOnTop(home, "sam", 1);
+    fetchRecords(bob);
+    const said = notices(next(bob));
+    expect(said).toContain("morgan changed the requirements in the plan; checkout-ui uses the new version from here.");
+    expect(said.join(" ")).not.toContain("sam changed");
+  });
+
+  test("a change made more than 50 plan changes ago names nobody", () => {
+    const { home } = proposed();
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const amended = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], home.dir);
+    expect(amended.status, amended.out).toBe(0);
+    planCommitsOnTop(home, "sam", 50);
+    fetchRecords(bob);
+    const said = notices(next(bob));
+    expect(said).toContain("The requirements changed in the plan; checkout-ui uses the new version from here.");
+    expect(said.join(" ")).not.toContain("sam changed");
   });
 
   // The header's 'on every Guard Policy': under strict, the stages that used
@@ -715,7 +791,7 @@ describe("a change to a shared input", () => {
     expect(amended.status, amended.out).toBe(0);
     fetchRecords(bob);
     const step = next(bob);
-    expect(notices(step)).toContain("The lead changed the requirements; checkout-ui uses the new one from here.");
+    expect(notices(step)).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
     expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("run-stage");
     expect(JSON.stringify(step)).not.toContain("changed after");
     expect(readFileSync(join(record, ...REQUIREMENTS.split("/")), "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
@@ -741,7 +817,7 @@ describe("a change to a shared input", () => {
     expect(amended.status, amended.out).toBe(0);
     fetchRecords(alice);
     const beside = `${REQUIREMENTS.replace(/\.md$/, "")}.from-lead.md`;
-    const line = "The lead changed the requirements, and your copy has your own edits, so I kept yours as you left it " +
+    const line = "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it " +
       `and put the new version beside it, at aidlc/spaces/payments/intents/${basename(record)}/${beside}: compare the two and keep what you want.`;
     expect(notices(next(alice))).toContain(line);
     expect(readFileSync(copy, "utf-8")).toBe("# Requirements\n\nFR1 refunds. FR9 the payments team's own note.\n");
@@ -778,7 +854,7 @@ describe("a change to a shared input", () => {
     const statePath = join(record, "aidlc-state.md");
     writeFileSync(statePath, readFileSync(statePath, "utf-8").replace(/^- \*\*Current Stage\*\*: .*$/m, "- **Current Stage**: code-generation"));
     const step = personsNext(bob, chat, "bob-chat");
-    expect(notices(step).join(" "), JSON.stringify(step).slice(0, 500)).toContain("The lead changed the requirements");
+    expect(notices(step).join(" "), JSON.stringify(step).slice(0, 500)).toContain("lead changed the requirements");
     expect(notices(step).join(" ")).not.toContain("checkout-ui stays as you pushed it");
   });
 
@@ -801,7 +877,7 @@ describe("a change to a shared input", () => {
     );
     expect((planWordAt(home, "refunds") as { amendments?: unknown[] }).amendments?.length).toBe(1);
     fetchRecords(alice);
-    expect(notices(next(alice)).join(" ")).toContain("The lead changed the requirements");
+    expect(notices(next(alice)).join(" ")).toContain("lead changed the requirements");
     // Said once at the lead's project.
     expect(notices(personsNext(home.dir, lead, "lead-chat")).join(" ")).not.toContain("you changed reach");
   });
@@ -837,8 +913,33 @@ describe("a change to a shared input", () => {
     // One offer for both, never one per file.
     const heard = notices(next(alice));
     expect(heard).toContain(
-      "The lead changed the requirements and the unit of work, and refunds is already done. Do you want me to start follow-up work for them?",
+      "lead changed the requirements and the unit of work in the plan, and refunds is already done. Do you want me to start follow-up work for them?",
     );
+    expect(heard.filter((line) => line.includes("follow-up work"))).toHaveLength(1);
+  });
+
+  test("two changes by two people after the Unit is done are one offer naming each", () => {
+    const { home, hosts, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    const homeRecord = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD);
+    const lead = personsChat("lead-chat");
+    writeFileSync(join(homeRecord, ...REQUIREMENTS.split("/")), "# Requirements\n\nFR1 refunds, said the new way.\n");
+    appendAuditEntry("GATE_APPROVED", { Stage: "requirements-analysis", "User Input": "Approve" }, home.dir);
+    personsNext(home.dir, lead, "lead-chat");
+    git(home.dir, ["config", "--local", "user.name", "sam"]);
+    writeFileSync(join(homeRecord, "inception", "units-generation", "unit-of-work.md"), "# Units of work\n\nrefunds, checkout-ui, reporting, said the new way.\n");
+    appendAuditEntry("GATE_APPROVED", { Stage: "units-generation", "User Input": "Approve" }, home.dir);
+    personsNext(home.dir, lead, "lead-chat");
+    fetchRecords(alice);
+    const heard = notices(next(alice));
+    expect(heard).toContain("lead changed the requirements in the plan, sam changed the unit of work in the plan, and refunds is " +
+      "already done. Do you want me to start follow-up work for these changes?");
     expect(heard.filter((line) => line.includes("follow-up work"))).toHaveLength(1);
   });
 
@@ -869,7 +970,7 @@ describe("a change to a shared input", () => {
     expect((planWordAt(home, "refunds") as { amendments?: unknown[] }).amendments?.length).toBe(1);
     fetchRecords(alice);
     expect(notices(next(alice))).toContain(
-      "The lead changed the requirements, and refunds is already done. Do you want me to start follow-up work for it?",
+      "lead changed the requirements in the plan, and refunds is already done. Do you want me to start follow-up work for it?",
     );
   });
 
@@ -1054,7 +1155,7 @@ describe("a change to a shared input", () => {
     expect(next(home.dir).ask_type).toBe("unit-amend");
     expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes"], home.dir).status).toBe(0);
     fetchRecords(bob);
-    expect(notices(next(bob))).toContain("The lead changed the requirements; checkout-ui uses the new one from here.");
+    expect(notices(next(bob))).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
   });
 
   // A take the lead's chat had not seen when it approved, or one made after the
@@ -1076,7 +1177,7 @@ describe("a change to a shared input", () => {
     expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes"], home.dir).status).toBe(0);
     next(home.dir);
     fetchRecords(bob);
-    expect(notices(next(bob))).toContain("The lead changed the requirements; checkout-ui uses the new one from here.");
+    expect(notices(next(bob))).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
   });
 
   // The approval is on the plan at once, so a take after it reads the approved text there.
@@ -1093,7 +1194,7 @@ describe("a change to a shared input", () => {
     expect(readFileSync(join(bobRecord, ...REQUIREMENTS.split("/")), "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
     next(home.dir);
     fetchRecords(bob);
-    expect(notices(next(bob)).join(" ")).not.toContain("The lead changed the requirements");
+    expect(notices(next(bob)).join(" ")).not.toContain("lead changed the requirements");
   });
 
   // A live run: a team's own proposed copy was written back to an older
@@ -1167,7 +1268,7 @@ describe("a change to a shared input", () => {
     expect(run(UNIT, ["amend", "checkout-ui", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes"], home.dir).status).toBe(0);
     fetchRecords(alice);
     const step = next(alice);
-    expect(notices(step)).toContain("The lead changed the requirements; refunds stays as you pushed it.");
+    expect(notices(step)).toContain("lead changed the requirements in the plan; refunds stays as you pushed it.");
     expect(JSON.stringify(step)).not.toContain("Do you want me to redo");
   });
 
@@ -1196,6 +1297,31 @@ describe("a change to a shared input", () => {
       );
     });
   }
+
+  // Someone else's words in a line the agent speaks from: their double quotes
+  // and backticks read as single quotes, so they cannot end the quote and what
+  // they marked stays marked, and their line breaks read on one line.
+  test("a team's words with quotes, backticks and a line break: the owner's question quotes them on one line", () => {
+    const taken = refundsTakenInClone();
+    writeFileSync(join(taken.record, ...REQUIREMENTS.split("/")), "# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    const words = 'refunds need "partial" amounts\nin `cents`';
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", words], taken.alice).status).toBe(0);
+    git(taken.home.dir, ["fetch", "-q", "origin"]);
+    const ask = next(taken.home.dir);
+    expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-amend");
+    expect(String(ask.question)).toStartWith("alice proposes a change to the requirements for refunds (\"refunds need 'partial' amounts in 'cents'\").");
+  });
+
+  test("turned down in words with quotes, backticks and a line break: the team hears them on one line", () => {
+    const { home, alice } = proposed();
+    next(home.dir);
+    const down = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", 'not "now"\nafter `v2`'], home.dir);
+    expect(down.status, down.out).toBe(0);
+    fetchRecords(alice);
+    expect(notices(next(alice))).toContain(
+      "The lead turned down your change to the requirements: \"not 'now' after 'v2'\". I'm carrying on with the approved one.",
+    );
+  });
 
   test("the answer is the person's: only with a turn of theirs behind it", () => {
     const { home } = proposed();
@@ -1312,7 +1438,7 @@ describe("a change to a shared input", () => {
     const before = readFileSync(join(record, "aidlc-state.md"), "utf-8");
     fetchRecords(alice);
     expect(notices(next(alice))).toContain(
-      "The lead changed the requirements, and refunds is already done. Do you want me to start follow-up work for it?",
+      "lead changed the requirements in the plan, and refunds is already done. Do you want me to start follow-up work for it?",
     );
     const after = readFileSync(join(record, "aidlc-state.md"), "utf-8");
     expect(after.match(/^- \[.\] [a-z-]+ /gm)).toEqual(before.match(/^- \[.\] [a-z-]+ /gm));
@@ -1437,7 +1563,7 @@ describe("a team's change the lead approved, on a plan whose Inception has its r
     const bob = cloneOf(home.remote, "bob");
     const took = takeIn("web", ["checkout-ui", ...planFrom(home)], bob);
     expect(took.status, took.out).toBe(0);
-    expect(String(took.json?.notice)).toContain("from what the lead approved. If it is not yours to build");
+    expect(String(took.json?.notice)).toContain("from what the lead approved. lead last changed the plan on ");
     const bobIntents = join(bob, "aidlc", "spaces", "web", "intents");
     const taken = readFileSync(join(bobIntents, readdirSync(bobIntents).find((name) => name.endsWith("-checkout-ui"))!, "approved-inputs.md"), "utf-8");
     expect(taken).toContain(`- requirements-analysis approved by the lead ${gates["requirements-analysis"]}`);

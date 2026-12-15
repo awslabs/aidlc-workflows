@@ -786,6 +786,17 @@ describe("t248 codekb-scope-diff verb — mint mode", () => {
     expect(parsed.paths).toEqual(["src/payments/"]);
   });
 
+  test.skipIf(process.platform !== "win32")("on Windows, --mint gives back its paths with forward slashes", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "a.ts"), "a\n");
+    const typed = JSON.parse(runVerb(proj, "--mint", "--paths", ".\\", "--json").stdout);
+    const slash = JSON.parse(runVerb(proj, "--mint", "--paths", "./", "--json").stdout);
+    expect(typed.paths).toEqual(["./"]);
+    expect(typed.fingerprint).toBe(slash.fingerprint);
+  });
+
   test("--mint outside a git tree prints unknown (recorded verbatim in the block)", () => {
     const proj = freshProject();
     const res = runVerb(proj, "--mint", "--paths", "src/");

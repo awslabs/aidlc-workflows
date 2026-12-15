@@ -13,7 +13,7 @@ A workflow may span multiple harness sessions. AI-DLC persists all progress to d
 
 ## Resume Flow
 
-When you run bare `/aidlc` in a new session and the active intent's `aidlc-state.md` exists, AI-DLC carries on where the work stopped, the same as `/aidlc --resume`, and says where it picked up. A question you were asked in an earlier chat and did not answer is asked again, as it was asked. To do something else, say so: redo the current stage, jump to a stage, or start fresh.
+When you run bare `/aidlc` in a new session and the active intent's `aidlc-state.md` exists, AI-DLC carries on where the work stopped, the same as `/aidlc --resume`. If a question was still waiting for an answer when the work stopped, AI-DLC asks it again, in the same words, and waits for your answer before it goes on. When no question is waiting, it says where it picked up. The same goes for a question a teammate left unanswered: when you clone their project and choose their work from the work in progress AI-DLC shows you, it asks you that question before it goes on. To do something else, say so: redo the current stage, jump to a stage, or start fresh.
 
 ```mermaid
 flowchart TD
@@ -69,7 +69,9 @@ Dispatched ensemble work resumes from evidence on disk. For Practices
 Discovery, the conductor preserves the lead draft and every existing
 contribution file, dispatches only the missing quality/developer/devsecops
 spokes, then continues with the human interview and lead integration. It does
-not repeat completed spokes.
+not repeat completed spokes. With collaborators off (the default in every
+shipped scope but `enterprise`), the lead works alone and no spokes are
+dispatched.
 
 Code Generation resumes from the plan's ticks. The developer agent ticks each
 step in `code-generation-plan.md` as it finishes it. If the build stops part

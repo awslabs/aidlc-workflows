@@ -16,10 +16,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
+import { withAuditLock } from "./aidlc-locks.ts";
 
 export type CheckboxState = "pending" | "in-progress" | "awaiting-approval" | "revising" | "completed" | "skipped";
 
@@ -290,7 +291,7 @@ export function readIntentRegistry(projectDir: string, space?: string): IntentRe
   return [...listed, ...recordKeptEntries(projectDir, listed, space)];
 }
 
-function readListedIntents(projectDir: string, space?: string): IntentRegistryEntry[] {
+export function readListedIntents(projectDir: string, space?: string): IntentRegistryEntry[] {
   let text: string;
   try {
     text = readFileSync(intentsRegistryPath(projectDir, space), "utf-8");
@@ -385,6 +386,36 @@ export function writeTextIfChanged(path: string, text: string): void {
     // A new file.
   }
   writeFileAtomic(path, text);
+}
+
+// --- The deterministic query layer: "what exists" (one source, two modes) ----
+//
+// listSpaces()/listIntents() are the single shared readers the verb handlers,
+// the auto-create gate, the resume-rebind, and the statusline all call (P4
+// query-layer box). Pure reads - they never mutate. A space exists iff its dir
+// is present under aidlc/spaces/; an intent's authoritative row is the
+// registry, joined with the on-disk record presence.
+
+export interface SpaceInfo {
+  name: string;
+  active: boolean;
+}
+
+// Enumerate the spaces (dir names under aidlc/spaces/), sorted, each flagged
+// active per the active-space cursor. "default" is always reported even when no
+// spaces dir exists yet (the resolver treats it as always-valid - activeSpace()
+// returns it), so the listing never claims zero spaces on a fresh shell.
+export function listSpaces(projectDir: string, activeOverride?: string): SpaceInfo[] {
+  const active = activeOverride ?? activeSpace(projectDir);
+  const names = new Set<string>([DEFAULT_SPACE]);
+  try {
+    for (const name of readdirSync(spacesRoot(projectDir))) {
+      if (statSync(join(spacesRoot(projectDir), name)).isDirectory()) names.add(name);
+    }
+  } catch {
+    // no spaces dir -> just the always-present default
+  }
+  return [...names].sort().map((name) => ({ name, active: name === active }));
 }
 
 export interface IntentInfo {
@@ -507,7 +538,7 @@ export const SESSION_BINDING_SOURCES = [
   "observed-create", // PostToolUse saw a creation response (trusted only with the cursor)
   "migration", // flat-layout migration moved this session's workflow
   "switch", // `intent <slug>` named the record
-  "archive", // the bound record was archived (intent null)
+  "archive", // the bound record was archived or deleted (intent null)
   "space-switch-cursor", // `space <name>`; the target space's cursor named the record
   "space-switch-lone", // `space <name>`; only the lone-record rule named it
   "space-switch-none", // `space <name>`; no record resolved
@@ -648,7 +679,7 @@ export function helperSessionRoot(projectDir: string, threadId: string): string 
 }
 
 export interface SessionPidEntry {
-  // A null session stops ancestry fallback while SessionStart refreshes a PID.
+  // A null session stops ancestry fallback while writeSessionPidAncestry refreshes a PID.
   sessionId: string | null;
   startTime: string | null;
 }
@@ -743,7 +774,7 @@ function macProcessTable(deadlineMs: number): ProcessTable | null {
 // engine command walks the chain many times (hundreds on the late-question
 // scope run), and the chain of a running process does not change while it
 // runs. Liveness is still checked per hop and the PID entries are read fresh
-// each walk; a SessionStart write clears it, so the next walk reads anew.
+// each walk; a write of the entries clears it, so the next walk reads anew.
 let sessionProcessTableCache: { table: ProcessTable; readAt: number } | null = null;
 
 export function clearSessionProcessTable(): void {
@@ -976,8 +1007,8 @@ function pidEntryStale(
 // the entry of the session process the walk found; later calls of that chat in
 // that process leave out only the hashing (aidlc-lifecycle.ts
 // resolvePinnedDispatch). The record counts only while the live entry names the
-// same chat and the same, known start time. Session-start keeps the entry's one
-// writer; this file has its own.
+// same chat and the same, known start time. The entry has one writer
+// (writeSessionPidAncestry); this file has its own.
 
 export interface SessionProcess {
   pid: number;
@@ -1077,6 +1108,17 @@ export function resolveSessionIdFromAncestry(projectDir: string): string | null 
     sessionAncestryCache.delete(projectDir);
   }
   return resolved;
+}
+
+// The hook before each of the agent's shell commands writes the chat that
+// command belongs to (`write`: writeSessionPidAncestry) unless the nearest
+// entry already names it, so a window with one chat gets no write, and no null
+// entry in the way of a command reading it. The writer is handed in: it lives
+// in aidlc-lib.ts, which loads this file.
+export function writeChatUnlessNamed(
+  projectDir: string, chat: string, write: (projectDir: string, chat: string) => void,
+): void {
+  if (resolveSessionIdFromAncestry(projectDir) !== chat) write(projectDir, chat);
 }
 
 // The session process the walk finds, for the pinned release check, which
@@ -1278,7 +1320,9 @@ function hostNamedChat(projectDir: string): string | null {
 // Code, Codex and Kiro CLI through hostNamedChat's variables, opencode through
 // the override its plugin hands each command. Cursor, Copilot and Kiro IDE
 // (Kiro CLI v3 runs its tree) find a command's chat only through the process
-// tree, which the chats of one window share.
+// tree, which the chats of one window share; on Cursor and Copilot the hook
+// before each of the agent's shell commands writes that command's chat there
+// unless the tree already names it (writeChatUnlessNamed).
 export const CHAT_NAMING_HOSTS: ReadonlySet<string> = new Set(["claude", "codex", "kiro", "opencode"]);
 
 // Whether the host itself names the chat this command runs in (its own
@@ -1296,6 +1340,87 @@ export function hostNamesThisChat(projectDir: string): boolean {
     return false;
   }
 }
+
+/**
+ * This command is one the person typed at their own terminal: both ends of it are
+ * a terminal, nothing marks it as a chat's own command (no hook-injected session,
+ * no thread id a host gives the commands it runs), and no IDE or agent host marks
+ * the environment. The last part is load-bearing: Copilot in VS Code, Kiro IDE and
+ * Cursor run their agent's commands in real integrated terminals, so a terminal
+ * alone says nothing about who typed it.
+ *
+ * It is the one test for "the person's own command", used wherever that decides
+ * what a line says or whose act is recorded. An agent's tool call is never read
+ * as this.
+ */
+export function commandAtPersonsTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return atATerminal(env) && !carriesAgentHostSign(env);
+}
+
+// This command carries a sign that an agent's host may have run it: a chat's
+// own id on it, or a host's mark on its environment. With neither (cron, CI, a
+// script, a pipe, a terminal of the person's own), nothing says an agent did.
+export function carriesAgentHostSign(env: NodeJS.ProcessEnv = process.env): boolean {
+  return chatIdOnCommand(env) || agentHostMark(env) !== null;
+}
+
+// A chat's own id is on this command: the one a hook's child or a host's plugin
+// is handed, or the thread id Codex gives the commands it runs.
+export function chatIdOnCommand(env: NodeJS.ProcessEnv = process.env): boolean {
+  return validSessionId(env.AIDLC_SESSION_OVERRIDE) !== null || validSessionId(env.CODEX_THREAD_ID) !== null;
+}
+
+// Both ends of this command are a terminal. On its own this says nothing about
+// who typed it: an IDE runs its agent's commands in a terminal too.
+export function atATerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (process.stdin.isTTY === true && process.stdout.isTTY === true) || env.AIDLC_TEST_CONFIG_TTY === "1";
+}
+
+/**
+ * The host to name when this command came from a terminal that host runs: the
+ * person works in its chat rather than in a shell of their own, so a line can
+ * tell them where to ask. Null when this is no terminal, or carries no mark.
+ */
+export function agentTerminalHost(env: NodeJS.ProcessEnv = process.env): string | null {
+  return atATerminal(env) ? agentHostMark(env) : null;
+}
+
+/**
+ * The host whose mark is on this environment, as the person knows it, or null for
+ * none. A host marks the processes it starts; a person's own shell may still carry
+ * a tool's settings (where it keeps its config), which say nothing about who is
+ * typing.
+ */
+export function agentHostMark(env: NodeJS.ProcessEnv = process.env): string | null {
+  const terminal = (env.TERM_PROGRAM ?? "").toLowerCase();
+  const named = AGENT_HOST_TERMINALS[terminal];
+  if (named !== undefined) return named;
+  for (const key of Object.keys(env)) {
+    if (/^(?:CODEX_HOME|COPILOT_HOME|OPENCODE_CONFIG_DIR|OPENCODE_CONFIG)$/i.test(key)) continue;
+    const prefix = Object.keys(AGENT_HOST_PREFIXES).find((candidate) =>
+      key.toUpperCase().startsWith(candidate));
+    if (prefix !== undefined) return AGENT_HOST_PREFIXES[prefix];
+  }
+  return null;
+}
+
+// The hosts that run their agent's commands in a terminal of their own, named the
+// way the person knows them, so a line can tell them where to ask.
+const AGENT_HOST_TERMINALS: Readonly<Record<string, string>> = Object.freeze({
+  vscode: "VS Code",
+  cursor: "Cursor",
+  kiro: "Kiro",
+});
+const AGENT_HOST_PREFIXES: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDECODE: "Claude Code",
+  CLAUDE_CODE_: "Claude Code",
+  CODEX_: "Codex",
+  CURSOR_: "Cursor",
+  KIRO_: "Kiro",
+  OPENCODE: "opencode",
+  COPILOT_: "Copilot",
+  VSCODE_: "VS Code",
+});
 
 /**
  * Claude Code's own record of the running chat `pid` belongs to:
@@ -2647,6 +2772,96 @@ export function maximalAttemptEvents<T extends AuditShardEvent>(
   return events.filter((event) => event.timestamp === latest);
 }
 
+// The audit events that close a DECISION_RECORDED. `aidlc-log answer` answers
+// an ordinary question with QUESTION_ANSWERED, but a Consolidated Summary
+// Confirmation, an approved verification command, an approved construction
+// policy and a Plan Approval recorded through `aidlc-log answer --checkpoint
+// plan-approval` (the legacy Kiro IDE picker path; the engine-asked flow logs
+// no DECISION_RECORDED) are each opened by DECISION_RECORDED and approved with
+// their own event. Request Changes uses QUESTION_ANSWERED for verification,
+// policy and plan approval; summary confirmation keeps its own event.
+// Each of these closes whichever decision is open.
+export const DECISION_CLOSING_EVENTS: ReadonlySet<string> = new Set([
+  "QUESTION_ANSWERED",
+  "SUMMARY_CONFIRMATION_RECORDED",
+  "VERIFICATION_COMMAND_RECORDED",
+  "CONSTRUCTION_POLICY_RECORDED",
+  "PLAN_APPROVAL_RECORDED",
+]);
+
+// Two checkpoints are answered by a gate row instead: `bolt swarm-checkpoint
+// --action ask` opens "Swarm Batch Approval" and `approve`/`reject` close it
+// with GATE_APPROVED / GATE_REJECTED (Checkpoint: swarm-batch, same Batch
+// number); `bolt checkpoint --action ask` opens "Construction Unit Approval"
+// and closes it the same way (Checkpoint: construction-unit or
+// walking-skeleton, same Unit and Kind). GATE_APPROVED / GATE_REJECTED also end
+// ordinary stage gates and other Units' checkpoints, so a gate row closes a
+// decision only when it belongs to that decision's own checkpoint and matches
+// the Fingerprint of the evidence presented, when recorded.
+export const GATE_ANSWERED_DECISION_CHECKPOINTS: Readonly<
+  Record<string, { readonly gateCheckpoints: readonly string[]; readonly key: string }>
+> = {
+  "Swarm Batch Approval": { gateCheckpoints: ["swarm-batch"], key: "Batch number" },
+  "Construction Unit Approval": {
+    gateCheckpoints: ["construction-unit", "walking-skeleton"],
+    key: "Unit",
+  },
+};
+export const DECISION_GATE_ANSWER_EVENTS: ReadonlySet<string> = new Set([
+  "GATE_APPROVED",
+  "GATE_REJECTED",
+]);
+// Every event a decision/answer reader must look at.
+export const DECISION_PAIRING_EVENTS: ReadonlySet<string> = new Set([
+  "DECISION_RECORDED",
+  ...DECISION_CLOSING_EVENTS,
+  ...DECISION_GATE_ANSWER_EVENTS,
+]);
+
+// True when `event` (with audit block `eventBlock`) answers the open decision
+// `openDecision` (its DECISION_RECORDED block, or null when none is open).
+export function decisionAnsweredBy(
+  openDecision: string | null,
+  event: string,
+  eventBlock: string,
+): boolean {
+  if (DECISION_CLOSING_EVENTS.has(event)) return true;
+  if (openDecision === null || !DECISION_GATE_ANSWER_EVENTS.has(event)) return false;
+  const checkpoint = auditBlockField(openDecision, "Checkpoint") ?? "";
+  if (!Object.hasOwn(GATE_ANSWERED_DECISION_CHECKPOINTS, checkpoint)) return false;
+  const rule = GATE_ANSWERED_DECISION_CHECKPOINTS[checkpoint];
+  const gateCheckpoint = auditBlockField(eventBlock, "Checkpoint");
+  if (gateCheckpoint === null || !rule.gateCheckpoints.includes(gateCheckpoint)) return false;
+  const want = auditBlockField(openDecision, rule.key);
+  if (want === null || want !== auditBlockField(eventBlock, rule.key)) return false;
+  if (checkpoint === "Construction Unit Approval") {
+    const kind = auditBlockField(openDecision, "Kind");
+    const expected = kind === "unit" ? "construction-unit"
+      : kind === "skeleton" ? "walking-skeleton" : null;
+    if (kind !== null && gateCheckpoint !== expected) return false;
+  }
+  // Preserve matching for rows without a fingerprint, but never ignore one
+  // that was recorded: a receipt for earlier evidence cannot answer it.
+  const fingerprint = auditBlockField(openDecision, "Fingerprint");
+  return fingerprint === null || fingerprint === auditBlockField(eventBlock, "Fingerprint");
+}
+
+// One step of the decision/answer pairing every reader shares
+// (hasPendingDecision in aidlc-lib.ts, hasPendingDecisionAtGate in
+// aidlc-log.ts): the open DECISION_RECORDED block after `event`, or null when
+// nothing is open. An unrelated row leaves the open decision as it was.
+export function nextOpenDecision(
+  openDecision: string | null,
+  event: string,
+  eventBlock: string,
+): string | null {
+  if (event === "DECISION_RECORDED") return eventBlock;
+  return decisionAnsweredBy(openDecision, event, eventBlock) ? null : openDecision;
+}
+
+/** The DECISION_RECORDED field naming which of the engine's own questions a row is. */
+export const QUESTION_KIND_FIELD = "Question Kind";
+
 export interface UnitScopeStamp {
   version: 1;
   space: string;
@@ -2945,15 +3160,31 @@ export function isTeamUnitOwnership(stateContent: string | null): boolean {
 export function setField(content: string, field: string, value: string): string {
   // [ \t]* instead of \s* so an empty value doesn't let the regex eat the
   // following line. .* with the m flag does not cross lines on its own, but
-  // \s* preceding it would consume the trailing \n.
+  // \s* preceding it would consume the trailing \n. The replacement is a
+  // function so a `$1`, `$&` or `$'` in the value is written as typed.
   const regex = new RegExp(
     `^(- \\*\\*${escapeRegex(field)}\\*\\*:)[ \\t]*.*$`,
     "m"
   );
   if (regex.test(content)) {
-    return content.replace(regex, `$1 ${value}`);
+    return content.replace(regex, (_line, label: string) => `${label} ${value}`);
   }
   return content;
+}
+
+// Which way a jump to `target` moves the work from `current`, its Current
+// Stage (state-init before one is recorded), in the stage graph's `order`.
+// The jump tool and the guard's recovery remedies both read it here, so they
+// agree on which restart would jump the work forward.
+export function jumpDirection(
+  order: readonly { slug: string }[],
+  current: string | null,
+  target: string,
+): "forward" | "backward" | "redo" {
+  const at = (slug: string): number => order.findIndex((stage) => stage.slug === slug);
+  const from = at(current || "state-init");
+  const to = at(target);
+  return to > from ? "forward" : to < from ? "backward" : "redo";
 }
 
 // --- Checkbox operations ---
@@ -3050,6 +3281,12 @@ export function isPersonAskedSkipReason(reason: string | null | undefined): bool
 // from, so the step it stops on carries it whenever the turn ends, and goes
 // only once the person has written after a step carried it (the prompt hook's
 // carry); it has no age limit.
+//
+// A line its writer marks `tool` is one a hook may show the person itself where
+// the host draws a hook's line (gateNoticesInBox): the hook takes it off this
+// record before it prints it, and no step hands out a line a hook is still to
+// show. Everywhere else, and to an engine that does not know the mark, it is an
+// ordinary line and rides a step.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
 const PERSON_LINES_SAID_MAX = 20;
 
@@ -3062,6 +3299,8 @@ interface PendingPersonLine {
   reply?: true;
   // A step carried this reply line in the turn it belongs to.
   handed?: true;
+  // A hook may show it to the person itself.
+  tool?: true;
 }
 
 interface PendingPersonLines {
@@ -3070,7 +3309,7 @@ interface PendingPersonLines {
   said: string[];
 }
 
-function pendingPersonLinesPath(projectDir: string, sessionId: string): string {
+export function pendingPersonLinesPath(projectDir: string, sessionId: string): string {
   const recordPath = sessionRecordPath(projectDir, sessionId);
   return recordPath ? `${recordPath}.person-lines` : "";
 }
@@ -3126,7 +3365,7 @@ export function addPendingPersonLines(
   projectDir: string,
   sessionId: string,
   lines: readonly string[],
-  options: { forReply?: boolean } = {},
+  options: { forReply?: boolean; tool?: boolean } = {},
 ): boolean {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const added = lines.filter((line) => line.trim().length > 0);
@@ -3135,7 +3374,13 @@ export function addPendingPersonLines(
   try {
     const saved = readPendingPersonLines(path, turn, work);
     const at = Date.now();
-    for (const line of added) saved.lines.push({ line, at, turn, ...(options.forReply ? { reply: true as const } : {}) });
+    for (const line of added) {
+      saved.lines.push({
+        line, at, turn,
+        ...(options.forReply ? { reply: true as const } : {}),
+        ...(options.tool ? { tool: true as const } : {}),
+      });
+    }
     writePendingPersonLines(projectDir, path, work, saved);
     return true;
   } catch {
@@ -3150,14 +3395,20 @@ export function addPendingPersonLines(
 // marks the reply lines carried, which keep riding the steps until the person
 // writes; until then every line stays waiting. What was written to the record
 // after the read (a line a command queued while its output was relayed, a
-// carry, a heard mark) stays as written.
+// carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
+// the marked lines) leaves out every marked line kept for the reply, which the
+// gate's box or the Stop hook shows, and a marked line this command wrote, which
+// the shell hook after it shows; one an earlier command left (its hook did not
+// run, or waited beside an engine error) rides this step as any line does. `tool:
+// "only"` hands the marked ones to the hook, which takes them (`take()`) before
+// it prints them.
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
-  options: { replyOnly?: boolean; ordinaryOnly?: boolean } = {},
-): { lines: string[]; reply: boolean; said(): void } {
+  options: { replyOnly?: boolean; ordinaryOnly?: boolean; tool?: "leave" | "only" } = {},
+): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
-  const none = { lines: [], reply: false, said: () => {} };
+  const none = { lines: [], reply: false, said: () => {}, take: () => [] };
   if (!path || !existsSync(path)) return none;
   const { turn, work } = personTurnAndWork(projectDir);
   const record = (): string => {
@@ -3167,10 +3418,24 @@ export function pendingPersonLines(
       return "";
     }
   };
+  const raw = (text: string): { work?: unknown; lines?: unknown; said?: unknown } => {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      return parsed !== null && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   const read = record();
   const saved = readPendingPersonLines(path, turn, work, read);
+  // When this command started: a line written since is its own.
+  const started = Date.now() - process.uptime() * 1000;
+  const hookShows = (entry: PendingPersonLine): boolean =>
+    entry.tool === true && (entry.reply === true || entry.at >= started);
   const handed = saved.lines.filter((entry) =>
-    options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true);
+    (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
+    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));
   return {
     lines: handed.map((entry) => entry.line),
     // Whether a line kept for the reply is among them.
@@ -3190,15 +3455,6 @@ export function pendingPersonLines(
         // Each entry as read becomes what `waiting` made of it (gone when it was
         // handed, or out of this turn or past its age); an entry the read never
         // saw, or one changed since, stays as it is now.
-        const raw = (text: string): { work?: unknown; lines?: unknown; said?: unknown } => {
-          try {
-            const parsed = JSON.parse(text) as unknown;
-            return parsed !== null && typeof parsed === "object" ? parsed : {};
-          } catch {
-            return {};
-          }
-        };
-        const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
         const becomes = new Map<string, Array<PendingPersonLine | null>>();
         for (const entry of saved.lines) {
           const key = JSON.stringify(entry);
@@ -3229,6 +3485,48 @@ export function pendingPersonLines(
         });
       } catch {
         /* the next step says them again rather than never */
+      }
+    },
+    // The handed lines still on the record, taken off it before a hook prints
+    // them. The take holds the workspace's audit lock, so a second hook reads
+    // the record after the first wrote and finds them gone; a lock another
+    // command still holds after a short wait (six tries, 20 ms apart) takes
+    // nothing, and the lines wait for the next call. The record is rewritten in
+    // place with what is on it then, a line written since the read included,
+    // less the lines taken, so a failure part way takes nothing.
+    take: () => {
+      if (read === "" || handed.length === 0) return [];
+      try {
+        return withAuditLock(projectDir, () => {
+          const now = record();
+          if (now === "") return [];
+          const current = raw(now);
+          const wanted = new Map<string, number>();
+          for (const entry of handed) {
+            const key = JSON.stringify(entry);
+            wanted.set(key, (wanted.get(key) ?? 0) + 1);
+          }
+          const taken: string[] = [];
+          const kept: PendingPersonLine[] = [];
+          for (const entry of entries(current.lines)) {
+            const key = JSON.stringify(entry);
+            const left = wanted.get(key) ?? 0;
+            if (left === 0) {
+              kept.push(entry as PendingPersonLine);
+              continue;
+            }
+            wanted.set(key, left - 1);
+            taken.push((entry as PendingPersonLine).line);
+          }
+          if (taken.length === 0) return [];
+          writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
+            lines: kept,
+            said: entries(current.said).filter((line): line is string => typeof line === "string"),
+          });
+          return taken;
+        }, undefined, undefined, 5, 20);
+      } catch {
+        return [];
       }
     },
   };
@@ -3276,6 +3574,7 @@ export function carryPendingPersonLines(
         line: entry.line, at: entry.at, turn,
         ...(entry.reply === true ? { reply: true as const } : {}),
         ...(entry.handed === true ? { handed: true as const } : {}),
+        ...(entry.tool === true ? { tool: true as const } : {}),
       })),
       said,
     });

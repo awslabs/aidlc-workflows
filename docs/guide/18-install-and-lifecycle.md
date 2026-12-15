@@ -1160,6 +1160,13 @@ computer's, a refresh that would bring in this computer's older release files
 changes nothing and names the step instead: the update to that release, or the
 pin, which takes the project down to this computer's release.
 
+In that project, when the agent hands AI-DLC a request this computer's release
+does not know, on its own with none of your words, a native install asks once
+whether to update AI-DLC and carry on (`This project was set up with a newer
+AI-DLC, <its release>, and this computer has <yours>. Want me to update AI-DLC
+now and carry on?`), and a package manager's install says its own one step;
+everything else there runs as before.
+
 When the new release does a stage you already finished differently and nothing
 of yours changed, your work stands and nothing asks you to redo it. If the stage
 now needs a document it did not need before, your next step says so once, for
@@ -1311,7 +1318,7 @@ the entries AI-DLC wrote.
 | Surface | Harnesses | Policy |
 |---------|-----------|--------|
 | `.gitignore` | All | Own one marked AI-DLC block containing the union of installed harnesses' shipped entries; preserve every byte outside it |
-| `.gitattributes` | Claude, Codex, Cursor, OpenCode, Copilot | One marked block that marks `aidlc/spaces/*/intents/` as generated for GitHub and GitLab request diffs, shared (`shared: "union"`); placed first in a file the project already has, so the team's own lines after it win, and every byte outside it preserved; a file config cannot merge into (not a regular file, not UTF-8, broken markers, an edited block) is left as it is without stopping config, and `--force` does what it does for any other file |
+| `.gitattributes` | Claude, Codex, Cursor, OpenCode, Copilot | One marked block that marks the documents under `aidlc/spaces/*/intents/` as generated for GitHub pull requests and GitLab merge requests, and not the audit trail (each `audit/` folder there), the list of work (`intents.json`, and a build's own `aidlc-intent.json`) or each piece of work's `aidlc-state.md`, so reviews show those in full; shared (`shared: "union"`); placed first in a file the project already has, so the team's own lines after it win, and every byte outside it preserved; a file config cannot merge into (not a regular file, not UTF-8, broken markers, an edited block) is left as it is without stopping config, and `--force` does what it does for any other file |
 | `.mcp.json` / `mcpServers` | Claude | Add or remove only consented, baseline-owned entries; preserve user keys and overrides |
 | `.kiro/settings/mcp.json` / `mcpServers` | Kiro CLI | Per server, as `.mcp.json`: follow the release only for AI-DLC's servers you have not changed; keep the servers you add and a shipped server you turn on; a file the project already had at setup is merged, not refused |
 | `AGENTS.md` | Kiro CLI, Kiro IDE, Codex, Cursor, OpenCode, Copilot | One marked block; harness-neutral and shared (`shared: "identical"`) except Copilot, whose block carries its `@`-imports; preserve project instructions |
@@ -1535,8 +1542,19 @@ cannot finish, and add one line after the result:
 `Some of AI-DLC <version>'s files on this computer were missing or changed, so
 they were put back.` A changed file there is replaced and a file added inside
 its `runtime` folder goes; a file beside the program that the release does not
-have stays. The JSON result of `aidlc update`, `aidlc use` and the installers'
-apply step then carries `repaired: true`. A release whose files are whole is
+have stays. The JSON result of `aidlc update`, `aidlc use`, `aidlc config --pin`,
+`aidlc system versions install` and the installers' apply step then has
+`repaired: true` and `repairedFiles`, the list of files that were put back, each
+as its path inside that release's folder (for example `aidlc`, `aidlc.exe` on
+Windows, or `runtime/claude/.claude/settings.json`). A file that had been added
+inside the `runtime` folder and was removed is listed the same way. When a whole
+folder of the release, such as `runtime` or `plugins`, was missing, or was put
+back with none of its files different, the list has that folder's name in place
+of the files inside it. A release first installed another way can be put back
+with some of its own records and folders too, so the list can then also have
+`installed-files.json`, `runtime-integrity.json`, `version.json` or `plugins`
+(for example on Linux and macOS, where the installer keeps its files private to
+you and a later `aidlc update` does not). A release whose files are whole is
 left as it is, and nothing new is said.
 
 Update downloads and fully validates a candidate before changing the active
@@ -1605,6 +1623,11 @@ A release before 2.12 reads the repo list only from `repos.json` at the project
 root. When the list is in `aidlc/repos.json`, `aidlc use` and `aidlc config --pin`
 to such a release say so in one line, with the way to keep the list on it:
 `git mv aidlc/repos.json repos.json` (`mv` for a list git does not track).
+
+If you pin a project to a release that can't carry on work already in it,
+because that work was set up with a newer AI-DLC, the pin still goes through,
+and `aidlc config --pin` tells you so and how to take the pin off again
+(`aidlc config --unpin`).
 
 Releases before 2.8.0 have no native release, so `aidlc use` and
 `aidlc config --pin` cannot select them; they stop with `No published native
@@ -1721,7 +1744,9 @@ on later calls of that chat every check but the hashing, so damage made during a
 session is caught in the next one. `aidlc update`, `aidlc use`,
 `aidlc config --pin` and `aidlc doctor` always check in full. A missing, malformed, tampered, or
 unavailable target fails closed with `aidlc config --pin <version>` remediation, and
-`aidlc doctor` reports the same condition. Machine lifecycle commands use the
+`aidlc doctor` reports the same condition. If the project is pinned to the AI-DLC
+version this computer already runs, there is nothing to set up first: the project
+runs as it is. Machine lifecycle commands use the
 active binary; `doctor`, `config`, and `use` are never trapped behind a broken
 pin. When a teammate commits a pin to a release this machine lacks, a config
 command on the project names it, and `--download` (or a yes at the terminal)
@@ -1940,6 +1965,17 @@ yes, and the file is kept beside it as `aidlc.bak-<time>`.
 | 3 | Required network result or retained runtime unavailable |
 | 4 | Integrity or ownership refusal |
 | 5 | Check completed and action is required, such as an available update |
+
+Missing or changed files of a release already on this computer are not, by
+themselves, a reason for exit code 4. When you install, update to, switch to or
+pin that release, the installers, `aidlc update`, `aidlc use`,
+`aidlc config --pin` and `aidlc system versions install` put those files back
+from the release they have just checked and carry on, and each of those `aidlc`
+commands lists what it put back in `repairedFiles` in its JSON result. A
+`--dry-run` puts nothing back. Nothing is put back either when that release
+cannot be checked (it does not verify, or `--offline` is given with no `--from`)
+or Windows will not let the files be replaced: the command then stops and says
+why, with its own exit code.
 
 ## Help and Completions
 

@@ -158,13 +158,13 @@ means. The write guard is a guardrail, not a security boundary. See
 [Audit Trail Rules](../reference/04-stage-protocol.md#audit-trail-rules) for
 the owning commands and the read-only query contract.
 
-### 144-event taxonomy
+### 145-event taxonomy
 
 Events are organized into 27 categories:
 
 | Category | Count | Events |
 |----------|------:|--------|
-| **Workflow Lifecycle** | 9 | `WORKFLOW_STARTED`, `WORKFLOW_COMPLETED`, `WORKFLOW_PARKED`, `WORKFLOW_UNPARKED`, `WORKFLOW_ARCHIVED`, `WORKFLOW_UNARCHIVED`, `STATE_UPGRADED` (work an older AI-DLC recorded, brought up to this one when the engine first read it), `INTENT_REPOS_CHANGED`, `INTENT_CHECKOUTS_CHANGED` |
+| **Workflow Lifecycle** | 10 | `WORKFLOW_STARTED`, `WORKFLOW_COMPLETED`, `WORKFLOW_PARKED`, `WORKFLOW_UNPARKED`, `WORKFLOW_ARCHIVED`, `WORKFLOW_UNARCHIVED`, `STATE_UPGRADED` (work an older AI-DLC recorded, brought up to this one when the engine first read it), `INTENT_REPOS_CHANGED`, `INTENT_CHECKOUTS_CHANGED`, `INTENT_DELETED` |
 | **Phase Lifecycle** | 4 | `PHASE_STARTED`, `PHASE_COMPLETED`, `PHASE_VERIFIED`, `PHASE_SKIPPED` |
 | **Stage Lifecycle** | 10 | `STAGE_STARTED`, `STAGE_AWAITING_APPROVAL`, `STAGE_REVISING`, `STAGE_COMPLETED`, `STAGE_SKIPPED`, `STAGE_JUMPED`, `STAGE_DEFINITION_CHANGED`, `SHARED_INPUT_AMENDED`, `STAGE_OUTPUT_AMENDED` (a stage's own document changed after you approved it and before your next message), `SOURCE_WORK_NOT_FOUND` (Code Generation found no new code where it looked, and what it did: told the agent, put the question to you, or stood aside under Guard Policy off) |
 | **Session** | 6 | `SESSION_STARTED`, `SESSION_RESUMED`, `SESSION_COMPACTED`, `SESSION_ENDED`, `HUMAN_TURN` (hook-emitted), `HOST_TURN` (a prompt the host made for the agent, never a person's turn; on Claude Code one that names a Message Id takes back a turn first recorded as the person's, such as a scheduled wake-up) |
@@ -253,8 +253,10 @@ its `options` and your answer. Entries written before this have no
 ### Keys and passwords you type
 
 The state file, `project-description.json` and the audit shards are committed
-with your work, so AI-DLC masks anything shaped like a key, token or password
-before it writes them: a vendor token (GitHub, GitLab, Slack, Stripe, OpenAI,
+with your work. When teams build the Units, the shared plan and each Unit's
+record (who took it, what they pushed, and any change they proposed) are shared
+with everyone on the work too. AI-DLC masks anything shaped like a key, token or
+password before it writes any of them: a vendor token (GitHub, GitLab, Slack, Stripe, OpenAI,
 Anthropic, Google, npm, Hugging Face, an AWS access key), a private key block,
 a JWT or `Bearer` token, the password in an address
 (`postgres://app:[masked]@db`), and a value set after a secret's name
@@ -268,7 +270,9 @@ message stays only in `aidlc/.aidlc-engine/sessions/`, which that folder's own
 the chat: the chat itself still received it, so change the key where it was
 issued if it is real. Masking goes by shape only, so a secret written another
 way (`my password is hunter2`) is kept as typed, and the doctor bundle masks
-the same shapes and more.
+the same shapes and more. The files you approve, and a change a team proposes
+to one, are not masked: they stay word for word as written, because your
+approval is for the text you read. Keep keys and passwords out of them.
 
 ### Who decided
 

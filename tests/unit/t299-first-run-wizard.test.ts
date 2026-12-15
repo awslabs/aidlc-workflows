@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { readTerminalLine } from "../../core/tools/aidlc-command.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import { TransactionFilesystemError } from "../../core/tools/aidlc-transaction.ts";
@@ -729,7 +730,7 @@ describe("t299 first-run setup wizard", () => {
       expect(result.stdout).not.toContain("to your User PATH in Windows Settings");
     }
     expect(result.stdout).toContain(
-      "Full diagnostics: bun .claude/tools/aidlc.ts config runtime --show",
+      "Full diagnostics: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show"),
     );
     expect(result.stdout).toContain('/aidlc "what you want built"');
     expect(existsSync(join(result.project, ".claude"))).toBe(true);
@@ -1900,7 +1901,7 @@ describe("t299 first-run setup wizard", () => {
       ...firstRunPathRemediation(process.platform, setupMachine.AIDLC_BIN_DIR)
         .map((line) => `    ${line}`),
       "",
-      "    Full diagnostics: bun .kiro/tools/aidlc.ts config runtime --show",
+      "    Full diagnostics: " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config runtime --show"),
       "",
       "  Setup complete. Start your first workflow:",
       "",
@@ -1941,13 +1942,13 @@ describe("t299 first-run setup wizard", () => {
       );
     }
     const ideWalk = walks["harness-kiro-ide"].stdout;
-    expect(ideWalk).toContain("\n  Full diagnostics: bun .kiro/tools/aidlc.ts config runtime --show\n");
+    expect(ideWalk).toContain("\n  Full diagnostics: " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config runtime --show") + "\n");
     expect(ideWalk).not.toContain("Models [Enter keep everything");
     // Kiro CLI's walk opens its session model and preset menu.
     expect(walks["harness-kiro"].stdout).toContain("Models [Enter keep everything, 1 session model, 2 preset]:");
     expect(walks["models-preset"].stdout).toContain([
       "Recorded in: nothing; every agent uses your Kiro session's model and effort unless a model or effort is set for that agent",
-      "Full per-agent list: bun .kiro/tools/aidlc.ts config models --show --json",
+      "Full per-agent list: " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config models --show --json"),
       "Pins bind in both directions, and shipped tiers never raise an agent above the session.",
       "Models [Enter keep everything, 1 preset, 2 group efforts, 3 set each one myself]: Presets:",
     ].join("\n"));

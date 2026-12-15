@@ -23,7 +23,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { auditBlockField, hooksHealthDir, readAuditShardEvents, readIntentRegistry, writeSessionPidEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, hooksHealthDir, planApprovalRuntimeFile, readAuditShardEvents, readIntentRegistry, writeSessionPidEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { shellSingleQuote } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { leadsPlanNotHere } from "../../dist/claude/.claude/tools/aidlc-unit-holders.ts";
 import { planMadeElsewhere } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
@@ -32,6 +32,7 @@ import { kiroLeadRulesBrief, LEAD_RULES_UNSAVED_LINE, leadRulesBrief, leadRulesB
 import { learningsCorrectionChoices, offersLearningsCorrectionChoices } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import type { UnitClaimView } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seedAidlcMemory } from "../harness/fixtures.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
@@ -68,6 +69,7 @@ import {
   sharePlan,
   DEPENDENCIES,
   run,
+  type RunResult,
   STATE,
   tempDir,
   UNIT,
@@ -807,6 +809,353 @@ describe("a team member's clone of the home's workspace", () => {
   });
 });
 
+// One approval at a Unit's end, where the lead's plan approves after every
+// stage, is fewer approvals: a claim takes it only on the person's own word
+// (the message they asked in, or the claim they typed themselves), never on an
+// unattended run's, as the approval setting for the Units does. Each command a
+// case runs itself, the fixture's setup aside, runs with a home folder the case made.
+describe("a claim for one approval at the Unit's end, in a teammate's clone", () => {
+  const ownHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const scratch = tempDir("claim-once-home");
+    return { ...env, HOME: scratch, USERPROFILE: scratch };
+  };
+  const chatOf = (session: string): NodeJS.ProcessEnv => ownHome({ ...personsChat(session), AIDLC_UNATTENDED: "0" });
+  // The person's line in their chat, as the prompt hook records it; its message id.
+  const says = (dir: string, env: NodeJS.ProcessEnv, session: string, prompt: string): string => {
+    const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", session_id: session, prompt });
+    expect(said.status, said.out).toBe(0);
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+    return auditBlockField(turn!.block, "Message Id") ?? "";
+  };
+  // A terminal of the person's own, or one an AI tool runs when `mark` names it.
+  const terminal = (mark: Record<string, string> = {}): NodeJS.ProcessEnv => {
+    const env = ownHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "", AIDLC_UNATTENDED: "0" });
+    for (const key of Object.keys(env)) {
+      if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete env[key];
+    }
+    for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete env[key];
+    return { ...env, ...mark };
+  };
+  // A teammate's clone of work whose shared plan approves each Unit after every
+  // stage (once at its end with `onceAtEnd`), the lead's work selected there.
+  const teammate = (label: string, onceAtEnd = false): { home: Home; plan: PlanHome & Home; dir: string } => {
+    const home = makeHome();
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    if (onceAtEnd) expect(run(STATE, ["set-unit-gate-rhythm", "unit-end"], home.dir).status).toBe(0);
+    asLeadsOwnCheckout(home.dir);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const plan = planShared(home);
+    const dir = cloneOf(home.remote, label);
+    expect(run(UTILITY, ["intent", "switch", HOME], dir).status).toBe(0);
+    return { home, plan, dir };
+  };
+  // A claim's request file, as the claim step `next` prints names it.
+  const stepsRequestFile = (dir: string, env: NodeJS.ProcessEnv, words: string[]): string => {
+    const step = run(ORCH, ["next", ...words], dir, env);
+    expect(step.status, step.out).toBe(0);
+    const named = /--claim refunds --request-file (\S+) --rhythm unit-end`/.exec(String(step.json?.message));
+    expect(named, String(step.json?.message)).not.toBeNull();
+    return named![1];
+  };
+  // How the build of `unit` approves: one Unit at a time with checkpoints is once at its end.
+  const approvals = (dir: string, unit = "refunds"): Array<string | undefined> => {
+    const state = readFileSync(join(buildDir(dir, "default", unit), "aidlc-state.md"), "utf-8");
+    return [field(state, "Construction Iteration"), field(state, "Construction Checkpoints")];
+  };
+  const ONCE_AT_END = ["unit-major", "enabled"];
+  const AFTER_EVERY_STAGE = ["stage-major", "disabled"];
+  const UNASKED = "No message of the person's that asks to change the approval setting for the Units is named. " +
+    "Change it only when they ask for it, never to clear a refusal or on your own.";
+
+  test("with no message of the person's named, the claim is refused and the Unit is not taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-once-unasked";
+    const chat = chatOf(session);
+    const id = says(dir, chat, session, "which Units are open?");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    const refusal = String(claimed.json?.error);
+    expect(refusal).toStartWith(`If their message ${id} (sent `);
+    expect(refusal).toEndWith(` asked for it, run the same command with --message <id>. Otherwise: ${UNASKED}`);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  test("on the person's own message, named, it is taken and approved once at its end", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-once-asked";
+    const chat = chatOf(session);
+    const id = says(dir, chat, session, "I'll take refunds, and approve it just once when it's done");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end", "--message", id], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(claimed.json).toMatchObject({ taken: true, unit: "refunds" });
+    expect(recordAt(plan, "refunds")?.json).toMatchObject({ taken_by: "ria" });
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+    // The same claim again, back on the lead's work in that chat, carries the build on: nothing is taken anew, so
+    // nothing is asked.
+    expect(run(UTILITY, ["intent", "switch", HOME], dir, chat).status).toBe(0);
+    const again = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(again.json).toMatchObject({ taken: true, resumed: true, unit: "refunds" });
+  });
+
+  // Their first line in a clone where no work is picked yet: the claim picks the work, and their word still stands.
+  test("as their first line in a new clone, their typed claim and their message named each take it once at its end", () => {
+    const { home } = teammate("ria");
+    for (const [label, unit, said, named] of [
+      ["sam", "refunds", "/aidlc --claim refunds --rhythm unit-end", false],
+      ["kim", "checkout-ui", "I'll take checkout-ui, and approve it just once when it's done", true],
+    ] as const) {
+      const mate = cloneOf(home.remote, label);
+      const session = `t-unit-take-claim-once-first-${label}`;
+      const chat = chatOf(session);
+      const hooked = hook(mate, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: said });
+      expect(hooked.status, hooked.out).toBe(0);
+      const id = listMessages(mate).findLast((message) => message.session === session)?.id;
+      expect(id).toBeDefined();
+      const claimed = run(UTILITY, ["claim", unit, "--rhythm", "unit-end", ...(named ? ["--message", id!] : [])], mate, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(mate, unit)).toEqual(ONCE_AT_END);
+    }
+  });
+
+  // The person typed the claim plainly; the option for one approval at the end is the agent's own. Nothing was
+  // asked of them, so the refusal never says they have not answered.
+  test("typed as a plain /aidlc --claim line, the claim the agent runs with one approval at the end is refused", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-once-added";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc --claim refunds");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  // Each way the guide shows to type the claim: the command the agent then runs is the person's own.
+  for (const [form, typed, tool] of [
+    ["/aidlc --claim", "/aidlc --claim refunds --rhythm unit-end", UTILITY],
+    ["/aidlc unit claim", "/aidlc unit claim refunds --rhythm unit-end", UNIT],
+  ] as const) {
+    test(`typed as their own ${form} line, it is taken once at its end with no message named`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-once-typed-${tool === UNIT ? "unit" : "flag"}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, typed);
+      const claimed = run(tool, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  // With a team label the claim step carries the label in a file, so the claim the agent runs is not the line
+  // typed; the two options typed either way round are the same claim.
+  for (const words of [
+    ["--claim", "refunds", "--team", "payments", "--rhythm", "unit-end"],
+    ["--claim", "refunds", "--rhythm", "unit-end", "--team", "payments"],
+  ]) {
+    test(`typed as their own /aidlc ${words.join(" ")} line, the claim the step names takes it once at its end`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-once-typed-team-${words[2].slice(2)}-first`;
+      const chat = chatOf(session);
+      says(dir, chat, session, `/aidlc ${words.join(" ")}`);
+      const file = stepsRequestFile(dir, chat, words);
+      const claimed = run(UTILITY, ["claim", "refunds", "--request-file", file, "--rhythm", "unit-end"], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  test("run at their own terminal, it is taken once at its end with no message named", () => {
+    const { dir } = teammate("ria");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, terminal());
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+
+  test("an unattended run never takes it, whatever presence bypass is in force", () => {
+    const { plan, dir } = teammate("ria");
+    const unattended = ownHome({ ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-take-claim-once-unattended", AIDLC_UNATTENDED: "1" });
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, unattended);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toStartWith("An unattended run does not change the approval setting for the Units: it " +
+      "changes when the person asks for it. AIDLC_UNATTENDED=1 is set, so automated prompt submissions cannot count as a human reply.");
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  test("in a terminal Cursor runs, with no message named, the line says to ask in the Cursor chat and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, terminal({ TERM_PROGRAM: "cursor" }));
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe("To take the refunds Unit with one approval at its end, ask for it in your Cursor chat.");
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  test("approvals after every stage, asked for or left to the plan, need nobody's word", () => {
+    for (const [label, rhythm] of [["ria", ["--rhythm", "per-stage"]], ["sam", []]] as const) {
+      const { dir } = teammate(label);
+      const session = `t-unit-take-claim-every-stage-${label}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, "which Units are open?");
+      const claimed = run(UTILITY, ["claim", "refunds", ...rhythm], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(AFTER_EVERY_STAGE);
+    }
+  });
+
+  test("where the plan already approves once at the end, the claim that asks for it needs nobody's word", () => {
+    const { dir } = teammate("ria", true);
+    const session = "t-unit-take-claim-once-plan";
+    const chat = chatOf(session);
+    says(dir, chat, session, "which Units are open?");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+});
+
+// A claim the person typed is their own word for one approval at the Unit's end when the Unit tool's own parser reads
+// from it a claim of the same Unit with that option: written `--name=value` or `--name value`, in any order, before or
+// after the Unit's name, whatever team it names. Each command a case runs itself, the fixture's setup aside, runs
+// with a home folder the case made.
+describe("a claim typed with one approval at the Unit's end, however its options are written, in a teammate's clone", () => {
+  const ownHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const scratch = tempDir("claim-equals-home");
+    return { ...env, HOME: scratch, USERPROFILE: scratch };
+  };
+  const chatOf = (session: string): NodeJS.ProcessEnv => ownHome({ ...personsChat(session), AIDLC_UNATTENDED: "0" });
+  // The person's line in their chat, as the prompt hook records it.
+  const says = (dir: string, env: NodeJS.ProcessEnv, session: string, prompt: string): void => {
+    const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", session_id: session, prompt });
+    expect(said.status, said.out).toBe(0);
+  };
+  // A teammate's clone of work whose shared plan approves each Unit after every stage, the lead's work selected there.
+  const teammate = (label: string): { plan: PlanHome & Home; dir: string } => {
+    const home = makeHome();
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    asLeadsOwnCheckout(home.dir);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const plan = planShared(home);
+    const dir = cloneOf(home.remote, label);
+    expect(run(UTILITY, ["intent", "switch", HOME], dir).status).toBe(0);
+    return { plan, dir };
+  };
+  // How the build of refunds approves: one Unit at a time with checkpoints is once at its end.
+  const approvals = (dir: string): Array<string | undefined> => {
+    const state = readFileSync(join(buildDir(dir, "default", "refunds"), "aidlc-state.md"), "utf-8");
+    return [field(state, "Construction Iteration"), field(state, "Construction Checkpoints")];
+  };
+  const ONCE_AT_END = ["unit-major", "enabled"];
+  const UNASKED = "No message of the person's that asks to change the approval setting for the Units is named. " +
+    "Change it only when they ask for it, never to clear a refusal or on your own.";
+
+  // `/aidlc unit claim` is run as typed, so the claim the agent runs is the line itself.
+  for (const [form, label, words] of [
+    ["equals", "the rhythm spelled --rhythm=unit-end", ["refunds", "--rhythm=unit-end"]],
+    ["equals-team", "a team whose name holds an = and the rhythm, both spelled so", ["refunds", "--team=ops=qa", "--rhythm=unit-end"]],
+    ["before-name", "the rhythm before the Unit's name", ["--rhythm", "unit-end", "refunds"]],
+    ["order", "the rhythm before the team", ["refunds", "--rhythm", "unit-end", "--team", "payments"]],
+    ["team-dashes", "a team whose name starts with -- written --team=--ops", ["refunds", "--team=--ops", "--rhythm", "unit-end"]],
+  ] as const) {
+    test(`typed as their own /aidlc unit claim line with ${label}, it is taken once at its end with no message named`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-typed-${form}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, `/aidlc unit claim ${words.join(" ")}`);
+      const claimed = run(UNIT, ["claim", ...words], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  // `next` does not take the option in that spelling, so the agent runs `next` again with the one it takes and then the
+  // claim that step names.
+  test("typed as their own /aidlc --claim line with --rhythm=unit-end, the claim the step names takes it once at its end with no message named", () => {
+    const { dir } = teammate("ria");
+    const session = "t-unit-take-claim-equals-flag";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc --claim refunds --rhythm=unit-end");
+    const untaken = run(ORCH, ["next", "--claim", "refunds", "--rhythm=unit-end"], dir, chat);
+    expect(untaken.status, untaken.out).toBe(0);
+    expect(String(untaken.json?.message)).toContain("`--rhythm=unit-end`");
+    const step = run(ORCH, ["next", "--claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(String(step.json?.message), step.out).toContain("--claim refunds --rhythm unit-end`");
+    const claimed = run(UTILITY, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+
+  // The team lowers nothing, so it is not compared: the claim the agent runs may name it otherwise.
+  for (const [form, label, typed, ran] of [
+    ["several-words", "a team of several words typed without quotes", "refunds --team Payments Team --rhythm unit-end",
+      ["refunds", "--team", "Payments Team", "--rhythm", "unit-end"]],
+    ["other-team", "one team, the claim run with another", "refunds --team alpha --rhythm unit-end",
+      ["refunds", "--team", "beta", "--rhythm", "unit-end"]],
+  ] as const) {
+    test(`typed as their own /aidlc unit claim line with ${label}, it is taken once at its end with no message named`, () => {
+      const { dir } = teammate("ria");
+      const session = `t-unit-take-claim-typed-${form}`;
+      const chat = chatOf(session);
+      says(dir, chat, session, `/aidlc unit claim ${typed}`);
+      const claimed = run(UNIT, ["claim", ...ran], dir, chat);
+      expect(claimed.status, claimed.out).toBe(0);
+      expect(approvals(dir)).toEqual(ONCE_AT_END);
+    });
+  }
+
+  // `next` takes a label that starts with two dashes as the team, and its step hands it on in a file.
+  test("typed as their own /aidlc --claim line with a team that starts with two dashes, the claim the step names takes it once at its end with no message named", () => {
+    const { dir } = teammate("ria");
+    const session = "t-unit-take-claim-typed-team-dashes-space";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc --claim refunds --team --ops --rhythm unit-end");
+    const step = run(ORCH, ["next", "--claim", "refunds", "--team", "--ops", "--rhythm", "unit-end"], dir, chat);
+    expect(step.status, step.out).toBe(0);
+    const named = /--claim refunds --request-file (\S+) --rhythm unit-end`/.exec(String(step.json?.message));
+    expect(named, String(step.json?.message)).not.toBeNull();
+    const claimed = run(UTILITY, ["claim", "refunds", "--request-file", named![1], "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(approvals(dir)).toEqual(ONCE_AT_END);
+  });
+
+  // The Unit is compared: their word for another Unit is no word for this one.
+  test("typed for another Unit with one approval at its end, the claim of this Unit run with it is refused and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-typed-another-unit";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc unit claim checkout-ui --rhythm unit-end");
+    const claimed = run(UNIT, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  // A team typed in quotes is a team of that name, whatever words it holds: that line asks for no rhythm.
+  test("typed with a quoted team that holds the words of the rhythm option, the claim run with one approval at the end is refused and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-typed-quoted-team";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc unit claim refunds --team \"payments --rhythm unit-end\"");
+    const claimed = run(UNIT, ["claim", "refunds", "--team", "payments", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+
+  // The spelling is read, never the value: one approval at the end stays theirs to ask for.
+  test("typed with --rhythm=per-stage, the claim run with one approval at the end is refused and nothing is taken", () => {
+    const { plan, dir } = teammate("ria");
+    const session = "t-unit-take-claim-equals-per-stage";
+    const chat = chatOf(session);
+    says(dir, chat, session, "/aidlc unit claim refunds --rhythm=per-stage");
+    const claimed = run(UNIT, ["claim", "refunds", "--rhythm", "unit-end"], dir, chat);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    expect(String(claimed.json?.error)).toBe(UNASKED);
+    expect(recordAt(plan, "refunds")).toBeNull();
+  });
+});
+
 describe("the lead who says so in a clone that did not make the plan", () => {
   // The lead's own checkout made the plan and shared it in app; `moved`: then
   // moved it to web, after this second clone of theirs was made.
@@ -1017,6 +1366,30 @@ describe("the lead who says so in a clone that did not make the plan", () => {
     git(bare, ["init", "-q"]);
     const none = run(ORCH, ["team-board", "--space", "web"], bare);
     expect(String(none.json?.error ?? none.out)).toBe("This project has no space named \"web\". No active AI-DLC workflow found.");
+  });
+
+  // A live run (Claude Code and Codex CLI, Linux): asked for the board from their
+  // own build, a teammate met the engine's error, on Codex as raw JSON.
+  test("the board asked for from a Unit's build says where the board is, in one line, and ends well", () => {
+    const { alice, record } = refundsTakenHere();
+    const LINE = "There is no team board here: this is the build of refunds, and the board is at the lead's project. " +
+      "Ask in the chat which Units you can take.";
+    const looks = (): void => {
+      for (const args of [[], ["--snapshot"], ["--space", "payments", "--intent", basename(record)]]) {
+        const shown = run(ORCH, ["team-board", ...args], alice);
+        expect(shown.status, shown.out).toBe(0);
+        expect(shown.stdout.trim()).toBe(LINE);
+        expect(shown.out).not.toContain("error");
+      }
+      const typed = run(join(AIDLC_SRC, "tools", "aidlc.ts"), ["team-board"], alice);
+      expect(typed.status, typed.out).toBe(0);
+      expect(typed.stdout.trim()).toBe(LINE);
+    };
+    looks();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    looks();
   });
 });
 
@@ -1686,6 +2059,383 @@ describe("taking a Unit starts its build in the team's space", () => {
   });
 });
 
+// A change to the shared plan by someone else who can push to its repository: plan.json as `edit` leaves it, in a
+// commit by `who` on the plan's tip at the case's own host.
+function planChangedBy(home: PlanHome, who: string, what: string, edit: (plan: { settings: Record<string, string> }) => void): void {
+  const host = Object.values(home.hosts)[0];
+  const email = `${who.replace(/[^a-z]/gi, "") || "someone"}@example.test`;
+  const env = { ...GIT_ENV, GIT_AUTHOR_NAME: who, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: who, GIT_COMMITTER_EMAIL: email };
+  const out = (args: string[], input?: string): string => spawnSync("git", args, { cwd: host, encoding: "utf-8", env, input }).stdout.trim();
+  const tip = git(host, ["rev-parse", planRefOf(home.id8)]);
+  const plan = JSON.parse(git(host, ["show", `${tip}:plan.json`])) as { settings: Record<string, string> };
+  edit(plan);
+  const blob = out(["hash-object", "-w", "--stdin"], `${JSON.stringify(plan, null, 2)}\n`);
+  const entries = out(["ls-tree", tip]).split("\n").map((line) => (line.endsWith("\tplan.json") ? `100644 blob ${blob}\tplan.json` : line));
+  const tree = out(["mktree"], `${entries.join("\n")}\n`);
+  git(host, ["update-ref", planRefOf(home.id8), out(["commit-tree", tree, "-p", tip, "-m", what])]);
+}
+
+// A team's memory in its space holding a Guard Policy, as the team writes it in team.md.
+function guardPolicyInMemory(dir: string, space: string, mode: "strict" | "relaxed"): void {
+  const team = join(dir, "aidlc", "spaces", space, "memory", "team.md");
+  const text = readFileSync(team, "utf-8").replace(/\r\n/g, "\n");
+  writeFileSync(team, text.includes("## Guard Policy\n")
+    ? text.replace("## Guard Policy\n", `## Guard Policy\n\nMode: ${mode}\n`)
+    : `${text.trimEnd()}\n\n## Guard Policy\n\nMode: ${mode}\n`);
+}
+
+describe("a take of a shared plan says who last changed it and what it has off", () => {
+  // The day of the plan's last change as the lines say days ("9 Dec").
+  const lastDay = (home: PlanHome): string =>
+    unitTool.dayOf(git(Object.values(home.hosts)[0], ["log", "-1", "--format=%aI", planRefOf(home.id8)])) ?? "";
+  const OFF_BY_PLAN = "because the lead's plan has";
+
+  test("a plan last changed by someone other than the lead names them at the take", () => {
+    const home = makePlanHome();
+    planChangedBy(home, "dana", "deeper design", (plan) => {
+      plan.settings.Depth = "Comprehensive";
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(
+      `from what the lead approved. dana last changed the plan on ${lastDay(home)}. If it is not yours to build`,
+    );
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a plan that turns plan approval off says so once, with the way to turn it back on", () => {
+    const home = makePlanHome({ state: homeState(["- **Plan Approval**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "pay-chat" };
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    const said = [String(took.json?.notice ?? ""), ...((next(pay, chat).change_notices ?? []) as string[])].join(" ");
+    const off = "Plan approval (it shows you the plan before any code is written) is off for refunds, because the lead's plan " +
+      "has it off; you normally have it on. You can turn it back on any time.";
+    expect(said.split(off).length - 1, said).toBe(1);
+    expect(said).toContain(`lead last changed the plan on ${lastDay(home)}. ${off} If it is not yours to build`);
+    expect(JSON.stringify(next(pay, chat))).not.toContain(OFF_BY_PLAN);
+    // The build holds the plan's setting, and the way back the line names works there.
+    const state = join(buildDir(pay, "payments", "refunds"), "aidlc-state.md");
+    expect(field(readFileSync(state, "utf-8"), "Plan Approval")).toBe("off (from the lead's plan)");
+    const back = run(UTILITY, ["config-change", "--plan-approval", "on"], pay);
+    expect(back.status, back.out).toBe(0);
+    expect(field(readFileSync(state, "utf-8"), "Plan Approval")).toStartWith("on");
+  });
+
+  test("a plan on the person's own default scope that has nothing off says only who last changed it", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "feature" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toStartWith("refunds is yours. You build it in the payments space under your team's rules, " +
+      `from what the lead approved. lead last changed the plan on ${lastDay(home)}. ` +
+      "If it is not yours to build, tell me and I will hand it back.");
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a check a strict Guard Policy in the team's memory keeps on is not named, taken into that space from another", () => {
+    const home = makePlanHome({ state: homeState(["- **Plan Approval**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    expect(run(UTILITY, ["space-create", "payments"], pay).status).toBe(0);
+    expect(run(UTILITY, ["space", "default"], pay).status).toBe(0);
+    guardPolicyInMemory(pay, "payments", "strict");
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home), "--space", "payments"], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(took.json).toMatchObject({ space: "payments" });
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  // Off on the plan and off for new work of the person's too (Guard Policy off on classic, the stock default scope).
+  test("a Guard Policy the plan has off, as new work of the person's would have it, is not named", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: off (from scope feature)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a check the person's machine already has off is not named", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AIDLC_DISABLE_SENSORS: "1" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a Guard Policy below the team's own is said with the way back", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: off (from scope feature)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    guardPolicyInMemory(pay, "payments", "relaxed");
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Guard Policy (it sets how many ` +
+      "checks run) is off for refunds, because the lead's plan has it off; yours is relaxed. You can put it back to relaxed " +
+      "any time. If it is not yours to build");
+  });
+
+  test("a plan whose Guard Policy is relaxed where new work of the person's would be strict says so", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: relaxed (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "enterprise" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Guard Policy (it sets how many ` +
+      "checks run) is relaxed for refunds, because the lead's plan has it relaxed; yours is strict. You can put it back to " +
+      "strict any time. If it is not yours to build");
+  });
+
+  test("every check the plan has off is named in one sentence", () => {
+    const home = makePlanHome({
+      state: homeState(["- **Plan Approval**: off (set by you)", "- **Sensors**: off (set by you)", "- **Review Override**: none"]),
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Sensors, plan approval (it shows ` +
+      "you the plan before any code is written) and the reviews are off for refunds, because the lead's plan has them off; you " +
+      "normally have them on. You can turn them back on any time. If it is not yours to build");
+  });
+
+  test("a plan someone moved to a lighter scope names the checks it has off that new work of the person's has on", () => {
+    const home = makePlanHome();
+    planChangedBy(home, "dana", "lighter plan", (plan) => {
+      plan.settings.Scope = "express";
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`dana last changed the plan on ${lastDay(home)}. Sensors, plan approval (it shows ` +
+      "you the plan before any code is written) and the reviews are off for refunds, because the lead's plan has them off; you " +
+      "normally have them on. You can turn them back on any time. If it is not yours to build");
+  });
+
+  test("one check whose name is plural is said as them", () => {
+    const home = makePlanHome({ state: homeState(["- **Review Override**: none"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. The reviews are off for refunds, ` +
+      "because the lead's plan has them off; you normally have them on. You can turn them back on any time. If it is not yours to build");
+  });
+
+  test("a check and a lower Guard Policy are said in one take, each in its own sentence", () => {
+    const home = makePlanHome({
+      state: homeState(["- **Summary Confirmation**: off (set by you)", "- **Guard Policy**: off (from scope feature)"]),
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    guardPolicyInMemory(pay, "payments", "relaxed");
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "feature" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. Summary confirmation (it reads your ` +
+      "words back to you before the work goes on) is off for refunds, because the lead's plan has it off; you normally have it on. " +
+      "You can turn it back on any time. Guard Policy (it sets how many checks run) is off for refunds, because the lead's plan has " +
+      "it off; yours is relaxed. You can put it back to relaxed any time. If it is not yours to build");
+  });
+
+  test("a default scope this install does not have names nothing of what new work gets", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: off (from scope feature)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay, { ...ENV, AWS_AIDLC_DEFAULT_SCOPE: "no-such-scope" });
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`lead last changed the plan on ${lastDay(home)}. If it is not yours to build`);
+    expect(String(took.json?.notice)).not.toContain(OFF_BY_PLAN);
+  });
+
+  test("a name git holds with quotes and backticks is said without them", () => {
+    const home = makePlanHome();
+    planChangedBy(home, "dana \"dee\" `lee`", "deeper design", (plan) => {
+      plan.settings.Depth = "Comprehensive";
+    });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const took = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain(`from what the lead approved. dana dee lee last changed the plan on ${lastDay(home)}. `);
+    expect(String(took.json?.notice)).not.toContain("\"dee\"");
+    expect(String(took.json?.notice)).not.toContain("`lee`");
+  });
+});
+
+// A teammate who sets something for their next work before any work of theirs is here (the setter keeps it for the
+// piece of work the chat starts next) and then takes a Unit: the Unit is built with it, over what the lead's plan has.
+describe("what a teammate set for their next work goes to the Unit they take", () => {
+  const SESSION = "pay-kept-chat";
+  const OFF_BY_PLAN = "because the lead's plan has";
+
+  // The person's chat with AI-DLC's hooks running: their line comes through the prompt hook, then the setter runs as
+  // the agent runs it, with nothing of theirs selected in the space the take builds in.
+  function setForNextWork(dir: string, line: string, flags: string[]): { chat: NodeJS.ProcessEnv; said: string } {
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0", AIDLC_UNATTENDED: "0", AIDLC_SESSION_OVERRIDE: SESSION };
+    mkdirSync(hooksHealthDir(dir), { recursive: true });
+    writeFileSync(join(hooksHealthDir(dir), "record-human-turn.last"), new Date().toISOString());
+    const turn = hook(dir, chat, { hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: line });
+    expect(turn.status, turn.out).toBe(0);
+    const kept = run(UTILITY, ["config-change", ...flags], dir, chat);
+    expect(kept.status, kept.out).toBe(0);
+    return { chat, said: kept.out };
+  }
+
+  // The take's words, said with the take or with the build's first step after it.
+  function takeSaid(dir: string, chat: NodeJS.ProcessEnv, took: RunResult): string {
+    return [String(took.json?.notice ?? ""), ...((next(dir, chat).change_notices ?? []) as string[])].join(" ");
+  }
+
+  const stateOfBuild = (dir: string, space: string): string => readFileSync(join(buildDir(dir, space, "refunds"), "aidlc-state.md"), "utf-8");
+
+  test("a check set off for the next work is off on the Unit taken, over the plan, and the take says so", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: on (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat, said } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    expect(said).toContain("Sensors will be off for the piece of work you start now (set by you).");
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
+    const words = takeSaid(pay, chat, took);
+    expect(words).toContain("You had sensors off for your next work when you took refunds, so refunds is being built with " +
+      "them off, even though the lead's plan has them on. That goes to the lead with your work on refunds. " +
+      "Tell me if you want refunds built the plan's way instead.");
+    expect(words).not.toContain(OFF_BY_PLAN);
+    // Spent by the Unit it went to: no later work of this chat gets it too.
+    expect(existsSync(planApprovalRuntimeFile(pay, `ceremonies-at-creation-${SESSION}.json`))).toBe(false);
+  });
+
+  test("a Guard Policy set for the next work is the Unit's, over the plan's", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: strict (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat, said } = setForNextWork(pay, "/aidlc --guard-policy relaxed", ["--guard-policy", "relaxed"]);
+    expect(said).toContain("is relaxed for the piece of work you start now (set by you).");
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Guard Policy")).toBe("relaxed (set by you)");
+    expect(takeSaid(pay, chat, took)).toContain("You had Guard Policy relaxed for your next work when you took refunds, so " +
+      "refunds is being built with it relaxed, even though the lead's plan has it strict.");
+  });
+
+  test("a check turned off for the next work is off on the Unit taken, named as the setter names it", () => {
+    const home = makePlanHome({ state: homeState(["- **Guard Policy**: strict (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --guard.review-freeze off", ["--guard.review-freeze", "off"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Guards Off") ?? "").toContain("review-freeze");
+    expect(takeSaid(pay, chat, took)).toContain("You had the review freeze check off for your next work when you took " +
+      "refunds, so refunds is being built with it off, even though the lead's plan has it on.");
+  });
+
+  test("a depth and a review class set for the next work are named as typed, and said as set differently", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --depth minimal --review advisory", ["--depth", "minimal", "--review", "advisory"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    const state = stateOfBuild(pay, "payments");
+    expect(field(state, "Depth")).toBe("Minimal");
+    expect(field(state, "Review Override")).toBe("advisory");
+    expect(takeSaid(pay, chat, took)).toContain("You had depth set to minimal and the reviews set to advisory for your next " +
+      "work when you took refunds, so refunds is being built that way, even though the lead's plan has them set differently.");
+  });
+
+  test("a depth alone set for the next work is said beside the depth the lead's plan has", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --depth minimal", ["--depth", "minimal"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(takeSaid(pay, chat, took)).toContain("You had depth set to minimal for your next work when you took refunds, so " +
+      "refunds is being built that way, even though the lead's plan has it set to standard.");
+  });
+
+  test("reviews set for the next work at the level the scope runs them are said with that level, beside the plan's class", () => {
+    const home = makePlanHome({ state: homeState(["- **Review Override**: advisory"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --review adversarial", ["--review", "adversarial"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    // The feature scope runs the reviews adversarial with no class of its own, so the setter clears the plan's class.
+    expect(field(stateOfBuild(pay, "payments"), "Review Override") ?? "").toBe("");
+    expect(takeSaid(pay, chat, took)).toContain("You had the reviews set to adversarial for your next work when you took " +
+      "refunds, so refunds is being built that way, even though the lead's plan has them set to advisory.");
+  });
+
+  test("a check the plan and the person both have off is the person's, never said as the plan's", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: off (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
+    const words = takeSaid(pay, chat, took);
+    expect(words).not.toContain(OFF_BY_PLAN);
+    // Nothing changed for them: the plan already had it their way.
+    expect(words).not.toContain("for your next work when you took refunds");
+  });
+
+  test("a setting kept in another sitting is neither put on the Unit nor spent, and nothing is said of it", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: on (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    inSpace(pay, "payments");
+    const { chat } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    // Kept two hours ago: older than the sitting the setter keeps a word for.
+    const record = planApprovalRuntimeFile(pay, `ceremonies-at-creation-${SESSION}.json`);
+    const kept = JSON.parse(readFileSync(record, "utf-8")) as { recordedAt: string };
+    writeFileSync(record, `${JSON.stringify({ ...kept, recordedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() })}\n`);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("on (from the lead's plan)");
+    // Not spent by the take either: making the Unit's build leaves what the chat kept to the take.
+    expect(existsSync(record)).toBe(true);
+    expect(takeSaid(pay, chat, took)).not.toContain("for your next work when you took refunds");
+  });
+
+  test("a build the take carries on gets what was set for the next work, and says so", () => {
+    const home = makePlanHome({ state: homeState(["- **Sensors**: on (set by you)"]) });
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    const first = takeIn("payments", ["refunds", ...planFrom(home)], pay);
+    expect(first.status, first.out).toBe(0);
+    // Their prompts on the build left its own hooks heartbeat, as the prompt hook leaves one on the work it is on.
+    const beat = hooksHealthDir(pay, basename(buildDir(pay, "payments", "refunds")), "payments");
+    mkdirSync(beat, { recursive: true });
+    writeFileSync(join(beat, "record-human-turn.last"), new Date().toISOString());
+    // Back in their own space, where nothing is selected, the build waiting in payments.
+    expect(run(UTILITY, ["space", "default"], pay).status).toBe(0);
+    const { chat } = setForNextWork(pay, "/aidlc --sensors off", ["--sensors", "off"]);
+    const again = run(UNIT, ["take", "refunds", ...planFrom(home)], pay, chat);
+    expect(again.status, again.out).toBe(0);
+    expect(again.json).toMatchObject({ taken: true, resumed: true });
+    expect(field(stateOfBuild(pay, "payments"), "Sensors")).toBe("off (set by you)");
+    expect(takeSaid(pay, chat, again)).toContain("Carrying on refunds, your build in the payments space. You had sensors off " +
+      "for your next work, so from here on refunds is built with them off; refunds had them on until now. That goes to the " +
+      "lead with your work on refunds. Tell me if you want refunds to carry on as it was instead.");
+  });
+
+  test("a team's strict Guard Policy keeps the Unit strict at the take, and says why once", () => {
+    const home = makePlanHome();
+    const pay = ownWorkspace(home.hosts, "pay", ["billing"]);
+    expect(run(UTILITY, ["space-create", "payments"], pay).status).toBe(0);
+    expect(run(UTILITY, ["space", "default"], pay).status).toBe(0);
+    guardPolicyInMemory(pay, "payments", "strict");
+    const { chat } = setForNextWork(pay, "/aidlc --guard-policy relaxed", ["--guard-policy", "relaxed"]);
+    const took = run(UNIT, ["take", "refunds", ...planFrom(home), "--space", "payments"], pay, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(field(stateOfBuild(pay, "payments"), "Guard Policy")).not.toBe("relaxed (set by you)");
+    const words = takeSaid(pay, chat, took);
+    expect(words.split("Your team set Guard Policy to strict in").length - 1, words).toBe(1);
+    expect(words).not.toContain("You had Guard Policy relaxed");
+  });
+});
+
 describe("a Unit someone holds is not taken again", () => {
   test("taken by a teammate: the take says who has it and where, from any space", () => {
     const home = homeWithTeams();
@@ -2075,13 +2825,40 @@ describe("who takes what", () => {
     expect(String(refused.json?.error)).toBe("reporting waits on refunds, which is not done yet. It opens once it is done.");
   });
 
-  test("where the plan names no branch for that Unit's repositories, the look keeps saying merged", () => {
+  // Across code repos nothing but its own approval holds a Unit the lead's project builds: what opens the Units
+  // waiting on it is the lead finishing it, never a merge or a branch.
+  test("where that Unit's code goes in code repos of its own, the look says to ask again once the lead has finished it", () => {
     // refunds' code goes in checkout-api and billing, which the lead's plan names with no branch.
     const home = leadKeepsRefunds();
     expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
     const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
-    expect(said).toEndWith(" wen is building checkout-ui. There's nothing you can start yet; ask me again once refunds is merged.");
+    expect(said).toEndWith(" lee builds refunds. wen is building checkout-ui. There's nothing you can start yet; ask me again once the lead has finished refunds.");
     expect(said).not.toContain("can start early");
+  });
+
+  test("with the plan naming main for those code repos, the look still says the lead has finished it, never in main", () => {
+    const home = makePlanHomeWithRemote({ repos: { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing") } });
+    sharedPlan = home;
+    git(home.dir, ["config", "user.name", "lee"]);
+    const here = run(UNIT, ["assign", "--here", "refunds"], home.dir);
+    expect(here.status, here.out).toBe(0);
+    commitAll(home.dir, "refunds here");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const plan = JSON.parse(git(Object.values(home.hosts)[0], ["show", `${planRefOf(home.id8)}:plan.json`])) as { repos: Array<{ name: string; branch: string | null }> };
+    expect(plan.repos.filter((repo) => repo.name !== "checkout-web").map((repo) => repo.branch)).toEqual(["main", "main"]);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toContain(" lee builds refunds. ");
+    expect(said).toEndWith("ask me again once the lead has finished refunds.");
+    expect(said).not.toContain("in main");
+  });
+
+  test("a Unit waiting on the lead's Unit in code repos of its own and on a teammate's is asked about once the teammate's is pushed and the lead has finished theirs", () => {
+    const home = leadKeepsRefunds(DEPENDENCIES.replace("depends_on: [refunds]", "depends_on: [refunds, checkout-ui]"));
+    expect(take(cloneOf(home.remote, "wen"), "checkout-ui").status).toBe(0);
+    const said = offerText(String(next(cloneOf(home.remote, "riley")).narration));
+    expect(said).toEndWith(" lee builds refunds. wen is building checkout-ui. " +
+      "There's nothing you can start yet; ask me again once checkout-ui is pushed and the lead has finished refunds.");
   });
 
   test("a Unit waiting on the lead's Unit and a teammate's is asked about once the lead's is in main and the teammate's is pushed", () => {
@@ -2607,7 +3384,7 @@ describe("a likely repo this workspace has no copy of", () => {
     expect(took.json?.offer).toBeUndefined();
     const offer = next(alice);
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 500)).toBe("unit-clone");
-    expect(String(offer.question)).toBe("billing is not at billing in this workspace yet. Do you want me to clone it there? If you " +
+    expect(String(offer.question)).toBe(`billing is not at ${join(alice, "billing").replaceAll("\\", "/")} yet. Do you want me to clone it there? If you ` +
       "already have it somewhere else on this computer, tell me where instead.");
     expect(String(offer.question)).not.toContain("give its path in aidlc/repos.local.json");
     const choices = offer.choices as Array<{ label: string; command?: string }>;
@@ -2641,13 +3418,15 @@ describe("a likely repo this workspace has no copy of", () => {
     expect(took.status, took.out).toBe(0);
     const offer = next(alice);
     expect(offer.ask_type, JSON.stringify(offer).slice(0, 500)).toBe("unit-clone");
-    return String(offer.question);
+    return { at: (...parts: string[]) => join(alice, ...parts).replaceAll("\\", "/"), question: String(offer.question) };
   }
   test("the clone question where their own list gives the place asks only the clone", () => {
-    expect(billingAtTheirOwnPlace(true)).toBe("billing is not at mine/billing yet, where repos.local.json puts it. Do you want me to clone it there?");
+    const { at, question } = billingAtTheirOwnPlace(true);
+    expect(question).toBe(`billing is not at ${at("mine", "billing")} yet, where repos.local.json puts it. Do you want me to clone it there?`);
   });
   test("the clone question for several, one placed by default: the other way asked once, for one of them", () => {
-    expect(billingAtTheirOwnPlace(false)).toBe("checkout-api is not at checkout-api in this workspace yet; billing is not at mine/billing yet, " +
+    const { at, question } = billingAtTheirOwnPlace(false);
+    expect(question).toBe(`checkout-api is not at ${at("checkout-api")} yet; billing is not at ${at("mine", "billing")} yet, ` +
       "where repos.local.json puts it. Do you want me to clone them there? If you already have one somewhere else on this computer, " +
       "tell me where instead.");
   });
@@ -2688,6 +3467,19 @@ describe("a likely repo this workspace has no copy of", () => {
     expect(add.status, add.out).not.toBe(0);
     expect(String(add.json?.error ?? add.out)).toBe(`${notHere} Nothing was changed.`);
     expect(existsSync(dirname(dirname(resolve(alice, leads))))).toBe(false);
+  });
+
+  test("the shared list puts a likely repo in a folder whose name starts with a dot: no clone offered or made, the take says why", () => {
+    const { alice, took, step } = billingAtAnAbsolutePlace(".kiro/billing");
+    const why = `billing is not at ${join(alice, ".kiro", "billing").replaceAll("\\", "/")}, where repos.json puts it, and AI-DLC does not ` +
+      "clone it there: .kiro starts with a dot, and folders like that are where tools keep their own settings. " +
+      "To have your copy there, or anywhere else, give its path in aidlc/repos.local.json.";
+    expect(String(took.json?.notice)).toContain(why);
+    expect(step.ask_type ?? null, JSON.stringify(step).slice(0, 600)).not.toBe("unit-clone");
+    const add = run(UTILITY, ["intent", "add-repo", "billing"], alice);
+    expect(add.status, add.out).not.toBe(0);
+    expect(String(add.json?.error ?? add.out)).toBe(`${why} Nothing was changed.`);
+    expect(existsSync(join(alice, ".kiro", "billing"))).toBe(false);
   });
 
   test("the shared list names an absolute path whose parent folder is on this computer: the clone is offered as before", () => {
@@ -2992,6 +3784,46 @@ describe("the way back from a take, and the lead's release", () => {
     const theirs = takeFrom("web", cloneOf(home.remote, "dora"), "refunds");
     expect(theirs.status, theirs.out).toBe(0);
     expect(recordAt(home, "refunds")?.json).toMatchObject({ status: "claimed", owner: "web", taken_by: "dora" });
+  });
+
+  // A tester's run: in a teammate's build, with a Functional Design question
+  // open, "give it back" was read as words about other work and met the
+  // question of where that work belongs; only the second ask gave it back.
+  const GIVE_BACK = /`([^`]*aidlc-unit\.ts release refunds)`/;
+  const noteOf = (step: Record<string, unknown>): string => String(step.board_note ?? "");
+
+  test("at the build, a question open or not, each step names the give-back command, and the command named gives the Unit back", () => {
+    const { alice } = refundsTakenInClone();
+    const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "alice-chat" };
+    const stage = next(alice, chat);
+    expect(stage.kind, JSON.stringify(stage).slice(0, 400)).toBe("run-stage");
+    expect(noteOf(stage)).toMatch(GIVE_BACK);
+    const asked = run(join(AIDLC_SRC, "tools", "aidlc-log.ts"), ["decision", "--stage", "functional-design", "--decision",
+      "Q1: Should a refund over the order total be refused or capped?", "--options", "Refused,Capped"], alice, chat);
+    expect(asked.status, asked.out).toBe(0);
+    const words = next(alice, chat, ["--resume", "this unit is not mine, give it back"]);
+    expect(String(words.message)).toContain("has a question you asked that the person has not answered yet");
+    const command = GIVE_BACK.exec(noteOf(words))?.[1];
+    expect(command, JSON.stringify(words).slice(0, 600)).toBeDefined();
+    expect(noteOf(words)).toContain("whatever question is open, that is no new work and no change to the plan");
+    const back = run(UNIT, command!.replace(/^.*aidlc-unit\.ts /, "").split(" "), alice, chat);
+    expect(back.status, back.out).toBe(0);
+    expect(String(back.json?.notice)).toBe(
+      "refunds is given back. Written on its record in checkout-api. Its build here is set aside, with everything in it kept.",
+    );
+  });
+
+  test("the push question of a build not pushed yet names it too; once the build is pushed, no step names it", () => {
+    const { alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    finishBuild(record);
+    const ask = next(alice);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 400)).toBe("unit-push");
+    expect(noteOf(ask)).toMatch(GIVE_BACK);
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(noteOf(next(alice))).not.toMatch(GIVE_BACK);
+    expect(noteOf(next(alice, ENV, ["--resume", "give it back"]))).not.toMatch(GIVE_BACK);
   });
 
   // Their words may be new work of their own: read against the Units offer
