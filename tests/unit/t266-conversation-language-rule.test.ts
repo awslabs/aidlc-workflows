@@ -71,7 +71,7 @@ const AUTHORED_STAGE_PROTOCOL = STAGE_PROTOCOL_SRC;
 // out only while it matches the section exactly. Before this pin changes, the
 // earlier text has to join what the engine leaves out, or those projects'
 // agents are handed the rules twice.
-const AGENT_RULES_SHA256 = "ba4dacf378f2cfd0e3147521ad8d24bba6bb8b23e8e1b3c8b2614f2c2fa056c1";
+const AGENT_RULES_SHA256 = "d4112223dce308396bbce68f4bb4bbc7b1b7070eed8bc49b01874243723ecc78";
 
 // The note a new project's org.md carries over its copy of the section.
 const CARRIED_NOTE =

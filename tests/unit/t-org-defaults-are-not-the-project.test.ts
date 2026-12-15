@@ -48,6 +48,10 @@ describe("org.md's defaults never speak as the person's project", () => {
     const commits = extractMarkdownSection(agentRulesText(), "### Commits").replace(/\s+/g, " ");
     expect(commits).toContain("A commit the person asks for goes where they already are, on the branch they are on.");
     expect(commits).toContain("Make a branch for it only when they ask for one");
+    // org.md is the organization's own file, so a branch practice written there
+    // counts too, as the lowest layer: team.md and project.md go before it.
+    expect(commits).toContain("or when org.md, team.md or project.md says the project works that way.");
+    expect(commits).toContain("Where they differ, team.md and project.md go before org.md.");
     expect(words).toContain("A commit you ask for still goes where you already are.");
   });
 

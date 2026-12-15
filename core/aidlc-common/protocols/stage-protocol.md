@@ -1187,4 +1187,4 @@ A replay the Build-and-Test failure loop-back started decides Keep or Modify wit
 
 ### Commits
 
-A commit the person asks for goes where they already are, on the branch they are on. Make a branch for it only when they ask for one, or when team.md or project.md says the project works that way.
+A commit the person asks for goes where they already are, on the branch they are on. Make a branch for it only when they ask for one, or when org.md, team.md or project.md says the project works that way. Where they differ, team.md and project.md go before org.md.
