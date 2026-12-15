@@ -38,3 +38,11 @@ ignore:
     package:
       name: mcp
     reason: "Transitive dev-only dep pinned by semgrep (==1.23.3); WebSocket Host/Origin issue not reachable — no MCP server is run."
+  # The evaluator's semgrep dev dependency requires `mcp==1.29.0` in every
+  # release through 1.189.0, and the fix needs mcp 1.30.0. The advisory only
+  # affects an MCP client using the SDK's OAuth providers (`mcp.client.auth`)
+  # against an untrusted MCP server; no evaluator code imports mcp.
+  - vulnerability: GHSA-qx49-fqc8-xw99
+    package:
+      name: mcp
+    reason: "Transitive dev-only dep pinned by semgrep (==1.29.0 through 1.189.0); client OAuth credential issue not reachable — no evaluator code imports mcp."
