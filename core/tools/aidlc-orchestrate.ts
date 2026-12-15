@@ -432,6 +432,7 @@ import {
   type KnowledgeCommand,
   parseKnowledgeCommand,
   openDecisionMenu,
+  stageQuestionBoundary,
   hasPendingDecision,
   decisionWaitsOnPerson,
   ownShardRows,
@@ -4835,13 +4836,6 @@ function openStageQuestion(
   } catch {
     return null;
   }
-}
-
-// Where a stage's open questions are read from: its start, or for a stage
-// being revised its latest Request Changes, so a question the person moved past
-// with their reply at the gate is not taken up again.
-function stageQuestionBoundary(box: string | undefined): "STAGE_STARTED" | "GATE_REJECTED" {
-  return box === "revising" ? "GATE_REJECTED" : "STAGE_STARTED";
 }
 
 // The stage whose approval gate is open in a solo walk: the current stage is

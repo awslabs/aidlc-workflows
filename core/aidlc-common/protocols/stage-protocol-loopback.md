@@ -145,7 +145,8 @@ For either Build Failure question below, record the question with
 `log decision --stage build-and-test --question-kind build-failure` and the
 decision and options you will show. The person chooses what happens next.
 When their reply leaves the choice unclear, ask once which option they want
-and wait. Record the choice they make with `log answer`, keeping their reply.
+and wait. If they explicitly delegate this failure decision, record it with
+`log answer --on-instruction --message <id>`, naming that reply. Record the choice they make with `log answer`, keeping their reply.
 
 **Halt-and-ask, impact-estimated variant (gated or unset mode, or bound exhausted, WITH
 a candidate fix identified):**

@@ -37,6 +37,7 @@ import {
   commandChat,
   latestAskedQuestion,
   QUESTION_ID_FIELD,
+  OPEN_QUESTIONS_FIELD,
   questionEntryDigests,
   questionShows,
   shownOnlyInOtherChats,
@@ -185,6 +186,7 @@ import {
   isBuildFailureDecision,
   openDecisionBlock,
   openDecisionMenu,
+  stageQuestionBoundary,
   isoTimestamp,
   latestPipelineLinkArtifactMtime,
   parseCheckboxes,
@@ -2772,9 +2774,25 @@ function handleAnswer(args: string[]): void {
       ? readFileSync(stateFilePath(pd), "utf-8")
       : null;
     const stageNode = loadStageGraphAll().find((stage) => stage.slug === flags.stage);
-    const buildFailure = flags.stage === "build-and-test" && openDecisionMenu(pd, flags.stage).some(isBuildFailureDecision);
+    const box = flags.stage === "build-and-test"
+      ? parseCheckboxes(content ?? "").find((row) => row.slug === flags.stage)?.state
+      : undefined;
+    const failureQuestion = flags.stage === "build-and-test"
+      ? openDecisionBlock(pd, flags.stage, stageQuestionBoundary(box))
+      : null;
+    const buildFailure = failureQuestion !== null && isBuildFailureDecision(failureQuestion);
     if (buildFailure && instruction !== undefined) {
-      error("The person chooses what happens after a build failure. Ask which option they want and record their reply.");
+      const { mine } = ownShardRows(pd);
+      const id = auditBlockField(failureQuestion, QUESTION_ID_FIELD);
+      const ask = mine.findLast((row) => row.event === "DECISION_RECORDED" && row.block.trim() === failureQuestion.trim());
+      const delegatedHere = flags.message !== undefined && mine.some((row) =>
+        isReplyTurn(row) && auditBlockField(row.block, "Message Id") === flags.message &&
+        ((id !== null && optionsList(auditBlockField(row.block, OPEN_QUESTIONS_FIELD)).includes(id)) ||
+          (ask !== undefined && row.pos > ask.pos)));
+      if (!delegatedHere) {
+        error("If the person left this build failure choice to you, name their reply to this question with --message. " +
+          "If their reply leaves the choice unclear, ask which option they want.");
+      }
     }
     const autonomousDecision = !buildFailure && isAutonomousConstructionDecision(content, stageNode?.phase);
     const workflow =
@@ -3245,7 +3263,7 @@ function handleAnswer(args: string[]): void {
       ? []
       : openDecisionMenu(pd, flags.stage).filter((block) =>
         isLearningsNoteDecision(block) || auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
-    const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
+    const chosen = instruction === undefined || autonomousDecision || buildFailure || flags.single === "true"
       ? null
       : recommendedAnswerSetting(pd);
     // With "Use your recommendations" recorded, the engine's own questions stay

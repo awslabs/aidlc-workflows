@@ -14989,6 +14989,13 @@ export function rejectionIsFreshAttempt(block: string): boolean {
   return reopen !== null && reopen !== "change";
 }
 
+// Where a stage's open questions are read from: its start, or for a stage
+// being revised its latest Request Changes, so a question the person moved past
+// with their reply at the gate is not taken up again.
+export function stageQuestionBoundary(box: string | undefined): "STAGE_STARTED" | "GATE_REJECTED" {
+  return box === "revising" ? "GATE_REJECTED" : "STAGE_STARTED";
+}
+
 // The latest open question after the named main-workflow boundary, when supplied.
 export function openDecisionBlock(
   projectDir: string,
