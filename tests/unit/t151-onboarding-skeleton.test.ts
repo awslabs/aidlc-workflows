@@ -178,6 +178,9 @@ describe("t151 neutral and native onboarding", () => {
       expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`cursor\` and the other harness's name)`);
       expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
       expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
+      expect(bullet).toContain(
+        "; that refresh is for trees `config` set up, as a project set up with Cursor's copy installer (`install.ts`) is single-harness).",
+      );
     }
   });
 
