@@ -132,30 +132,51 @@ export function offeredChoiceLabel(details: string, choices: readonly string[]):
  * or the option's number as shown ("1", "2.", "(2)", "option 2"). In a
  * workflow in another language the agent shows the labels translated, so the
  * person's own reply ("1. Está correto", "2. 修正を依頼: 名前を変える") names the
- * option by its number: the words after the number are its label as shown,
- * and what follows a colon after them is what the person asked (`rest`). A
- * number the question did not offer, or one whose label names another offered
- * choice ("2. Looks correct"), names nothing, so the agent asks them again.
- * `labels`: every label the conductor may name, when it is more than the
- * choices shown (a Plan Approval answer names "Approve Plan" for some Units of
- * a question that showed "Approve all").
+ * option by its number: words after it follow a stop, a bracket or a colon,
+ * the words before a colon are its label as shown, and what follows the colon
+ * is what the person asked (`rest`). Unclear, so the agent asks them again:
+ * a number the question did not offer; words straight after a bare number
+ * ("1 test fails", "1 or 2"); an English label of another option after the
+ * number ("2. Looks correct"); and, for the first option (the one that
+ * approves), any word that starts another option's English label ("1. Changes
+ * requested").
+ * `labels`: every label the conductor may name without a number, when it is
+ * more than the choices shown (a Plan Approval answer names "Approve Plan" for
+ * some Units of a question that showed "Approve all").
  */
 export function offeredChoice(
   details: string,
   choices: readonly string[],
   labels: readonly string[] = choices,
 ): { choice: string; rest: string } | null {
-  const text = stripRecommendedDecorator(details.trim()).replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, "").trim();
-  // Full-width stops and colons are how a number is typed in Chinese or Japanese.
-  const numbered = /^(?:option\s+)?[([#（]?\s*(\d{1,2})\s*[)\]）]?(?=[\s.):、。．：]|$)[.)、。．]?/i.exec(text);
+  const text = stripRecommendedDecorator(details.trim())
+    .replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0))
+    .replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, "").trim();
+  // Full-width stops, brackets and colons are how a number is typed in Chinese or Japanese.
+  const numbered = /^(?:option\s+)?[([#（]?\s*(\d{1,2})\s*([)\]）]?)\s*([.:、。．：]?)/i.exec(text);
   if (numbered === null) return offeredChoiceLabel(details, labels);
+  const after = text.slice(numbered[0].length).trim();
+  if (after !== "" && numbered[2] === "" && numbered[3] === "") return null;
   const at = Number(numbered[1]) - 1;
   if (at < 0 || at >= choices.length) return null;
-  const shown = text.slice(numbered[0].length).trim();
-  const named = shown === "" ? null : offeredChoiceLabel(shown, labels);
-  if (named !== null) return named.choice === choices[at] || !choices.includes(named.choice) ? named : null;
-  const colon = /[:：]/.exec(shown);
-  return { choice: choices[at], rest: colon === null ? "" : shown.slice(colon.index + 1).trim() };
+  const named = after === "" ? null : offeredChoiceLabel(after, labels);
+  if (named !== null) return named.choice === choices[at] ? named : null;
+  const colonFirst = /^[:：]$/.test(numbered[3]);
+  const cut = colonFirst ? 0 : after.search(/[:：]/);
+  const label = colonFirst || cut < 0 ? (colonFirst ? "" : after) : after.slice(0, cut).trim();
+  const rest = colonFirst ? after : cut < 0 ? "" : after.slice(cut + 1).trim();
+  if (namesAnotherOption(at === 0 ? after : label, choices, at)) return null;
+  return { choice: choices[at], rest };
+}
+
+// Whether these words hold a word that starts another option's English label
+// ("request" for Request changes) and none that starts this option's.
+function namesAnotherOption(words: string, choices: readonly string[], at: number): boolean {
+  const first = (choice: string): string => /^[a-z']+/i.exec(choice.trim())?.[0].toLowerCase() ?? "";
+  const lower = words.toLowerCase();
+  const has = (word: string): boolean => word !== "" && new RegExp(`(?:^|[^a-z])${word}`).test(lower);
+  const own = first(choices[at]);
+  return !has(own) && choices.some((choice, index) => index !== at && first(choice) !== own && has(first(choice)));
 }
 // --- The questions the engine asks -------------------------------------------
 
