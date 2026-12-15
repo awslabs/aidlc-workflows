@@ -255,7 +255,7 @@ required path, not an optional or kind-exempt path. After build and review,
 `unit complete --wave` verifies the live entry and emits `UNIT_COMPLETED`; each
 Unit's notes stay in its own diary. The engine holds the
 current batch until every applicable Unit has all of that evidence, then permits
-a dependent batch or the single stage gate. Waves never apply under
+the single stage gate. Waves never apply under
 `Construction Iteration: unit-major`; harnesses without a parallel dispatch
 primitive process the entries serially. See
 `stage-protocol-wave.md` § "Per-unit batch waves" for the full contract.

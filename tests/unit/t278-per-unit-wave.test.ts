@@ -762,7 +762,7 @@ describe("t278 engine-emitted wave contract", () => {
         { name: "alpha", kind: "service" },
         { name: "beta", kind: "service" },
       ],
-      [["alpha", "beta"]],
+      [["beta", "alpha"]],
     );
     seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
     writeDependencyArtifact(proj, [
@@ -774,11 +774,12 @@ describe("t278 engine-emitted wave contract", () => {
     expect(result.directive.wave?.batch_index).toBe(0);
     expect(result.directive.wave?.entries.map((entry) => entry.unit)).toEqual([
       "alpha",
+      "beta",
     ]);
     expect(result.stderr).not.toContain("bolt_dag");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("dependent batches wait for fresh terminal receipts, including NOT-READY at cap", () => {
+  test("designs across implementation batches share a wave and each needs its own terminal receipt", () => {
     const proj = project();
     seedBoltDag(
       proj,
@@ -789,6 +790,7 @@ describe("t278 engine-emitted wave contract", () => {
     cover(proj, "alpha", "functional-design", REQUIRED_FD);
 
     const alphaReview = next(proj).directive;
+    expect(alphaReview.wave?.entries.map(entry => entry.unit)).toEqual(["alpha", "beta"]);
     expect(alphaReview.unit).toBe("alpha");
     expect(alphaReview.gate).toBe(false);
     expect(alphaReview.wave?.entries[0]).toMatchObject({
@@ -807,7 +809,7 @@ describe("t278 engine-emitted wave contract", () => {
     completeWave(proj, "alpha");
     const betaBuild = next(proj).directive;
     expect(betaBuild.unit).toBe("beta");
-    expect(betaBuild.wave?.batch_index).toBe(1);
+    expect(betaBuild.wave?.batch_index).toBe(0);
     expect(betaBuild.wave?.entries[0].build_required).toBe(true);
 
     cover(proj, "beta", "functional-design", REQUIRED_FD);
