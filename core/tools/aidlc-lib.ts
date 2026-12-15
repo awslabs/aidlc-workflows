@@ -605,6 +605,11 @@ import {
 } from "./aidlc-subagent-inflight.ts";
 export {
   type AuthorityCover,
+  annotateSubagentInflight,
+  discardSubagentInflight,
+  findSubagentInflight,
+  hasSubagentInflight,
+  type SubagentInflightEntry,
   backgroundAgentOutSince,
   completeSubagentInflight,
   inspectSubagentInflight,
@@ -826,7 +831,7 @@ export const PHASE_NUMBERS: Record<string, Phase> = {
 // dev-repo CWD rung, where more than one harness dir can coexist and the Claude
 // tree is canonical (".claude" must win). A real single-harness install never
 // reaches the probe; it resolves by script path.
-export const KNOWN_HARNESS_DIRS = [".claude", ".kiro", ".codex", ".aidlc", ".cursor"] as const;
+export const KNOWN_HARNESS_DIRS = [".claude", ".kiro", ".codex", ".aidlc", ".cursor", ".devin"] as const;
 
 // True for a plausible harness dir name: a dot-prefixed segment, e.g. ".claude"
 // / ".kiro" / ".gemini". Guards the script-path derivation so an unexpected
@@ -1406,11 +1411,12 @@ export function resolveProjectDir(explicitDir?: string): string {
       : resolvePath(process.cwd(), process.env.AIDLC_PROJECT_DIR);
   }
 
-  // 3. CLAUDE_PROJECT_DIR env var
-  if (process.env.CLAUDE_PROJECT_DIR) {
-    return isAbsolute(process.env.CLAUDE_PROJECT_DIR)
-      ? process.env.CLAUDE_PROJECT_DIR
-      : resolvePath(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
+  // 3. CLAUDE_PROJECT_DIR / DEVIN_PROJECT_DIR env var
+  const hostProjectDir = process.env.CLAUDE_PROJECT_DIR || process.env.DEVIN_PROJECT_DIR;
+  if (hostProjectDir) {
+    return isAbsolute(hostProjectDir)
+      ? hostProjectDir
+      : resolvePath(process.cwd(), hostProjectDir);
   }
 
   // 4. Script path derivation (open-set): this module ships at
@@ -1475,11 +1481,12 @@ export function resolveProjectDirFromHook(importMetaUrl: string): string {
       : resolvePath(process.cwd(), process.env.AIDLC_PROJECT_DIR);
   }
 
-  // 2. CLAUDE_PROJECT_DIR env var
-  if (process.env.CLAUDE_PROJECT_DIR) {
-    return isAbsolute(process.env.CLAUDE_PROJECT_DIR)
-      ? process.env.CLAUDE_PROJECT_DIR
-      : resolvePath(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
+  // 2. CLAUDE_PROJECT_DIR / DEVIN_PROJECT_DIR env var
+  const hostProjectDir = process.env.CLAUDE_PROJECT_DIR || process.env.DEVIN_PROJECT_DIR;
+  if (hostProjectDir) {
+    return isAbsolute(hostProjectDir)
+      ? hostProjectDir
+      : resolvePath(process.cwd(), hostProjectDir);
   }
 
   // 3. Script path derivation (open-set): hooks ship at

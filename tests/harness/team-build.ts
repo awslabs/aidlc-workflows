@@ -18,7 +18,7 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "./fixtures.ts";
-import { readConductorSurface } from "./conductor-skill.ts";
+import { CONDUCTOR_SKILL_FILES, readConductorSurface } from "./conductor-skill.ts";
 import { copyOf } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { loadGraph } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
@@ -458,9 +458,7 @@ export function expectDraftStep(cwd: string, step: Record<string, unknown>): str
 // The step kinds every harness's orchestrator skill has a row for in its step
 // table: what a fresh chat, with no other module read yet, acts on.
 export function kindsEverySkillHandles(): Set<string> {
-  const skills = readdirSync(join(REPO_ROOT, "harness")).map((name) => join(REPO_ROOT, "harness", name, "skills", "aidlc", "SKILL.md"))
-    .filter((path) => existsSync(path));
-  expect(skills).toHaveLength(7);
+  const skills = Object.keys(CONDUCTOR_SKILL_FILES).map((name) => join(REPO_ROOT, "harness", name, "skills", "aidlc", "SKILL.md"));
   const tables = skills.map((path) =>
     new Set([...readConductorSurface(path).matchAll(/^\| `([a-z-]+)` \|/gm)].map((row) => row[1]).filter((kind) => kind !== "kind")));
   return new Set([...tables[0]].filter((kind) => tables.every((table) => table.has(kind))));

@@ -446,7 +446,7 @@ function humanReport(
   const frameworkPattern =
     /^(?:Agent filename|Scope filename|Cycle detection|Orphan stage|Uncompiled stage|Enabled stage compile coverage|Scope validation|Schema validation|Graph references|Keyword overlap|Rule drift|Paired sensor coverage|Stage graph|Scope grid|Sensor |Required sections|Upstream coverage|Traceability|Linter|Type check)/i;
   const machinePattern =
-    /^(?:Update:|Windows uninstall|Windows launcher|Runtime hook PATH|Harness CLI|Installed runtime|Command pointer|Rollback target|Plugin marketplace|Project pin registry|Transaction staging|Transaction recovery|Settings global)/i;
+    /^(?:Update:|Windows uninstall|Windows launcher|Runtime hook PATH|Harness CLI|Installed runtime|Command pointer|Rollback target|Plugin marketplace|Project pin registry|Transaction staging|Transaction recovery|Settings global|Devin host availability|Standalone devin CLI|devin CLI|Devin Desktop)/i;
   const machine = report.checks.filter((check) => machinePattern.test(check.label));
   const framework = report.checks.filter((check) => frameworkPattern.test(check.label));
   const project = report.checks.filter((check) =>
@@ -686,6 +686,23 @@ export async function main(argv: string[]): Promise<void> {
   if (kiroTerminal) checks.push(kiroTerminal);
   checks.push(flagsDoctorCheck(projectDir, harnessDir(), switchesOffLines(projectDir, process.env, "command")));
   checks.push(providerDoctorCheck(projectDir, harnessDir()));
+  if (harnessDir() === ".devin" && !exporting) {
+    const { readDevinUsage } = await import("./aidlc-devin-usage.ts");
+    const usage = await readDevinUsage(projectDir, flags["devin-usage-session"]);
+    checks.push(usage.state === "disabled"
+      ? { pass: true, label: "Devin usage disabled (opt in with AIDLC_DEVIN_USAGE=1)" }
+      : usage.state === "unavailable"
+        ? {
+          pass: true, severity: "warn",
+          label: `Devin session usage unavailable: ${usage.reason}`,
+          fix: usage.useOverride ? "set AIDLC_DEVIN_SESSIONS_DB to the absolute path of your local sessions.db" : undefined,
+        }
+        : {
+          pass: true,
+          label: `Devin session tokens available; ${usage.acu === null ? "ACU usage unavailable" : "ACU available"}; ` +
+            `${usage.credits === null ? "credit usage unavailable" : "credits available"}`,
+        });
+  }
   checks.push(workspaceSiblingDoctorCheck(projectDir, harnessDir()));
   const folderDepth = projectFolderDepthCheck(projectDir);
   if (folderDepth) checks.push(folderDepth);

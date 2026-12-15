@@ -1327,7 +1327,7 @@ function toolsDir(): string {
   return dispatcherDir();
 }
 
-type AdapterHarness = "codex" | "copilot" | "cursor" | "kiro" | "kiro-ide";
+type AdapterHarness = "codex" | "copilot" | "cursor" | "kiro" | "kiro-ide" | "devin";
 
 const ADAPTER_HARNESS_LEAF: Record<AdapterHarness, string> = {
   codex: ".codex",
@@ -1335,6 +1335,7 @@ const ADAPTER_HARNESS_LEAF: Record<AdapterHarness, string> = {
   cursor: ".cursor",
   kiro: ".kiro",
   "kiro-ide": ".kiro",
+  devin: ".devin",
 };
 
 function isAdapterHarness(value: string): value is AdapterHarness {
@@ -1345,6 +1346,7 @@ function adapterFile(harness: AdapterHarness): string {
   if (harness === "codex") return "aidlc-codex-adapter.ts";
   if (harness === "copilot") return "aidlc-copilot-adapter.ts";
   if (harness === "cursor") return "aidlc-cursor-adapter.ts";
+  if (harness === "devin") return "aidlc-devin-adapter.ts";
   return "aidlc-kiro-adapter.ts";
 }
 
@@ -3850,7 +3852,7 @@ function dispatcherProjectDirFrom(
   // about an option they did not use.
   const explicit = projectDirFlag(argv.slice(0, limit)).value;
   const value = explicit || process.env.AIDLC_PROJECT_DIR ||
-    process.env.CLAUDE_PROJECT_DIR || process.env.KIRO_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR || process.env.KIRO_PROJECT_DIR || process.env.DEVIN_PROJECT_DIR;
   return value
     ? (isAbsolute(value) ? value : resolve(process.cwd(), value))
     : process.cwd();
@@ -4031,6 +4033,7 @@ export const SIMPLE_PUBLIC_GRAMMARS: Readonly<
   doctor: {
     values: new Set([
       "--ca-bundle",
+      "--devin-usage-session",
       "--output",
       "--project-dir",
       "--release-base-url",
@@ -4220,7 +4223,7 @@ async function pinEnclosingProject(route: Route, argv: readonly string[]): Promi
   if (projectDirFlag(argv.slice(0, ourFlagLimit([...argv]))).value) return;
   if (
     process.env.AIDLC_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.env.KIRO_PROJECT_DIR ||
-    process.env.AIDLC_RUNTIME_PROJECT_DIR
+    process.env.DEVIN_PROJECT_DIR || process.env.AIDLC_RUNTIME_PROJECT_DIR
   ) return;
   if (moduleProjectDir() !== null) return;
   const enclosing = enclosingProjectDir(process.cwd());

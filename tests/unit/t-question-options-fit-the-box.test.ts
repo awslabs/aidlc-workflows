@@ -93,7 +93,8 @@ describe("the questions file fits the harness's question box", () => {
       const path = join(REPO_ROOT, "harness", name, "skills", "aidlc", "question-rendering.md");
       if (!existsSync(path)) continue;
       const annex = readFileSync(path, "utf-8");
-      const max = /max (\d+)\s+options per question/.exec(annex)?.[1] ?? /\d+-(\d+) options each/.exec(annex)?.[1];
+      const max = /max (\d+)\s+options per question/.exec(annex)?.[1] ??
+        /\d+[-–](\d+) (?:explicit )?options (?:each|per question)/.exec(annex)?.[1];
       if (max !== undefined) expect(manifests.get(name)?.questionOptions, name).toBe(Number(max));
       else {
         expect(annex, name).toMatch(/no harness limit on options per question/);

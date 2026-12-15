@@ -10,9 +10,29 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctorEnv, importKiroPolicyReader, ownTree } from "../../core/skills/aidlc-issue-report/scripts/lib-project.ts";
+import { doctorEnv, findProjectRoot, importKiroPolicyReader, ownTree, readTrees } from "../../core/skills/aidlc-issue-report/scripts/lib-project.ts";
 
 const AIDLC_EXE = "/home/u/.local/share/aidlc/versions/2.11.2/aidlc";
+
+test("the issue report finds a Devin-only project and reads both hook registration forms", () => {
+  const project = mkdtempSync(join(tmpdir(), "issue-report-devin-"));
+  try {
+    const root = join(project, ".devin");
+    const data = join(root, "tools", "data");
+    mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "harness.json"), JSON.stringify({ name: "devin" }));
+    expect(findProjectRoot(data)).toBe(project);
+    for (const [channel, command] of [
+      ["copy", 'bun "$DEVIN_PROJECT_DIR/.devin/hooks/aidlc-devin-adapter.ts" session-start'],
+      ["native", "aidlc engine adapter devin session-start"],
+    ]) {
+      writeFileSync(join(root, "hooks.v1.json"), JSON.stringify({ SessionStart: [{ hooks: [{ command }] }] }));
+      expect(readTrees(project)).toEqual([expect.objectContaining({ dir: ".devin", row: "devin", channel })]);
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
 
 test("a native aidlc doctor does not inherit BUN_BE_BUN", () => {
   const env = doctorEnv(["/home/u/.local/bin/aidlc"], AIDLC_EXE, { BUN_BE_BUN: "1", PATH: "/usr/bin" });

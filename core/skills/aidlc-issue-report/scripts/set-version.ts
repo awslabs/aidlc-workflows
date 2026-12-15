@@ -3,9 +3,9 @@
 // carry anything else into safe.json. The entry is marked `source: "person"`. The version comes in a file the agent
 // writes with its own file tool, never on the command line, since it is what the person typed and no shell should read
 // it; the file is removed once applied. Without that file, or with no version in it, the person named the tool but not its
-// version: the tool is recorded, its version left null.
+// version: the tool is recorded, and Devin's version is looked up on this machine.
 //
-// Usage: set-version.ts --out <dir> --tool <kiro-ide|kiro-cli|claude|codex|copilot>
+// Usage: set-version.ts --out <dir> --tool <kiro-ide|kiro-cli|claude|codex|copilot|devin>
 //        with <dir>/local/version-<tool>.json: { "version": "<what the person read off the screen>" }
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -45,4 +45,4 @@ const personPath = join(out, "local", "person.json");
 const person: PersonTools = existsSync(personPath) ? JSON.parse(readFileSync(personPath, "utf8")) : [];
 writeFileSync(personPath, JSON.stringify([...person, { tool, version }], null, 2));
 rmSync(answerPath, { force: true });
-console.log(JSON.stringify({ ok: true, tool, version, versionsMissing: safe.environment.versionsMissing }));
+console.log(JSON.stringify({ ok: true, tool, version: safe.environment.tools[tool].version, versionsMissing: safe.environment.versionsMissing }));

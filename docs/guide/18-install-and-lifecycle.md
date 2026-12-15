@@ -64,7 +64,13 @@ packages. The upstream Bun tracking includes `oven-sh/bun#15829` and
 `oven-sh/bun#29681`.
 
 The installer includes every harness runtime together, for `--harness`
-`claude`, `codex`, `copilot`, `cursor`, `kiro`, `kiro-v2`, and `opencode`:
+`claude`, `codex`, `copilot`, `cursor`, `devin`, `kiro`, `kiro-v2`, and `opencode`.
+
+For Devin, the standalone CLI support floor is **3000.10.21** (`devin --version`).
+See [AI-DLC on Devin CLI and Desktop](harnesses/devin.md) for hook activation
+and host-specific setup.
+
+To install:
 
 ```bash
 tmp="$(mktemp -d)"
@@ -2102,8 +2108,8 @@ for CVE-2026-111497; the native `aidlc` executable is not required. Updating
 a copied runtime does not update the Bun installation that runs it.
 When you install AI-DLC by copying, its own hooks and commands start Bun with
 two extra options, `--config=.claude/tools/aidlc-bunfig.toml --no-env-file`
-(with your tool's folder in place of `.claude`: `.codex`, `.kiro`, `.cursor` or
-`.aidlc`), so your project's `bunfig.toml` and `.env` stay your project's.
+(with your tool's folder in place of `.claude`: `.codex`, `.kiro`, `.cursor`,
+`.aidlc` or `.devin`), so your project's `bunfig.toml` and `.env` stay your project's.
 Native installations instead need an AI-DLC release built with the fixed Bun:
 updating a separate Bun installation does not replace the runtime embedded in
 the `aidlc` executable. Markdown analysis (summary confirmation,

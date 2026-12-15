@@ -66,6 +66,7 @@ import {
   withoutBom,
   withSpace,
 } from "./aidlc-distribution.ts";
+import { DEVIN_MIN_VERSION_STRING } from "./aidlc-devin-version.ts";
 // Read by the install record's readers below aidlc-lib.ts too, so they live there.
 export { aidlcSkillRel, aidlcSkillsDirs, refreshedTablesRel, SHARED_SURFACE_DIRS, unbaselinedGenerated } from "./aidlc-distribution.ts";
 import {
@@ -92,6 +93,7 @@ import { personaTwinRels } from "./aidlc-plugin.ts";
 import { readBoundedRegularFile } from "./aidlc-inline-context.ts";
 import { sameDirectory } from "./aidlc-lib.ts";
 import {
+  HARNESS_HONESTY,
   HARNESS_PRODUCT_NAMES,
   isModelHarness,
   sessionSetsAgentModels,
@@ -136,11 +138,14 @@ export function harnessOwnsModelAccess(
   return HARNESS_OWNED_MODEL_ACCESS.has(harness);
 }
 
-// On hosts where the session sets every agent's model (Copilot, Cursor), no
-// provider answer means the session's own model access, as the Models row
-// says: not a gap for setup, doctor or `--check`. Bedrock stays a choice there.
+// On hosts where the session sets every agent's model (Copilot, Cursor), and
+// on Devin where per-agent pins still run on the session's own model access
+// (Devin carries effort inside the model ID), no provider answer means the
+// session's own model access, as the Models row says: not a gap for setup,
+// doctor or `--check`. Bedrock stays a choice there.
 export function providerAnswerIsTheSession(harness: ModelHarness): boolean {
-  return !harnessOwnsModelAccess(harness) && sessionSetsAgentModels(harness);
+  return !harnessOwnsModelAccess(harness) &&
+    (sessionSetsAgentModels(harness) || !HARNESS_HONESTY[harness].effort);
 }
 
 export function sessionModelAccessFact(harness: ModelHarness): string {
@@ -167,6 +172,8 @@ export function providerMenuCopy(
       return { bedrock: "record the manual Copilot BYOK provider setup" };
     case "cursor":
       return { bedrock: "record the manual Cursor provider setup" };
+    case "devin":
+      return { bedrock: "record the manual Devin CLI provider setup" };
   }
 }
 export type ProviderPendingStatus = "pending" | "done";
@@ -599,6 +606,7 @@ export function readConfigDiagnosticRecords(harnessRoot: string): ConfigDiagnost
     distribution !== "codex" &&
     distribution !== "copilot" &&
     distribution !== "cursor" &&
+    distribution !== "devin" &&
     distribution !== "kiro" &&
     distribution !== "kiro-ide" &&
     distribution !== "opencode"
@@ -791,6 +799,10 @@ function walkTextFiles(root: string): string[] {
   return files.sort();
 }
 
+export function devinRegistrationFiles(harnessRoot: string): string[] {
+  return [join(harnessRoot, "config.json"), join(harnessRoot, "hooks.v1.json")];
+}
+
 export function runtimeCommandFiles(
   projectDir: string,
   harnessDir: string,
@@ -806,6 +818,7 @@ export function runtimeCommandFiles(
     join(projectDir, harnessDir, "settings.json"),
     join(projectDir, harnessDir, "hooks.json"),
     join(projectDir, harnessDir, "cli.json"),
+    ...(harnessDir === ".devin" ? devinRegistrationFiles(join(projectDir, harnessDir)) : []),
   ].filter(existsSync);
   return [...new Set([...direct, ...roots.flatMap(walkTextFiles)])].sort();
 }
@@ -970,6 +983,12 @@ const HARNESS_CLI: Record<
     required: true,
     minimumVersion: "1.18.29",
     install: "Install or upgrade opencode to 1.18.29 or later; OpenCode 2 works too.",
+  },
+  devin: {
+    command: "devin",
+    required: true,
+    minimumVersion: DEVIN_MIN_VERSION_STRING,
+    install: `Install Devin CLI ${DEVIN_MIN_VERSION_STRING} or later and ensure \`devin --version\` works.`,
   },
 };
 

@@ -449,7 +449,7 @@ anchor.
 
 The compile hook is a core hook, not a Claude Code one. Claude Code
 registers it as a PostToolUse Bash hook in `settings.json`; the Codex,
-Copilot, Cursor, Kiro CLI, Kiro IDE and opencode adapters forward their
+Copilot, Cursor, Devin, Kiro CLI, Kiro IDE and opencode adapters forward their
 shell post-tool event to the same `aidlc-rebuild-stage-graph.ts`. Kiro
 IDE does not surface the shell command, so its adapter sends
 `source: "ide-audit-sync"` and the hook skips the command filter, gates
@@ -523,7 +523,7 @@ main's location. Its lifecycle is:
 - **The lifecycle that triggers compile** — the workflow / phase /
   stage transitions whose audit emits drive the compile hook. See
   [State Machine](12-state-machine.md).
-- **The audit log this graph is derived from** - the 145-event taxonomy
+- **The audit log this graph is derived from** - the 146-event taxonomy
   and the emitter registry. See [State Machine](12-state-machine.md)
   and the User Guide's [State and Audit
   Trail](../guide/10-state-and-audit.md).

@@ -90,6 +90,7 @@ the tool's own chat log nor on this machine now. For each one, ask the person on
 ask them to run a command. Tell them where it is: Kiro IDE in the Kiro menu → About Kiro (Windows and Linux: Help →
 About); a CLI tool in the banner it shows when it starts (Claude Code also in `/status`). Always offer "I don't know".
 If `environment.toolsUsed` is empty, no chat log showed which tool the run used (one may have held only this report, or could not be read), so ask which AI tool they used together with its version.
+If they used Devin, say that the report contains available AI-DLC records but not the Devin transcript. Use `devin` as the tool key below. Do not copy chat, usage files, or credentials into the report.
 Record each answer: write the version as they gave it to `<out>/local/version-<key>.json` (the `<key>` of the command)
 with your file-writing tool, never in a command (`{ "version": "1.4.13" }`), then run
 
@@ -99,7 +100,7 @@ with your file-writing tool, never in a command (`{ "version": "1.4.13" }`), the
 
 It accepts only a version-shaped value; when it refuses the value (`not-a-version`), or the person does not know, move
 on — do not ask twice. When it refuses the file itself, write it again and run it again.
-When they name the tool but not its version, run it without writing the file: the tool is recorded, its version unknown.
+When they name the tool but not its version, run it without writing the file. For Devin, this checks the installed CLI; if no version is found, it stays unknown.
 
 When the person names a company, customer, product or person they want kept out, hide it. Write the names to
 `<out>/local/hide-names.json` with your file-writing tool, never in a command, since a shell would read a name's `&` or

@@ -182,9 +182,12 @@ describe("t-copy-launch-project-config: a copy launch reads the same with its tw
     "bun .claude/tools/aidlc-state.ts approve code-generation",
     "bun .claude/tools/aidlc.ts engine runtime compile",
     "bun .claude/tools/aidlc-jump.ts execute --to requirements-analysis",
-    // An agent that adds `run`, which Kiro CLI's allow entry takes after the two options.
+    // An agent that adds `run`, which Kiro CLI's and Devin CLI's allow entries take after the two options.
     "bun run .claude/tools/aidlc.ts engine orchestrate next",
     "bun run .claude/tools/aidlc-state.ts approve code-generation",
+    "bun .devin/tools/aidlc.ts engine orchestrate next",
+    "bun run .devin/tools/aidlc.ts engine orchestrate next",
+    "bun run .devin/tools/aidlc-state.ts approve code-generation",
   ];
   const readers: ReadonlyArray<[string, (command: string) => unknown]> = [
     ["isEngineToolCall", (command) => isEngineToolCall("Bash", { command })],
@@ -218,7 +221,7 @@ describe("t-copy-launch-project-config: a copy launch reads the same with its tw
 // The copy trees the packager builds, by harness folder.
 const COPY_TREES: ReadonlyArray<[string, string]> = [
   ["claude", ".claude"], ["codex", ".codex"], ["cursor", ".cursor"], ["kiro", ".kiro"],
-  ["kiro-ide", ".kiro"], ["opencode", ".aidlc"], ["copilot", ".aidlc"],
+  ["kiro-ide", ".kiro"], ["opencode", ".aidlc"], ["copilot", ".aidlc"], ["devin", ".devin"],
 ];
 const CONFIG_LINE = "# AI-DLC starts its own Bun with this file in place of your project's bunfig.toml. It holds no settings on purpose.\n";
 
@@ -284,7 +287,7 @@ describe("t-copy-launch-project-config: a copy install's own launches keep the p
     const files: ReadonlyArray<[string, string]> = [
       ["claude", ".claude/settings.json"], ["claude", ".claude/tools/data/harness.json"], ["codex", ".codex/hooks.json"],
       ["cursor", ".cursor/hooks.json"], ["copilot", ".github/hooks/aidlc.json"], ["kiro", ".kiro/agents/aidlc.json"],
-      ["kiro-ide", ".kiro/hooks/aidlc-guard-tool-call.json"],
+      ["kiro-ide", ".kiro/hooks/aidlc-guard-tool-call.json"], ["devin", ".devin/hooks.v1.json"],
     ];
     const plain: string[] = [];
     for (const [harness, file] of files) {
@@ -608,7 +611,7 @@ describe("t-copy-launch-project-config: the issue report's commands on every tre
   });
 
   test("a copy tree's own collect line, run from the project folder, runs no project preload, nor does the doctor run it starts", () => {
-    for (const [harness, leaf] of COPY_TREES.filter(([name]) => ["claude", "codex", "copilot"].includes(name))) {
+    for (const [harness, leaf] of COPY_TREES.filter(([name]) => ["claude", "codex", "copilot", "devin"].includes(name))) {
       const root = createTestProject();
       projects.push(root);
       const project = join(root, "project");
@@ -689,7 +692,7 @@ describe("t-copy-launch-project-config: the issue report on a native install wit
     const rest = (env[pathKey] ?? "").split(delimiter).filter((dir) => dir && !names.some((name) => existsSync(join(dir, name))));
     env[pathKey] = [install, ...rest].join(delimiter);
     Object.assign(env, { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), XDG_DATA_HOME: join(home, "data"), AIDLC_OFFLINE: "1" });
-    for (const name of ["CLAUDE_CONFIG_DIR", "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "AIDLC_RUNTIME_HARNESS_ROOT", "AIDLC_RUNTIME_ROOT", "AIDLC_DISPATCH_TOOLS_DIR", "BUN_BE_BUN"]) delete env[name];
+    for (const name of ["CLAUDE_CONFIG_DIR", "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "DEVIN_PROJECT_DIR", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "AIDLC_RUNTIME_HARNESS_ROOT", "AIDLC_RUNTIME_ROOT", "AIDLC_DISPATCH_TOOLS_DIR", "BUN_BE_BUN"]) delete env[name];
     return env;
   }
 
@@ -862,6 +865,58 @@ describe("t-copy-launch-project-config: the issue report on a native install wit
       expect([res.status, res.json.ok], `${state}: ${res.stdout}${res.stderr}`).toEqual([0, true]);
     }
   });
+
+  test("devin native hook and plugin doctor run with no Bun on PATH, from spaces + outside-project cwd, ignoring project bunfig.toml and .env", () => {
+    const { root, project, preloaded } = nativeProject("devin", "my devin app");
+    const outside = join(root, "outside dir");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(project, ".env"), "DEVIN_PROJECT_DIR=./wrong-project\nCOPY_LAUNCH_PROBE=from-dotenv\n");
+    writeFileSync(join(outside, "bunfig.toml"), `preload = [${JSON.stringify(join(project, "setup.ts"))}]\n`);
+    writeFileSync(join(outside, ".env"), "DEVIN_PROJECT_DIR=./wrong-outside\nCOPY_LAUNCH_PROBE=from-outside\n");
+
+    const env: NodeJS.ProcessEnv = { ...noBun(join(root, "home")), DEVIN_PROJECT_DIR: project };
+    delete env.COPY_LAUNCH_PROBE;
+
+    // Live native hook: `aidlc engine adapter devin session-start` from outside-project cwd.
+    const hookRes = spawnSync(program, ["engine", "adapter", "devin", "session-start"], {
+      cwd: outside,
+      encoding: "utf-8",
+      env,
+      input: JSON.stringify({
+        hook_event_name: "SessionStart",
+        session_id: "pr2-native-session",
+        cwd: project,
+      }),
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(hookRes.status, `${hookRes.stdout}${hookRes.stderr}`).toBe(0);
+    expect(existsSync(join(project, ".devin", ".aidlc-session-start.local.json"))).toBe(true);
+    expect(preloaded()).toEqual([]);
+
+    // Live native plugin doctor via the shared native plugin launcher (`BUN_BE_BUN` + runtime bunfig).
+    const dotenvSeen = join(root, "native-plugin-dotenv.txt");
+    const graphPath = join(project, ".devin", "tools", "data", "stage-graph.json");
+    const graph = JSON.parse(readFileSync(graphPath, "utf-8")) as Array<Record<string, unknown>>;
+    graph.push({ ...graph[0], slug: "pr2-native-probe-stage", plugin: "pr2-native-probe" });
+    writeFileSync(graphPath, `${JSON.stringify(graph, null, 2)}\n`);
+    writeFileSync(
+      join(project, ".devin", "tools", "pr2-native-probe-doctor.ts"),
+      `import { writeFileSync } from "node:fs";\n` +
+        `writeFileSync(${JSON.stringify(dotenvSeen)}, String(process.env.COPY_LAUNCH_PROBE ?? "none"));\n` +
+        `console.log(JSON.stringify({ checks: [{ pass: true, label: "pr2-native-probe plugin doctor ok" }] }));\n`,
+    );
+
+    const docRes = spawnSync(program, ["doctor", "--json"], {
+      cwd: project,
+      encoding: "utf-8",
+      env,
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    const checks = (JSON.parse(docRes.stdout) as { data: { checks: Array<{ label: string }> } }).data.checks;
+    expect(checks.some((c) => c.label.includes("pr2-native-probe plugin doctor ok"))).toBe(true);
+    expect(readFileSync(dotenvSeen, "utf-8")).toBe("none");
+    expect(preloaded()).toEqual([]);
+  });
 });
 
 describe("t-copy-launch-project-config: a plugin's session-start launch, as each host starts it", () => {
@@ -872,6 +927,7 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     { host: "copilot", leaf: ".aidlc", root: "PLUGIN_ROOT" },
     { host: "claude", leaf: ".claude", root: "CLAUDE_PLUGIN_ROOT" },
     { host: "codex", leaf: ".codex", root: "PLUGIN_ROOT" },
+    { host: "devin", leaf: ".devin", root: "PLUGIN_ROOT" },
   ] as const;
 
   // A copy project of `harness` in a folder with a space, whose bunfig.toml preloads a marker writer and whose .env
@@ -903,7 +959,7 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
   }
   const env = (home: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
     const out: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, ...extra };
-    for (const name of ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "AIDLC_PROJECT_DIR", "AIDLC_PLUGIN_ROOT", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "CURSOR_PROJECT_DIR"]) {
+    for (const name of ["CLAUDE_PROJECT_DIR", "DEVIN_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "DEVIN_PLUGIN_ROOT", "PLUGIN_ROOT", "AIDLC_PROJECT_DIR", "AIDLC_PLUGIN_ROOT", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME", "CURSOR_PROJECT_DIR"]) {
       if (!(name in extra)) delete out[name];
     }
     return out;
@@ -926,7 +982,11 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
       const res = spawnSync(sh!, ["-c", command], {
         cwd: p.project,
         encoding: "utf-8",
-        env: env(p.base, { [root]: plugin, ...(host === "claude" ? { CLAUDE_PROJECT_DIR: p.project } : {}) }),
+        env: env(p.base, {
+          [root]: plugin,
+          ...(host === "claude" ? { CLAUDE_PROJECT_DIR: p.project } : {}),
+          ...(host === "devin" ? { DEVIN_PROJECT_DIR: p.project } : {}),
+        }),
         timeout: timeout(),
       });
       expect(res.status, res.stdout + res.stderr).toBe(0);
@@ -935,6 +995,52 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
       expect(p.dotenvSeen()).toBe(false);
     });
   }
+
+  test.skipIf(sh === null)("devin: the registration composes from an outside-project cwd via DEVIN_PROJECT_DIR with spaces and ignores project bunfig.toml and .env", () => {
+    const p = pluginProject("devin");
+    const outside = join(p.base, "outside cwd");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "bunfig.toml"), 'preload = ["../proj with space/setup.ts"]\n');
+    writeFileSync(join(outside, ".env"), "DEVIN_PROJECT_DIR=./wrong\nCOPY_LAUNCH_PROBE=from-the-project\n");
+    const plugin = join(p.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "devin"), plugin, { recursive: true });
+    p.probe(join(p.project, ".devin", "tools", "aidlc-plugin.ts"));
+    const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+    const res = spawnSync(sh!, ["-c", command], {
+      cwd: outside,
+      encoding: "utf-8",
+      env: env(p.base, { PLUGIN_ROOT: plugin, DEVIN_PROJECT_DIR: p.project }),
+      timeout: timeout(),
+    });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(p.composed(".devin")).toBe(true);
+    expect(p.preloadRuns()).toBe(0);
+    expect(p.dotenvSeen()).toBe(false);
+  });
+
+  test.skipIf(sh === null)("devin: AIDLC_PROJECT_DIR takes precedence over DEVIN_PROJECT_DIR in plugin session-start, matching native dispatch", () => {
+    const target = pluginProject("devin");
+    const other = pluginProject("devin");
+    const plugin = join(target.base, "plug in");
+    cpSync(join(PLUGIN_BUILDS, "devin"), plugin, { recursive: true });
+    target.probe(join(target.project, ".devin", "tools", "aidlc-plugin.ts"));
+    const [command] = commandsIn(join(plugin, "hooks", "hooks.json"));
+    const res = spawnSync(sh!, ["-c", command], {
+      cwd: other.project,
+      encoding: "utf-8",
+      env: env(target.base, {
+        PLUGIN_ROOT: plugin,
+        AIDLC_PROJECT_DIR: target.project,
+        DEVIN_PROJECT_DIR: other.project,
+      }),
+      timeout: timeout(),
+    });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(target.composed(".devin")).toBe(true);
+    expect(other.composed(".devin")).toBe(false);
+    expect(target.preloadRuns()).toBe(0);
+    expect(target.dotenvSeen()).toBe(false);
+  });
 
   test.skipIf(sh === null)("copilot: with no plugin folder named, the line that nothing was updated, and no project preload", () => {
     const p = pluginProject("copilot");
