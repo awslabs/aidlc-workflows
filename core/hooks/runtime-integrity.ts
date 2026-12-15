@@ -856,6 +856,25 @@ function conditionalCommandAt(command: string, index: number): boolean {
     .test(command.slice(Math.max(0, end - 6), end));
 }
 
+// The quote mark that opens a quote still open at the end of command[start, end), or -1; marks already left out
+// are passed over.
+function openQuote(command: string, start: number, end: number, left: Uint8Array): number {
+  let quote = "";
+  let opened = -1;
+  for (let at = start; at < end; at++) {
+    if (left[at]) continue;
+    const ch = command[at];
+    if (ch === "\\" && quote !== "'") at++;
+    else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      opened = at;
+    }
+  }
+  return quote ? opened : -1;
+}
+
 // Shell quoting has different semantics from source strings: substitutions
 // execute inside double quotes, and interpreter -c/-e arguments become code.
 // Strip comments/heredoc bodies before asking the shared invocation parser
@@ -880,6 +899,8 @@ function protectedShell(
   let test = 0;
   let nextJoin = 0;
   const wordParens: boolean[] = [];
+  // This walk's own heredoc bodies: data, so they are cut from the written reading.
+  const heredocBodies: Array<[number, number]> = [];
   for (let index = 0; index < command.length; index++) {
     const ch = command[index];
     if (ch === "\\" && quote !== "'") {
@@ -906,6 +927,13 @@ function protectedShell(
       while (nextJoin < joins.length && joins[nextJoin] <= index) nextJoin++;
       const join = joins[nextJoin];
       const stop = join !== undefined && (end < 0 || join < end) ? join : end < 0 ? command.length : end;
+      // After ( ) < > a `#` can still be part of a word (a zsh glob, or where the walk's own paren or [[ tracking is
+      // wrong), so the walk reads on.
+      if (before >= 0 && /[()<>]/.test(command[before])) {
+        skipped.push([index, stop]);
+        visible += ch;
+        continue;
+      }
       // PowerShell ends a `<#` block comment at `#>` and runs the rest of the line.
       if (!command.slice(index, stop).includes("#>")) skipped.push([index, stop]);
       if (stop === join) {
@@ -944,14 +972,18 @@ function protectedShell(
       const line = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
       const lineSkipped: Array<[number, number]> = [];
       if (protectedShell(line, cwd, depth + 1, false, lineSkipped)) return true;
-      // A comment inside a substitution on the line ends with its body.
-      const comment = lineSkipped.find(([from, to]) => from >= prefix.length && to === line.length)?.[0];
+      // A comment inside a substitution on the line ends with its body; a `#` glued to the delimiter is
+      // part of that word.
+      const comment = lineSkipped.find(([from, to]) => from > prefix.length && to === line.length)?.[0];
       const header = line.slice(0, comment);
+      // The header leaves the line's own comment out, so a write to a runtime record or hook there is looked
+      // for on the whole line.
+      if (comment !== undefined && shellWriteTargets(line, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
       if (protectedHeredoc(heredoc.body, header, prefix.length, !descriptor || descriptor[1] === "0", cwd, depth) ||
         !heredoc.quoted && protectedShell(heredoc.body, cwd, depth + 1, true)) return true;
       if (comment !== undefined) skipped.push([heredoc.operatorEnd + comment - prefix.length, heredoc.newline]);
       const after = command.indexOf("\n", heredoc.bodyEnd);
-      skipped.push([heredoc.newline, after < 0 ? command.length : after]);
+      heredocBodies.push([heredoc.newline, after < 0 ? command.length : after]);
       visible = `${header}\n`;
       index = after < 0 ? command.length : after;
       continue;
@@ -978,15 +1010,27 @@ function protectedShell(
   if (expansionsOnly) return false;
   if (HARNESS_CONTROL_ASSIGNMENTS.some((pattern) => pattern.test(visible)) ||
     shellWriteTargets(visible, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
-  const kept: string[] = [];
-  let from = 0;
+  // Comments stay in the written reading, with only a quote mark a comment leaves open left out: an apostrophe in
+  // a comment opens no quote, and a `#` the walk takes for a comment where the shell does not hides no audit-trail
+  // write later on its line.
+  const left = new Uint8Array(command.length);
   for (const [start, end] of skipped) {
-    kept.push(command.slice(from, start));
+    for (let at = openQuote(command, start, end, left); at >= 0; at = openQuote(command, start, end, left)) left[at] = 1;
+  }
+  for (const [start, end] of heredocBodies) left.fill(1, start, end);
+  let written = "";
+  for (let at = 0; at < command.length; at++) if (!left[at]) written += command[at];
+  let withoutBodies = "";
+  let from = 0;
+  for (const [start, end] of heredocBodies) {
+    withoutBodies += command.slice(from, start);
     from = end;
   }
-  kept.push(command.slice(from));
-  const written = kept.join("");
-  if (unresolvedAuditTrailWrite(visible, written, cwd)) {
+  withoutBodies += command.slice(from);
+  // Leaving out a quote mark after a misread `#` can change how the rest of its line reads, so a write that
+  // resolves into the trail is also looked for in the command as written with every comment kept.
+  if (unresolvedAuditTrailWrite(visible, written, cwd) ||
+    skipped.length > 0 && unresolvedAuditTrailWrite(visible, withoutBodies, cwd, true)) {
     auditTrailMatched = true;
     return true;
   }
@@ -1146,12 +1190,13 @@ function expandWord(word: string, values: Map<string, Array<string | null>>): Ar
   });
 }
 
-function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string): boolean {
+function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string, resolvedOnly = false): boolean {
   // The walk's `visible` text has rewritten what it evaluated (a substitution
   // as its literal output or a placeholder, a heredoc as its header, unquoted
   // parentheses and braces as separators), so words, assignments and directory
-  // changes are also read from the command as written, minus its
-  // comments and heredoc bodies.
+  // changes are also read from the command as written, minus its heredoc
+  // bodies and any quote mark a comment leaves open. With resolvedOnly, a word
+  // the command cannot decide does not count.
   const words: string[] = [];
   shellWriteTargets(visible, cwd, words);
   shellWriteTargets(command, cwd, words);
@@ -1186,6 +1231,7 @@ function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string
     AIDLC_WORKSPACE.test(cwd);
   return words.some((word) => expandWord(word, values).some((expanded) => {
     if (expanded === null) {
+      if (resolvedOnly) return false;
       if (authoredScriptText) {
         const spelled = word.replace(/["']/g, "");
         if (!protectedAuditTrailPath(spelled, cwd)) return false;

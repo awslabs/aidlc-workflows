@@ -1822,8 +1822,7 @@ word that still cannot be decided (a computed assignment or a command
 substitution such as `$(printf au)dit`) is refused when the command names an
 `audit` folder in any quoting (`x/audit`, `audit/x`; not `npm audit` or
 `audit-service`), or reaches into `aidlc/spaces/`, or already runs inside that
-tree. A `#` comment does not count: a path named only in a comment is not the
-command naming it. The folders the shell stands in and above are the person's own path, so a
+tree. The folders the shell stands in and above are the person's own path, so a
 project under a folder named audit does not count. Any other
 unresolvable write keeps the fail-open treatment the runtime-record check gives
 such targets. This is a guardrail against prose-driven and casual writes, not a

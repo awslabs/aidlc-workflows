@@ -469,7 +469,6 @@ describe("t349 audit trail guard: shell commands", () => {
       `cat <<EOF\n# the project's\nEOF\n${listing}`,
       `echo it\\'s # the project's\n${listing}`,
       "n=`\n# the project's\nls aidlc/spaces/`\n" + listing,
-      `# reads aidlc/spaces/default/intents/*/audit/\necho x >> "$OUT"`,
     ]) {
       expect(bash(command), command).toBeNull();
     }
@@ -548,6 +547,48 @@ describe("t349 audit trail guard: shell commands", () => {
     expect(bash(loop)).toBe("audit");
     const piped = `cat <<EOF \`: #x\` | sh\necho y >> ${SHARD}\nEOF`;
     expect(bash(piped)).toBe("audit");
+  });
+
+  test("a quoted > in a comment is not read as a write", () => {
+    for (const command of [
+      `# echo "==> $1"\nls aidlc/spaces/`,
+      `# echo "-> $name"\nls aidlc/spaces/`,
+      `# log "-> \${name}"\nls aidlc/spaces/`,
+      `# jq '.[] | select(.n > $min)'\nls aidlc/spaces/`,
+    ]) {
+      expect(bash(command), command).toBeNull();
+    }
+  });
+
+  test("a number sign inside a word is not read as a comment", () => {
+    for (const command of [
+      `cat <<EOF#x >> ${SHARD}\n- row\nEOF#x`,
+      `cat <<'EOF'#x >> ${SHARD}\n- row\nEOF#x`,
+      `x=$(cat <<EOF#x\nbody\nEOF#x\necho y >> ${SHARD}\n)`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    expect(bash("cat <<EOF#x > aidlc/.aidlc-engine/sessions/foo.json\n- row\nEOF#x")).toBe("runtime");
+  });
+
+  test("a write later on the line of a number sign is still refused", () => {
+    for (const command of [
+      `echo "\${x:-"a # b"}"; echo y >> ${SHARD}`,
+      `echo "\${x:-"a # b"}"; echo y >> "/work/proj/my dir/${SHARD}"`,
+      `ls @(#x|y); echo y >> ${SHARD}`,
+      `ls (#i)*.md; echo y >> ${SHARD}`,
+      `echo $(case x in a) echo;; esac)#b; echo y >> ${SHARD}`,
+      `echo $(echo a # )\n)#b; echo y >> ${SHARD}`,
+      `cat <(case x in a) echo;; esac)#b; echo y >> ${SHARD}`,
+      `time -p [[ x =~ (a)#b ]]; echo y >> ${SHARD}`,
+      `coproc [[ x =~ (a)#b ]]; echo y >> ${SHARD}`,
+      `(( 1 # 2 )); echo y >> ${SHARD}`,
+      `(( 1 # 2 )); echo y >> "/work/proj/my dir/${SHARD}"`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    expect(bash("echo $(case x in a) echo;; esac)#b; echo y >> aidlc/.aidlc-engine/sessions/foo.json")).toBe("runtime");
+    expect(bash(`cat <<EOF "\${x:-"a # b"}" > aidlc/.aidlc-engine/sessions/foo.json\nbody\nEOF`)).toBe("runtime");
   });
 
   test("an unrelated directory named intents is not the AIDLC workspace", () => {
