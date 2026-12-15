@@ -353,6 +353,7 @@ import {
   leadWordFields,
   planHomeAddress,
   recordIntegrationBranch,
+  recordRepoIntegrationBranch,
   recordLeadsOwnStart,
   takePlanNotes,
   unitSkippedFields,
@@ -10011,17 +10012,22 @@ export function practicesRulesToAdd(
 // practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none):
 // what the agent read in that layer's Way of Working words, the branch the work
 // merges into or that they name none, recorded where team work reads it
-// (recordIntegrationBranch, aidlc-unit.ts). Rides no event: a branch is the
-// team's own words as one exact line, and git keeps the file.
+// (recordIntegrationBranch, aidlc-unit.ts). With --repo <repo> --branch <name>:
+// the branch that repo's Units start from and are merged back into, as the lead
+// named it (recordRepoIntegrationBranch). Rides no event: a branch is the team's
+// own words as one exact line, and git keeps the file.
 function handlePracticesBranch(args: string[]): void {
   const none = args.includes("--none");
   const flags = parseFlags(args.filter((arg) => arg !== "--none"));
-  if (!flags.file || none === (flags.branch !== undefined)) {
-    error("Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none)");
-  }
-  let recorded: ReturnType<typeof recordIntegrationBranch>;
+  const usage = "Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none) " +
+    "| practices-branch --file <project.md|team.md|org.md> --repo <repo> --branch <name>";
+  if (!flags.file || none === (flags.branch !== undefined) || (flags.repo !== undefined && none)) error(usage);
+  let recorded: ReturnType<typeof recordIntegrationBranch> | ReturnType<typeof recordRepoIntegrationBranch>;
   try {
-    recorded = recordIntegrationBranch(resolveProjectDir(projectDir), flags.file, none ? null : flags.branch);
+    const pd = resolveProjectDir(projectDir);
+    recorded = flags.repo !== undefined
+      ? recordRepoIntegrationBranch(pd, flags.file, flags.repo, flags.branch!)
+      : recordIntegrationBranch(pd, flags.file, none ? null : flags.branch);
   } catch (e) {
     error(errorMessage(e));
   }

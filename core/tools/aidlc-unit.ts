@@ -568,6 +568,16 @@ function currentBranch(projectDir: string): string {
 
 const WAY_OF_WORKING = "## Way of Working";
 const INTEGRATION_BRANCH_FIELD = "Integration branch";
+// A repo's own line beside the plain one, `- **Integration branch (<repo>)**: <branch>`: the branch that repo's
+// Units start from and are merged back into. The plain line stays the workspace's own repository's.
+const repoBranchField = (repo: string): string => `${INTEGRATION_BRANCH_FIELD} (${repo})`;
+const REPO_BRANCH_LINE = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Integration branch \([^)\r\n]*\)(?:\*\*)?[ \t]*:.*$/gim;
+
+// A layer's Way of Working words besides its repos' own lines: those lines are the tool's, not words for the agent
+// to read for the plain line.
+function wordsBesideRepoLines(section: string): string {
+  return section.replace(REPO_BRANCH_LINE, "");
+}
 const CHANGES_REACH_FIELD = "Changes reach main";
 const MEMORY_LAYERS = ["project.md", "team.md", "org.md"] as const;
 
@@ -605,8 +615,9 @@ function branchFreeWords(projectDir: string): Record<string, string> {
 // name none, first; never a broader layer's line or `main` in its place (an
 // update must not move a team whose team.md says `develop` in a sentence). A
 // layer with no words (the shipped comment-only files), or words read as naming
-// none, is passed. Without `readWords`, words with no line are no line. Nothing
-// is checked here, so the share offers can ask without a refusal.
+// none, is passed; a repo's own line is no words here (wordsBesideRepoLines).
+// Without `readWords`, words with no line are no line. Nothing is checked here,
+// so the share offers can ask without a refusal.
 function wayOfWorkingLayer(
   projectDir: string,
   field: string,
@@ -628,11 +639,23 @@ function wayOfWorkingLayer(
     }
     const value = structuredField(section, field);
     if (value !== null) return { value, source };
-    if (!readWords || section.trim() === "") continue;
+    const words = wordsBesideRepoLines(section);
+    if (!readWords || words.trim() === "") continue;
     branchFree ??= branchFreeWords(projectDir);
-    if (branchFree[source] !== wordsKey(section)) return { toRead: source };
+    if (branchFree[source] !== wordsKey(words)) return { toRead: source };
   }
   return null;
+}
+
+// A repo's own branch from its own line, narrowest layer first, the line only
+// (no words are read for it), as git would take the name; null with no line.
+// `usable` is false for a name git cannot use: the share then writes the repo's
+// default branch, and its question says the name was not found.
+function repoIntegrationLine(pd: string, repo: string, space?: string): { branch: string; source: string; usable: boolean } | null {
+  const layer = wayOfWorkingLayer(pd, repoBranchField(repo), false, space);
+  if (layer === null || !("value" in layer)) return null;
+  const branch = integrationBranchName(layer.value);
+  return { branch, source: layer.source, usable: branch !== "" && git(pd, ["check-ref-format", "--branch", branch]).ok };
 }
 
 function integrationBranchLayer(
@@ -760,7 +783,7 @@ export function recordIntegrationBranch(
     const dir = sessionsDir(projectDir);
     assertNoSymlinkInChainOrThrow(projectDir, relative(projectDir, dir));
     mkdirSync(dir, { recursive: true });
-    const words = { ...branchFreeWords(projectDir), [source]: wordsKey(memorySectionBody(body, WAY_OF_WORKING)) };
+    const words = { ...branchFreeWords(projectDir), [source]: wordsKey(wordsBesideRepoLines(memorySectionBody(body, WAY_OF_WORKING))) };
     writeFileAtomic(join(dir, BRANCH_FREE_WORDS_FILE), `${JSON.stringify(words, null, 2)}\n`);
     return { recorded: null, file: source, line: null };
   }
@@ -784,6 +807,75 @@ export function recordIntegrationBranch(
     file: source,
     line: `Team work merges into ${branch}, read from ${source}, where it is now the "${INTEGRATION_BRANCH_FIELD}" ` +
       'line under "Way of Working"; change it there to use another branch.',
+  };
+}
+
+// `practices-branch --repo <repo>`: the branch a repository's Units start from
+// and are merged back into, as the lead named it, written as that repo's own
+// line in the narrowest layer that already has one for it, else in `file`, so
+// the line written is the line read; the line there is replaced (a wrapped value
+// with it), else added at the end of Way of Working, CRLF kept. The workspace's
+// own repository named this way gets its own line too; the plain line, which
+// says where AI-DLC's records and the share go, is never moved. The share
+// question is put again with the new branch (its marks cleared). The line it
+// prints says where the line is, and when the next share takes it.
+export function recordRepoIntegrationBranch(projectDir: string, file: string, repo: string, given: string):
+  { recorded: string; file: string; line: string } {
+  if (!(MEMORY_LAYERS as readonly string[]).includes(file)) fail(`--file is one of ${MEMORY_LAYERS.join(", ")}.`);
+  if (!isValidRepoName(repo)) fail(`--repo ${repo} is not a repo's name: one folder name of letters, digits, ".", "_" and "-".`);
+  const repos = intentRepos(projectDir);
+  if (!repos.includes(repo)) {
+    fail(repos.length === 0 ? "--repo names one of the work's repos, and this work lists none."
+      : `--repo names one of the work's repos: ${joinNames(repos)}.`);
+  }
+  const field = repoBranchField(repo);
+  const bodyOf = (name: string): string | null => {
+    try {
+      return readFileSync(join(projectDir, ...memoryLayerSource(projectDir, name).split("/")), "utf-8");
+    } catch {
+      return null;
+    }
+  };
+  const target = MEMORY_LAYERS.find((name) => {
+    const body = bodyOf(name);
+    return body !== null && structuredField(memorySectionBody(body, WAY_OF_WORKING), field) !== null;
+  }) ?? file;
+  const source = memoryLayerSource(projectDir, target);
+  const body = bodyOf(target);
+  if (body === null) fail(`${source} is not here.`);
+  const branch = integrationBranchName(given);
+  requireBranchName(projectDir, branch, source);
+  const crlf = body.includes("\r\n");
+  const lf = body.replace(/\r\n/g, "\n");
+  const recorded = `- **${field}**: ${branch}`;
+  const at = lf.search(new RegExp(`^${WAY_OF_WORKING}[ \\t]*$`, "m"));
+  const next = at < 0 ? -1 : lf.slice(at + WAY_OF_WORKING.length).search(/^## /m);
+  const end = at < 0 || next < 0 ? lf.length : at + WAY_OF_WORKING.length + next;
+  const lines = (at < 0 ? "" : lf.slice(at, end)).split("\n");
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const head = new RegExp(`^([ \\t]*)(?:[-*][ \\t]*)?(?:\\*\\*)?${escaped}(?:\\*\\*)?[ \\t]*:`, "i");
+  const found = lines.findIndex((line) => head.test(line));
+  let written: string;
+  if (found >= 0) {
+    // Its wrapped value: the lines indented deeper than its head, up to a blank line or the next block.
+    const indent = (lines[found].match(/^[ \t]*/)?.[0] ?? "").length;
+    let last = found;
+    while (last + 1 < lines.length && /\S/.test(lines[last + 1]) && (lines[last + 1].match(/^[ \t]*/)?.[0] ?? "").length > indent &&
+      !/^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|[>#|]|```|~~~)/.test(lines[last + 1])) last++;
+    lines.splice(found, last - found + 1, recorded);
+    written = `${lf.slice(0, at)}${lines.join("\n")}${lf.slice(end)}`;
+  } else {
+    const after = lf.slice(end);
+    written = `${lf.slice(0, end).trimEnd()}\n\n${at < 0 ? `${WAY_OF_WORKING}\n\n` : ""}${recorded}\n` + (after === "" ? "" : `\n${after}`);
+  }
+  writeFileSync(join(projectDir, ...source.split("/")), crlf ? written.replace(/\n/g, "\r\n") : written);
+  clearTeamHandoverMarks(projectDir, ["share"]);
+  const shared = keptPlan(projectDir, activeIdentity(projectDir).intentId8) !== null;
+  return {
+    recorded,
+    file: source,
+    line: `Noted: ${shared ? "once you share the plan again, " : ""}work on the Units in ${repo} starts from the ${branch} branch and is ` +
+      `merged back into it. I wrote it as the "${field}" line in ${source}; to use another branch, tell me or change it there.`,
   };
 }
 
@@ -7360,9 +7452,10 @@ export function reposBehindMergedUnits(projectDir: string): ReposBehind[] {
       for (const result of claim.payload.result?.repos ?? []) {
         const dir = result.repo === "." ? pd : repoDir(pd, result.repo);
         if (!isGitRepoDir(dir) || unitMergeVerdict(dir, "HEAD", result).merged) continue;
-        const remote = repositoryRemote(dir);
-        if (remote === null) continue;
-        const into = (result.repo === "." ? homeIntegrationBranch(pd) : null) ?? repoIntegration(dir, remote).slice(remote.length + 1);
+        const own = repositoryRemote(dir);
+        if (own === null) continue;
+        const home = result.repo === "." ? homeIntegrationBranch(pd) : null;
+        const [remote, into] = home !== null ? [own, home] : remoteAndBranch(unitRepoBranch(pd, result.repo, dir, own));
         // Everything its remote's branch has is here already (the Unit merged in a form of its own, a fix on its
         // pull request say): there is nothing to bring.
         const theirs = `refs/remotes/${remote}/${into}`;
@@ -7460,33 +7553,11 @@ export function changesNotInMain(projectDir: string, stateContent: string): { fi
   const started = parseCheckboxes(stateContent).find((row) => row.slug === "build-and-test");
   if (started === undefined || started.state === "pending") return null;
   const pd = resolveProjectDir(projectDir);
-  const claims = [...unitDependencies(pd).keys()].flatMap((unit) => unitSourceClaims(pd, unit));
-  const files: Array<{ repo: string; into: string; words: string }> = [];
-  const commits: string[] = [];
-  for (const repo of intentRepos(pd)) {
-    const dir = repoDir(pd, repo);
-    if (repoIsWorkspace(pd, repo) || !isGitRepoDir(dir)) continue;
-    let into: string;
-    try {
-      const remote = repositoryRemote(dir);
-      if (remote === null) continue;
-      into = repoIntegration(dir, remote).slice(remote.length + 1);
-    } catch {
-      continue;
-    }
-    const work = workToCommit(dir);
-    const kept = work.paths.filter((path) => !path.startsWith("aidlc/") &&
-      (!work.untracked.includes(path) || claims.some((claim) => sourceClaimCovers(sourcePathKey(repo, path), claim))));
-    // Said as the workspace's words: given the list, they read nothing in the clone.
-    const words = workToCommitWords(pd, undefined, { ...work, paths: kept, untracked: work.untracked.filter((path) => kept.includes(path)) });
-    if (words !== null) files.push({ repo, into, words });
-    const counted = git(dir, ["rev-list", "--count", "HEAD", "--not", "--remotes"]);
-    const count = counted.ok ? Number.parseInt(counted.stdout.trim(), 10) || 0 : 0;
-    if (count > 0) {
-      commits.push(`In ${repo}, ${count} commit${count === 1 ? " here is" : "s here are"} not pushed, so ${into} there does not have ` +
-        `${count === 1 ? "it" : "them"}.`);
-    }
-  }
+  const read = repoChangesNotIn(pd, false);
+  const files = read.filter((entry) => entry.words !== null) as Array<{ repo: string; into: string; words: string }>;
+  const commits = read.filter((entry) => entry.unpushed > 0).map(({ repo, into, unpushed: count }) =>
+    `In ${repo}, ${count} commit${count === 1 ? " here is" : "s here are"} not pushed, so ${into} there does not have ` +
+    `${count === 1 ? "it" : "them"}.`);
   if (files.length === 0 && commits.length === 0) return null;
   const filesLine = (): string => {
     const branches = files.every((entry) => entry.into === files[0].into)
@@ -7497,6 +7568,171 @@ export function changesNotInMain(projectDir: string, stateContent: string): { fi
       `have them: ${named}.`;
   };
   return { files: files.length === 0 ? null : filesLine(), commits: commits.length === 0 ? null : commits.join(" ") };
+}
+
+// What git shows in the lead's clones of the work's repos, the workspace's own
+// left to its share, against each repo's branch (unitRepoBranchRead): the files
+// not committed (a new file only where a Unit's source manifest here claims it,
+// so a test run's by-products are not named; AI-DLC's record to its Checked in
+// line), the commits no remote branch has, and the commits HEAD has over the
+// files the Units' manifests name there that the repo's branch lacks (`behind`;
+// over those files only, so a clone sitting on another long-lived branch does
+// not count that branch's own merges). `fetch` fetches each repo's branch
+// quietly first. Never what made them.
+function repoChangesNotIn(pd: string, fetch: boolean):
+  Array<{ repo: string; into: string; words: string | null; unpushed: number; behind: number }> {
+  const units = [...unitDependencies(pd).keys()];
+  const claims = units.flatMap((unit) => unitSourceClaims(pd, unit));
+  const out: Array<{ repo: string; into: string; words: string | null; unpushed: number; behind: number }> = [];
+  for (const repo of intentRepos(pd)) {
+    const dir = repoDir(pd, repo);
+    if (repoIsWorkspace(pd, repo) || !isGitRepoDir(dir)) continue;
+    let ref: string;
+    let into: string;
+    try {
+      const remote = repositoryRemote(dir);
+      if (remote === null) continue;
+      const [at, branch] = remoteAndBranch(unitRepoBranch(pd, repo, dir, remote, fetch));
+      ref = `refs/remotes/${at}/${branch}`;
+      into = branch;
+    } catch {
+      continue;
+    }
+    const work = workToCommit(dir);
+    const kept = work.paths.filter((path) => !path.startsWith("aidlc/") &&
+      (!work.untracked.includes(path) || claims.some((claim) => sourceClaimCovers(sourcePathKey(repo, path), claim))));
+    // Said as the workspace's words: given the list, they read nothing in the clone.
+    const words = workToCommitWords(pd, undefined, { ...work, paths: kept, untracked: work.untracked.filter((path) => kept.includes(path)) });
+    const count = (args: string[]): number => {
+      const counted = git(dir, ["rev-list", "--count", ...args]);
+      return counted.ok ? Number.parseInt(counted.stdout.trim(), 10) || 0 : 0;
+    };
+    const paths = [...new Set(units.flatMap((unit) => {
+      const manifest = readUnitSourceManifest(pd, "code-generation", unit);
+      return manifest.ok ? unitWriteTargets(pd, manifest.manifest.writes).get(repo)?.paths ?? [] : [];
+    }))];
+    const behind = paths.length === 0 || !git(dir, ["rev-parse", "--verify", "--quiet", ref]).ok ? 0
+      : count(["HEAD", "--not", ref, "--", ...paths]);
+    out.push({ repo, into, words, unpushed: count(["HEAD", "--not", "--remotes"]), behind });
+  }
+  return out;
+}
+
+// What the share question says of each repository's branch, where the work
+// lists repos, in this order: the branch each repo's Units start from and are
+// merged back into, as the share writes it (planRepoBranch), with what the lead
+// can do; a repo with no line of its own whose lead's copy is on another branch
+// its remote has (not a Unit's own branch); a repo whose named branch the lead's
+// copy has not seen on its remote; then the lead's code not in a repo's branch
+// yet (leadsCodeNotInBranch), with the way out once. `fetch` fetches each repo's
+// branch quietly first; `warningsOnly` (the share-again question) leaves out the
+// first two. Nothing where the work lists none, or nothing reads.
+export function shareBranchLines(projectDir: string, fetch = false, warningsOnly = false): string[] {
+  try {
+    const pd = resolveProjectDir(projectDir);
+    const repos = intentRepos(pd);
+    if (repos.length === 0) return [];
+    const units = new Set(unitDependencies(pd).keys());
+    const read = repos.map((repo) => {
+      const dir = repoDir(pd, repo);
+      const remote = isGitRepoDir(dir) ? soleRemote(dir) : null;
+      const branch = planRepoBranch(pd, repo);
+      const line = repoIntegrationLine(pd, repo);
+      if (fetch && remote !== null && branch !== null) quietFetch(dir, ["-q", remote, branch]);
+      const seen = (name: string): boolean => remote !== null && git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${name}^{commit}`]).ok;
+      const on = remote === null ? "" : git(dir, ["branch", "--show-current"]).stdout.trim();
+      return { repo, branch, line, remote, seen, on };
+    });
+    const groups: Array<{ branch: string | null; repos: string[] }> = [];
+    for (const { repo, branch } of read) {
+      const group = groups.find((entry) => entry.branch === branch);
+      if (group === undefined) groups.push({ branch, repos: [repo] });
+      else group.repos.push(repo);
+    }
+    const named = (branch: string | null): string => (branch === null ? "the default branch" : `the ${branch} branch`);
+    const inRepos = (names: string[]): string => joinNames(names.map((name, at) => (at === 0 ? name : `in ${name}`)));
+    const lines = warningsOnly ? [] : [groups.length === 1
+      ? `Work on the Units starts from ${named(groups[0].branch)} in ${inRepos(groups[0].repos)}, and is merged back into it; ` +
+        "tell me if it should be a different branch."
+      : `Work on the Units starts from ${joinNames(groups.map((group) => `${named(group.branch)} in ${joinNames(group.repos)}`))}, and is ` +
+        "merged back into the same branch; tell me if one of them should be a different branch."];
+    for (const { repo, branch, line, remote, seen, on } of read) {
+      if (!warningsOnly && line === null && remote !== null && on !== "" && on !== branch && !units.has(on) && seen(on)) {
+        lines.push(`Your copy of ${repo} is on the ${on} branch at the moment.`);
+      }
+      if (line !== null && remote !== null && (!line.usable || !seen(line.branch))) {
+        lines.push(`I can't see a ${line.branch} branch on ${remote} for ${repo}, so your teammates would start from its default branch ` +
+          "instead. If the name is a typo, tell me the right one; if you haven't pushed it yet, push it before they start.");
+      }
+    }
+    const code = leadsCodeNotInBranch(pd, false);
+    if (code !== null) lines.push(...code.lines.values(), code.wayOut);
+    return lines;
+  } catch {
+    return [];
+  }
+}
+
+// The repos whose branch the share would now write differs from the one the kept
+// plan names (a repo's line written or changed, a default that changed), each
+// with the plan's branch, the new one, whether the lead's copy has seen the new
+// one on its remote, and whether a Unit in it is already taken: what the
+// share-again question says. Empty with no plan kept, or nothing read.
+export function planBranchChanges(projectDir: string):
+  Array<{ repo: string; from: string | null; to: string | null; seen: boolean; taken: boolean }> {
+  try {
+    const pd = resolveProjectDir(projectDir);
+    const kept = keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
+    if (kept === null) return [];
+    let claims = new Map<string, UnitClaimView>();
+    try {
+      claims = cachedClaims(pd);
+    } catch {
+      // No claims read here: none counts as taken.
+    }
+    return intentRepos(pd).flatMap((repo) => {
+      const from = kept.repos.find((entry) => entry.name === repo)?.branch ?? null;
+      const read = planRepoBranchRead(pd, repo);
+      const to = read.branch;
+      if (to === from || !read.here) return [];
+      const dir = repoDir(pd, repo);
+      const remote = isGitRepoDir(dir) ? soleRemote(dir) : null;
+      const seen = to !== null && remote !== null && git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${to}^{commit}`]).ok;
+      const taken = kept.units.some((unit) => unit.repos.includes(repo) && claims.get(unit.name)?.status === "claimed");
+      return [{ repo, from, to, seen, taken }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+// The lead's own code in a repo that the repo's branch does not have yet, as the
+// share question says it from the share on and the lead's board while it holds
+// (repoChangesNotIn), one sentence per repo, and the way out once after them for
+// the question; null at a teammate's build or with nothing to say. A fact said,
+// never a hold: the share goes ahead on the lead's yes.
+export function leadsCodeNotInBranch(projectDir: string, fetch = false): { lines: Map<string, string>; wayOut: string } | null {
+  try {
+    const state = readStateFile(projectDir);
+    if (!isTeamUnitOwnership(state) || homeLocation(state) === null || unitBuildOf(state) !== null) return null;
+    const pd = resolveProjectDir(projectDir);
+    const lines = new Map<string, string>();
+    for (const { repo, into, words, behind } of repoChangesNotIn(pd, fetch)) {
+      const changes = words === null ? null : words.replace(/^the (\d+) changed file(s?) here/, "your changes to $1 file$2");
+      if (behind === 0 && changes === null) continue;
+      if (behind === 0) {
+        lines.set(repo, `In ${repo}, ${changes} aren't committed yet, so anyone who takes a Unit there starts without them.`);
+        continue;
+      }
+      const one = behind === 1 && changes === null;
+      lines.set(repo, `In ${repo}, ${behind} commit${behind === 1 ? "" : "s"} you have here${changes === null ? "" : ` and ${changes}`} ` +
+        `${one ? "isn't" : "aren't"} in the ${into} branch your teammates start from yet, so anyone who takes a Unit there starts ` +
+        `without ${one ? "it" : "them"}.`);
+    }
+    return lines.size === 0 ? null : { lines, wayOut: "Get them into that branch first if your teammates need them, or share now as it is." };
+  } catch {
+    return null;
+  }
 }
 
 // The code Units built at the lead's project wrote in this repository (their
@@ -9927,17 +10163,43 @@ export interface PlanPlace {
 }
 
 // A repository of the work as the plan names it: its address as the lead's own
-// clone spells its remote, else repos.json's url, with no sign-in; its branch as
-// the lead's merge check reads it.
-function planRepoEntry(pd: string, name: string): PlanJson["repos"][number] {
+// clone spells its remote, else repos.json's url, with no sign-in; its branch by
+// planRepoBranch.
+function planRepoEntry(pd: string, name: string, space?: string): PlanJson["repos"][number] {
+  const { url } = planRepoAddress(pd, name);
+  return { name, address: url === "" ? null : withoutCredentials(url), branch: planRepoBranch(pd, name, space) };
+}
+
+// The branch a repository of the work names in the plan, the one its Units start
+// from and are merged back into: the repo's own line (repoIntegrationLine), else,
+// for the workspace itself, the plain line, else the lead's clone's default
+// branch, else repos.json's `branch` where the lead has no clone. Never a
+// refusal: words of a layer still to be read, or a line git cannot use, give the
+// clone's default here (the share's own read step asks for the words).
+function planRepoBranch(pd: string, name: string, space?: string): string | null {
+  return planRepoBranchRead(pd, name, space).branch;
+}
+
+// The same, and whether this checkout reads it at all (a line names the repo, or
+// the repo is cloned here): with neither, as in a worktree of the lead's checkout
+// without the clones, the branch is only repos.json's or none, and nothing read
+// here says the plan's branch changed.
+function planRepoBranchRead(pd: string, name: string, space?: string): { branch: string | null; here: boolean } {
   const dir = repoDir(pd, name);
   const remote = isGitRepoDir(dir) ? soleRemote(dir) : null;
-  const { url } = planRepoAddress(pd, name);
-  return {
-    name,
-    address: url === "" ? null : withoutCredentials(url),
-    branch: remote !== null ? repoIntegration(dir, remote).slice(remote.length + 1) : readWorkspaceRepos(pd).entries.get(name)?.branch ?? null,
-  };
+  const byDefault = (): string | null =>
+    remote !== null ? repoIntegration(dir, remote).slice(remote.length + 1) : readWorkspaceRepos(pd).entries.get(name)?.branch ?? null;
+  try {
+    const line = repoIntegrationLine(pd, name, space);
+    if (line !== null) return { branch: line.usable ? line.branch : byDefault(), here: true };
+    if (repoIsWorkspace(pd, name)) {
+      const affirmed = affirmedIntegrationBranch(pd, space);
+      if (affirmed !== null) return { branch: affirmed.branch, here: true };
+    }
+  } catch {
+    // The words are the share's to have read: the clone's default stands here.
+  }
+  return { branch: byDefault(), here: remote !== null };
 }
 
 // The address the lead's workspace gives a repository of the work, and where
@@ -10004,7 +10266,7 @@ function repoNameOf(address: string): string {
 // workspace's own repository, named as its clone would be, when the work names none.
 function planRepos(pd: string, dirName?: string, space?: string): PlanJson["repos"] {
   const names = intentRepos(pd, dirName, space);
-  return names.length > 0 ? names.map((name) => planRepoEntry(pd, name)) : [workspaceRepoEntry(pd, space)];
+  return names.length > 0 ? names.map((name) => planRepoEntry(pd, name, space)) : [workspaceRepoEntry(pd, space)];
 }
 
 function workspaceRepoEntry(pd: string, space?: string): PlanJson["repos"][number] {
@@ -14437,6 +14699,90 @@ function unitBranchInto(dir: string, remote: string): string {
   return repoIntegration(dir, startRemoteOf(dir, remote));
 }
 
+// A `<remote>/<branch>` name split at its first slash, for a fetch of that branch.
+function remoteAndBranch(into: string): [string, string] {
+  const at = into.indexOf("/");
+  return [into.slice(0, at), into.slice(at + 1)];
+}
+
+// The clone's remote at an address, by the one rule planMainIn reads too; undefined with none.
+function remoteAtAddress(dir: string, address: string): string | undefined {
+  return git(dir, ["remote"]).stdout.split(/\r?\n/).map((name) => name.trim()).filter(Boolean)
+    .find((name) => sameGitAddress(git(dir, ["remote", "get-url", name]).stdout.trim(), address));
+}
+
+// The plan's word on a repository of the work, as this checkout holds it: a
+// build's own copy of the plan it was taken from (planEntryOf), else the lead's
+// kept plan, else, at the lead's project before any plan is kept, what the share
+// would write (planRepoBranch), so the share question and the readers have one
+// owner. Null where none names a branch, or in work no team builds. A teammate
+// never reads their own team.md or their clone's default while the plan names one.
+const repoBranchesSeen = new Map<string, { branch: string; address: string | null } | null>();
+function repoBranchOnPlan(pd: string, repo: string): { branch: string; address: string | null } | null {
+  const key = `${pd}\0${repo}`;
+  if (repoBranchesSeen.has(key)) return repoBranchesSeen.get(key)!;
+  const state = stateHere(pd);
+  const build = state === null ? null : unitBuildOf(state);
+  let entry: PlanJson["repos"][number] | undefined;
+  if (build !== null) {
+    entry = planEntryOf(pd, build, repo);
+  } else {
+    const kept = keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
+    if (kept !== null) entry = kept.repos.find((listed) => listed.name === repo);
+    else if (state !== null && homeLocation(state) !== null && intentRepos(pd).includes(repo)) entry = planRepoEntry(pd, repo);
+  }
+  const named = entry?.branch ? { branch: entry.branch, address: entry.address } : null;
+  repoBranchesSeen.set(key, named);
+  return named;
+}
+
+// The one reader of the branch a Unit's branch in a code repository starts from
+// and is merged back into, for its start, its push and every merge check, in the
+// lead's clone and in every teammate's: the branch the plan names for `repo`
+// (repoBranchOnPlan), on the clone's remote at the plan's address (as planMainIn
+// picks it) else its own (startRemoteOf), where that remote's copy of it is here
+// (`fetch`: fetched quietly first, `reached` saying whether that fetch went);
+// else that remote's default, as for a plan that names none (repoIntegration).
+// `missing`: the branch the plan names that this clone could not find there.
+// It never throws: what cannot be read gives the default.
+function unitRepoBranchRead(pd: string, repo: string, dir: string, remote: string, fetch = false):
+  { into: string; missing: string | null; missingOn?: string; reached?: boolean } {
+  const start = startRemoteOf(dir, remote);
+  try {
+    const named = repo === "." ? null : repoBranchOnPlan(pd, repo);
+    if (named !== null) {
+      const at = (named.address === null ? undefined : remoteAtAddress(dir, named.address)) ?? start;
+      const fetched = fetch ? quietFetch(dir, ["-q", at, named.branch]).ok : undefined;
+      if (git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${at}/${named.branch}^{commit}`]).ok) {
+        return { into: `${at}/${named.branch}`, missing: null, ...(fetched === undefined ? {} : { reached: fetched }) };
+      }
+      return { into: repoIntegration(dir, start), missing: named.branch, missingOn: at };
+    }
+  } catch {
+    // Nothing read: the default, as before the plan named branches.
+  }
+  return { into: repoIntegration(dir, start), missing: null };
+}
+
+function unitRepoBranch(pd: string, repo: string, dir: string, remote: string, fetch = false): string {
+  return unitRepoBranchRead(pd, repo, dir, remote, fetch).into;
+}
+
+// The same, by the clone's own remote; undefined with none. With no project
+// (`pd` null), the remote's default, as for work whose plan names no branch.
+export function unitRepoBranchHere(pd: string | null, repo: string, dir: string): string | undefined {
+  const remote = repositoryRemote(dir);
+  if (remote === null) return undefined;
+  return pd === null ? repoIntegration(dir, startRemoteOf(dir, remote)) : unitRepoBranch(pd, repo, dir, remote);
+}
+
+// A push's line for a repo whose branch, as the plan names it, this clone's
+// remote (`on`) does not have: the Unit's branch went from the default (`into`).
+function planBranchMissingLine(repo: string, branch: string, on: string, into: string, unit: string): string {
+  return `The plan says work in ${repo} starts from the ${branch} branch, but I can't find a ${branch} branch on ${on}, so I ` +
+    `used ${remoteAndBranch(into)[1]} for ${unit} instead. Let your lead know, so they can check the branch name.`;
+}
+
 // The Unit's own files (`paths`) that `into` changed since the Unit's branch
 // at `head` left it, where both sides now differ: what its pull request has
 // to bring together. Nothing when the branch has `into` already. Local reads
@@ -14560,11 +14906,11 @@ function earlierUnitTakenIn(pd: string, build: UnitBuild, dir: string, into: str
 // whether its push then goes or is refused, so they hear of them before
 // anything is published; a later push says nothing of them again. Null with
 // nothing to say.
-function comesAlongLine(dir: string, name: string, branch: string, remote: string, start: string): string | null {
+function comesAlongLine(dir: string, name: string, branch: string, into: string, start: string): string | null {
   const subjects = git(dir, ["log", "--format=%s", start, "--not", "--remotes"]).stdout.split(/\r?\n/).filter(Boolean);
   if (subjects.length === 0) return null;
   return `Branch ${branch} in ${name} starts from where you were, so your ${subjects.length === 1 ? "commit" : `${subjects.length} commits`} ` +
-    `not yet on ${repoIntegration(dir, remote)} come${subjects.length === 1 ? "s" : ""} along: ` +
+    `not yet on ${into} come${subjects.length === 1 ? "s" : ""} along: ` +
     `${subjects.slice(0, 3).map((subject) => `"${subject}"`).join(", ")}${subjects.length > 3 ? " and more" : ""}.`;
 }
 
@@ -14815,8 +15161,20 @@ function pushUnit(args: string[], projectDir?: string,
   const claim = recordCopied(pd, place, recordWork(home), unit);
   const label = homeLabelOf(state, build);
   const dotStart = byRepo.has(".") ? takeIntegrationRef(pd, claim) ?? planBranchStart(pd, build) : null;
-  const integrationOf = (repo: string, dir: string, remote: string): string =>
-    (repo === "." ? dotStart : null) ?? unitBranchInto(dir, remote);
+  // Each code repository's branch, read once in this push by the one reader (fetched
+  // first), and the line for one the plan names that the clone's remote lacks.
+  const branchReads = new Map<string, ReturnType<typeof unitRepoBranchRead>>();
+  const branchMissing: string[] = [];
+  const integrationOf = (repo: string, dir: string, remote: string): string => {
+    if (repo === "." && dotStart !== null) return dotStart;
+    let read = branchReads.get(repo);
+    if (read === undefined) {
+      read = unitRepoBranchRead(pd, repo, dir, remote, true);
+      branchReads.set(repo, read);
+      if (read.missing !== null) branchMissing.push(planBranchMissingLine(repo, read.missing, read.missingOn ?? remote, read.into, unit));
+    }
+    return read.into;
+  };
   // What this Unit sent before keeps each repo's base and heads across pushes:
   // its claim's result, so a push again after a merge still lists the files
   // the Unit changed.
@@ -14869,7 +15227,7 @@ function pushUnit(args: string[], projectDir?: string,
     }
     // A redo built on a branch of its own from the newer integration branch is
     // pushed from that branch, never moved back onto the first build's.
-    const own = flags.branch === undefined ? unitBuildOwnBranch(dir, branch) : null;
+    const own = flags.branch === undefined ? unitBuildOwnBranch(dir, branch, unitRepoBranchHere(pd, repo, dir)) : null;
     if (own !== null) {
       fail(`${name} has ${unit}'s build on branch ${own}, which holds commits ${branch} does not, so nothing was switched or ` +
         `pushed. Ask the person whether to push it on ${own}, the branch it was built on; on their yes, run ` +
@@ -15008,7 +15366,7 @@ function pushUnit(args: string[], projectDir?: string,
   // A push that stops after a level step still says what it brought in; the pushed line says it first.
   const whereNow = (done = false, pushed = false): string =>
     whereNowLine(branch, moved, done && ownChanges(pd, planned) ? "; your other changes are still yours, uncommitted" : "", pushed) +
-      [...along, ...(done ? [] : broughtIn)].map((line) => ` ${line}`).join("");
+      [...branchMissing, ...along, ...(done ? [] : broughtIn)].map((line) => ` ${line}`).join("");
   // Each commit this push makes, by repo, as it is made; saved at a refusal
   // too, so the next push question says the last push did not go through.
   const buildRecord = activeRecordDir(pd);
@@ -15044,11 +15402,10 @@ function pushUnit(args: string[], projectDir?: string,
     }
     const from = git(dir, ["branch", "--show-current"]).stdout.trim();
     if (from !== branch) {
-      const start = startRemoteOf(dir, remote);
       const integration = integrationOf(repo, dir, remote);
       const { switched, said, exists, fromHere } = startUnitBranch(dir, branch, remote, paths, integration, {
         fetch: () => {
-          if (repo !== ".") git(dir, ["fetch", "-q", start, integration.slice(start.length + 1)]);
+          if (repo !== ".") git(dir, ["fetch", "-q", ...remoteAndBranch(integration)]);
         },
         // The workspace itself starts from the branch its take read the plan
         // from only when nothing of theirs is left behind: every change on
@@ -15060,7 +15417,9 @@ function pushUnit(args: string[], projectDir?: string,
       });
       if (fromHere) {
         if (repo !== "." || dotStart !== null) startedHere.add(repo);
-        const comesAlong = comesAlongLine(dir, name, branch, start, git(dir, ["rev-parse", "HEAD"]).stdout.trim());
+        // The workspace itself names its remote's default, as its take read it; a code repository, the plan's branch.
+        const named = repo === "." ? repoIntegration(dir, startRemoteOf(dir, remote)) : integration;
+        const comesAlong = comesAlongLine(dir, name, branch, named, git(dir, ["rev-parse", "HEAD"]).stdout.trim());
         if (comesAlong !== null) along.push(comesAlong);
       }
       if (!switched) {
@@ -15543,7 +15902,7 @@ export function unitBranchStartHere(pd: string, unit: string, branch: string, re
   remote?: ReturnType<typeof pushRemoteOf>, look = true): string | null {
   if (repo !== ".") {
     const to = remote === undefined ? pushRemoteOf(dir, branch) : remote;
-    return typeof to === "string" ? unitBranchInto(dir, to) : null;
+    return typeof to === "string" ? unitRepoBranch(pd, repo, dir, to) : null;
   }
   const build = unitBuildOf(readStateFile(pd));
   if (build === null) return null;
@@ -15638,8 +15997,7 @@ export function remoteMainOf(dir: string, address: string, remote?: string): str
 // the clone's remote at the plan's address (none in a clone of the fork
 // alone), the branch, and its name for their lines.
 export function planMainIn(dir: string, repo: string, planAddress: string, named: string | null): { remote?: string; branch: string; named: string } {
-  const remote = git(dir, ["remote"]).stdout.split(/\r?\n/).map((name) => name.trim()).filter(Boolean)
-    .find((name) => sameGitAddress(git(dir, ["remote", "get-url", name]).stdout.trim(), planAddress));
+  const remote = remoteAtAddress(dir, planAddress);
   const branch = named || remoteMainOf(dir, planAddress, remote);
   return { remote, branch, named: remote === undefined ? `${branch} in the plan's ${repo}` : `${remote}/${branch}` };
 }
@@ -16700,9 +17058,10 @@ function resultVerdicts(
     if (!isGitRepoDir(dir)) return { repo: repo.repo, merged: false };
     const repoRemote = repositoryRemote(dir);
     const own = repo.repo === "." && repoRemote !== null ? homeIntegrationBranch(pd) : null;
-    const integration = repoRemote === null ? "HEAD" : own !== null ? `${repoRemote}/${own}` : repoIntegration(dir, repoRemote);
+    const read = repoRemote === null || own !== null ? null : unitRepoBranchRead(pd, repo.repo, dir, repoRemote, true);
+    const integration = repoRemote === null ? "HEAD" : own !== null ? `${repoRemote}/${own}` : read!.into;
     // Only the branch the Unit merges into.
-    const reached = repoRemote !== null && quietFetch(dir, ["-q", repoRemote, integration.slice(repoRemote.length + 1)]).ok;
+    const reached = repoRemote !== null && (read?.reached ?? quietFetch(dir, ["-q", ...remoteAndBranch(integration)]).ok);
     if (repoRemote !== null && !reached) unreached?.push(repo.repo === "." ? repoRemote : repo.repo);
     let verdict = unitMergeVerdict(dir, integration, repo);
     if (!verdict.merged && repoRemote !== null) {
@@ -16798,8 +17157,9 @@ function namedPullRequestVerdict(pd: string, repo: string, number: number): Name
   const remote = repositoryRemote(dir);
   if (remote === null) return { kind: "none" };
   const own = repo === "." ? homeIntegrationBranch(pd) : null;
-  const integration = own !== null ? `${remote}/${own}` : repoIntegration(dir, remote);
-  if (!quietFetch(dir, ["-q", remote, integration.slice(remote.length + 1)]).ok) return { kind: "unreached" };
+  const read = own !== null ? null : unitRepoBranchRead(pd, repo, dir, remote, true);
+  const integration = own !== null ? `${remote}/${own}` : read!.into;
+  if (!(read?.reached ?? quietFetch(dir, ["-q", ...remoteAndBranch(integration)]).ok)) return { kind: "unreached" };
   const head = pullRequestHead(dir, remote, numberedHeadRefs(number));
   if (head === "none" || head === "unreached") return { kind: head };
   const merged = (verdict: MergeVerdict): NamedVerdict => verdict.merged
@@ -17405,7 +17765,7 @@ function sendBranchTipsHome(pd: string, build: UnitBuild, home: HomeWork, cached
     const tracking = `refs/remotes/${remote}/${repo.branch}`;
     if (!quietFetch(dir, ["-q", remote, `+refs/heads/${repo.branch}:${tracking}`]).ok) continue;
     const tip = git(dir, ["rev-parse", "--verify", "--quiet", `${tracking}^{commit}`]).stdout.trim();
-    const atTip = tip ? resultAtTip(dir, repoIntegration(dir, startRemoteOf(dir, remote)), repo, tip) : null;
+    const atTip = tip ? resultAtTip(dir, unitRepoBranch(pd, repo.repo, dir, remote), repo, tip) : null;
     if (atTip !== null) tips.set(repo.repo, atTip);
   }
   if (tips.size === 0) return;
@@ -17518,9 +17878,10 @@ export function earlyBaseMerged(
       const remote = isGitRepoDir(dir) ? repositoryRemote(dir) : null;
       if (remote === null || !git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).ok) return [];
       const workBranch = repo === "." ? homeIntegrationBranch(projectDir) : null;
-      const onto = workBranch !== null ? `${remote}/${workBranch}` : repoIntegration(dir, remote);
+      const read = workBranch !== null ? null : unitRepoBranchRead(projectDir, repo, dir, remote, look);
+      const onto = workBranch !== null ? `${remote}/${workBranch}` : read!.into;
       // The integration branch as its remote has it now, with the merge.
-      if (look) quietFetch(dir, ["-q", remote, onto.slice(remote.length + 1)]);
+      if (look && read?.reached === undefined) quietFetch(dir, ["-q", ...remoteAndBranch(onto)]);
       if (git(dir, ["merge-base", "--is-ancestor", onto, `refs/heads/${branch}`]).ok) return [];
       const kept = theirs.verdicts?.find((verdict) => verdict.repo === repo)?.how === "ancestry";
       const own = head === "" || git(dir, ["rev-parse", `refs/heads/${branch}`]).stdout.trim() !== head;
@@ -17529,7 +17890,8 @@ export function earlyBaseMerged(
         repo,
         name: repo === "." ? "the repo" : repo,
         dir,
-        remote,
+        // The remote `onto` is on, which its readers cut it by.
+        remote: remoteAndBranch(onto)[0],
         onto,
         rebase: on && !own ? ["reset", "-q", "--keep", onto]
           : kept || head === "" ? ["rebase", onto, branch] : ["rebase", "--onto", onto, head, branch],
@@ -17552,13 +17914,11 @@ export function earlyBaseMerged(
 // on a new branch from the newer integration branch, say). Moving onto the
 // recorded branch would leave those commits out of the push, so the push goes
 // from this branch. Null otherwise.
-export function unitBuildOwnBranch(dir: string, unitBranch: string): string | null {
+export function unitBuildOwnBranch(dir: string, unitBranch: string, into = unitRepoBranchHere(null, "", dir)): string | null {
   const current = git(dir, ["branch", "--show-current"]).stdout.trim();
   if (current === "" || current === unitBranch) return null;
   if (!git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${unitBranch}`]).ok) return null;
-  const remote = repositoryRemote(dir);
-  const integration = remote === null ? null : repoIntegration(dir, remote);
-  if (integration !== null && current === integration.slice(remote!.length + 1)) return null;
+  if (into !== undefined && current === remoteAndBranch(into)[1]) return null;
   if (git(dir, ["merge-base", "--is-ancestor", "HEAD", `refs/heads/${unitBranch}`]).ok) return null;
   // A Unit branch whose own commits change nothing yet (the fork offer's
   // empty commit, on a main that moved since) holds no build to keep apart.

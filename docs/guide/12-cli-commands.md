@@ -1566,6 +1566,18 @@ are asked only when one sentence names two branches. A named branch that git
 cannot use, or that is not on the remote, is reported with the file it came
 from instead of being replaced by another layer's choice.
 
+Where the work's code is in repos of its own, each repo's Units start from, and
+are merged back into, the branch on that repo's line,
+`- **Integration branch (<repo>)**: <branch>`, read the same way (`project.md`,
+then `team.md`, then `org.md`). A repo with no line uses its default branch, as
+the lead's clone last saw it. Practices Discovery writes a line only for a repo
+whose branch is not its default; to add or change one, tell AI-DLC the branch or
+edit the line
+(`aidlc engine state practices-branch --file team.md --repo <repo> --branch <name>`
+does the same). The share question names each repo's branch and the plan
+carries it, so every teammate starts from that branch whatever their own
+clone's default is.
+
 Beside it, `- **Changes reach main**: by pull request` (or `by merge request`)
 or `- **Changes reach main**: by direct push` says how changes reach the branch
 on the Integration branch line, whatever that is called. It is read the same

@@ -645,6 +645,17 @@ its own, or the workspace's own repository), choosing **Several teams or people*
 `Home Location`, and whoever takes a Unit builds it as a piece of work of its own.
 Each of them needs to reach the lead's project's repository with their own login.
 
+Each repo's Units start from, and are merged back into, one branch: the one your
+team named for that repo (its line in team.md), else the repo's default branch.
+The share question names them ("Work on the Units starts from the main branch in
+checkout and the develop branch in billing, and is merged back into the same
+branch; tell me if one of them should be a different branch."); name another and
+AI-DLC writes it in your team.md. Everyone who takes a Unit starts from that
+branch, whatever their own clone's default is, and a Unit counts as merged once
+it is in that branch. When code you have in a repo has not reached that branch
+yet (commits not pushed or merged, or changes not committed), the share question
+says so, and your board says it while a Unit there is left to take.
+
 Before Build and Test at the lead's project, when this checkout does not have
 every merged Unit yet (on the workspace's own repository, your main is behind
 its remote by their merges), AI-DLC asks once: "Every Unit is merged, and your

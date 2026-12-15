@@ -144,13 +144,15 @@ Working, Walking Skeleton, Testing Posture, Deployment, and Code Style.
   sections as suggested answers.
 - **Re-run:** show the matching `memory/team.md` content as the default.
 
-The Way of Working answer settles the one branch the team's work and AI-DLC's
-records merge into (Step 5): the branch the person keeps those records on, even
-when that branch is later merged into `main`. When nothing names one, it is the
-branch `memory/org.md` names. Ask which only when one answer names two branches
-and you cannot tell which. When the answer also says how changes reach that
-branch, by pull request (a merge request on GitLab) or by pushing to it
-directly, Step 5 records which.
+The Way of Working answer settles the branch the team's work and AI-DLC's
+records merge into in the workspace's own repository (Step 5): the branch the
+person keeps those records on, even when that branch is later merged into
+`main`. When nothing names one, it is the branch `memory/org.md` names. For
+each other repository of the work, it also settles that repository's branch
+when the answer names one that is not the repository's default. Ask which only
+when one answer names two branches for one repository and you cannot tell
+which. When the answer also says how changes reach that branch, by pull request
+(a merge request on GitLab) or by pushing to it directly, Step 5 records which.
 
 The `memory/*.md` sections you draw the suggested answers from are written for
 this framework's own resolution rules, so they carry vocabulary the person
@@ -193,6 +195,9 @@ four declared artifacts:
 
    `## Way of Working` MUST include `- **Integration branch**: <branch>`: the
    branch Step 4 settled, as git names it and nothing else (for example `main`).
+   For each other repository of the work whose branch Step 4 settled as not its
+   default, it also includes `- **Integration branch (<repo>)**: <branch>`, the
+   repository's name as the work lists it.
    When Step 4's answer said how changes reach that branch, it also includes
    `- **Changes reach main**: by pull request` or
    `- **Changes reach main**: by direct push`; otherwise it leaves that line
