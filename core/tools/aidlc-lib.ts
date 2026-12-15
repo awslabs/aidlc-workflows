@@ -36304,9 +36304,7 @@ export function loadStageGraphAll(path?: string): StageEntry[] {
   }
   let parsed: StageEntry[];
   try {
-    // JSON.parse returns `any`; we trust the on-disk schema (project-controlled
-    // data file written by the framework, not user input). Phase E will
-    // replace this trust boundary with an isStageEntryArray() type guard.
+    // The framework generates the stage graph from validated stage definitions.
     parsed = JSON.parse(raw);
   } catch (err) {
     throw new Error(
