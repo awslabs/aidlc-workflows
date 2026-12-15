@@ -1151,9 +1151,9 @@ const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: 
   },
   "codekb-publish": {
     route: "workspace codekb-publish",
-    flags: "--expect-store <generation> --expect-source <fingerprint> --paths <path,...> [--staged <dir>] [--repo <name>] [--json]",
+    flags: "--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir> [--repo <name>] [--json]",
     about: "Publishes the staged scan into the codekb store. Required: --expect-store and --expect-source from codekb-snapshot, " +
-      "and --paths covering every analyzed path.",
+      "--staged containing the candidate files, and --paths covering every analyzed path.",
   },
   "project-description": {
     route: "workspace project-description",
@@ -1170,7 +1170,7 @@ const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: 
     flags: "[--skip <slug,...>] [--add <slug,...>] " +
       "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
       "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
-    about: "Changes which stages run, and the settings approved with them. Repeat --skip/--add to list more stages.",
+    about: "Changes which stages run, and the settings approved with them. Pass at least one --skip or --add. Repeat either flag to list more stages.",
   },
   "scope-save": {
     route: "scope save",

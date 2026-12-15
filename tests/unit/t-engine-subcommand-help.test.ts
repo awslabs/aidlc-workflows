@@ -110,6 +110,11 @@ describe("log", () => {
     }
   });
 
+  test("recompose requires a stage change even when changing settings", () => {
+    const help = run(project(), "aidlc.ts", ["engine", "recompose", "--help"]);
+    expect(help.stdout).toContain("Pass at least one --skip or --add.");
+  });
+
   test("a value that only looks like help is still the value", () => {
     const p = project();
     const r = run(p, "aidlc-log.ts", ["decision", "--stage", "feasibility", "--decision", "-h", "--options", "help,-h"]);
@@ -284,7 +289,7 @@ describe("workspace", () => {
     const p = project();
     expect(run(p, "aidlc-utility.ts", ["codekb-snapshot", "--help"]).stdout).toContain("codekb-snapshot --paths <path,...>");
     const publish = run(p, "aidlc-utility.ts", ["codekb-publish", "--help"]).stdout;
-    expect(publish).toContain("--expect-store <generation> --expect-source <fingerprint> --paths <path,...>");
+    expect(publish).toContain("--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir>");
     const scopeDiff = run(p, "aidlc-utility.ts", ["codekb-scope-diff", "--help"]).stdout;
     expect(scopeDiff).toContain("--mint --paths <path,...> | --check <file> | --compare <file>");
     expect(scopeDiff).not.toContain("NO_STORE");
