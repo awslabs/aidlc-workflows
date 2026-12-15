@@ -169,6 +169,17 @@ test("native dev-context reads the working checkout from a subdirectory", () => 
   expect(bundle.sections.flatMap((section: { lines: string[] }) => section.lines).join("\n")).toContain(join(root, "core", "aidlc-common"));
 });
 
+test("an unknown stage in an installed runtime names that runtime's graph command", () => {
+  const cwd = project(["claude"]);
+  const env = caseEnv(TREES.claude.mark);
+  delete env.AIDLC_STAGE_GRAPH;
+  const result = spawnSync(binary, ["engine", "dev-context", "stage", "unshipped-stage-name"], {
+    cwd, env, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stdout).toContain("aidlc engine graph compile");
+});
+
 const isStop = (step: Step) => step.kind === "print" && (step.message ?? "").startsWith(RULES);
 const nothingYet = (step: Step) => step.kind === "print" && step.narration === NOTHING_YET;
 

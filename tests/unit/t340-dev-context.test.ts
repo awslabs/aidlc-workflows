@@ -5,6 +5,7 @@
 // tree, and a fixture would let it drift while staying green.
 
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -161,6 +162,23 @@ describe("t340 dev-context bundles", () => {
     const b = buildBundle("stage:requirements");
     expect(b.found).toBe(false);
     expect(b.notes.join("\n")).toContain("requirements-analysis");
+  });
+
+  test("source help gives an executable dispatcher and missing stages name the checkout build", () => {
+    const cli = join(REPO_ROOT, "core/tools/aidlc-dev-context.ts");
+    const cwd = join(REPO_ROOT, "scripts");
+    const help = spawnSync(process.execPath, [cli, "--help"], { cwd, encoding: "utf-8" });
+    expect(help.status).toBe(0);
+    const example = help.stdout.split("\n").find(line => line.endsWith("stage requirements-analysis"))?.trim();
+    expect(example).toBe("bun ../core/tools/aidlc.ts engine dev-context stage requirements-analysis");
+    const actual = spawnSync(process.execPath, example!.split(" ").slice(1), { cwd, encoding: "utf-8" });
+    expect(actual.status, actual.stderr).toBe(0);
+    expect(actual.stdout).toContain("# stage:requirements-analysis");
+    const env = { ...process.env };
+    delete env.AIDLC_STAGE_GRAPH;
+    const missing = spawnSync(process.execPath, [cli, "stage", "unshipped-stage-name"], { cwd, env, encoding: "utf-8" });
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toContain("Run bun package.ts");
   });
 
   test("a malformed or unknown target is a typed error", () => {

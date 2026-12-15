@@ -32,7 +32,7 @@
 
 import { type Dirent, existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { aidlcInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcInvocation, isCompiledExecutable, projectedDispatcher } from "./aidlc-runtime-paths.ts";
 import {
   ceremonyPolicyValues,
   harnessDir,
@@ -243,11 +243,14 @@ function buildStage(slug: string): Bundle {
   };
   if (!node) {
     const near = nodes.map((n) => n.slug).filter((s) => s.includes(slug) || slug.includes(s));
-    bundle.notes.push(
-      near.length > 0
-        ? `No stage "${slug}". Did you mean: ${near.join(", ")}?`
-        : `No stage "${slug}" in the compiled graph. Run \`${aidlcInvocation()} engine graph compile\` if you just added it.`,
-    );
+    const root = sourceRepoRoot();
+    const selected = process.env.AIDLC_STAGE_GRAPH;
+    const rebuild = selected
+      ? `Update the graph selected by AIDLC_STAGE_GRAPH (${selected}).`
+      : `Run ${root ? checkoutCommand(root, "scripts/package.ts") : `${aidlcInvocation()} engine graph compile`} if you just added it.`;
+    bundle.notes.push(near.length > 0
+      ? `No stage "${slug}". Did you mean: ${near.join(", ")}?`
+      : `No stage "${slug}" in the compiled graph. ${rebuild}`);
     return bundle;
   }
   const cov = loadCoverage();
@@ -606,21 +609,27 @@ const KINDS = ["stage", "hook", "tool", "agent", "test"] as const;
 // followed by a flag instead of a verb fails that projection guard in
 // scripts/package.ts (it scans comments too, so this note avoids spelling it).
 // Keep flag-only spellings unprefixed.
-const USAGE = `Usage: ${aidlcInvocation()} engine dev-context <kind> <id> [--json]
+function usage(): string {
+  const root = sourceRepoRoot();
+  const launcher = root && !isCompiledExecutable() && projectedDispatcher() === null
+    ? checkoutCommand(root, "core/tools/aidlc.ts")
+    : aidlcInvocation();
+  return `Usage: ${launcher} engine dev-context <kind> <id> [--json]
 
 Resolved context for editing one piece of the framework, assembled from the
 compiled graph and the coverage registry instead of a walk through the prose.
 
-  ${aidlcInvocation()} engine dev-context stage requirements-analysis
-  ${aidlcInvocation()} engine dev-context hook aidlc-run-sensors
-  ${aidlcInvocation()} engine dev-context tool aidlc-graph
-  ${aidlcInvocation()} engine dev-context agent aidlc-architect-agent
-  ${aidlcInvocation()} engine dev-context test t243-install-mechanism.test.ts
+  ${launcher} engine dev-context stage requirements-analysis
+  ${launcher} engine dev-context hook aidlc-run-sensors
+  ${launcher} engine dev-context tool aidlc-graph
+  ${launcher} engine dev-context agent aidlc-architect-agent
+  ${launcher} engine dev-context test t243-install-mechanism.test.ts
 
 Kinds: ${KINDS.join(", ")}
 Also accepted: "--for <kind>:<id>" and a bare "<kind>:<id>".
   --json                machine-readable form
 `;
+}
 
 /** Delegates signal failure through `process.exitCode`, which the dispatcher reads
  *  after awaiting main() — a returned number is ignored on the compiled channel, so
@@ -628,7 +637,7 @@ Also accepted: "--for <kind>:<id>" and a bare "<kind>:<id>".
  *  binary. Returns void to match the DelegateModule contract in aidlc.ts. */
 export function main(argv: string[]): void {
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
-    process.stdout.write(USAGE);
+    process.stdout.write(usage());
     return;
   }
   // Three accepted spellings, because the dispatcher hands the verb through as a
@@ -651,7 +660,7 @@ export function main(argv: string[]): void {
     target = positional.find((a) => a.includes(":"));
   }
   if (!target) {
-    process.stderr.write(`Missing <kind> <id>.\n\n${USAGE}`);
+    process.stderr.write(`Missing <kind> <id>.\n\n${usage()}`);
     process.exitCode = 2;
     return;
   }
