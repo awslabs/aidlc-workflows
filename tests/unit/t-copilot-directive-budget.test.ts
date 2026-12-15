@@ -114,6 +114,7 @@ type Printed = {
   message?: string;
   wave?: { entries: Array<{ unit: string }> };
   kept_replies?: unknown;
+  kept_replies_part?: RuleContent[];
   questions_only?: boolean;
 };
 type Delivery = {
@@ -1160,5 +1161,31 @@ describe("t-copilot-directive-budget: building the Units in parallel hands them 
     expect(resumed.final.unit).toBe("unit-00");
     expect(resumed.final.questions_only).toBe(true);
     expect(resumed.final.wave).toBeUndefined();
+  });
+
+  test("a reply arriving mid-delivery waits for the next snapshot, even at Copilot's smaller limit", async () => {
+    const proj = unitProject(COPILOT_ROOT, ".aidlc", "after-inception", "off", "swarm");
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
+    const dir = join(seededRecordDir(proj), "construction", "alpha", "functional-design");
+    writeFileSync(join(dir, "functional-design-questions.md"), "# Questions\n\n## Question 1\nWho runs it?\n\n[Answer]:\n");
+    const answer = `A, the shop owner. ${"日".repeat(7300)}`;
+    reply(proj, answer);
+    const engine = projectEngine(proj, ".aidlc");
+    const stdout = await orchestrate(proj, engine, ["next"]);
+    const first = JSON.parse(stdout) as Printed;
+    expect(first.kind).toBe("load-steering");
+    expect(first.part).toBe(1);
+    const later = "B, for every month.";
+    reply(proj, later);
+    const rest = await deliverIn(proj, ".aidlc", "functional-design", engine, ["continue", first.receipt ?? ""]);
+    expect(rest.results[0].directive.part).toBe(2);
+    rest.results.unshift({ stdout, directive: first });
+    const fresh = await deliverIn(proj, ".aidlc", "functional-design");
+    expectWholeDeliveries([rest, fresh]);
+    const replies = (delivery: Delivery) => delivery.results.flatMap(({ directive }) =>
+      directive.kept_replies_part?.filter(({ path }) => path.startsWith("replies[")).map(({ text }) => text) ?? []).join("");
+    expect(replies(rest)).toBe(answer);
+    expect(replies(fresh)).toBe(answer + later);
+    expect(fresh.final.unit).toBe("alpha");
   });
 });
