@@ -1712,11 +1712,17 @@ export function delegatedWorktreeIntent(projectDir: string): {
   if (!existsSync(metaPath)) return null;
   // The worktree and its parent's record are read with no scope (withWorkPinned), so a delegated worktree stays one inside a scope.
   if (pinnedWork() !== null) return withWorkPinned(null, () => delegatedWorktreeIntent(projectDir));
-  if (activeIntentUuid(projectDir) !== null) return null;
+  const localSpace = activeSpace(projectDir);
+  const localIntent = activeIntentUuid(projectDir, localSpace) !== null ? activeIntent(projectDir, localSpace) : null;
   assertNoSymlinkInChainOrThrow(projectDir, ".aidlc/worktree-meta.json");
   const meta = JSON.parse(readRegularFileNoFollowOrThrow(metaPath, "worktree intent provenance").toString("utf-8"));
   // Workspace-shell worktrees and non-swarm work retain their existing resolution.
   if (meta?.swarmUnit === undefined) return null;
+  // A Unit's worktree reads the main checkout's cursor when it has none
+  // (readActiveIntentCursor), and another chat can move that cursor to other
+  // work while the Unit is built (#1274): only a record that agrees with the
+  // Unit's own provenance stands.
+  if (localIntent !== null && meta.intentRecord === `aidlc/spaces/${localSpace}/intents/${localIntent}`) return null;
   const record = typeof meta?.intentRecord === "string"
     ? /^aidlc\/spaces\/([a-z][a-z0-9-]*)\/intents\/([^/]+)$/.exec(meta.intentRecord) : null;
   if (meta?.version !== 1 || !record || record[2] === "." || record[2] === ".." ||
@@ -1731,16 +1737,15 @@ export function delegatedWorktreeIntent(projectDir: string): {
     : legacyWorktreePath(parent, meta.boltSlug);
   if ((meta.intentId8 !== undefined &&
     (typeof meta.intentId8 !== "string" || !BOLT_INTENT_ID8_REGEX.test(meta.intentId8))) ||
-    canonicalPathKey(expectedDir) !== child ||
-    relativeRecordDir(parent) !== meta.intentRecord) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    canonicalPathKey(expectedDir) !== child) {
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   assertNoSymlinkInChainOrThrow(parent, relative(parent, projectDir));
   const [, space, intent] = record;
   const intentUuid = listIntents(parent, space).find((entry) => entry.dirName === intent)?.uuid;
   if (meta.intentId8 !== undefined &&
     (!intentUuid || meta.intentId8 !== idSuffix(intentUuid))) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   const unreadable: string[] = [];
   const creations = maximalAttemptEvents(readAuditShardEvents(parent, intent, space, unreadable).filter(
