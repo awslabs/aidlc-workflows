@@ -153,7 +153,7 @@ Examples (these are internal sub-steps within a single stage, not separate stage
 - Story Planning → Story Generation (within User Stories stage)
 - Units Planning → Units Generation (within Units Generation stage)
 - Functional Design Plan → Functional Design Artifacts (within Functional Design stage; NFR Design and Infrastructure Design follow the same pattern)
-- NFR Planning → NFR Generation (within NFR Requirements stage)
+- NFR Requirements Plan → NFR Requirements Artifacts (within NFR Requirements stage)
 - Code Generation Part 1 (Planning) → Code Generation Part 2 (Generation)
 
 ### Depth Levels

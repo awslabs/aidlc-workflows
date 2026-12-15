@@ -297,7 +297,7 @@ flowchart TD
 - [x] Reverse Engineering (COMPLETED/SKIPPED)
 - [x] Requirements Analysis (COMPLETED)
 - [x] User Stories (COMPLETED/SKIPPED)
-- [x] Execution Plan (IN PROGRESS)
+- [x] Workflow Planning (IN PROGRESS)
 - [ ] Application Design - [EXECUTE/SKIP]
   - **Rationale**: [Why executing or skipping]
 - [ ] Units Generation - [EXECUTE/SKIP]
