@@ -1,4 +1,4 @@
-// covers: hook:aidlc-session-start, function:appendAuditEntry
+// covers: hook:aidlc-session-start, function:appendAuditEntry, function:separateParentProject
 //
 // t10 - aidlc-session-start.ts SessionStart hook behaviour. Mechanism: cli.
 //
@@ -27,7 +27,9 @@
 //     tests/fixtures/**.
 //
 // One regression pins that the Active Unit line names the stage the Unit is on
-// when it is not Current Stage (#1411).
+// when it is not Current Stage (#1411). Another pins that a chat started in a
+// repo not set up below a separate AI-DLC project is told so, and a chat in
+// that project is not (#4410).
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -36,7 +38,8 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -515,6 +518,26 @@ describe("t10 session-start SessionStart hook (mechanism cli — spawned hook + 
     const idxEvent = body.indexOf("**Event**: SESSION_STARTED");
     const idxSource = body.indexOf("**Source**: clear");
     expect(idxSource).toBeGreaterThan(idxEvent);
+  });
+
+  test("a chat started in a repo below a separate AI-DLC project is told that project is not this folder's (#4410)", () => {
+    seedStateFile(proj, MID_IDEATION);
+    const svc = join(proj, "svc");
+    mkdirSync(svc);
+    expect(spawnSync("git", ["init", "-q"], { cwd: svc }).status).toBe(0);
+    const payload = (dir: string) =>
+      JSON.stringify({ hook_event_name: "SessionStart", session_id: "01995000-7a11-7000-8000-0000000441a0", source: "startup", cwd: dir });
+    const line = `${resolve(proj)} is a separate AI-DLC project with 1 intent; this folder is not set up.`;
+    // Every chat there hears it: the first start writes nothing that makes the repo a project.
+    for (let start = 0; start < 2; start++) {
+      const r = fire(svc, payload(svc));
+      expect(r.exitCode, r.stderr).toBe(0);
+      const context = String(JSON.parse(r.stdout.trim()).additionalContext);
+      expect(context).toContain(`TELL ONCE: in your first reply, tell the person this, in their language: "${line}`);
+      expect(context).toContain("or work from the project you mean.");
+    }
+    const own = fire(proj, payload(proj));
+    expect(own.stdout).not.toContain("is a separate AI-DLC project");
   });
 
   test("source=compact emits no session event (PreCompact owns it) [.sh test 17]", () => {

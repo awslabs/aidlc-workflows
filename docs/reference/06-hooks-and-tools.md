@@ -623,6 +623,11 @@ names one and that directory is not an AI-DLC project itself (no
 inside one, as a code repo cloned into the workspace does, the engine acts on
 that enclosing project, so its records never land in the code repo. A
 dispatcher whose own path names its project (the copy channel) keeps it.
+Doctor keeps the working directory. When that directory is not set up and sits
+in a git repo of its own below an AI-DLC project that does not name the repo
+(in `repos.json` or an intent's repos), doctor and the SessionStart hook say
+once that the project above is a separate project and this folder is not set up
+(`separateParentProject` in `aidlc-separate-project.ts`).
 Kiro IDE sets no project variable. Its adapter uses the directory Kiro IDE ran
 the hook in (it does not read the payload's `cwd` field, see
 [kiro-ide-hook-payload.md](kiro-ide-hook-payload.md)) and hands that to the

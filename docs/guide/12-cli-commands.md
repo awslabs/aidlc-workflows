@@ -1611,6 +1611,8 @@ once an intent exists it also records a `HEALTH_CHECKED` audit row. Plugin check
 
 When a workflow has issues, `--doctor` also lists the structured findings in its Project section, one `warn [<id>] <summary>` row with a `fix:` line each (e.g. `runtime-graph-missing`), for a missing runtime graph, cold hooks, and similar "it will not advance" causes. The live report and `--export` share one analysis, so the findings are identical either way.
 
+Doctor checks the folder it runs in. When that folder is not set up and sits in a git repo of its own below another AI-DLC project, one that project does not name in `repos.json` or in an intent's repos (for example a repo cloned under the folder of an earlier project), the report opens with one line, also in `--json` as `data.notes`: "`<folder>` is a separate AI-DLC project with 1 intent; this folder is not set up. Run `aidlc config` here, or work from the project you mean." A chat started in such a folder is told the same once. A plain folder of a project, a repo the workspace names, and a repo set up with AI-DLC of its own get no such line.
+
 **Syntax:**
 
 ```
