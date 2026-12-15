@@ -324,7 +324,7 @@ import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts
 import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
-import { type EngineUnitDirective, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
+import { type EngineUnitDirective, engineRouteCheckFailure, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
 import {
   stageLabel,
   stageValidationAuditFields,
@@ -3286,7 +3286,7 @@ function requireEngineRoutedWaveUnit(
     if (result.status !== 0) {
       error(
         `Refusing wave completion for unit "${unit}" of "${stage}": the orchestration ` +
-          `engine could not resolve the current wave (${(result.stderr ?? "").trim() || "no diagnostic"}).`,
+          `engine could not resolve the current wave${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
       );
     }
     try {
