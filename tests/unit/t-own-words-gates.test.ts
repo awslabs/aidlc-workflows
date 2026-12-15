@@ -255,7 +255,9 @@ describe("a choice named in any language, by its number as shown", () => {
     ["2: renomear o handler", "Request changes", "renomear o handler"],
     // Japanese, with its own stops and colon.
     ["1。問題ありません", "Looks correct", ""], ["（2）", "Request changes", ""],
-    ["2. 修正を依頼：ハンドラー名を変更", "Request changes", "ハンドラー名を変更"],
+    ["2. 修正を依頼：ハンドラー名を変更", "Request changes", "ハンドラー名を変更"], ["１。問題ありません", "Looks correct", ""],
+    // A number then a colon: what follows is what to change, or the same option's label first.
+    ["2: Request changes", "Request changes", ""], ["2: Request changes: rename it", "Request changes", "rename it"],
     // German.
     ["1) Sieht korrekt aus", "Looks correct", ""], ["(2) Änderungen anfordern: Namen ändern", "Request changes", "Namen ändern"],
   ] as const)("%s names %s", (details, choice, rest) => {
@@ -267,6 +269,10 @@ describe("a choice named in any language, by its number as shown", () => {
     "Está correto", "問題ありません", "Resumo confirmado pelo usuário",
     // A number the question did not offer, or one whose label names the other option.
     "0", "3", "12 tests fail", "2. Looks correct", "1) Request changes: rename",
+    // Words straight after a bare number are prose, not an option.
+    "1 test fails", "1 or 2", "1 ?", "1 - no, request changes",
+    // The approving option with words that start the other option's English label.
+    "1. Request change: rename the handler", "1. Está correto, mas request a rename",
     // Letters were never shown in chat.
     "A. Está correto", "", "   ",
   ])("%s names no choice: the agent reads it, or asks them which they meant", (details) => {
@@ -278,6 +284,15 @@ describe("a choice named in any language, by its number as shown", () => {
     expect(offeredChoice("2. Solicitar alterações", ["Approve", "Request Changes"])?.choice).toBe("Request Changes");
     expect(offeredChoice("3. Vou editar os arquivos", ["Approve Plan", "Request Changes", "I'll edit the files"])?.choice)
       .toBe("I'll edit the files");
+    expect(offeredChoice("1. Changes requested", ["Approve", "Request Changes"])).toBeNull();
+    // A label the conductor may name alone still has to be the option its number shows.
+    const plan = ["Approve Plan", "Request Changes", "I'll edit the files"];
+    const grouped = ["Approve all", "Request Changes", "I'll edit the files"];
+    const every = [...plan, ...grouped, "Review the plan"];
+    expect(offeredChoice("Approve Plan", grouped, every)?.choice).toBe("Approve Plan");
+    expect(offeredChoice("2. Approve Plan", grouped, every)).toBeNull();
+    expect(offeredChoice("2. Approve all", plan, every)).toBeNull();
+    expect(offeredChoice("3. Review the plan", plan, every)).toBeNull();
   });
 });
 
