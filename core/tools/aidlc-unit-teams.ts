@@ -1938,6 +1938,10 @@ export interface Proposal {
   by: string;
   words: string;
   at: string;
+  // The fingerprint of the copy the change was made on, as its build last took
+  // it: only the build knows it, and the lead's answer puts the change onto
+  // what was approved since from there. None from an older AI-DLC.
+  taken?: string;
   answer?: "approved" | "turned down";
   answer_words?: string;
 }

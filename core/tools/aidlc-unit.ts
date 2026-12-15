@@ -1395,9 +1395,15 @@ function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | nu
     // The lead's answer is never a record's; a proposal names a path inside the work's record only.
     ...(proposals !== undefined ? {
       proposals: proposals.filter((entry) => recordRelativePath(entry?.input))
-        .map(({ input, by, words, at }) => ({ input, by: named(by), words, at })),
+        .map(({ input, by, words, at, taken }) => ({ input, by: named(by), words, at, ...proposalTaken(taken) })),
     } : {}),
   } as UnitClaimPayload;
+}
+
+// A proposal's `taken` as a record may hold it: a text's fingerprint, else none
+// (a record is written by anyone who can push to it).
+function proposalTaken(taken: unknown): { taken?: string } {
+  return typeof taken === "string" && /^sha256:[0-9a-f]{64}$/.test(taken) ? { taken } : {};
 }
 
 // Where a build-out record becomes a view: its unit.json at `oid`,
@@ -1569,7 +1575,8 @@ function createRecordCommit(
   const given = { ...payload, predecessor_oid: parent } as unknown as Record<string, unknown>;
   for (const key of RECORD_KEYS) if (given[key] !== undefined) kept[key] = given[key];
   if (Array.isArray(kept.proposals)) {
-    kept.proposals = (kept.proposals as Proposal[]).map(({ input, by, words, at }) => textMasked({ input, by, words, at }, ["words"]));
+    kept.proposals = (kept.proposals as Proposal[]).map(({ input, by, words, at, taken }) =>
+      textMasked({ input, by, words, at, ...proposalTaken(taken) }, ["words"]));
   }
   const entries: Array<[string, string]> = [
     [RECORD_FILE, `${JSON.stringify(kept, null, 2)}\n`],
@@ -17696,6 +17703,7 @@ function proposeChange(args: string[], projectDir?: string): void {
     by: git(pd, ["config", "user.name"]).stdout.trim() || "a teammate",
     words: personWordsOf(pd, flags),
     at: isoTimestamp(),
+    ...proposalTaken(inputsTaken(record).get(match.path)),
   };
   const payload: UnitClaimPayload = {
     ...live.payload,
@@ -17725,7 +17733,9 @@ const NO_NOTICE = "AI-DLC sends no notice of it.";
 // The team's proposed text put onto the current one: as proposed when the
 // current text is still the copy the team changed (`taken`); else a three-way
 // merge of that copy, the current text and theirs, or null when the two
-// changes meet.
+// changes meet. The three are merged as the plan keeps them (CRLF as LF), so
+// line endings a checkout turned are no change, and the merged text takes the
+// current file's.
 function changeOntoCurrent(projectDir: string, path: string, taken: string | null, theirs: string): string | null {
   const current = existsSync(path) ? readFileSync(path, "utf-8") : null;
   if (current === null || taken === null || textFingerprint(taken) === textFingerprint(current)) return theirs;
@@ -17733,14 +17743,78 @@ function changeOntoCurrent(projectDir: string, path: string, taken: string | nul
   try {
     const files = [current, taken, theirs].map((content, i) => {
       const file = join(scratch, `merge-${i}`);
-      writeFileSync(file, content, "utf-8");
+      writeFileSync(file, planFileText(content), "utf-8");
       return file;
     });
     const merged = spawnSync("git", ["merge-file", "-p", ...files], { cwd: projectDir, encoding: "utf-8" });
-    return merged.status === 0 ? merged.stdout : null;
+    if (merged.status !== 0) return null;
+    return current.includes("\r\n") ? merged.stdout.replace(/\r?\n/g, "\r\n") : merged.stdout;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+// The copy a team's change was made on: the version of the input its build had
+// taken when it proposed (the proposal's `taken`), found in the plan's history of
+// it, never the lead's last word to that Unit, which says what was sent, not what
+// the build took in. A proposal naming none (an older AI-DLC) or a version the
+// plan never held reads against the copy its take read.
+function copyChangedOn(pd: string, view: UnitClaimView, proposal: Proposal): string | null {
+  // A take reads the plan at its commit; a take of solo work, the lead's own record there.
+  const recordRel = relativeRecordDir(pd)?.split(sep).join("/") ?? null;
+  const atTake = recordText(pd, view.payload.base_oid, `inputs/${proposal.input}`) ??
+    (recordRel === null ? null : recordText(pd, view.payload.base_oid, `${recordRel}/${proposal.input}`));
+  if (proposal.taken === undefined || (atTake !== null && textFingerprint(atTake) === proposal.taken)) return atTake;
+  const kept = keptPlan(pd, activeIdentity(pd).intentId8);
+  const path = `inputs/${proposal.input}`;
+  const commits = kept === null ? [] : localGit(pd, ["--literal-pathspecs", "rev-list", kept.commit, "--", path]).stdout
+    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const commit of commits) {
+    const text = recordText(pd, commit, path);
+    if (text !== null && textFingerprint(text) === proposal.taken) return text;
+  }
+  return atTake;
+}
+
+// The text the lead last sent a Unit for an input, when that Unit proposed that
+// text itself, else null. Its copy held it when it sent it, and its build hears
+// the approval only at its next look, so a follow-up sent before then still
+// names the copy from before: this text is the one the follow-up was made on.
+function ownChangeSentBack(pd: string, view: UnitClaimView, input: string): string | null {
+  const last = (view.payload.amendments ?? []).find((entry) => entry.input === input);
+  const sent = last === undefined ? null : amendmentText(pd, last);
+  if (sent === null) return null;
+  const path = `${RECORD_PROPOSALS}${input}`;
+  const commits = localGit(pd, ["--literal-pathspecs", "rev-list", view.oid, "--", path]).stdout
+    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return commits.some((commit) => {
+    const proposed = recordText(pd, commit, path);
+    return proposed !== null && textFingerprint(proposed) === textFingerprint(sent);
+  }) ? sent : null;
+}
+
+// The copy a team's waiting change was made on, as its approval merges from it:
+// the Unit's own text last sent to it, else the copy its proposal names.
+function copyProposalMadeOn(pd: string, view: UnitClaimView, proposal: Proposal): string | null {
+  return ownChangeSentBack(pd, view, proposal.input) ?? copyChangedOn(pd, view, proposal);
+}
+
+// For the agent beside the lead's question: approving a team's waiting change
+// would put it onto newer text than the copy it was made on and keep what was
+// approved since, which reading their whole version alone does not show. Null
+// when it was made on the text as it is here, does not fit, or cannot be read.
+// Read only: the same copy and merge the approval uses, nothing written.
+export function waitingChangeOntoNewerNote(pd: string, view: UnitClaimView, input: string): string | null {
+  const proposal = (view.payload.proposals ?? []).find((entry) => entry.input === input && entry.answer === undefined);
+  const proposed = recordText(pd, view.oid, `proposals/${input}`);
+  const path = join(activeRecordDir(pd), ...input.split("/"));
+  if (proposal === undefined || proposed === null || !existsSync(path)) return null;
+  const base = copyProposalMadeOn(pd, view, proposal);
+  if (base === null || textFingerprint(base) === textFingerprint(readFileSync(path, "utf-8"))) return null;
+  if (changeOntoCurrent(pd, path, base, proposed) === null) return null;
+  const name = inputName(input);
+  return `${builderOf(view)}'s version was made on an earlier copy of the ${name}. Approving puts their change onto the ` +
+    `${name} as it is here now and keeps every change approved since.`;
 }
 
 // The text a team proposes for an input, written beside the home's record
@@ -18059,18 +18133,11 @@ function amendInput(args: string[], projectDir?: string): void {
     const proposed = recordText(pd, live.oid, `proposals/${proposal.input}`);
     if (proposed === null) fail(`The proposed ${name} is not on ${unit}'s claim; ask whoever proposed it to send it again.`);
     const path = join(activeRecordDir(pd), ...proposal.input.split("/"));
-    // Only the team's change goes in: made on the copy the team took, it is put
-    // onto the text approved here since, never written over it.
-    // The copy the team changed: the lead's last change it took in, else the one it took.
-    const last = (live.payload.amendments ?? []).find((entry) => entry.input === proposal.input);
-    // A take reads the plan at its commit; a take of solo work, the lead's own record there.
-    const recordRel = relativeRecordDir(pd)?.split(sep).join("/") ?? null;
-    const taken = last !== undefined ? amendmentText(pd, last)
-      : recordText(pd, live.payload.base_oid, `inputs/${proposal.input}`) ??
-        (recordRel === null ? null : recordText(pd, live.payload.base_oid, `${recordRel}/${proposal.input}`));
     // The lead's own text of the two put together (--file), approved as written.
     const own = flags.file !== undefined ? readFileSync(resolve(pd, flags.file), "utf-8") : null;
-    const text = own ?? changeOntoCurrent(pd, path, taken, proposed);
+    // Only the team's change goes in: put onto the text approved here since from
+    // the copy it was made on, never written over it.
+    const text = own ?? changeOntoCurrent(pd, path, copyProposalMadeOn(pd, live, proposal), proposed);
     if (text === null) {
       const theirs = writeProposedText(pd, live, proposal.input);
       fail(
