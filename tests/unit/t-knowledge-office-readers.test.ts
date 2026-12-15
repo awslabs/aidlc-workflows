@@ -252,6 +252,8 @@ function excelFile(parts: { workbook?: string; rels?: string; shared?: string; s
 const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buffer]> = [
   ["document.xml: tags that never reach their >", "word", () => wordFile(`<w:p>${"<a".repeat(K)}`)],
   ["document.xml: mc:Fallback that never closes", "word", () => wordFile("<mc:Fallback>".repeat(K))],
+  ["document.xml: one long dotted tag name that never reaches its >", "word", () => wordFile(`<w:p><a${".a".repeat(K)}`)],
+  ["document.xml: one long dashed tag name that never reaches its >", "word", () => wordFile(`<w:p><a${"-a".repeat(K)}`)],
   ["workbook.xml.rels: Relationship that never reaches its >", "excel", () => excelFile({ rels: "<Relationship".repeat(K) })],
   ["workbook.xml: sheet that never reaches its >", "excel", () => excelFile({ workbook: "<sheet".repeat(K) })],
   ["sharedStrings.xml: si that never closes", "excel", () => excelFile({ shared: "<si>".repeat(K) })],

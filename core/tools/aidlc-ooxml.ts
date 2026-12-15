@@ -157,7 +157,8 @@ function attr(attrs: string, name: string): string | undefined {
 // controls. `elements` looks for the closing tag once, since one missing after
 // an opening tag is missing after every later one too. Tag patterns stop at `<`
 // as well as `>` for the same reason; well-formed XML has no `<` inside a tag,
-// so a real part reads as it did.
+// so a real part reads as it did. The Word tokenizer takes a tag's name whole:
+// a `\b` there let a long dotted or dashed name end at every `.` or `-`.
 
 /** What matchAll over `open`, a lazy `([\s\S]*?)` and `close` finds, in one pass: each match of `open` with the
  *  text up to the first `close` after it. An opening tag `bodyless` accepts (a self-closing one) has no body.
@@ -227,7 +228,7 @@ export function docxText(parts: Map<string, string>): string {
   let rows: string[][] = [];
   let row: string[] = [];
   let cellParas: string[] = [];
-  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)\b[^<>]*?(\/?)>|([^<]+)/g)) {
+  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])[^<>]*?(\/?)>|([^<]+)/g)) {
     const [, closing, name, selfClosing, text] = m;
     if (text !== undefined) {
       if (inText) para += decode(text);
