@@ -1,4 +1,6 @@
-// covers: subcommand:aidlc-orchestrate:report, function:reviewArtifactFingerprint
+// covers: subcommand:aidlc-orchestrate:report, function:reviewArtifactFingerprint,
+// hook:aidlc-reviewer-scope, function:claimContribution, function:isContributionFile,
+// function:canonicalPath
 //
 // t236 - the ensemble evidence gate. On a mob stage (or a hub-and-spoke
 // subagent stage with declared support_agents), the collaborators'
@@ -34,13 +36,25 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import {
+  type AuditShardEvent,
+  auditBlockField,
+  readAuditShardEvents,
   reviewArtifactFingerprint,
   resolveStage,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  canonicalPath,
+  claimContribution,
+  contributionClaimsPath,
+  isContributionFile,
+} from "../../dist/claude/.claude/tools/aidlc-contribution-claims.ts";
+import { SUBAGENT_INFLIGHT_TTL_MS } from "../../dist/claude/.claude/tools/aidlc-subagent-inflight.ts";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -1330,5 +1344,255 @@ describe("t236 an approval given with the collaborators switch stands", () => {
     const before = mutationSnapshot(proj);
     const approved = runReport(proj, ["--stage", "practices-discovery", "--result", "approved", "--user-input", APPROVE_WORDS]);
     expectApprovalCommitted(proj, approved, before, "practices-discovery");
+  });
+});
+
+// #929: two dispatches of the same agent for one stage resolve to the same
+// contribution file. The reviewer-scope hook lets another dispatch write a
+// file a dispatch already wrote only when the record shows it was sent after
+// that writer finished (SUBAGENT_COMPLETED with the writer's Agent ID, then a
+// SUBAGENT_DISPATCHED for the agent). The approval's evidence check then still
+// reads each agent's file as the dispatch that owns it wrote it. The helper
+// rows are seeded as the dispatch and completion hooks write them.
+describe("t236 one writer per contribution file (#929)", () => {
+  const REVIEWER_SCOPE = join(AIDLC_SRC, "hooks", "aidlc-reviewer-scope.ts");
+  let clock = Date.parse("2026-07-18T00:00:00.000Z");
+  const tick = (): string => {
+    clock += 1000;
+    return new Date(clock).toISOString();
+  };
+
+  // The project with its audit shard on disk: a refusal's row lands only in a
+  // shard that exists.
+  function seedDispatchProject(): string {
+    const proj = seedProject();
+    mkdirSync(dirname(seededAuditShard(proj)), { recursive: true });
+    writeFileSync(seededAuditShard(proj), "", { flag: "a" });
+    return proj;
+  }
+
+  function contributionFile(proj: string, agent: string): string {
+    return join(contribDir(proj), `${agent}.md`);
+  }
+
+  function sent(proj: string, ...agents: string[]): void {
+    appendAuditEvent(proj, "SUBAGENT_DISPATCHED", tick(), { "Agent Type": agents.join(",") });
+  }
+
+  function finished(proj: string, agentId: string, agent: string): void {
+    appendAuditEvent(proj, "SUBAGENT_COMPLETED", tick(), { "Agent Type": agent, "Agent ID": agentId });
+  }
+
+  function hook(proj: string, payload: Record<string, unknown>, env: Record<string, string> = {}): { code: number; stderr: string } {
+    const r = spawnSync(BUN, [REVIEWER_SCOPE], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify(payload),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, ...env },
+      encoding: "utf-8",
+    });
+    return { code: r.status ?? -1, stderr: r.stderr ?? "" };
+  }
+
+  // One dispatch's write: asked of the hook first, then done only when the
+  // hook lets it go, as the host does.
+  function dispatchWrites(
+    proj: string,
+    agentId: string,
+    agent: string,
+    tool: "Write" | "Edit" | "Bash" = "Write",
+    env: Record<string, string> = {},
+  ): { code: number; stderr: string } {
+    const file = contributionFile(proj, agent);
+    const body = `**Collaborator:** ${agent}\n\n## Contribution\n- by ${agentId}\n\n## Positions\n- None\n`;
+    const toolInput = tool === "Bash"
+      ? { command: `printf '%s' x > ${relative(proj, file).split(sep).join("/")}` }
+      : tool === "Edit"
+        ? { file_path: file, old_string: "- None", new_string: "- AGREE: all" }
+        : { file_path: file, content: body };
+    const r = hook(proj, {
+      hook_event_name: "PreToolUse",
+      tool_name: tool,
+      tool_input: toolInput,
+      agent_type: agent,
+      agent_id: agentId,
+      cwd: proj,
+    }, env);
+    if (r.code === 0) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, body);
+    }
+    return r;
+  }
+
+  // Round 1: each support agent sent once, each writing its own file.
+  function roundOne(proj: string): void {
+    sent(proj, ...MOB_SUPPORTS);
+    for (const agent of MOB_SUPPORTS) expect(dispatchWrites(proj, `id-${agent}`, agent).code).toBe(0);
+  }
+
+  function approve(proj: string): void {
+    recordReview(proj);
+    const before = mutationSnapshot(proj);
+    expectApprovalCommitted(proj, report(proj), before);
+  }
+
+  function writerBlocks(proj: string): number {
+    return readAuditShardEvents(proj).filter((row) =>
+      row.event === "REVIEWER_SCOPE_BLOCKED" && auditBlockField(row.block, "Reason") === "contribution-writer").length;
+  }
+
+  test("one dispatch per agent: every write goes, its own edit too, and approval reads each file", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    expect(dispatchWrites(proj, "id-aidlc-design-agent", "aidlc-design-agent", "Edit").code).toBe(0);
+    for (const agent of MOB_SUPPORTS) finished(proj, `id-${agent}`, agent);
+    for (const agent of MOB_SUPPORTS) {
+      expect(readFileSync(contributionFile(proj, agent), "utf-8")).toContain(`- by id-${agent}`);
+    }
+    expect(Object.keys(JSON.parse(readFileSync(contributionClaimsPath(proj), "utf-8")))).toHaveLength(3);
+    expect(writerBlocks(proj)).toBe(0);
+    approve(proj);
+  });
+
+  test("two dispatches of one agent at once: the second cannot replace the first one's file", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    sent(proj, "aidlc-quality-agent");
+    const first = readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8");
+    for (const tool of ["Write", "Edit", "Bash"] as const) {
+      const second = dispatchWrites(proj, "id-quality-second", "aidlc-quality-agent", tool);
+      expect(second.code, tool).toBe(2);
+      expect(second.stderr).toContain("inception/user-stories/contributions/aidlc-quality-agent.md");
+      expect(second.stderr).toContain("another dispatch of aidlc-quality-agent, which is still at work");
+      expect(second.stderr).toContain("Stop and return without writing it");
+    }
+    expect(readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8")).toBe(first);
+    expect(writerBlocks(proj)).toBe(3);
+    for (const agent of MOB_SUPPORTS) finished(proj, `id-${agent}`, agent);
+    approve(proj);
+    expect(readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8")).toBe(first);
+  });
+
+  test("the duplicate writes after the first returned: still refused, as it was sent before that", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    sent(proj, "aidlc-quality-agent");
+    for (const agent of MOB_SUPPORTS) finished(proj, `id-${agent}`, agent);
+    const first = readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8");
+    const late = dispatchWrites(proj, "id-quality-second", "aidlc-quality-agent");
+    expect(late.code).toBe(2);
+    expect(late.stderr).toContain("which finished after this one was sent");
+    expect(readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8")).toBe(first);
+    approve(proj);
+  });
+
+  test("N dispatches of one agent at once: only the first writes, and it keeps writing", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    const extra = [2, 3, 4, 5];
+    for (const _ of extra) sent(proj, "aidlc-design-agent");
+    for (const n of extra) {
+      expect(dispatchWrites(proj, `id-design-${n}`, "aidlc-design-agent").code).toBe(2);
+    }
+    expect(dispatchWrites(proj, "id-aidlc-design-agent", "aidlc-design-agent", "Edit").code).toBe(0);
+    finished(proj, "id-aidlc-design-agent", "aidlc-design-agent");
+    for (const n of extra) {
+      expect(dispatchWrites(proj, `id-design-${n}`, "aidlc-design-agent").code).toBe(2);
+    }
+    expect(readFileSync(contributionFile(proj, "aidlc-design-agent"), "utf-8")).toContain("- by id-aidlc-design-agent");
+    expect(writerBlocks(proj)).toBe(8);
+    for (const agent of ["aidlc-developer-agent", "aidlc-quality-agent"]) finished(proj, `id-${agent}`, agent);
+    approve(proj);
+  });
+
+  test("a dispatch sent after the first finished (a mob round 2) writes the file, then holds it", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    finished(proj, "id-aidlc-developer-agent", "aidlc-developer-agent");
+    sent(proj, "aidlc-developer-agent");
+    expect(dispatchWrites(proj, "id-developer-round-2", "aidlc-developer-agent").code).toBe(0);
+    expect(readFileSync(contributionFile(proj, "aidlc-developer-agent"), "utf-8")).toContain("- by id-developer-round-2");
+    // A third, sent before round 2 finished, cannot replace round 2's file.
+    sent(proj, "aidlc-developer-agent");
+    expect(dispatchWrites(proj, "id-developer-third", "aidlc-developer-agent").code).toBe(2);
+    expect(writerBlocks(proj)).toBe(1);
+    finished(proj, "id-developer-round-2", "aidlc-developer-agent");
+    for (const agent of ["aidlc-design-agent", "aidlc-quality-agent"]) finished(proj, `id-${agent}`, agent);
+    approve(proj);
+  });
+
+  test("a call with no agent id, and the evidence escape hatch, are never refused", () => {
+    const proj = seedDispatchProject();
+    sent(proj, "aidlc-quality-agent");
+    expect(dispatchWrites(proj, "id-first", "aidlc-quality-agent").code).toBe(0);
+    sent(proj, "aidlc-quality-agent");
+    const main = hook(proj, {
+      hook_event_name: "PreToolUse",
+      tool_name: "Write",
+      tool_input: { file_path: contributionFile(proj, "aidlc-quality-agent"), content: "x" },
+      cwd: proj,
+    });
+    expect(main.code, main.stderr).toBe(0);
+    expect(dispatchWrites(proj, "id-second", "aidlc-quality-agent", "Write", { AIDLC_DISABLE_ENSEMBLE_EVIDENCE: "1" }).code).toBe(0);
+    expect(writerBlocks(proj)).toBe(0);
+  });
+
+  test("the ledger: an absent file, a writer that died, and a host that records no dispatch", () => {
+    const proj = seedDispatchProject();
+    const file = contributionFile(proj, "aidlc-quality-agent");
+    const now = Date.now();
+    const row = (event: string, fields: Record<string, string>, pos: number): AuditShardEvent => ({
+      event,
+      timestamp: new Date(now + pos).toISOString(),
+      block: Object.entries(fields).map(([key, value]) => `**${key}**: ${value}`).join("\n"),
+      shard: "s",
+      shardIndex: 0,
+      pos,
+    }) as AuditShardEvent;
+    const dispatched = row("SUBAGENT_DISPATCHED", { "Agent Type": "aidlc-quality-agent" }, 1);
+    // Nothing on disk yet: a second writer takes it.
+    expect(claimContribution(proj, file, "a", "aidlc-quality-agent", [dispatched], now).ok).toBe(true);
+    expect(claimContribution(proj, file, "b", "aidlc-quality-agent", [dispatched], now).ok).toBe(true);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "**Collaborator:** aidlc-quality-agent\n");
+    const held = claimContribution(proj, file, "a", "aidlc-quality-agent", [dispatched], now);
+    expect(held.ok).toBe(false);
+    if (!held.ok) {
+      expect(held.holder.agentId).toBe("b");
+      expect(held.finished).toBe(false);
+    }
+    // A writer with no finish on record and no write for the in-flight window died.
+    expect(claimContribution(proj, file, "c", "aidlc-quality-agent", [dispatched], now + SUBAGENT_INFLIGHT_TTL_MS + 1).ok)
+      .toBe(true);
+    // A host that recorded c's finish but no dispatch of the agent cannot order them.
+    const cFinished = row("SUBAGENT_COMPLETED", { "Agent Type": "aidlc-quality-agent", "Agent ID": "c" }, 2);
+    expect(claimContribution(proj, file, "d", "aidlc-quality-agent", [cFinished], now).ok).toBe(true);
+    // A crew dispatch naming the agent among others orders it.
+    const dFinished = row("SUBAGENT_COMPLETED", { "Agent Type": "aidlc-quality-agent", "Agent ID": "d" }, 3);
+    const crew = row("SUBAGENT_DISPATCHED", { "Agent Type": "aidlc-design-agent, aidlc-quality-agent" }, 4);
+    expect(claimContribution(proj, file, "e", "aidlc-quality-agent", [dispatched, dFinished], now).ok).toBe(false);
+    expect(claimContribution(proj, file, "e", "aidlc-quality-agent", [dispatched, dFinished, crew], now).ok).toBe(true);
+  });
+
+  test("only a contribution file in the record counts, through a linked path too", () => {
+    const proj = seedDispatchProject();
+    const record = seededRecordDir(proj);
+    expect(isContributionFile(contributionFile(proj, "aidlc-quality-agent"), record)).toBe(true);
+    expect(isContributionFile(join(record, "construction", "u1", "functional-design", "contributions", "a.md"), record)).toBe(true);
+    expect(isContributionFile(join(record, "contributions", "a.md"), record)).toBe(false);
+    expect(isContributionFile(join(contribDir(proj), "a.txt"), record)).toBe(false);
+    expect(isContributionFile(join(contribDir(proj), ".a.md"), record)).toBe(false);
+    expect(isContributionFile(join(contribDir(proj), "nested", "a.md"), record)).toBe(false);
+    expect(isContributionFile(join(proj, "plugins", "p", "contributions", "a.md"), record)).toBe(false);
+    mkdirSync(contribDir(proj), { recursive: true });
+    const link = `${proj}-link`;
+    symlinkSync(proj, link);
+    try {
+      const viaLink = join(link, relative(proj, contributionFile(proj, "aidlc-quality-agent")));
+      expect(isContributionFile(viaLink, record)).toBe(true);
+      expect(canonicalPath(viaLink)).toBe(canonicalPath(contributionFile(proj, "aidlc-quality-agent")));
+    } finally {
+      unlinkSync(link);
+    }
   });
 });
