@@ -652,8 +652,9 @@ ask the user something but leave no blank `[Answer]:` tag in `<slug>-questions.m
 the hook cannot see the question is pending and will nudge you to keep going
 (and on a non-interactive run the loop is only bounded by the block cap). So:
 add the open question to the file with a blank tag *before* you stop to wait,
-in every mode (guided, self-guided, chat). This does not apply in autonomous
-Construction, where the loop is meant to keep running without you.
+in every mode (guided, self-guided, chat), and under autonomous Construction
+too: the person who is there still answers what you ask them. Only a run
+nobody attends (`AIDLC_UNATTENDED=1`) keeps going past a plain question.
 
 ### Error handling for invalid/missing answers
 When processing user answers from question files:

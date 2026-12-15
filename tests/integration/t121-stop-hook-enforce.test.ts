@@ -5424,3 +5424,209 @@ describe("t121 (s4) an attended, gated run ends the turn when nothing on record 
     expect(marker.stop_count).toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
+
+// (#4068) Under "Continue automatically" a person who is there still owns some
+// stops: a stage question, a summary confirmation, a Plan Approval, the
+// verification command, a failure, a gate, a resume choice. Live on Copilot the
+// hook blocked the turn at a question kept only in the stage's questions file,
+// the agent ran `next`, asked the same question again and was blocked again,
+// up to the autonomous cap: 236 of 285 premium requests went that way. Every
+// wait kind ends the turn at once on every tool, again and again; work that is
+// still the agent's carries on.
+describe("t121 (#4068) under Continue automatically a wait on the person ends the turn on every tool", () => {
+  const ATTENDED = { AIDLC_UNATTENDED: "0" };
+  const TOOLS = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"] as const;
+  type Seeded = { proj: string; stage: string; kind?: string; unit?: string };
+
+  const autonomousState = (slug: string, box: string, extra = ""): string =>
+    `- **Workflow**: feature\n- **Scope**: feature\n- **Lifecycle Phase**: CONSTRUCTION\n- **Current Stage**: ${slug}\n` +
+    `- **Construction Autonomy Mode**: autonomous\n${extra}\n## Stage Progress\n- [${box}] ${slug} — EXECUTE\n`;
+  const seed = (slug: string, box: string, extra = ""): string => {
+    const proj = makeProject();
+    writeFileSync(seededStateFile(proj), autonomousState(slug, box, extra), "utf-8");
+    seedAuditShard(proj);
+    return proj;
+  };
+  const questionsFile = (proj: string, slug: string, body: string, unit?: string): void => {
+    const dir = unit
+      ? join(seededRecordDir(proj), "construction", unit, slug)
+      : join(seededRecordDir(proj), "construction", slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${slug}-questions.md`), body, "utf-8");
+  };
+  const logged = (slug: string, fields: Record<string, string>): Seeded => {
+    const proj = seed(slug, "-");
+    seedInteractionAudit(proj, [
+      { event: "STAGE_STARTED", stage: slug },
+      { event: "DECISION_RECORDED", stage: slug, fields },
+    ]);
+    return { proj, stage: slug };
+  };
+  const PLAN_APPROVAL = "# Code Generation Questions\n\n## Plan Approval\nApprove this plan?\n[Answer]:\n";
+  const SUMMARY = "## Q1\nWhich store?\n[Answer]: A\n\n## Consolidated Summary Confirmation\n" +
+    "Does this all look correct before I generate the artifact?\n- Looks correct\n- Request changes\n\n[Answer]:\n";
+
+  // Waits kept only in the stage's questions file: the ones the hook pushed on.
+  const FILE_WAITS: Record<string, () => Seeded> = {
+    "a stage question": () => {
+      const proj = seed("functional-design", "-");
+      questionsFile(proj, "functional-design", "## Q1\nWhich store?\nA) Postgres\nB) DynamoDB\n[Answer]:\n");
+      return { proj, stage: "functional-design" };
+    },
+    "a summary confirmation": () => {
+      const proj = seed("functional-design", "-");
+      questionsFile(proj, "functional-design", SUMMARY);
+      return { proj, stage: "functional-design" };
+    },
+    "a Unit's stage question in a unit-major walk": () => {
+      const proj = seed("functional-design", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "functional-design", "## Q1\nWhich store?\n[Answer]:\n", "alpha");
+      return { proj, stage: "functional-design", unit: "alpha" };
+    },
+    "a Unit's summary confirmation in a unit-major walk": () => {
+      const proj = seed("functional-design", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "functional-design", SUMMARY, "alpha");
+      return { proj, stage: "functional-design", unit: "alpha" };
+    },
+    "a Unit's Plan Approval, stage-major": () => {
+      const proj = seed("code-generation", "-");
+      questionsFile(proj, "code-generation", PLAN_APPROVAL, "alpha");
+      return { proj, stage: "code-generation", unit: "alpha" };
+    },
+    "a Unit's Plan Approval in a unit-major walk": () => {
+      const proj = seed("code-generation", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "code-generation", PLAN_APPROVAL, "alpha");
+      return { proj, stage: "code-generation", unit: "alpha" };
+    },
+    "a code-generation clarifying question in a unit-major walk": () => {
+      const proj = seed("code-generation", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "code-generation", "# Code Generation Questions\n\n## Clarification\nWhich edge case?\n[Answer]:\n", "alpha");
+      return { proj, stage: "code-generation", unit: "alpha" };
+    },
+  };
+  const WAITS: Record<string, () => Seeded> = {
+    ...FILE_WAITS,
+    "the approval gate": () => ({ proj: seed("code-generation", "?"), stage: "code-generation" }),
+    "the Request Changes loop": () => ({ proj: seed("code-generation", "R"), stage: "code-generation" }),
+    "a logged failure question (halt-and-ask)": () =>
+      logged("code-generation", { Decision: "Bolt alpha failed. How would you like to proceed?", Options: "Retry,Skip,Abort" }),
+    "a logged summary confirmation": () =>
+      logged("functional-design", { Checkpoint: "Consolidated Summary Confirmation", Decision: "Does this all look correct?" }),
+    "a logged Plan Approval": () =>
+      logged("code-generation", { Checkpoint: "Code Generation Plan Approval", Decision: "Approve this plan?" }),
+    "the verification command": () =>
+      logged("code-generation", { Checkpoint: "Construction Verification Command", Decision: "Use this command?" }),
+    "a Construction policy change": () =>
+      logged("code-generation", { Checkpoint: "Construction Policy", Decision: "Change the policy?" }),
+    "an engine ask": () => ({ proj: seed("code-generation", "-"), stage: "code-generation", kind: "ask" }),
+    "a park the person asked for": () => ({
+      proj: seed("code-generation", "-", "- **Parked By**: person\n"), stage: "code-generation", kind: "parked",
+    }),
+    "a step that ends the turn": () => {
+      const proj = seed("code-generation", "-");
+      seedTurnMarkers(proj, { humanNewer: true });
+      writeFileSync(join(seededRecordDir(proj), ".aidlc-engine/turn-end"), "seeded\n", "utf-8");
+      return { proj, stage: "code-generation" };
+    },
+    "a resume choice": () => {
+      const proj = seed("code-generation", "-");
+      seedSessionlessResumeMarker(proj, "ask", "code-generation");
+      return { proj, stage: "code-generation" };
+    },
+    "a guard-recovery question": () => {
+      const proj = seed("code-generation", "-");
+      seedSessionlessRecoveryMarker(proj, undefined, "code-generation");
+      return { proj, stage: "code-generation" };
+    },
+    "the in-flight compose question": () => {
+      const proj = seed("code-generation", "-");
+      writeActiveDirectiveMarker(proj, {
+        kind: "ask",
+        ask_type: "compose",
+        stage: "code-generation",
+        state_sha256: stateDigest(readFileSync(seededStateFile(proj), "utf-8")),
+      });
+      return { proj, stage: "code-generation" };
+    },
+  };
+
+  const stopOn = (tool: string, seeded: Seeded, payload = '{"stop_hook_active":false}', extraEnv: Record<string, string> = ATTENDED) =>
+    runHook(seeded.proj, payload, seeded.kind ?? "run-stage", "", seeded.unit ?? "", seeded.stage, "", false, {
+      ...extraEnv,
+      ...(tool === "kiro" || tool === "kiro-ide" ? addKiroLayout(seeded.proj) : {}),
+      AIDLC_HARNESS_NAME: tool,
+    });
+
+  for (const [wait, make] of Object.entries(WAITS)) {
+    test(`(#4068) ${wait}: the turn ends at once on every tool, on every repeated stop`, () => {
+      for (const tool of TOOLS) {
+        const seeded = make();
+        for (const active of [false, true, true]) {
+          const r = stopOn(tool, seeded, JSON.stringify({ stop_hook_active: active }));
+          expect(r.rc, r.diagnostic).toBe(0);
+          expect(r.out, `${wait} on ${tool} (stop_hook_active=${active})`).toBe("");
+        }
+        expect(guardCount(seeded.proj) ?? 0, `${wait} on ${tool}`).toBe(0);
+      }
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
+
+  test("(#4068) Copilot's retained step ends the turn at a question kept in the questions file, and still carries on the agent's own work", () => {
+    const retained = (seeded: Seeded): Seeded => {
+      seedCopilotDirective(seeded.proj, "run-stage", seeded.unit);
+      rewriteCopilotMarker(seeded.proj, (marker) => { marker.stage = seeded.stage; });
+      return seeded;
+    };
+    const stop = (seeded: Seeded) => runHook(
+      seeded.proj, JSON.stringify({ session_id: COPILOT_SESSION, stop_hook_active: false }), "run-stage", "",
+      seeded.unit ?? "", seeded.stage, COPILOT_SESSION, false, { ...ATTENDED, AIDLC_HARNESS_NAME: "copilot" },
+    );
+    for (const [wait, make] of Object.entries(FILE_WAITS)) {
+      const seeded = retained(make());
+      for (let i = 0; i < 3; i++) {
+        const r = stop(seeded);
+        expect(r.rc, r.diagnostic).toBe(0);
+        expect(r.out, `${wait} (stop ${i + 1})`).toBe("");
+      }
+    }
+    const work = retained({ proj: seed("code-generation", "-"), stage: "code-generation" });
+    const r = stop(work);
+    expect((JSON.parse(r.out) as { decision?: string }).decision).toBe("block");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(#4068) work that is still the agent's carries on, on every tool", () => {
+    for (const tool of TOOLS) {
+      for (const make of [
+        () => ({ proj: seed("code-generation", "-"), stage: "code-generation" }),
+        () => {
+          const proj = seed("functional-design", "-");
+          questionsFile(proj, "functional-design", "## Q1\nWhich store?\n[Answer]: A\n\n## Consolidated Summary Confirmation\nDoes this all look correct?\n[Answer]: Looks correct\n");
+          return { proj, stage: "functional-design" };
+        },
+        () => {
+          const proj = seed("code-generation", "-");
+          questionsFile(proj, "code-generation", PLAN_APPROVAL, "stale-unit");
+          return { proj, stage: "code-generation", unit: "alpha" };
+        },
+      ] as Array<() => Seeded>) {
+        const seeded = make();
+        const r = stopOn(tool, seeded);
+        expect(r.rc, r.diagnostic).toBe(0);
+        const parsed = JSON.parse(r.out || "{}") as { decision?: string; reason?: string };
+        expect(parsed.decision, `${tool} ${seeded.stage}`).toBe("block");
+        expect(parsed.reason, tool).toStartWith("AI-DLC is carrying on");
+      }
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(#4068) a run nobody attends keeps carrying on past a plain question and a resume choice: nobody is there to answer", () => {
+    const unattended = { AIDLC_UNATTENDED: "1" };
+    for (const wait of ["a stage question", "a summary confirmation", "a code-generation clarifying question in a unit-major walk", "a resume choice"]) {
+      const r = stopOn("claude", WAITS[wait](), '{"stop_hook_active":false}', unattended);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect((JSON.parse(r.out || "{}") as { decision?: string }).decision, wait).toBe("block");
+    }
+    // The mandatory Plan Approval of a unit-major walk waits even there.
+    expect(stopOn("claude", WAITS["a Unit's Plan Approval in a unit-major walk"](), '{"stop_hook_active":false}', unattended).out).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
