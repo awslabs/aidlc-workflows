@@ -439,6 +439,7 @@ export {
   writeStateFile,
   COMPOSE_ASK_TYPE,
 } from "./aidlc-record-core.ts";
+import { isBuildFailureDecision } from "./aidlc-answer-mode.ts";
 export {
   ANSWER_MODE_FIELD,
   ANSWER_MODE_LABELS,
