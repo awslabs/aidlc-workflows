@@ -2329,7 +2329,7 @@ export function planClaimOverview(projectDir: string, plan: PlanJson, seen: Read
 // the lead's sign-off on, only once the plan says signed off.
 export function mergedAsReadHere(projectDir: string, view: UnitClaimView | null | undefined, plan: PlanJson): boolean {
   return view?.status === "claimed" && view.payload.result !== undefined && view.payload.done !== true &&
-    countsDone(teamMergeSeen(projectDir, view.payload) === true, plan.settings[LEAD_SIGNOFF_FIELD] === "on", view.payload);
+    countsDone(teamMergeSeen(projectDir, view.payload, plan) === true, plan.settings[LEAD_SIGNOFF_FIELD] === "on", view.payload);
 }
 
 // The rule for a take that counts done, the lead's and a team's: merged in
@@ -7611,7 +7611,13 @@ function repoChangesNotIn(pd: string, fetch: boolean):
       const manifest = readUnitSourceManifest(pd, "code-generation", unit);
       return manifest.ok ? unitWriteTargets(pd, manifest.manifest.writes).get(repo)?.paths ?? [] : [];
     }))];
-    const behind = paths.length === 0 || !git(dir, ["rev-parse", "--verify", "--quiet", ref]).ok ? 0
+    // A squash or rebase merge into the branch has the Units' files by content, though not by ancestry (headInByContent).
+    const inByContent = (): boolean => {
+      const mine = diffNames(dir, [`${ref}...HEAD`], paths);
+      const differ = diffNames(dir, [ref, "HEAD"], paths);
+      return mine !== null && differ !== null && ![...mine].some((path) => differ.has(path));
+    };
+    const behind = paths.length === 0 || !git(dir, ["rev-parse", "--verify", "--quiet", ref]).ok || inByContent() ? 0
       : count(["HEAD", "--not", ref, "--", ...paths]);
     out.push({ repo, into, words, unpushed: count(["HEAD", "--not", "--remotes"]), behind });
   }
@@ -14715,21 +14721,26 @@ function remoteAtAddress(dir: string, address: string): string | undefined {
 // build's own copy of the plan it was taken from (planEntryOf), else the lead's
 // kept plan, else, at the lead's project before any plan is kept, what the share
 // would write (planRepoBranch), so the share question and the readers have one
-// owner. Null where none names a branch, or in work no team builds. A teammate
+// owner. With `of` (the work a claim names) and no build of that work here, the
+// plan of that work: the one the caller holds (a take reads it from its place),
+// else as this checkout has it (planOfWork). Null where none names a branch, or in work no team builds. A teammate
 // never reads their own team.md or their clone's default while the plan names one.
 const repoBranchesSeen = new Map<string, { branch: string; address: string | null } | null>();
-function repoBranchOnPlan(pd: string, repo: string): { branch: string; address: string | null } | null {
-  const key = `${pd}\0${repo}`;
+function repoBranchOnPlan(pd: string, repo: string, of?: { id8: string; plan?: PlanJson }): { branch: string; address: string | null } | null {
+  const id8 = of?.id8;
+  const key = `${pd}\0${repo}\0${id8 ?? ""}`;
   if (repoBranchesSeen.has(key)) return repoBranchesSeen.get(key)!;
   const state = stateHere(pd);
   const build = state === null ? null : unitBuildOf(state);
   let entry: PlanJson["repos"][number] | undefined;
-  if (build !== null) {
+  if (build !== null && (id8 === undefined || idSuffix(build.homeWork) === id8)) {
     entry = planEntryOf(pd, build, repo);
   } else {
-    const kept = keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null;
+    // `of`: the work a claim names, where this checkout holds no build of it (a teammate's take), which may
+    // have no work of its own selected; else the work selected here.
+    const kept = of === undefined ? keptPlan(pd, activeIdentity(pd).intentId8)?.plan ?? null : of.plan ?? planOfWork(pd, of.id8);
     if (kept !== null) entry = kept.repos.find((listed) => listed.name === repo);
-    else if (state !== null && homeLocation(state) !== null && intentRepos(pd).includes(repo)) entry = planRepoEntry(pd, repo);
+    else if (of === undefined && state !== null && homeLocation(state) !== null && intentRepos(pd).includes(repo)) entry = planRepoEntry(pd, repo);
   }
   const named = entry?.branch ? { branch: entry.branch, address: entry.address } : null;
   repoBranchesSeen.set(key, named);
@@ -14745,11 +14756,11 @@ function repoBranchOnPlan(pd: string, repo: string): { branch: string; address: 
 // else that remote's default, as for a plan that names none (repoIntegration).
 // `missing`: the branch the plan names that this clone could not find there.
 // It never throws: what cannot be read gives the default.
-function unitRepoBranchRead(pd: string, repo: string, dir: string, remote: string, fetch = false):
+function unitRepoBranchRead(pd: string, repo: string, dir: string, remote: string, fetch = false, of?: { id8: string; plan?: PlanJson }):
   { into: string; missing: string | null; missingOn?: string; reached?: boolean } {
   const start = startRemoteOf(dir, remote);
   try {
-    const named = repo === "." ? null : repoBranchOnPlan(pd, repo);
+    const named = repo === "." ? null : repoBranchOnPlan(pd, repo, of);
     if (named !== null) {
       const at = (named.address === null ? undefined : remoteAtAddress(dir, named.address)) ?? start;
       const fetched = fetch ? quietFetch(dir, ["-q", at, named.branch]).ok : undefined;
@@ -14771,9 +14782,15 @@ function unitRepoBranch(pd: string, repo: string, dir: string, remote: string, f
 // The same, by the clone's own remote; undefined with none. With no project
 // (`pd` null), the remote's default, as for work whose plan names no branch.
 export function unitRepoBranchHere(pd: string | null, repo: string, dir: string): string | undefined {
-  const remote = repositoryRemote(dir);
-  if (remote === null) return undefined;
-  return pd === null ? repoIntegration(dir, startRemoteOf(dir, remote)) : unitRepoBranch(pd, repo, dir, remote);
+  // Read before the push looks at the clone at all: two remotes and none named origin read as none here, and
+  // the push's own steps meet that clone as they did.
+  try {
+    const remote = repositoryRemote(dir);
+    if (remote === null) return undefined;
+    return pd === null ? repoIntegration(dir, startRemoteOf(dir, remote)) : unitRepoBranch(pd, repo, dir, remote);
+  } catch {
+    return undefined;
+  }
 }
 
 // A push's line for a repo whose branch, as the plan names it, this clone's
@@ -16292,7 +16309,10 @@ function mergeMainIn(pd: string, args: string[], unit: string, branch: string, u
   let commitFirst = false;
   for (const entry of repos) {
     const { dir, name, into } = entry;
-    const start = entry.hostAhead ? entry.remote : startRemoteOf(dir, entry.remote);
+    // The remote `into` names (the plan's repository, in a fork's clone), else the start remote.
+    const named = remoteAndBranch(into)[0];
+    const remotes = git(dir, ["remote"]).stdout.split(/\r?\n/).map((name) => name.trim());
+    const start = entry.hostAhead ? entry.remote : remotes.includes(named) ? named : startRemoteOf(dir, entry.remote);
     const fetched = git(dir, ["fetch", "-q", start, into.slice(start.length + 1)]);
     if (!fetched.ok) stop(`${into} could not be fetched in ${name}: git says "${gitSaid(fetched.stderr)}". Nothing was merged or pushed. Say when to try again.`);
     if (merging(dir, into)) {
@@ -17039,12 +17059,14 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // plan, which the view carries) with no read, since nothing in a code clone
 // keeps the tip it was proved at, and puts the commit that may be the merge of
 // one still not merged on `look.maybe` (mergeCandidate). A team's own look
-// reads with its own git only.
+// reads with its own git only, each repo's branch from `plan` where the caller
+// holds the claim's plan (a take with no build of that work here).
 function resultVerdicts(
   pd: string,
   payload: UnitClaimPayload,
   unreached?: string[],
   look?: { unit: string; maybe?: MaybeMerged[] },
+  plan?: PlanJson,
 ): NonNullable<UnitClaimPayload["verdicts"]> {
   return (payload.result?.repos ?? []).map((repo) => {
     const said = payload.said_merged?.find((entry) => entry.repo === repo.repo);
@@ -17058,7 +17080,8 @@ function resultVerdicts(
     if (!isGitRepoDir(dir)) return { repo: repo.repo, merged: false };
     const repoRemote = repositoryRemote(dir);
     const own = repo.repo === "." && repoRemote !== null ? homeIntegrationBranch(pd) : null;
-    const read = repoRemote === null || own !== null ? null : unitRepoBranchRead(pd, repo.repo, dir, repoRemote, true);
+    const read = repoRemote === null || own !== null ? null
+      : unitRepoBranchRead(pd, repo.repo, dir, repoRemote, true, { id8: payload.intent_id8, ...(plan === undefined ? {} : { plan }) });
     const integration = repoRemote === null ? "HEAD" : own !== null ? `${repoRemote}/${own}` : read!.into;
     // Only the branch the Unit merges into.
     const reached = repoRemote !== null && (read?.reached ?? quietFetch(dir, ["-q", ...remoteAndBranch(integration)]).ok);
@@ -17231,14 +17254,14 @@ export function resultReposNotHere(projectDir: string, payload: UnitClaimPayload
 // The same read, for a line that says where a pushed build stands: true when
 // every repo has it, false when every repo is here and was reached and one
 // does not have it yet, null when a repo is not here or was not reached now.
-export function teamMergeSeen(projectDir: string, payload: UnitClaimPayload): boolean | null {
+export function teamMergeSeen(projectDir: string, payload: UnitClaimPayload, plan?: PlanJson): boolean | null {
   const pd = resolveProjectDir(projectDir);
   try {
     return quietly(() => {
       const repos = payload.result?.repos ?? [];
       if (repos.length === 0 || resultReposNotHere(pd, payload).length > 0) return null;
       const unreached: string[] = [];
-      const verdicts = resultVerdicts(pd, payload, unreached);
+      const verdicts = resultVerdicts(pd, payload, unreached, undefined, plan);
       if (unreached.length > 0) return null;
       return verdicts.every((verdict) => verdict.merged);
     });
@@ -17918,7 +17941,10 @@ export function unitBuildOwnBranch(dir: string, unitBranch: string, into = unitR
   const current = git(dir, ["branch", "--show-current"]).stdout.trim();
   if (current === "" || current === unitBranch) return null;
   if (!git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${unitBranch}`]).ok) return null;
-  if (into !== undefined && current === remoteAndBranch(into)[1]) return null;
+  // Neither the plan's branch nor the remote's default is one of its own, as intoNames reads both.
+  const remote = repositoryRemote(dir);
+  const byDefault = remote === null ? null : repoIntegration(dir, remote).slice(remote.length + 1);
+  if ((into !== undefined && current === remoteAndBranch(into)[1]) || current === byDefault) return null;
   if (git(dir, ["merge-base", "--is-ancestor", "HEAD", `refs/heads/${unitBranch}`]).ok) return null;
   // A Unit branch whose own commits change nothing yet (the fork offer's
   // empty commit, on a main that moved since) holds no build to keep apart.
