@@ -2975,6 +2975,28 @@ describe("a Unit on the workspace's own repository", () => {
     expect((after.change_notices ?? []) as string[], JSON.stringify(after).slice(0, 800)).toContain(SWITCHED);
   });
 
+  // With rules short enough that Functional Design's step fits one message, the
+  // `next` after the take is handed the step already issued, unchanged: the
+  // switch's line rides it all the same, once.
+  test("kept by a file of theirs in a chat, on a step that fits one message: the step after the switch says where they are, once", () => {
+    const { home, dana } = refundsPushedTwoFiles();
+    ownFile(dana, "src/refunds.ts");
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-1" };
+    expect(takeEarly(dana, home, true, chat).status).toBe(0);
+    writeFileSync(join(dana, "aidlc", "spaces", "data", "memory", "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
+    const step = next(dana, chat);
+    expect(step.kind, JSON.stringify(step).slice(0, 400)).toBe("run-stage");
+    expect(step.rules_content, JSON.stringify(step).slice(0, 400)).toBeDefined();
+    moveAside(dana, "src/refunds.ts");
+    const ran = takeEarly(dana, home, true, chat);
+    expect(ran.status, ran.out).toBe(0);
+    expect(git(dana, ["branch", "--show-current"])).toBe("reporting");
+    const after = next(dana, chat);
+    expect(((after.change_notices ?? []) as string[]).filter((line) => line === SWITCHED), JSON.stringify(after).slice(0, 800)).toHaveLength(1);
+    expect(String(after.change_notices_note)).toStartWith("Say each notice listed beside this note to the person once");
+    expect((next(dana, chat).change_notices ?? []) as string[]).not.toContain(SWITCHED);
+  });
+
   // A review on GitLab: a suggestion committed on the Unit's branch, then a
   // squash under GitLab's merge commit with the branch deleted, before the
   // lead's look. The team's own look reads the merge request's last head, as

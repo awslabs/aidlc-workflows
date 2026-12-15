@@ -2014,8 +2014,8 @@ function withPersonLines(transported: Directive, lines: readonly string[]): Dire
 // lines that fit (gateLinesThatFit) are kept for the chat for the box to show.
 // After sayPendingPersonLines: before, it would read them back onto this step;
 // after, its said() leaves an entry written after its read as it is. A step
-// issued again unchanged (retainedIssuedDirective) hands nothing over, so the
-// lines its first issue kept are not kept twice.
+// that hands nothing over reads the lines already kept, so the lines an earlier
+// issue kept are not kept twice.
 function keepGateLinesForTheBox(
   requested: Directive,
   carried: { directive: Directive; said?: () => void },
@@ -2181,7 +2181,12 @@ function sayPendingPersonLines(
     if (lead) transported.narration = transported.narration ? `${transported.narration} ${lead}` : lead;
     return transported;
   };
-  if (!projectDir || !sessionId || isReadOnlyEngineProbe() || retainedIssuedDirective) return { directive: withLead() };
+  // A step handed back unchanged (retainedIssuedDirective) carries the waiting
+  // lines as any step does, but not to a prompt hook that runs `next` ahead of
+  // the agent: that step may never reach the chat, so they wait for the agent's own.
+  if (
+    !projectDir || !sessionId || isReadOnlyEngineProbe() || (retainedIssuedDirective && isHookPreDispatch())
+  ) return { directive: withLead() };
   if (carriesNarration.has(requested)) {
     const lines = [transported.narration ?? "", lead ?? ""];
     if (transported.narration && addPendingPersonLines(projectDir, sessionId, lines)) {
