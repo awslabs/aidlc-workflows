@@ -32,6 +32,7 @@
 
 import { type Dirent, existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { aidlcInvocation } from "./aidlc-runtime-paths.ts";
 import {
   ceremonyPolicyValues,
   harnessDir,
@@ -245,7 +246,7 @@ function buildStage(slug: string): Bundle {
     bundle.notes.push(
       near.length > 0
         ? `No stage "${slug}". Did you mean: ${near.join(", ")}?`
-        : `No stage "${slug}" in the compiled graph. Run \`aidlc engine graph compile\` if you just added it.`,
+        : `No stage "${slug}" in the compiled graph. Run \`${aidlcInvocation()} engine graph compile\` if you just added it.`,
     );
     return bundle;
   }
@@ -605,16 +606,16 @@ const KINDS = ["stage", "hook", "tool", "agent", "test"] as const;
 // followed by a flag instead of a verb fails that projection guard in
 // scripts/package.ts (it scans comments too, so this note avoids spelling it).
 // Keep flag-only spellings unprefixed.
-const USAGE = `Usage: aidlc engine dev-context <kind> <id> [--json]
+const USAGE = `Usage: ${aidlcInvocation()} engine dev-context <kind> <id> [--json]
 
 Resolved context for editing one piece of the framework, assembled from the
 compiled graph and the coverage registry instead of a walk through the prose.
 
-  aidlc engine dev-context stage requirements-analysis
-  aidlc engine dev-context hook aidlc-run-sensors
-  aidlc engine dev-context tool aidlc-graph
-  aidlc engine dev-context agent aidlc-architect-agent
-  aidlc engine dev-context test t243-install-mechanism.test.ts
+  ${aidlcInvocation()} engine dev-context stage requirements-analysis
+  ${aidlcInvocation()} engine dev-context hook aidlc-run-sensors
+  ${aidlcInvocation()} engine dev-context tool aidlc-graph
+  ${aidlcInvocation()} engine dev-context agent aidlc-architect-agent
+  ${aidlcInvocation()} engine dev-context test t243-install-mechanism.test.ts
 
 Kinds: ${KINDS.join(", ")}
 Also accepted: "--for <kind>:<id>" and a bare "<kind>:<id>".
