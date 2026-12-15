@@ -447,6 +447,8 @@ export {
   answerModeFromReply,
   answerModeStageStartedFields,
   isAnswerModeDecision,
+  isBuildFailureDecision,
+  stageQuestionBoundary,
   latestRecordedAnswerMode,
   type RecordedAnswerMode,
   resolveStageAnswerMode,
@@ -14987,13 +14989,6 @@ export const DOCTOR_RUN_AUDIT_EVENTS: ReadonlySet<string> = new Set(["GUARDRAIL_
 export function rejectionIsFreshAttempt(block: string): boolean {
   const reopen = auditBlockField(block, "Reopen");
   return reopen !== null && reopen !== "change";
-}
-
-// Where a stage's open questions are read from: its start, or for a stage
-// being revised its latest Request Changes, so a question the person moved past
-// with their reply at the gate is not taken up again.
-export function stageQuestionBoundary(box: string | undefined): "STAGE_STARTED" | "GATE_REJECTED" {
-  return box === "revising" ? "GATE_REJECTED" : "STAGE_STARTED";
 }
 
 // The latest open question after the named main-workflow boundary, when supplied.
@@ -39824,15 +39819,6 @@ export function isLearningsNoteDecision(block: string): boolean {
   return unitTeams().offersLearningsCorrectionChoices((choice) => offered.includes(choice)) ||
     LEARNINGS_NOTE_CHOICES.every((choice) => offered.includes(choice));
 }
-export function isBuildFailureDecision(block: string): boolean {
-  if (auditBlockField(block, "Stage") !== "build-and-test") return false;
-  const kind = auditBlockField(block, QUESTION_KIND_FIELD);
-  if (kind !== null) return kind === "build-failure";
-  // Decisions from older installs carry the offered options without a question kind.
-  const offered = optionsList(auditBlockField(block, "Options"));
-  return offered.includes("Accept failure") && offered.includes("Abort");
-}
-
 /** Its value for Intent Capture's Assumption Confirmation, written by the command that stage names. */
 export const ASSUMPTION_CONFIRMATION_QUESTION_KIND = "assumption-confirmation";
 export const ASSUMPTION_CONFIRMATION_CHOICES = ["Accept assumptions", "Convert to follow-up questions"] as const;
