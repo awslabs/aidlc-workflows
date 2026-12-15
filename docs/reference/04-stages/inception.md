@@ -412,11 +412,13 @@ gate open and the stage incomplete.
   A project-only coverage note therefore specializes the team section without
   erasing its methodology.
 - On resume, keep the lead draft and every existing contribution file.
-  Dispatch only missing spokes, then continue with the interview and lead
+  Dispatch only the missing spokes among the directive's `support_agents`
+  (none when collaborators are off), then continue with the interview and lead
   integration. Do not repeat completed support work.
-- Contribution evidence is mandatory. Approval is refused if any quality,
-  developer, or devsecops contribution is missing or has the wrong identity
-  marker.
+- Contribution evidence is mandatory for the support agents the stage ran
+  with. Approval is refused if any of their contributions is missing or has
+  the wrong identity marker; a stage that ran lead-only owes no contribution
+  files.
 
 ---
 
