@@ -157,6 +157,7 @@ import {
   loadScopeMetadata,
   memorySectionBody,
   structuredField,
+  structuredFieldSpan,
   type UnitMergeEvidence,
   type UnitMergeTransaction,
   UNIT_MERGE_DIR,
@@ -851,18 +852,13 @@ export function recordRepoIntegrationBranch(projectDir: string, file: string, re
   const at = lf.search(new RegExp(`^${WAY_OF_WORKING}[ \\t]*$`, "m"));
   const next = at < 0 ? -1 : lf.slice(at + WAY_OF_WORKING.length).search(/^## /m);
   const end = at < 0 || next < 0 ? lf.length : at + WAY_OF_WORKING.length + next;
-  const lines = (at < 0 ? "" : lf.slice(at, end)).split("\n");
-  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const head = new RegExp(`^([ \\t]*)(?:[-*][ \\t]*)?(?:\\*\\*)?${escaped}(?:\\*\\*)?[ \\t]*:`, "i");
-  const found = lines.findIndex((line) => head.test(line));
+  const section = at < 0 ? "" : lf.slice(at, end);
+  // The lines the reader reads as this field, its head and any wrapped value (structuredFieldSpan), over the raw section.
+  const span = structuredFieldSpan(section, field);
   let written: string;
-  if (found >= 0) {
-    // Its wrapped value: the lines indented deeper than its head, up to a blank line or the next block.
-    const indent = (lines[found].match(/^[ \t]*/)?.[0] ?? "").length;
-    let last = found;
-    while (last + 1 < lines.length && /\S/.test(lines[last + 1]) && (lines[last + 1].match(/^[ \t]*/)?.[0] ?? "").length > indent &&
-      !/^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|[>#|]|```|~~~)/.test(lines[last + 1])) last++;
-    lines.splice(found, last - found + 1, recorded);
+  if (span !== null) {
+    const lines = section.split("\n");
+    lines.splice(span.start, span.end - span.start, recorded);
     written = `${lf.slice(0, at)}${lines.join("\n")}${lf.slice(end)}`;
   } else {
     const after = lf.slice(end);
@@ -14728,7 +14724,7 @@ function remoteAtAddress(dir: string, address: string): string | undefined {
 const repoBranchesSeen = new Map<string, { branch: string; address: string | null } | null>();
 function repoBranchOnPlan(pd: string, repo: string, of?: { id8: string; plan?: PlanJson }): { branch: string; address: string | null } | null {
   const id8 = of?.id8;
-  const key = `${pd}\0${repo}\0${id8 ?? ""}`;
+  const key = `${pd}\0${repo}\0${id8 ?? ""}\0${of?.plan === undefined ? "" : "plan"}`;
   if (repoBranchesSeen.has(key)) return repoBranchesSeen.get(key)!;
   const state = stateHere(pd);
   const build = state === null ? null : unitBuildOf(state);

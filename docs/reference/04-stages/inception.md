@@ -298,7 +298,9 @@ Four lead artifacts plus three spoke contributions are written to
 - `team-practices.md` -- descriptive, team-voice prose. Five sections matching
   `team.md` headings: Way of Working, Walking Skeleton, Testing Posture,
   Deployment, Code Style. Way of Working carries the
-  `Integration branch: <branch>` line team work reads and, when the team's
+  `Integration branch: <branch>` line team work reads and, for each other repo
+  of the work whose branch is not its default, an
+  `Integration branch (<repo>): <branch>` line, and, when the team's
   answer says how changes reach that branch, the
   `Changes reach main: by pull request|by direct push` line the share question
   reads; where the work's code
