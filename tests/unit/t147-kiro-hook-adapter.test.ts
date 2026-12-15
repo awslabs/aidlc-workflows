@@ -1368,6 +1368,13 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
         expect(r.stdout).not.toContain(KEPT);
         expect(waiting(dir)).toContain(KEPT);
         expect(waiting(dir).some((line) => line.startsWith(PICK_UP))).toBe(true);
+        // The agent's own next --entry is the step handed back unchanged, and it says them.
+        let step = runEngine(dir, ["next", "--entry"], chatEnv).directive as Record<string, unknown>;
+        while (step.kind === "load-steering") step = runEngine(dir, ["continue", String(step.receipt)], chatEnv).directive;
+        const said = (Array.isArray(step.change_notices) ? step.change_notices : []) as string[];
+        expect(said.filter((line) => line === KEPT), JSON.stringify(step)).toHaveLength(1);
+        expect(said.filter((line) => line.startsWith(PICK_UP))).toHaveLength(1);
+        expect(waiting(dir)).toEqual([]);
       } finally { rmSync(dir, { recursive: true, force: true }); }
     });
   });
