@@ -776,8 +776,8 @@ notes stay theirs. A file the lead changed after its stage was approved goes as
 the lead changed it, and the take says so ("from what the lead approved, with
 the requirements as the lead changed them since"): its stage gets no approval
 time in `approved-inputs.md`, and at that share the lead hears that anyone
-already building keeps the version they have until the lead redoes that stage,
-which then sends it to them. The take also says who last changed the plan and
+already building keeps the version they have until the lead tells AI-DLC to send
+it to them. The take also says who last changed the plan and
 when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
 where ana is the lead), and names any check the plan has off that you normally
 have on, such as plan approval, and that you can turn it back on
@@ -1229,6 +1229,10 @@ already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
 words.
+
+The lead can also change a shared input themselves, with no team proposing it:
+at their project they say the change, or edit their copy and ask AI-DLC to send
+it, and it reaches each team building with it as an approved change does, once.
 
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can

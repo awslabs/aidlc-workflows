@@ -55,6 +55,7 @@ diagnostic and lifecycle routes.
 | `/aidlc unit propose --input <file>` | In a Unit's build, send the lead a change to an input the Unit was approved with |
 | `/aidlc unit rebase` | In a Unit's build started early, move it onto the branch the Unit it waited on merged into |
 | `/aidlc unit amend <unit> --input <file> --answer <approve\|reject>` | At the lead's project, answer a builder's proposed change, in your own words |
+| `/aidlc unit amend --input <file> [--file <text>]` | At the lead's project, change a shared input yourself and send it to every team building with it; your own words approve it |
 | `/aidlc unit lead-sign-off on\|off` | At the lead's project, make each taken Unit's result wait for your sign-off, or not (off by default) |
 | `/aidlc unit plan-change keep\|take-out --tip <commit>` | At the lead's project, answer the question about a change on the shared plan that was not made here: keep it, or put the plan back as you last had it at your next write to it |
 | `/aidlc unit lead-here [--off]` | In a checkout that did not make the plan (the lead on another machine), record the lead's own word that they lead the work there, so the lead's questions are put there; `--off` takes that word back |
@@ -1074,7 +1075,11 @@ it, from the message it came in (the agent names another with `--message <id>`).
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
-written with `--file <that text>`. An approved change is written into the lead's project's
+written with `--file <that text>`. The lead can change a shared input themselves, with no team
+proposing it: they say the change or edit their copy, their own words approve it, and the agent
+runs `amend --input <file> [--file <their text>]`; it goes on the plan as an approved change does,
+and each team building with it hears it once. When the plan and every team already have that text,
+nothing is sent. An approved change is written into the lead's project's
 record with `SHARED_INPUT_AMENDED` for each stage there that used it, and goes
 onto the claim of every Unit whose stages read it; a team it did not reach is
 named.

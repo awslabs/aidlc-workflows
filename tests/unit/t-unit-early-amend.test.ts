@@ -1735,7 +1735,7 @@ describe("a change to a shared input", () => {
     expect(after.match(/^- \[.\] [a-z-]+ /gm)).toEqual(before.match(/^- \[.\] [a-z-]+ /gm));
   });
 
-  // The work order's run: on the first day of parallel building the lead put two teams' changes to a shared input
+  // A team's live run: on the first day of parallel building the lead put two teams' changes to a shared input
   // together by hand, and with no way to send it, carried the file to a builder to propose it back to them.
   const homeCopyOf = (home: { dir: string }) => join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
   const STORE_CREDIT = "# Requirements\n\nFR1 refunds, by store credit too.\n";

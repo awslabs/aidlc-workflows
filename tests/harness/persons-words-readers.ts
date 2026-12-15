@@ -1028,6 +1028,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-unit.ts#leadHere": { use: "keeps", why: "the audit writer: LEAD_HERE_SET keeps the lead's own words that they lead this work in this checkout, read by no line" },
   "core/tools/aidlc-unit.ts#signOff": { use: "keeps", why: "the audit and claim writer: the sign-off's QUESTION_ANSWERED and the claim's sign-off keep the lead's typed words" },
   "core/tools/aidlc-unit.ts#amendInput": { use: "keeps", why: "the audit writer: SHARED_INPUT_AMENDED's Person Words; what the teams hear stays the agent's relay" },
+  "core/tools/aidlc-unit.ts#leadsOwnChangeOfInput": { use: "keeps", why: "the audit writer: the lead's own change's SHARED_INPUT_AMENDED keeps their words as Person Words, with the Message Id; what the teams hear stays the agent's relay" },
   "core/tools/aidlc-unit.ts#turnedDown": { use: "keeps", why: "the claim writer: the turn-down keeps the lead's typed words as person_reply, read by no line" },
   "core/tools/aidlc-unit.ts#saidMerged": { use: "decides", why: "the plan writer: the lead's word that a repo merged, kept on the plan for the lead's own merge check; it decides only through saidMergedWithNoRecord" },
   "core/tools/aidlc-unit.ts#saidPullRequest": { use: "keeps", why: "the plan writer: the lead's words naming a pull request as a Unit's build, kept whole on the plan but for key shapes, which the plan's writer masks; a merged-by-word entry for that repository is taken off by its repository only", from: ["core/tools/aidlc-unit.ts#saidMerged"] },
