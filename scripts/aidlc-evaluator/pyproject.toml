@@ -20,12 +20,14 @@ dependencies = [
 constraint-dependencies = [
     "aiohttp>=3.14.4",
     "anyio>=4.14.2",
+    "bracex>=3.0",
     "certifi>=2026.10.18",
     "mcp>=1.28.1",
     "multidict>=6.9.1",
+    "opentelemetry-api>=1.45.2",
     "pillow>=13.0.0",
     "pyjwt>=2.15.0",
-    "soupsieve>=2.9.0",
+    "soupsieve>=4.0.0",
     "urllib3>=2.8.0",
 ]
 
@@ -59,7 +61,7 @@ dev = [
     "pytest-asyncio>=1.4.0",
     "ruff>=0.16.2",
     "bandit>=1.9.4",
-    "semgrep>=1.183.0",
+    "semgrep>=1.188.0",
 ]
 
 [tool.ruff]
