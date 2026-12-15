@@ -2040,6 +2040,24 @@ describe("t305 real receipt and guard flows", () => {
     expect(approve(untaken.project).out).toContain("no Unit's review covers (orders, orders@target/orders.ts, orders@target/refunds.ts)");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
+  test("an edit in a repo linked after the work started, made before the first Unit's Code Generation began, is in every Unit's start: the close names nothing", () => {
+    const { project, record } = runtimeFixture();
+    const repo = `${project}-orders`;
+    dirs.push(repo);
+    mkdirSync(repo);
+    writeFileSync(join(repo, "orders.ts"), "export const orders = 1;\n");
+    symlinkSync(repo, join(project, "orders"), process.platform === "win32" ? "junction" : "dir");
+    writeFileSync(join(repo, "orders.ts"), "export const orders = 2;\n");
+    for (const unit of ["alpha", "beta"]) {
+      broughtFileNames(project, readFileSync(join(record, "aidlc-state.md"), "utf-8"), false, unit);
+      expect(buildStartListing(project, unit)?.since).toBe("unit");
+    }
+    review(project, record, "alpha", [{ path: "app.ts" }]); review(project, record, "beta", []);
+    const approved = approve(project);
+    expect(approved.out).not.toContain("no Unit's review covers");
+    expect(approved.rc, approved.out).toBe(0);
+  }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
+
   test("rejection never launders an unclaimed path into the next attempt baseline", () => {
     const { project, record } = runtimeFixture();
     writeFileSync(join(project, "evil.ts"), "export const evil = true;\n");
