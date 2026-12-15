@@ -212,9 +212,10 @@ const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // is normalized separately by core's normalizeDriveLetter().
 function normalizeExtendedLengthPath(input: string): string {
   if (platform() !== "win32") return input;
-  const drive = /^\\\\\?\\([A-Za-z]:[\\/].*)$/.exec(input);
+  // Windows takes either slash in the prefix: //?/C:/x names C:\x too.
+  const drive = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/.exec(input);
   if (drive) return drive[1].replace(/\//g, "\\");
-  const unc = /^\\\\\?\\UNC\\([^\\]+)\\([^\\]+)([\\/].*)?$/i.exec(input);
+  const unc = /^[\\/]{2}\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)([\\/].*)?$/i.exec(input);
   if (unc) return `\\\\${unc[1]}\\${unc[2]}${unc[3] ?? ""}`.replace(/\//g, "\\");
   return input;
 }

@@ -634,6 +634,26 @@ describe("t250 Copilot adapter security (fail-open + path confinement)", () => {
     }
   });
 
+  test("8b: an extended-length prefix written with forward slashes still confines in-project paths", () => {
+    if (process.platform !== "win32") return;
+    const s = scratch();
+    try {
+      // Windows reads //?/C:/... as the same file as C:\..., so a target the
+      // agent spells that way is inside the project too.
+      const forwardSlashed = `//?/${s.projectRoot.replaceAll("\\", "/")}/src/legit.ts`;
+      const r = runAdapter(s, "post-tool", {
+        cwd: `\\\\?\\${s.projectRoot}`,
+        hook_event_name: "PostToolUse",
+        tool_name: "insert_edit_into_file",
+        tool_input: { path: forwardSlashed },
+      });
+      expect(r.code).toBe(0);
+      expect(reached(s.captureDir, "aidlc-write-audit-log.ts")).toBe(1);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   test("9: a sibling-prefix path (projectRoot + suffix, NOT a child) is rejected", () => {
     // Classic startsWith() confinement bug: "/tmp/proj-evil" starts with
     // "/tmp/proj" but is not inside it. The separator-aware relative() check
