@@ -134,13 +134,32 @@ harness, and any failure leave the call as the agent wrote it, with nothing
 printed. The rule is `planQuestionBoxInput` and `planQuestionBoxAsAsked` in
 `core/tools/aidlc-plan-approval-ask.ts`.
 
-**A stage gate's box shows the gate's own lines (Claude Code).** In Claude
-Code's interactive CLI (`CLAUDE_CODE_ENTRYPOINT` is `cli`, not unattended), the
+**A stage gate's box shows what the stage produced and the gate's own lines
+(Claude Code).** On every Claude Code entry where the hooks run (the terminal,
+the Agent SDK), a single-choice box that offers Approve while exactly one stage
+awaits approval, and no plan change is in flight (the composer's own Approve,
+Edit the plan, Reject question gets no such line), shows, right under the agent's
+question after a blank line, the
+gate's line of what the stage produced ("<Stage> is ready for your review. It
+produced <files>, in <folder>/."), read from the files on disk when the box is
+asked, so the person reads it before they answer even when the agent opened the
+box before its summary. The step still carries that line as its narration. It
+is left out when the agent's question already holds it, when it names nothing
+(none of the stage's files on disk), and for a stage that writes a folder per
+Unit (the open gate's record names no Unit). When the box cannot hold
+everything, that line gives way first: the gate's own lines and a reply line go
+in without it as before, and only when those do not fit either does the line
+come back with the gate's own lines, the reply line waiting for the Stop hook.
+The engine module that
+builds the line loads only for such a box (`gateBoxAsked` in
+`core/tools/aidlc-plan-approval-ask.ts`, `openGateProducedLine` in
+`core/tools/aidlc-orchestrate.ts`).
+In Claude Code's interactive CLI (`CLAUDE_CODE_ENTRYPOINT` is `cli`, not unattended), the
 step that shows a stage's approval gate hands the agent none of the gate's own
 lines for the person (the state tool's notices for the gate, the no-git line,
 what Approve accepts): they are kept for the chat, and the same row puts them
-under the agent's question when the box asks this work's open gate, each after a
-blank line, word for word. A review check offer and a line kept from elsewhere
+under the agent's question (after the line of what the stage produced) when the
+box asks this work's open gate, each after a blank line, word for word. A review check offer and a line kept from elsewhere
 stay on the step for the agent to say. When the step is written the agent's
 question does not exist yet, so the lines kept are the whole ones that fit in
 2,000 characters beside a 500-character room for it (`gateLinesThatFit`); the
@@ -148,12 +167,12 @@ rest stay on the step, said before the question. A box that is the code plan
 question, an engine ask or a logged decision is left alone, and an agent
 question past the room leaves the box as written, the lines waiting for the
 next step. A marked line kept for the reply (a landing settled by hand) goes
-after the gate's own lines when both fit, or alone when the gate has none, and
-the answer takes what the box showed. The human-turn hook takes the lines off the list when the box's
+after the gate's own lines when both fit, or after the line of what the stage
+produced when the gate has none, and the answer takes what the box showed. The human-turn hook takes the lines off the list when the box's
 answer comes back, and `QUESTION_REPLIED` keeps the box as the person saw it.
 The no-git line counts as said for the project only once a box's answer or a
 written step carried it. Under the SDK, `claude -p`, unattended and on every
-other harness the step carries the lines as before. The rule is
+other harness the step carries these lines as before. The rule is
 `gateNoticesInBox`, `gateNoticeBoxInput` and `gateNoticeBoxShown` in
 `core/tools/aidlc-plan-approval-ask.ts`.
 
