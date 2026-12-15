@@ -643,6 +643,8 @@ describe("a fresh start for the steps", () => {
     // The first start in this attempt clears the previous build's ticks.
     dispatch(proj, brief(proj));
     expect(readFileSync(planPath(proj), "utf-8")).not.toContain("- [x]");
+    // Nothing of the revision is built yet: the brief picks no earlier build up.
+    expect(brief(proj)).not.toContain("## Progress");
     // The build ticks as it goes. Every later change it makes starts generation
     // again through the guard, and those ticks stay.
     tick(proj, UNIT, 1, 2);
