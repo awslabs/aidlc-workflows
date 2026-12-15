@@ -556,7 +556,7 @@ function buildTest(file: string): Bundle {
     heading: `Registry-enumerated units it covers (${claimed.length})`,
     lines: claimed.length > 0
       ? claimed.sort()
-      : ["(none — the header may name classes the registry does not enumerate)"],
+      : ["(none - the header may name classes the registry does not enumerate)"],
   });
   return bundle;
 }
