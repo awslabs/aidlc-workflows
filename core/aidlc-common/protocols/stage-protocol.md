@@ -302,7 +302,13 @@ recovery protocol's Session resume says, never as Request Changes.
   "approved", "looks good", or a typo all name a choice: you know which. A
   letter names one only where the question showed letters; a lone letter at a
   question shown with numbers or in a box, or "...", is unclear: ask once which
-  they meant.
+  they meant. A reply in the conversation language names a choice the same
+  way: the label as you showed it, translated ("Aprovar", "Está correto"), its
+  number, or their own words. Record it by the English label, or pass the
+  number of the option as shown (`--details "1"`); never ask them to type the
+  English label. A number with that same option's label ("1. Está correto")
+  is that option; a number and a label that name different options is
+  unclear: ask once which they meant.
 - **They approved and asked for something** ("looks fine but rename the
   handler"): record the approval, do what they asked, and say in one line what
   you changed. At Plan Approval the change comes first: make it in the plan,

@@ -42,12 +42,15 @@ Load this module when the engine lists `summary` in `directive.protocol_modules`
   question before the turn ends.
 
   After the person responds, read their reply, write the choice they made to the
-  confirmation `[Answer]:` tag (`Looks correct` or `Request changes`), then
+  confirmation `[Answer]:` tag (`Looks correct` or `Request changes`, in English
+  whatever language you showed the options in: "1" or "Está correto" is
+  `Looks correct`), then
   record the human-backed receipt with
   `{{INVOKE}} engine log answer --stage <slug>
   --checkpoint summary-confirmation --questions-file "<questions-path>"
   --details "Looks correct"` (or `--details 'Request changes: <what they asked
-  to change>'`, single-quoted as below) using the same `--unit` / `--single`
+  to change>'`, single-quoted as below; `--details` also takes the option's
+  number as shown, as in `--details '2: <what they asked to change>'`) using the same `--unit` / `--single`
   identity (see "Reading the person's reply at a checkpoint" in stage-protocol.md section 1). The tool refuses a
   self-selected answer, a response without a matching prompt record or with no
   reply of theirs since you recorded it, or a questions file whose stored

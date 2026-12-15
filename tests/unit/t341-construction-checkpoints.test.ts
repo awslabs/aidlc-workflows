@@ -1186,6 +1186,35 @@ describe("t341 verification command consent", () => {
     expect(readAuditShardEvents(dir).some((row) => row.event === "VERIFICATION_COMMAND_RECORDED")).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // #4065: the question shown in Portuguese or Japanese is answered by the
+  // number as shown; the number names the choice the engine offered there.
+  test.each([
+    ["1. Aprovar", true], ["1。承認", true], ["Approve", true], ["2. Solicitar alterações", false],
+  ] as const)("a reply of %s is recorded by its number as shown", (words, approves) => {
+    const dir = project();
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", "exit 0", "--session", "t341-command"];
+    const env = { ...process.env };
+    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    expect(cli(dir, "log", ["decision", ...identity, "--decision", "Use this command?", "--options", "Approve,Request Changes"], env).code).toBe(0);
+    submitCommandChoice(dir, "t341-command", words, env);
+    const recorded = cli(dir, "log", ["answer", ...identity, "--details", words], env);
+    expect(recorded.code, recorded.out).toBe(0);
+    expect(readAuditShardEvents(dir).some((row) => row.event === "VERIFICATION_COMMAND_RECORDED")).toBe(approves);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test.each(["3", "2. Approve", "Aprovar"])("--details %s at the command question records nothing", (details) => {
+    const dir = project();
+    const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", "exit 0", "--session", "t341-command"];
+    const env = { ...process.env };
+    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    expect(cli(dir, "log", ["decision", ...identity, "--decision", "Use this command?", "--options", "Approve,Request Changes"], env).code).toBe(0);
+    submitCommandChoice(dir, "t341-command", "sim", env);
+    const refused = cli(dir, "log", ["answer", ...identity, "--details", details], env);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain("never ask them to type the English label");
+    expect(readAuditShardEvents(dir).some((row) => row.event === "VERIFICATION_COMMAND_RECORDED")).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("the presence bypass cannot substitute for a reply, and a question is kept as the person's words", () => {
     const dir = project();
     const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", "exit 0", "--session", "t341-command"];

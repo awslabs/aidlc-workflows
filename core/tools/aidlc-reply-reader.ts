@@ -106,6 +106,57 @@ export function exactOptionPick(
   return named;
 }
 
+// The offered choice the conductor's --details names: the label itself, in any
+// case, after an optional option prefix ("1." or "B)") and without the
+// "(Recommended)" decorator, optionally followed by what the person asked
+// (`rest`). This checks the conductor's input names an offered choice; it never
+// reads the person's meaning, which is the conductor's to read.
+export function offeredChoiceLabel(details: string, choices: readonly string[]): { choice: string; rest: string } | null {
+  const text = stripRecommendedDecorator(details.trim())
+    .replace(/^(?:(?:[A-Za-z]|\d+)[.)])\s*/, "")
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .trim();
+  for (const choice of choices) {
+    const head = text.slice(0, choice.length);
+    if (head.toLowerCase() !== choice.toLowerCase()) continue;
+    const tail = text.slice(choice.length);
+    if (tail === "" || /^[\s:;,.!-]/.test(tail)) {
+      return { choice, rest: tail.replace(/^[\s:;,.!-]+/, "").trim() };
+    }
+  }
+  return null;
+}
+/**
+ * The offered choice the conductor's --details names at a question whose
+ * choices are shown in this order: the label, as offeredChoiceLabel reads it,
+ * or the option's number as shown ("1", "2.", "(2)", "option 2"). In a
+ * workflow in another language the agent shows the labels translated, so the
+ * person's own reply ("1. Está correto", "2. 修正を依頼: 名前を変える") names the
+ * option by its number: the words after the number are its label as shown,
+ * and what follows a colon after them is what the person asked (`rest`). A
+ * number the question did not offer, or one whose label names another offered
+ * choice ("2. Looks correct"), names nothing, so the agent asks them again.
+ * `labels`: every label the conductor may name, when it is more than the
+ * choices shown (a Plan Approval answer names "Approve Plan" for some Units of
+ * a question that showed "Approve all").
+ */
+export function offeredChoice(
+  details: string,
+  choices: readonly string[],
+  labels: readonly string[] = choices,
+): { choice: string; rest: string } | null {
+  const text = stripRecommendedDecorator(details.trim()).replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, "").trim();
+  // Full-width stops and colons are how a number is typed in Chinese or Japanese.
+  const numbered = /^(?:option\s+)?[([#（]?\s*(\d{1,2})\s*[)\]）]?(?=[\s.):、。．：]|$)[.)、。．]?/i.exec(text);
+  if (numbered === null) return offeredChoiceLabel(details, labels);
+  const at = Number(numbered[1]) - 1;
+  if (at < 0 || at >= choices.length) return null;
+  const shown = text.slice(numbered[0].length).trim();
+  const named = shown === "" ? null : offeredChoiceLabel(shown, labels);
+  if (named !== null) return named.choice === choices[at] || !choices.includes(named.choice) ? named : null;
+  const colon = /[:：]/.exec(shown);
+  return { choice: choices[at], rest: colon === null ? "" : shown.slice(colon.index + 1).trim() };
+}
 // --- The questions the engine asks -------------------------------------------
 
 export const APPROVAL_GATE_CHOICES = ["Approve", "Request Changes"] as const;
