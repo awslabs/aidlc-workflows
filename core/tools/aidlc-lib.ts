@@ -4586,6 +4586,10 @@ export function codekbScopeFingerprint(
       gitAlternateEntry(resolvePath(repoDir, objects.stdout.trim())),
     ].filter(Boolean).join(delimiter),
   };
+  // Nothing below reads output that grows with the scope: `add` can warn
+  // once per path (core.autocrlf), so its output is dropped, and an empty
+  // index is told by its tree, not by listing every staged path. Either one
+  // would outgrow a spawn buffer on a large scope and read as a git failure.
   try {
     const add = spawnSync(
       "git",
@@ -4593,7 +4597,7 @@ export function codekbScopeFingerprint(
       {
         cwd: repoDir,
         env,
-        encoding: "utf-8",
+        stdio: "ignore",
       },
     );
     if (add.status !== 0) return null;
@@ -4602,15 +4606,13 @@ export function codekbScopeFingerprint(
       const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });
       if (removed.status !== 0) return null;
     }
-    const staged = spawnSync("git", ["ls-files", "-z"], {
-      cwd: repoDir,
-      env,
-      encoding: "utf-8",
-    });
-    if (staged.status !== 0 || staged.stdout.length === 0) return null;
     const wt = spawnSync("git", ["write-tree"], { cwd: repoDir, env, encoding: "utf-8" });
     if (wt.status !== 0) return null;
+    // The empty tree in this repository's object format (SHA-1 or SHA-256).
+    const empty = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: repoDir, env, input: "", encoding: "utf-8" });
+    if (empty.status !== 0) return null;
     const hash = wt.stdout.trim();
+    if (hash === empty.stdout.trim()) return null;
     return /^[0-9a-f]{40,64}$/.test(hash) ? hash : null;
   } finally {
     try {

@@ -375,6 +375,116 @@ describe("t248 codekbScopeFingerprint — scoped write-tree", () => {
     expect(codekbScopeFingerprint(proj, ["src/", "missing/"])).toBeNull();
   });
 
+  // #4343: a scope whose git output outgrows the default 1 MiB spawn buffer.
+  // Names stay short enough for Windows' 260-character path limit.
+  const LARGE_SCOPE_FILES = 12_000;
+  const DEFAULT_SPAWN_BUFFER = 1024 * 1024;
+  function largeScopeProject(): string {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src"), { recursive: true });
+    const stem = "component_with_a_reasonably_long_name_".padEnd(90, "x");
+    for (let i = 0; i < LARGE_SCOPE_FILES; i++) writeFileSync(join(proj, "src", `${stem}_${i}.ts`), "x\n");
+    return proj;
+  }
+  // The scope's tree hash and what `git add` wrote to stderr, by hand in a
+  // throwaway index.
+  function handTree(proj: string): { tree: string; addStderr: number } {
+    const index = join(proj, ".git", "t248-hand-index");
+    const run = (...args: string[]) => {
+      const r = spawnSync("git", ["-C", proj, ...args], {
+        env: { ...process.env, GIT_INDEX_FILE: index },
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      return r;
+    };
+    try {
+      const add = run("add", "-A", "--", "src/");
+      return { tree: run("write-tree").stdout.trim(), addStderr: add.stderr.length };
+    } finally {
+      rmSync(index, { force: true });
+    }
+  }
+
+  test("a scope whose file listing passes 1 MiB still gets its fingerprint (#4343)", () => {
+    const proj = largeScopeProject();
+    git(proj, "config", "core.autocrlf", "false");
+    const listing = spawnSync("git", ["-C", proj, "ls-files", "-z", "-co", "--", "src/"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    expect(listing.stdout.length).toBeGreaterThan(DEFAULT_SPAWN_BUFFER);
+    const fp = codekbScopeFingerprint(proj, ["src/"]);
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(handTree(proj).tree);
+    // The verb the stage pastes from records it, never `unknown`.
+    const mint = runVerb(proj, "--mint", "--paths", "src/");
+    expect(mint.status, mint.stderr).toBe(0);
+    expect(mint.stdout.trim()).toBe(fp as string);
+  });
+
+  test("a scope whose add warns past 1 MiB (core.autocrlf on LF files) still gets its fingerprint (#4343)", () => {
+    const proj = largeScopeProject();
+    git(proj, "config", "core.autocrlf", "true");
+    // warn is git's default; a runner's global setting must not silence or fail the add.
+    git(proj, "config", "core.safecrlf", "warn");
+    const hand = handTree(proj);
+    expect(hand.addStderr).toBeGreaterThan(DEFAULT_SPAWN_BUFFER);
+    const fp = codekbScopeFingerprint(proj, ["src/"]);
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(hand.tree);
+  });
+
+  test("a large scope with an unmatched pathspec is still a git failure → null (#4343)", () => {
+    const proj = largeScopeProject();
+    expect(codekbScopeFingerprint(proj, ["src/", "missing/"])).toBeNull();
+  });
+
+  // A git that fails one step of the mint: that failure still reads as one.
+  test.skipIf(process.platform === "win32").each(["write-tree", "hash-object"])(
+    "a failed %s on a large scope → null, never a fingerprint (#4343)",
+    (step) => {
+      const proj = largeScopeProject();
+      const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).stdout.trim();
+      expect(realGit).not.toBe("");
+      const shim = join(proj, ".git", "t248-git-shim");
+      mkdirSync(shim);
+      writeFileSync(
+        join(shim, "git"),
+        `#!/bin/sh\nif [ "$1" = ${step} ]; then echo "fatal: t248 ${step} failure" >&2; exit 128; fi\nexec '${realGit}' "$@"\n`,
+      );
+      chmodSync(join(shim, "git"), 0o755);
+      const path = process.env.PATH;
+      process.env.PATH = `${shim}${delimiter}${path ?? ""}`;
+      try {
+        expect(codekbScopeFingerprint(proj, ["src/"])).toBeNull();
+      } finally {
+        if (path === undefined) delete process.env.PATH;
+        else process.env.PATH = path;
+      }
+      expect(codekbScopeFingerprint(proj, ["src/"])).not.toBeNull();
+    },
+  );
+
+  // The empty tree differs by object format, so an empty scope must still be
+  // null in a SHA-256 repository.
+  const GIT_HAS_SHA256 =
+    spawnSync("git", ["init", "-q", "--object-format=sha256", join(freshProject(), "probe")], { encoding: "utf-8" }).status === 0;
+  test.skipIf(!GIT_HAS_SHA256)("a SHA-256 repository: a scope gets a 64-hex fingerprint; an empty one stays null", () => {
+    const proj = freshProject();
+    git(proj, "init", "-q", "--object-format=sha256");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    mkdirSync(join(proj, "aidlc"), { recursive: true });
+    writeFileSync(join(proj, "src", "a.ts"), "a\n");
+    writeFileSync(join(proj, "aidlc", "state.md"), "state\n");
+    expect(codekbScopeFingerprint(proj, ["src/"])).toMatch(/^[0-9a-f]{64}$/);
+    expect(codekbScopeFingerprint(proj, ["./"], ["aidlc", "src"])).toBeNull();
+  });
+
   test("a mint leaves no object in the repository's own store", () => {
     const proj = freshProject();
     gitInit(proj);
