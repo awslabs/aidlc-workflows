@@ -2443,14 +2443,32 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     ]).stdout);
     for (const [unit, kind] of checkpoints) expect(status(unit, kind).approved).toBe(true);
     const preview = JSON.parse(tool(p, "jump", ["resolve", "--stage", "build-and-test"]).stdout);
-    expect(preview.notice).toContain("This jump disables Construction Checkpoints");
+    expect(preview).not.toHaveProperty("notice");
     for (const [unit, kind] of checkpoints) expect(status(unit, kind).approved).toBe(true);
     const jump = JSON.parse(tool(p, "jump", [
       "execute", "--target", "build-and-test", "--direction", "forward", "--scope", "classic",
     ]).stdout);
     expect(jump.stages_skipped).toEqual(["code-generation"]);
+    expect(jump.notice).toBe("Moved to Build and Test; skipped Code Generation. With Code Generation skipped, " +
+      "the Unit checkpoints already approved no longer count. You can go back to Code Generation any time.");
     for (const [unit, kind] of checkpoints) expect(status(unit, kind).enabled).toBe(false);
     expect(preview.affected_stages).toEqual(jump.stages_skipped);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a jump past Code Generation, with every Unit's code skipped, says nothing of approved checkpoints", () => {
+    const p = fixture({ current: "code-generation", scope: "classic" });
+    for (const unit of ["alpha", "beta"]) {
+      cover(p, unit, stages.slice(0, 4));
+      appendAuditEntry("UNIT_SKIPPED", {
+        Stage: "code-generation", Unit: unit, Reason: "Written by hand.",
+        "Run floor": latestMainWorkflowStageRunFloorForProject(p, "code-generation", true, unit),
+      }, p);
+    }
+    const jump = JSON.parse(tool(p, "jump", [
+      "execute", "--target", "build-and-test", "--direction", "forward", "--scope", "classic",
+    ]).stdout);
+    expect(jump.stages_skipped).toEqual(["code-generation"]);
+    expect(jump.notice ?? "").not.toContain("no longer count");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("a forward jump that drops no Unit's work, and a stage-major forward jump, still jump", () => {
@@ -2484,9 +2502,10 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     writeFileSync(file, setField(readFileSync(file, "utf-8"), "Unit Ownership", "team"));
     const preview = JSON.parse(tool(p, "jump", ["resolve", "--stage", "build-and-test"]).stdout);
     expect(preview.affected_stages).toEqual([]);
-    expect(preview.notice).toBeUndefined();
+    expect(preview).not.toHaveProperty("notice");
     const jump = JSON.parse(tool(p, "jump", ["execute", "--target", "build-and-test", "--direction", "forward"]).stdout);
     expect(jump.stages_skipped).toEqual(preview.affected_stages);
+    expect(jump.notice ?? "").not.toContain("no longer count");
   });
 
   test("unit start records the Unit's stage and a new chat names it", () => {
