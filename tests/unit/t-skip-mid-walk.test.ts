@@ -662,13 +662,10 @@ describe("a skip the person asks for at the walk's first stage, while a Unit is 
     const added = run(proj, "aidlc.ts", ["engine", "recompose", "--add", "functional-design"]);
     expect(added.status, added.out).toBe(0);
     expect(readFileSync(stateFile(proj), "utf-8")).toContain("- [ ] functional-design \u2014 EXECUTE");
-    const route = next(proj);
-    const jump = /`[^`]*aidlc-jump\.ts (execute --target functional-design --direction backward[^`]*)`/.exec(String(route.message))?.[1];
-    expect(jump, JSON.stringify(route)).toBeDefined();
-    const jumped = run(proj, "aidlc-jump.ts", String(jump).split(" "));
-    expect(jumped.status, jumped.out).toBe(0);
+    // `next` goes back to it with the backward jump itself, and alpha's step comes from that same call.
     const at = next(proj);
     expect(`${at.kind} ${at.stage}/${at.unit}`, JSON.stringify(at)).toBe("run-stage functional-design/alpha");
+    expect(readFileSync(stateFile(proj), "utf-8")).toContain("- **Current Stage**: functional-design");
   });
 
   // A scope switch typed with the skip runs first; the walk's first stage is

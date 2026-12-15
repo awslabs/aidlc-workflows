@@ -332,7 +332,6 @@ describe("t282 state-version refusals name doctor through the harness skill pref
 // The real records 2.1.x to 2.3.0 wrote (Project Root made relative), brought
 // up by main's engine the first time it reads them.
 const V7 = join(REPO_ROOT, "tests", "fixtures", "state-v7");
-const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
 
 function v7Project(fixture: string, withDesign = false): { proj: string; state: string; record: string } {
   const proj = createOrchestrationTestProject();
@@ -396,15 +395,10 @@ describe("t282 a v7 record is brought up in place and resumes", () => {
     const { proj } = v7Project("aidlc-state-2.1.7-units-approved.md");
     // The 2.1.7 audit holds no STAGE_STARTED for Delivery Planning here, so every add
     // since the record began counts; the bring-up row is the only one.
+    // That `next` makes the backward jump itself and hands Contract Design's step.
     const r = engine(proj, ["next"]);
-    const message = String(r.directive.message ?? "");
-    expect(r.directive.kind).toBe("print");
-    expect(message).toMatch(/--target contract-design --direction backward/);
-    const jump = spawnSync(BUN, [JUMP, "execute", "--target", "contract-design", "--direction", "backward", "--scope", "workshop"], {
-      cwd: proj, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
-      env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
-    });
-    expect(jump.status, `${jump.stdout}${jump.stderr}`).toBe(0);
+    expect(r.directive.kind, r.out).not.toBe("print");
+    expect(r.directive.stage, r.out).toBe("contract-design");
     const now = readFileSync(seededStateFile(proj), "utf-8");
     expect(now).toMatch(/^- \[-\] contract-design \u2014 EXECUTE$/m);
     expect(now).toMatch(/^- \*\*Current Stage\*\*: contract-design$/m);

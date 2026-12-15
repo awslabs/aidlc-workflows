@@ -6068,4 +6068,29 @@ describe("t249 a jump the person asks for starts its step in the claimed next", 
     expect(active).toMatchObject({ kind: "run-stage", stage: "intent-capture", delivery: "delivered", needs_rehydrate: false });
     expect((active.active_attempt as Record<string, unknown>).status).toBe("settled");
   });
+
+  // The person said the folder is existing code as the work reached Code
+  // Generation: Reverse Engineering is back on the plan and has not run. The
+  // claimed bare `next` makes the redo itself, with nothing for the agent to
+  // run, and the claim carries over to the state the redo wrote.
+  test("at Code Generation, a bare next makes the redo Reverse Engineering is owed, and the adapter delivers its step", () => {
+    const dir = orchestrationProject();
+    const session = "owed-redo-owner";
+    const file = seededStateFile(dir);
+    writeFileSync(file, readFileSync(file, "utf-8")
+      .replace(/^- \[x\] reverse-engineering \u2014 EXECUTE$/m, "- [ ] reverse-engineering \u2014 EXECUTE")
+      .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: code-generation"));
+    let routed = runLifecycle(dir, session, "direct", ["next"], `${session}-next`);
+    expect(String(routed.directive.message ?? ""), JSON.stringify(routed.directive)).not.toContain("aidlc-jump");
+    expect(readFileSync(file, "utf-8")).toContain("- **Current Stage**: reverse-engineering");
+    const claimed = marker(dir);
+    expect(claimed).toMatchObject({ stage: "reverse-engineering", delivery: "delivered", needs_rehydrate: false });
+    expect(claimed.active_attempt).toMatchObject({ id: `${session}-next`, status: "settled" });
+    for (let part = 0; routed.directive.kind === "load-steering"; part++) {
+      routed = runLifecycle(dir, session, "direct", ["continue", String(routed.directive.receipt)], `${session}-next-${part}`);
+      if (part > 20) throw new Error("steering did not converge");
+    }
+    expect(routed.directive).toMatchObject({ kind: "run-stage", stage: "reverse-engineering" });
+    expect((marker(dir).active_attempt as Record<string, unknown>).status).toBe("settled");
+  });
 });
