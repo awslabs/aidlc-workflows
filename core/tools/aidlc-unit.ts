@@ -308,6 +308,7 @@ import {
 } from "./aidlc-unit-teams.js";
 import { gitOperationUnderWay, rebaseUnderWay, recordChanged, recordCommitBlock, recordPaths, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 import { ownFilesToCommit } from "./aidlc-brought-files.ts";
+import { PERSONS_STANCE_FIRST } from "./aidlc-directive.ts";
 import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
 import { gitConfigAfter, maskUserinfo, withoutExtTransport, workspaceCloneUrl } from "./aidlc-workspace-sync.ts";
 import { gitAddressKey } from "./aidlc-workspace-repos.ts";
@@ -6780,7 +6781,16 @@ export function teamSkeletonAnswerUnread(projectDir: string, stateContent: strin
 // claim): a team's clone reads the lead's record and never writes the stance.
 export function teamStanceToRead(projectDir: string, stateContent: string | null): boolean {
   return stateContent !== null && teamSkeletonAnswerUnread(projectDir, stateContent) &&
-    !teamsClone(projectDir, stateContent) && !planMadeElsewhere(projectDir);
+    !readsLeadsRecord(projectDir, stateContent);
+}
+
+// A copy of team work that follows the lead's record for the walking-skeleton
+// answer and records none of its own: a teammate's clone (its marker or a
+// Unit's scope stamp), or a checkout that did not make the plan (a teammate's
+// fresh clone, the lead's second computer). The reading step and the report
+// both go by it.
+export function readsLeadsRecord(projectDir: string, stateContent: string): boolean {
+  return teamsClone(projectDir, stateContent) || planMadeElsewhere(projectDir);
 }
 
 // The first Unit, when the plan as this checkout last shared or fetched it
@@ -8799,8 +8809,8 @@ function shareMain(args: string[], projectDir?: string): void {
     return;
   }
   // The team's own answer on building a thin slice first is read before the
-  // plan goes to the teams, by the rule the reading step in `next` and the
-  // report go by (teamStanceToRead), so the shared plan carries it. Nothing is
+  // plan goes to the teams, by the rule the reading step in `next` goes by
+  // (teamStanceToRead), so the shared plan carries it. Nothing is
   // committed or pushed until it is; the offers stay due in case the share
   // does not run again.
   if (teamStanceToRead(pd, readStateFile(pd))) {
@@ -8808,7 +8818,7 @@ function shareMain(args: string[], projectDir?: string): void {
     const memory = relative(pd, memoryDirFor(pd)).replaceAll("\\", "/");
     console.log(JSON.stringify({
       shared: false,
-      step: "Run these now, in this turn: read the \"## Walking Skeleton\" section of " +
+      step: `Run these now, in this turn: ${PERSONS_STANCE_FIRST} read the "## Walking Skeleton" section of ` +
         `${memory}/project.md over ${memory}/team.md and settle what the team says it does: on if the team always ` +
         "runs a walking skeleton, off if it says it does not run one, scope-dependent if it says neither. Run " +
         `\`${aidlcToolInvocation("orchestrate")} report --skeleton-stance <on|off|scope-dependent>\` with that stance, ` +
