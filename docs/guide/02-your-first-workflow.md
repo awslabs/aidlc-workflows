@@ -240,12 +240,13 @@ engine owns the stable finding list. Later checks report only what changed,
 while your decisions remain exactly as you made them. Choose **Approve** to
 move on with the open points still open, or **Request Changes** to have the work
 changed first. When you approve you can also type, in your own words, what you
-want for any of them: "approve, fix R-03" (it is fixed right after your
-approval; it is looked at again only if this stage is reviewed again), "approve,
-I'm fine with R-01" (it is settled as something you chose to live with), or
-"approve, R-02 doesn't apply, we dropped that client" (it is settled as not
-applying, with your reason). A point you don't mention stays open: nothing is
-decided for you. If
+want for any of them: "approve, fix R-03" (it is recorded as a fix you asked for
+and stays open; the agent is asked to make the change after your approval, and
+it is looked at again only if this stage is reviewed again, so choose **Request
+Changes** when you want to see the change before you move on), "approve, I'm fine
+with R-01" (it is settled as something you chose to live with), or "approve, R-02
+doesn't apply, we dropped that client" (it is settled as not applying, with your
+reason). A point you don't mention stays open: nothing is decided for you. If
 a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a
