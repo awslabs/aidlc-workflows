@@ -36,6 +36,7 @@ import {
   ceremonyPolicyValues,
   harnessDir,
   loadStageGraphAll,
+  readStageGraphFile,
   type StageEntry,
 } from "./aidlc-lib.js";
 
@@ -83,69 +84,36 @@ function dirents(dir: string): Dirent[] {
   }
 }
 
-function toolsDir(): string {
-  return join(harnessDir(), "tools");
-}
-
-/** The root to build every emitted path against.
- *
- *  In a source checkout that is `core/`, NOT harnessDir(). harnessDir() names the
- *  installed harness directory, which a checkout does not have, so every emitted
- *  path would be a dead link. `core/` is also the only correct answer for a
- *  framework developer, since AGENTS.md's standing rule is "edit core/, never
- *  dist". In a real install there is no core/ and harnessDir() is right. Same
- *  query, two truthful answers. */
-function surfaceRoot(): string {
-  const root = sourceRepoRoot();
-  if (root && existsSync(join(root, "core", "aidlc-common"))) return "core";
-  return harnessDir();
+function sourceRepoRoot(): string | undefined {
+  let dir = process.cwd();
+  while (true) {
+    if (["scripts/package.ts", "core/tools/aidlc.ts", "tests/gen-coverage-registry.ts"].every(
+      (marker) => existsSync(join(dir, marker)),
+    )) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
 }
 
 function surfacePath(...parts: string[]): string {
-  return join(surfaceRoot(), ...parts);
+  const root = sourceRepoRoot();
+  if (!root) return join(harnessDir(), ...parts);
+  return join(root === process.cwd() ? "core" : join(root, "core"), ...parts);
 }
 
-/** The compiled control-plane view, via the canonical resolver so the
- *  AIDLC_STAGE_GRAPH seam and every install layout keep working.
- *  loadStageGraphAll(), not loadStageGraph(): a developer asking about a stage
- *  wants it even when a plugin selection has disabled the node. */
 function loadGraphNodes(): GraphNode[] {
-  // In a source checkout harnessDir() resolves to core/, which holds the authored
-  // stages but no compiled graph — that is generated into dist/. Point the
-  // canonical resolver at the materialized projection rather than re-implementing
-  // its lookup, so the env seam and install layouts keep their single owner.
-  if (!existsSync(join(toolsDir(), "data", "stage-graph.json")) && !process.env.AIDLC_STAGE_GRAPH) {
-    const root = sourceRepoRoot();
-    if (root) {
-      const projected = join(
-        root, "dist", "claude", ".claude", "tools", "data", "stage-graph.json",
-      );
-      if (existsSync(projected)) process.env.AIDLC_STAGE_GRAPH = projected;
-    }
-  }
-  try {
-    return loadStageGraphAll() as GraphNode[];
-  } catch {
-    // No materialized projection anywhere. That is a "run bun scripts/package.ts"
-    // condition, not a crash.
-    return [];
-  }
+  const root = sourceRepoRoot();
+  if (!root || process.env.AIDLC_STAGE_GRAPH) return loadStageGraphAll() as GraphNode[];
+  const path = join(root, "dist", "claude", ".claude", "tools", "data", "stage-graph.json");
+  if (!existsSync(path)) throw new Error("Generate this checkout's stage graph with bun scripts/package.ts.");
+  return readStageGraphFile(path) as GraphNode[];
 }
 
-/** Walk up for the source repo root, identified by the build entry. Absent in a
- *  harness install, which is why every caller treats undefined as "this section
- *  does not apply here" rather than as an error. */
-function sourceRepoRoot(): string | undefined {
-  let dir = import.meta.dir;
-  for (let i = 0; i < 8; i += 1) {
-    if (existsSync(join(dir, "scripts", "package.ts")) && existsSync(join(dir, "AGENTS.md"))) {
-      return dir;
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return undefined;
+function coverageHint(): string {
+  return sourceRepoRoot()
+    ? "Generate this checkout's coverage registry with bun tests/gen-coverage-registry.ts"
+    : "Covering-test lookup requires an AI-DLC source checkout.";
 }
 
 /** tests/ is not projected into a harness install, so this is present only in a
@@ -369,17 +337,12 @@ function buildStage(slug: string): Bundle {
   const tests = coverageFor(cov, "stage", (id) => id === `${node.phase}/${slug}` || id === slug);
   bundle.sections.push({
     heading: "Covering tests",
-    lines: tests.length > 0 ? tests : ["(coverage registry unavailable - not a source checkout)"],
+    lines: tests.length > 0 ? tests : [cov ? "(no matching coverage unit)" : coverageHint()],
   });
 
   const docs = docsMentioning(slug);
   if (docs.length > 0) {
     bundle.sections.push({ heading: "Docs naming this stage", lines: docs });
-  }
-  if (!cov) {
-    bundle.notes.push(
-      "tests/.coverage-registry.json not found; covering-test lookup needs a source checkout.",
-    );
   }
   return bundle;
 }
@@ -429,14 +392,14 @@ function buildHook(name: string): Bundle {
   }
   bundle.sections.push({
     heading: "Wired by",
-    lines: wiring.length > 0 ? wiring : ["(no harness surface references it - dead hook?)"],
+    lines: wiring.length > 0 ? wiring : [root ? "(no authored harness references found)" : "(harness wiring lookup requires a source checkout)"],
   });
 
   const cov = loadCoverage();
   const tests = coverageFor(cov, "hook", (u) => u === id || u === id.replace(/^aidlc-/, ""));
   bundle.sections.push({
     heading: "Covering tests",
-    lines: tests.length > 0 ? tests : ["(none found)"],
+    lines: tests.length > 0 ? tests : [cov ? "(none found)" : coverageHint()],
   });
   const docs = docsMentioning(id);
   if (docs.length > 0) bundle.sections.push({ heading: "Docs naming this hook", lines: docs });
@@ -489,7 +452,7 @@ function buildTool(name: string): Bundle {
   bundle.sections.push({
     heading: `Subcommands (${mine.length}) and their covering tests (${files.length} files)`,
     lines: [
-      ...(cov ? [] : ["(coverage registry unavailable - not a source checkout)"]),
+      ...(cov ? [] : [coverageHint()]),
       ...files.sort(),
       ...(uncovered.length > 0
         ? [`UNCOVERED subcommands: ${uncovered.join(", ")}`]
@@ -545,40 +508,34 @@ function buildTest(file: string): Bundle {
     sections: [],
     notes: [],
   };
-  const cov = loadCoverage();
-  if (!cov) {
-    bundle.notes.push("Registry lookup unavailable. In a source checkout, run bun tests/gen-coverage-registry.ts.");
-  }
-  const needle = basename(file);
-  const claimed: string[] = [];
-  for (const u of cov ?? []) {
-    for (const c of u.coveredBy ?? []) {
-      if (basename(c.file) === needle || c.file === file) {
-        claimed.push(`${u.unitClass.padEnd(14)} ${u.unitId}`);
-      }
-    }
-  }
-
-  // The file's own header is the authored claim; the registry is what it resolved
-  // to. They differ legitimately: a `covers:` entry naming a class the registry
-  // does not enumerate (e.g. `file:`) yields zero registry units while the header
-  // is perfectly valid. Showing only the registry made that look like a missing
-  // header, so show both and let the difference be visible.
   const root = sourceRepoRoot();
-  const declared: string[] = [];
-  if (root) {
-    for (const dir of ["smoke", "unit", "integration", "e2e"]) {
-      const candidate = join(root, "tests", dir, needle);
-      if (!existsSync(candidate)) continue;
-      for (const line of readFileSync(candidate, "utf-8").split("\n").slice(0, 20)) {
-        const m = line.match(/^\/\/\s*covers:\s*(.+)$/);
-        if (m) declared.push(...m[1].split(",").map((s) => s.trim()).filter(Boolean));
-      }
-      break;
-    }
+  if (!root) {
+    bundle.notes.push(coverageHint());
+    return bundle;
   }
-
-  bundle.found = claimed.length > 0 || declared.length > 0;
+  const tiers = ["smoke", "unit", "integration", "e2e"];
+  const requested = file.replaceAll("\\", "/").replace(/^\.\//, "");
+  const name = basename(requested);
+  const candidates = tiers.map(tier => `tests/${tier}/${name}`).filter(path =>
+    (requested === name || requested === path) && dirents(join(root, dirname(path))).some(
+      entry => entry.name === name && entry.isFile(),
+    )
+  );
+  if (candidates.length !== 1) {
+    bundle.notes.push(candidates.length ? `Choose a test path: ${candidates.join(", ")}.` : `No matching test file: ${file}.`);
+    return bundle;
+  }
+  const selected = candidates[0];
+  const cov = loadCoverage();
+  if (!cov) bundle.notes.push(coverageHint());
+  const claimed = (cov ?? []).filter(unit =>
+    unit.coveredBy?.some(entry => entry.file.replaceAll("\\", "/") === selected),
+  ).map(unit => `${unit.unitClass.padEnd(14)} ${unit.unitId}`);
+  const declared = readFileSync(join(root, selected), "utf-8").split("\n").slice(0, 20).flatMap(line => {
+    const match = line.match(/^\/\/\s*covers:\s*(.+)$/);
+    return match ? match[1].split(",").map(value => value.trim()).filter(Boolean) : [];
+  });
+  bundle.found = true;
   bundle.sections.push({
     heading: `Declared in its covers: header (${declared.length})`,
     lines: declared.length > 0 ? declared : ["(no covers: header found)"],

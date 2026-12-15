@@ -144,6 +144,24 @@ function next(proj: string, marks: Record<string, string>): Step {
   return JSON.parse(text) as Step;
 }
 
+test("native dev-context reads the working checkout from a subdirectory", () => {
+  const root = tempDir("aidlc-dev-context-");
+  temps.push(root);
+  for (const dir of ["scripts", "core/tools", "tests", "dist/claude/.claude/tools/data"]) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const file of ["scripts/package.ts", "core/tools/aidlc.ts", "tests/gen-coverage-registry.ts"]) {
+    writeFileSync(join(root, file), "");
+  }
+  const localGraph = [{ slug: "branch-only-stage", name: "Local stage", phase: "inception", produces: [], consumes: [] }];
+  writeFileSync(join(root, "dist/claude/.claude/tools/data/stage-graph.json"), JSON.stringify(localGraph));
+  const output = aidlc(join(root, "scripts"), ["engine", "dev-context", "stage", "branch-only-stage", "--json"], {});
+  const bundle = JSON.parse(output);
+  expect(bundle.found).toBe(true);
+  expect(output).toContain("bun tests/gen-coverage-registry.ts");
+  expect(bundle.sections.flatMap((section: { lines: string[] }) => section.lines).join("\n")).toContain(join(root, "core", "aidlc-common"));
+});
+
 const isStop = (step: Step) => step.kind === "print" && (step.message ?? "").startsWith(RULES);
 const nothingYet = (step: Step) => step.kind === "print" && step.narration === NOTHING_YET;
 
