@@ -9457,6 +9457,9 @@ function createPrintDirective(
   const approved = flags.request
     ? approvedComposerPlan(projectDir, requests, scope, composerPlanSeen(projectDir))
     : null;
+  // The approved plan was made as a new project in a folder the scan finds code
+  // in: said below, as the empty folder's line is.
+  let newProjectOverCode = false;
   if (approved) {
     const step = composedPlanChangeStep(flags, scope, approved, projectDir);
     if (step) return step;
@@ -9470,7 +9473,10 @@ function createPrintDirective(
     if (flags.planChanges) flags.planChanges = changed ? approved.changes : undefined;
     if (asApproved && !flags.projectType && approved.projectType) {
       const scanned = detectedProjectType(projectDir);
-      if (scanned !== null && scanned !== approved.projectType) flags.projectType = approved.projectType;
+      if (scanned !== null && scanned !== approved.projectType) {
+        flags.projectType = approved.projectType;
+        newProjectOverCode = approved.projectType === "greenfield";
+      }
     }
   }
   // Work started from a which-work question the request was typed to: a stage
@@ -9557,6 +9563,22 @@ function createPrintDirective(
   if (!flags.projectType && newProjectDropsReverseEngineering(scope, projectDir, flags.planChanges)) {
     directive.narration +=
       " The folder has no code yet, so I'm starting this as a new project without Reverse Engineering. If the work is on existing code, tell me.";
+  }
+  // The other way round: the plan they approved was made as a new project, so
+  // the Reverse Engineering its scope runs on existing code is left out, though
+  // the folder holds code. Nothing at the gate said so. Creation marks that skip
+  // as the new project's, which saying it is existing code undoes.
+  if (newProjectOverCode && runsReverseEngineering(scope, flags.planChanges)) {
+    let found = "";
+    try {
+      found = ` (${scanSummary(detectWorkspace(projectDir))})`;
+    } catch {
+      // Said without what the scan found.
+    }
+    directive.narration +=
+      ` This folder already has code in it${found}. The plan you approved was made as if this were a new project, ` +
+      "so it leaves out Reverse Engineering, the step where I study the existing code before the work starts. " +
+      "If the new work builds on that code, tell me and I'll put that step back.";
   }
   // A repo folder whose name cannot be a repo's is not part of the work, said
   // once, with why.
@@ -9753,11 +9775,15 @@ function newProjectDropsReverseEngineering(
   projectDir: string,
   planChanges?: PlanChanges,
 ): boolean {
+  return runsReverseEngineering(scope, planChanges) && detectedProjectType(projectDir) === "greenfield";
+}
+
+// The plan, or the scope it runs on, runs Reverse Engineering on existing code.
+function runsReverseEngineering(scope: string, planChanges?: PlanChanges): boolean {
   const planned = planChanges ? planWithChanges(scope, planChanges) : null;
   const plannedStages = planned && planned.errors.length === 0 ? planned.stages : undefined;
-  const runs = plannedStages?.["reverse-engineering"] === "EXECUTE" ||
+  return plannedStages?.["reverse-engineering"] === "EXECUTE" ||
     loadScopeMapping()[scope]?.stages["reverse-engineering"] === "EXECUTE";
-  return runs && detectedProjectType(projectDir) === "greenfield";
 }
 
 // How a step names the work already in progress: by the start of the request

@@ -1730,6 +1730,7 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
     expect(creationOf(printed)).toContain("--project-type brownfield");
     expect(printed.narration).toContain(`Setting up the plan you approved for this: ${shown} stages, `);
     expect(printed.narration).not.toContain("The folder has no code yet");
+    expect(printed.narration).not.toContain("This folder already has code");
     const created = runCreation(proj, printed);
     expect(created.status, created.out).toBe(0);
     const state = stateOf(proj);
@@ -1755,6 +1756,7 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
     expect(creationOf(printed)).toContain("--project-type brownfield");
     expect(printed.narration).toContain(`Setting up the bugfix workflow for this: ${echoed.summary?.shown} stages, `);
     expect(printed.narration).not.toContain("The folder has no code yet");
+    expect(printed.narration).not.toContain("This folder already has code");
   });
 
   test("a plan composed on the scan's own type, a type the person typed, or the plain base after a Reject keeps the type creation had", () => {
@@ -1823,6 +1825,74 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
     const state = stateOf(proj);
     expect(state).toContain("- **Project Type**: Brownfield");
     expect(state).toContain("- **Project Type Source**: workspace scan");
+  });
+
+  // The composer reads a request for new work as a new project while the folder
+  // already holds an app: the plan leaves out the Reverse Engineering its scope
+  // runs on existing code, and nothing at the gate says the code was seen. The
+  // work's start says it once, with the scan's own summary, and the way back it
+  // names is real.
+  const FOLDER_HAS_CODE =
+    "This folder already has code in it (TypeScript; Vite, React; npm (package.json)). The plan you approved was made " +
+    "as if this were a new project, so it leaves out Reverse Engineering, the step where I study the existing " +
+    "code before the work starts. If the new work builds on that code, tell me and I'll put that step back.";
+  const NEW_WORK = "build a new small text-message service, with no app or web pages";
+  const timesSaid = (text: string, line: string): number => text.split(line).length - 1;
+  /** The composer's new-project plan for an app folder, validated on its route: the approval's `next` arguments. */
+  function newProjectOverCode(proj: string): string[] {
+    cpSync(join(FIXTURES_DIR, "brownfield-todo"), proj, { recursive: true });
+    const id = compose(proj, NEW_WORK);
+    const echoed = validate(
+      proj,
+      { stages: { ...plannedGrid(), "reverse-engineering": "SKIP" }, scopeSettings: SETTINGS, guardPolicy: "off", depth: "standard" },
+      ["--custom", "--project-type", "greenfield"],
+    );
+    return [
+      "--scope", echoed.base_scope as string, ...lists(echoed.plan_changes as { skip: string[]; add: string[] }),
+      ...(echoed.creation_depth ? ["--depth", echoed.creation_depth] : []),
+      "--request", id,
+    ];
+  }
+
+  test("a plan composed as a new project in a folder that already has code says so once when the work starts, and Reverse Engineering can still come back", () => {
+    const proj = installedProject();
+    const printed = next(proj, newProjectOverCode(proj));
+    expect(printed.kind, printed.message).toBe("print");
+    expect(creationOf(printed)).toContain("--project-type greenfield");
+    expect(timesSaid(printed.narration, FOLDER_HAS_CODE), printed.narration).toBe(1);
+    expect(printed.narration).not.toContain("The folder has no code yet");
+    const created = runCreation(proj, printed);
+    expect(created.status, created.out).toBe(0);
+    const state = stateOf(proj);
+    expect(state).toContain("- **Project Type**: Greenfield");
+    expect(suffixOf(state, "reverse-engineering")).toBe("SKIP");
+    // Saying the work builds on that code puts its study back on the plan.
+    const reclassified = runTool(proj, "aidlc-utility.ts", ["reclassify", "--project-type", "brownfield"]);
+    expect(reclassified.status, reclassified.out).toBe(0);
+    expect(suffixOf(stateOf(proj), "reverse-engineering")).toBe("EXECUTE");
+
+    // Their own word that it is a new project leaves them nothing to hear.
+    const own = installedProject();
+    const typed = next(own, [...newProjectOverCode(own), "--project-type", "greenfield"]);
+    expect(typed.kind, typed.message).toBe("print");
+    expect(creationOf(typed)).toContain("--project-type greenfield");
+    expect(typed.narration).not.toContain(FOLDER_HAS_CODE);
+  });
+
+  test("a matched plan composed as a new project in a folder that already has code says so too", () => {
+    const proj = installedProject();
+    cpSync(join(FIXTURES_DIR, "brownfield-todo"), proj, { recursive: true });
+    const id = compose(proj, NEW_WORK);
+    const express = withEnvAndFreshCaches(POLICY_ENV, () => ({ settings: scopeSettingsOf("express")!, policy: scopeGuardPolicyDefault("express") }));
+    validate(
+      proj,
+      { stages: stockGrid("express"), scopeSettings: express.settings, guardPolicy: express.policy },
+      ["--matched", "express", "--project-type", "greenfield"],
+    );
+    const printed = next(proj, ["--scope", "express", "--request", id]);
+    expect(printed.kind, printed.message).toBe("print");
+    expect(creationOf(printed)).toContain("--project-type greenfield");
+    expect(timesSaid(printed.narration, FOLDER_HAS_CODE), printed.narration).toBe(1);
   });
 
   // The gate shows the plan's depth, its Guard Policy and its settings beside
