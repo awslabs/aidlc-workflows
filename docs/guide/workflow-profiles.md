@@ -56,7 +56,7 @@ Classic is the implicit engine default when neither you nor
 flow, a rich task description may still receive an adaptive compose offer before
 anything is created. Classic uses Standard artifacts and tests. Walking-skeleton
 ceremony and summary confirmation are off. Sensors run and the learnings ritual runs.
-Reviews are advisory (one pass per stage, findings at the approval gate);
+Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once);
 reviews of Units a swarm builds keep the stage's own class. Guard Policy defaults to off:
 plan re-approval, review freeze, state transition, and reviewer read scope stand aside
 for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approval is

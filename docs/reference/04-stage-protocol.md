@@ -1331,7 +1331,9 @@ change. See
    it fails to reach, not the default). An `advisory` review keeps the
    evidence-grounding rule but is a single normal-flow decision-support pass: findings are
    ranked by severity for the human at the gate, with no repair loop behind
-   them. Either way the reviewer reads the definition, Q&A, and artifacts, runs
+   them. Under Guard Policy `relaxed` or `off` the agent first fixes the points
+   its own knowledge settles and has them re-checked once, as the one recovery
+   pass; that verdict is final. Either way the reviewer reads the definition, Q&A, and artifacts, runs
    any listed validation tools, and writes exactly ONE file: its review, at the
    `reviewFile` path. The review contains one matching Verdict and Reviewer
    line and one Iteration line (the request's round is the one recorded), a
@@ -1441,13 +1443,15 @@ change. See
    Unit's applicable required outputs must exist. The recorded receipt is terminal
    whenever no further review pass follows it: do not write reviewed output
    documents before the gate. Fixes happen inside the iteration loop or after
-   the recorded lifecycle remedy reopens revision, with one exception: under
-   Guard Policy `relaxed` or `off`, a change the person asks for after the
+   the recorded lifecycle remedy reopens revision, with two exceptions under
+   Guard Policy `relaxed` or `off`: a change the person asks for after the
    verdict is made directly, with no Request Changes round and no new review,
-   and the gate shows it as changed. Summary-owned questions follow the
+   and the gate shows it as changed; and the agent's own points, fixed before
+   the gate and re-checked once. Summary-owned questions follow the
    separate boundary above.
    Suggestions riding on a verdict are quoted at the gate for the human, not
-   applied. If a final review already exists and the document genuinely needs
+   applied, except the agent's own points under `relaxed` or `off`, fixed before
+   the gate and re-checked once. If a final review already exists and the document genuinely needs
    changes, Request Changes can be recorded while the stage is active or
    awaiting approval; `[R]` restarts through `/aidlc --stage <slug>`, and `[x]`
    requires restoring the reviewed source state or jumping back to redo it.

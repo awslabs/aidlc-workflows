@@ -347,9 +347,11 @@ describe("t291 stale review receipt recovery", () => {
     expect(restarted.stdout).not.toContain('"recovery"');
   });
 
-  // The carry-on way past a spent recovery is a Unit's: a stage's own review
-  // whose Guard Policy is lowered mid-stage keeps the way on it had under strict.
-  test("a stage-level review the agent starts under off after a spent recovery keeps the strict way on", () => {
+  // Past a spent recovery, a review the agent starts on its own under relaxed or
+  // off is refused to it alone, for a stage as for a Unit, even when the Guard
+  // Policy was lowered mid-stage: the change is kept and said, and its way on is
+  // `next`, never the person's Request Changes.
+  test("a stage-level review the agent starts under off after a spent recovery is refused to it alone, with next as its way on", () => {
     const proj = createTestProject();
     tempDirs.push(proj);
     seedAidlcMemory(proj);
@@ -383,8 +385,10 @@ describe("t291 stale review receipt recovery", () => {
 
     const own = run(LOG_TOOL, [...review, "--iteration", "3"], proj);
     expect(own.status).not.toBe(0);
-    expect(own.out).not.toContain("the change is accepted");
-    expect(own.out).toContain("Request Changes");
-    expect(own.out).toContain("REVIEW_RECOVERY_ALREADY_REQUESTED");
+    expect(own.out).toContain("its review receipt stands and the change is accepted, so no further review is owed.");
+    expect(own.out).toMatch(/orchestrate(?:\.ts)? next/);
+    expect(own.out).toContain("changed after the Requirements Analysis review; carrying on.");
+    expect(own.out).not.toContain("Request Changes");
+    expect(own.out).not.toContain("REVIEW_RECOVERY_ALREADY_REQUESTED");
   });
 });

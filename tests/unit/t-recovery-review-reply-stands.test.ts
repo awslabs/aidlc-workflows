@@ -7,6 +7,8 @@
 // verdict's note names that message and tells the agent to record it, without
 // asking them again; the report with that message records their approval. A
 // NOT-READY recovery review brings its findings to them at the gate, as before.
+// Under off a change at the gate is kept, so the review after it never takes
+// the person's reply as their decision at the gate.
 //
 // Mechanism: function - the shipped human-turn hook, `log review` and `report`
 // on a seeded project; no agent runs.
@@ -153,6 +155,34 @@ describe("t-recovery-review-reply-stands: after the recovery review, the person'
     const { proj } = await approvedThenStale();
     const note = String(review(proj, 2, "NOT-READY").agent_note ?? "");
     expect(note).not.toContain("still stands");
+    expect(note).toContain("printing its output as the review brief, and ask the approval question in this turn.");
+  });
+
+  // Under off a change at an open gate is kept, not made stale, so nothing
+  // refused the person's reply: the review after the change is the agent's
+  // re-check, and its READY verdict shows the gate and asks, never taking a
+  // reply that answered something else as their decision at the gate.
+  test("off: a READY re-check after a change kept at an open gate shows the gate and asks", async () => {
+    const proj = setupIntegrationProject({ withState: "state-mid-inception.md", stripEnvScope: true });
+    projects.push(proj);
+    const state = seededStateFile(proj);
+    writeFileSync(state, setGuardPolicyLine(readFileSync(state, "utf-8"), "off (set by you)"));
+    const dir = join(seededRecordDir(proj), "inception", STAGE);
+    mkdirSync(dir, { recursive: true });
+    for (const name of ["requirements.md", `${STAGE}-questions.md`]) {
+      if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), `# ${name}\n\n- FR1 Sign up\n`);
+    }
+    review(proj, 1, "READY");
+    const opened = last(engine(proj, ["engine", "orchestrate", "report", "--stage", STAGE, "--result", "awaiting-approval"]).stdout);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+    appendFileSync(join(dir, "requirements.md"), "- FR2 Sign in\n");
+    const reply = await personSays(proj, "yes, have it checked");
+    const note = String(review(proj, 2, "READY").agent_note ?? "");
+    const request = readAuditShardEvents(proj).filter((row) => row.event === "REVIEW_REQUESTED").at(-1)!;
+    expect(auditBlockField(request.block, "Recovery")).toBe("stale-receipt");
+    expect(note).not.toContain("still stands");
+    expect(note).not.toContain(reply);
+    expect(note).not.toContain("--message <id>");
     expect(note).toContain("printing its output as the review brief, and ask the approval question in this turn.");
   });
 });
