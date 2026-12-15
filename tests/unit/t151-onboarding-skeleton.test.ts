@@ -166,6 +166,21 @@ describe("t151 neutral and native onboarding", () => {
     }
   });
 
+  test("the Cursor onboarding names the command that refreshes each harness tree, not the framework's packaging", () => {
+    const cursor = HARNESS_MATRIX.find((harness) => harness.name === "cursor");
+    expect(cursor).toBeDefined();
+    for (const native of [false, true]) {
+      const path = cursor?.harnessOnboardingDist ?? "";
+      const setup = readFileSync(native ? releasePath(path) : path, "utf-8");
+      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .cursor/tools/aidlc.ts");
+      const bullet = setup.split("\n").find((line) => line.includes("workspace tree is harness-neutral")) ?? "";
+      expect(bullet).not.toContain("packaging");
+      expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`cursor\` and the other harness's name)`);
+      expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
+      expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
+    }
+  });
+
   test("all five identical-sharing harnesses ship byte-identical root instructions", () => {
     const sharing = HARNESS_MATRIX.filter((h) => h.manifest.rootIntegrations.some(
       (integration) => integration.path === "AGENTS.md" && integration.shared === "identical",
