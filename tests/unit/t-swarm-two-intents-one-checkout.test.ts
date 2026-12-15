@@ -9,14 +9,15 @@
 // reviewed in its worktree and finalized.
 // Inputs: the project's own repository and a recorded repository in a
 // workspace (records only in the roof); one piece of work and two; the main
-// checkout's cursor kept, moved to the other piece, and removed.
+// checkout's cursor kept, moved to the other piece, and removed; a cursor of
+// the worktree's own, and worktree metadata that cannot be read.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveWorkflowSelection } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { evaluateCodeGenerationApproval, codeGenerationExecutionAllowed, codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { DEFAULT_RECORD_DIR, seededStateFile } from "../harness/fixtures.ts";
 import {
   CHECK, cleanupCheckpointFixtures, fixture, git, prepare, reviewRevisedSource, swarm, wt, writeUnitSource,
@@ -71,6 +72,8 @@ function buildAndFinalize(pd: string, repo: string | null, other: boolean, while
   if (whileReviewed === "moved") writeFileSync(cursor(pd), `${OTHER_DIR}\n`);
   if (whileReviewed === "removed") rmSync(cursor(pd));
   expect(resolveWorkflowSelection(child).intent).toBe(DEFAULT_RECORD_DIR);
+  // The worker in the worktree may still write the Unit's code.
+  expect(codeGenerationExecutionAllowed(child, { unit: "alpha" }), JSON.stringify(evaluateCodeGenerationApproval(child, { unit: "alpha" }))).toBe(true);
   reviewRevisedSource(pd, "alpha", ["src/alpha.ts"], child);
   writeFileSync(cursor(pd), `${DEFAULT_RECORD_DIR}\n`);
   const finalized = swarm(pd, ["finalize", "--batch", "1", "--units", "alpha", "--claimed", "alpha"]);
@@ -95,4 +98,24 @@ describe("a swarm Unit's worktree with two pieces of work in one checkout", () =
       });
     }
   }
+
+  // Only the main checkout's cursor gives way: a cursor the worktree has of its
+  // own still names its work, and worktree metadata that cannot be read leaves
+  // the main checkout's cursor in charge.
+  test("in the project's own repository: the worktree's own cursor and unreadable metadata resolve as before", () => {
+    const pd = fixture(["alpha"], CHECK, false, null);
+    addOtherIntent(pd, null);
+    const prepared = prepare(pd);
+    expect(prepared.code, `${prepared.out}\n${prepared.err}`).toBe(0);
+    const child = wt(pd);
+    writeFileSync(cursor(child), `${OTHER_DIR}\n`);
+    expect(resolveWorkflowSelection(child).intent).toBe(OTHER_DIR);
+    rmSync(cursor(child));
+    const meta = join(child, ".aidlc", "worktree-meta.json");
+    const written = readFileSync(meta, "utf-8");
+    writeFileSync(meta, "{");
+    expect(resolveWorkflowSelection(child).intent).toBe(DEFAULT_RECORD_DIR);
+    writeFileSync(meta, written);
+    expect(resolveWorkflowSelection(child).intent).toBe(DEFAULT_RECORD_DIR);
+  });
 });

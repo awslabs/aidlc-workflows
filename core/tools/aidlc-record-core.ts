@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -58,14 +58,43 @@ export function readActiveIntentCursor(projectDir: string, space?: string): stri
   } catch {
     const main = mainCheckoutOfWorktree(projectDir);
     if (main === null) return null;
+    // A swarm Unit's worktree has no cursor of its own; the main checkout's can
+    // be moved to other work, or removed, by another chat while the Unit is
+    // built (#1274), so the Unit's own work comes first.
+    const unit = swarmUnitWorktreeRecord(projectDir, main, sp);
     try {
-      raw = readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
+      raw = unit ?? readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
     } catch {
       return null;
     }
   }
   if (raw.length > 0 && existsSync(join(dir, raw, "aidlc-state.md"))) return raw;
   return null;
+}
+
+// The record a swarm Unit's worktree was made for, read from the worktree
+// metadata `aidlc worktree create` wrote, when it names a record in `space`
+// and this folder is the Bolt worktree it names under `main`. Anything else,
+// an unreadable file included, is null: the caller falls back to the main
+// checkout's cursor. delegatedWorktreeIntent owns the full provenance check.
+function swarmUnitWorktreeRecord(projectDir: string, main: string, space: string): string | null {
+  const text = boundedGitMetadataText(join(projectDir, ".aidlc", "worktree-meta.json"), 64 * 1024);
+  if (text === null) return null;
+  let meta: Record<string, unknown>;
+  try {
+    meta = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(meta) || typeof meta.swarmUnit !== "string" || typeof meta.boltSlug !== "string" ||
+    typeof meta.intentRecord !== "string") return null;
+  const prefix = `aidlc/spaces/${space}/intents/`;
+  const name = meta.intentRecord.startsWith(prefix) ? meta.intentRecord.slice(prefix.length) : "";
+  if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) return null;
+  const expected = typeof meta.intentId8 === "string" && BOLT_INTENT_ID8_REGEX.test(meta.intentId8)
+    ? worktreePath(main, meta.intentId8, meta.boltSlug)
+    : meta.intentId8 === undefined ? legacyWorktreePath(main, meta.boltSlug) : null;
+  return expected !== null && canonicalPathKey(expected) === canonicalPathKey(projectDir) ? name : null;
 }
 
 // The active intent's RECORD directory NAME (`<slug>-<id8>`) for a space, or
@@ -1712,17 +1741,11 @@ export function delegatedWorktreeIntent(projectDir: string): {
   if (!existsSync(metaPath)) return null;
   // The worktree and its parent's record are read with no scope (withWorkPinned), so a delegated worktree stays one inside a scope.
   if (pinnedWork() !== null) return withWorkPinned(null, () => delegatedWorktreeIntent(projectDir));
-  const localSpace = activeSpace(projectDir);
-  const localIntent = activeIntentUuid(projectDir, localSpace) !== null ? activeIntent(projectDir, localSpace) : null;
+  if (activeIntentUuid(projectDir) !== null) return null;
   assertNoSymlinkInChainOrThrow(projectDir, ".aidlc/worktree-meta.json");
   const meta = JSON.parse(readRegularFileNoFollowOrThrow(metaPath, "worktree intent provenance").toString("utf-8"));
   // Workspace-shell worktrees and non-swarm work retain their existing resolution.
   if (meta?.swarmUnit === undefined) return null;
-  // A Unit's worktree reads the main checkout's cursor when it has none
-  // (readActiveIntentCursor), and another chat can move that cursor to other
-  // work while the Unit is built (#1274): only a record that agrees with the
-  // Unit's own provenance stands.
-  if (localIntent !== null && meta.intentRecord === `aidlc/spaces/${localSpace}/intents/${localIntent}`) return null;
   const record = typeof meta?.intentRecord === "string"
     ? /^aidlc\/spaces\/([a-z][a-z0-9-]*)\/intents\/([^/]+)$/.exec(meta.intentRecord) : null;
   if (meta?.version !== 1 || !record || record[2] === "." || record[2] === ".." ||
