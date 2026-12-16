@@ -44,6 +44,8 @@ import {
   renderTestingContract,
   resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { hooksNeverRanHere } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { reviewRequestNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -202,6 +204,10 @@ function build(proj: string, unit: string | null = UNIT): void {
     tool_input: { subagent_type: "aidlc-developer-agent", prompt: String(brief.stdout) },
   }));
   expect(dispatch.status, String(dispatch.stderr)).toBe(0);
+  writeBuildArtifacts(proj, unit);
+}
+
+function writeBuildArtifacts(proj: string, unit: string | null = UNIT): void {
   writeFileSync(join(proj, "src", "cart.ts"), "export const cart = [];\n", "utf-8");
   const dir = recordDir(proj, unit);
   writeFileSync(join(dir, "code-summary.md"), "# Code Summary\n\n- `src/cart.ts`: the cart.\n", "utf-8");
@@ -363,6 +369,32 @@ for (const source of ["environment", "local settings"] as const) {
     }
   });
 }
+
+test("a solo Unit built from a standalone terminal can be reviewed without hook records", () => {
+  const presence = "AIDLC_SKIP_HUMAN_PRESENCE_GUARD";
+  const saved = process.env[presence];
+  process.env[presence] = "1";
+  try {
+    const proj = project("relaxed");
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation" }, proj);
+    const configured = run(proj, [
+      DISPATCHER, "config", "set", "guard.plan-approval", "off", "--project-dir", proj,
+    ]);
+    expect(configured.status, `${configured.stdout}${configured.stderr}`).toBe(0);
+    mkdirSync(recordDir(proj), { recursive: true });
+    writeFileSync(planPath(proj), planText(proj));
+    writeFileSync(instructionsPath(proj), INSTRUCTIONS);
+    expect(next(proj).plan_approval?.status).toBe("approved");
+    expect(hooksNeverRanHere(proj)).toBe(true);
+    writeBuildArtifacts(proj);
+    expect(requestReview(proj).reviewFile).toBeTruthy();
+    expect(hooksNeverRanHere(proj)).toBe(true);
+  } finally {
+    if (saved === undefined) delete process.env[presence];
+    else process.env[presence] = saved;
+  }
+});
 
 test("a Unit review waits for the build an approval carried into a change request's attempt", () => {
   const proj = project("strict", UNIT, "\n- **Guards Off**: plan-approval (set by you)");

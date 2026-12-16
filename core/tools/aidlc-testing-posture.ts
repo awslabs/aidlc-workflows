@@ -188,6 +188,7 @@ import {
   planApprovalAskIsOpen,
   TESTING_POSTURE_SUBCOMMANDS,
   hooksNeverRanHere,
+  humanPresenceGuardDisabled,
   CEREMONY_ENV,
   resolveProjectFlag,
   readWorkspaceSourceSnapshot,
@@ -2599,7 +2600,9 @@ function startClearsPlanTicks(
  * The routed solo Code Generation Unit has an approval its build has not
  * started on yet. That start clears the plan's ticks, so a review must not
  * bind the plan's bytes beforehand. The local hook-off switch turns off
- * both start recording and this check; the person's plan setting does not.
+ * both start recording and this check. The supported no-hook terminal path
+ * also has no start record; changing only the work's plan setting does not
+ * disable the check.
  */
 export function approvedUnitBuildHasNotStarted(
   projectDir: string,
@@ -2609,6 +2612,8 @@ export function approvedUnitBuildHasNotStarted(
   // A team Unit is built in its teammate's own checkout; this record does not
   // see that start, so the check is for the target this chat builds itself.
   if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
+  // On the supported terminal path there is no hook to record the start.
+  if (humanPresenceGuardDisabled(projectDir) && hooksNeverRanHere(projectDir)) return false;
   const marker = readActiveDirectiveMarker(projectDir, state);
   if (
     marker?.stage !== CODE_GENERATION_STAGE ||
