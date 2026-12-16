@@ -238,7 +238,7 @@ Plan Approval for every Unit, verification command selection, and pre-generation
 summary confirmation still need your answer; eligible swarm plans can share one
 **Approve Plans** presentation with individual receipts. The recorded,
 human-authorized verification command is reused at every Unit/batch checkpoint;
-changing it requires a new human receipt. Failures still halt. Existing workflows retain their
+changing it requires a new human receipt. The failures Construction stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still halt. Existing workflows retain their
 recorded iteration and legacy behavior when the new checkpoint/execution fields
 are absent. See [Construction commands](12-cli-commands.md#construction-order-and-execution).
 

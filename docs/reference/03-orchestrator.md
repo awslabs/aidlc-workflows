@@ -1443,7 +1443,7 @@ Wave builders inherit the parent directive's stage metadata, inline persona/know
 
 Waves with the learnings ritual off create no Unit diaries.
 
-Failure handling is **halt-and-ask** and runs regardless of autonomy mode:
+Code Generation failure handling is **halt-and-ask** and runs regardless of autonomy mode:
 
 - Solo Code Generation failure: halt, emit `BOLT_FAILED` on the swarm/worktree path, present retry / skip / abort.
 - Parallel batch partial failure: wait for all parallel Tasks to return, preserve successful Units' artifacts on disk, emit `BOLT_FAILED` with `Succeeded=[names]`, present the same choices scoped to the failed Unit. Retry re-runs only the failed Unit; the batch siblings stay `[x]`.

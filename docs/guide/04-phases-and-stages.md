@@ -84,7 +84,7 @@ Phases execute sequentially. At each phase boundary (except Initialization → I
 **Which stops you always get, and what settings change.**
 
 - Every stage your scope runs, outside Initialization, ends with an approval gate. Your scope decides which stages run; a stage it skips has no gate. In Construction, the walk above decides whether you approve per Unit or per stage. In team mode, the gate rhythm you choose when claiming (`per-stage` or `unit-end`) sets the review points instead. See [Multi-Team Construction](workshop-mode.md).
-- In Construction, choosing **Continue automatically** waives the ordinary completion checkpoints. You still get Plan Approval (unless plan approval is off for the work), an enabled summary confirmation, the verification command choice, skeleton approval, and every failure.
+- In Construction, choosing **Continue automatically** waives the ordinary completion checkpoints. You still get Plan Approval (unless plan approval is off for the work), an enabled summary confirmation, the verification command choice, skeleton approval, and the failures Construction stops on ([Halt-and-ask on failure](#halt-and-ask-on-failure)).
 - The ceremony switches remove only what they name: sensors, learnings, the summary confirmation, plan approval, and collaborators (the support agents a stage brings in). See [Ceremony Switches](13-customization.md#ceremony-switches). Guard Policy changes how hard the guards hold, not which gates you see.
 - A gate that is put to you needs a real message from you to approve it. Nothing in a scope, a per-work setting, or Guard Policy lowers that; only `AIDLC_SKIP_HUMAN_PRESENCE_GUARD=1` does, set machine-wide or recorded with `aidlc config flags --bypass`, and AI-DLC tells you while it is off. Checkpoints you chose to let run automatically are recorded without asking you.
 
@@ -298,7 +298,8 @@ The autonomy offer is **Continue automatically** / **Review each checkpoint**:
 for eligible checkpoint workflows, skeleton-off offers it at Construction entry,
 and skeleton-on offers it after the real skeleton checkpoint. An existing choice
 is not repeated; on-demand grant/revoke requests remain available. Plan Approval,
-enabled summary confirmation, verification command selection, and failures still
+enabled summary confirmation, verification command selection, and the failures
+Construction stops on ([Halt-and-ask on failure](#halt-and-ask-on-failure)) still
 need human attention under either choice. Summary confirmation applies only when
 `directive.ceremony.summary_confirmation === "on"`.
 
@@ -383,7 +384,7 @@ path; serial inline Unit work uses its lifecycle and checkpoint receipts.
 
 ### Halt-and-ask on failure
 
-Failures always stop Construction, even in autonomous mode. The Build-and-Test loop-back's rung 4 also stops for the human; required Plan Approvals, summary confirmations, and verification command selection remain separate human decisions.
+A Code Generation failure always stops Construction, even in autonomous mode. A Build and Test failure stops for you once the fixes AI-DLC tries for it do not make it pass: fixes inside the stage and, when you chose **Continue automatically**, up to three returns to Code Generation in all. A Unit's checkpoint check that does not pass also stops for you. Required Plan Approvals, summary confirmations, and verification command selection remain separate human decisions.
 
 - If a solo Unit's Code Generation fails, Construction halts immediately and offers **retry** (re-run just that Unit), **skip** (mark it `[S]` and continue — dependents will likely also fail), or **abort**.
 - If one Unit in a parallel batch fails while others succeed, the conductor waits for the whole batch to finish, preserves the successful Units' artifacts on disk, and presents the same retry / skip / abort choice for the failed Unit only.
@@ -406,7 +407,7 @@ Failures always stop Construction, even in autonomous mode. The Build-and-Test l
 - The real skeleton is the first complete integrated Unit; its checkpoint runs the check and needs your approval before later Units, which you can give over a check that ran to its end and did not pass unless your team has locked Guard Policy to strict; a legacy first-stage gate is only a stage review.
 - Ordinary completion follows the recorded autonomy policy. `completion_only` stage directives settle existing approvals without repeating bodies, reviewers, or human completion questions.
 - An autonomy answer does not choose swarm or change iteration order. Explicit stage-major/swarm selection supports guided or automatic batch checkpoints.
-- While Plan Approval is on for the work, each Unit's plan is approved; grouping its presentation never removes individual approval receipts. Enabled summary confirmation, verification command selection, and failures still require the human.
+- While Plan Approval is on for the work, each Unit's plan is approved; grouping its presentation never removes individual approval receipts. Enabled summary confirmation, verification command selection, and the failures Construction stops on still require the human.
 - Build and Test reads every Unit's code. When Code Generation has not finished for some Units (a jump ahead skipped it, say), it says which in one line, with its gate or with your approval when you approve before the gate is shown (also when you ask to stop for now): "Code Generation has not finished for units beta and gamma, so their code may be missing from Build and Test." It never stops the approval.
 
 ---
