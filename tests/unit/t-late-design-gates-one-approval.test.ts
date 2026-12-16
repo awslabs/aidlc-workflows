@@ -38,7 +38,8 @@
 //  14. the one question's brief and its line list every listed stage's open findings before the
 //      answer, each labelled by its stage; a fix asked as they approve goes with the stage whose
 //      finding it names (a bare id the first stage carries is its own), a resumed report too; a fix
-//      naming two findings or none is refused before anything is approved; rejecting a later stage's
+//      naming two findings or none goes back to the agent before anything is approved, and its
+//      corrected report records the approval on the same reply; rejecting a later stage's
 //      finding there leaves the question open, the agent told the two ways that answer decides it.
 //
 // SOURCE UNDER TEST (dist/claude/.claude/tools/): aidlc-orchestrate.ts next and
@@ -947,6 +948,15 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     expect(approvedStages(proj)).toEqual(BLOCK);
     expect(coveredBy(proj, "nfr-design")).toBe("functional-design");
   }
+  // A finding they named that no listed stage can take is the agent's to
+  // correct: the tool's words and its next step, never an error they read.
+  // Report reads the flags before any reply, so the step says no approval.
+  const backToTheAgent = (step: Directive, words: string): void => {
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(String(step.message)).toStartWith(words);
+    expect(String(step.message)).toEndWith(" Nothing was approved: run this report again with that flag corrected, or without it.");
+    expect(String(step.message)).not.toContain("to record their approval");
+  };
   // What a stage's approval recorded for each finding, as "<id> <status>".
   const dispositionsOf = (proj: string, stage: string): string[] => {
     const field = auditBlockField(rows(proj, "GATE_APPROVED").find((r) => r.stage === stage)?.block ?? "", "Review Finding Dispositions");
@@ -1098,28 +1108,28 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     expect(dispositionsOf(proj, "functional-design")).toEqual([]);
   });
 
-  test("14b3: an acceptance at the one question that names no listed finding is refused before anything is approved", () => {
+  test("14b3: an acceptance at the one question that names no listed finding goes back to the agent before anything is approved", () => {
     const none = laterStagePoint();
     openFirstGate(none);
     Bun.sleepSync(1100);
     says(none, "Approve, and I'm fine with the retry point.");
     const refused = runReport(none, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve",
       "--accept-finding", "reliability-requirements.md#R-02"]);
-    expect(refused.kind, JSON.stringify(refused)).toBe("error");
-    expect(String(refused.message)).toContain(
+    backToTheAgent(
+      refused,
       "Cannot accept reliability-requirements.md#R-02: it is not a current review finding for this gate. Current open findings: ",
     );
     expect(approvedStages(none)).toEqual([]);
   });
 
-  test("14b4: a later listed stage's finding named in two flags at the one question is refused before anything is approved", () => {
+  test("14b4: a later listed stage's finding named in two flags at the one question goes back to the agent before anything is approved", () => {
     const twice = laterStagePoint();
     openFirstGate(twice);
     Bun.sleepSync(1100);
     says(twice, "Approve; fix the rate limit point, and I'm fine with it too.");
     const refused = runReport(twice, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve",
       "--fix-finding", "security-requirements.md#R-01", "--accept-finding", "security-requirements.md#R-01"]);
-    expect(refused.kind, JSON.stringify(refused)).toBe("error");
+    backToTheAgent(refused, "Finding ");
     expect(String(refused.message)).toContain(
       "cannot appear more than once across --fix-finding, --accept-finding, --reject-finding and --reopen-finding. " +
         "Keep only the intended decision.",
@@ -1127,7 +1137,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     expect(approvedStages(twice)).toEqual([]);
   });
 
-  test("14c: a bare id the first stage carries is its own; a fix that names no listed finding is refused before anything is approved", () => {
+  test("14c: a bare id the first stage carries is its own; a fix that names no listed finding goes back to the agent before anything is approved", () => {
     const proj = seedBuiltProject({ checkpoints: "disabled" }, [["functional-design", "alpha"], ["nfr-requirements", "alpha"]]);
     logReviewReady(proj, "functional-design", "alpha", "An empty cart is not covered");
     logReviewReady(proj, "nfr-requirements", "alpha", "No rate limit is said");
@@ -1146,8 +1156,8 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     says(none, "Approve, and fix the retry point.");
     const refused = runReport(none, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve",
       "--fix-finding", "reliability-requirements.md#R-02"]);
-    expect(refused.kind, JSON.stringify(refused)).toBe("error");
-    expect(String(refused.message)).toContain(
+    backToTheAgent(
+      refused,
       "Cannot ask a fix for reliability-requirements.md#R-02: it is not a current review finding for this gate. Current open findings: ",
     );
     expect(String(refused.message)).toContain("construction/alpha/nfr-requirements/security-requirements.md#R-01.");
@@ -1173,20 +1183,47 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     expect(dispositionsOf(proj, "infrastructure-design")).toEqual(["R-01 Fix requested"]);
   });
 
-  test("14e: a fix that names two Units' findings of a later listed stage is refused before anything is approved", () => {
+  test("14e: a fix that names two Units' findings of a later listed stage goes back to the agent before anything is approved; the corrected report records the approval on the same reply", () => {
     const proj = seedBuiltProject({ checkpoints: "disabled" }, [["nfr-requirements", "alpha"], ["nfr-requirements", "beta"]]);
     logReviewReady(proj, "nfr-requirements", "alpha", "No rate limit is said");
     logReviewReady(proj, "nfr-requirements", "beta", "No retry rule is said");
     openFirstGate(proj);
     Bun.sleepSync(1100);
     says(proj, "Approve, and fix the rate limit point.");
+    const stateBefore = readFileSync(seededStateFile(proj), "utf-8");
+    const rowsBefore = readAuditShardEvents(proj).length;
     const refused = runReport(proj, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve",
       "--fix-finding", "security-requirements.md#R-01"]);
-    expect(refused.kind, JSON.stringify(refused)).toBe("error");
-    expect(String(refused.message)).toContain(
-      "Cannot ask a fix for security-requirements.md#R-01: it names 2 current review findings at this gate: ",
-    );
+    // Refused before anything is approved: no row, the state as it was.
+    expect(readAuditShardEvents(proj).length).toBe(rowsBefore);
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(stateBefore);
+    backToTheAgent(refused, "Cannot ask a fix for security-requirements.md#R-01: it names 2 current review findings at this gate: ");
     expect(String(refused.message)).toContain("Pass the one that is meant.");
+    expect(approvedStages(proj)).toEqual([]);
+    const alpha = relative(proj, join(seededRecordDir(proj), "construction", "alpha", "nfr-requirements",
+      artifactFilename("security-requirements"))).replaceAll("\\", "/");
+    const done = runReport(proj, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve",
+      "--fix-finding", `${alpha}#R-01`]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    expect(approvedStages(proj)).toEqual(BLOCK);
+    expect(dispositionsOf(proj, "nfr-requirements").sort()).toEqual(["R-01 Fix requested", "R-01 Left open"]);
+  });
+
+  test("14e2: a flag no listed stage can take, reported before the person has replied, goes back to the agent with nothing said of an approval; the report again without it finds the question still open", () => {
+    const proj = laterStagePoint();
+    openFirstGate(proj);
+    const rowsBefore = readAuditShardEvents(proj).length;
+    const refused = runReport(proj, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve",
+      "--fix-finding", "reliability-requirements.md#R-02"]);
+    backToTheAgent(
+      refused,
+      "Cannot ask a fix for reliability-requirements.md#R-02: it is not a current review finding for this gate. Current open findings: ",
+    );
+    expect(readAuditShardEvents(proj).length).toBe(rowsBefore);
+    const again = runReport(proj, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve"]);
+    expect(again.kind, JSON.stringify(again)).toBe("print");
+    expect(String(again.message)).toStartWith('The question for "functional-design" is still open.');
+    expect(String(again.message)).toContain("no new human reply has been received for this approval question");
     expect(approvedStages(proj)).toEqual([]);
   });
 

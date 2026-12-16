@@ -1553,6 +1553,16 @@ function gateFindings(reviewed: readonly ReviewedContext[]): GateFinding[] {
   );
 }
 
+// A finding the person named that the command cannot take as passed. The flag
+// is the agent's to correct, so on an approval the state tool hands it back
+// with `approvalStep`, after reading their reply, instead of stopping the work.
+export class NamedFindingRefusal extends Error {
+  get approvalStep(): string {
+    return `${this.message} Nothing was approved: run this report again with that flag corrected, or without it, ` +
+      "to record their approval.";
+  }
+}
+
 // The findings a person names as they decide a gate, each by the flag that
 // names it: a fix asked for, an acceptance, a rejection with their reason, or a
 // reopening of one the reviewer marked fixed, with their reason.
@@ -1599,7 +1609,7 @@ function namedFindingDispositions(
   for (const { selected: { finding } } of picks) {
     const key = dispositionKey(finding);
     if (seen.has(key)) {
-      throw new Error(
+      throw new NamedFindingRefusal(
         `Finding ${finding.artifact}#${finding.id} cannot appear more than once across ${flagList(allowed)}. ` +
           "Keep only the intended decision.",
       );
@@ -1611,18 +1621,20 @@ function namedFindingDispositions(
     const shown = `${finding.artifact}#${finding.id}`;
     if (kind === "reopen") {
       if (!finding.resolvedByReviewer) {
-        throw new Error(
+        // An approval (its flags include a fix) has no revision feedback to leave.
+        const otherWay = allowed.includes("fix") ? "" : " or leave ordinary revision feedback";
+        throw new NamedFindingRefusal(
           `Cannot reopen ${shown}: only a Resolved (reviewer) finding can be reopened. ` +
-            "Choose a resolved reviewer finding or leave ordinary revision feedback.",
+            `Choose a resolved reviewer finding${otherWay}.`,
         );
       }
     } else if (kind === "reject" && finding.resolvedByReviewer) {
-      throw new Error(
+      throw new NamedFindingRefusal(
         `Cannot reject ${shown}: the reviewer marked it fixed. ` +
           `If it is not fixed, pass --reopen-finding '${shown}=<reason>' instead.`,
       );
     } else if (!findingIsOpen(finding)) {
-      throw new Error(`Cannot ${FINDING_FLAGS[kind].verb} ${shown}: current status is ${finding.status}.`);
+      throw new NamedFindingRefusal(`Cannot ${FINDING_FLAGS[kind].verb} ${shown}: current status is ${finding.status}.`);
     }
     const status: DispositionStatus = kind === "fix"
       ? "Fix requested"
@@ -2042,7 +2054,7 @@ function parseFindingDispositionSpec(
     ? /^(?:(.*)#)?(R-[0-9]+)$/.exec(spec.trim())
     : /^(?:(.*)#)?(R-[0-9]+)=(\S[\s\S]*)$/.exec(spec.trim());
   if (!match) {
-    throw new Error(
+    throw new NamedFindingRefusal(
       `Invalid ${FINDING_FLAGS[kind].flag} ${JSON.stringify(spec)}. ` +
         `Expected <review-artifact>#R-NN${bare ? "" : "=<human reason>"}; ` +
         "the artifact may be its file name, or left out when one current finding carries the id.",
@@ -2081,7 +2093,7 @@ function selectGateFinding(
     finding.id === spec.id && selectorNamesArtifact(spec.artifact, finding.artifact)
   );
   if (matches.length > 1) {
-    throw new Error(
+    throw new NamedFindingRefusal(
       `Cannot ${verb} ${asked}: it names ${matches.length} current review findings at this gate: ` +
         `${matches.map(({ finding }) => `${finding.artifact}#${finding.id}`).sort().join(", ")}. ` +
         "Pass the one that is meant.",
@@ -2096,7 +2108,7 @@ function selectGateFinding(
       )
       .map(({ finding }) => `${finding.artifact}#${finding.id}`)
       .sort();
-    throw new Error(
+    throw new NamedFindingRefusal(
       `Cannot ${verb} ${asked}: it is not a current review finding for this gate. ` +
         (available.length > 0
           ? `Current ${listed} findings: ${available.join(", ")}.`

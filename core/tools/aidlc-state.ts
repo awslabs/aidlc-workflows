@@ -34,6 +34,7 @@ import {
   approvalDispositionField,
   findingNeverShown,
   LaterStageFindingRejection,
+  NamedFindingRefusal,
   type NamedFindings,
   rejectedFindingDispositionField,
   REVIEW_FINDING_DISPOSITIONS_FIELD,
@@ -974,7 +975,8 @@ class StateCommandError extends Error {}
 // the original refusal without waiting again on the same unavailable audit.
 class StateAuditUnavailableError extends StateCommandError {}
 
-// A decision refused because the person has not made it, or made another one.
+// A decision refused because the person has not made it, made another one, or
+// made it with a flag beside it that the command cannot take (approvalFindingsField).
 // The message is the agent's next step, not news for the person, so the error
 // JSON marks it and the router hands it to the agent: with the question still
 // open, or, when the person's own choice is on record, to record that choice.
@@ -8459,6 +8461,18 @@ function openQuestionRetry(pd: string, slug: string, why: string, shown?: ShownW
     ", sent while another question was on screen,");
 }
 
+// What the person's approval records for the open findings. A finding they
+// named that it cannot take leaves their approval standing: only the agent's
+// flag is wrong, so it goes back to the agent as their decision to record.
+function approvalFindingsField(...args: Parameters<typeof approvalDispositionField>): string | undefined {
+  try {
+    return approvalDispositionField(...args);
+  } catch (e) {
+    if (e instanceof NamedFindingRefusal) refuseForAgent(e.approvalStep, { personDecided: true });
+    throw e;
+  }
+}
+
 function handleApprove(args: string[]): void {
   if (args.length < 1) {
     error(
@@ -8565,7 +8579,7 @@ function handleApprove(args: string[]): void {
       unit: teamGate.unit,
       personCall: teamPersonCall,
     });
-    const reviewFindingDispositions = approvalDispositionField(
+    const reviewFindingDispositions = approvalFindingsField(
       pd,
       teamGate.stages,
       teamGate.unit,
@@ -8741,7 +8755,7 @@ function handleApprove(args: string[]): void {
     entrypoint: "approve",
     personCall,
   });
-  const reviewFindingDispositions = approvalDispositionField(
+  const reviewFindingDispositions = approvalFindingsField(
     pd,
     stage,
     undefined,

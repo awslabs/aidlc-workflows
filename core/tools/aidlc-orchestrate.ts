@@ -1082,7 +1082,7 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -28398,7 +28398,11 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     try {
       namedByStage = namedFindingsByStage(pd, together, named);
     } catch (e) {
-      emit(stateRefusalDirective(`Could not complete "${slug}"`, `"${slug}"`, errorMessage(e)));
+      // A flag no listed stage can take goes back to the agent to correct,
+      // before the state tool has read any reply.
+      emit(e instanceof NamedFindingRefusal
+        ? printDirective(`${e.message} Nothing was approved: run this report again with that flag corrected, or without it.`)
+        : stateRefusalDirective(`Could not complete "${slug}"`, `"${slug}"`, errorMessage(e)));
       return;
     }
   }

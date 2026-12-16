@@ -8,7 +8,8 @@
 // says the one line that a plain Approve leaves them open and how to decide
 // each, and the approval records dispositions for exactly the findings the
 // brief showed: the person is never recorded deciding a finding the gate did
-// not show, nor accepting one they did not name. A gate with no open findings reads as before, and a per-stage
+// not show, nor accepting one they did not name. A point they name that the gate cannot take goes back to the
+// agent, and its corrected report records their Approve. A gate with no open findings reads as before, and a per-stage
 // team gate is unchanged. An earlier stage whose review did not finish (its
 // reviewer stopped twice) is named in the brief, and the line names that stage.
 //
@@ -457,6 +458,39 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
       expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Fix requested$/),
       expect.stringMatching(/\/nfr-requirements\/[^#]+#R-01 Left open$/),
     ]);
+  });
+
+  test("a fix that names no point of the Unit's gate goes back to the agent, and the corrected report records it", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": [NFR_DESIGN_FINDINGS[0]] });
+    expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
+    const refused = gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", "R-09"]);
+    expect(refused.kind, JSON.stringify(refused)).toBe("print");
+    expect(String(refused.message)).toStartWith("Cannot ask a fix for R-09: it is not a current review finding for this gate.");
+    expect(String(refused.message)).toEndWith(
+      " Nothing was approved: run this report again with that flag corrected, or without it, to record their approval.",
+    );
+    expect(readAuditShardEvents(proj).some((row) =>
+      row.event === "GATE_APPROVED" && auditBlockField(row.block, "Unit") === "alpha"
+    )).toBe(false);
+    const nfrDesign = recordedArtifact(proj, "nfr-design");
+    expect(gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", `${nfrDesign}#R-01`]).kind)
+      .toBe("done");
+    expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Fix requested$/)]);
+  });
+
+  // When the agent, handed the refusal, runs next instead of reporting again,
+  // the Unit's gate comes back to be shown.
+  test("after a refused approval at the Unit's gate, a next in its place shows the gate again, and the corrected report still records it", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": [NFR_DESIGN_FINDINGS[0]] });
+    expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
+    gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", "R-09"]);
+    expect(runNext(proj)).toMatchObject({ kind: "run-stage", stage: "code-generation", unit: "alpha", gate: true, gate_only: true });
+    const nfrDesign = recordedArtifact(proj, "nfr-design");
+    expect(gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", `${nfrDesign}#R-01`]).kind)
+      .toBe("done");
+    expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Fix requested$/)]);
   });
 
   test("a Request Changes that rejects an earlier stage's finding records it rejected", () => {
