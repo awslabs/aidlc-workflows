@@ -538,6 +538,16 @@ describe("t352 a folder set up as new gains code", () => {
     expect(greenfieldWorkspaceGainedCode(proj, state(proj))).toBeNull();
   });
 
+  test("a type the approved plan set keeps the question off, as the person's own does", () => {
+    const proj = project();
+    expect(create(proj, "classic").status).toBe(0);
+    edit(proj, (s) => s.replace("- **Project Type Source**: workspace scan", "- **Project Type Source**: the plan you approved"));
+    expect(field(state(proj), "Project Type Source")).toBe("the plan you approved");
+    addRepo(proj);
+    expect(next(proj).ask_type).not.toBe("project-type");
+    expect(greenfieldWorkspaceGainedCode(proj, state(proj))).toBeNull();
+  });
+
   test("no question over an open gate or once Construction has started", () => {
     const proj = project();
     expect(create(proj, "classic").status).toBe(0);

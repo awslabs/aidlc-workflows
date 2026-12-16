@@ -24,7 +24,7 @@ sidecar's final line ending.
 
 | Section | Purpose |
 |---------|---------|
-| **Project Information** | Project description, type (greenfield/brownfield) and who set it (`Project Type Source`: `workspace scan` or `you`), scope, start date, active agent |
+| **Project Information** | Project description, type (greenfield/brownfield) and who set it (`Project Type Source`: `workspace scan`, `you`, or `the plan you approved` when the composed plan you approved chose it), scope, start date, active agent |
 | **Scope Configuration** | Stages to execute, stages to skip (with reasons), depth level, test strategy, `Review Override`, and the per-intent settings: `Guard Policy`, `Guards Off` (fences lowered for this piece of work), `Guards On` (fences forced on above the policy word), `Sensors`, `Learnings`, `Summary Confirmation`, `Plan Approval`, `Collaborators`. The fence lines appear only when used and never include human presence, which has no per-work switch. |
 | **Workspace State** | Project root, detected languages, frameworks, build system |
 | **Execution Plan Summary** | Total stages, completed count, in-progress stage |

@@ -150,6 +150,7 @@ import {
   type StageFrontmatter,
   validateStageFrontmatter,
 } from "./aidlc-stage-schema.ts";
+import { requestTypedProjectType } from "./aidlc-question-store.ts";
 
 // --- Types ---
 
@@ -3900,7 +3901,7 @@ export function computeArs(
 // `validate-grid` keeps the plan its last routed run passed, the one the gate
 // shows, with the project type that run was given. Creation of that plan takes
 // its stage changes, and its type when the composer planned for another type
-// than that scan's (the person's word, never a scan the folder has outgrown),
+// than that scan's (the plan's type, never a scan the folder has outgrown),
 // writes the scores on WORKFLOW_STARTED, then removes the record. The plan
 // also keeps the depth, settings and Guard Policy the gate showed beside its
 // stages, so the creation that approves it runs at them. The plan the gate
@@ -4122,10 +4123,11 @@ function shownAndUnseen(
  *  stage changes creation of the approved plan carries, whatever list was
  *  typed for it, and the project type it was validated for when that is not
  *  the type the scan found as the dispatch opened the record: the composer
- *  plans on the scan's type unless the person said otherwise, so only their
- *  word is carried. The depth, settings and Guard Policy the gate showed ride
- *  with it. Null when the record belongs to other work, keeps no plan (one an
- *  older version wrote), or the plan they saw runs on another scope. */
+ *  plans on the scan's type unless it read the request otherwise, so only a
+ *  type it chose over the scan is carried, and creation records it as the
+ *  plan's (projectTypeIsPlans). The depth, settings and Guard Policy the gate
+ *  showed ride with it. Null when the record belongs to other work, keeps no
+ *  plan (one an older version wrote), or the plan they saw runs on another scope. */
 export function approvedComposerPlan(
   projectDir: string,
   requests: readonly string[],
@@ -4147,6 +4149,34 @@ export function approvedComposerPlan(
   };
 }
 export type ApprovedComposerPlan = Omit<KeptComposerPlan, "scope" | "at">;
+
+/** Whether `typed`, the project type a creation for `requests` on `scope` is
+ *  given, is the approved plan's own rather than the person's word: the plan
+ *  they saw carries it over the scan's type (approvedComposerPlan), the
+ *  creation makes that plan's stage changes, and no type was typed with the
+ *  request (requestTypedProjectType). The engine puts the plan's type on the
+ *  creation command itself, and an agent may repeat it on the approval, so the
+ *  flag alone never says it was theirs. */
+export function projectTypeIsPlans(
+  projectDir: string,
+  requests: readonly string[],
+  scope: string,
+  typed: string | undefined,
+  changes: PlanChanges | undefined,
+  seen: (at: string) => boolean,
+): boolean {
+  if (typed === undefined) return false;
+  const plan = approvedComposerPlan(projectDir, requests, scope, seen);
+  if (plan?.projectType === undefined || plan.projectType !== typed.toLowerCase()) return false;
+  if (!sameStageChanges(plan.changes, changes ?? { skip: [], add: [] })) return false;
+  return !requests.some((id) => requestTypedProjectType(projectDir, id));
+}
+
+export function sameStageChanges(a: PlanChanges, b: PlanChanges): boolean {
+  const same = (x: readonly string[], y: readonly string[]): boolean =>
+    new Set(x).size === new Set(y).size && x.every((slug) => y.includes(slug));
+  return same(a.skip, b.skip) && same(a.add, b.add);
+}
 
 /** The WORKFLOW_STARTED fields for a plan being created for `requests` (its
  *  request id and the one it was composed from): the composer's scores when
