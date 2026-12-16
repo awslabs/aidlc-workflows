@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry } from "./aidlc-audit.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
-import { jumpDirection } from "./aidlc-record-core.ts";
+import { jumpDirection, REVERSE_ENGINEERING_REDO_LEAD } from "./aidlc-record-core.ts";
 import { beforePerUnitBlock, withStageProgressRow } from "./aidlc-graph.ts";
 import { JUMP_LINE_TO_CALLER_ENV } from "./aidlc-locks.ts";
 import { keptSinceFinished } from "./aidlc-message-store.ts";
@@ -272,9 +272,10 @@ export function backwardJumpNotice(
 // here, where it starts, so a skip asked for before it never hears it. It is
 // said before the person next replies, which is at that stage's gate while it
 // still waits on their approval, so it reads true before the documenting, at
-// the gate, and after a revise.
+// the gate, and after a revise. A skip of the stage leaves it out of the lines
+// that come back (handleReport).
 export function reverseEngineeringRedoNotice(from: { slug: string; name: string; plugin?: string }): string {
-  return `Once you approve the code's documentation, we're back at ${stageLabel(from, from.slug) ?? "where we were"}.`;
+  return `${REVERSE_ENGINEERING_REDO_LEAD}${stageLabel(from, from.slug) ?? "where we were"}.`;
 }
 
 if (import.meta.main) {

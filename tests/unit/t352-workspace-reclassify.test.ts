@@ -70,6 +70,7 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { HOOK_PRE_DISPATCH_ENV } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { pendingPersonLinesPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import {
   declaredProjectType,
   greenfieldWorkspaceGainedCode,
@@ -1606,6 +1607,82 @@ describe("t352 the lines the person must hear ride the next step the agent speak
     expect(heard(go)).not.toContain("approve the code's documentation");
   });
 
+  // With a short org.md Reverse Engineering's step comes in one message and
+  // carries the reply's line. The agent leaves that step for the skip asked
+  // with the yes; the skip's report gives the line back to the next step it
+  // speaks from.
+  test("said to be existing code but skipped, on a step that fits one message: the next stage says the project type once", () => {
+    const proj = project();
+    expect(run(UTIL, proj, ["intent-create", "--scope", "classic", "--arguments", "show the asset description on hover"], chat).status).toBe(0);
+    writeFileSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
+    addRepo(proj);
+    expect(run(UTIL, proj, ["reclassify", "--project-type", "brownfield"], chat).status).toBe(0);
+    mkdirSync(hooksHealthDir(proj), { recursive: true });
+    writeFileSync(join(hooksHealthDir(proj), "record-human-turn.last"), new Date().toISOString());
+    const first = spawnTool(ORCH, proj, ["next"], chat);
+    expect(first.status, said(first)).toBe(0);
+    const left = JSON.parse(first.stdout.trim()) as Record<string, unknown>;
+    expect(left.kind, first.stdout.slice(0, 400)).toBe("run-stage");
+    expect(heard(left)).toContain("Project type is now existing code, as you said");
+    const step = nextIn(proj, ["--skip", "reverse-engineering"]);
+    expect(heard(step)).not.toContain("Project type is now");
+    const skip = run(ORCH, proj, ["report", "--stage", "reverse-engineering", "--result", "skipped", "--reason", "the person asked to skip it"], chat);
+    expect(skip.status, said(skip)).toBe(0);
+    const go = nextIn(proj);
+    expect(go.stage).toBe("practices-discovery");
+    expect(heard(go)).toStartWith("Project type is now existing code, as you said");
+    expect(heard(go)).not.toContain("approve the code's documentation");
+    expect(heard(nextIn(proj))).not.toContain("Project type is now");
+  });
+
+  // The next stage or question step the agent speaks from ends the wait of a
+  // line an earlier step carried: after Practices Discovery's step said the
+  // reply's line, that step asked for again leaves no handed line in the
+  // record, and a skip reported after it brings nothing back.
+  test("after a later step the agent speaks from, a skip brings back no line an earlier step said", () => {
+    const proj = project();
+    expect(run(UTIL, proj, ["intent-create", "--scope", "classic", "--arguments", "show the asset description on hover"], chat).status).toBe(0);
+    writeFileSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
+    addRepo(proj);
+    expect(run(UTIL, proj, ["reclassify", "--project-type", "brownfield"], chat).status).toBe(0);
+    mkdirSync(hooksHealthDir(proj), { recursive: true });
+    writeFileSync(join(hooksHealthDir(proj), "record-human-turn.last"), new Date().toISOString());
+    expect(spawnTool(ORCH, proj, ["next"], chat).status).toBe(0);
+    nextIn(proj, ["--skip", "reverse-engineering"]);
+    expect(run(ORCH, proj, ["report", "--stage", "reverse-engineering", "--result", "skipped", "--reason", "the person asked to skip it"], chat).status).toBe(0);
+    expect(heard(nextIn(proj))).toStartWith("Project type is now existing code, as you said");
+    expect(heard(nextIn(proj))).not.toContain("Project type is now");
+    const record = pendingPersonLinesPath(proj, SESSION);
+    const kept = existsSync(record)
+      ? (JSON.parse(readFileSync(record, "utf-8")) as { lines: Array<{ handed?: true; reply?: true }> }).lines
+      : [];
+    expect(kept.filter((entry) => entry.handed === true && entry.reply !== true)).toEqual([]);
+    nextIn(proj, ["--skip", "practices-discovery"]);
+    expect(run(ORCH, proj, ["report", "--stage", "practices-discovery", "--result", "skipped", "--reason", "the person asked to skip it"], chat).status).toBe(0);
+    expect(heard(nextIn(proj))).not.toContain("Project type is now");
+  });
+
+  // Where Kiro CLI's prompt hook ran `next` first and its step took the redo's
+  // line with the reply's, the skip's report gives back only the reply's line:
+  // the redo's is about the stage they skipped.
+  test("the redo made in a prompt hook's next, then skipped: the next stage says the project type, not the redo", () => {
+    const proj = project();
+    expect(run(UTIL, proj, ["intent-create", "--scope", "classic", "--arguments", "show the asset description on hover"], chat).status).toBe(0);
+    writeFileSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
+    addRepo(proj);
+    expect(run(UTIL, proj, ["reclassify", "--project-type", "brownfield"], chat).status).toBe(0);
+    const ahead = spawnTool(ORCH, proj, ["next", "--resume"], { ...chat, [HOOK_PRE_DISPATCH_ENV]: "1" });
+    expect(ahead.status, said(ahead)).toBe(0);
+    expect(field(state(proj), "Current Stage")).toBe("reverse-engineering");
+    nextIn(proj, ["--skip", "reverse-engineering"]);
+    const skip = run(ORCH, proj, ["report", "--stage", "reverse-engineering", "--result", "skipped", "--reason", "the person asked to skip it"], chat);
+    expect(skip.status, said(skip)).toBe(0);
+    const go = nextIn(proj);
+    expect(go.stage).toBe("practices-discovery");
+    expect(heard(go)).toStartWith("Project type is now existing code, as you said");
+    expect(heard(go)).not.toContain("approve the code's documentation");
+  });
+
   // Live runs on Claude Code and Kiro left the protocol's pick-up line unsaid:
   // the engine says where the work picks up, with the first step, once.
   test("picking the work back up says where it picks up, once in this chat", () => {
@@ -1616,6 +1693,24 @@ describe("t352 the lines the person must hear ride the next step the agent speak
       /^Picking up where we left off, at [A-Z][^.]*\. If you'd rather redo it, go back to another stage, or start fresh, just say so\./,
     );
     expect(heard(nextIn(proj, ["--resume"]))).not.toContain("Picking up where we left off");
+  });
+
+  // The work picks up at a stage that does not apply, and the agent reports it
+  // skipped in the same turn. Where the work picked up is about that stage, so
+  // the skip's report does not give that line back to the next stage's step.
+  test("picked up at a stage that does not apply, then skipped: the next stage does not say where the work picked up", () => {
+    const proj = project();
+    expect(run(UTIL, proj, ["intent-create", "--scope", "classic", "--arguments", "show the asset description on hover"], chat).status).toBe(0);
+    const ahead = spawnTool(ORCH, proj, ["next", "--resume"], { ...chat, [HOOK_PRE_DISPATCH_ENV]: "1" });
+    expect(ahead.status, said(ahead)).toBe(0);
+    const first = nextIn(proj);
+    const stage = String(first.stage);
+    expect(heard(first)).toStartWith("Picking up where we left off, at ");
+    const skip = run(ORCH, proj, ["report", "--stage", stage, "--result", "skipped", "--reason", "it does not apply to this work"], chat);
+    expect(skip.status, said(skip)).toBe(0);
+    const go = nextIn(proj);
+    expect(go.stage).not.toBe(stage);
+    expect(heard(go)).not.toContain("Picking up where we left off");
   });
 
   test("a newer prompt from the person drops a line still waiting", () => {
