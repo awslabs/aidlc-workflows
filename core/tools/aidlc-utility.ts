@@ -38,6 +38,7 @@ import {
   extname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   sep,
@@ -150,6 +151,7 @@ import {
   cursorTrustedShell,
 } from "./aidlc-command.ts";
 import {
+  assertRegularFile,
   capInlineContextPaths,
   markdownFilesUnder,
   readBoundedRegularFile,
@@ -459,6 +461,7 @@ import {
   mintIntentRecord,
   selectIntentForSession,
   resolveWorkflowSelection,
+  selectedRecordIsFinished,
   intentUuidForSelection,
   readStateFile,
   keepActiveDirectiveOverSettingWrite,
@@ -3708,13 +3711,9 @@ function defaultGlobalExcludesId(env: NodeJS.ProcessEnv): string {
 function kiroIdeFrameworkReads(projectDir: string, harness: string): string[] {
   const root = join(projectDir, harness);
   const reads = new Set<string>();
-  // Doctor only needs paths: a stat-only preflight admits regular files (a
-  // symlink counts when its target is one) and never reads a checkout's bytes.
-  const regularFileOnly = (path: string): void => {
-    if (!statSync(path).isFile()) throw new Error("not a regular file");
-  };
+  // Doctor only needs paths: a stat-only preflight never reads a checkout's bytes.
   const markdownUnder = (rel: string): string[] =>
-    markdownFilesUnder(join(root, rel), join(harness, rel), [], regularFileOnly).map((file) => file.rel);
+    markdownFilesUnder(join(root, rel), join(harness, rel), [], assertRegularFile).map((file) => file.rel);
   for (const path of markdownUnder("aidlc-common/protocols")) {
     if (/\/stage-protocol(-[a-z0-9-]+)?\.md$/.test(path)) reads.add(path);
   }
@@ -3763,7 +3762,7 @@ function kiroIdeFrameworkReads(projectDir: string, harness: string): string[] {
       } as unknown as GraphStage;
       // Minimal prunes before the cap, so it can reach a file Standard cuts off.
       for (const depth of [null, "minimal"]) {
-        const roster = shippedInlineContextEntries(stage, root, harness, [], depth, regularFileOnly).map((entry) => entry.rel);
+        const roster = shippedInlineContextEntries(stage, root, harness, [], depth, assertRegularFile).map((entry) => entry.rel);
         for (const path of capInlineContextPaths(roster).paths) reads.add(path);
       }
     }
@@ -7630,12 +7629,12 @@ export async function collectDoctorReport(
   // Manifest ids are bare ("required-sections"); a rule's pairing value is
   // aidlc-prefixed — strip "aidlc-" before matching (milestone-7b-frozen join).
   //
-  // Emits GUARDRAIL_LOADED once per doctor run — but ONLY when an audit trail
-  // already exists (cold-safe, see auditExists below); appendAuditEntry
+  // Emits GUARDRAIL_LOADED once per doctor run, but ONLY under the receipt
+  // gate (cold-safe, see writesReceipts below); appendAuditEntry
   // self-creates the audit shard/dir, so an unconditional emit on a pristine
   // project would create a record as a side effect, making --doctor NOT
   // read-only. Doctor runs on a fresh checkout before any workflow is created, so
-  // it must create nothing. On a project with a created intent the emit goes
+  // it must create nothing. Under the gate the emit goes
   // through appendDoctorReceipt (a busy lock skips it; a real write failure
   // still propagates).
   let pairedRuleCount: number | null = null;
@@ -7776,13 +7775,17 @@ export async function collectDoctorReport(
   results.push(...extraChecks);
   const reportResults = collapseLegacyPolicyChecks(results);
 
-  // Cold-safe gate: only emit audit when an audit trail already exists. On a
-  // pristine project (no audit shard / flat audit.md) doctor prints its health
-  // report and creates NOTHING — it stays a pure read-only diagnostic. On an
-  // initialized project both GUARDRAIL_LOADED and HEALTH_CHECKED emit as before.
-  const auditExists = auditShards(projectDir).length > 0;
+  // The receipt gate. Cold-safe: only emit audit when an audit trail already
+  // exists, so on a pristine project (no audit shard) doctor prints its health
+  // report and creates nothing. And finished work's record stays as the work
+  // left it: on Completed or Archived work with no stage run of its own open,
+  // the test every hook that writes into the record reads, doctor still reports
+  // and writes neither row. doctorSelection is the same resolution the append
+  // makes, so the test reads the record the rows would land in.
+  const writesReceipts =
+    auditShards(projectDir).length > 0 && !selectedRecordIsFinished(projectDir, doctorSelection);
 
-  if (auditExists && pairedRuleCount !== null) {
+  if (writesReceipts && pairedRuleCount !== null) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("GUARDRAIL_LOADED", {
       Scope: "all",
       Path: `${harnessDir()}/${rulesSubdir()}/`,
@@ -7803,10 +7806,8 @@ export async function collectDoctorReport(
     }
   }
 
-  // Audit only if audit.md already existed when doctor started (cold-safe —
-  // see auditExists above). A pristine project gets the stdout report and no
-  // file side effects; an initialized project records HEALTH_CHECKED as before.
-  if (auditExists) {
+  // HEALTH_CHECKED under the same receipt gate (writesReceipts above).
+  if (writesReceipts) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("HEALTH_CHECKED", {
       Request: `/aidlc --doctor`,
       Details: `${passed} passed, ${failed} failed`,
@@ -13789,9 +13790,10 @@ function handleCodekbPublish(
 // INVALID with the parse error. Needs no store, so a first scan can check its
 // candidate before publication.
 //
-// Always exits 0 with the verdict in the output (read-only query - mirrors
-// codekb-path; refusals are for lifecycle verbs). No mkdir, no state write,
-// no audit. The one write: the compared repo's own `scope-draft-<repo>.md` in
+// Exits 0 with the verdict in the output (read-only query - mirrors
+// codekb-path), except a usage error, which is refused like any other with
+// exit 1. No mkdir and no state write; a verdict records no audit row. The one
+// write: the compared repo's own `scope-draft-<repo>.md` in
 // the active record's `inception/reverse-engineering/` is the stage's
 // temporary input, written only for this compare, so the compare removes it
 // whatever the verdict (no shell delete). `record` is the record the handler
@@ -13834,6 +13836,29 @@ function scannedThisAttempt(projectDir: string, repo: string): boolean {
   }
 }
 
+// The file --check or --compare names, read whole. A folder is refused here:
+// reading one fails with the runtime's own words, which name neither the flag
+// nor the path. A path with no root starts at the project folder, which need
+// not be the folder the command runs in, so a missing file names that folder,
+// last: the audit row swaps it for <project-dir> only before a separator, a
+// space or the end of the text (redactProjectDirPrefix).
+function scopeDiffFile(projectDir: string, flag: "check" | "compare", value: string): { path: string; text: string } {
+  const given = value !== "true" ? value : "";
+  if (!given) die(`codekb-scope-diff --${flag}: no file was given. Put the path of the file to ${flag} right after --${flag}.`);
+  const path = resolve(projectDir, given);
+  if (!existsSync(path)) {
+    const from = parse(given).root === ""
+      ? ". The path you gave was looked up starting from the project folder, so write it from that folder " +
+        `or give the full path. The project folder is ${resolve(projectDir)}`
+      : "";
+    die(`codekb-scope-diff --${flag}: file not found: ${path}${from}`);
+  }
+  if (statSync(path).isDirectory()) {
+    die(`codekb-scope-diff --${flag}: ${path} is a folder, not a file. Give the path of the file to ${flag}.`);
+  }
+  return { path, text: readFileSync(path, "utf-8") };
+}
+
 function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>): void {
   const asJson = flags.json === "true";
   const selection = resolveWorkflowSelection(projectDir);
@@ -13871,11 +13896,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   // timestamp written for it: does its scope block parse, and does its
   // fingerprint match the source now.
   if (flags.check !== undefined) {
-    const checkPath = flags.check;
-    if (!checkPath || checkPath === "true" || !existsSync(checkPath)) {
-      die(`codekb-scope-diff --check: file not found: ${checkPath && checkPath !== "true" ? checkPath : "(missing path)"}`);
-    }
-    const checked = parseReScope(readFileSync(checkPath, "utf-8"));
+    const checked = parseReScope(scopeDiffFile(projectDir, "check", flags.check).text);
     if (!checked.ok) {
       emit(
         { verdict: "INVALID", reason: checked.reason, detail: checked.detail },
@@ -13915,13 +13936,10 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   let removed: { draft_removed?: true } = {};
   let removedLine = "";
   if (flags.compare !== undefined) {
-    const incomingPath = flags.compare;
-    if (!incomingPath || !existsSync(incomingPath)) {
-      die(`codekb-scope-diff --compare: file not found: ${incomingPath || "(missing path)"}`);
-    }
-    incomingText = readFileSync(incomingPath, "utf-8");
+    const incomingFile = scopeDiffFile(projectDir, "compare", flags.compare);
+    incomingText = incomingFile.text;
     const record = selection.intent === null ? null : recordDir(projectDir, selection.intent, space);
-    const draft = comparedScopeDraft(record, incomingPath, repo);
+    const draft = comparedScopeDraft(record, incomingFile.path, repo);
     if (draft !== null) {
       removeRecordFileNoFollow(draft.record, draft.rel);
       removed = { draft_removed: true };

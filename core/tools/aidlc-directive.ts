@@ -53,8 +53,9 @@ import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE }
 // Skeleton` practices prose (no parser turns free English into a stance). The
 // engine cannot decide it without smuggling an LLM into routing, so it DEFERS:
 // it emits `gate: "unresolved"` for that one stage (and for team work whose own
-// answer is still to be read, on the stage the work is on), the conductor classifies
-// the prose and feeds the stance back via `aidlc-orchestrate report
+// answer is still to be read, on the stage the work is on), the conductor settles
+// it (the person's own word for this work, else the prose) and feeds the stance
+// back via `aidlc-orchestrate report
 // --skeleton-stance`, and the NEXT `next` emits the now-determined boolean gate.
 // The engine still owns the transition — only a typed stance ever crosses back
 // in. Every OTHER run-stage carries a boolean gate; the sentinel is exclusively
@@ -1561,10 +1562,15 @@ export function planOfferQuestionNote(invocation: string): string {
     "they pick or name.";
 }
 
+// The person's own word for this work comes before the team's memory text: the
+// reading step here and the share's own step (shareMain) both say it with this.
+export const PERSONS_STANCE_FIRST = "when the person has said whether this work builds a thin end-to-end slice " +
+  "first, that is the stance: on if they want one, off if they do not. Otherwise";
+
 export function unresolvedGateNote(invocation: string): string {
-  return 'Do no work on this stage yet: read the "## Walking Skeleton" section of the memory text (project.md over ' +
-    "team.md over org.md) and settle what the team says it does: on if the team always runs a walking skeleton, off " +
-    "if it says it does not run one, scope-dependent if it says neither. Run " +
+  return `Do no work on this stage yet: ${PERSONS_STANCE_FIRST} read the "## Walking Skeleton" section of the memory ` +
+    "text (project.md over team.md over org.md) and settle what the team says it does: on if the team always runs a " +
+    "walking skeleton, off if it says it does not run one, scope-dependent if it says neither. Run " +
     `\`${invocation} report --skeleton-stance <on|off|scope-dependent>\` with that stance, then run \`${invocation} next\` ` +
     "and follow the step it returns.";
 }
@@ -1680,11 +1686,13 @@ export function reviewRequestNote(
 // protocol (after a compaction) otherwise guesses at the tool. A Unit's step
 // after its last pass is its route's (the next Unit, its checkpoint, a team's
 // Unit gate), so it is `next`, after the Unit's completion when it is still open.
+// The re-check of the agent's own fixes, when the logger names it, comes first:
+// the one exception before the rest of the step.
 export type ReviewVerdictStep =
   | { kind: "person-wrote"; next: string }
   | { kind: "next-pass"; request: string }
   | { kind: "unit"; next: string; complete?: string }
-  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string }
+  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string; recheck?: string }
   | {
     kind: "reply-stands";
     stage: string;
@@ -1695,6 +1703,11 @@ export type ReviewVerdictStep =
     brief: string;
   };
 const NO_FURTHER_PASS = "No further review pass follows: run stage-completion verification, then ";
+const noFurtherPassBut = (recheck: string | undefined): string => recheck === undefined ? NO_FURTHER_PASS :
+  "No further review pass follows, with one exception to take first: if an open point is yours to fix " +
+    '(stage-protocol-reviewer.md, "Your own points before the gate"), fix only those and request one re-check of ' +
+    `your fixes with \`${recheck}\`, then follow its verdict's step instead. Otherwise run stage-completion ` +
+    "verification, then ";
 export function reviewVerdictNote(step: ReviewVerdictStep): string {
   switch (step.kind) {
     case "person-wrote":
@@ -1708,12 +1721,12 @@ export function reviewVerdictNote(step: ReviewVerdictStep): string {
       return `No further review pass follows: ${step.complete === undefined ? "" : `record this Unit's completion with \`${step.complete}\`, then `}` +
         `run \`${step.next}\` and follow the step it returns, in this turn.`;
     case "learnings":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
         "(stage-protocol-learnings.md): when it has a question for the person, ask it and end the turn there. After " +
         `their answer, or now when it has none, run \`${step.report}\`, then \`${step.brief}\`, printing its output ` +
         "as the review brief, and ask the approval question.";
     case "gate":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}run ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}run ` +
         `\`${step.report}\`, then \`${step.brief}\`, printing its output as the review brief, and ask the approval ` +
         "question in this turn.";
     case "reply-stands":
@@ -2013,8 +2026,17 @@ function askChoices(d: Record<string, unknown>, invocation: string, logInvocatio
         label: selector,
         command: rows("select_commands").find((row) => row.selector === selector)?.command as string | undefined,
       }));
+    // Not picking the Unit up is a choice of its own: the person's park leaves it
+    // paused with the work saved, and the question comes back when they return.
     case "unit-paused":
-      return [{ label: "Resume", detail: "Pick up from where it paused", command: command("resume_command") }];
+      return [
+        { label: "Resume", detail: "Pick up from where it paused", command: command("resume_command") },
+        {
+          label: "Stop here for now",
+          detail: "We stop here with everything saved; it stays paused until you pick it up",
+          command: `${invocation} park --person-asked`,
+        },
+      ];
     case "project-type":
       return [
         { label: "Yes, it is existing code to work on", command: command("existing_code_command") },

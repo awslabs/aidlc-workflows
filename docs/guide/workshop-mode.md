@@ -104,7 +104,11 @@ a protected main, before any team starts.
 
 When the scope records `skeleton: on`, the first DAG Unit is the walking
 skeleton. It runs on unscoped main before claims open and needs no merge-back
-gate; claims open once its Unit Progress row on the pushed main is complete.
+gate. Claims open once you have approved it. Where the work has code repos of
+its own, that is when you share the plan, or at your approval when that comes
+later. Where it has none and its code is in the workspace's own repository, it
+is once that code is in the branch the work merges into; the share sends it
+there with the plan.
 With `skeleton: off`, or `Skeleton Stance: off` recorded in the work's state,
 dependency-ready Units open immediately. When the team's practices answer
 whether to build a thin end-to-end slice first, that answer is read at the
@@ -409,8 +413,9 @@ with git object plumbing, not by merging or creating a worktree:
 - `UNIT_COMPLETED` receipts for active stages;
 - team gate approvals at the claim rhythm;
 - each required review's `READY` verdict, or the team's approval of the stage
-  after a review that stayed `NOT-READY`, accepting its open findings (an
-  approval that asked for a finding to be fixed waits for the next review). The
+  after a review that stayed `NOT-READY`, with its open points left open,
+  accepted or set aside as not applying (an approval that asked for a point to
+  be fixed, or said a fixed one is not, waits for the next review). The
   evidence's `reviewers_ready` holds only stages approved with nothing open;
   `reviewers_approved_over_concerns` names every stage approved with a finding
   open, under either verdict, with each finding's id, severity and what the
@@ -640,6 +645,17 @@ its own, or the workspace's own repository), choosing **Several teams or people*
 `Home Location`, and whoever takes a Unit builds it as a piece of work of its own.
 Each of them needs to reach the lead's project's repository with their own login.
 
+Each repo's Units start from, and are merged back into, one branch: the one your
+team named for that repo (its line in team.md), else the repo's default branch.
+The share question names them ("Work on the Units starts from the main branch in
+checkout and the develop branch in billing, and is merged back into the same
+branch; tell me if one of them should be a different branch."); name another and
+AI-DLC writes it in your team.md. Everyone who takes a Unit starts from that
+branch, whatever their own clone's default is, and a Unit counts as merged once
+it is in that branch. When code you have in a repo has not reached that branch
+yet (commits not pushed or merged, or changes not committed), the share question
+says so, and your board says it while a Unit there is left to take.
+
 Before Build and Test at the lead's project, when this checkout does not have
 every merged Unit yet (on the workspace's own repository, your main is behind
 its remote by their merges), AI-DLC asks once: "Every Unit is merged, and your
@@ -771,8 +787,8 @@ notes stay theirs. A file the lead changed after its stage was approved goes as
 the lead changed it, and the take says so ("from what the lead approved, with
 the requirements as the lead changed them since"): its stage gets no approval
 time in `approved-inputs.md`, and at that share the lead hears that anyone
-already building keeps the version they have until the lead redoes that stage,
-which then sends it to them. The take also says who last changed the plan and
+already building keeps the version they have until the lead tells AI-DLC to send
+it to them. The take also says who last changed the plan and
 when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
 where ana is the lead), and names any check the plan has off that you normally
 have on, such as plan approval, and that you can turn it back on
@@ -899,7 +915,8 @@ newer main after a turn-down), the push asks whether to replace it, keeping its
 pull request (`unit push --replace`, only over what this computer last pushed
 there, never over a commit someone else added), or to push a new branch. Where
 your take could not be written because that repository takes no push from you,
-and your clone of it has your fork as its one other remote, the step after the
+and your clone of it has your fork as its one other remote (not set to push
+to the plan's repository), the step after the
 take offers once to push a branch for the Unit to your fork early, with one
 empty commit on it, for a pull request you open yourself (`unit push
 --to-fork`); a replace of that branch later is known on this computer only. A
@@ -980,7 +997,14 @@ gone quiet is plain to see.
 
 A Unit the lead's project builds itself reads where its Unit Progress has it:
 done once it is through its gate, the stage it is at, waiting for your
-approval while its gate is open, or not started yet. A look at the board on its
+approval while its gate is open, or not started yet. The shared plan shows it
+done from the moment you share the plan, or from your approval when that comes
+later (where it wrote code in the workspace's own repository, once that code is
+in the branch the work merges into), and the Units waiting on it open for the
+teams then. If the plan's
+repository cannot be reached or refuses the change, or after a run of one stage
+on its own, its row says so as a team's merge does ("not recorded yet: ...")
+and the Units waiting on it read "waiting for refunds". A look at the board on its
 own (`/aidlc team-board`) records nothing: a Unit whose repos it sees merged reads
 "not recorded yet", and the next step at the lead's project records it and opens
 the Units waiting on it; with no Unit of its own to build, that step starts
@@ -1216,6 +1240,10 @@ already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
 words.
+
+The lead can also change a shared input themselves, with no team proposing it:
+at their project they say the change, or edit their copy and ask AI-DLC to send
+it, and it reaches each team building with it as an approved change does, once.
 
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can

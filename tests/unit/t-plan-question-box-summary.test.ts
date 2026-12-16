@@ -27,7 +27,12 @@
 //     own words, the question the agent asked and its id; Approve builds and
 //     is not asked again, Request Changes and "I'll edit the files" go as on
 //     main; the one miss (the plan's Summary saved while the box is open) still
-//     records the pick.
+//     records the pick;
+//   - a request to turn plan approval off refused before the plan was shown:
+//     the box ends with the one line that says why, the step's note leaves it
+//     out, the answer records the question as the agent asked it, and once the
+//     person has spoken the box is as before; a question that already says it,
+//     or that leaves no room for the plan's lines, gets it once.
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -82,7 +87,8 @@ interface Directive {
   kind: string;
   ask_type?: string;
   question?: string;
-  plan_approval?: { status?: string; editing?: boolean };
+  plan_approval?: { status?: string; editing?: boolean; note?: string };
+  numbered_prose_question?: string;
 }
 
 interface Box {
@@ -766,5 +772,100 @@ describe("an isolated Code Generation run in a project with no work", () => {
     const replied = audit.split(/\n(?=## )/).filter((block) => block.includes("**Event**: QUESTION_REPLIED\n"));
     expect(field(replied.at(-1) ?? "", "Question")).toBe(question);
     expect(audit).toContain("**Event**: PLAN_APPROVAL_RECORDED");
+  });
+});
+
+// The person asked to turn plan approval off before the plan was shown, and
+// plan approval stays on for this plan: on Claude Code the box the engine fills
+// says why, once, and the step's note leaves it out, so the agent does not
+// say it as well.
+describe("a request to turn plan approval off refused before the plan was shown is answered in the box", () => {
+  const LINE = "Turning plan approval off needs your word after the plan is shown, so this plan is asked once; say so " +
+    "now and it is built without asking.";
+
+  // The engine's times are to the second: on to the next one, where a person
+  // reading or an agent answering takes longer than the test does.
+  const later = (): void => Bun.sleepSync(1005 - (Date.now() % 1000));
+
+  // Their words typed before the plan question, the plan asked, then the setter
+  // the agent runs on those words, refused, and (unless `fetched` is false) the
+  // question fetched again as the refusal's step says: the engine's question.
+  function refusedBeforeShown(proj: string, fetched = true): string {
+    typed(proj, "turn plan approval off for the rest of this work");
+    const message = field(rows(proj, "HUMAN_TURN").at(-1) ?? "", "Message Id") ?? "";
+    expect(message).not.toBe("");
+    const question = asked(proj);
+    const result = spawnSync(BUN, [
+      DISPATCHER, "engine", "config", "set", "guard.plan-approval", "off", "--message", message, "--project-dir", proj,
+    ], {
+      cwd: proj,
+      env: env(proj, { AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_DISABLE_PLAN_APPROVAL_GUARD: "0", AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0" }),
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).not.toBe(0);
+    if (fetched) expect(next(proj).question).toBe(question);
+    return question;
+  }
+
+  test("the box says it under the plan, the step's note does not, and the answer records the question as asked", () => {
+    const proj = project();
+    const question = refusedBeforeShown(proj);
+    const step = next(proj);
+    expect(step.ask_type).toBe("plan-approval");
+    expect(step.plan_approval?.note ?? "").not.toContain(LINE);
+    expect(step.numbered_prose_question ?? "").not.toContain(LINE);
+    const shown = filled(proj, [planBox(question)]);
+    expect(shown?.[0].question).toBe(`${expectedBox(proj, question)}\n\n${LINE}`);
+    // Drawn again before the person has read it: the same box.
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(`${expectedBox(proj, question)}\n\n${LINE}`);
+    answered(proj, shown![0], "Approve Plan");
+    expect(rows(proj, "PLAN_APPROVAL_RECORDED").length).toBe(1);
+    expect(field(rows(proj, "QUESTION_REPLIED")[0], "Question")).toBe(question);
+  });
+
+  test("once the person has spoken since the box said it, the box is as before", () => {
+    const proj = project();
+    const question = refusedBeforeShown(proj);
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(`${expectedBox(proj, question)}\n\n${LINE}`);
+    typed(proj, "what does it touch?");
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(expectedBox(proj, question));
+  });
+
+  // The limit, written down: the agent went on after the refusal and fetched
+  // the question only after the person's next turn. The box reads the showing
+  // that fetch made, and the record keeps no earlier one, so their turn counts
+  // as read and the box has no line (planApprovalOffLineOwed).
+  test("the question fetched only after the person's next turn: the box is as before", () => {
+    const proj = project();
+    const question = refusedBeforeShown(proj, false);
+    typed(proj, "ok go on");
+    later();
+    expect(next(proj).question).toBe(question);
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(expectedBox(proj, question));
+  });
+
+  // The person asks about the plan instead of picking; the agent answers and
+  // shows the question again, fetched as the step says.
+  test("asked about the plan after the box said it, the question fetched and shown again is as before", () => {
+    const proj = project();
+    const question = refusedBeforeShown(proj);
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(`${expectedBox(proj, question)}\n\n${LINE}`);
+    typed(proj, "what does it touch?");
+    later();
+    expect(next(proj).question).toBe(question);
+    expect(filled(proj, [planBox(question)])?.[0].question).toBe(expectedBox(proj, question));
+  });
+
+  test("a question that already says it gets it once; one with no room for the plan's lines gets it alone", () => {
+    const proj = project();
+    const question = refusedBeforeShown(proj);
+    const own = `${question}\n\n${LINE}`;
+    const shown = filled(proj, [planBox(own)])?.[0].question ?? "";
+    expect(shown).toBe(expectedBox(proj, own));
+    expect(shown.split(LINE).length - 1).toBe(1);
+    // Room for the line and not for the path: Claude Code shows 2,000 characters of a box's question.
+    const long = `${"x".repeat(2000 - 2 - LINE.length - 1 - " Approve?".length)} Approve?`;
+    expect(filled(proj, [planBox(long)])?.[0].question).toBe(`${long}\n\n${LINE}`);
   });
 });

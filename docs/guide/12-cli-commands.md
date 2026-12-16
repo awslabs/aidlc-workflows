@@ -55,6 +55,7 @@ diagnostic and lifecycle routes.
 | `/aidlc unit propose --input <file>` | In a Unit's build, send the lead a change to an input the Unit was approved with |
 | `/aidlc unit rebase` | In a Unit's build started early, move it onto the branch the Unit it waited on merged into |
 | `/aidlc unit amend <unit> --input <file> --answer <approve\|reject>` | At the lead's project, answer a builder's proposed change, in your own words |
+| `/aidlc unit amend --input <file> [--file <text>]` | At the lead's project, change a shared input yourself and send it to every team building with it; your own words approve it |
 | `/aidlc unit lead-sign-off on\|off` | At the lead's project, make each taken Unit's result wait for your sign-off, or not (off by default) |
 | `/aidlc unit plan-change keep\|take-out --tip <commit>` | At the lead's project, answer the question about a change on the shared plan that was not made here: keep it, or put the plan back as you last had it at your next write to it |
 | `/aidlc unit lead-here [--off]` | In a checkout that did not make the plan (the lead on another machine), record the lead's own word that they lead the work there, so the lead's questions are put there; `--off` takes that word back |
@@ -1028,7 +1029,13 @@ remote, makes the empty commit only where the branch has nothing of its own,
 and pushes it to the fork with its upstream there, so the Unit's own push later
 goes there too. Opening the pull request stays with you. A refused push takes
 the empty commit back. Not now (`--to-fork --later`) pushes nothing and removes
-the draft. A later replace of that branch (after a rebase onto the plan's main,
+the draft. If the remote for your fork is set to push to the plan's repository
+(its push address, or a `pushInsteadOf` rule in your git settings, points
+there), a push meant for your fork would reach the plan's repository. So there
+is no offer, and `--to-fork` stops before it makes a branch or a commit: it
+names that remote and gives the git command that shows where the remote
+pushes, so you can set it to push to your fork only. A later replace of that
+branch (after a rebase onto the plan's main,
 say) is leased on what the early push left there; that is known on this
 computer only, so from another computer of yours the push offers a new branch.
 You can ask for the early push in your own words too; `--to-fork --remote
@@ -1068,7 +1075,11 @@ it, from the message it came in (the agent names another with `--message <id>`).
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
-written with `--file <that text>`. An approved change is written into the lead's project's
+written with `--file <that text>`. The lead can change a shared input themselves, with no team
+proposing it: they say the change or edit their copy, their own words approve it, and the agent
+runs `amend --input <file> [--file <their text>]`; it goes on the plan as an approved change does,
+and each team building with it hears it once. When the plan and every team already have that text,
+nothing is sent. An approved change is written into the lead's project's
 record with `SHARED_INPUT_AMENDED` for each stage there that used it, and goes
 onto the claim of every Unit whose stages read it; a team it did not reach is
 named.
@@ -1560,6 +1571,18 @@ are asked only when one sentence names two branches. A named branch that git
 cannot use, or that is not on the remote, is reported with the file it came
 from instead of being replaced by another layer's choice.
 
+Where the work's code is in repos of its own, each repo's Units start from, and
+are merged back into, the branch on that repo's line,
+`- **Integration branch (<repo>)**: <branch>`, read the same way (`project.md`,
+then `team.md`, then `org.md`). A repo with no line uses its default branch, as
+the lead's clone last saw it. Practices Discovery writes a line only for a repo
+whose branch is not its default; to add or change one, tell AI-DLC the branch or
+edit the line
+(`aidlc engine state practices-branch --file team.md --repo <repo> --branch <name>`
+does the same). The share question names each repo's branch and the plan
+carries it, so every teammate starts from that branch whatever their own
+clone's default is.
+
 Beside it, `- **Changes reach main**: by pull request` (or `by merge request`)
 or `- **Changes reach main**: by direct push` says how changes reach the branch
 on the Integration branch line, whatever that is called. It is read the same
@@ -1607,7 +1630,7 @@ orchestrator surfaces it either way. Core doctor checks change no file of yours.
 They do bring AI-DLC's own copy of the active space's memory up to date
 (`aidlc/.aidlc-engine/active-memory/`, and on Kiro IDE its steering copies), as every session
 start does, so the command is safe to run before the first intent is created;
-once an intent exists it also records a `HEALTH_CHECKED` audit row. Plugin checks execute installed plugin code: plugin authors are required by convention to keep those scripts read-only, but the runtime cannot enforce that property.
+once an intent exists it also adds a `HEALTH_CHECKED` row to the audit log of the work you are on. When that work is finished (Completed or Archived) doctor adds nothing to it, unless you are running one of its stages on its own (`/aidlc --stage <slug> --single`). Plugin checks execute installed plugin code: plugin authors are required by convention to keep those scripts read-only, but the runtime cannot enforce that property.
 
 When a workflow has issues, `--doctor` also lists the structured findings in its Project section, one `warn [<id>] <summary>` row with a `fix:` line each (e.g. `runtime-graph-missing`), for a missing runtime graph, cold hooks, and similar "it will not advance" causes. The live report and `--export` share one analysis, so the findings are identical either way.
 
@@ -3102,7 +3125,19 @@ A reply that approves (the agent reads the person's reply and passes
 choice) emits the tool-owned
 `VERIFICATION_COMMAND_RECORDED` receipt; one that asks for changes records only
 `QUESTION_ANSWERED` and means propose another command without setting state. A reply
-that picks neither is refused with the one follow-up to ask. The receipt
+that picks neither is refused with the one follow-up to ask.
+
+One case differs from the command asked about: the person says yes and names
+another command in the same reply (for example "yes, but use npm run test:ci
+instead"). They are not asked a second time: AI-DLC uses the command they named
+and keeps their reply with it. This holds when their reply contains the command
+exactly, letter for letter and as whole words (`npm run test` is not found inside
+`npm run test:ci`), so nothing they did not type runs on their computer.
+If it does not (for example "yes, but use the CI script instead"), they are asked
+about the new command once. The agent writes the named command to
+`verification-command.txt` and passes `--details "Approve"`.
+
+The receipt
 carries the stage, checkpoint, session, SHA-256 of that canonical command, the
 complete canonical command as `Command Label` (never truncated), and the human's
 exact choice.
@@ -3222,11 +3257,15 @@ aidlc engine bolt checkpoint --action approve --unit "<unit>" --kind <unit|skele
 aidlc engine bolt checkpoint --action reject --unit "<unit>" --kind <unit|skeleton> --user-input 'Request Changes' --reason '<human feedback>'
 ```
 
-When the person, as they decide, asks for a review finding to be fixed or
-rejects one, add `--fix-finding "<review-artifact>#R-NN"` to approve, or
-`--reject-finding '<review-artifact>#R-NN=<their reason>'` to reject
-(`--reopen-finding` for one the reviewer marked fixed that they say is not),
-once per finding, as at a stage's gate.
+When the person, as they approve, says what they want for a review finding,
+pass one flag for each of those findings on approve, as at a stage's gate:
+`--fix-finding "<review-artifact>#R-NN"` for one to fix, `--accept-finding
+"<review-artifact>#R-NN"` for one they accept, `--reject-finding
+'<review-artifact>#R-NN=<their reason>'` for one they say does not apply, and
+`--reopen-finding '<review-artifact>#R-NN=<their reason>'` for one the reviewer
+marked fixed that they say is not. A finding they do not mention is left open.
+On reject (Request Changes), `--reject-finding` and `--reopen-finding` are
+passed the same way.
 
 When the person answered while another engine question was on screen (where
 their words belong, a new-work offer), their reply is not kept for the checkpoint;
@@ -3390,8 +3429,9 @@ aidlc engine bolt swarm-checkpoint --action approve --batch <N> --units "<Units>
 aidlc engine bolt swarm-checkpoint --action reject --batch <N> --units "<Units>" --user-input 'Request Changes' --reason '<human feedback>'
 ```
 
-The finding flags (`--fix-finding`, `--reject-finding`, `--reopen-finding`) work
-as at a Unit checkpoint; a batch's rejection records them on each Unit's row.
+The finding flags (`--fix-finding`, `--accept-finding`, `--reject-finding`,
+`--reopen-finding`) work as at a Unit checkpoint; a batch's rejection records
+them on each Unit's row.
 
 The action consumes the response; a changed checkpoint needs a new question and
 answer. As for a Unit checkpoint, `--message <id>` records a reply the person
@@ -3822,7 +3862,7 @@ it, and reverting an edit restores the original fingerprint.
 
 ### `aidlc engine workspace reclassify` - new project or existing code
 
-`aidlc engine workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun]` is the command behind a mid-workflow `/aidlc --project-type` and the answers to the "this folder now has code" question. It scans the folder again and records the type as the person's in one locked write, audited first as `WORKSPACE_RECLASSIFIED`. The step `next` prints names `--message <id>` for the agent to fill with the id of the person's message that said the type, with the ids and times of the messages it can name; the engine proves that message as it does for `config set`, and the audit row records it as `Message Id`, with its words as `Person Reply`. No words file is written. It never moves the workflow itself: when it puts Reverse Engineering back behind the current stage, the next `next` names the redo jump that runs it. On finished or archived work it records the type and leaves the plan as it is. Its reply is a `done` directive that continues the workflow (with `--then-rerun`, used when the same request asked for more, a `print` that runs the same `next` again). What you hear is said with the next step the agent speaks from: the new type and what was found, any stage that ran before the code was there and how to redo it, and, when the type changes, how to undo it. That the code gets documented next is said by the redo jump when it runs ("Once you approve the code's documentation, we're back at Practices Discovery."), so a skip of Reverse Engineering asked for in the same breath never hears it.
+`aidlc engine workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun]` is the command behind a mid-workflow `/aidlc --project-type` and the answers to the "this folder now has code" question. It scans the folder again and records the type as the person's in one locked write, audited first as `WORKSPACE_RECLASSIFIED`. The step `next` prints names `--message <id>` for the agent to fill with the id of the person's message that said the type, with the ids and times of the messages it can name; the engine proves that message as it does for `config set`, and the audit row records it as `Message Id`, with its words as `Person Reply`. No words file is written. It never moves the workflow itself: when it puts Reverse Engineering back behind the current stage, the next `next` makes the redo jump that runs it and returns Reverse Engineering's first step. On finished or archived work it records the type and leaves the plan as it is. Its reply is a `done` directive that continues the workflow (with `--then-rerun`, used when the same request asked for more, a `print` that runs the same `next` again). What you hear is said with the next step the agent speaks from: the new type and what was found, any stage that ran before the code was there and how to redo it, and, when the type changes, how to undo it. That the code gets documented next is said by the redo jump when it runs ("Once you approve the code's documentation, we're back at Practices Discovery."), with Reverse Engineering's own step, so a skip of Reverse Engineering asked for in the same breath does not hear it from the stage after.
 
 ### `aidlc-workspace-sync` - clone and reconcile the declared repo set<a id="aidlc-workspace-sync-clone-and-reconcile-the-declared-repo-set"></a>
 

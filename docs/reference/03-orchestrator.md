@@ -181,6 +181,8 @@ Read-only command that inspects the current workflow without advancing it:
 
 Jumps directly to a specific stage or phase. Supports both forward and backward jumps. The engine resolves the target, validates scope membership, and computes the jump direction. Over running work it then runs `aidlc-jump.ts execute` itself and routes on from the state the jump wrote, so the same `next` returns the step the jump lands on, with the jump's own line (where the work moved, and the way back) said with it (in its `change_notices`, or, for a jump back in a chat, ahead of its `narration`; on Claude Code's interactive CLI the shell hook shows a forward move's line under that `next` instead); a refusal from the jump comes back as that `next`'s `error`. It names `aidlc-jump.ts execute` in a run-then-continue `print` instead, for the conductor to run before re-running `next`, in four cases: Code Generation is the step on record (the plan-approval guard judges a jump there at that command; see [Plan-Approval Guard Hook](06-hooks-and-tools.md#plan-approval-guard-hook)), a Stop-hook or route-check probe (which never moves the work), a target the plan skips (put back on the plan first, step 3), and a solo unit-major jump that moves only the Unit in flight on, which has steps and a line around it (step 4). The conductor never resolves or validates the jump itself. The numbered steps below describe what the jump computation (engine + tool) performs.
 
+To preview a forward jump, run `aidlc engine jump resolve --stage <slug>`. Its `affected_stages` lists the stages the jump would mark skipped, including the current stage if it is still in progress. When a jump means Unit checkpoints already approved no longer count, the jump's own line says so after the jump is made; the preview does not. Continuing through the remaining stage gates preserves existing Unit approvals.
+
 **Forward jump** (target is ahead of current position):
 1. Resolves target: `--stage` accepts a slug (`code-generation`) or display number (`3.5`). `--phase` accepts a name (`construction`) or number (`3`), resolves to the first in-scope stage of that phase.
 2. Checks for an existing state file. With none there is no workflow to jump in: the engine runs the requested stage directly (a plain `run-stage`, no intent is created), and a stage the scope skips runs with one line saying so.
@@ -213,7 +215,7 @@ Overrides the test volume strategy (minimal, standard, comprehensive) independen
 
 ### `/aidlc --project-type <type>` -- New Project or Existing Code
 
-The person's word on whether the work is a new project (`greenfield`) or existing code (`brownfield`), which wins over the workspace scan. With no workflow, `next` threads it onto the creation command and the scope-confirm and compose answers, the composer dispatch tells the composer to score the plan with it in place of the scan's type, and the ceremony preview counts Reverse Engineering accordingly. With a workflow running, and before any other branch reads the request (a jump, a single run, compose, a setting), `next` emits a `print` naming `workspace reclassify --project-type <type>` (rescan, `Project Type Source: you`, repos found since creation, Reverse Engineering back on or off the plan, `WORKSPACE_RECLASSIFIED`) bound to the selected work's `--intent` and `--space`, with `--message <id>` for the agent to fill with the id of the person's message that said the type (the print names the ids and times of the messages it can name), so the change records that message as `Message Id` and its words as `Person Reply`. The reclassify reply is a typed directive; the person's lines are kept for the chat and said with the next step the agent speaks from (see [Lines carried to the next spoken step](#lines-carried-to-the-next-spoken-step)). Said on its own, it always rescans and replies with a `done` that continues, so a bare `next` follows; typed with more, the print adds `--then-rerun`, the reply is a `print` naming the same `next` command, and that command runs again and, once the state holds that type as the person's, the rest of the request routes as usual, so nothing typed with it is dropped. On the happy path, `next` then names `aidlc-jump execute --target reverse-engineering --direction redo` when Reverse Engineering is on the plan, not started, behind the cursor, and no Construction stage has started; the redo leaves finished stages alone and the walk returns to the stage the person was on. The jump says so in one line ("Once you approve the code's documentation, we're back at ..."), kept for the chat as a backward jump's notice is, or in its output's `notice`, which the print tells the agent to say; the reclassify reply leaves it out, because the route is decided only when the jump runs. When the scan set the work up as greenfield and the folder now scans brownfield before Construction, `next` returns a `project-type` ask (outside an open gate) whose two commands, bound to the work asked about, both record the type as the person's.
+The person's word on whether the work is a new project (`greenfield`) or existing code (`brownfield`), which wins over the workspace scan. With no workflow, `next` threads it onto the creation command and the scope-confirm and compose answers, the composer dispatch tells the composer to score the plan with it in place of the scan's type, and the ceremony preview counts Reverse Engineering accordingly. With a workflow running, and before any other branch reads the request (a jump, a single run, compose, a setting), `next` emits a `print` naming `workspace reclassify --project-type <type>` (rescan, `Project Type Source: you`, repos found since creation, Reverse Engineering back on or off the plan, `WORKSPACE_RECLASSIFIED`) bound to the selected work's `--intent` and `--space`, with `--message <id>` for the agent to fill with the id of the person's message that said the type (the print names the ids and times of the messages it can name), so the change records that message as `Message Id` and its words as `Person Reply`. The reclassify reply is a typed directive; the person's lines are kept for the chat and said with the next step the agent speaks from (see [Lines carried to the next spoken step](#lines-carried-to-the-next-spoken-step)). Said on its own, it always rescans and replies with a `done` that continues, so a bare `next` follows; typed with more, the print adds `--then-rerun`, the reply is a `print` naming the same `next` command, and that command runs again and, once the state holds that type as the person's, the rest of the request routes as usual, so nothing typed with it is dropped. On the happy path, `next` then makes the redo itself (`aidlc-jump execute --target reverse-engineering --direction redo`, at Code Generation too) when Reverse Engineering is on the plan, not started, behind the cursor, and no Construction stage has started, and the same `next` returns Reverse Engineering's step; the redo leaves finished stages alone and the walk returns to the stage the person was on. The jump says so in one line ("Once you approve the code's documentation, we're back at ..."), carried in that step's `change_notices` rather than kept for the chat (on Kiro CLI's prompt-hook dispatch it is kept for the chat), so a step the agent leaves for a skip typed with the yes takes the line along; the reclassify reply leaves it out, because the route is decided only when the jump runs. A Stop-hook or route-check probe, and a `next` that already made a jump, name the redo in a run-then-continue `print` instead. When the scan set the work up as greenfield and the folder now scans brownfield before Construction, `next` returns a `project-type` ask (outside an open gate) whose two commands, bound to the work asked about, both record the type as the person's.
 
 ### Intent creation -- the Initialization phase
 
@@ -403,7 +405,7 @@ Authoritative data lives in the `.claude/scopes/aidlc-<name>.md` files plus each
 - **refactor** -- No Ideation. Same Inception start as bugfix. Adds Functional Design (as refactoring plan), then uses the same build, test, and deployment tail.
 - **infra** -- No Ideation. Infra-focused Requirements Analysis. NFR stages + Infrastructure Design + Code Generation (writes the IaC under Plan Approval) + Build and Test + CI Pipeline from Construction. Deployment and Observability from Operation.
 - **security-patch** -- No Ideation. Reverse Engineering on existing code to find vulnerability context plus minimal Requirements Analysis (the auditable statement of the vulnerability and its remediation criteria). NFR Requirements, Code Generation, Build and Test. Deployment Pipeline and Deployment Execution from Operation.
-- **classic** -- The implicit default (when neither the user nor `AWS_AIDLC_DEFAULT_SCOPE` names a scope): v1-style ceremony through Inception and Construction: one human approval per Inception stage; in Construction, Unit by Unit, each Unit's Plan Approval and, under `gated` autonomy (**Review each checkpoint**), its Unit checkpoint, so the per-Unit design stages carry no gate of their own, while team-owned Units keep their per-stage or unit-end gates. Ideation is skipped and Operation remains a placeholder; stage-declared execution modes and support agents are unchanged. Only the three Initialization stages, Requirements Analysis, Units Generation, Delivery Planning, Code Generation, and Build and Test are ALWAYS; the remaining stages self-select. Standard depth and Standard test strategy preserve the production test floor. Walking-skeleton ceremony and summary confirmation are off. Sensors run and the learnings ritual runs. Reviews are advisory (one pass per stage, findings at the approval gate); reviews of Units a swarm builds keep the stage's own class. Per-intent `/aidlc --sensors on|off`, `--learnings on|off`, and `--summary-confirmation on|off` override the scope, while `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`, and `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1` force their ceremony off. Approval gates, Plan Approval, human-turn authority, audit, and team write protection remain.
+- **classic** -- The implicit default (when neither the user nor `AWS_AIDLC_DEFAULT_SCOPE` names a scope): v1-style ceremony through Inception and Construction: one human approval per Inception stage; in Construction, Unit by Unit, each Unit's Plan Approval and, under `gated` autonomy (**Review each checkpoint**), its Unit checkpoint, so the per-Unit design stages carry no gate of their own, while team-owned Units keep their per-stage or unit-end gates. Ideation is skipped and Operation remains a placeholder; stage-declared execution modes and support agents are unchanged. Only the three Initialization stages, Requirements Analysis, Units Generation, Delivery Planning, Code Generation, and Build and Test are ALWAYS; the remaining stages self-select. Standard depth and Standard test strategy preserve the production test floor. Walking-skeleton ceremony and summary confirmation are off. Sensors run and the learnings ritual runs. Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once); reviews of Units a swarm builds keep the stage's own class. Per-intent `/aidlc --sensors on|off`, `--learnings on|off`, and `--summary-confirmation on|off` override the scope, while `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`, and `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1` force their ceremony off. Approval gates, Plan Approval, human-turn authority, audit, and team write protection remain.
 - **workshop** -- The compatible facilitated-session lifecycle: Inception, Construction, and Operation, with the established `workshop` / `lab` / `training` keywords, advisory stage reviews, and a Minimal test-strategy override.
 - **express** -- The lightest requirements-to-deploy route: conditional Reverse Engineering, Requirements Analysis, one zero-Unit Code Generation iteration, Build and Test, and a conditional deploy/observability tail. It skips Units Generation, so Bolt, skeleton, ladder, per-Unit, and swarm paths are structurally unreachable. Code Generation artifact paths and validity receipts use the stage-level Construction directory. `review_cap: none` disables reviewers.
 
@@ -502,9 +504,8 @@ completion receipt keep their existing checks. Other stages retain their short
 Some person-facing lines arrive on a step the agent passes through without
 speaking: the `print` that creates the work ("Setting up the poc workflow for
 this ... The folder has no code yet, so I'm starting this as a new project
-..."), the `workspace reclassify` reply, and the redo jump that runs Reverse
-Engineering owed behind the cursor. The agent runs those and goes on, then
-speaks only at a later step, so a line left there was lost. A request
+..."), and the `workspace reclassify` reply. The agent runs those and goes on,
+then speaks only at a later step, so a line left there was lost. A request
 typed with its scope never passed an ask, so its creation line also says how a
 pasted document was split (the `document_split` line); one typed straight to
 compose hears it with the composer's start line, before the plan is offered.
@@ -1013,7 +1014,11 @@ the home's record and marks the claim `done`. A newly seen merge is the one
 write the home makes for the teams, and the board says it once ("I've told the
 teams refunds is merged."); a look with nothing newly merged writes nothing.
 The home's Unit Progress shows a
-Unit merged that way with every stage done. While a team still holds a Unit and
+Unit merged that way with every stage done. The share writes the Units the
+lead's project has through their gates as done, the slice too, except a Unit
+that wrote code in the workspace's own repository that is not yet in the branch
+the work merges into (`writesDoneNow`, the rule the look writes by too), and the
+look reads the step's own Unit Progress. While a team still holds a Unit and
 none is left to the home, the step is the board (`renderUnitBoard`). A
 `turned_down` note on the claim reaches the build once, on any step. The lead's
 word that a repo merged where the check cannot see it (`unit merged <unit> --repo
@@ -1082,11 +1087,13 @@ and not pushed yet, not open again, at least one of them; never the walking
 skeleton, and never a Unit the lead's project builds, whose take records
 `lead_builds` and which no team pushes). With nothing to start early, the look
 asks to be asked again once a Unit the lead's project builds, the walking
-skeleton among them, is in the branch the plan names for its repositories ("ask
-me again once refunds is in main."), or merged where the plan names none; the
-other Units in the same set are said pushed where that opens an early start
-("once refunds is in main and checkout-ui is pushed"), and its own row says the
-lead builds it ("lee builds refunds; it's done once it's in main."). Once a Unit
+skeleton among them, is finished there ("ask me again once the lead has finished
+refunds."), or, where its code goes in the plan's own repository, is in the
+branch the plan names there ("ask me again once refunds is in main."), or merged
+where the plan names none; the other Units in the same set are said pushed where
+that opens an early start ("once refunds is in main and checkout-ui is pushed"),
+and its own row says the lead builds it ("lee builds refunds.", with "; it's done
+once it's in main." in the plan's own repository). Once a Unit
 a build started early on is done, and the build's own Unit is not, the build's step is `ask_type:
 unit-move-onto` once (and once more if the build was pushed since), naming the
 integration branch it merged into; its choice runs `unit rebase`, which in each
@@ -1114,8 +1121,9 @@ step that is not a question carries `board_note` (`mainMovedNote`, one builder)
 with that command and `--undo-merge`. Over a teammate's own build that is over
 and pushed, each step, a question's too, carries `unit push --merge-main`
 whether or not the offer was put, and `unit push --to-fork` only where the
-clone of the record's repository has the fork that command pushes to
-(`forkPlaceOf`, read from the clone alone, nothing looked for or written);
+clone of the record's repository has the fork that command pushes to and no
+push address of that fork is the plan's address (`forkPlaceOf`,
+`forkPushesToPlan`, read from the clone alone, nothing looked for or written);
 `--undo-merge` comes with them only once the offer was put. A build whose push
 was put off, whose result its record's repository did not take, or that was
 turned down or sent
@@ -1127,7 +1135,10 @@ the plan's address (`forkPlaceOf`), the take keeps an engine mark that the fork
 offer is due; the next step drafts the empty commit's message (its own file,
 `unit-fork-message-<record>.txt`) and is then `ask_type: unit-to-fork` once,
 never in an unattended run, the fork's address printed with no user name or
-token. Putting it, or the person's own ask for it in their words
+token. Where one of the fork's push addresses (git's own, `pushurl` and
+`pushInsteadOf` applied) is the plan's address (`forkPushesToPlan`), the offer
+is not put and `unit push --to-fork` stops before it makes a branch or a
+commit, naming that remote. Putting it, or the person's own ask for it in their words
 (`ownTurnFor`), is what lets `unit push --to-fork` act (`pushToFork`): the
 plan's main fetched with the person's git, the Unit's branch made from it with
 `--no-track`, one empty commit only where the branch has none of its own, and
@@ -1807,7 +1818,9 @@ the stage produced and where ("<Stage> is ready for your review. It produced
 requirements.md and requirements-analysis-questions.md (5 questions, all
 answered), in <folder>/."), from the files on disk, so the person sees it even
 when no summary comes before the question; the gate shown again by a later
-`next` carries the same line. Words typed at an open gate that ask what the
+`next` carries the same line. On Claude Code the approval box itself also shows
+it under the agent's question (06-hooks-and-tools.md, "A stage gate's box shows
+what the stage produced"), so it does not rest on the agent saying it first. Words typed at an open gate that ask what the
 stage found are answered from those files first, then the approval question is
 asked again (the `next <words>` step says so before its new-work branch).
 
@@ -1834,7 +1847,7 @@ AskUserQuestion({
 })
 ```
 
-The pick runs `next --add <stage>`, whose step names the `recompose --add` and then the report that records the approval, so the added stage runs next. When the agent records the approval first, the approval has already moved the work past the skipped stage and started the next one; while nothing of that stage is in the work's record yet (and nothing else after the skipped stage has started), `recompose` still takes the add, the step carries on, and `next` names `aidlc-jump execute --target <stage> --direction backward`, which resets only the stage the work had just entered and says nothing, so the added stage runs next either way and the state is the one the add-first order leaves. Once anything after it has started, an add behind the current stage is refused with the isolated run, as any is.
+The pick runs `next --add <stage>`, whose step names the `recompose --add` and then the report that records the approval, so the added stage runs next. When the agent records the approval first, the approval has already moved the work past the skipped stage and started the next one; while nothing of that stage is in the work's record yet (and nothing else after the skipped stage has started), `recompose` still takes the add, the step carries on, and `next` makes the backward jump itself (`aidlc-jump execute --target <stage> --direction backward`, at Code Generation too) and returns the added stage's step; the jump resets only the stage the work had just entered and says nothing, so the added stage runs next either way and the state is the one the add-first order leaves. Once anything after it has started, an add behind the current stage is refused with the isolated run, as any is.
 
 ### No git: said once, at the first gate
 

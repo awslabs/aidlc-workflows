@@ -643,6 +643,8 @@ describe("a fresh start for the steps", () => {
     // The first start in this attempt clears the previous build's ticks.
     dispatch(proj, brief(proj));
     expect(readFileSync(planPath(proj), "utf-8")).not.toContain("- [x]");
+    // Nothing of the revision is built yet: the brief picks no earlier build up.
+    expect(brief(proj)).not.toContain("## Progress");
     // The build ticks as it goes. Every later change it makes starts generation
     // again through the guard, and those ticks stay.
     tick(proj, UNIT, 1, 2);
@@ -1315,6 +1317,26 @@ describe("the developer is handed its plan as it starts", () => {
     writeActiveDirectiveMarker(proj, { kind: "run-stage", stage: "functional-design", unit: UNIT,
       state_sha256: stateDigest(readFileSync(seededStateFile(proj), "utf-8")) });
     expect(startContext(proj)).not.toContain(PLAN_POINTER);
+  });
+
+  // Claude Code saves a start context over 10,000 characters to a file the
+  // developer may never open; where its chat's own load holds the memory files,
+  // they are named, so its plan head and the rest arrive whole.
+  test("on Claude Code a one-Unit build's developer whose chat loaded the memory starts with its plan head, inside what is shown", () => {
+    const proj = project();
+    approvedBuild(proj);
+    // The install's rules file, whose imports load the memory into every agent's instructions.
+    mkdirSync(join(proj, ".claude", "rules"), { recursive: true });
+    cpSync(join(AIDLC_SRC, "rules", "aidlc.md"), join(proj, ".claude", "rules", "aidlc.md"));
+    // The first start may write the engine's copy the chat reads; the second finds it current.
+    sessionStartOn(proj, "claude");
+    sessionStartOn(proj, "claude");
+    const context = startContext(proj);
+    expect(context.startsWith(PLAN_POINTER)).toBe(true);
+    expect(context).not.toContain(RULES_LEAD);
+    expect(context).toContain("These files are this stage's rules too; their text is already in your project instructions: ");
+    expect(context).not.toContain("\n### aidlc/spaces/default/memory/org.md\n");
+    expect(Buffer.byteLength(context, "utf-8")).toBeLessThanOrEqual(10_000);
   });
 
   test("a zero-Unit build's developer is pointed at the stage-level record", () => {

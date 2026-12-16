@@ -447,6 +447,7 @@ function runDispatchHook(
 function runSubagentStart(
   proj: string,
   agentType: string,
+  sessionId?: string,
 ): { code: number; stdout: string; stderr: string } {
   const result = spawnSync(
     BUN,
@@ -456,6 +457,7 @@ function runSubagentStart(
       cwd: proj,
       input: JSON.stringify({
         hook_event_name: "SubagentStart",
+        ...(sessionId ? { session_id: sessionId } : {}),
         agent_id: "agent-1",
         agent_type: agentType,
         cwd: proj,
@@ -605,6 +607,30 @@ describe("t248 deterministic steering delivery", () => {
     expect(result.final.rules_in_context).toContain(
       "aidlc/spaces/default/memory/team.md",
     );
+  });
+
+  test("adjacent sections share their file path so a complete bundle needs only one rules page", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    const rule = `# Organization rules\n\n${Array.from(
+      { length: 120 },
+      (_, i) => `## Policy ${i}\n\n${"x".repeat(135)}\n\n`,
+    ).join("")}`;
+    writeFileSync(orgPath(proj), rule, "utf-8");
+    const personaPath = join(proj, ".claude", "agents", "aidlc-product-agent.md");
+    appendFileSync(personaPath, `\n\n${"Persona fixture. ".repeat(500)}`, "utf-8");
+
+    const result = drive(proj, []);
+    expect(result.loads).toHaveLength(1);
+    expect(result.sizes).toHaveLength(2);
+    expect(result.sizes.every((bytes) => bytes <= MAX_DIRECTIVE_BYTES)).toBe(true);
+    expect(reconstructed(result.contents, "aidlc/spaces/default/memory/org.md")).toBe(rule);
+    expect(result.loads[0]?.rules_content?.filter((entry) => entry.path.endsWith("/org.md"))).toHaveLength(1);
+    for (const path of result.final.rules_in_context ?? []) {
+      expect(reconstructed(result.contents, path)).toBe(readFileSync(join(proj, path), "utf-8"));
+    }
+    expect(result.final.kind).toBe("run-stage");
+    expect(result.final).not.toHaveProperty("rules_content");
+    expect(result.final.lead_persona?.text).toBe(readFileSync(personaPath, "utf-8"));
   });
 
   // Large rules are chunked into parts, continued by receipt; the closing
@@ -2472,6 +2498,40 @@ describe("t248 deterministic steering delivery", () => {
     expect(read).toBeLessThan(2000);
     expect(dispatchedRows(proj)).toHaveLength(0);
     expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
+  });
+
+  // Claude Code saves a start context over 10,000 characters to a file; one
+  // that fits is shown whole, so it is handed whole, with no line about a file,
+  // even where the chat's own load already holds every file of it.
+  test("on Claude Code rules that fit inline come whole, with no line about a saved file", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    const rule = "- Every document starts with a one-line summary of what it decides.";
+    writeFileSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"), `# Org-Level Rules\n\n## Mandated\n\n${rule}\n`);
+    const session = "01995000-7a11-7000-8000-0000000f17ed";
+    // The first start writes the engine's copy the chat reads; the second finds it current.
+    for (let start = 0; start < 2; start++) {
+      const started = spawnSync(BUN, [join(proj, ".claude", "hooks", "aidlc-session-start.ts")], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        cwd: proj,
+        input: JSON.stringify({ hook_event_name: "SessionStart", session_id: session, source: "startup", cwd: proj }),
+        encoding: "utf-8",
+        env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
+      });
+      expect(started.status, started.stderr).toBe(0);
+    }
+    // The chat's load holds every file: what follows is the bundle that fits, not a fallback.
+    const loaded = JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", `${session}.rules-held.json`), "utf-8")) as
+      { stale?: boolean; files?: Record<string, string> };
+    expect(loaded.stale).toBeUndefined();
+    expect(Object.keys(loaded.files ?? {})).toContain("aidlc/spaces/default/memory/org.md");
+    const result = runSubagentStart(proj, "aidlc-product-lead-agent", session);
+    expect(result.code, result.stderr).toBe(0);
+    const context = String((JSON.parse(result.stdout) as HookContext).hookSpecificOutput?.additionalContext ?? "");
+    expect(context).toContain(rule);
+    expect(context).toContain("\n### aidlc/spaces/default/memory/org.md\n");
+    expect(context).toContain("\n### aidlc/spaces/default/memory/phases/inception.md\n");
+    expect(context).not.toContain("read that whole file");
+    expect(context).not.toContain("their text is already in your project instructions");
   });
 
   test("on Claude Code an agent that is not one of AI-DLC's starts with nothing added", () => {

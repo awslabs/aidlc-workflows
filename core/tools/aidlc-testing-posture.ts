@@ -2117,7 +2117,8 @@ export function handedBriefTarget(projectDir: string, prompt: string | null = nu
 }
 
 /**
- * What a Claude Code developer is handed as it starts, after the rules lead.
+ * What a Claude Code developer is handed as it starts, after the read-the-file
+ * sentence when its start context is still over the size Claude Code shows whole.
  * `head` sits in the 2,000 characters Claude Code shows inline when it saves a
  * long start context to a file (a Sonnet developer read only what was shown),
  * all but the tail of the files rule: the two record files to read, a line for
@@ -2594,9 +2595,15 @@ export function codeGenerationResume(
     const questionsPath = join(authority.stageDir, "code-generation-questions.md");
     const fingerprint = existsSync(questionsPath)
       ? questionsFileApprovalFingerprint(readFileSync(questionsPath, "utf-8")) : null;
-    const receipt = fingerprint
+    const own = fingerprint
       ? readPlanApprovalReceipt(projectDir, { targetId: authority.targetId, runFloor: authority.runFloor, fingerprint })
       : null;
+    // An approval the person's own Request Changes carried into this attempt
+    // keeps its receipt at the attempt their rejection closed, and the build of
+    // the revision starts on it there (prepareCodeGenerationStart): it is this
+    // attempt's build, read from that receipt.
+    const continuation = own === null ? codeGenerationContinuation(projectDir, target, known.issued) : null;
+    const receipt = own ?? (continuation?.carried ? continuation.receipt : null);
     if (receipt?.status !== "generation" || receipt.delegation !== undefined) return null;
     const plan = known.plan ?? readFileSync(join(authority.stageDir, "code-generation-plan.md"), "utf-8");
     const content = known.content ?? buildContentFingerprint(
@@ -2608,6 +2615,9 @@ export function codeGenerationResume(
     let next: number | null = steps.findIndex((step) => !step.ticked) + 1 || null;
     let from: CodeGenerationResume["from"] = "ticks";
     if (ticked.length === 0) {
+      // A carried receipt's source is the attempt the person's rejection closed:
+      // the files written since are that build's, so only ticks count here.
+      if (own === null) return null;
       const run = stepsWithWrittenFiles(projectDir, receipt.certifiedSourceSha256, steps);
       // Nothing changed since the build started: it has not got anywhere, so
       // there is nothing to pick up and the build starts as it always did.

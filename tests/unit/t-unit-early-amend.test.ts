@@ -18,7 +18,7 @@ import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { latestCompletionBasesFromAudit } from "../../dist/claude/.claude/tools/aidlc-validity.ts";
@@ -55,6 +55,8 @@ import {
   sharePlan,
   finishInception,
   planRefOf,
+  recordHostOf,
+  tempDir,
 } from "../harness/team-build.ts";
 import { driveCodeGeneration, type EarlyStart, nextUnitAfterReviewedSquash, outsideTheUnits, recordOf, teammateTakes } from "../harness/early-start.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
@@ -111,6 +113,19 @@ function planCommitsOnTop(home: PlanHome, who: string, count: number): void {
   }
   git(host, ["update-ref", planRefOf(home.id8), tip]);
 }
+
+// The lead's own change to a shared input: they say it in their chat (its prompt hook keeps the message), and on
+// their word the agent runs the one step with no Unit and no answer.
+const LEAD_CHAT = "lead-own-change";
+function leadSays(dir: string, words: string): string {
+  const said = hook(dir, personsChat(LEAD_CHAT), { hook_event_name: "UserPromptSubmit", session_id: LEAD_CHAT, prompt: words });
+  expect(said.status, said.out).toBe(0);
+  const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === LEAD_CHAT);
+  return auditBlockField(turn?.block ?? "", "Message Id") ?? "";
+}
+const leadsOwnChange = (dir: string, input: string, words: string, file?: string) =>
+  run(UNIT, ["amend", "--input", input, ...(file === undefined ? [] : ["--file", file]), "--person-words", words], dir, personsChat(LEAD_CHAT));
+const amendedRows = (dir: string) => readAuditShardEvents(dir).filter((row) => row.event === "SHARED_INPUT_AMENDED");
 
 describe("starting early", () => {
   // The own-rules row's take as a POSIX shell reads its printed words (each
@@ -704,6 +719,271 @@ describe("a change to a shared input", () => {
     // Her copy, still the text she proposed, takes the lead's answer.
     const taken = join(record, ...REQUIREMENTS.split("/"));
     expect(readFileSync(taken, "utf-8")).toBe("# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+  });
+
+  // Two teams change the same input and the lead approves both: the second
+  // change, made on the copy from before the first, was written over it whole,
+  // and the first approved change was gone with no word.
+  function firstChangeApproved() {
+    const taken = refundsTakenInClone();
+    const bob = cloneOf(taken.home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(taken.home)], bob).status).toBe(0);
+    const intents = join(bob, "aidlc", "spaces", "web", "intents");
+    const bobRecord = join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!);
+    const aliceCopy = join(taken.record, ...REQUIREMENTS.split("/"));
+    writeFileSync(aliceCopy, "# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "refunds need partial amounts"], taken.alice).status).toBe(0);
+    git(taken.home.dir, ["fetch", "-q", "origin"]);
+    expect(next(taken.home.dir).ask_type).toBe("unit-amend");
+    const first = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], taken.home.dir);
+    expect(first.status, first.out).toBe(0);
+    const homeCopy = join(taken.home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    return { ...taken, bob, bobRecord, bobCopy: join(bobRecord, ...REQUIREMENTS.split("/")), aliceCopy, homeCopy };
+  }
+
+  // bob sends his copy and the lead's step asks about it: that step.
+  function secondChangeSent(bob: string, home: PlanHome): Record<string, unknown> {
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "name the checkout"], bob);
+    expect(sent.status, sent.out).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    const ask = next(home.dir);
+    expect(ask.ask_type).toBe("unit-amend");
+    return ask;
+  }
+
+  const approveSecond = (home: PlanHome, extra: string[] = []) =>
+    run(UNIT, ["amend", "checkout-ui", "--input", REQUIREMENTS, "--answer", "approve", ...extra, "--person-words", "yes, name the checkout"], home.dir);
+
+  const planText = (home: PlanHome): string => git(home.hosts["checkout-api"], ["show", `${planRefOf(home.id8)}:inputs/${REQUIREMENTS}`]);
+
+  const BOTH = "# Requirements for the checkout\n\nFR1 refunds, partial amounts too.\n";
+
+  test("a second team's change made on the copy from before another team's approved change goes onto it, never over it", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(amended.json?.notice).toBe("The requirements are changed here and on the plan, for refunds and checkout-ui.");
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(t.home)).toBe(BOTH.trim());
+    // Each team's copy takes both changes, with the lines it hears.
+    fetchRecords(t.bob);
+    const bobHears = notices(next(t.bob));
+    expect(bobHears).toContain("The lead approved your change to the requirements.");
+    expect(bobHears).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
+    expect(readFileSync(t.bobCopy, "utf-8")).toBe(BOTH);
+    fetchRecords(t.alice);
+    expect(notices(next(t.alice))).toContain("lead changed the requirements in the plan; refunds uses the new version from here.");
+    expect(readFileSync(t.aliceCopy, "utf-8")).toBe(BOTH);
+  });
+
+  // An agent reading the builder's whole file can take approving it for undoing
+  // the change approved before it; the note beside the question says it does not.
+  test("the lead's step for a change made on an earlier copy tells the agent approving keeps what was approved since; the question is as it was", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    const ask = secondChangeSent(t.bob, t.home);
+    expect(String(ask.board_note)).toContain(
+      "bob's version was made on an earlier copy of the requirements. Approving puts their change onto the requirements as it is " +
+        "here now and keeps every change approved since.",
+    );
+    expect(String(ask.question)).toStartWith('bob proposes a change to the requirements for checkout-ui ("name the checkout"). Their version is at ');
+    expect(String(ask.question)).toEndWith("Approve it for every Unit that uses it, or turn it down?");
+    expect(String(ask.board_note)).toContain("when they answer a builder's proposed change, run");
+  });
+
+  test("the board's offer of a change made on an earlier copy, after the lead spoke without answering, tells the agent the same", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(t.bob, t.home);
+    appendAuditEntry("HUMAN_TURN", { "Person Reply": "let me think about the board first" }, t.home.dir);
+    const step = next(t.home.dir);
+    expect(step.ask_type).not.toBe("unit-amend");
+    expect((step.offers as Array<{ question: string }>).map((offer) => offer.question).join(" ")).toContain("bob proposes a change to the requirements");
+    expect(String(step.board_note)).toContain(
+      "bob's version was made on an earlier copy of the requirements. Approving puts their change onto the requirements as it is " +
+        "here now and keeps every change approved since.",
+    );
+  });
+
+  test("the lead's step for a change made on the text as it is now says nothing of an earlier copy", () => {
+    const t = firstChangeApproved();
+    fetchRecords(t.bob);
+    next(t.bob);
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds, partial amounts too.\n");
+    const ask = secondChangeSent(t.bob, t.home);
+    expect(String(ask.board_note)).not.toContain("was made on an earlier copy");
+  });
+
+  test("a second team that heard of another team's approved change and kept its own copy: its change goes onto the approved one", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    fetchRecords(t.bob);
+    expect(notices(next(t.bob)).join(" ")).toContain("so I kept yours as you left it and put the new version beside it");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(t.home)).toBe(BOTH.trim());
+    fetchRecords(t.bob);
+    expect(notices(next(t.bob))).toContain("The lead approved your change to the requirements.");
+    expect(readFileSync(t.bobCopy, "utf-8")).toBe(BOTH);
+  });
+
+  test("a team that took another team's approved change in and then changed that line: its change goes on as it wrote it", () => {
+    const t = firstChangeApproved();
+    fetchRecords(t.bob);
+    expect(notices(next(t.bob))).toContain("lead changed the requirements in the plan; checkout-ui uses the new version from here.");
+    expect(readFileSync(t.bobCopy, "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    const theirs = "# Requirements\n\nFR1 refunds, partial amounts too, in one currency only.\n";
+    writeFileSync(t.bobCopy, theirs);
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(theirs);
+    expect(planText(t.home)).toBe(theirs.trim());
+  });
+
+  // Its build hears the approval only at its next look, so it still names the
+  // copy from before its first change: that first change, sent back to it as
+  // approved, is the copy its follow-up was made on.
+  function ownFollowUpApproved(theirs: string) {
+    const { home, alice, record } = proposed();
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const first = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], home.dir);
+    expect(first.status, first.out).toBe(0);
+    writeFileSync(join(record, ...REQUIREMENTS.split("/")), theirs);
+    // A proposal's time is kept to the second: the follow-up comes a second after the first.
+    const firstAt = ((recordAt(home, "refunds")?.json?.proposals ?? []) as Array<{ at: string }>)[0]?.at;
+    expect(firstAt).toBeString();
+    Bun.sleepSync(Math.max(0, Date.parse(firstAt!) + 1000 - Date.now()));
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "the follow-up"], alice);
+    expect(sent.status, sent.out).toBe(0);
+    fetchRecords(home.dir);
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const amended = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, the follow-up"], home.dir);
+    expect(amended.status, amended.out).toBe(0);
+    const homeCopy = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    expect(readFileSync(homeCopy, "utf-8")).toBe(theirs);
+    expect(planText(home)).toBe(theirs.trim());
+  }
+
+  test("a team's follow-up on its own approved change, sent before its build heard the approval, goes on as it wrote it", () => {
+    ownFollowUpApproved("# Requirements\n\nFR1 refunds, partial amounts too, in one currency only.\n");
+  });
+
+  test("a team's follow-up that takes back part of its own approved change, sent before its build heard the approval, goes on as it wrote it", () => {
+    ownFollowUpApproved("# Requirements for the checkout\n\nFR1 refunds.\n");
+  });
+
+  test("a second team's change that does not fit onto another team's approved change changes nothing, and the lead's own text of the two is approved as written", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements\n\nFR1 refunds, full amounts only.\n");
+    secondChangeSent(t.bob, t.home);
+    const refused = approveSecond(t.home);
+    expect(refused.status, refused.out).not.toBe(0);
+    const said = String(refused.json?.error ?? refused.out);
+    expect(said).toContain("bob's change was made on an older copy of the requirements, and it does not fit onto the requirements as it stands here now, so nothing was changed.");
+    expect(said).toContain(".aidlc-engine/proposed/checkout-ui/");
+    expect(said).toContain(`amend checkout-ui --input ${REQUIREMENTS} --answer approve --file <`);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    expect(planText(t.home)).toBe("# Requirements\n\nFR1 refunds, partial amounts too.");
+    const merged = join(t.home.dir, "merged-requirements.md");
+    writeFileSync(merged, "# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+    const amended = approveSecond(t.home, ["--file", merged]);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe("# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+    expect(planText(t.home)).toBe("# Requirements\n\nFR1 refunds, full or partial amounts.");
+  });
+
+  test("a change made on the copy from before the lead's own approved change, sent to that team, goes onto it", () => {
+    const { home } = refundsTakenInClone();
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    const intents = join(bob, "aidlc", "spaces", "web", "intents");
+    const bobCopy = join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!, ...REQUIREMENTS.split("/"));
+    expect(notices(leadChangesRequirements(home, "partial amounts too"))).toContain(
+      "The requirements you changed are on the plan now, for refunds and checkout-ui.",
+    );
+    writeFileSync(bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(bob, home);
+    const amended = approveSecond(home);
+    expect(amended.status, amended.out).toBe(0);
+    const homeCopy = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    expect(readFileSync(homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(home)).toBe(BOTH.trim());
+  });
+
+  // bob's proposal sent, then his record made again by plain git with `change` applied to its proposal, as a record
+  // anyone who can push to it may hold; the lead's step then asks about it.
+  function secondChangeOnRecordAs(t: ReturnType<typeof firstChangeApproved>, change: (proposal: Record<string, unknown>) => void): void {
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "name the checkout"], t.bob);
+    expect(sent.status, sent.out).toBe(0);
+    const host = recordHostOf(t.home, "checkout-ui");
+    const ref = `refs/aidlc/claims/${t.home.id8}/checkout-ui`;
+    const scratch = tempDir("record-again");
+    git(scratch, ["init", "-q"]);
+    git(scratch, ["config", "user.name", "bob"]);
+    git(scratch, ["config", "user.email", "bob@example.test"]);
+    git(scratch, ["fetch", "-q", host, `${ref}:refs/tip`]);
+    git(scratch, ["read-tree", "refs/tip"]);
+    const json = JSON.parse(git(scratch, ["show", "refs/tip:unit.json"])) as { proposals: Array<Record<string, unknown>> };
+    for (const proposal of json.proposals) change(proposal);
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: scratch, input: `${JSON.stringify(json, null, 2)}\n`, encoding: "utf-8" });
+    git(scratch, ["update-index", "--cacheinfo", `100644,${blob.stdout.trim()},unit.json`]);
+    git(scratch, ["push", "-q", host, `${git(scratch, ["commit-tree", git(scratch, ["write-tree"]), "-p", "refs/tip", "-m", "made again"])}:${ref}`]);
+    expect(recordAt(t.home, "checkout-ui")?.json.proposals).toEqual(json.proposals);
+    git(t.home.dir, ["fetch", "-q", "origin"]);
+    expect(next(t.home.dir).ask_type).toBe("unit-amend");
+  }
+
+  // An AI-DLC before the copy went on a proposal writes none: its change is put
+  // onto the approved text from the copy its take read.
+  test("a change from a build that does not say which copy it was made on goes onto the approved text from the copy its take read", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeOnRecordAs(t, (proposal) => {
+      delete proposal.taken;
+    });
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+  });
+
+  test("a change naming a copy the plan never held goes onto the approved text from the copy its take read", () => {
+    for (const named of [`sha256:${"0".repeat(64)}`, "the copy from before"]) {
+      const t = firstChangeApproved();
+      writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+      secondChangeOnRecordAs(t, (proposal) => {
+        proposal.taken = named;
+      });
+      const amended = approveSecond(t.home);
+      expect(amended.status, amended.out).toBe(0);
+      expect(readFileSync(t.homeCopy, "utf-8"), named).toBe(BOTH);
+    }
+  });
+
+  // Windows: a copy whose line endings a checkout turned to CRLF is the same text.
+  test("the lead's own copy written with CRLF keeps its line endings when a second team's change goes onto it", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.homeCopy, readFileSync(t.homeCopy, "utf-8").replace(/\n/g, "\r\n"));
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH.replace(/\n/g, "\r\n"));
+    expect(planText(t.home)).toBe(BOTH.trim());
+  });
+
+  test("a second team's copy written with CRLF goes onto the approved text as one with LF does", () => {
+    const t = firstChangeApproved();
+    writeFileSync(t.bobCopy, "# Requirements for the checkout\r\n\r\nFR1 refunds.\r\n");
+    secondChangeSent(t.bob, t.home);
+    const amended = approveSecond(t.home);
+    expect(amended.status, amended.out).toBe(0);
+    expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
+    expect(planText(t.home)).toBe(BOTH.trim());
   });
 
   test("the owner is asked once at the home, and their approval reaches every team building with it", () => {
@@ -1404,19 +1684,30 @@ describe("a change to a shared input", () => {
     expect(inputsNamed([REQUIREMENTS, UNITS], "ments.md")).toEqual([]);
   });
 
-  test("a Unit given back keeps its change waiting, and a name for it is refused naming no change", () => {
+  // With nothing of that Unit's waiting, the refusal names the way on for a change nobody proposed: the lead's own
+  // form, for the one shared input the name matches. Where another change of that Unit waits, it names that instead.
+  const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const leadsOwnWay = (unit: string, given: string, name: string, input: string) => new RegExp(
+    `^${esc(`${unit} has no change to ${given} waiting for an answer. When the lead wants to change the ${name} themselves, run \``)}` +
+      `[^\`]* amend --input ${esc(input)} ${esc("[--file <file with the new text>]")} [^\`]*` +
+      `${esc("` on their word (show them the text first when you wrote it): it goes on the plan and to the teams building with it.")}$`,
+  );
+
+  test("a Unit given back keeps its change waiting, and a name for it is refused naming no change, only the lead's own way", () => {
     const { home } = proposed();
     expect(run(UNIT, ["release", "refunds"], home.dir).status).toBe(0);
     const refused = run(UNIT, ["amend", "refunds", "--input", "contract-summary.md", "--answer", "approve", "--person-words", "yes"], home.dir);
-    expect(String(refused.json?.error ?? refused.out)).toBe("refunds has no change to contract-summary.md waiting for an answer.");
+    expect(String(refused.json?.error ?? refused.out)).toMatch(
+      leadsOwnWay("refunds", "contract-summary.md", "contract summary", "inception/contract-design/contract-summary.md"),
+    );
   });
 
-  test("with no change waiting, or the Unit not there, the refusal names no change", () => {
+  test("with no change waiting, or the Unit not there, the refusal names no change and names the lead's own way on", () => {
     const { home } = refundsTakenInClone();
     const none = run(UNIT, ["amend", "refunds", "--input", "requirements.md", "--answer", "approve", "--person-words", "yes"], home.dir);
-    expect(String(none.json?.error ?? none.out)).toBe("refunds has no change to requirements.md waiting for an answer.");
+    expect(String(none.json?.error ?? none.out)).toMatch(leadsOwnWay("refunds", "requirements.md", "requirements", REQUIREMENTS));
     const unknown = run(UNIT, ["amend", "nosuch", "--input", "requirements.md", "--answer", "approve", "--person-words", "yes"], home.dir);
-    expect(String(unknown.json?.error ?? unknown.out)).toBe("nosuch has no change to requirements.md waiting for an answer.");
+    expect(String(unknown.json?.error ?? unknown.out)).toMatch(leadsOwnWay("nosuch", "requirements.md", "requirements", REQUIREMENTS));
   });
 
   test("a Unit already done hears it with an offer of follow-up work, and is never reopened", () => {
@@ -1442,6 +1733,275 @@ describe("a change to a shared input", () => {
     );
     const after = readFileSync(join(record, "aidlc-state.md"), "utf-8");
     expect(after.match(/^- \[.\] [a-z-]+ /gm)).toEqual(before.match(/^- \[.\] [a-z-]+ /gm));
+  });
+
+  // A team's live run: on the first day of parallel building the lead put two teams' changes to a shared input
+  // together by hand, and with no way to send it, carried the file to a builder to propose it back to them.
+  const homeCopyOf = (home: { dir: string }) => join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+  const STORE_CREDIT = "# Requirements\n\nFR1 refunds, by store credit too.\n";
+  const amendmentsOf = (home: PlanHome, unit: string) => ((planWordAt(home, unit) as { amendments?: unknown[] } | undefined)?.amendments ?? []).length;
+  function fileOf(home: { dir: string }, text: string): string {
+    const file = join(home.dir, "new-requirements.md");
+    writeFileSync(file, text);
+    return file;
+  }
+
+  test("the lead's own change to a shared input, given as a file, goes on the plan and reaches every team building with it once", () => {
+    const { home, alice } = refundsTakenInClone();
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    // The stage that made it has its receipt, which the lead's change renews with their words.
+    receiptHere(home.dir);
+    fetchRecords(home.dir);
+    next(home.dir);
+    const rows = amendedRows(home.dir).length;
+    const answered = readAuditShardEvents(home.dir).filter((row) => row.event === "QUESTION_ANSWERED").length;
+    const words = "add refunds by store credit to the requirements and send it to the teams";
+    const id = leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, "requirements.md", words, fileOf(home, STORE_CREDIT));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({ changed: true, input: REQUIREMENTS, notice: "The requirements are changed here and on the plan, for refunds and checkout-ui." });
+    expect(readFileSync(homeCopyOf(home), "utf-8")).toBe(STORE_CREDIT);
+    expect(planText(home)).toBe(STORE_CREDIT.trim());
+    for (const unit of ["refunds", "checkout-ui"]) {
+      expect(amendmentsOf(home, unit), unit).toBe(1);
+      expect((planWordAt(home, unit) as { answers?: unknown[] }).answers ?? [], unit).toEqual([]);
+    }
+    // The lead's words on the record, with the message they came in, and no team named as proposing it.
+    const added = amendedRows(home.dir).slice(rows);
+    expect(added.length).toBeGreaterThan(0);
+    for (const row of added) {
+      expect(auditBlockField(row.block, "Input")).toBe(REQUIREMENTS);
+      expect(auditBlockField(row.block, "Person Words")).toBe(words);
+      expect(auditBlockField(row.block, "Message Id")).toBe(id);
+      expect(auditBlockField(row.block, "Proposed By")).toBeNull();
+    }
+    expect(readAuditShardEvents(home.dir).filter((row) => row.event === "QUESTION_ANSWERED").length).toBe(answered);
+    for (const [dir, unit] of [[alice, "refunds"], [bob, "checkout-ui"]] as const) {
+      fetchRecords(dir);
+      const line = `lead changed the requirements in the plan; ${unit} uses the new version from here.`;
+      expect(notices(next(dir)), unit).toContain(line);
+      expect(notices(next(dir)), unit).not.toContain(line);
+    }
+  });
+
+  // The road this is for: the lead is idle while the teams work. A team takes its Unit after the lead's last step,
+  // then the lead says the change, and the agent runs the one step with no step of the lead's before it.
+  test("a team that took its Unit after the lead's last step gets the lead's own change at once, is named, and hears it once", () => {
+    const { home } = refundsTakenInClone();
+    fetchRecords(home.dir);
+    next(home.dir);
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    const words = "add refunds by store credit to the requirements and send it to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, STORE_CREDIT));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json?.notice).toBe("The requirements are changed here and on the plan, for refunds and checkout-ui.");
+    expect(amendmentsOf(home, "checkout-ui")).toBe(1);
+    fetchRecords(bob);
+    const line = "lead changed the requirements in the plan; checkout-ui uses the new version from here.";
+    expect(notices(next(bob))).toContain(line);
+    expect(notices(next(bob))).not.toContain(line);
+  });
+
+  // A live run on Claude Code: the agent gave the lead's form the path of the lead's own copy, as it had just read it,
+  // and was refused; it sent it again by the file's name. That path is the input.
+  test("the lead's own copy named by its path, in full or from the project and with either slash, is that input; another path is refused and nothing is written", () => {
+    const { home, record } = refundsTakenInClone();
+    fetchRecords(home.dir);
+    next(home.dir);
+    const fromProject = ["aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/")];
+    const own: Array<[string, string]> = [
+      [homeCopyOf(home), "# Requirements\n\nFR1 refunds, by store credit too.\n"],
+      [fromProject.join("/"), "# Requirements\n\nFR1 refunds, by store credit or card.\n"],
+      [fromProject.join("\\"), "# Requirements\n\nFR1 refunds, by store credit, card or cash.\n"],
+    ];
+    for (const [given, text] of own) {
+      const words = `send this version of the requirements to the teams: ${text.split("\n")[2]}`;
+      leadSays(home.dir, words);
+      const sent = leadsOwnChange(home.dir, given, words, fileOf(home, text));
+      expect(sent.status, `${given}: ${sent.out}`).toBe(0);
+      expect(sent.json, given).toEqual({ changed: true, input: REQUIREMENTS, notice: "The requirements are changed here and on the plan, for refunds." });
+      expect(planText(home), given).toBe(text.trim());
+    }
+    const plan = planText(home);
+    const sentSoFar = amendmentsOf(home, "refunds");
+    const copy = readFileSync(homeCopyOf(home), "utf-8");
+    // Another file of the project, a path outside it, and a team's copy of the same input.
+    const elsewhere = [
+      ["aidlc", "spaces", "default", "intents", HOME_RECORD, "aidlc-state.md"].join("/"),
+      join(tempDir("outside"), "requirements.md"),
+      join(record, ...REQUIREMENTS.split("/")),
+      relative(home.dir, join(record, ...REQUIREMENTS.split("/"))),
+    ];
+    for (const given of elsewhere) {
+      leadSays(home.dir, "send it to the teams");
+      const refused = leadsOwnChange(home.dir, given, "send it to the teams", fileOf(home, "# Requirements\n\nFR1 nothing.\n"));
+      expect(refused.status, given).not.toBe(0);
+      const said = String(refused.json?.error ?? refused.out);
+      expect(said, given).toStartWith(`${given} is not one of the files I can change for the teams (`);
+      expect(said, given).toEndWith("), so nothing was changed.");
+    }
+    expect(planText(home)).toBe(plan);
+    expect(amendmentsOf(home, "refunds")).toBe(sentSoFar);
+    expect(readFileSync(homeCopyOf(home), "utf-8")).toBe(copy);
+  });
+
+  test("with no team taking a Unit that reads it, the lead's own change goes on the plan and the line names nobody", () => {
+    const { home } = refundsTakenInClone();
+    expect(run(UNIT, ["release", "refunds"], home.dir).status).toBe(0);
+    const words = "put refunds by store credit in the requirements";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, STORE_CREDIT));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({ changed: true, input: REQUIREMENTS, notice: "The requirements are changed here and on the plan." });
+    expect(planText(home)).toBe(STORE_CREDIT.trim());
+  });
+
+  // The lead's own change reaches a Unit already done and merged: it is not rebuilt, and the lead decides what comes
+  // of it, as for a change the lead approved.
+  test("the lead's own change reaching a Unit already done and merged says it is not rebuilt, and to whom it goes back", () => {
+    const { home, hosts, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    const words = "put refunds by store credit in the requirements and send it to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, STORE_CREDIT));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({
+      changed: true,
+      input: REQUIREMENTS,
+      notice: "The requirements are changed here and on the plan, for refunds. refunds is already done, so it is not rebuilt, " +
+        "and AI-DLC sends no notice of the change: alice hears it from you. Say if you want refunds sent back to alice, or built here.",
+    });
+    expect(planText(home)).toBe(STORE_CREDIT.trim());
+    fetchRecords(alice);
+    expect(notices(next(alice))).toContain(
+      "lead changed the requirements in the plan, and refunds is already done. Do you want me to start follow-up work for it?",
+    );
+  });
+
+  test("a change the plan and every team already have sends nothing and says so", () => {
+    const { home } = refundsTakenInClone();
+    receiptHere(home.dir);
+    const rows = amendedRows(home.dir).length;
+    const words = "send the requirements to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, readFileSync(homeCopyOf(home), "utf-8")));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({ changed: false, input: REQUIREMENTS, notice: "The requirements are as the plan has them, so there is no change to send." });
+    expect(amendedRows(home.dir).length).toBe(rows);
+    expect(amendmentsOf(home, "refunds")).toBe(0);
+  });
+
+  test("a team's proposal waiting when the lead changes the input keeps waiting, its copy kept, and its answer goes onto the lead's text", () => {
+    const { home, alice, record } = proposed();
+    const words = "call them the requirements for the checkout, and send that to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, "# Requirements for the checkout\n\nFR1 refunds.\n"));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json?.notice).toBe("The requirements are changed here and on the plan, for refunds.");
+    // Her copy stays the one she proposed while her change waits.
+    fetchRecords(alice);
+    next(alice);
+    expect(readFileSync(join(record, ...REQUIREMENTS.split("/")), "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    // Her change still waits, and approving it puts it onto the lead's text.
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const approved = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial refunds"], home.dir);
+    expect(approved.status, approved.out).toBe(0);
+    expect(readFileSync(homeCopyOf(home), "utf-8")).toBe("# Requirements for the checkout\n\nFR1 refunds, partial amounts too.\n");
+  });
+
+  test("the lead's next step after their own change says and writes nothing more of it", () => {
+    const { home } = refundsTakenInClone();
+    receiptHere(home.dir);
+    next(home.dir);
+    const words = "send refunds by store credit to the teams";
+    leadSays(home.dir, words);
+    expect(leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, STORE_CREDIT)).status).toBe(0);
+    const rows = amendedRows(home.dir).length;
+    const step = personsNext(home.dir, personsChat(LEAD_CHAT), LEAD_CHAT);
+    expect(notices(step).join(" "), JSON.stringify(step).slice(0, 400)).not.toContain("requirements you changed");
+    expect(amendmentsOf(home, "refunds")).toBe(1);
+    expect(amendedRows(home.dir).length).toBe(rows);
+  });
+
+  test("with no word of the lead's behind it, the lead's own change is refused and nothing is written", () => {
+    const { home } = refundsTakenInClone();
+    const copy = readFileSync(homeCopyOf(home), "utf-8");
+    const plan = planText(home);
+    const refused = leadsOwnChange(home.dir, REQUIREMENTS, "store credit", fileOf(home, STORE_CREDIT));
+    expect(refused.status).not.toBe(0);
+    expect(String(refused.json?.error)).toStartWith("A change to the requirements is the person's own word: ask them first, then run this with their words.");
+    expect(readFileSync(homeCopyOf(home), "utf-8")).toBe(copy);
+    expect(planText(home)).toBe(plan);
+    expect(amendmentsOf(home, "refunds")).toBe(0);
+  });
+
+  test("a file name that is no shared input, or matches two, is refused naming the shared inputs, and nothing is written", () => {
+    const { home } = refundsTakenInClone();
+    const words = "change the notes for the teams";
+    leadSays(home.dir, words);
+    const none = leadsOwnChange(home.dir, "nosuch.md", words, fileOf(home, "notes\n"));
+    expect(none.status).not.toBe(0);
+    const said = String(none.json?.error ?? none.out);
+    expect(said).toStartWith("nosuch.md is not one of the files I can change for the teams (");
+    expect(said).toEndWith("), so nothing was changed.");
+    for (const name of ["requirements.md", "unit-of-work.md", "contract-summary.md"]) expect(said).toContain(name);
+    expect(said).not.toContain("unit-of-work-dependency.md");
+    // Each name once, though two stages each have a traceability.json.
+    expect(said.match(/traceability\.json/g)).toHaveLength(1);
+    const two = leadsOwnChange(home.dir, "traceability.json", words, fileOf(home, "notes\n"));
+    expect(two.status).not.toBe(0);
+    const which = String(two.json?.error ?? two.out);
+    expect(which).toStartWith("traceability.json could be ");
+    expect(which).toContain("inception/requirements-analysis/traceability.json");
+    expect(which).toContain("inception/units-generation/traceability.json");
+    expect(which).toEndWith(", so nothing was changed. Say which one you mean.");
+    expect(amendmentsOf(home, "refunds")).toBe(0);
+  });
+
+  test("a Unit name without an answer, or an answer without a Unit name, is refused with the usage, and nothing is written", () => {
+    const { home } = proposed();
+    leadSays(home.dir, "approve it");
+    for (const args of [["refunds", "--input", REQUIREMENTS], ["--input", REQUIREMENTS, "--answer", "approve"]]) {
+      const refused = run(UNIT, ["amend", ...args, "--person-words", "approve it"], home.dir, personsChat(LEAD_CHAT));
+      expect(refused.status, args.join(" ")).not.toBe(0);
+      expect(String(refused.json?.error ?? refused.out), args.join(" ")).toContain(
+        "or unit amend --input <file> [--file <file with the lead's new text>] [--message <id>] (--request-file <file> | --person-words <text>) " +
+          "for the lead's own change",
+      );
+    }
+    const word = planWordAt(home, "refunds") as { answers?: unknown[]; amendments?: unknown[] } | undefined;
+    expect([word?.answers ?? [], word?.amendments ?? []]).toEqual([[], []]);
+  });
+
+  test("the lead's copy written with CRLF sends the same text as one with LF", () => {
+    const { home } = refundsTakenInClone();
+    writeFileSync(homeCopyOf(home), STORE_CREDIT.replace(/\n/g, "\r\n"));
+    const words = "send my edit of the requirements to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words);
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json?.changed).toBe(true);
+    expect(planText(home)).toBe(STORE_CREDIT.trim());
+    leadSays(home.dir, "send it again");
+    const again = leadsOwnChange(home.dir, REQUIREMENTS, "send it again", fileOf(home, STORE_CREDIT));
+    expect(again.json).toEqual({ changed: false, input: REQUIREMENTS, notice: "The requirements are as the plan has them, so there is no change to send." });
+  });
+
+  test("the lead's team step tells the agent the lead's own form for a change to a shared input", () => {
+    const { home } = refundsTakenInClone();
+    const note = String(next(home.dir).board_note);
+    expect(note).toContain("when they ask to change a shared input themselves, or to send their change of one to the teams, run `");
+    expect(note).toContain(" amend --input <file> [--file <file with their new text>] ");
+    expect(note).toContain("(show them the text first when you wrote it)");
   });
 });
 
@@ -1524,6 +2084,41 @@ describe("who hears a change to the contract summary", () => {
     next(home.dir);
     expect([amendments(home, "refunds"), amendments(home, "checkout-ui"), amendments(home, "reporting")]).toEqual([1, 1, 1]);
   });
+
+  // The lead's own change: who hears is read against the text each Unit holds, never the lead's own file, which may
+  // already hold the change.
+  const withTotals = () => summary("openapi: 3.0.0 # refunds", "openapi: 3.1.0 # ui, with totals");
+  const onBoth = "The contract summary is changed here and on the plan, for refunds and checkout-ui.";
+
+  test("a contract summary change already in the lead's file still reaches the Units party to the changed contract, and once", () => {
+    const { home, record } = threeTaken();
+    writeFileSync(join(record, ...CONTRACTS.split("/")), withTotals());
+    leadSays(home.dir, "send my change to the ui contract to the teams");
+    const sent = leadsOwnChange(home.dir, "contract-summary.md", "send my change to the ui contract");
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({ changed: true, input: CONTRACTS, notice: onBoth });
+    expect([amendments(home, "refunds"), amendments(home, "checkout-ui"), amendments(home, "reporting")]).toEqual([1, 1, 0]);
+    // Sent again: the plan and both teams already have it, so nothing is written.
+    const rows = amendedRows(home.dir).length;
+    leadSays(home.dir, "send it again");
+    const again = leadsOwnChange(home.dir, "contract-summary.md", "send it again");
+    expect(again.json).toEqual({ changed: false, input: CONTRACTS, notice: "The contract summary is as the plan has it, so there is no change to send." });
+    expect(amendedRows(home.dir).length).toBe(rows);
+    expect([amendments(home, "refunds"), amendments(home, "checkout-ui"), amendments(home, "reporting")]).toEqual([1, 1, 0]);
+  });
+
+  test("after a share put the lead's changed contract summary on the plan, the lead's send reaches the Units party to the changed contract, and no other team, in one line", () => {
+    const { home, record } = threeTaken();
+    writeFileSync(join(record, ...CONTRACTS.split("/")), withTotals());
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    expect(git(home.hosts["checkout-api"], ["show", `${planRefOf(home.id8)}:inputs/${CONTRACTS}`])).toBe(withTotals().trim());
+    leadSays(home.dir, "now send that to the teams");
+    const sent = leadsOwnChange(home.dir, "contract-summary.md", "now send that to the teams");
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({ changed: true, input: CONTRACTS, notice: onBoth });
+    expect([amendments(home, "refunds"), amendments(home, "checkout-ui"), amendments(home, "reporting")]).toEqual([1, 1, 0]);
+  });
 });
 
 // A change the lead approved is one the lead decided: the plan's write comes
@@ -1571,5 +2166,48 @@ describe("a team's change the lead approved, on a plan whose Inception has its r
     expect(taken).toContain(`- units-generation approved by the lead ${gates["units-generation"]}`);
     expect(taken).toContain("These files are the lead's: approved there, read here.");
     expect(taken).toContain(`| ${REQUIREMENTS} | sha256:`);
+  });
+
+  // The lead's own change keeps the plan as a team's change the lead approved keeps it: the lead's copy is already
+  // edited when they send it, and the stage's gate time stays with it.
+  test("the lead's own edit of their copy, sent with no file given, keeps its stage's gate time, a take after it says nothing of a change, and no redo is asked", () => {
+    const hosts = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") };
+    const lead = makeHome({ repos: hosts });
+    expect(run(STATE, ["set-unit-ownership", "team"], lead.dir).status).toBe(0);
+    const gates = finishInception(lead.dir);
+    git(lead.dir, ["add", "-A"]);
+    git(lead.dir, ["commit", "-q", "-m", "teams"]);
+    git(lead.dir, ["push", "-q", "origin", "main"]);
+    const home = sharePlan(lead);
+    const alice = cloneOf(home.remote, "alice");
+    for (const [name, host] of Object.entries(hosts)) git(alice, ["clone", "-q", host, join(alice, name)]);
+    expect(takeIn("payments", ["refunds", ...planFrom(home)], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    const homeCopy = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
+    writeFileSync(homeCopy, "# Requirements\n\nFR1 refunds, by store credit too.\n");
+    const words = "I changed the requirements, send them to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words);
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json?.notice).toBe("The requirements are changed here and on the plan, for refunds.");
+    const planNow = () => JSON.parse(git(home.hosts["checkout-api"], ["show", `${planRefOf(home.id8)}:plan.json`])) as
+      { inputs: Array<{ path: string; fingerprint: string; approved?: string }>; [key: string]: unknown };
+    const amended = planNow().inputs.find((input) => input.path === REQUIREMENTS);
+    expect(amended?.approved).toBe(gates["requirements-analysis"]);
+    expect("changed_since_approval" in planNow()).toBe(false);
+    // The share after it writes the same for that file, and lists nothing as changed.
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
+    expect(planNow().inputs.find((input) => input.path === REQUIREMENTS)).toEqual(amended);
+    expect("changed_since_approval" in planNow()).toBe(false);
+    const bob = cloneOf(home.remote, "bob");
+    const took = takeIn("web", ["checkout-ui", ...planFrom(home)], bob);
+    expect(took.status, took.out).toBe(0);
+    expect(String(took.json?.notice)).toContain("from what the lead approved. lead last changed the plan on ");
+    expect(String(took.json?.notice)).not.toContain("as the lead changed");
+    const bobIntents = join(bob, "aidlc", "spaces", "web", "intents");
+    const taken = readFileSync(join(bobIntents, readdirSync(bobIntents).find((name) => name.endsWith("-checkout-ui"))!, "approved-inputs.md"), "utf-8");
+    expect(taken).toContain(`- requirements-analysis approved by the lead ${gates["requirements-analysis"]}`);
+    // The lead is not asked to redo Requirements Analysis for the edit they sent.
+    expect(JSON.stringify(next(home.dir))).not.toContain("requirements.md changed after Requirements Analysis finished");
   });
 });

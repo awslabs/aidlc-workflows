@@ -41,7 +41,7 @@ import { basename, dirname, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { validateDirective } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import {
-  approvalDecidesOpenFindings,
+  approvalCoversOpenFindings,
   approvalOpenFindings,
   REVIEW_FINDING_DISPOSITIONS_FIELD,
   serializeReviewFindingDispositions,
@@ -2295,9 +2295,16 @@ describe("AttemptView projections and refusal streaks", () => {
         File: "aidlc/construction/alpha/nfr-design/nfr-design-patterns.md",
       }, "a.md", 0, 3),
     ])).toBe(null);
-    // An approval decides the concern only when it accepted every open finding
-    // it recorded, as the review-disposition owner reads it.
-    type Status = "Accepted risk" | "Fix requested" | "Changed after review";
+    // An approval covers the concern only when every open finding it recorded
+    // is one the person decided or left open, as the review-disposition owner
+    // reads it; a fix asked for, a reopening or a change since covers nothing.
+    type Status =
+      | "Accepted risk"
+      | "Fix requested"
+      | "Changed after review"
+      | "Left open"
+      | "Reopened: not fixed"
+      | "Rejected: not this Unit";
     const decided = (status: Status, other?: Status) =>
       candidateReviewCoverageProjection([...review("NOT-READY", 1, 0), approval(2, {
         [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([
@@ -2322,13 +2329,17 @@ describe("AttemptView projections and refusal streaks", () => {
         reviewer: "reviewer",
         artifactPrefix: "construction/alpha/nfr-design/",
         expectedFingerprint: fingerprint,
-        approvalAccepts: (block) => approvalDecidesOpenFindings(block, "construction/alpha/nfr-design/"),
+        approvalAccepts: (block) => approvalCoversOpenFindings(block, "construction/alpha/nfr-design/"),
       })?.coverage ?? null;
     expect(decided("Accepted risk")).toBe("approved");
     expect(decided("Fix requested")).toBe(null);
     expect(decided("Changed after review")).toBe(null);
     expect(decided("Accepted risk", "Fix requested")).toBe("approved");
     expect(decided("Fix requested", "Accepted risk")).toBe(null);
+    expect(decided("Left open")).toBe("approved");
+    expect(decided("Left open", "Fix requested")).toBe("approved");
+    expect(decided("Reopened: not fixed")).toBe(null);
+    expect(decided("Rejected: not this Unit")).toBe("approved");
     // What pin's evidence names: this stage's findings as the approval recorded
     // them, never another stage's.
     expect(approvalOpenFindings(approval(2, {
@@ -2343,6 +2354,13 @@ describe("AttemptView projections and refusal streaks", () => {
         },
       ])!,
     }).block, "construction/alpha/nfr-design/")).toEqual([{ id: "R-01", severity: "Major", status: "Accepted risk" }]);
+    // A point the person's plain approval left open is named with that status.
+    expect(approvalOpenFindings(approval(2, {
+      [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([{
+        artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+        id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status: "Left open", decided_at_severity: "Major",
+      }])!,
+    }).block, "construction/alpha/nfr-design/")).toEqual([{ id: "R-01", severity: "Major", status: "Left open" }]);
     // A rejection after the approval opens the stage again.
     expect(coverage([
       ...review("NOT-READY", 1, 0),

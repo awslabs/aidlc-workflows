@@ -361,8 +361,14 @@ describe("plan approval turned on after a plan was built without asking", () => 
     turnOn(proj);
     const early = theyTurnOff(proj, "never mind, skip plan approval for this work");
     expect(early.code, early.out).not.toBe(0);
-    expect(early.out).toContain("Turning plan approval off needs your word after the plan is shown");
-    expect(next(proj).ask_type).toBe("plan-approval");
+    // The line is the plan question's own, not the refused command's: its note
+    // on a harness whose box the engine does not fill (on Claude Code, the box).
+    expect(early.out).not.toContain("Turning plan approval off needs your word after the plan is shown");
+    const shown = runOrchestrateNext(ORCHESTRATE, proj, [], { env: { ...process.env, AIDLC_UNATTENDED: "0", AIDLC_HARNESS_NAME: "cursor" } });
+    expect(shown.status, shown.out).toBe(0);
+    const asked = shown.directive as unknown as Emitted;
+    expect(asked.ask_type).toBe("plan-approval");
+    expect(asked.plan_approval.note).toContain("Turning plan approval off needs your word after the plan is shown");
     const off = theyTurnOff(proj, "skip plan approval for this work");
     expect(off.code, off.out).toBe(0);
     const build = next(proj);

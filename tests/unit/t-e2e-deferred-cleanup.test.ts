@@ -19,10 +19,11 @@ afterEach(() => {
 });
 
 // `attempt` nests the artifacts the way isolated-file runs do for retries.
-function fixture(attempt?: number) {
+// `container` is the runner's own fixtures folder, named the way it names one.
+function fixture(attempt?: number, container = "e2e-4242-12") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "e2e-deferred-")));
   roots.push(root);
-  const temp = join(root, "aidlc-e2e-fixtures-owned");
+  const temp = join(root, container);
   const project = join(temp, "codex-mem-include-owned");
   const checkout = join(root, "checkout");
   const name = "t-exec-codex-memory-include.serial.test.ts";
@@ -87,6 +88,15 @@ test("a validated Windows Codex handoff moves the container and preserves its by
   expect(existsSync(f.receiptPath)).toBe(true);
   expect(existsSync(f.retirement.configPath)).toBe(true);
 });
+
+for (const container of ["fixtures-elsewhere", "e2e-1", "e2e-4242-0", "e2e-4242-1x", "x-e2e-4242-1"]) {
+  test(`a fixtures folder the runner did not name as its own (${container}) is never handed to the host`, async () => {
+    const f = fixture(undefined, container);
+    await expect(finishE2eTemporaryFiles(f.env, f.artifacts, false, f.retirement)).rejects.toThrow(
+      "Deferred Codex cleanup receipt does not match the retired file");
+    expect(readFileSync(join(f.project, "proof.txt"), "utf8")).toBe("the passing fixture's complete evidence\n");
+  });
+}
 
 test("an isolated-file attempt directory still finds the coordinator report", async () => {
   const f = fixture(1);

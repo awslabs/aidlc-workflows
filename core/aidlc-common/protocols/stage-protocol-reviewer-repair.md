@@ -7,10 +7,10 @@ Load this module when the engine lists `reviewer-repair` in `directive.protocol_
 **Step 3, branching on the verdict.**
 
 **On an `adversarial` review**, branch on the verdict:
-- **READY** → the receipt is terminal (the reviewer module); run the §13 learnings ritual only when `directive.protocol_modules` lists `learnings`, then present the approval gate using the reviewer module's required Review brief
+- **READY** → the receipt is terminal (the reviewer module); run the §13 learnings ritual only when `directive.protocol_modules` lists `learnings`, then present the approval gate using the reviewer module's required Review brief; under `relaxed` or `off`, when the verdict's step names the re-check of your own fixes, take it first (the reviewer module, "Your own points before the gate")
 - **NOT-READY** and `reviewIterations < reviewer_max_iterations` (default 2):
   - Increment review iteration counter
   - Re-invoke the stage's lead agent ALONE, dispatched per `directive.mode` (inline in your context, or as a subagent on the dispatched modes). On an ensemble stage (pipeline/mob) the room or chain is NOT re-convened - review findings are artifact defects and the lead owns the artifacts; the repair loop is lead-reviewer ping-pong (`stage-protocol-ensemble.md` §5). The builder addresses the findings and updates the artifact.
   - Return to step 1 (re-invoke reviewer)
 - **NOT-READY** and iterations exhausted:
-  - Proceed to the approval gate using the reviewer module's required Review brief, with the unresolved findings table. The separate SAY sentence for exhausted rounds remains the only narration before that gate.
+  - Proceed to the approval gate using the reviewer module's required Review brief, with the unresolved findings table. The separate SAY sentence for exhausted rounds remains the only narration before that gate, apart from the "Fair points came back" line when the verdict's step names the re-check of your own fixes and you take it first (the reviewer module, "Your own points before the gate").

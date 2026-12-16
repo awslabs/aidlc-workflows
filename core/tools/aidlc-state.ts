@@ -29,11 +29,13 @@ import {
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
-import { buildStartListing, remoteBranchCopies, unitSourceManifests } from "./aidlc-brought-files.ts";
+import { buildStartListing, remoteBranchCopies, unitSourceManifests, withPlacesLinkedLate } from "./aidlc-brought-files.ts";
 import {
   approvalDispositionField,
   findingNeverShown,
   LaterStageFindingRejection,
+  NamedFindingRefusal,
+  type NamedFindings,
   rejectedFindingDispositionField,
   REVIEW_FINDING_DISPOSITIONS_FIELD,
   teamUnitGateStages,
@@ -352,6 +354,7 @@ import {
   leadWordFields,
   planHomeAddress,
   recordIntegrationBranch,
+  recordRepoIntegrationBranch,
   recordLeadsOwnStart,
   takePlanNotes,
   unitSkippedFields,
@@ -973,7 +976,8 @@ class StateCommandError extends Error {}
 // the original refusal without waiting again on the same unavailable audit.
 class StateAuditUnavailableError extends StateCommandError {}
 
-// A decision refused because the person has not made it, or made another one.
+// A decision refused because the person has not made it, made another one, or
+// made it with a flag beside it that the command cannot take (approvalFindingsField).
 // The message is the agent's next step, not news for the person, so the error
 // JSON marks it and the router hands it to the agent: with the question still
 // open, or, when the person's own choice is on record, to record that choice.
@@ -1383,11 +1387,7 @@ function handleSetConstructionVerificationCommand(args: string[]): void {
     : verificationCommandDetails(args[0]);
   withAuditLock(pd, () => {
     const content = readStateFile(pd);
-    // setOrInsertField uses a replacement string when the field exists. Quote
-    // dollar signs there so shell expansions remain exact command bytes.
-    const value = getField(content, VERIFICATION_COMMAND_CHECKPOINT) === null
-      ? command.command : command.command.replaceAll("$", "$$$$");
-    const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, value);
+    const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, command.command);
     if (!authorizedVerificationCommand(pd, updated)) {
       error("No current VERIFICATION_COMMAND_RECORDED with matching Command SHA-256 and User Input: Approve authorizes this command. " +
         verificationCommandRecovery(undefined, undefined, undefined, authorizedVerificationCommand(pd, updated, undefined, "elsewhere")?.command));
@@ -1574,14 +1574,15 @@ function requireHumanConstructionPolicyChange(
   return id === null ? null : { words: auditBlockField(receipt.block, PERSONS_WORDS_FIELD), message: id };
 }
 
-// set-skeleton-stance <on|off|scope-dependent> — record the conductor's
-// classified walking-skeleton stance (the classify round-trip). The
-// `Skeleton Stance` field is runtime metadata (like Revision Count): it is NOT
-// in the base state template, so we use setOrInsertField to update-if-present /
-// insert-under-`## Runtime State`-if-absent (mirrors aidlc-bolt.ts's Merge-Held
-// pattern for a runtime-only field). No audit row — the stance is metadata the
-// next `aidlc-orchestrate next` reads to resolve the deferred Construction
-// Bolt-1 gate, not a state-machine transition; it rides no event, exactly like
+// set-skeleton-stance <on|off|scope-dependent>: record the walking-skeleton
+// stance the conductor settled (the person's own word for this work, else the
+// classify round-trip). The `Skeleton Stance` field is runtime metadata (like
+// Revision Count): it is NOT in the base state template, so we use
+// setOrInsertField to update-if-present / insert-under-`## Runtime State`-if-absent
+// (mirrors aidlc-bolt.ts's Merge-Held pattern for a runtime-only field). No audit
+// row: the stance is metadata `aidlc-orchestrate next` and the team steps read
+// (the deferred Construction Bolt-1 gate, which Units wait on a walking
+// skeleton), not a state-machine transition; it rides no event, exactly like
 // `set` itself. The orchestration engine shells out to THIS subcommand rather
 // than writing state itself (the engine writes nothing).
 function handleSetSkeletonStance(args: string[]): void {
@@ -5664,6 +5665,18 @@ function verifyReviewerPrecondition(
       content,
       action,
     );
+  const resolutionForReconciliation = perUnit ? resolveBoltDag(pd) : null;
+  const applicableReconciliationUnits =
+    resolutionForReconciliation?.state === "ok"
+      ? resolutionForReconciliation.units.filter(
+          (unit) =>
+            filterProducesByKind(
+              stage.produces_kinds,
+              stage.produces ?? [],
+              resolutionForReconciliation.unitKinds?.get(unit) ?? null,
+            ).length > 0,
+        )
+      : [];
   // A tightly bounded reconciliation handles the one intentional exception to
   // the global outer boundary: after an unclaimed addition is reverted, the
   // current baseline delta can be fully covered by fresh modern unit bindings
@@ -5679,7 +5692,7 @@ function verifyReviewerPrecondition(
   ) {
     baselineChanged = new Set<string>();
     const baseline = recordedSourceListingUnderCurrentBoundary(
-      receipts.sourceBaseline.listing,
+      withPlacesLinkedLate(pd, receipts.sourceBaseline.listing, receipts.currentSourceListing, applicableReconciliationUnits),
       receipts.currentSourceListing,
     );
     for (const [pathKey, oid] of baseline) {
@@ -5705,18 +5718,6 @@ function verifyReviewerPrecondition(
       (pathKey) => claimModels.some((claims) => sourceClaimCovers(pathKey, claims)),
     ).paths;
   }
-  const resolutionForReconciliation = perUnit ? resolveBoltDag(pd) : null;
-  const applicableReconciliationUnits =
-    resolutionForReconciliation?.state === "ok"
-      ? resolutionForReconciliation.units.filter(
-          (unit) =>
-            filterProducesByKind(
-              stage.produces_kinds,
-              stage.produces ?? [],
-              resolutionForReconciliation.unitKinds?.get(unit) ?? null,
-            ).length > 0,
-        )
-      : [];
   const baselineReversionReconciled =
     receipts.sourceStale &&
     perUnit &&
@@ -8273,7 +8274,8 @@ function approvesTogetherFlag(args: string[], content: string, slug: string): st
 }
 
 // approve <slug> [--user-input <the choice as read>] [--message <id>]
-//   [--fix-finding <review-artifact>#R-NN]...
+//   [--fix-finding <review-artifact>#R-NN]... [--accept-finding <review-artifact>#R-NN]...
+//   [--reject-finding <review-artifact>#R-NN=<human reason>]... [--reopen-finding <review-artifact>#R-NN=<human reason>]...
 // Transition: [?] → [x] AND auto-advance to the next in-scope stage (or
 // complete the workflow if this was the final stage). Human judgment ends
 // at the gate response; everything after is deterministic bookkeeping, so
@@ -8460,15 +8462,28 @@ function openQuestionRetry(pd: string, slug: string, why: string, shown?: ShownW
     ", sent while another question was on screen,");
 }
 
+// What the person's approval records for the open findings. A finding they
+// named that it cannot take leaves their approval standing: only the agent's
+// flag is wrong, so it goes back to the agent as their decision to record.
+function approvalFindingsField(...args: Parameters<typeof approvalDispositionField>): string | undefined {
+  try {
+    return approvalDispositionField(...args);
+  } catch (e) {
+    if (e instanceof NamedFindingRefusal) refuseForAgent(e.approvalStep, { personDecided: true });
+    throw e;
+  }
+}
+
 function handleApprove(args: string[]): void {
   if (args.length < 1) {
     error(
       "Usage: aidlc-state.ts approve <slug> [--user-input <text>] [--message <id>] " +
-        "[--fix-finding <review-artifact>#R-NN]...",
+        "[--fix-finding <review-artifact>#R-NN]... [--accept-finding <review-artifact>#R-NN]... " +
+        "[--reject-finding <review-artifact>#R-NN=<human reason>]... [--reopen-finding <review-artifact>#R-NN=<human reason>]...",
     );
   }
   const slug = args[0];
-  const { userInput, message, fixFindings } = parseApproveFlags(args.slice(1));
+  const { userInput, message, named } = parseApproveFlags(args.slice(1));
 
   const pd = resolveProjectDir(projectDir);
   const preflightContent = readStateFile(pd);
@@ -8565,12 +8580,12 @@ function handleApprove(args: string[]): void {
       unit: teamGate.unit,
       personCall: teamPersonCall,
     });
-    const reviewFindingDispositions = approvalDispositionField(
+    const reviewFindingDispositions = approvalFindingsField(
       pd,
       teamGate.stages,
       teamGate.unit,
       "person",
-      fixFindings,
+      named,
     );
     const status = unitGateStatus(
       pd,
@@ -8741,12 +8756,12 @@ function handleApprove(args: string[]): void {
     entrypoint: "approve",
     personCall,
   });
-  const reviewFindingDispositions = approvalDispositionField(
+  const reviewFindingDispositions = approvalFindingsField(
     pd,
     stage,
     undefined,
     autonomousDecision ? "nobody" : "person",
-    fixFindings,
+    named,
   );
 
   // Scope is required for next-stage derivation. Validate it before persisting
@@ -8915,13 +8930,18 @@ function getFlagValues(args: string[], flag: string): string[] {
   return values;
 }
 
-// Flag parser for approve: --user-input and --message (values), and each
-// --fix-finding (an open finding the person asked to have fixed).
-function parseApproveFlags(args: string[]): { userInput?: string; message?: string; fixFindings: string[] } {
+// Flag parser for approve: --user-input and --message (values), and the
+// findings the person named as they approved, one flag per finding.
+function parseApproveFlags(args: string[]): { userInput?: string; message?: string; named: NamedFindings } {
   return {
     userInput: getFlagValue(args, "--user-input"),
     message: getFlagValue(args, "--message"),
-    fixFindings: getFlagValues(args, "--fix-finding"),
+    named: {
+      fix: getFlagValues(args, "--fix-finding"),
+      accept: getFlagValues(args, "--accept-finding"),
+      reject: getFlagValues(args, "--reject-finding"),
+      reopen: getFlagValues(args, "--reopen-finding"),
+    },
   };
 }
 
@@ -10007,17 +10027,22 @@ export function practicesRulesToAdd(
 // practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none):
 // what the agent read in that layer's Way of Working words, the branch the work
 // merges into or that they name none, recorded where team work reads it
-// (recordIntegrationBranch, aidlc-unit.ts). Rides no event: a branch is the
-// team's own words as one exact line, and git keeps the file.
+// (recordIntegrationBranch, aidlc-unit.ts). With --repo <repo> --branch <name>:
+// the branch that repo's Units start from and are merged back into, as the lead
+// named it (recordRepoIntegrationBranch). Rides no event: a branch is the team's
+// own words as one exact line, and git keeps the file.
 function handlePracticesBranch(args: string[]): void {
   const none = args.includes("--none");
   const flags = parseFlags(args.filter((arg) => arg !== "--none"));
-  if (!flags.file || none === (flags.branch !== undefined)) {
-    error("Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none)");
-  }
-  let recorded: ReturnType<typeof recordIntegrationBranch>;
+  const usage = "Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none) " +
+    "| practices-branch --file <project.md|team.md|org.md> --repo <repo> --branch <name>";
+  if (!flags.file || none === (flags.branch !== undefined) || (flags.repo !== undefined && none)) error(usage);
+  let recorded: ReturnType<typeof recordIntegrationBranch> | ReturnType<typeof recordRepoIntegrationBranch>;
   try {
-    recorded = recordIntegrationBranch(resolveProjectDir(projectDir), flags.file, none ? null : flags.branch);
+    const pd = resolveProjectDir(projectDir);
+    recorded = flags.repo !== undefined
+      ? recordRepoIntegrationBranch(pd, flags.file, flags.repo, flags.branch!)
+      : recordIntegrationBranch(pd, flags.file, none ? null : flags.branch);
   } catch (e) {
     error(errorMessage(e));
   }

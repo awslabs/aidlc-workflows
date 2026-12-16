@@ -69,7 +69,9 @@ Dispatched ensemble work resumes from evidence on disk. For Practices
 Discovery, the conductor preserves the lead draft and every existing
 contribution file, dispatches only the missing quality/developer/devsecops
 spokes, then continues with the human interview and lead integration. It does
-not repeat completed spokes.
+not repeat completed spokes. With collaborators off (the default in every
+shipped scope but `enterprise`), the lead works alone and no spokes are
+dispatched.
 
 Code Generation resumes from the plan's ticks. The developer agent ticks each
 step in `code-generation-plan.md` as it finishes it. If the build stops part

@@ -219,9 +219,10 @@ Review outcome: Concerns remain for your decision.
 > R-03 Required action: Human should confirm at the gate that a single integration-adoption
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
-Approve accepts the open review findings R-01 (...), R-02 (...) and R-03 (The table carries a
-single, binary success metric ("at least one real...) as risk; you can also approve and ask for
-one to be fixed, or reject one as not applying, saying why.
+The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
+binary success metric ("at least one real...). If you just approve, I'll move on and leave them
+as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
+I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -237,14 +238,15 @@ build changes cannot be put back.
 Each finding has an ID, a severity, where it is, and what would resolve it. The
 engine owns the stable finding list. Later checks report only what changed,
 while your decisions remain exactly as you made them. Choose **Approve** to
-continue with the open findings the line just above the question names
-accepted as risk (one on work changed after its check is not named there and
-stays open for the next check), or **Request Changes** to return to the listed artifacts. To decide
-one differently, say so in your own words: approving and asking for R-03 to
-be fixed records that you asked for the fix, so the next check looks at it
-again; rejecting R-03 as not applying records it that way, with your reason,
-and brings the same gate back with the review as it stands, since nothing else
-changed. When rejecting an open finding as inapplicable, give its ID and reason. If
+move on with the open points still open, or **Request Changes** to have the work
+changed first. When you approve you can also type, in your own words, what you
+want for any of them: "approve, fix R-03" (it is recorded as a fix you asked for
+and stays open; the agent is asked to make the change after your approval, and
+it is looked at again only if this stage is reviewed again, so choose **Request
+Changes** when you want to see the change before you move on), "approve, I'm fine
+with R-01" (it is settled as something you chose to live with), or "approve, R-02
+doesn't apply, we dropped that client" (it is settled as not applying, with your
+reason). A point you don't mention stays open: nothing is decided for you. If
 a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a

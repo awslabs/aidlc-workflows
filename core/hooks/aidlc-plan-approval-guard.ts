@@ -129,6 +129,7 @@ import {
   writeHookStatusFile,
   isClaudeCodeHookInput,
   isoTimestamp,
+  isTeamUnitOwnership,
   CEREMONY_ENV,
   mainCheckoutChangeAllowed,
   mainCheckoutChangeRefusal,
@@ -167,6 +168,7 @@ import {
   takeActiveDirectiveReleaseHeld,
   recordGuardBlockedRow,
   unitCompletedReceipts,
+  validateLiveUnitScope,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
 import {
@@ -1852,6 +1854,18 @@ function installedEngineArgs(
   return route ? ["engine", route, ...toolArgs] : null;
 }
 
+// The team's own checkout works `unit` itself: team work, and no Unit claim of
+// its own keeps it to another Unit (validateLiveUnitScope owns where a Unit's
+// work runs).
+function teamCheckoutWorksUnit(projectDir: string, state: string, unit: string): boolean {
+  if (!isTeamUnitOwnership(state)) return false;
+  try {
+    return validateLiveUnitScope(projectDir, unit) === null;
+  } catch {
+    return false;
+  }
+}
+
 function isSelectedGuardRestartContinuation(
   projectDir: string,
   cwd: string,
@@ -1900,8 +1914,16 @@ function isSelectedGuardRestartContinuation(
   const current = getField(state, "Current Stage");
   const targetIndex = graph.findIndex((stage) => stage.slug === target);
   const currentIndex = graph.findIndex((stage) => stage.slug === current);
+  const block = continuation.direction === "reopen" ? unitMajorConstructionStageSlugs(continuation.scope, state, true) : [];
+  const claimed = continuation.direction === "reopen" ? readApplicableTeamUnitScopeStamp(projectDir, state)?.unit : undefined;
+  // The team's own checkout keeps Current Stage on the first of a Unit's stages
+  // while its walk takes the Unit through them, so a reopen of a later one is
+  // that Unit's own step there, not a move ahead.
+  const worksUnit = continuation.direction === "reopen" && claimed === undefined &&
+    typeof marker.unit === "string" && teamCheckoutWorksUnit(projectDir, state, marker.unit);
   if (
-    targetIndex < 0 || currentIndex < 0 || targetIndex > currentIndex ||
+    targetIndex < 0 || currentIndex < 0 ||
+    (targetIndex > currentIndex && !(worksUnit && block.includes(current ?? ""))) ||
     graph[targetIndex].phase === "initialization"
   ) return false;
   const checkboxes = parseCheckboxes(state);
@@ -1911,16 +1933,16 @@ function isSelectedGuardRestartContinuation(
     (parseStateStageSuffixes(state).get(target) ?? scope.stages[target]) !== "EXECUTE"
   ) return false;
 
-  // A checkout scoped to a team Unit restarts the Unit's step with the Unit's
-  // own reopen, the one jump it makes: for the Unit the question was about,
-  // which is this checkout's, over the stage and every later per-Unit stage.
+  // A checkout scoped to a team Unit, and the team's own checkout that works
+  // that Unit itself, restart the Unit's step with the Unit's own reopen, the
+  // one jump either makes for it: for the Unit the question was about, over the
+  // stage and every later per-Unit stage.
   if (continuation.direction === "reopen") {
-    const block = unitMajorConstructionStageSlugs(continuation.scope, state, true);
-    const claimed = readApplicableTeamUnitScopeStamp(projectDir, state)?.unit;
+    const unit = claimed ?? (worksUnit ? marker.unit : undefined);
     return marker.unit !== undefined &&
       continuation.unit === marker.unit &&
-      claimed !== undefined &&
-      claimedCheckoutReopens(claimed, block, target, marker.unit) &&
+      unit !== undefined &&
+      claimedCheckoutReopens(unit, block, target, marker.unit) &&
       continuation.stages?.join(",") === block.slice(block.indexOf(target)).join(",");
   }
 
@@ -1965,8 +1987,9 @@ const NO_ENGINE_CONTEXT: EngineCommandContext = { jumpAdmitted: () => false };
 // step with no settled claim (a compaction, a status sync) fall to the wait.
 // At its Code Generation recovery question, a restart the question offers runs
 // only as the person's pick of it (isSelectedGuardRestartContinuation), bound
-// to the state it was picked at (its `jump execute`, or in a checkout that
-// claimed a Unit that Unit's own `jump reopen`); the solo walk's Unit reopen
+// to the state it was picked at (its `jump execute`, or on team work, in a
+// checkout that claimed a Unit or the team's own checkout that works it, that
+// Unit's own `jump reopen`); the solo walk's Unit reopen
 // it offers (reopen-unit-step) has no pick path, so it stays refused while this
 // question is the published step, picked or not; and right after they
 // picked one of its choices exactly (the hook's record on the current step)

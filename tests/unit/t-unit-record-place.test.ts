@@ -425,8 +425,24 @@ describe("the builder's later writes go on the record's tip", () => {
     const host = recordHostOf(home, "refunds");
     expect(gitRaw(host, ["cat-file", "blob", `${refundsRef(home.id8)}:proposals/${REQUIREMENTS}`])).toBe(text);
     const proposals = after.json.proposals as Array<Record<string, unknown>>;
-    expect(proposals.map((entry) => Object.keys(entry).sort())).toEqual([["at", "by", "input", "words"]]);
+    expect(proposals.map((entry) => Object.keys(entry).sort())).toEqual([["at", "by", "input", "taken", "words"]]);
     expect(proposals[0]).toMatchObject({ input: REQUIREMENTS, by: "alice", words: "refunds need partial amounts" });
+    // The copy the change was made on: the one the take brought, by its fingerprint.
+    expect(proposals[0].taken).toBe(unitTeams.approvedInputsOf(record).find((entry) => entry.path === REQUIREMENTS)?.fingerprint);
+  });
+
+  test("a proposal's copy stays on its record through the push after it", () => {
+    const { home, alice, record } = refundsTaken();
+    writeFileSync(join(record, ...REQUIREMENTS.split("/")), "# Requirements\n\nFR1 refunds, partial amounts too.\n");
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "refunds need partial amounts"], alice);
+    expect(sent.status, sent.out).toBe(0);
+    codeGenerated(alice, record);
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    const after = recordAt(home, "refunds")!;
+    expect(after.message).toBe("aidlc unit refunds: pushed");
+    const proposals = after.json.proposals as Array<Record<string, unknown>>;
+    expect(proposals[0]?.taken).toBe(unitTeams.approvedInputsOf(record).find((entry) => entry.path === REQUIREMENTS)?.fingerprint);
   });
 
   test("a repository the plan did not list goes on the record with the address the lead reaches it by", () => {

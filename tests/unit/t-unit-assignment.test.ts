@@ -81,6 +81,8 @@ const TEAMMATES = "Taking a Unit of this work needs AI-DLC 2.12 or newer.";
 // The share question at Home Location work, as far as the lead's own rules.
 const SHARE_ASKED = "Do you want me to share the plan? I'd put it in app: the Units " +
   "(refunds in checkout-api and billing, checkout-ui in checkout-web, reporting in billing) and what each is built from";
+// The share question's last sentence where the work's code is in a repo of its own: the branch its Units start from.
+const BRANCH_SAID = "Work on the Units starts from the main branch in app, and is merged back into it; tell me if it should be a different branch.";
 
 type Offer = { question: string; choices: Array<{ label: string; detail?: string; command?: string; recommended?: boolean }> };
 
@@ -265,15 +267,15 @@ describe("after choosing teams the plan goes to them the way main's share questi
     chooseTeams(plain.dir);
     const asked = next(plain.dir);
     expect(String(asked.question)).toStartWith(SHARE_ASKED);
-    expect(String(asked.question)).toEndWith("Nothing is added to a branch or to your files. Everyone who can read app can read it.");
+    expect(String(asked.question)).toEndWith(`Nothing is added to a branch or to your files. Everyone who can read app can read it. ${BRANCH_SAID}`);
     const one = makeHome();
     chooseTeams(one.dir);
     expect(run(UNIT, ["assign", "--here", "refunds", "--person-words", "build refunds here"], one.dir).status).toBe(0);
-    expect(String(next(one.dir).question)).toEndWith("Everyone who can read app can read it. I'd also record that refunds is built here.");
+    expect(String(next(one.dir).question)).toEndWith(`Everyone who can read app can read it. I'd also record that refunds is built here. ${BRANCH_SAID}`);
     const two = makeHome();
     chooseTeams(two.dir);
     expect(run(UNIT, ["assign", "--here", "refunds,checkout-ui", "--person-words", "build both here"], two.dir).status).toBe(0);
-    expect(String(next(two.dir).question)).toEndWith("I'd also record that refunds and checkout-ui are built here.");
+    expect(String(next(two.dir).question)).toEndWith(`I'd also record that refunds and checkout-ui are built here. ${BRANCH_SAID}`);
     const sharedTwo = run(UNIT, ["share", "--plan"], two.dir);
     expect(sharedTwo.status, sharedTwo.out).toBe(0);
     // Each record goes to its Unit's own repository, here the plan's.

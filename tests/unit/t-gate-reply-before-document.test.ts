@@ -469,7 +469,7 @@ describe("t-gate-reply-before-document: a reply sent before the stage's document
           // The note's step: the gate shown again, with the finding.
           const reshown = await report(proj, ["--result", "awaiting-approval"]);
           expect(reshown.status).toBe(0);
-          expect(reshown.stdout).toContain("Approve accepts the open review finding R-01");
+          expect(reshown.stdout).toContain("The review left one point open: R-01");
           // Their approval then: the recovery review read the edit and was
           // recorded before this reply, so it approves, with no Request Changes
           // they did not give.

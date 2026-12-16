@@ -5,7 +5,8 @@
 //                                          part way leaves a folder the scripts still know
 //
 // It deletes only a `local/` that collect.ts made: the folder must hold
-// collect's `safe.json` and `local/redaction-map.json`. Without --out, or in
+// collect's `safe.json` and `local/redaction-map.json`, with no link directly
+// in it or in `local/` (lib-cli reportFolder). Without --out, or in
 // any other folder, it refuses and deletes nothing, so a missing flag can never
 // remove a `local/` folder of the person's own. When the check does not pass
 // (lib-check.ts: a hit, a refused file, a missing cover or safe.json), it prints the check
