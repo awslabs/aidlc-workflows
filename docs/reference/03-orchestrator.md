@@ -1481,11 +1481,11 @@ sequenceDiagram
     C->>U: Next Unit summary and Plan Approval
     U->>C: Confirm summary and approve the plan
     C->>E: Build, review, verify and auto-approve ordinary Unit
-    E->>C: completion_only stage directives after all Units
-    C->>E: Report bookkeeping outcomes without user input
+    C->>E: next after the last Unit approval
+    E->>C: Remaining stage gates recorded, then the next real step
 ```
 
-<!-- Text fallback: With summary confirmation enabled, build the integrated first Unit through its applicable design and code stages, keeping human summary confirmation and Plan Approval. Verify and obtain human skeleton approval before offering the autonomy choice. Continue serially with each next Unit's human Plan Approval; automatic completion may approve verified ordinary Units. After all Unit approvals, completion-only stage directives are bookkeeping. -->
+<!-- Text fallback: With summary confirmation enabled, build the integrated first Unit through its applicable design and code stages, keeping human summary confirmation and Plan Approval. Verify and obtain human skeleton approval before offering the autonomy choice. Continue serially with each next Unit's human Plan Approval; automatic completion may approve verified ordinary Units. After all Unit approvals, the next `next` records the remaining stage gates itself and returns the next real step. -->
 
 State and audit safety under parallel dispatch: `aidlc-audit.ts` uses mkdir-based locking so concurrent appends are safe. Lifecycle writes happen only after all required Task results return and the conductor reports one outcome; the engine serialises the internal state transition. No state-race risk.
 

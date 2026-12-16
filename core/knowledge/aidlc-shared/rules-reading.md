@@ -121,11 +121,6 @@ Hardcoded defaults are:
 | Deployment | trunk-based with on-merge staging deploy; production gate is human-approved |
 | Code Style | defer to project linter/formatter configuration |
 
-When the fallback chain has to descend to layer 4, emit
-`PRACTICES_SECTION_EMPTY` (advisory-only) so doctor and downstream
-observability can flag projects running on framework defaults vs affirmed
-team practices.
-
 ---
 
 ## 4. Read protocol (pseudocode)
@@ -168,7 +163,5 @@ If `team.md` `## Way of Working` had read "We use GitFlow with
 `--base develop` instead — same fallback chain, populated layer wins.
 
 If all three layers were empty (a project that SKIPped practices-discovery),
-the agent would emit `PRACTICES_SECTION_EMPTY` and apply the hardcoded
-default — `{base: "main", strategy: "squash"}`. Doctor surfaces this so
-the team can run practices-discovery later if they want their own
-practices captured.
+the agent would use the hardcoded default — `{base: "main", strategy:
+"squash"}`.
