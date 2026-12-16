@@ -611,7 +611,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -2022,8 +2022,8 @@ function withPersonLines(transported: Directive, lines: readonly string[]): Dire
 // lines that fit (gateLinesThatFit) are kept for the chat for the box to show.
 // After sayPendingPersonLines: before, it would read them back onto this step;
 // after, its said() leaves an entry written after its read as it is. A step
-// that hands nothing over reads the lines already kept, so the lines an earlier
-// issue kept are not kept twice.
+// with no said() reads the lines already kept, so the lines an earlier issue
+// kept are not kept twice.
 function keepGateLinesForTheBox(
   requested: Directive,
   carried: { directive: Directive; said?: () => void },
@@ -2211,7 +2211,14 @@ function sayPendingPersonLines(
   // with no line of its own, so the one it stops on carries it whenever that is
   // (the agent knows when it stops); a rules part never takes it.
   if (pending.reply && transported.kind !== "load-steering") leadsToSpeech.add(requested);
-  if (pending.lines.length === 0) return { directive: transported };
+  // A stage or question step that carries none of them still ends the wait of
+  // the lines an earlier step carried (`said()`), so only the step the agent
+  // leaves for a skip gives them back (handleReport).
+  if (pending.lines.length === 0) {
+    return transported.kind === "run-stage" || transported.kind === "ask"
+      ? { directive: transported, said: pending.said }
+      : { directive: transported };
+  }
   // A kept pick-up line makes the stage or question step it reaches speak,
   // even one with no line of its own (a waiting Unit checkpoint).
   const pickUp = (transported.kind === "run-stage" || transported.kind === "ask") &&
@@ -27418,11 +27425,21 @@ function workflowContinues(pd: string): { workflow_continues?: true } {
     : {};
 }
 
+// A skip reported before the person wrote again: the lines the step the agent
+// left had carried wait again for the next step it speaks from
+// (bringBackHandedPersonLines). Reverse Engineering's redo line is about the
+// stage they skipped, so it goes.
+function linesOfTheLeftStepWait(projectDir: string): void {
+  if (!engineSessionId) return;
+  bringBackHandedPersonLines(projectDir, engineSessionId, (line) => line.startsWith(REVERSE_ENGINEERING_REDO_LEAD));
+}
+
 // The `report` handler. Reads the acted stage + scope from state, decides the
 // committing subcommand(s) (gate status, then finality), shells out to the
 // atomic state tool, and emits a terminal `done` directive on success or an
-// `error` directive on a rejected transition. Mutation happens entirely inside
-// the spawned subcommand(s) — the engine itself writes nothing.
+// `error` directive on a rejected transition. Every change to the state happens
+// inside the spawned subcommand(s); the engine itself writes only the lines kept
+// for the person (linesOfTheLeftStepWait).
 function handleReport(args: string[], projectDir: string | undefined): void {
   const flags = parseReportFlags(args);
 
@@ -27677,6 +27694,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
           return;
         }
       }
+      linesOfTheLeftStepWait(pd);
       emit({
         kind: "done",
         reason: `Skipped "${slug}" for ${unitNames(fromHere)}. Run next to continue.`,
@@ -27718,6 +27736,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         ));
         return;
       }
+      linesOfTheLeftStepWait(pd);
       const wholeStage = /"new_state":"skipped"/.test(res.stdout);
       emit({
         kind: "done",
@@ -27830,6 +27849,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       emit(stateRefusalDirective(`Could not skip "${slug}"`, `"${slug}"`, (res.stderr || res.stdout).trim()));
       return;
     }
+    linesOfTheLeftStepWait(pd);
     // A stage skipped because it does not apply is said, in one line, with the
     // next step the agent speaks from: the agent reports the skip and goes
     // straight on. The agent's reason stays in the audit; it is the agent's
