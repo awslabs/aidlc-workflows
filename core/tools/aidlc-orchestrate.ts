@@ -707,6 +707,10 @@ import {
   catchUpOffer,
   reposBehindMergedUnits,
   changesNotInMain,
+  leadsCodeNotInBranch,
+  planBranchChanges,
+  unitRepoBranchHere,
+  shareBranchLines,
   planWait,
   planWaitLine,
   unitsAskedHereForShare,
@@ -6865,8 +6869,13 @@ function skeletonShareOffer(
 // For the agent, on the plan's share question: the person may name the
 // repository. Once the plan is shared, `--repo` moves it, and the move carries
 // the added Units only as this question's yes.
-const PLAN_REPO_NOTE = (added: string[] | null = null, onMain = ""): string =>
+const PLAN_REPO_NOTE = (added: string[] | null = null, onMain = "", branches = false): string =>
   "When the person names another repository for the plan, add `--repo <its name or address>` to the share's command. " +
+  (branches
+    ? `When the person names another branch for a repo, run \`${aidlcToolInvocation("state")} practices-branch --file team.md --repo ` +
+      "<repo> --branch <name>`, say the line it prints, then run the share if their same words said to share, else run " +
+      `\`${aidlcToolInvocation("orchestrate")} next\`, which asks again. `
+    : "") +
   "When they want the plan on a branch people can open, add `--visible` to it. " + onMain +
   (added === null ? "" : `When the person wants the plan moved and ${namesInProse(added)} not shared yet, run the question's Not now first, then the move. `) +
   teamCommandsNote();
@@ -6886,6 +6895,51 @@ function planContents(projectDir: string): string {
   return `the Units${named.length > 0 ? ` (${named.join(", ")})` : ""} and what each is built from${rules}`;
 }
 
+// The share-again question: the Units added since the share, and each repo whose
+// branch has changed since (planBranchChanges), what that means for whoever takes
+// a Unit there, and where a Unit already taken there stands; then today's ending,
+// and what still holds of the lead's copies (shareBranchLines' warnings).
+function planShareAgainQuestion(
+  projectDir: string,
+  planRepo: string,
+  added: string[],
+  changed: ReturnType<typeof planBranchChanges>,
+  onBranch: string | null,
+): string {
+  const ending = onBranch === null ? "Nothing is added to a branch or to your files."
+    : `It goes on the plan's branch there, ${onBranch}; nothing is added to your files.`;
+  const branch = (name: string | null): string => (name === null ? "the default branch" : `the ${name} branch`);
+  const started = changed.filter((change) => change.pushed).map((change) => `Units already started in ${change.repo} keep the branch ` +
+    `they started from, and count as merged once they are in ${change.to ?? "its default branch"}. `).join("");
+  const warnings = shareBranchLines(projectDir, !isReadOnlyEngineProbe(), true).map((line) => ` ${line}`).join("");
+  let asked: string;
+  if (added.length > 0) {
+    const also = changed.length === 0 ? "" : ` It also still says work ${joinRepoBranches(changed.map((change) =>
+      `in ${change.repo} starts from ${branch(change.from)}`))}, and that has since changed to ${joinRepoBranches(changed.map((change) =>
+      changed.length === 1 ? change.to ?? "the default branch" : `${change.to ?? "the default branch"} in ${change.repo}`))}.`;
+    asked = `The plan in ${planRepo} does not have ${namesInProse(added)} yet: you added ${added.length === 1 ? "it" : "them"} after ` +
+      `you shared the plan.${also} Do you want me to share it again?`;
+  } else if (changed.length === 1) {
+    const [change] = changed;
+    asked = change.from === null
+      ? `The plan in ${planRepo} names no branch for work in ${change.repo}, so everyone who takes a Unit there starts from the ` +
+        `default branch of their own copy; one has since been named, ${change.to}. Do you want me to share the plan again` +
+        `${change.seen ? `, so they start from ${change.to}` : ""}?`
+      : `The plan in ${planRepo} still says work in ${change.repo} starts from ${branch(change.from)}, but that has since changed to ` +
+        `${branch(change.to)}. Do you want me to share the plan again` +
+        `${change.seen ? `, so everyone who takes a Unit in ${change.repo} from now on starts from ${change.to}` : ""}?`;
+  } else {
+    asked = `The plan in ${planRepo} still says work starts from ${joinRepoBranches(changed.map((change) => `${branch(change.from)} in ${change.repo}`))}, ` +
+      `but that has since changed to ${joinRepoBranches(changed.map((change) => `${change.to ?? "the default branch"} in ${change.repo}`))}. ` +
+      `Do you want me to share the plan again${changed.every((change) => change.seen) ? ", so everyone who takes a Unit there from now on " +
+        "starts from the new branches" : ""}?`;
+  }
+  return `${asked} ${started}${ending}${warnings}`;
+}
+
+const joinRepoBranches = (parts: string[]): string =>
+  parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+
 // The share of the plan's own ref, at the lead's work teams build with no
 // walking skeleton's code here for main: asked once, and again once for Units
 // added since, naming the repository it goes to and who can read it there.
@@ -6899,10 +6953,14 @@ function planRefShareOffer(projectDir: string): AskDirective | PrintDirective | 
   if (moved !== null) sayWithStepOnce(projectDir, moved.line);
   const kept = planUnitsKept(projectDir);
   const added = kept === null ? null : dag.units.filter((unit) => !kept.includes(unit)).sort(compareBoardKeys);
-  if (added !== null && added.length === 0) return null;
+  // A repo's branch the share would now write that the shared plan does not name yet: asked once for that change.
+  const changed = kept === null ? [] : planBranchChanges(projectDir);
+  if (added !== null && added.length === 0 && changed.length === 0) return null;
   // A thin slice built here first: nothing is open to a team until it is approved, so the plan is shared then.
   if (added === null && sliceBuiltFirst(projectDir, readStateFile(projectDir)) !== null) return null;
-  const mark = planShareMarkName(added);
+  const mark = added !== null && added.length === 0
+    ? teamHandoverMarkName("share", `plan-branches-${changed.map((change) => `${change.repo}=${change.to ?? ""}`).join("-")}`)
+    : planShareMarkName(added);
   if (handoverOffered(projectDir, mark)) return null;
   const place = planPlaceForShare(projectDir);
   if (!("ref" in place)) {
@@ -6911,14 +6969,15 @@ function planRefShareOffer(projectDir: string): AskDirective | PrintDirective | 
   }
   const builtHere = added === null ? unitsAskedHereForShare(projectDir) : [];
   const onBranch = added === null ? null : leadsPlanBranch(projectDir);
+  // Each repo's branch as the share writes it, and what holds of the lead's copies (shareBranchLines).
+  const branchLines = added === null ? shareBranchLines(projectDir, !isReadOnlyEngineProbe()) : [];
   const question = added === null
     ? `Do you want me to share the plan? I'd put it in ${place.repo}: ${planContents(projectDir)}. ` +
       "Nothing is added to a branch or to your files. " +
       `Everyone who can read ${place.repo} can read it.` +
-      (builtHere.length > 0 ? ` I'd also record that ${namesInProse(builtHere)} ${builtHere.length === 1 ? "is" : "are"} built here.` : "")
-    : `The plan in ${place.repo} does not have ${namesInProse(added)} yet: you added ${added.length === 1 ? "it" : "them"} after ` +
-      "you shared the plan. Do you want me to share it again? " + (onBranch === null ? "Nothing is added to a branch or to your files."
-        : `It goes on the plan's branch there, ${onBranch}; nothing is added to your files.`);
+      (builtHere.length > 0 ? ` I'd also record that ${namesInProse(builtHere)} ${builtHere.length === 1 ? "is" : "are"} built here.` : "") +
+      branchLines.map((line) => ` ${line}`).join("")
+    : planShareAgainQuestion(projectDir, place.repo, added, changed, onBranch);
   const ask = teamHandoverAsk(projectDir, {
     handovers: ["share"],
     marks: [mark],
@@ -6936,7 +6995,7 @@ function planRefShareOffer(projectDir: string): AskDirective | PrintDirective | 
   const target = shareOfferTarget(projectDir);
   const onMain = target !== null && planInOwnRepo(projectDir, place.address) ? `When they want the plan on ${target.branch} too, add \`--main\` to it. ` : "";
   // An ask's board note rides as at every team-home step (atTeamHome's note).
-  return Object.assign(ask, { board_note: PLAN_REPO_NOTE(added, onMain) });
+  return Object.assign(ask, { board_note: PLAN_REPO_NOTE(added, onMain, branchLines.length > 0) });
 }
 
 // The plan's Units here that the remote's main, as this clone last fetched it,
@@ -11808,7 +11867,7 @@ function unitPushAsk(projectDir: string, stateContent: string | null): AskDirect
   // A redo built on a branch of its own is pushed from it (unitBuildOwnBranch).
   const recordedBranch = unitBranchOf(stateContent, unit);
   const ownBranch = repos.map((repo) =>
-    existsSync(join(dirOf(repo), ".git")) ? unitBuildOwnBranch(dirOf(repo), recordedBranch) : null).find((entry) => entry !== null) ?? null;
+    existsSync(join(dirOf(repo), ".git")) ? unitBuildOwnBranch(dirOf(repo), recordedBranch, unitRepoBranchHere(projectDir, repo, dirOf(repo))) : null).find((entry) => entry !== null) ?? null;
   const branch = ownBranch ?? recordedBranch;
   // A merge, rebase, cherry-pick or revert of theirs under way in a repo: the
   // push would be refused, so it is offered once that is finished.
@@ -21529,6 +21588,21 @@ function unitBoardRows(
   return { rows: rows.map((row) => ({ ...row, status: `${row.status}${waitingChange(row.unit)}` })), notRead, pushedAt };
 }
 
+// The lead's board after the share, for each repo where code the lead has is not
+// in that repo's branch yet (leadsCodeNotInBranch's sentence, without the way out)
+// while a Unit there is still left for someone to take. Read as the branch was
+// last fetched; `fetch` (the lead's step) fetches it only while a line would show.
+function leadsCodeBoardLines(projectDir: string, claims: ReadonlyMap<string, UnitClaimView>, fetch: boolean): string[] {
+  const plan = leadsKeptPlan(projectDir);
+  if (plan === null) return [];
+  const left = (repo: string): boolean => plan.units.some((unit) => unit.repos.includes(repo) &&
+    (unit.word as { done?: boolean }).done !== true && claims.get(unit.name)?.status !== "claimed");
+  const showing = (code: ReturnType<typeof leadsCodeNotInBranch>): string[] =>
+    code === null ? [] : [...code.lines].filter(([repo]) => left(repo)).map(([, line]) => line);
+  const asRead = showing(leadsCodeNotInBranch(projectDir, false));
+  return asRead.length > 0 && fetch ? showing(leadsCodeNotInBranch(projectDir, true)) : asRead;
+}
+
 // `team-board` at a team home: the home's own board, from the same builders as
 // its step, with the lines a look says once; a query, so nothing is written.
 function teamHomeBoardText(projectDir: string, stateContent: string): string {
@@ -21547,7 +21621,8 @@ function teamHomeBoardText(projectDir: string, stateContent: string): string {
     homeMergedUnits(projectDir, stateContent, model, auditRows, finalStage), model?.section ?? stateContent);
   // Where this checkout leads the work, a change on the plan waiting for the lead's answer, as their step says it.
   const waits = planMadeElsewhere(projectDir) ? null : leadPlanChange(projectDir, true).change;
-  return [renderUnitBoard(workLabel(projectDir), rows), ...(waits === null ? [] : [planChangeWaitsLine(waits)]), ...settledNotices].join("\n");
+  return [renderUnitBoard(workLabel(projectDir), rows), ...(waits === null ? [] : [planChangeWaitsLine(waits)]),
+    ...leadsCodeBoardLines(projectDir, overview?.claims ?? new Map(), false), ...settledNotices].join("\n");
 }
 
 // The Units an unclaimed team checkout walks itself once the teams take Units
@@ -21979,7 +22054,8 @@ function emitTeamUnitMajorRunStage(
       proposalsWaiting(claim).map((entry) => waitingChangeOntoNewerNote(projectDir, claim, entry.input)))
       .filter((line): line is string => line !== null);
     emit(lineEndingTurn(
-      [renderUnitBoard(workLabel(projectDir), rows), ...(planChange === null ? [] : [planChangeWaitsLine(planChange)])].join("\n"),
+      [renderUnitBoard(workLabel(projectDir), rows), ...(planChange === null ? [] : [planChangeWaitsLine(planChange)]),
+        ...leadsCodeBoardLines(projectDir, overview?.claims ?? new Map(), !isReadOnlyEngineProbe())].join("\n"),
       allOffers,
       `Show the board as it is. ${[...onto, teamCommandsNote(projectDir)].join(" ")}` + (planAnswers.length === 0 ? "" : ` When they answer the change on ` +
         `the plan, run \`${planAnswers[0].command}\` to keep it or \`${planAnswers[1].command}\` to take it out.`),

@@ -650,7 +650,11 @@ and one git tracks moves when you say yes to committing the update
 - An `org` key, which releases before 2.12 used to clone a repo with no `url`
   from `git@github.com:<org>/<name>.git`, is read and ignored.
 - `branch` selects the checkout for a new clone and is an advisory expectation
-  for a repo already on disk; omit it to use the repo's own default.
+  for a repo already on disk; omit it to use the repo's own default. A Unit
+  starts from, and is merged back into, the branch your team named for its
+  repo, else the repo's default branch
+  ([Teams across repos](workshop-mode.md#teams-across-repos)); this `branch`
+  stands in for that only when the lead has no clone of the repo.
 - A repo name is the name of one folder, with the characters a discovered folder
   may have (above).
 

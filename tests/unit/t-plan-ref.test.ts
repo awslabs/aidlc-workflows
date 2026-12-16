@@ -1637,7 +1637,9 @@ describe("what the lead reads", () => {
       "^Do you want me to share the plan\\? I'd put it in checkout-api: the Units " +
         "\\(refunds in checkout-api and billing, checkout-ui in checkout-web, reporting in billing\\) and what each is built from" +
         "(, with your [a-z' ]+)?\\. " +
-        "Nothing is added to a branch or to your files\\. Everyone who can read checkout-api can read it\\.$",
+        "Nothing is added to a branch or to your files\\. Everyone who can read checkout-api can read it\\. " +
+        "Work on the Units starts from the main branch in checkout-api, in billing and in checkout-web, and is merged back into it; " +
+        "tell me if it should be a different branch\\.$",
     ));
     const choices = ask.choices as Array<{ label: string; detail: string; command: string }>;
     expect(choices.map((choice) => [choice.label, choice.detail])).toEqual([

@@ -1776,6 +1776,8 @@ describe("the lead's Build and Test with changes in the work's repos", () => {
     const billing = join(home.dir, "billing");
     git(billing, ["update-ref", "refs/remotes/origin/develop", "refs/remotes/origin/main"]);
     git(billing, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+    // Shared again, so the plan names develop for billing: the branch its Units merge into.
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
     expect(notices(gateOpened(home.dir))).toContain(changed.replace("so main there does not have them",
       "so main in checkout-api and develop in billing do not have them"));
   });
