@@ -8142,8 +8142,8 @@ function changedSharedLine(pd: string, before: PlanJson | null, after: PlanJson 
   const several = put.length > 1;
   return `${joinNames(put.map((path) => path.split("/").at(-1)!))} changed after ` +
     `${joinNames(stages)} finished. Anyone who takes a Unit from now gets ${several ? "them as they are" : "it as it is"}; ` +
-    `anyone already building keeps the ${several ? "versions" : "version"} they have until you redo ${stages[0]} with your ` +
-    `${several ? "changes" : "change"}.`;
+    `anyone already building keeps the ${several ? "versions" : "version"} they have until you tell me to send ` +
+    `${several ? "the new ones" : "it"} to them.`;
 }
 
 // The share's write of the plan: where it goes, written on its tip, and what
@@ -11915,8 +11915,12 @@ export function leadsPlanWrite(projectDir: string, change: {
         }
         for (const [path, text] of Object.entries(change.take?.inputs ?? {})) {
           files[`inputs/${path}`] = planFileText(text);
-          const was = built.plan.inputs.find((entry) => entry.path === path) ?? tip.plan.inputs.find((entry) => entry.path === path);
-          const entry = { ...(was ?? {}), path, fingerprint: textFingerprint(text) };
+          const held = tip.plan.inputs.find((entry) => entry.path === path);
+          const was = built.plan.inputs.find((entry) => entry.path === path) ?? held;
+          // The lead's copy may already hold the text (their own change, edited before they sent it), so its stage reads
+          // as changed here: the time it was approved stays the tip's, as a team's change the lead approved keeps it.
+          const approved = was?.approved ?? held?.approved;
+          const entry = { ...(was ?? {}), ...(approved === undefined ? {} : { approved }), path, fingerprint: textFingerprint(text) };
           plan.inputs = plan.inputs.some((input) => input.path === path)
             ? plan.inputs.map((input) => (input.path === path ? entry : input))
             : [...plan.inputs, entry];
@@ -18415,25 +18419,13 @@ export function sendLeadsApprovedChanges(projectDir: string): string[] {
       for (const claim of claims) {
         // A team's own change waiting for the lead's answer is that answer's to settle.
         if ((claim.payload.proposals ?? []).some((entry) => entry.input === input && entry.answer === undefined)) continue;
-        const last = (claim.payload.amendments ?? []).find((entry) => entry.input === input) as (Amendment & { blob?: string }) | undefined;
-        let copy: string | null;
-        if (last !== undefined) {
-          if (Date.parse(approved.timestamp) <= Date.parse(last.at)) continue;
-          copy = amendmentText(pd, last);
-        } else {
-          // The copy the take read: the plan at the commit it was taken from;
-          // a take of solo work read the lead's own record at that commit.
-          const taken = kept === null ? null : planAtCopy(pd, kept.ref, { commit: claim.payload.base_oid });
-          if (taken?.kind === "read") {
-            const then = taken.plan.inputs.find((entry) => entry.path === input)?.approved;
-            if (then !== undefined && Date.parse(approved.timestamp) <= Date.parse(then)) continue;
-            copy = recordText(pd, claim.payload.base_oid, `inputs/${input}`);
-          } else {
-            if (recordRel === null || auditRowsAt(pd, recordRel, claim.payload.base_oid).some((row) => row.block === approved.block)) continue;
-            copy = recordText(pd, claim.payload.base_oid, `${recordRel}/${input}`);
-          }
-        }
-        if (copy === null || textFingerprint(copy) === textFingerprint(text) || !unitsHearing(pd, input, copy, text).has(claim.unit)) continue;
+        const held = heldTextOf(pd, claim, input, kept, recordRel);
+        // Sent it since the lead's latest word on it, or taken after that word: nothing to send.
+        if (held.from === "amendment" && Date.parse(approved.timestamp) <= Date.parse(held.at)) continue;
+        if (held.from === "take" && held.approved !== undefined && Date.parse(approved.timestamp) <= Date.parse(held.approved)) continue;
+        if (held.from === "solo" && (recordRel === null ||
+          auditRowsAt(pd, recordRel, claim.payload.base_oid).some((row) => row.block === approved.block))) continue;
+        if (!textReaches(pd, claim.unit, input, held.copy, text)) continue;
         const entry = reaches.get(claim.unit) ?? { view: claim, inputs: [] };
         entry.inputs.push(input);
         reaches.set(claim.unit, entry);
@@ -18534,6 +18526,34 @@ function amendmentText(pd: string, amendment: Amendment & { blob?: string }): st
   return shown.ok ? shown.stdout : null;
 }
 
+// The text of an input a taken Unit holds as the lead last sent it: its last amendment, else the copy its take read
+// (the plan at the commit it was taken from; a take of solo work read the lead's own record at that commit). Where it
+// came from says when it was sent, for the timing checks of sendLeadsApprovedChanges.
+type HeldText =
+  | { from: "amendment"; at: string; copy: string | null }
+  | { from: "take"; approved: string | undefined; copy: string | null }
+  | { from: "solo"; copy: string | null };
+
+function heldTextOf(pd: string, claim: UnitClaimView, input: string, kept: ReturnType<typeof keptPlan>, recordRel: string | null): HeldText {
+  const last = (claim.payload.amendments ?? []).find((entry) => entry.input === input) as (Amendment & { blob?: string }) | undefined;
+  if (last !== undefined) return { from: "amendment", at: last.at, copy: amendmentText(pd, last) };
+  const taken = kept === null ? null : planAtCopy(pd, kept.ref, { commit: claim.payload.base_oid });
+  if (taken?.kind === "read") {
+    return {
+      from: "take",
+      approved: taken.plan.inputs.find((entry) => entry.path === input)?.approved,
+      copy: recordText(pd, claim.payload.base_oid, `inputs/${input}`),
+    };
+  }
+  return { from: "solo", copy: recordRel === null ? null : recordText(pd, claim.payload.base_oid, `${recordRel}/${input}`) };
+}
+
+// Whether the lead's text of an input reaches a Unit that holds `held`: it differs, and the Unit reads what changed.
+// Read against the Unit's own text, never the lead's file, which may already hold the change.
+function textReaches(pd: string, unit: string, input: string, held: string | null, text: string): boolean {
+  return held !== null && textFingerprint(held) !== textFingerprint(text) && unitsHearing(pd, input, held, text).has(unit);
+}
+
 // Who hears a change to an input: each Unit whose stages read it; for the
 // contract summary, only the Units party to a contract the change touches,
 // when its own Contracts table can say (contractPartiesChanged).
@@ -18564,6 +18584,10 @@ function amendInput(args: string[], projectDir?: string): void {
   const { positional, flags } = parseArgs(args);
   const unit = positional[0];
   const answer = flags.answer;
+  if (!unit && answer === undefined && flags.input) {
+    leadsOwnChangeOfInput(resolveProjectDir(projectDir), flags);
+    return;
+  }
   if (!unit || !flags.input || (answer !== "approve" && answer !== "reject")) {
     fail(`usage: ${unitUsage("amend")}`);
   }
@@ -18579,7 +18603,12 @@ function amendInput(args: string[], projectDir?: string): void {
   if (!live || proposal === undefined) {
     // Only a taken Unit's: one given back keeps its proposals, which nobody is asked about.
     const these = live?.status === "claimed" ? waiting : [];
-    fail(`${unit} has no change to ${flags.input} waiting for an answer.` + (these.length === 0 ? "" :
+    // With nothing of that Unit's waiting, the way on for a change nobody proposed: the lead's own form.
+    const shared = these.length === 0 ? inputsNamed(approvedInputPathsHere(pd), flags.input) : [];
+    fail(`${unit} has no change to ${flags.input} waiting for an answer.` + (these.length === 0 ? (shared.length !== 1 ? "" :
+      ` When the lead wants to change the ${inputName(shared[0])} themselves, run \`${aidlcInvocation()} unit amend --input ` +
+        `${shellArg(shared[0])} [--file <file with the new text>] ${unitWordsArg("amend")}\` on their word (show them the text ` +
+        "first when you wrote it): it goes on the plan and to the teams building with it.") :
       ` The change${these.length > 1 ? "s" : ""} ${builderOf(live!)} proposed to ` +
         `${joinNames(these.map((entry) => `the ${inputName(entry.input)} (${shellArg(entry.input)})`))} ${these.length > 1 ? "wait" : "waits"} for your answer.`));
   }
@@ -18657,6 +18686,84 @@ function amendInput(args: string[], projectDir?: string): void {
     ...lead.fields,
   }, pd);
   console.log(JSON.stringify({ answered: answered.answer, unit, notice: withPlanNotes(lines.join(" ")) }));
+}
+
+// The lead's own change to a shared input, with no team proposing it: their text (--file), else their copy as it
+// stands, written as an approved change is, and sent to each taken Unit whose own text it changes. Their words
+// approve it; nothing is asked or answered.
+function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefined>): void {
+  const shared = approvedInputPathsHere(pd);
+  // The lead's own copy of one shared input, named by its path as the agent has just read it (a backslash read as a
+  // slash on every platform): that input. Path arithmetic only, nothing read; any other name is matched as one.
+  const inRecord = relative(activeRecordDir(pd), resolve(pd, flags.input!.replace(/\\/g, "/"))).split(sep).join("/");
+  const named = shared.includes(inRecord) ? [inRecord] : inputsNamed(shared, flags.input!);
+  if (named.length === 0) {
+    fail(`${flags.input} is not one of the files I can change for the teams ` +
+      `(${joinNames([...new Set(shared.map((path) => path.split("/").at(-1)!))])}), so nothing was changed.`);
+  }
+  if (named.length > 1) {
+    fail(`${flags.input} could be ${named.slice(0, -1).join(", ")} or ${named.at(-1)}, so nothing was changed. Say which one you mean.`);
+  }
+  const input = named[0];
+  const name = inputName(input);
+  const lead = leadsWord(pd, flags, `A change to the ${name}`);
+  const words = personWordsOf(pd, flags);
+  const path = join(activeRecordDir(pd), ...input.split("/"));
+  const text = readFileSync(flags.file !== undefined ? resolve(pd, flags.file) : path, "utf-8");
+  // The teams as their record repositories have them now, looked at as the lead's step looks: the lead is often idle
+  // while teams take their Units, and this step runs with no step of theirs before it. A repository the look cannot
+  // reach leaves its Units as last read, and the lead's next step sends the change to any it missed. A look this .git
+  // refuses stops here, before anything is written, with its own way on.
+  let chat: string | null = null;
+  try {
+    chat = resolveInvokingSessionId(pd);
+  } catch {
+    // No chat to name: the look is noted with none.
+  }
+  refreshHomeClaims(pd, { ...(chat === null ? {} : { sessionId: chat }), now: true });
+  const cached = cachedClaims(pd);
+  const leads = leadsOwnClaims(pd, readStateFile(pd), cached);
+  const kept = keptPlan(pd, activeIdentity(pd).intentId8);
+  const recordRel = relativeRecordDir(pd)?.split(sep).join("/") ?? null;
+  // A Unit whose own change to it waits hears it too: its copy is kept while that waits, and its answer goes onto this.
+  const hearing = new Map([...cached].filter(([unit, claim]) =>
+    claim.status === "claimed" && claim.payload.taken_by !== undefined && !leads.has(unit) &&
+    textReaches(pd, unit, input, heldTextOf(pd, claim, input, kept, recordRel).copy, text)));
+  const are = name.endsWith("s");
+  const onPlan = kept === null ? null : recordText(pd, kept.commit, `inputs/${input}`);
+  if (hearing.size === 0 && onPlan !== null && textFingerprint(onPlan) === textFingerprint(text)) {
+    console.log(JSON.stringify({
+      changed: false, input, notice: `The ${name} ${are ? "are" : "is"} as the plan has ${are ? "them" : "it"}, so there is no change to send.`,
+    }));
+    return;
+  }
+  const blob = planBlobOf(pd, text);
+  // The plan first: until it holds the change, nothing here is changed.
+  const sent = leadsPlanWrite(pd, {
+    what: `${name} changed`,
+    take: { inputs: { [input]: text } },
+    words: (unit, word) => {
+      const claim = hearing.get(unit);
+      if (claim === undefined) return null;
+      const next = wordForTake(word, claim);
+      next.amendments = [...(next.amendments ?? []).filter((entry) => entry.input !== input), { input, at: isoTimestamp(), words, blob }];
+      return next;
+    },
+  });
+  failUnlessWritten(pd, sent, `your change to the ${name}`, lead.fields["Message Id"]);
+  writeFileSync(path, text, "utf-8");
+  renewForAmendedInput(pd, input, {
+    ...(lead.said !== null ? { "Person Words": lead.said } : {}),
+    ...(lead.fields["Message Id"] !== undefined ? { "Message Id": lead.fields["Message Id"] } : {}),
+  });
+  // In the plan's order, as the board lists them.
+  const order = kept?.plan.units.map((entry) => entry.name) ?? [];
+  const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  // A Unit already done is not rebuilt: said on the line, and the lead decides what comes of it, as after a redo.
+  const done = units.map((unit) => hearing.get(unit)!).filter((view) => view.payload.done === true);
+  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}.` +
+    (done.length > 0 ? notRebuilt(pd, done) : "");
+  console.log(JSON.stringify({ changed: true, input, notice: withPlanNotes(line) }));
 }
 
 // A Unit's record as its repository has it now, with the lead's word on it,

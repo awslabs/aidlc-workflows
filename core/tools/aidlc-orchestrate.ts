@@ -6096,7 +6096,9 @@ function teamCommandsNote(projectDir?: string): string {
     `pull request is a Unit's build, run \`${unitTool} merged <unit> --repo <repo> --pull-request <n> ${unitWordsArg("merged")}\`. ` +
     `When they sign a Unit's result off, run \`${unitTool} sign-off <unit> ${unitWordsArg("sign-off")}\`; when they ` +
     `answer a builder's proposed change, run \`${unitTool} amend <unit> --input <file> --answer <approve|reject> ` +
-    `${unitWordsArg("amend")}\`. ` +
+    `${unitWordsArg("amend")}\`; when they ask to change a shared input themselves, or to send their change of one to ` +
+    `the teams, run \`${unitTool} amend --input <file> [--file <file with their new text>] ${unitWordsArg("amend")}\` ` +
+    "(show them the text first when you wrote it). " +
     `When they ask for their sign-off on every taken Unit's result, run \`${unitTool} lead-sign-off on --message <id>\` ` +
     "(`off --message <id>` to stop), with the id of the message they asked in; " +
     `when they ask to free a Unit, run \`${unitTool} release <unit>\`; when they ask to build a Unit ` +
