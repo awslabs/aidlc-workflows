@@ -30,16 +30,18 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
   auditBlockField,
+  CHANGE_CONTROL_MAX_LISTED_PATHS,
   findStageBySlug,
   parseReviewerFindingsReport,
   parseReviewRecordBytes,
   readAllAuditShards,
   readAuditShardEvents,
+  renderChangedPaths,
   readFindingsTable,
   validateReviewAppendix,
   reviewArtifactEntries,
@@ -1604,7 +1606,11 @@ describe("t304 executable review brief scenarios", () => {
     ["the reviewed document", (artifact: string) => artifact, ["Changed after review", "Accepted risk"]],
     ["the code file a finding names", () => "app/src/part.ts", ["Changed after review", "Changed after review"]],
     ["no paths", () => "(paths unavailable)", ["Changed after review", "Changed after review"]],
-    ["a cut list", () => "app/src/a.ts, app/src/b.ts (and 4 more)", ["Changed after review", "Changed after review"]],
+    [
+      "a cut list",
+      () => renderChangedPaths(Array.from({ length: CHANGE_CONTROL_MAX_LISTED_PATHS + 1 }, (_, index) => `app/src/f${index}.ts`)),
+      ["Changed after review", "Changed after review"],
+    ],
   ] as const)("a change to %s marks the findings it reaches", (_, changed, [first, second]) => {
     const { relativeArtifact, approve } = locatedFindingsProject();
     expect(approve(changed(relativeArtifact))).toEqual([
@@ -1651,10 +1657,11 @@ describe("t304 executable review brief scenarios", () => {
   test.each([
     ["services/application/src/part.ts:1", "services/application"],
     ["src/part.ts:1", "services/application"],
-    ["../app-main/src/part.ts:1", "../app-main"],
-  ] as const)("a finding at %s in a repo kept at %s is reached by a change to its file", (location, folder) => {
+    ["../<project>-app/src/part.ts:1", "../<project>-app"],
+  ] as const)("a finding at %s in a repo kept at %s is reached by a change to its file", (named, kept) => {
     const proj = createTestProject();
     tempDirs.push(proj);
+    const [location, folder] = [named, kept].map((path) => path.replace("<project>", basename(proj)));
     const repo = join(proj, folder);
     tempDirs.push(repo);
     mkdirSync(join(repo, "src"), { recursive: true });
@@ -1686,6 +1693,7 @@ describe("t304 executable review brief scenarios", () => {
     expect(at("app/src/base.ts:1")).toBe(false);
   });
 
+  // Symbolic links need a privilege Windows does not give every user.
   test.skipIf(process.platform === "win32")("a finding on a file named through a linked folder is reached by a change to the file", () => {
     const proj = createTestProject();
     tempDirs.push(proj);
@@ -5116,5 +5124,48 @@ describe("t304 the gate names a review's file only above its findings", () => {
     const shown = stageBrief(proj, "requirements-analysis");
     expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
     expect(shown).toMatch(/^> R-01 Finding: The review did not finish/m);
+  });
+});
+
+describe("t304 a Unit's own checkpoint with one open finding changed and one not", () => {
+  test("the Approve option says which open findings it accepts", () => {
+    const units = ["u1-note-store", "u2-note-tags"];
+    const { proj, artifacts } = perUnitReviewProject("code-generation", units);
+    const statePath = seededStateFile(proj);
+    writeFileSync(
+      statePath,
+      readFileSync(statePath, "utf-8").replace(
+        /^(- \*\*Scope\*\*:.*)$/m,
+        "$1\n- **Construction Iteration**: unit-major\n- **Construction Checkpoints**: enabled",
+      ),
+      "utf-8",
+    );
+    const artifact = artifacts.get("u2-note-tags")!;
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "a.ts"), "export const a = 1;\n", "utf-8");
+    writeFileSync(join(proj, "src", "b.ts"), "export const b = 1;\n", "utf-8");
+    writeFileSync(
+      join(proj, artifact),
+      reviewMarkdown("NOT-READY", [
+        "| R-02 | Major | src/a.ts:1 | plan concern | Fix plan | New |",
+        "| R-03 | Major | src/b.ts:1 | summary concern | Fix summary | New |",
+      ]),
+      "utf-8",
+    );
+    appendAuditEntry(
+      "CHANGE_ACCEPTED",
+      {
+        Stage: "code-generation",
+        Unit: "u2-note-tags",
+        Checkpoint: "review-receipt",
+        Changed: "src/a.ts",
+        Details: "src/a.ts changed after the u2-note-tags Unit was reviewed; carrying on.",
+      },
+      proj,
+    );
+    const own = renderReviewBrief(proj, findStageBySlug("code-generation")!, "first", "u2-note-tags");
+    expect(own).toContain(
+      "- **Approve** - continue with the open findings shown as New or Unresolved accepted, and the work as changed after review.",
+    );
   });
 });
