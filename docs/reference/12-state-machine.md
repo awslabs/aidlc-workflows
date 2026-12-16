@@ -496,8 +496,9 @@ declared support agent's contribution file
 `**Collaborator:**` identity-marker first line — the deterministic proof the
 ensemble actually convened. Each file keeps the work of the dispatch that
 wrote it: the reviewer-scope hook refuses a write to it from another dispatch
-of the same agent unless that one was sent after the writer finished (Claude
-Code and Codex; see [Hooks](06-hooks-and-tools.md)), so a duplicate dispatch
+of the same agent unless that one was sent after the writer finished, or the
+writer's chat ended or started again after its last write (Claude Code and
+Codex; see [Hooks](06-hooks-and-tools.md)), so a duplicate dispatch
 cannot replace it. A settled autonomous swarm is exempt (its per-unit
 convergence ledger is the evidence); `report --single` checks stage-level
 evidence only. On `mode: pipeline`, the same report outcomes and every direct

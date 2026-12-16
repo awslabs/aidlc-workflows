@@ -814,6 +814,8 @@ switch (target) {
           tool_input: { file_path: f.path },
           ...(codex.agent_type ? { agent_type: codex.agent_type } : {}),
           ...(codex.agent_id ? { agent_id: codex.agent_id } : {}),
+          // The chat's session: a contribution file's writer is let go when that chat ends or starts again.
+          ...(codex.session_id ? { session_id: codex.session_id } : {}),
         });
         const r = await runCoreHere("aidlc-reviewer-scope.ts", fwd);
         if (r.code === 2) {
