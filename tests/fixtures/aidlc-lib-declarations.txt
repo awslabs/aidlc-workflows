@@ -1138,7 +1138,6 @@ noteRepoScopeAsked
 noteSourceFailure
 noteUnitsReposAsked
 objectListField
-offeredChoiceLabel
 offeredGuardRemedy
 openDecisionBlock
 openDecisionMenu

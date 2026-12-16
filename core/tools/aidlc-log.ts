@@ -2158,11 +2158,14 @@ function settingRidesOnlyApprovePlan(setting: string): never {
 }
 
 // A reply in the workflow's own language names a choice as an English one
-// does: the agent reads it, or passes the number of the option as shown.
+// does: the agent reads it, and passes the label or the option's number in
+// one of the shapes offeredChoice reads.
 const ANY_LANGUAGE_REPLY =
-  "A reply in any language names a choice the same way: pass the label above or the number of the option as " +
-  "shown (\"1\"), and never ask them to type the English label. When their reply is unclear, or its number and " +
-  "its words name different options, ask them once which they meant.";
+  "A reply in any language names a choice the same way: read it, then pass the label above, or the number of " +
+  "the option as shown, alone (\"1\", \"1.\", \"(1)\"), with that option's English label after it, or with a colon " +
+  "and what they asked to change (\"2: <what to change>\"). No other words after the number are read: for " +
+  "\"1. Está correto\" pass \"1\", and never ask them to type the English label. When their reply is unclear, or its " +
+  "number and its words name different options, ask them once which they meant.";
 
 function answerEnginePlanApproval(
   pd: string,

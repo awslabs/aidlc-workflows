@@ -1189,20 +1189,20 @@ describe("t341 verification command consent", () => {
   // #4065: the question shown in Portuguese or Japanese is answered by the
   // number as shown; the number names the choice the engine offered there.
   test.each([
-    ["1. Aprovar", true], ["1。承認", true], ["Approve", true], ["2. Solicitar alterações", false],
-  ] as const)("a reply of %s is recorded by its number as shown", (words, approves) => {
+    ["1. Aprovar", "1", true], ["1。承認", "1。", true], ["Approve", "Approve", true], ["2. Solicitar alterações", "2", false],
+  ] as const)("a reply of %s is recorded by its number as shown", (words, details, approves) => {
     const dir = project();
     const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", "exit 0", "--session", "t341-command"];
     const env = { ...process.env };
     delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
     expect(cli(dir, "log", ["decision", ...identity, "--decision", "Use this command?", "--options", "Approve,Request Changes"], env).code).toBe(0);
     submitCommandChoice(dir, "t341-command", words, env);
-    const recorded = cli(dir, "log", ["answer", ...identity, "--details", words], env);
+    const recorded = cli(dir, "log", ["answer", ...identity, "--details", details], env);
     expect(recorded.code, recorded.out).toBe(0);
     expect(readAuditShardEvents(dir).some((row) => row.event === "VERIFICATION_COMMAND_RECORDED")).toBe(approves);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test.each(["3", "2. Approve", "Aprovar"])("--details %s at the command question records nothing", (details) => {
+  test.each(["3", "2. Approve", "Aprovar", "1. Aprovar", "1. Solicitar alterações"])("--details %s at the command question records nothing", (details) => {
     const dir = project();
     const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", "exit 0", "--session", "t341-command"];
     const env = { ...process.env };
