@@ -7325,6 +7325,13 @@ function sayWithStepOnce(projectDir: string, line: string, once?: string): void 
   if (engineSessionId && !isReadOnlyEngineProbe()) markPersonLinesHeard(projectDir, engineSessionId, [heard]);
 }
 
+// A line about a look this step made that could not read a repository: said
+// with that step each time a look misses, whatever the chat heard before, and
+// never kept in the chat's heard lines, which its offers share.
+function sayWithItsLook(line: string): void {
+  if (!settledNotices.includes(line)) settledNotices.push(line);
+}
+
 // The reclassify command for the piece of work selected now, named exactly, so
 // the answer lands on the work it was about even if another chat switches
 // the selection in between.
@@ -10479,8 +10486,9 @@ function newerTeamWorkHere(projectDir: string): string | null {
 function unitTakeAsk(
   projectDir: string, now = false, theirAsk = false, seen?: { looked?: ReturnType<typeof unitTakeLook> },
 ): AskDirective | PrintDirective | null {
-  // Each home's claims once per chat unless `now`; while nothing is ready the
-  // person waits, so each look fetches them again.
+  // Each home's claims once per chat unless `now`, and once more at the
+  // person's next message after a look that could not read it; while nothing
+  // is ready the person waits, so each look fetches them again.
   let looked = unitTakeLook(projectDir, now);
   if (looked.choices.length === 0 && looked.sentences.length > 0 && looked.stale) looked = unitTakeLook(projectDir, true);
   if (seen !== undefined) seen.looked = looked;
@@ -10877,8 +10885,9 @@ export function workOfAnother(projectDir: string, run: { space: string; dirName:
 }
 
 // The lead's work teams build that a look lists: each a plan as this
-// workspace's copy holds it, looked at again first (once per chat, or now when
-// the person asked: `refreshed`), and whether the lead's work is on disk here
+// workspace's copy holds it, looked at again first (once per chat, after a
+// miss at the person's next message, or now when the person asked:
+// `refreshed`), and whether the lead's work is on disk here
 // (the lead's own checkout, or a clone of a workspace several teams share).
 type LookedHome = {
   intent: IntentInfo;
@@ -10962,12 +10971,13 @@ function planEndsOwed(pd: string): AskDirective | null {
   return null;
 }
 
-// What the home said about this checkout's Unit build, each note said once with the step.
+// What the home said about this checkout's Unit build, each note said once with the step, and a look's miss each time.
 function sayBuildNotes(pd: string, state: string | null): void {
   for (const note of state ? buildClaimNotes(pd, state, engineSessionId) : []) {
     if (typeof note === "string") sayWithStepOnce(pd, note);
     // Kept for the reply the person reads, where the chat can keep it; else with this step.
     else if (note.reply === true && keptForReply(pd, [note.line]).length === 0) continue;
+    else if (note.look === true) sayWithItsLook(note.line);
     else sayWithStepOnce(pd, note.line, note.once);
   }
 }
@@ -10976,7 +10986,8 @@ function sayBuildNotes(pd: string, state: string | null): void {
 // here, and each address the person said; on the person's words (`asked`,
 // with `address` when they said one) every plan in the repositories this
 // workspace has, too. Each plan's claims and its copy are looked at once per
-// chat, or now.
+// chat, once more at the person's next message after a look that could not
+// read them, or now.
 function plansLooked(projectDir: string, now: boolean, asked?: { address?: string }): {
   homes: LookedHome[]; readAtAddress: number | null; unreadAtAddress?: string | null;
 } & LookedBeyond {
@@ -11070,7 +11081,7 @@ function plansLooked(projectDir: string, now: boolean, asked?: { address?: strin
     let place = listed;
     let refreshed: LookedHome["refreshed"];
     if (!isReadOnlyEngineProbe()) {
-      const looked = refreshHomeClaims(projectDir, { home: { id8: place.id8, location: place.address }, sessionId: engineSessionId, now });
+      const looked = refreshHomeClaims(projectDir, { home: { id8: place.id8, location: place.address }, sessionId: engineSessionId, now, afterMiss: true });
       refreshed = { fetched: looked.fetched, unreached: looked.unreached };
       if (looked.followed !== undefined) place = { ...place, address: looked.followed, copy: copyOf(looked.followed, place.ref) };
       // A plan gone from its repository: none of its Units is offered from the copy kept here.
@@ -11215,7 +11226,8 @@ function unitTakeLook(
   // carries its own words, read where its plan and claims are (waitWords).
   const waits = { units: new Set<string>(), sets: [] as WaitSet[], early: [] as string[][] };
   const looked = plansLooked(projectDir, now, asked);
-  // A build's plan that does not read, or whose repository did not answer: said once, and the rest offered.
+  // A build's plan that does not read: said once; one whose repository did not answer: said with each look that
+  // missed it; and the rest offered.
   for (const line of new Set(looked.unreadable)) sayWithStepOnce(projectDir, line);
   for (const line of looked.moved) sayWithStepOnce(projectDir, line);
   for (const { plan, built } of looked.gone) {
@@ -11224,11 +11236,11 @@ function unitTakeLook(
       : planGoneLine(plan));
   }
   for (const { repo, label, said, records } of looked.unreached) {
-    sayWithStepOnce(projectDir, `${repo} could not be read just now (${said ?? "it did not answer in time"}), so what is ready to take in ${label}` +
+    sayWithItsLook(`${repo} could not be read just now (${said ?? "it did not answer in time"}), so what is ready to take in ${label}` +
       `${records ? ", and who has taken what," : ""} may be behind.`);
   }
   for (const { repos, said } of looked.recordsUnreached) {
-    sayWithStepOnce(projectDir, `${namesInProse(repos)} could not be read just now (${said}), so who has taken what there may be behind.`);
+    sayWithItsLook(`${namesInProse(repos)} could not be read just now (${said}), so who has taken what there may be behind.`);
   }
   for (const { intent, space, snapshot, onDisk, refreshed } of looked.homes) {
     if (!intent.uuid) continue;
@@ -21230,8 +21242,9 @@ function engineAskAnswered(projectDir: string, mark: AuditMark, askType: string)
 
 // The teams' Units as a team home has them now: the claims (fetched once per
 // chat, at each step that shows or acts on them), and each pushed result
-// checked against its repos. A merge the home saw, a verdict it could not send
-// and a home it could not reach are each said once. A query (`query`, for
+// checked against its repos. A merge the home saw and a verdict it could not
+// send are each said once, and a home it could not reach once for each look
+// that could not reach it. A query (`query`, for
 // `team-board`) fetches now and writes nothing.
 function teamHomeClaims(
   projectDir: string,
@@ -21252,6 +21265,8 @@ function teamHomeClaims(
   // The record repositories this look could not read: their Units keep the
   // board's last read; every other Unit is checked.
   const unread = new Set<string>();
+  // Whether this step's own look missed: its line is said with it (the result checks' with the chat's once).
+  let lookMissed = false;
   if (teamHome && !isReadOnlyEngineProbe()) {
     // No Unit left to take is the board, except while the home builds the
     // walking skeleton, which every other Unit waits on.
@@ -21269,7 +21284,8 @@ function teamHomeClaims(
       claim.status === "claimed" && claim.payload.done !== true && !left.own.has(claim.unit) &&
       !(overview?.walked ?? []).includes(claim.unit));
     const open = left.keepsWalk || [...left.units].some((unit) => overview?.claims.get(unit)?.status !== "claimed");
-    const refreshed = refreshHomeClaims(projectDir, { sessionId: engineSessionId, now, sincePerson: teamBuilding || open });
+    const refreshed = refreshHomeClaims(projectDir, { sessionId: engineSessionId, now, sincePerson: teamBuilding || open, afterMiss: teamBuilding || open });
+    lookMissed = refreshed.unreached.length > 0;
     for (const repo of refreshed.unreached) {
       unreached.push(repo.repo);
       unread.add(repo.repo);
@@ -21335,7 +21351,9 @@ function teamHomeClaims(
     }
   }
   if (unreached.length > 0 && !quietUnreached) {
-    sayWithStepOnce(projectDir, `${[...new Set(unreached)].join(", ")} could not be reached just now, so the board may be behind: it shows what I last read from it.`);
+    const line = `${[...new Set(unreached)].join(", ")} could not be reached just now, so the board may be behind: it shows what I last read from it.`;
+    if (lookMissed) sayWithItsLook(line);
+    else sayWithStepOnce(projectDir, line);
   }
   return { overview, results, heldElsewhere, keepsWalk: left.keepsWalk };
 }

@@ -14185,9 +14185,11 @@ function quietFetch(dir: string, args: string[]): GitResult {
 // person's own fetch uses (through this workspace's remote, or by the home's
 // address into AI-DLC's own refs), so nobody has to fetch to see what the other
 // side sent. Once per chat, at every step that shows or acts on the claims
-// (`now`), and with `sincePerson` again after each message of the person's
-// once the last fetch reached the home (both stamps are to the second, so a
-// message in the fetch's own second counts as after it). A look this .git
+// (`now`), with `sincePerson` again after each message of the person's once
+// the last fetch reached the home (both stamps are to the second, so a message
+// in the fetch's own second counts as after it), and with `afterMiss` once more
+// after a message in a later second than a fetch that did not reach it, so one
+// message earns at most one more wait. A look this .git
 // could not take in is taken again once, at the chat's next look. `unreached`
 // lists each repository that could not be read: the last look stands for it.
 const CLAIMS_FETCHED_FILE = "claims-fetched.json";
@@ -14206,7 +14208,7 @@ export function refreshHomeClaims(
   projectDir: string,
   options: {
     home?: { id8: string; location?: string; solo?: boolean; plan?: PlanJson; space?: string };
-    sessionId?: string; now?: boolean; sincePerson?: boolean;
+    sessionId?: string; now?: boolean; sincePerson?: boolean; afterMiss?: boolean;
   } = {},
 ): {
   fetched: boolean; unreached: RecordRepoUnread[]; planGone?: true; refused?: string; lookedThisCommand?: true;
@@ -14236,12 +14238,13 @@ export function refreshHomeClaims(
   // Their message since that fetch, read by time only: a turn on the record,
   // or any message of this chat's (any chat's when none is named) the
   // human-turn hook kept, beside finished work too, where it writes no turn.
-  const spoke = options.sincePerson === true && last?.chat === chat && last.reached &&
-    (readAuditShardEvents(pd).some((row) => isRequestTurn(row) && row.timestamp >= last.at) ||
+  const after = (stamp: string): boolean => last !== undefined && (last.reached ? stamp >= last.at : stamp > last.at);
+  const spoke = last?.chat === chat && (last.reached ? options.sincePerson === true : options.afterMiss === true) &&
+    (readAuditShardEvents(pd).some((row) => isRequestTurn(row) && after(row.timestamp)) ||
       ((): boolean => {
         const { listMessages } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
         return listMessages(pd).some((message) =>
-          (options.sessionId === undefined || message.session === options.sessionId) && message.at >= last.at);
+          (options.sessionId === undefined || message.session === options.sessionId) && after(message.at));
       })());
   // The look .git refused stopped the step with its way on: the same command
   // run again with write access, which looks again whether or not they spoke.
@@ -17632,13 +17635,15 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
 // down, and an input the home amended (the copy here takes the new version,
 // and the stages that used it read as current, on every Guard Policy).
 // The home's answer to a proposal is kept heard by that proposal (`once`), so a
-// second answer to the same input is heard in a chat that heard the first.
+// second answer to the same input is heard in a chat that heard the first. A
+// look that could not read the home says so with its own step (`look`), each
+// time it misses, whatever the chat heard before.
 export function buildClaimNotes(projectDir: string, stateContent: string, sessionId?: string):
-  Array<string | { line: string; once?: string; reply?: true }> {
+  Array<string | { line: string; once?: string; reply?: true; look?: true }> {
   const build = unitBuildOf(stateContent);
   if (build === null) return [];
   const space = buildHomeSpace(projectDir, build);
-  const lines: Array<string | { line: string; once?: string; reply?: true }> = [];
+  const lines: Array<string | { line: string; once?: string; reply?: true; look?: true }> = [];
   if (!isReadOnlyEngineProbe()) {
     let home: HomeWork | null = null;
     try {
@@ -17648,7 +17653,8 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     }
     // A pushed build waits on the home's answer: each step of it fetches.
     // Building, it looks again once each time its chat reaches a new stage,
-    // so a change the lead approves meanwhile is heard there.
+    // so a change the lead approves meanwhile is heard there, and once more at
+    // the person's next message after a look that could not read the home.
     const waits = getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed";
     // Started early on a Unit that is not done yet: its merge is news this
     // build waits on before its push, so each step looks, as a pushed one does.
@@ -17662,7 +17668,7 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     })();
     const atStage = `${recordDir(projectDir) ?? ""}:${getField(stateContent, "Current Stage")?.trim() ?? ""}`;
     const newStage = buildStageLooked(projectDir, sessionId) !== atStage;
-    const refreshed = home === null ? null : refreshHomeClaims(projectDir, { home, sessionId, now: waits || newStage || waitsOnEarly });
+    const refreshed = home === null ? null : refreshHomeClaims(projectDir, { home, sessionId, now: waits || newStage || waitsOnEarly, afterMiss: true });
     // Its plan moved and it reads it where it went now: the rest is read from its state as it is now, once, only
     // when its Home Location did change, so a look that followed and re-keyed nothing never goes round again.
     if (refreshed?.followed !== undefined) {
@@ -17673,8 +17679,8 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       const names = [...new Set(refreshed.unreached.map((unread) => unread.repo))];
       // The plan's own repository among them: the way on for a plan that moved, the new address the builder can give.
       const plan = refreshed.unreached.find((unread) => sameGitAddress(unread.address, build.homeLocation));
-      lines.push(`${joinNames(names)} could not be read just now (${refreshed.unreached[0].said}), so news from ` +
-        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(homeLabelOf(stateContent, build), plan.repo)));
+      lines.push({ line: `${joinNames(names)} could not be read just now (${refreshed.unreached[0].said}), so news from ` +
+        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(homeLabelOf(stateContent, build), plan.repo)), look: true });
     }
     const over = planSharedOverLine(projectDir, stateContent);
     if (over !== null) lines.push(over);
