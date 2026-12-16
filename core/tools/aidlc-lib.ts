@@ -1,4 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import { committedTextBytes, committedTextParts, reviewManifestForms } from "./aidlc-review-manifest.ts";
 export { committedTextBytes } from "./aidlc-review-manifest.ts";
@@ -21465,9 +21466,9 @@ function legacyFilesystemFingerprint(
 const legacyWorkspaceSourceAliases = new Map<string, string>();
 
 // Evidence recorded before .NET output directories left the boundary bound
-// their files. That earlier walk is redone only when a comparison would
-// otherwise fail, once per value, and yields what it recorded both before and
-// after the name exclusions above.
+// their files. A failing comparison redoes that walk once per value if an
+// output folder holds a file, for its values with and without the name
+// exclusions above.
 const earlierBoundarySources = new Map<
   string,
   { projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[]; values?: string[] }
@@ -23141,7 +23142,7 @@ export function _setSourceWalkTestHooksForTests(hooks: SourceWalkTestHooks | nul
 }
 
 interface FilesystemSourceIdentity {
-  /** The walk met a .NET output directory (see SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES). */
+  /** The walk met a .NET output folder holding a file. */
   dotnetOutputSeen: boolean;
   embeddedGitPaths: string[];
   excludedOutputPathspecs: string[];
@@ -23807,8 +23808,7 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk of .NET output directories is optional too: it stops at
-  // the same bounds, counted over the files beneath them.
+  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
   let earlierOutputFiles = 0;
@@ -24332,7 +24332,7 @@ function filesystemSourceIdentity(
           dotnetProject &&
           (entry.isDirectory() || entry.isSymbolicLink()) &&
           SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES.has(entry.name);
-        dotnetOutputSeen ||= dotnetOutput;
+        dotnetOutputSeen ||= dotnetOutput && holdsNonFolder(dir, entry);
         const earlierOutput = dotnetOutput && !dotnetOutputs;
         const manifestDependency =
           (entry.isDirectory() || entry.isSymbolicLink()) &&
