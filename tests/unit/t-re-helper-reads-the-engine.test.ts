@@ -7,6 +7,11 @@
 // person to allow them. `engine workspace codekb --json` now prints all three (record, intent, stage, staged; pinned
 // in t-workspace-repo-folder-name), and these are the prose halves: the stage and the developer's template name that
 // command for each fact, including the check after writing. Without them the tool's new fields are never read.
+//
+// The stage also says where each repo's folder is: inside the workspace root, unless repos.json or repos.local.json gives
+// it another path (repoDir's rule). Called a sibling, that folder was read as one beside the workspace, and the scan was
+// sent one level up, outside the project, where a folder of the same name would have been read as the repo. The whole
+// file is checked for the word, not only those lines, so it cannot come back in another sentence about a repo's folder.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,6 +36,25 @@ describe("the Reverse Engineering helper is handed its record and staging folder
     expect(template).not.toContain("intent's `slug` from `intents.json`");
     expect(template).toContain(
       "the `stage` that the same command prints; run it again once they are written, and its `staged` must list exactly the nine names.",
+    );
+  });
+});
+
+describe("the Reverse Engineering scan reads each repo's folder inside the workspace", () => {
+  const stage = (): string => read(join("core", "aidlc-common", "stages", "inception", "reverse-engineering.md"));
+
+  test("the stage never calls a repo's folder a sibling", () => {
+    expect(stage()).not.toMatch(/\bsibling/i);
+  });
+
+  test("the stage names each repo's folder inside the workspace root, or where a repos list puts it", () => {
+    const text = stage();
+    expect(text).toContain("This is the set captured at intent creation (an explicit `--repos a,b` or auto-discovery).");
+    expect(text).toContain(
+      "Scan that repo's folder inside the workspace root (`<workspace>/<repo>/`, unless `repos.json` or `repos.local.json` gives it another `path` from the workspace root), qualify its handoff",
+    );
+    expect(text).toContain(
+      "the developer scans `<repo>`'s codebase (its folder inside the workspace root, `<workspace>/<repo>/` unless `repos.json` or `repos.local.json` gives it another `path` from the workspace root; for a single-repo intent this is the whole codebase) for:",
     );
   });
 });
