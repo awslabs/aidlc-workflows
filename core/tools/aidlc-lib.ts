@@ -4712,7 +4712,7 @@ function treeGeneration(
         return false;
       }
       const dotnetProject = skipGenerated && holdsDotnetProject(names);
-      const dependencyDirs = skipGenerated ? manifestDependencyDirs(names) : new Set<string>();
+      const dependencyDirs = skipGenerated ? manifestDependencyDirs(names, basename(portable)) : new Set<string>();
       for (const name of names) {
         const childPortable = portable === "." ? name : `${portable}/${name}`;
         const generatedDir = skipGenerated && (
@@ -21336,16 +21336,14 @@ function holdsDotnetProject(names: readonly string[]): boolean {
   return names.some((name) => DOTNET_PROJECT_FILE_RE.test(name));
 }
 // A package manager fills a fixed directory beside the manifest it reads:
-// Composer's vendor/ beside composer.json (one tree per sub-project in a
-// monorepo; a reporter's held over a gigabyte, and every freshness walk read
-// all of it), `go mod vendor` into vendor/ beside go.mod, CocoaPods' Pods/
-// beside a Podfile, Mix's deps/ and _build/ beside mix.exs, and so on down the
-// table. Elsewhere these names can hold real source (vendor/ often holds the
-// submodules C projects keep there), so each is conditional only beside its
-// manifest; a registered path under it is bound again. One row per manifest:
-// its file name, then the directories it owns in the same directory. Bundler's
-// vendor/bundle is not a row: it sits two levels below its Gemfile, and Rails
-// keeps real source in vendor/assets.
+// Composer's vendor/ beside composer.json (one held over a gigabyte),
+// CocoaPods' Pods/ beside a Podfile, NuGet's packages/ beside a solution or
+// packages.config (nuget.config only names feeds), and so on.
+// Elsewhere these names can hold real source (C projects keep submodules in
+// vendor/, JS monorepos keep packages/), so each is conditional only beside
+// its manifest; a registered path under it is bound again. Bundler's
+// vendor/bundle is not a row: Rails keeps real source in vendor/assets. A
+// .nuget/ folder owns packages/ too.
 const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["composer.json", new Set(["vendor"])],
   ["go.mod", new Set(["vendor"])],
@@ -21358,12 +21356,14 @@ const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlyS
   ["Gemfile", new Set([".bundle"])],
   ["stack.yaml", new Set([".stack-work"])],
 ]);
-/** The dependency directories the manifests among `names` own in that directory. */
-function manifestDependencyDirs(names: readonly string[]): ReadonlySet<string> {
+/** The dependency directories the manifests among `names` own in `dir`. */
+function manifestDependencyDirs(names: readonly string[], dir = ""): ReadonlySet<string> {
   const owned = new Set<string>();
   for (const name of names) {
-    for (const dir of SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS.get(name) ?? []) owned.add(dir);
+    for (const sub of SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS.get(name) ?? []) owned.add(sub);
+    if (/^(?:.*\.slnx?|packages\.config)$/i.test(name)) owned.add("packages");
   }
+  if (dir.toLowerCase() === ".nuget") owned.add("packages");
   return owned;
 }
 const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
@@ -21406,7 +21406,7 @@ export function codekbSourceSize(dir: string): { files: number; lines: number } 
     for (let i = 0; i < parts.length - 1; i++) {
       const siblings = namesIn.get(parts.slice(0, i).join("/")) ?? [];
       if (SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES.has(parts[i]) && holdsDotnetProject(siblings)) return true;
-      if (manifestDependencyDirs(siblings).has(parts[i])) return true;
+      if (manifestDependencyDirs(siblings, parts[i - 1]).has(parts[i])) return true;
     }
     return false;
   };
@@ -23895,7 +23895,7 @@ function filesystemSourceIdentity(
       );
       const names = entries.map((entry) => entry.name);
       const dotnetProject = holdsDotnetProject(names);
-      const dependencyDirs = manifestDependencyDirs(names);
+      const dependencyDirs = manifestDependencyDirs(names, basename(rel));
       // A tracked output tree deleted on disk keeps HEAD's copy too.
       if (dotnetProject && dotnetOutputs && snapshotEligible) {
         for (const name of SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES) {
