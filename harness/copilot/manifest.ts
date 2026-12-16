@@ -233,6 +233,9 @@ const manifest: HarnessManifest = {
           // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/ and before its
           // copy commands started Bun with the copy launch's two options.
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
+          // The variant 2.12.0 shipped, before the onboarding named a Unit's own diary
+          // and said how often the gate sensors run.
+          "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
         ],
       },
     },
