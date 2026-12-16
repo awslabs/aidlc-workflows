@@ -1,7 +1,10 @@
 // aidlc-source-output-tree.ts - whether a .NET build output folder the source
 // walk leaves out holds anything the walk from before that change would bind.
-// When none does, redoing that earlier walk draws today's value again, so a
-// changed-source comparison skips it. This module imports nothing from
+// When the output folders hold no files at all, only folders, redoing that
+// earlier walk draws today's value again, so a changed-source comparison skips
+// it. A restored project is not that case: `dotnet clean` keeps the restore
+// outputs in obj/ (project.assets.json and the *.nuget.* files), so the earlier
+// walk still runs there, as it must. This module imports nothing from
 // aidlc-lib.ts, so aidlc-lib.ts can read it without an import cycle.
 
 import { type Dirent, lstatSync, readdirSync } from "node:fs";
@@ -13,7 +16,7 @@ const MAX_FOLDERS = 10_000;
 /**
  * True when `entry` in `dir`, or anything beneath it, is not a folder: a file,
  * a symlink or a special file, each of which the walk records as a line. A tree
- * of empty folders (what `dotnet clean` leaves) records none. A folder that
+ * of folders with no files in them records none. A folder that
  * cannot be listed, or a tree of more than MAX_FOLDERS folders, also answers
  * true, so the comparison redoes the earlier walk as it did before. Each folder
  * is confirmed with lstat, as the walk records it: a Windows junction can list

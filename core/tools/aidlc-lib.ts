@@ -21465,9 +21465,9 @@ function legacyFilesystemFingerprint(
 // change instead of stopping on a file nobody touched.
 const legacyWorkspaceSourceAliases = new Map<string, string>();
 
-// Evidence recorded before .NET output directories left the boundary bound
-// their files. A failing comparison redoes that walk once per value if an
-// output folder holds a file, for its values with and without the name
+// Evidence from before .NET output folders left the boundary bound their
+// files. A failing comparison redoes that walk, once per value, if an output
+// folder holds a file, symlink or special file, with and without the name
 // exclusions above.
 const earlierBoundarySources = new Map<
   string,
@@ -23142,7 +23142,7 @@ export function _setSourceWalkTestHooksForTests(hooks: SourceWalkTestHooks | nul
 }
 
 interface FilesystemSourceIdentity {
-  /** The walk met a .NET output folder holding a file. */
+  /** A .NET output folder held a file, symlink or special file. */
   dotnetOutputSeen: boolean;
   embeddedGitPaths: string[];
   excludedOutputPathspecs: string[];

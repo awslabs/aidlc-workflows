@@ -3,11 +3,12 @@
 // Evidence recorded before .NET bin/, obj/ and out/ left the source boundary
 // still compares: when a recorded fingerprint does not match, the comparison
 // redoes the earlier walk that bound those folders. That walk read every
-// source file again whenever such a folder merely existed, so an empty one
-// (what `dotnet clean` leaves) cost a second full walk on each mismatching
-// comparison and could never change its answer. These count the files the
-// comparison opens for an empty, a built and a missing output folder, and in a
-// workspace with no .NET project.
+// source file again whenever such a folder merely existed, so output folders
+// with no files in them cost a second full walk on each mismatching comparison
+// and could never change its answer. (`dotnet clean` does not leave that case
+// in a restored project: it keeps the restore outputs in obj/, so the earlier
+// walk still runs there.) These count the files the comparison opens for empty,
+// built and missing output folders, and in a workspace with no .NET project.
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -61,8 +62,8 @@ const OUTPUTS: Array<[string, string]> = [
   ["App/bin/Debug/net8.0/App.dll", "MZ\u0000build-1"],
   ["App/obj/project.assets.json", "{\"version\":3}\n"],
 ];
-// What `dotnet clean` leaves: the folders, nested, with nothing in them.
-const CLEANED = ["App/bin/Debug/net8.0", "App/bin/Release", "App/obj/Debug/net8.0", "App/out"];
+// Output folders, nested, with no files in them.
+const EMPTY_OUTPUT_FOLDERS = ["App/bin/Debug/net8.0", "App/bin/Release", "App/obj/Debug/net8.0", "App/out"];
 
 /** How many files under `dir` `sameWorkspaceSource(recorded, current)` opens, and its answer. */
 function compareOpens(dir: string, recorded: string, current: string): { same: boolean; opens: number } {
@@ -88,7 +89,7 @@ describe("t-dotnet-empty-output-rewalk", () => {
   test("empty bin/, obj/ and out/ beside a project file open no file when a comparison fails", () => {
     const dir = bareDir();
     write(dir, SOURCE);
-    for (const folder of CLEANED) mkdirSync(join(dir, folder), { recursive: true });
+    for (const folder of EMPTY_OUTPUT_FOLDERS) mkdirSync(join(dir, folder), { recursive: true });
     const { before, after } = editOneFile(dir);
     expect(after).not.toBe(before);
     expect(compareOpens(dir, before, after)).toEqual({ same: false, opens: 0 });
@@ -100,7 +101,7 @@ describe("t-dotnet-empty-output-rewalk", () => {
   test("built output still redoes the earlier walk, so evidence recorded before the change compares", () => {
     const dir = bareDir();
     write(dir, [...SOURCE, ...OUTPUTS]);
-    for (const folder of CLEANED) mkdirSync(join(dir, folder), { recursive: true });
+    for (const folder of EMPTY_OUTPUT_FOLDERS) mkdirSync(join(dir, folder), { recursive: true });
     const current = fingerprint(dir);
     expect(current).toBe(referenceFingerprint(SOURCE));
     const recorded = referenceFingerprint([...SOURCE, ...OUTPUTS]);
@@ -138,7 +139,7 @@ describe("t-dotnet-empty-output-rewalk", () => {
     expect(compareOpens(dir, before, after)).toEqual({ same: false, opens: 0 });
   });
 
-  test("an output folder cleaned after a build, then built again, follows each walk", () => {
+  test("output folders emptied after a build, then built again, follow each walk", () => {
     const dir = bareDir();
     write(dir, [...SOURCE, ...OUTPUTS]);
     const recorded = referenceFingerprint([...SOURCE, ...OUTPUTS]);
@@ -147,9 +148,9 @@ describe("t-dotnet-empty-output-rewalk", () => {
 
     rmSync(join(dir, "App/bin/Debug/net8.0/App.dll"));
     rmSync(join(dir, "App/obj/project.assets.json"));
-    const cleaned = fingerprint(dir);
-    expect(cleaned).toBe(built);
-    expect(compareOpens(dir, recorded, cleaned)).toEqual({ same: false, opens: 0 });
+    const emptied = fingerprint(dir);
+    expect(emptied).toBe(built);
+    expect(compareOpens(dir, recorded, emptied)).toEqual({ same: false, opens: 0 });
 
     write(dir, OUTPUTS);
     const rebuilt = fingerprint(dir);
