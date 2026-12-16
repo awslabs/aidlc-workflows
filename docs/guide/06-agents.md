@@ -287,7 +287,9 @@ with the full findings list as of that review for people at
 artifact, and refuses a verdict whose artifacts changed. How the verdict is handled depends on the stage's review class:
 
 - **Advisory** (the human-gated ideation/inception prose stages): one normal-flow
-  review pass, whatever the verdict. The engine's findings list is shown at the
+  review pass, whatever the verdict; with Guard Policy off or relaxed the agent
+  first fixes its own slips the review found and has them checked once. The
+  engine's findings list is shown at the
   approval gate as decision support: you triage it, and a
   Request Changes at the gate is how a finding becomes a revision. If a later
   output write invalidates the terminal receipt, one bounded recovery request

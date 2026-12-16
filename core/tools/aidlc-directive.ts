@@ -1686,11 +1686,13 @@ export function reviewRequestNote(
 // protocol (after a compaction) otherwise guesses at the tool. A Unit's step
 // after its last pass is its route's (the next Unit, its checkpoint, a team's
 // Unit gate), so it is `next`, after the Unit's completion when it is still open.
+// The re-check of the agent's own fixes, when the logger names it, comes first:
+// the one exception before the rest of the step.
 export type ReviewVerdictStep =
   | { kind: "person-wrote"; next: string }
   | { kind: "next-pass"; request: string }
   | { kind: "unit"; next: string; complete?: string }
-  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string }
+  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string; recheck?: string }
   | {
     kind: "reply-stands";
     stage: string;
@@ -1701,6 +1703,11 @@ export type ReviewVerdictStep =
     brief: string;
   };
 const NO_FURTHER_PASS = "No further review pass follows: run stage-completion verification, then ";
+const noFurtherPassBut = (recheck: string | undefined): string => recheck === undefined ? NO_FURTHER_PASS :
+  "No further review pass follows, with one exception to take first: if an open point is yours to fix " +
+    '(stage-protocol-reviewer.md, "Your own points before the gate"), fix only those and request one re-check of ' +
+    `your fixes with \`${recheck}\`, then follow its verdict's step instead. Otherwise run stage-completion ` +
+    "verification, then ";
 export function reviewVerdictNote(step: ReviewVerdictStep): string {
   switch (step.kind) {
     case "person-wrote":
@@ -1714,12 +1721,12 @@ export function reviewVerdictNote(step: ReviewVerdictStep): string {
       return `No further review pass follows: ${step.complete === undefined ? "" : `record this Unit's completion with \`${step.complete}\`, then `}` +
         `run \`${step.next}\` and follow the step it returns, in this turn.`;
     case "learnings":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
         "(stage-protocol-learnings.md): when it has a question for the person, ask it and end the turn there. After " +
         `their answer, or now when it has none, run \`${step.report}\`, then \`${step.brief}\`, printing its output ` +
         "as the review brief, and ask the approval question.";
     case "gate":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}run ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}run ` +
         `\`${step.report}\`, then \`${step.brief}\`, printing its output as the review brief, and ask the approval ` +
         "question in this turn.";
     case "reply-stands":

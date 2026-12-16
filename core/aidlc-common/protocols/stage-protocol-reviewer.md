@@ -9,7 +9,7 @@ If the `run-stage` directive includes a `reviewer` field (non-null), the orchest
 The directive's `review_class` field tells you HOW the review runs - the engine has already resolved it (stage declaration, lowered by the scope's `review_cap` and any per-run `--review` override; a `none` resolution omits the reviewer block entirely, so a directive that carries a reviewer always carries a class):
 
 - **`adversarial`** - the refute-and-repair loop below, up to `reviewer_max_iterations` passes with lead fixes between them. The default for Construction stages, where findings are machine-checkable and fix loops converge.
-- **`advisory`** - ONE normal-flow review pass as decision support for the human gate (`reviewer_max_iterations` is 1). Whatever the verdict, do NOT re-invoke the lead and do NOT re-run the reviewer during normal flow: record the terminal receipt, proceed to §13 only when the `learnings` module is listed (otherwise directly to the approval gate), and print the engine's derived findings brief for the human to triage. The bounded stale-receipt recovery (the reviewer-repair module), and a review the person asks for, are the only exceptions. The default for the human-gated ideation/inception prose stages, where readiness is a judgment call that belongs to the human at the gate.
+- **`advisory`** - ONE normal-flow review pass as decision support for the human gate (`reviewer_max_iterations` is 1). Whatever the verdict, do NOT re-invoke the lead and do NOT re-run the reviewer during normal flow: record the terminal receipt, proceed to §13 only when the `learnings` module is listed (otherwise directly to the approval gate), and print the engine's derived findings brief for the human to triage. The bounded stale-receipt recovery (the reviewer-repair module), the one re-check of your own fixes before the gate (step 3, "Your own points before the gate"), and a review the person asks for, are the only exceptions. The default for the human-gated ideation/inception prose stages, where readiness is a judgment call that belongs to the human at the gate.
 
 ### What the user hears from this section
 
@@ -103,7 +103,7 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    inside that Unit.
 
    On a re-dispatch (adversarial iteration greater than 1, a Part 0 revision
-   re-review, or stale-receipt recovery), run
+   re-review, a stale-receipt recovery, or the re-check of your own fixes), run
    `bun {{HARNESS_DIR}}/tools/aidlc-review-brief.ts context --stage "<directive.stage>"`;
    add `--unit "<directive.unit>"` on a per-unit review. Retain the complete
    stdout as `Prior findings` for the dispatch brief. The tool renders open
@@ -249,7 +249,7 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    embedded input form is removed in the next minor release. Do not write an
    embedded section; the old section stays where it is as inert content.
 
-   The recorded receipt is TERMINAL whenever no further review pass follows it: do not write reviewed outputs between recording it and gate approval; summary-owned questions follow the separate boundary above; for a per-unit `workspace_requires` stage, also do not write the unit's `source-manifest.json` or any claimed source path (a later write is deterministically invalidated at completion and the engine refuses the gate). The one exception is a change the person asks for under Guard Policy `relaxed` or `off` (below). A verdict may arrive with optional suggestions riding along; do NOT apply them - quote them verbatim in the completion summary for the human to weigh at the gate. A suggestion is gate input, not a defect (step 2: it is not grounds for NOT-READY, so it is not grounds for editing past the terminal receipt either). Riding suggestions also never change the gate itself: keep the §1 approval question's standard option order (Approve first, Request Changes second) - do not present Request Changes as the recommended or first option because a suggestion exists. On harnesses with PreToolUse enforcement the review-freeze hook refuses writes to those reviewed `produces[]`/`optional_produces[]` outputs (`REVIEW_FREEZE_BLOCKED`); manifest and claimed-source writes are caught by the completion guard rather than the hook. A recorded gate rejection lifts the freeze for the revision path.
+   The recorded receipt is TERMINAL whenever no further review pass follows it: do not write reviewed outputs between recording it and gate approval; summary-owned questions follow the separate boundary above; for a per-unit `workspace_requires` stage, also do not write the unit's `source-manifest.json` or any claimed source path (a later write is deterministically invalidated at completion and the engine refuses the gate). The exceptions, both under Guard Policy `relaxed` or `off` (below), are a change the person asks for and your own points before the gate when the verdict's step names them. A verdict may arrive with optional suggestions riding along; do NOT apply them unless they are your own points (below) - quote the rest verbatim in the completion summary for the human to weigh at the gate. A suggestion is gate input, not a defect (step 2: it is not grounds for NOT-READY, so on its own it is not grounds for editing past the terminal receipt either). Riding suggestions also never change the gate itself: keep the §1 approval question's standard option order (Approve first, Request Changes second) - do not present Request Changes as the recommended or first option because a suggestion exists. On harnesses with PreToolUse enforcement the review-freeze hook refuses writes to those reviewed `produces[]`/`optional_produces[]` outputs (`REVIEW_FREEZE_BLOCKED`); manifest and claimed-source writes are caught by the completion guard rather than the hook. A recorded gate rejection lifts the freeze for the revision path.
    If a write still invalidates the receipt, what happens next is decided by
    the intent's Guard Policy value (`/aidlc --status` shows it): under `strict`,
    the reviewer-repair module, which the engine names then, says how the one
@@ -274,10 +274,33 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    `off`, a change the person asks for after the verdict ("rename the handler",
    "fix that answer") is made directly, with no Request Changes round and no
    new review; the gate then shows the change as above. The freeze stays this
-   protocol's obligation only for changes nobody asked for, such as applying a
-   reviewer's riding suggestions on your own; the review-freeze fence stands
+   protocol's obligation only for changes nobody asked for, apart from your own
+   points before the gate (below); the review-freeze fence stands
    aside and records `GUARD_STOOD_ASIDE` instead of refusing, so that
    obligation is met by following this protocol rather than by a refusal.
+
+   **Your own points before the gate.** Under `relaxed` or `off`, when the
+   verdict's step names one re-check of your own fixes, sort each open point of
+   that review, and each suggestion riding on it, by one test before anything
+   else in that step. It is yours to fix when the fix is already settled by
+   something on record: the person's recorded answers or an approved earlier
+   document the work drifted from, the stage's own format, or your own
+   bookkeeping in the stage's documents (a step done but not ticked, a file
+   AI-DLC writes for itself, a placeholder you left), whatever its severity. It
+   is the person's when settling it means choosing something nobody chose yet
+   (what the idea or the spec says, a new measure, a trade-off, an assumption to
+   confirm), when the reviewer's suggestion goes against what the person said,
+   or when it is in the questions file, whose changed answers the person
+   confirms again, or in the text of a plan or test instructions the person
+   approved (ticking the box of a step you did is yours: the box is not part of
+   their approval); in doubt, it is the person's. Fix only yours, say "Fair
+   points came back" once (above), request the re-check with the command the
+   step names, dispatch the reviewer as a re-dispatch (step 1), and record its
+   verdict. That verdict is final, and its step takes you to the gate with every
+   point of the person's and any the reviewer says still applies. With none of
+   yours, follow the rest of the step as it is. Never under `strict`, and never
+   for a Unit's own review: the step names no re-check there.
+
    **Review brief (required at every reviewer-backed human gate).** Before the
    structured approval question, run
    `bun {{HARNESS_DIR}}/tools/aidlc-review-brief.ts review --stage "<directive.stage>" --why <first|revision|stale>`;
@@ -350,7 +373,8 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    dispatched reviewer receives.
 
    **On an `advisory` review, both verdicts are terminal here.** Do not
-   re-invoke the lead or the reviewer during normal flow; proceed to section
+   re-invoke the lead or the reviewer during normal flow, apart from the
+   re-check of your own fixes above; proceed to section
    13, then present the approval gate using the required Review brief above.
    The human triages; a Request Changes at the gate is how an advisory finding
    becomes a revision. If a reviewed output, `source-manifest.json`, or

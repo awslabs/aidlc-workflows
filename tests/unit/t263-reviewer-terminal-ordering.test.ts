@@ -190,6 +190,18 @@ describe("t263 reviewer terminal-receipt ordering (receipt-invalidation loop fix
     }
   });
 
+  // The agent's own exception to the terminal receipt, bounded: under relaxed
+  // or off its own points are fixed and re-checked once before the gate, never
+  // under strict, never for a Unit, never the text of a plan the person approved.
+  test("stage-protocol-reviewer.md names the agent's own points before the gate, and their bounds", () => {
+    for (const path of [CORE_PROTOCOL, DIST_PROTOCOL]) {
+      const src = readFileSync(path, "utf-8").replace(/\s+/g, " ");
+      expect(src).toContain("**Your own points before the gate.**");
+      expect(src).toContain("Never under `strict`, and never for a Unit's own review: the step names no re-check there.");
+      expect(src).toContain("or in the text of a plan or test instructions the person approved");
+    }
+  });
+
   test("every authored harness SKILL.md loads the ordering module", () => {
     for (const harness of [
       "claude",
