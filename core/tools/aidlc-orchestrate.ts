@@ -23029,6 +23029,27 @@ function finishedUnitNotRedoneHere(
   );
 }
 
+// The recovery question's restart, picked by the person for `unit`'s step at
+// `target` (the one the walk is on, or with every step done its last), as the
+// solo walk redoes a Unit's step (unitMajorRedo): recorded as a redo, and
+// started again. Null without that pick, or when the person asks for a change.
+// A checkout that claimed the Unit and the team's own checkout that works it
+// both read it here, so a pick is carried out the same way in either.
+function pickedUnitRedo(
+  projectDir: string,
+  scope: string,
+  stateContent: string,
+  target: string,
+  unit: string,
+  flags: ParsedFlags,
+): ReturnType<typeof unitMajorRedo> {
+  const picked = !flags.change && (["redo-jump", "restore-or-jump"] as const).some((op) =>
+    guardRecoveryAskSelected(projectDir, stateContent, target, unit, op)
+  );
+  const cursorSlug = getField(stateContent, "Current Stage")?.trim() ?? "";
+  return picked ? unitMajorRedo(projectDir, scope, stateContent, cursorSlug, { unit, stage: target }) : null;
+}
+
 // A move to a stage or phase in a checkout that claimed a Unit (`next --stage`,
 // `--phase`, the recovery question's reopen). The checkout reopens its own
 // Unit's stages itself (claimedCheckoutReopens): back to one the Unit has
@@ -23098,16 +23119,10 @@ function claimedCheckoutMove(
     );
   }
   if (target && claimedCheckoutReopens(claimedUnit, unitStages, target, flags.jumpUnit)) {
-    // The recovery question's restart, picked by the person for the Unit's own
-    // step (the one its walk is on, or with every step done its last), redoes
-    // it as the solo walk redoes a Unit's step (unitMajorRedo): recorded as a
-    // redo, and started again. A stage asked for by name keeps the moves below,
-    // as on the solo walk: the step the Unit is on carries on where it stopped.
-    const picked = !flags.change && (["redo-jump", "restore-or-jump"] as const).some((op) =>
-      guardRecoveryAskSelected(projectDir, stateContent, target, claimedUnit, op)
-    );
-    const cursorSlug = getField(stateContent, "Current Stage")?.trim() ?? "";
-    const redo = picked ? unitMajorRedo(projectDir, scope, stateContent, cursorSlug, { unit: claimedUnit, stage: target }) : null;
+    // The person's picked restart redoes the Unit's step. A stage asked for by
+    // name keeps the moves below, as on the solo walk: the step the Unit is on
+    // carries on where it stopped.
+    const redo = pickedUnitRedo(projectDir, scope, stateContent, target, claimedUnit, flags);
     if (redo?.jump) return jumpStepPrint(redo.message, redo.jump);
     const at = unitStages.indexOf(target);
     if (flags.change === true) {
@@ -24891,7 +24906,18 @@ function emitJumpDirective(
     const unitMajor = direction === "forward"
       ? unitMajorForwardJump(projectDir, scope, unitMajorState, targetSlug, flags.everyUnit === true && !teamTaken)
       : null;
-    if (unitMajor === "route" && !teamTaken) return "route";
+    if (unitMajor === "route" && !teamTaken) {
+      // The stage named is the step the team's own walk is on: a restart the
+      // person picked there for the walk's Unit redoes that Unit's step, as in a
+      // checkout that claimed it. Routing alone would ask the question again.
+      const asked = readActiveDirectiveMarker(projectDir, unitMajorState)?.unit;
+      const redo = typeof asked === "string" && teamMainWorksItsUnits(projectDir, unitMajorState)
+        ? pickedUnitRedo(projectDir, scope, unitMajorState, targetSlug, asked, flags)
+        : null;
+      if (!redo?.jump) return "route";
+      emit(jumpStepPrint(redo.message, redo.jump));
+      return;
+    }
     const narrowed = unitMajor === null || unitMajor === "route"
       ? teamRedoNarrowed(projectDir, scope, unitMajorState, targetSlug, true)
       : null;
