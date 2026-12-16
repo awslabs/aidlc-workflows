@@ -103,6 +103,8 @@ import {
 export { INTENT_VERBS, type IntentLifecycleVerb } from "./aidlc-command.ts";
 import { pluginCommandOnLine, projectPluginCommands } from "./aidlc-plugin-commands.ts";
 import {
+  askStageQuestionsAction,
+  askStageQuestionsLead,
   type EngineInvocation,
   GUARD_REMEDY_WORDING,
   guardOperationInvocation,
@@ -114,8 +116,10 @@ import {
   type GuardRemedyWordingContext,
   isGuardRecoveryOperation,
   constructionPolicyRecovery,
+  reconfirmSummaryAction,
   renderEngineInvocation,
   renderGuardOperation,
+  repairQuestionsFileAction,
 } from "./aidlc-guard-operation.ts";
 import {
   GUARD_FENCES,
@@ -10461,6 +10465,7 @@ const GUARD_REMEDY_ANSWER_ROUTES: Record<GuardRemedyOp, GuardRemedyAnswerPhases 
   "dispatch-pipeline-links": null,
   "produce-stage-output": null,
   "ask-stage-questions": null,
+  "repair-questions-file": null,
   "repair-source-boundary": { afterPick: reviewRoute },
   // Present the summary (its prompt checkpoint) on the pick; record the
   // confirmation once the person gave it.
@@ -14778,15 +14783,17 @@ export function checkSummaryConfirmationEvidence(
       return value;
     };
     let currentHash: string;
+    // Read, then refused: SUMMARY_FILE_INVALID.
+    let read = false;
     try {
+      const bytes = readFileSync(question.path);
+      read = true;
       currentHash = hashScope === null
-        ? createHash("sha256").update(readFileSync(question.path)).digest("hex")
-        : summaryConfirmationContentHash(
-          readFileSync(question.path, "utf-8"),
-        );
+        ? createHash("sha256").update(bytes).digest("hex")
+        : summaryConfirmationContentHash(bytes.toString("utf-8"));
     } catch (e) {
       return failure(
-        "SUMMARY_FILE_UNREADABLE",
+        read ? "SUMMARY_FILE_INVALID" : "SUMMARY_FILE_UNREADABLE",
         `Refusing to complete "${stage.slug}": ${question.path} cannot be ` +
           `validated against its summary confirmation: ${errorMessage(e)}. ${recoveryMessage}`,
         "stale",
@@ -31235,6 +31242,7 @@ export const GUARD_REMEDY_OPS = [
   // Ask the person the questions a stage wrote its outputs without, then
   // confirm the summary of their answers.
   "ask-stage-questions",
+  "repair-questions-file",
   "repair-source-boundary",
   "reconfirm-summary",
   // Lower ONE fence for this piece of work. It reaches the human in whichever
@@ -32146,13 +32154,27 @@ export function evaluateGuardRefusal(
     // refusal comes back are the person's ways on put to them.
     const unaskedQuestions = input.code === "SUMMARY_QUESTIONS_MISSING";
     const unaskedQuestionsPath = unaskedQuestions ? unaskedQuestionsFile(input) : null;
-    const askTheQuestions = "Ask the person the stage's questions through its question flow" +
-      (unaskedQuestionsPath ? `, in \`${unaskedQuestionsPath}\`` : "");
+    const askTheQuestions = askStageQuestionsLead(unaskedQuestionsPath);
     if (unaskedQuestions) {
       remedies.push({
         op: "ask-stage-questions",
-        action: `${askTheQuestions}, confirm their summary with them, then save each of its documents again ` +
-          "from the confirmed answers.",
+        action: askStageQuestionsAction(askTheQuestions),
+        requiresHuman: false,
+        executableNow: openForWork || state === "revising",
+      });
+    }
+    const summaryFile = () => input.summary && input.projectDir !== undefined
+      ? summaryQuestionFileRelative(
+        input.projectDir,
+        input.summary.stage,
+        input.summary.isolated ? null : input.stateContent,
+        input.unit ?? null,
+      )
+      : null;
+    if (input.code === "SUMMARY_FILE_INVALID") {
+      remedies.push({
+        op: "repair-questions-file",
+        action: repairQuestionsFileAction(summaryFile()),
         requiresHuman: false,
         executableNow: openForWork || state === "revising",
       });
@@ -32320,24 +32342,12 @@ export function evaluateGuardRefusal(
       const commands = summaryConfirmationCommands({
         stage: input.stage,
         unit: input.unit ?? null,
-        questionsFile: (input.summary && input.projectDir !== undefined
-          ? summaryQuestionFileRelative(
-            input.projectDir,
-            input.summary.stage,
-            input.summary.isolated ? null : input.stateContent,
-            input.unit ?? null,
-          )
-          : null) ?? unaskedQuestionsPath,
+        questionsFile: summaryFile() ?? unaskedQuestionsPath,
         single: input.summary?.isolated === true,
       });
       remedies.push({
         op: "reconfirm-summary",
-        action:
-          (unaskedQuestions ? `${askTheQuestions} first. ` : "") +
-          "Present the current consolidated summary and record it with the checkpoint flags " +
-          `(a plain decision or answer never counts): \`${commands.decision}\`, with exactly one ` +
-          "blank `[Answer]:` line in the summary section; end the turn; after the human's fresh " +
-          `reply run \`${commands.answer}\`. Then regenerate or re-save the produced artifacts.`,
+        action: reconfirmSummaryAction(commands, unaskedQuestions ? askTheQuestions : null),
         requiresHuman: true,
         // The summary owner accepts a fresh confirmation during revision too.
         // Withdrawing a pending review's summary need not discard the attempt.

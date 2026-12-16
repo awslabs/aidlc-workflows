@@ -2687,6 +2687,38 @@ describe("AttemptView projections and refusal streaks", () => {
     expect(again.remedies.map((remedy) => remedy.label)).not.toContain("Confirm the summary again");
   });
 
+  test("a questions file that breaks the summary format: the agent repairs it first, and a repeat offers to confirm again", () => {
+    const sentence = "Refusing to complete \"functional-design\": functional-design-questions.md cannot be validated against " +
+      "its summary confirmation: unsupported H2 heading \"Follow-up after review: open questions\" after the consolidated summary.";
+    const attempt = {
+      recovery: "available" as const,
+      summaryCoverage: "stale" as const,
+      reviewCoverage: "missing" as const,
+      sourceCoverage: "current" as const,
+    };
+    const refusal = evaluateGuardRefusal({
+      code: "SUMMARY_FILE_INVALID",
+      blockedAction: "request-review",
+      stage: "functional-design",
+      unit: "alpha",
+      stateContent: state("-"),
+      invariant: "A stage's outputs stand on the person's confirmed answers.",
+      userMessage: sentence,
+      attempt,
+      humanAuthority: { freshTurn: false, unattended: false },
+    });
+    const ops = refusal.remedies.map((remedy) => remedy.op);
+    expect(refusal.remedies[0]).toMatchObject({ op: "repair-questions-file", requiresHuman: false, interaction: "external-work" });
+    expect(ops.indexOf("repair-questions-file")).toBeLessThan(ops.indexOf("reconfirm-summary"));
+    expect(refusal.remedies[0].action).toContain('"## Q<n>" sections after the summary');
+    const { first, again } = ownThenTheirs(refusal, attempt);
+    // The first time the agent repairs the file; confirming it is the person's, and comes after.
+    expect(first.agent_work).toBe(true);
+    expect(first.remedies.map((remedy) => remedy.op)).toEqual(["repair-questions-file"]);
+    expect(again.remedies.map((remedy) => remedy.op)).toContain("reconfirm-summary");
+    expect(again.remedies.map((remedy) => remedy.op)).not.toContain("repair-questions-file");
+  });
+
   test("the agent's step names a Unit's own questions file, and none when the refusal names no Unit of a planned set", () => {
     const project = createTestProject();
     projects.push(project);
@@ -3174,6 +3206,10 @@ describe("AttemptView projections and refusal streaks", () => {
       {
         ...base, code: "SUMMARY_QUESTIONS_MISSING", stateContent: state("-"),
         attempt: { ...current, summaryCoverage: "missing", reviewCoverage: "missing" },
+      },
+      {
+        ...base, code: "SUMMARY_FILE_INVALID", stateContent: state("-"),
+        attempt: { ...current, summaryCoverage: "stale", reviewCoverage: "missing" },
       },
     ];
     const seen = new Set<string>();
