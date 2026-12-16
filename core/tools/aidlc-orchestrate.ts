@@ -20017,9 +20017,7 @@ function attachBoundedWave(
   // for every step whose body does not run here.
   listLeadPersona(directive);
   directive.wave = { batch_index: wave.batch_index, entries: wave.entries };
-  // A large batch degrades to deterministic same-batch prefixes across
-  // successive next calls; it never spills into a dependent batch merely to
-  // fit one directive.
+  // Emit the prefix that fits. The next call resumes from the unsettled Units.
   fitWave(directive);
   directive.protocol_modules = [...(directive.protocol_modules ?? []), "wave"];
 }
@@ -20066,10 +20064,7 @@ function waveUnitQuestions(
   return refusal !== undefined ? { state: "refusal", refusal } : { state: "error", message: confirmation.message };
 }
 
-// Resolve the first unsettled Bolt-DAG batch from one healed snapshot. A batch
-// stays active until each kind-applicable unit has both its required artifacts
-// and a fresh terminal review receipt. This is the ordering boundary that keeps
-// dependent units from consuming work whose review may still trigger revision.
+// Design artifacts are Unit-local. The Bolt DAG orders implementation, not design.
 function activePerUnitWave(
   projectDir: string,
   node: GraphStage,
@@ -20091,180 +20086,173 @@ function activePerUnitWave(
     : null;
   const ledger = unitLedgerFor(projectDir, node.slug);
 
-  for (let batchIndex = 0; batchIndex < resolution.batches.length; batchIndex++) {
-    const batch = resolution.batches[batchIndex];
-    const entries: RunStageWaveEntry[] = [];
-    let firstPendingIndex = -1;
-    for (const unit of batch) {
-      if (ledger.skipped.has(unit)) continue;
-      const unitKind = resolution.unitKinds?.get(unit) ?? null;
-      // Match unitCovered and the approval guard: a kind with no applicable
-      // required produce is vacuously covered and owes neither work nor review.
-      if (applicableProduceNames(node, unitKind, false).length === 0) continue;
+  const entries: RunStageWaveEntry[] = [];
+  for (const unit of resolution.batches.flat()) {
+    if (ledger.skipped.has(unit)) continue;
+    const unitKind = resolution.unitKinds?.get(unit) ?? null;
+    // Match unitCovered and the approval guard: a kind with no applicable
+    // required produce is vacuously covered and owes neither work nor review.
+    if (applicableProduceNames(node, unitKind, false).length === 0) continue;
 
-      const covered = unitCovered(
-        projectDir,
-        node,
+    const covered = unitCovered(
+      projectDir,
+      node,
+      unit,
+      recordPrefix,
+      codekbCtx,
+      unitKind,
+    );
+    if (covered) {
+      const confirmation = checkSummaryConfirmationEvidence(projectDir, node, {
+        stateContent,
         unit,
-        recordPrefix,
-        codekbCtx,
-        unitKind,
-      );
-      if (covered) {
-        const confirmation = checkSummaryConfirmationEvidence(projectDir, node, {
-          stateContent,
+      });
+      if (!confirmation.ok) {
+        const refusal = summaryRefusalForRouting(
+          projectDir,
+          stateContent ?? "",
+          node,
           unit,
-        });
-        if (!confirmation.ok) {
-          const refusal = summaryRefusalForRouting(
-            projectDir,
-            stateContent ?? "",
-            node,
-            unit,
-            confirmation,
-          );
-          if (refusal !== undefined) {
-            return {
-              state: "refusal",
-              refusal,
-            };
-          }
-          return { state: "error", message: confirmation.message };
+          confirmation,
+        );
+        if (refusal !== undefined) {
+          return {
+            state: "refusal",
+            refusal,
+          };
         }
+        return { state: "error", message: confirmation.message };
       }
-      const terminalVerdict = reviewProgress?.unitVerdicts.get(unit);
-      const pendingReview = reviewProgress?.unitPending.get(unit);
-      const staleReview = reviewProgress?.unitStaleProgress.get(unit);
-      const reviewState: RunStageWaveEntry["review_state"] = reviewClass === "none"
-        ? "not-required"
-        : terminalVerdict ??
-          pendingReview?.state ??
-          (staleReview
-            ? staleReview.recoverySpent
-              ? "escalation-required"
-              : "recovery-required"
-            : "outstanding");
-      const reviewIteration = reviewClass === "none"
-        ? null
-        : terminalVerdict
-          ? (reviewProgress?.unitIterations.get(unit) ?? null)
-          : (pendingReview?.iteration ?? staleReview?.nextIteration ?? 1);
-      if (staleReview?.recoverySpent === true) {
-        const teamGate = teamUnitGateStatus(
+    }
+    const terminalVerdict = reviewProgress?.unitVerdicts.get(unit);
+    const pendingReview = reviewProgress?.unitPending.get(unit);
+    const staleReview = reviewProgress?.unitStaleProgress.get(unit);
+    const reviewState: RunStageWaveEntry["review_state"] = reviewClass === "none"
+      ? "not-required"
+      : terminalVerdict ??
+        pendingReview?.state ??
+        (staleReview
+          ? staleReview.recoverySpent
+            ? "escalation-required"
+            : "recovery-required"
+          : "outstanding");
+    const reviewIteration = reviewClass === "none"
+      ? null
+      : terminalVerdict
+        ? (reviewProgress?.unitIterations.get(unit) ?? null)
+        : (pendingReview?.iteration ?? staleReview?.nextIteration ?? 1);
+    if (staleReview?.recoverySpent === true) {
+      const teamGate = teamUnitGateStatus(
+        projectDir,
+        stateContent ?? "",
+        node.slug,
+        unit,
+      );
+      let guidance: string;
+      try {
+        guidance = recoveryGuidance(
           projectDir,
           stateContent ?? "",
           node.slug,
-          unit,
-        );
-        let guidance: string;
-        try {
-          guidance = recoveryGuidance(
-            projectDir,
-            stateContent ?? "",
-            node.slug,
-            {
-              unit,
-              ...(teamGate ? { teamGate } : {}),
-            },
-          );
-        } catch {
-          guidance = `Restart this stage with ${entrySkillInvocation()} --stage ${node.slug}.`;
-        }
-        const snapshot = guardAttemptState(projectDir, stateContent ?? "", node, {
-          unit,
-          ...(reviewProgress ? { receipts: reviewProgress } : {}),
-        });
-        return {
-          state: "refusal",
-          refusal: {
-            refusal: evaluateGuardRefusal({
-              code: "REVIEW_RECOVERY_SPENT",
-              blockedAction: "review-request",
-              stage: node.slug,
-              unit,
-              projectDir,
-              stateContent: stateContent ?? "",
-              invariant:
-                "The stale-receipt recovery slot is single-use within an attempt.",
-              userMessage: reviewRecoverySpentMessage(
-                node.slug,
-                guidance,
-                undefined,
-                requestChangesResetIsExecutable(
-                  stateContent ?? "",
-                  node.slug,
-                  teamGate,
-                ),
-              ),
-              attempt: snapshot.attempt,
-              humanAuthority: humanAuthorityState(projectDir),
-              ...(teamGate ? { teamGate } : {}),
-            }),
-            attempt: snapshot.attempt,
-            resources: snapshot.resources,
-          },
-        };
-      }
-      const buildRequired = !covered;
-      // Wave entries always settle through an explicit `unit complete --wave`
-      // receipt. This is the parallel counterpart to the serial start/complete
-      // lifecycle: the completion tool verifies this exact entry, fans its
-      // memory into the parent diary, then emits UNIT_COMPLETED atomically.
-      const completionRequired = !ledger.receipts.has(unit);
-      if (
-        buildRequired ||
-        completionRequired ||
-        reviewState === "outstanding" ||
-        reviewState === "retry-required" ||
-        reviewState === "repair-required" ||
-        reviewState === "recovery-required" ||
-        reviewState === "escalation-required"
-      ) {
-        entries.push(
-          waveEntry(
-            node,
+          {
             unit,
-            unitKind,
-            projectType,
-            scope,
-            stateContent,
-            recordPrefix,
-            codekbCtx,
-            buildRequired,
-            completionRequired,
-            reviewState,
-            reviewIteration,
-          ),
+            ...(teamGate ? { teamGate } : {}),
+          },
         );
-        if (firstPendingIndex === -1) {
-          firstPendingIndex = entries.length - 1;
-        }
+      } catch {
+        guidance = `Restart this stage with ${entrySkillInvocation()} --stage ${node.slug}.`;
       }
-    }
-    if (firstPendingIndex !== -1) {
-      // A builder cannot talk to the person, so each Unit it would build has
-      // its questions asked in the chat first, one Unit at a time in batch
-      // order (the stage file's QUESTION-ONLY mode); the builders then work
-      // from the answered file.
-      for (const entry of entries) {
-        if (!entry.build_required) continue;
-        const questions = waveUnitQuestions(projectDir, node, entry.unit, scope, stateContent);
-        if (questions.state === "open") return { state: "questions", unit: entry.unit };
-        if (questions.state !== "asked") return questions;
-        if (questions.path !== null) entry.questions_file = questions.path;
-      }
-      // Put the active unit first so the size-bounded prefix always contains
-      // the parent directive's unit, then retain deterministic batch order.
-      const ordered = [
-        ...entries.slice(firstPendingIndex),
-        ...entries.slice(0, firstPendingIndex),
-      ];
+      const snapshot = guardAttemptState(projectDir, stateContent ?? "", node, {
+        unit,
+        ...(reviewProgress ? { receipts: reviewProgress } : {}),
+      });
       return {
-        state: "active",
-        unit: ordered[0].unit,
-        wave: { batch_index: batchIndex, entries: ordered },
+        state: "refusal",
+        refusal: {
+          refusal: evaluateGuardRefusal({
+            code: "REVIEW_RECOVERY_SPENT",
+            blockedAction: "review-request",
+            stage: node.slug,
+            unit,
+            projectDir,
+            stateContent: stateContent ?? "",
+            invariant:
+              "The stale-receipt recovery slot is single-use within an attempt.",
+            userMessage: reviewRecoverySpentMessage(
+              node.slug,
+              guidance,
+              undefined,
+              requestChangesResetIsExecutable(
+                stateContent ?? "",
+                node.slug,
+                teamGate,
+              ),
+            ),
+            attempt: snapshot.attempt,
+            humanAuthority: humanAuthorityState(projectDir),
+            ...(teamGate ? { teamGate } : {}),
+          }),
+          attempt: snapshot.attempt,
+          resources: snapshot.resources,
+        },
       };
     }
+    const buildRequired = !covered;
+    // Wave entries always settle through an explicit `unit complete --wave`
+    // receipt. This is the parallel counterpart to the serial start/complete
+    // lifecycle: the completion tool verifies this exact entry, fans its
+    // memory into the parent diary, then emits UNIT_COMPLETED atomically.
+    const completionRequired = !ledger.receipts.has(unit);
+    if (
+      buildRequired ||
+      completionRequired ||
+      reviewState === "outstanding" ||
+      reviewState === "retry-required" ||
+      reviewState === "repair-required" ||
+      reviewState === "recovery-required" ||
+      reviewState === "escalation-required"
+    ) {
+      entries.push(
+        waveEntry(
+          node,
+          unit,
+          unitKind,
+          projectType,
+          scope,
+          stateContent,
+          recordPrefix,
+          codekbCtx,
+          buildRequired,
+          completionRequired,
+          reviewState,
+          reviewIteration,
+        ),
+      );
+    }
+  }
+  if (entries.length > 0) {
+    // A builder cannot talk to the person, so each Unit it would build has
+    // its questions asked in the chat first, one Unit at a time in batch
+    // order (the stage file's QUESTION-ONLY mode); the builders then work
+    // from the answered file.
+    let waveEntries = entries;
+    for (const entry of entries) {
+      if (!entry.build_required) continue;
+      const questions = waveUnitQuestions(projectDir, node, entry.unit, scope, stateContent);
+      if (questions.state === "open") {
+        // A sibling's unanswered questions cannot revoke work already ready for review or completion.
+        waveEntries = entries.filter(candidate => !candidate.build_required);
+        if (waveEntries.length === 0) return { state: "questions", unit: entry.unit };
+        break;
+      }
+      if (questions.state !== "asked") return questions;
+      if (questions.path !== null) entry.questions_file = questions.path;
+    }
+    return {
+      state: "active",
+      unit: waveEntries[0].unit,
+      wave: { batch_index: 0, entries: waveEntries },
+    };
   }
   return { state: "settled" };
 }

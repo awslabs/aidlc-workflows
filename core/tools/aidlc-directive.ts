@@ -195,6 +195,7 @@ export interface RunStageWaveEntry {
 }
 
 export interface RunStageWave {
+  // Design uses one logical wave across implementation batches, so every prefix has index 0.
   batch_index: number;
   entries: RunStageWaveEntry[];
 }
@@ -556,9 +557,8 @@ export interface RunStageDirective {
   // wave: optional stage-major parallelization surface for the four inline
   // per-unit design stages. Entries come from one healed Bolt-DAG snapshot and
   // are complete per-unit execution records. build_required/review_state make
-  // crash recovery deterministic: covered-but-unreviewed units stay in their
-  // current batch as review-only work instead of allowing a dependent batch or
-  // the stage gate to advance. Absent on unit-major iteration, code-generation,
+  // crash recovery deterministic: Units with complete artifacts can finish
+  // review while sibling builds wait. The gate waits for all applicable Units. Absent on unit-major iteration, code-generation,
   // and the no-DAG degrade path.
   wave?: RunStageWave;
   // consumes_absent: REQUIRED declared inputs whose resolved file does NOT

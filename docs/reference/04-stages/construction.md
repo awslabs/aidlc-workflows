@@ -253,9 +253,7 @@ Builders receive the parent stage file, inline context roster, warnings, and
 exact accumulated steering content. A blocked builder withholds an applicable
 required path, not an optional or kind-exempt path. After build and review,
 `unit complete --wave` verifies the live entry and emits `UNIT_COMPLETED`; each
-Unit's notes stay in its own diary. The engine holds the
-current batch until every applicable Unit has all of that evidence, then permits
-a dependent batch or the single stage gate. Waves never apply under
+Unit's notes stay in its own diary. The single stage gate waits for every applicable Unit to have that evidence. Waves never apply under
 `Construction Iteration: unit-major`; harnesses without a parallel dispatch
 primitive process the entries serially. See
 `stage-protocol-wave.md` § "Per-unit batch waves" for the full contract.
