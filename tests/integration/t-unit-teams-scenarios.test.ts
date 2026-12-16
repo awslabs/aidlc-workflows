@@ -390,6 +390,7 @@ describe("scenario 6: when things go wrong", () => {
     const agent = new AgentStandIn(host, person, {
       units: ["reporting"],
       until: (d: Directive) => d.kind === "run-stage" && d.stage !== "functional-design",
+      lookAgain: false,
     });
     host.sessionStart("startup");
     person.say("/aidlc");

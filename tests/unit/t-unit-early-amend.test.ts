@@ -378,7 +378,7 @@ describe("starting early", () => {
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
     fetchRecords(dana);
-    const step = next(dana);
+    const step = next(dana, ENV, [], ORCH, { lookAgain: false });
     expect(step.ask_type, JSON.stringify(step)).toBe("unit-move-onto");
     expect(step.question).toBe("refunds is merged into main. Do you want me to move reporting onto main now? I'd move it now, so " +
       "reporting is built on what is merged instead of refunds's branch.");

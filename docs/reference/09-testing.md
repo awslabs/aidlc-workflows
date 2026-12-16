@@ -378,6 +378,20 @@ workspace repo, solo then a second person, and what goes wrong), in the ordinary
 own integration job (`scope-hosts`): Linux on pull requests and in the merge
 queue, and Linux, macOS and Windows in the nightly Full Suite (its `scope_runs`
 job) and in a `full_verification` Full Suite.
+The team step helpers (`next` and `personsNext` in `tests/harness/team-build.ts`,
+and the stand-in's `next` in `tests/harness/scope-run.ts`) take a step whose look
+at the team's repositories did not come back (a line `tests/harness/look-again.ts`
+lists, giving no reason or the time limit as its reason) once more after the
+person's bare `/aidlc`, as a person on a slow machine would, and say so in one
+line of the test's output that starts `look-again:`. An unattended run is taken as
+it is, and so is a step that asks the person a question, which they answer, but for
+four kinds the engine asks again at the next step, which are taken once more: the
+take offer, the pick of a work to carry on that a fresh clone asks in its place,
+the sign-off and the amend question. Every other question, the push question and
+the plan change among them, is taken as it is. A case that keeps a repository
+unreachable, broken or slow on purpose, reads an offer or a question the engine
+puts once, or counts the looks opts out with `{ lookAgain: false }` as the options
+of `next` or `personsNext`, or `lookAgain: false` in the stand-in's options.
 
 ### Guard matrix
 
