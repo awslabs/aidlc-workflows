@@ -2070,7 +2070,9 @@ function withPickUpLine(transported: Directive): Directive {
   pickingUp = false;
   const line = pickUpLine(transported);
   if (line === null || personLineHeard(projectDir, sessionId, line)) return transported;
-  const carried = transported.kind === "run-stage" || transported.kind === "ask"
+  // Ahead of the agent, it waits with the other lines, so it is said only once
+  // the hook's output holds the step (sayPendingPersonLines).
+  const carried = !isHookPreDispatch() && (transported.kind === "run-stage" || transported.kind === "ask")
     ? withPersonLines(transported, [line])
     : null;
   if (carried !== null) {
@@ -2167,8 +2169,9 @@ export function personLinesForRelay(
 // each such step until the person writes (pendingPersonLines), except a marked
 // one where a hook shows it (the gate's box or the turn's end). One that would
 // push the step over its size limit waits for the next one. They count as said
-// only once that step is written (the returned callback), so a step replaced by
-// an error leaves them for the error, or for the next step. `endsTurn`: the
+// only once that step is written (the returned callback; for a prompt hook's
+// own `next`, once the hook writes it), so a step replaced by an error leaves
+// them for the error, or for the next step. `endsTurn`: the
 // step that replaced the requested one ends the turn.
 function sayPendingPersonLines(
   requested: Directive,
@@ -2186,11 +2189,10 @@ function sayPendingPersonLines(
     return transported;
   };
   // A step handed back unchanged (retainedIssuedDirective) carries the waiting
-  // lines as any step does, but not to a prompt hook that runs `next` ahead of
-  // the agent: that step may never reach the chat, so they wait for the agent's own.
-  if (
-    !projectDir || !sessionId || isReadOnlyEngineProbe() || (retainedIssuedDirective && isHookPreDispatch())
-  ) return { directive: withLead() };
+  // lines as any step does, to a prompt hook that runs `next` ahead of the agent
+  // (Kiro CLI's) too; that hook counts them said itself, once its output holds
+  // the step (pendingPersonLines' `carried`).
+  if (!projectDir || !sessionId || isReadOnlyEngineProbe()) return { directive: withLead() };
   if (carriesNarration.has(requested)) {
     const lines = [transported.narration ?? "", lead ?? ""];
     if (transported.narration && addPendingPersonLines(projectDir, sessionId, lines)) {
@@ -2235,7 +2237,9 @@ function sayPendingPersonLines(
     : carried;
   const noted = withStepNotes(spoken);
   if (Buffer.byteLength(JSON.stringify(noted), "utf-8") > directiveMaxBytes()) return { directive: transported };
-  return { directive: noted, said: pending.said };
+  // A step a prompt hook runs ahead may never reach the chat (it hands the
+  // agent its own `next` when the step does not fit): the hook counts them.
+  return isHookPreDispatch() ? { directive: noted } : { directive: noted, said: pending.said };
 }
 
 // A Unit's review reads the per-Unit review rules. Many routes set the Unit

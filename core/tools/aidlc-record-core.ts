@@ -3401,11 +3401,19 @@ export function addPendingPersonLines(
 // the shell hook after it shows; one an earlier command left (its hook did not
 // run, or waited beside an engine error) rides this step as any line does. `tool:
 // "only"` hands the marked ones to the hook, which takes them (`take()`) before
-// it prints them.
+// it prints them. `carried` (a prompt hook that ran `next` ahead of the agent
+// and wrote its step) keeps to the lines that step carried, queued by the time
+// that `next` ended: one of its notices, or within its narration (where a line
+// said as the stage comes is joined).
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
-  options: { replyOnly?: boolean; ordinaryOnly?: boolean; tool?: "leave" | "only" } = {},
+  options: {
+    replyOnly?: boolean;
+    ordinaryOnly?: boolean;
+    tool?: "leave" | "only";
+    carried?: { notices: readonly string[]; narration: string; by: number };
+  } = {},
 ): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const none = { lines: [], reply: false, said: () => {}, take: () => [] };
@@ -3435,7 +3443,10 @@ export function pendingPersonLines(
     entry.tool === true && (entry.reply === true || entry.at >= started);
   const handed = saved.lines.filter((entry) =>
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
-    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));
+    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))) &&
+    (options.carried === undefined ||
+      (entry.at <= options.carried.by &&
+        (options.carried.notices.includes(entry.line) || options.carried.narration.includes(entry.line)))));
   return {
     lines: handed.map((entry) => entry.line),
     // Whether a line kept for the reply is among them.
