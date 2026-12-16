@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -58,14 +58,43 @@ export function readActiveIntentCursor(projectDir: string, space?: string): stri
   } catch {
     const main = mainCheckoutOfWorktree(projectDir);
     if (main === null) return null;
+    // A swarm Unit's worktree has no cursor of its own; the main checkout's can
+    // be moved to other work, or removed, by another chat while the Unit is
+    // built (#1274), so the Unit's own work comes first.
+    const unit = swarmUnitWorktreeRecord(projectDir, main, sp);
     try {
-      raw = readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
+      raw = unit ?? readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
     } catch {
       return null;
     }
   }
   if (raw.length > 0 && existsSync(join(dir, raw, "aidlc-state.md"))) return raw;
   return null;
+}
+
+// The record a swarm Unit's worktree was made for, read from the worktree
+// metadata `aidlc worktree create` wrote, when it names a record in `space`
+// and this folder is the Bolt worktree it names under `main`. Anything else,
+// an unreadable file included, is null: the caller falls back to the main
+// checkout's cursor. delegatedWorktreeIntent owns the full provenance check.
+function swarmUnitWorktreeRecord(projectDir: string, main: string, space: string): string | null {
+  const text = boundedGitMetadataText(join(projectDir, ".aidlc", "worktree-meta.json"), 64 * 1024);
+  if (text === null) return null;
+  let meta: Record<string, unknown>;
+  try {
+    meta = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(meta) || typeof meta.swarmUnit !== "string" || typeof meta.boltSlug !== "string" ||
+    typeof meta.intentRecord !== "string") return null;
+  const prefix = `aidlc/spaces/${space}/intents/`;
+  const name = meta.intentRecord.startsWith(prefix) ? meta.intentRecord.slice(prefix.length) : "";
+  if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) return null;
+  const expected = typeof meta.intentId8 === "string" && BOLT_INTENT_ID8_REGEX.test(meta.intentId8)
+    ? worktreePath(main, meta.intentId8, meta.boltSlug)
+    : meta.intentId8 === undefined ? legacyWorktreePath(main, meta.boltSlug) : null;
+  return expected !== null && canonicalPathKey(expected) === canonicalPathKey(projectDir) ? name : null;
 }
 
 // The active intent's RECORD directory NAME (`<slug>-<id8>`) for a space, or
@@ -1731,16 +1760,15 @@ export function delegatedWorktreeIntent(projectDir: string): {
     : legacyWorktreePath(parent, meta.boltSlug);
   if ((meta.intentId8 !== undefined &&
     (typeof meta.intentId8 !== "string" || !BOLT_INTENT_ID8_REGEX.test(meta.intentId8))) ||
-    canonicalPathKey(expectedDir) !== child ||
-    relativeRecordDir(parent) !== meta.intentRecord) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    canonicalPathKey(expectedDir) !== child) {
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   assertNoSymlinkInChainOrThrow(parent, relative(parent, projectDir));
   const [, space, intent] = record;
   const intentUuid = listIntents(parent, space).find((entry) => entry.dirName === intent)?.uuid;
   if (meta.intentId8 !== undefined &&
     (!intentUuid || meta.intentId8 !== idSuffix(intentUuid))) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   const unreadable: string[] = [];
   const creations = maximalAttemptEvents(readAuditShardEvents(parent, intent, space, unreadable).filter(

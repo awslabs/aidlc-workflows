@@ -921,7 +921,12 @@ binding then precede the two shared per-user cursors:
   aidlc/spaces/<space>/intents/active-intent cursor (if it names a real record
   holding aidlc-state.md) > lone-intent > null`. A `null` intent
   means "no record yet" - the signal the orchestrator uses to auto-creation the
-  first intent.
+  first intent. A worktree with no cursor of its own reads the main checkout's,
+  except a swarm Unit's worktree: it reads the work its worktree metadata names,
+  so another chat moving or removing the main checkout's cursor does not move
+  the Unit (a worktree without the records falls back to its validated creation
+  record, `delegatedWorktreeIntent`), and its plan checks against the parent's
+  record read that same work.
 
 **Participation.** Resolution names a record; it does not decide whether this
 conversation may write into or be held by it. `workflowParticipation()` does, from
