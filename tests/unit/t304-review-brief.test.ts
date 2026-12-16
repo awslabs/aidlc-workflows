@@ -1710,6 +1710,17 @@ describe("t304 executable review brief scenarios", () => {
     expect(at(`${join(proj, "app", "src", "base.ts")}:3`)).toBe(false);
   });
 
+  test("a finding on a backticked path with a space is reached by a change to that file", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    mkdirSync(join(proj, "app", "src"), { recursive: true });
+    writeFileSync(join(proj, "app", "src", "my file.ts"), "export const mine = 1;\n", "utf-8");
+    writeFileSync(join(proj, "app", "src", "base.ts"), "export const base = 1;\n", "utf-8");
+    const finding = { artifact: "aidlc/requirements.md", location: "`app/src/my file.ts:4` and app/src/base.ts" };
+    expect(findingChangedAfterReview(proj, finding, [{ changed: ["app/src/my file.ts"] }])).toBe(true);
+    expect(findingChangedAfterReview(proj, finding, [{ changed: ["app/src/other.ts"] }])).toBe(false);
+  });
+
   test("a finding on a record file whose name starts with two dots counts as on the record", () => {
     const proj = createTestProject();
     tempDirs.push(proj);
@@ -1724,6 +1735,20 @@ describe("t304 executable review brief scenarios", () => {
     const upper = relativeArtifact.replace(/^aidlc\//, "AIDLC/");
     expect(findingChangedAfterReview(proj, { artifact: relativeArtifact, location: `${upper} > FR-1` },
       [{ changed: ["app/src/other.ts"] }])).toBe(true);
+  });
+
+  test("a Location word too long to be a path, or naming a network share, is not looked up", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    mkdirSync(join(proj, "app", "src"), { recursive: true });
+    writeFileSync(join(proj, "app", "src", "base.ts"), "export const base = 1;\n", "utf-8");
+    const at = (location: string) =>
+      findingChangedAfterReview(proj, { artifact: "aidlc/requirements.md", location }, [{ changed: ["app/src/other.ts"] }]);
+    const started = performance.now();
+    expect(at(`app/src/base.ts${":1".repeat(20_000)}`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(at("//host/share/app/src/base.ts:1")).toBe(true);
+    expect(at("app/src/base.ts:1")).toBe(false);
   });
 
   // #2208 part 2: a stage's approval nobody gave (Construction run on its own,

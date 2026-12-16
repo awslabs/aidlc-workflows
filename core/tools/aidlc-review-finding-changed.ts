@@ -30,8 +30,12 @@ function withoutAnchors(word: string): string[] {
   return cuts;
 }
 
+// security: reviewer text never sends a network share or an overlong word to the disk
 function locationWords(finding: Pick<ReviewFinding, "location">): string[] {
-  return finding.location.split(" > ")[0].split(/[\s`'"()[\]<>{}|,;*]+/);
+  const head = finding.location.split(" > ")[0];
+  const quoted = head.match(/`[^`]+`/g)?.map((span) => span.slice(1, -1)) ?? [];
+  return [...quoted, ...head.split(/[\s`'"()[\]<>{}|,;*]+/)]
+    .filter((word) => word.length <= 300 && !/^[\\/]{2}/.test(word));
 }
 
 function namedPlaces(
