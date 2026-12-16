@@ -655,11 +655,13 @@ manifest (`vendor/` beside a `composer.json` or `go.mod`, `Pods/` beside a
 beside fvm's `.fvm/fvm_config.json`, which itself stays bound, `.dart_tool/` beside
 `pubspec.yaml`, `bower_components/` beside `bower.json`, `.bundle/` beside a
 `Gemfile`, `.stack-work/` beside `stack.yaml`, `.build/` beside a
-`Package.swift`, NuGet's `packages/` beside a `.sln` or `.slnx` solution or a
-`packages.config`, and `packages/` inside a `.nuget/` folder) remain outside the source
-boundary. Elsewhere those names stay bound, because Node and Rails `bin/`
-scripts, hexagonal `adapter/out/` packages, the submodules C projects keep
-under `vendor/`, and a JS monorepo's `packages/` are real source. Bundler's `vendor/bundle` is not excluded:
+`Package.swift`, NuGet's `packages/` beside a `packages.config`, or beside a
+`.sln` or `.slnx` solution when a folder in it holds a restored `.nupkg`, and
+`packages/` inside a `.nuget/` folder) remain outside the source boundary.
+Elsewhere those names stay bound, because Node and Rails `bin/` scripts,
+hexagonal `adapter/out/` packages, the submodules C projects keep under
+`vendor/`, and a JS monorepo's `packages/`, beside a solution too, are real
+source. Bundler's `vendor/bundle` is not excluded:
 Rails keeps real source in `vendor/assets`, so `vendor/` beside a `Gemfile`
 stays bound. Evidence recorded before one of these directories left the boundary
 still matches until something outside them changes: the listing kept with it,
@@ -672,7 +674,9 @@ the whole project from before .NET outputs left the boundary matches until the
 source or those outputs change, and other evidence from before no longer
 matches. A unit approved without a review, or reviewed on a release before
 2.11.1, keeps no listing of the whole project, so for it a directory beside its
-manifest is not left out. fvm 3.0.0 to 3.0.6 writes no
+manifest is not left out. Evidence recorded before NuGet's `packages/` left the
+boundary no longer matches, but its changed-files lines leave those package
+files out. fvm 3.0.0 to 3.0.6 writes no
 `fvm_config.json`, so its link is still followed there, and an `exclude` entry
 for `.fvm` (below) leaves it out; the small `release` and `version` files newer
 fvm writes in `.fvm/` stay bound.

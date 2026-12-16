@@ -184,6 +184,10 @@ function makeProject(): string {
     join(proj, ".claude", "tools", "aidlc-learned-date.ts"),
   );
   copyFileSync(
+    join(SRC_TOOLS, "aidlc-nuget-packages.ts"),
+    join(proj, ".claude", "tools", "aidlc-nuget-packages.ts"),
+  );
+  copyFileSync(
     join(SRC_TOOLS, "aidlc-git-name.ts"),
     join(proj, ".claude", "tools", "aidlc-git-name.ts"),
   );
