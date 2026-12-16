@@ -1,7 +1,7 @@
-// aidlc-separate-project.ts - a folder not set up below a separate AI-DLC
-// project (#4410). Doctor and the SessionStart hook name that project, so its
-// state is never read as this folder's and the agent does not take its work for
-// this folder's.
+// aidlc-separate-project.ts - a folder not set up in a repo below an AI-DLC
+// project that does not list the repo (#4410). Doctor names that project and
+// offers both ways, since the repo may be one of its repos not listed yet or a
+// project of its own: its state is then never read as this folder's.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { projectPathOverlapsMachineRoots } from "./aidlc-install-paths.ts";
@@ -32,16 +32,17 @@ function within(root: string, path: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-// The AI-DLC project above `dir` when `dir` is not part of it: `dir` is not a
-// project itself and sits in a git repo of its own below that project, one the
-// project does not name in repos.json or in an intent's repos, such as a repo
-// cloned under the folder of an earlier project. Null for a project, a plain
-// folder of one, a repo the workspace names, a linked worktree or submodule
-// whose git folder is inside the project (a checkout of the project's own repo
-// or of a repo it names), a folder under the project's `.aidlc/worktrees/`, a
-// folder in no project, a project that holds AI-DLC's own machine folders, and
-// when the project's repo list or intent registry cannot be read, since a repo
-// it names may then be missed.
+// The AI-DLC project above `dir` when it does not list `dir`'s repo: `dir` is
+// not a project itself and sits in a git repo of its own below that project,
+// one the project does not name in repos.json or in an intent's repos, such as
+// a repo cloned under the folder of an earlier project. Null while the project
+// has no intents (a fresh workspace names none of its repos yet), and for a
+// project, a plain folder of one, a repo the workspace names, a linked
+// worktree or submodule whose git folder is inside the project (a checkout of
+// the project's own repo or of a repo it names), a folder under the project's
+// `.aidlc/worktrees/`, a folder in no project, a project that holds AI-DLC's
+// own machine folders, and when the project's repo list or intent registry
+// cannot be read, since a repo it names may then be missed.
 export function separateParentProject(dir: string): SeparateParentProject | null {
   try {
     const parent = enclosingProjectDir(dir);
@@ -75,6 +76,7 @@ export function separateParentProject(dir: string): SeparateParentProject | null
         for (const name of intent.repos ?? []) named.add(name);
       }
     }
+    if (intents === 0) return null;
     for (const name of named) {
       const checkout = repoDir(parent, name);
       if (repos.some((repo) => sameFolder(repo, checkout))) return null;
@@ -85,9 +87,14 @@ export function separateParentProject(dir: string): SeparateParentProject | null
   }
 }
 
-// The line doctor and the session start say for a separate project above.
+// The line doctor says for a project above that does not list this repo. The
+// repo may be one of its repos not listed yet or a project of its own, so it
+// offers both ways.
 export function separateParentProjectLine(parent: SeparateParentProject, invoke: string): string {
   const folder = resolve(parent.dir).replace(/\p{Cc}/gu, "?");
-  return `${folder} is a separate AI-DLC project with ${parent.intents} intent${parent.intents === 1 ? "" : "s"}; ` +
-    `this folder is not set up. Run \`${invoke} config\` here, or work from the project you mean.`;
+  return "This folder is not set up for AI-DLC. " +
+    `The AI-DLC project at ${folder} (${parent.intents} intent${parent.intents === 1 ? "" : "s"}) ` +
+    "is above it and does not list this repo. " +
+    `If this repo is part of that project, work from ${folder}; ` +
+    `if it is a project of its own, run \`${invoke} config\` here.`;
 }
