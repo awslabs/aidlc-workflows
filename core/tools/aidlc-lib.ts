@@ -4587,31 +4587,19 @@ export function codekbScopeFingerprint(
     ].filter(Boolean).join(delimiter),
   };
   try {
-    const add = spawnSync(
-      "git",
-      ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions],
-      {
-        cwd: repoDir,
-        env,
-        encoding: "utf-8",
-      },
-    );
+    // Not read: add can warn per path, past any spawn buffer.
+    const add = spawnSync("git", ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" });
     if (add.status !== 0) return null;
     for (const batch of sourceSnapshotPathBatches(repoDir, outputs) ?? [null]) {
       if (batch === null) return null;
       const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });
       if (removed.status !== 0) return null;
     }
-    const staged = spawnSync("git", ["ls-files", "-z"], {
-      cwd: repoDir,
-      env,
-      encoding: "utf-8",
-    });
-    if (staged.status !== 0 || staged.stdout.length === 0) return null;
     const wt = spawnSync("git", ["write-tree"], { cwd: repoDir, env, encoding: "utf-8" });
-    if (wt.status !== 0) return null;
+    const emptyTree = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: repoDir, env, input: "", encoding: "utf-8" });
+    if (wt.status !== 0 || emptyTree.status !== 0) return null;
     const hash = wt.stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(hash) ? hash : null;
+    return /^[0-9a-f]{40,64}$/.test(hash) && hash !== emptyTree.stdout.trim() ? hash : null;
   } finally {
     try {
       unlinkSync(indexFile);
