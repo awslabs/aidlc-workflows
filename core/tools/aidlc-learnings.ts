@@ -108,6 +108,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync }
 import { dirname, join, relative, resolve } from "node:path";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { keptRuleFile, memoryDirFor } from "./aidlc-graph.ts";
+import { memoryLinkRefusal } from "./aidlc-runtime-paths.ts";
 import { unitStageDiaryTexts, withoutWaveCopies } from "./aidlc-stage-diary.ts";
 import {
   activeIntent,
@@ -1035,8 +1036,10 @@ function handlePersist(args: string[], projectDir: string): void {
           practiceFiles.set(practiceFilePath(projectDir, scope, pinnedSpace), { rel, content });
         } catch (e) {
           fail(
-            `cannot persist selections: ${rel} must be a plain file reached through no link (${errorMessage(e)}). ` +
-              `Make every folder on the way to ${rel}, and the file itself, plain, then run persist again.`,
+            `cannot persist selections: ${
+              memoryLinkRefusal(projectDir, rel, "persist") ??
+                `nothing was saved: ${rel} could not be read (${errorMessage(e)}).`
+            }`,
             1
           );
         }

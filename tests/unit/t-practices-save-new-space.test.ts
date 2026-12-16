@@ -323,7 +323,10 @@ describe("Practices Discovery's save in a team.md trimmed by hand", () => {
 });
 
 const DIR_LINK = process.platform === "win32" ? "junction" : "dir";
-const REFUSED = "not written through a link";
+const REFUSED = "practices-promote failed: nothing was saved: ";
+// The refusal is printed as JSON, so a Windows path shows its separators escaped.
+const shown = (path: string): string => JSON.stringify(path).slice(1, -1);
+const MEMORY_REL = join("aidlc", "spaces", "default", "memory");
 
 describe("Practices Discovery's save through a link (#4379)", () => {
   // A default-space project at the gate, with a folder beside aidlc/ that a
@@ -342,9 +345,14 @@ describe("Practices Discovery's save through a link (#4379)", () => {
     return readFileSync(seededAuditShard(proj, "default"), "utf-8");
   }
 
+  // The line names the link, leaves replacing it to the person (a team may
+  // share its memory through it on purpose), and gives one next step.
   function expectRefused(proj: string, saved: { status: number | null; out: string }): void {
     expect(saved.status, saved.out).not.toBe(0);
-    expect(saved.out).toContain("practices-promote failed");
+    expect(saved.out).toContain(REFUSED);
+    expect(saved.out).toContain("is the person's choice; if they replace it, run practices-promote again.");
+    expect(saved.out).not.toContain("no path component");
+    expect(saved.out).not.toContain("Copy the file");
     expect(audit(proj)).not.toContain("PRACTICES_AFFIRMED");
     expect(readFileSync(seededStateFile(proj, "default"), "utf-8")).toContain("- **Practices Affirmed Timestamp**:\n");
   }
@@ -358,8 +366,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
 
     const saved = promote(proj, draftDir);
     expectRefused(proj, saved);
-    expect(saved.out).toContain(REFUSED);
-    expect(saved.out).toContain("is a symlink");
+    expect(saved.out).toContain(`${shown(MEMORY_REL)} is a link.`);
     expect(readFileSync(join(outside, "team.md"), "utf-8")).toBe(before.team);
     expect(readFileSync(join(outside, "project.md"), "utf-8")).toBe(before.project);
   });
@@ -374,8 +381,8 @@ describe("Practices Discovery's save through a link (#4379)", () => {
     const before = { team: readFileSync(join(outsideMemory, "team.md"), "utf-8"), project: readFileSync(join(outsideMemory, "project.md"), "utf-8") };
 
     const saved = promote(proj, draftDir);
-    expect(saved.status, saved.out).not.toBe(0);
-    expect(saved.out).toContain(REFUSED);
+    expectRefused(proj, saved);
+    expect(saved.out).toContain(`${shown(join("aidlc", "spaces"))} is a link.`);
     expect(readFileSync(join(outsideMemory, "team.md"), "utf-8")).toBe(before.team);
     expect(readFileSync(join(outsideMemory, "project.md"), "utf-8")).toBe(before.project);
   });
@@ -392,7 +399,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
 
       const saved = promote(proj, draftDir);
       expectRefused(proj, saved);
-      expect(saved.out).toContain(REFUSED);
+      expect(saved.out).toContain(`${shown(join(MEMORY_REL, linked))} is a link.`);
       expect(readFileSync(target, "utf-8")).toBe(before);
       expect(readFileSync(join(memory, other), "utf-8")).toBe(otherBefore);
     });
@@ -406,7 +413,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
 
       const saved = promote(proj, draftDir);
       expectRefused(proj, saved);
-      expect(saved.out).toContain("hardlink");
+      expect(saved.out).toContain(`${shown(join(MEMORY_REL, linked))} is a hardlink`);
       expect(readFileSync(target, "utf-8")).toBe(before);
       expect(readFileSync(join(memory, linked), "utf-8")).toBe(before);
       expect(readFileSync(join(memory, other), "utf-8")).toBe(otherBefore);
@@ -421,7 +428,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
 
       const saved = promote(proj, draftDir);
       expectRefused(proj, saved);
-      expect(saved.out).toContain(REFUSED);
+      expect(saved.out).toContain(`${shown(join(MEMORY_REL, linked))} is a link.`);
       expect(existsSync(target)).toBe(false);
       expect(readFileSync(join(memory, other), "utf-8")).toBe(otherBefore);
     });
@@ -439,7 +446,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
 
     const saved = promote(proj, draftDir);
     expectRefused(proj, saved);
-    expect(saved.out).toContain(REFUSED);
+    expect(saved.out).toContain(`${shown(join(MEMORY_REL, "team.md"))} is a link.`);
   });
 
   test("a dangling memory folder link is refused and nothing is made where it points", () => {
@@ -450,7 +457,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
 
     const saved = promote(proj, draftDir);
     expectRefused(proj, saved);
-    expect(saved.out).toContain(REFUSED);
+    expect(saved.out).toContain(`${shown(MEMORY_REL)} is a link.`);
     expect(existsSync(target)).toBe(false);
   });
 
@@ -475,7 +482,7 @@ describe("Practices Discovery's save through a link (#4379)", () => {
     symlinkSync(join(outside, "team.md"), join(target, "team.md"));
     const refused = run(proj, args());
     expect(refused.status, refused.out).not.toBe(0);
-    expect(refused.out).toContain(REFUSED);
+    expect(refused.out).toContain(`${REFUSED}team.md is a link.`);
     expect(readFileSync(join(outside, "team.md"), "utf-8")).toBe("# Elsewhere\n");
   });
 });

@@ -385,7 +385,7 @@ save also works in a space made by `space create`, whose `team.md` and
    leaves the stage `[?]` with the gate open, and does not report approval.
    A link on the way to either file (the `memory` folder or a folder above
    it, or the file itself, dangling or not), or a hardlinked file, fails the
-   promotion before either file is read or written.
+   promotion before either file is written.
 8. **Verify Receipt, Then Report** -- Successful promotion atomically records
    `Practices Affirmed Timestamp` and the matching `PRACTICES_AFFIRMED` audit
    receipt. Then call
