@@ -384,7 +384,7 @@ path; serial inline Unit work uses its lifecycle and checkpoint receipts.
 
 ### Halt-and-ask on failure
 
-A Code Generation failure always stops Construction, even in autonomous mode. A Build and Test failure stops for you once the fixes AI-DLC tries for it do not make it pass: fixes inside the stage and, when you chose **Continue automatically**, up to three returns to Code Generation in all. A Unit's checkpoint check that does not pass also stops for you. Required Plan Approvals, summary confirmations, and verification command selection remain separate human decisions.
+A Code Generation failure always stops Construction, even in autonomous mode. A Build and Test failure stops for you once the fixes AI-DLC tries for it do not make it pass: fixes inside the stage and, when you chose **Continue automatically**, up to three returns to Code Generation in all. A Unit's checkpoint check that does not pass also stops for you. So does a Unit's review that ends NOT-READY with its passes used up and a Critical or Major finding still open, when you chose **Continue automatically**: AI-DLC lists the findings and asks whether to accept the risk, carry them forward, or have one more review pass. Required Plan Approvals, summary confirmations, and verification command selection remain separate human decisions.
 
 - If a solo Unit's Code Generation fails, Construction halts immediately and offers **retry** (re-run just that Unit), **skip** (mark it `[S]` and continue — dependents will likely also fail), or **abort**.
 - If one Unit in a parallel batch fails while others succeed, the conductor waits for the whole batch to finish, preserves the successful Units' artifacts on disk, and presents the same retry / skip / abort choice for the failed Unit only.
