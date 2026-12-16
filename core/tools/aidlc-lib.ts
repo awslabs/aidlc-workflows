@@ -10084,6 +10084,7 @@ export function issuedStepIsIsolatedRun(projectDir: string, stage: string): bool
 // marker is read before state while refreshActiveDirectiveMarker uses the same
 // lock after writing state, so a concurrent state transition either linearizes
 // after this evidence or makes the marker/state digest mismatch and fails closed.
+// Whether anyone is there to choose is the Stop hook's to read.
 export function hasCurrentSharedResumeWait(projectDir: string): boolean {
   return transactActiveDirective(projectDir, (marker, target) => {
     let stateContent: string;
@@ -10097,8 +10098,7 @@ export function hasCurrentSharedResumeWait(projectDir: string): boolean {
       marker.owner_session?.startsWith("sessionless:") === true &&
       marker.state_sha256 === stateDigest(stateContent) &&
       marker.kind === "ask" &&
-      marker.resume?.status === "waiting" &&
-      getField(stateContent, "Construction Autonomy Mode")?.trim() !== "autonomous";
+      marker.resume?.status === "waiting";
     return { marker, result: waiting, preserve: true };
   });
 }

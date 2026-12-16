@@ -77,9 +77,11 @@
 //      signal that a question is pending, so we ALLOW the stop then too
 //      (isPendingQuestionStop below). The active directive stage selects the
 //      questions file because a unit-major walk can run ahead of Current Stage.
-//      Autonomous Construction stays guarded except for unit-major
-//      code-generation's mandatory Plan Approval. Any miss falls through to the
-//      cap-bounded block, so a genuine mid-stage quit is still nudged.
+//      Under autonomous Construction it allows the stop while a person is
+//      there; an unattended driver (AIDLC_UNATTENDED=1) stays guarded except
+//      for unit-major code-generation's mandatory Plan Approval. Any miss falls
+//      through to the cap-bounded block, so a genuine mid-stage quit is still
+//      nudged.
 //   4. A LOGGED NON-GATE QUESTION has a current-stage (or, in a unit-major walk
 //      or at a Unit's checkpoint, active-stage) DECISION_RECORDED with no
 //      later answer (nextOpenDecision: QUESTION_ANSWERED, a checkpoint's own
@@ -146,8 +148,9 @@
 //      `ask` and resume status `waiting`. On the shared non-Copilot path we must
 //      read this latch BEFORE probing `next`, because the probe publishes its
 //      own sessionless directive and can overwrite the `ask` kind. We ALLOW the
-//      stop while the human chooses how to resume. Autonomous Construction is
-//      guarded and falls through to the cap-bounded block.
+//      stop while the human chooses how to resume. Under autonomous
+//      Construction it allows the stop while a person is there; an unattended
+//      driver (AIDLC_UNATTENDED=1) falls through to the cap-bounded block.
 //   9. A GUARD RECOVERY question may wait for a remedy selection or follow-up
 //      feedback after a refused report. Its state-bound shared ask marker must
 //      survive the Stop hook's own `next` probe. Allow that wait before probing,
@@ -786,11 +789,16 @@ function repliedToGate(projectDir: string, gate: { stage: string; unit?: string 
 //      carried by a Construction directive, has at least one `[Answer]:` tag
 //      that is empty or underscores-only. No file, all answered, or any read
 //      error → false (fall through to the cap).
-//   2. AUTONOMY GUARD — never fires under autonomous Construction except for
-//      unit-major code-generation. That mode suppresses the autonomous swarm
-//      and routes code-generation through the interactive per-unit walk, whose
-//      Plan Approval is mandatory. Every other autonomous path must keep running
-//      unattended, so a stray open question cannot strand the run.
+//   2. AUTONOMY GUARD — under autonomous Construction a person who is there
+//      still answers the questions the agent asks them (a stage question, a
+//      summary confirmation, a Plan Approval), as decisionWaitsOnPerson reads a
+//      logged one (#4068: the hook pushed the agent on up to the cap, and each
+//      push asked the same question again). An unattended driver
+//      (AIDLC_UNATTENDED=1) has nobody to answer, so there it fires only for
+//      unit-major code-generation, which suppresses the autonomous swarm and
+//      routes code-generation through the interactive per-unit walk, whose
+//      Plan Approval is mandatory. Every other unattended path must keep
+//      running, so a stray open question cannot strand the run.
 // Fail-closed throughout: any error returns false; the cap-bounded block stands.
 
 // True when the `<slug>-questions.md` under the active stage dir has an
@@ -843,9 +851,9 @@ export function hasPendingQuestion(
 }
 
 // The tier-2 carve-out decision: the state cursor is [-] in-progress and the
-// active directive stage has a pending question. Autonomous Construction is
-// excluded except when unit-major routes code-generation through its mandatory
-// interactive Plan Approval.
+// active directive stage has a pending question. An unattended autonomous run
+// is excluded except when unit-major routes code-generation through its
+// mandatory interactive Plan Approval.
 function isPendingQuestionStop(
   projectDir: string,
   stateContent: string,
@@ -861,11 +869,10 @@ function isPendingQuestionStop(
       unit !== undefined &&
       phase.trim().toLowerCase() === "construction" &&
       getField(stateContent, "Construction Iteration")?.trim() === "unit-major";
-    if (
-      getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous" &&
-      !unitMajorCodeGeneration
-    ) {
-      return false; // autonomy guard — keep the loop alive
+    const unattendedAutonomous = !humanTurnMintAllowed() &&
+      getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous";
+    if (unattendedAutonomous && !unitMajorCodeGeneration) {
+      return false; // nobody answers the question - keep the loop alive
     }
     if (currentSlug.length === 0 || slug.length === 0) return false;
     const teamUnitMajorDirective =
@@ -884,8 +891,7 @@ function isPendingQuestionStop(
       slug,
       phase,
       unit,
-      unitMajorCodeGeneration &&
-        getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous",
+      unitMajorCodeGeneration && unattendedAutonomous,
     );
   } catch {
     // Unparseable / odd content — fall through to decideBlock (never trap).
@@ -1899,7 +1905,12 @@ if (!copilotSession) {
   let resumeWaiting = false;
   let recoveryWaiting = false;
   try {
-    resumeWaiting = hasCurrentSharedResumeWait(projectDir);
+    // Under autonomous Construction the person who asked to resume is there
+    // to choose; an unattended driver has nobody to.
+    resumeWaiting = !(
+      !humanTurnMintAllowed() &&
+      getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous"
+    ) && hasCurrentSharedResumeWait(projectDir);
     recoveryWaiting = hasCurrentSharedGuardRecoveryWait(projectDir);
   } catch (error) {
     recordHookDrop(
