@@ -10,6 +10,13 @@
 // record. A review waiting for its verdict, a final verdict, and a first build
 // whose review was never asked still go to the gate as before.
 //
+// Where the gate still cannot go ahead (a revision's review left with no
+// verdict, or its code changed after the review), the person is asked which way
+// to go on, with the one choice "Start the stage over". Picked, its command
+// redoes that Unit's Code Generation, plan included, as a checkout that claimed
+// the Unit already does: before, the choice's command brought the same question
+// back each time.
+//
 // Mechanism: a team project whose Unit walks Functional Design before Code
 // Generation, as a feature scope does, so Current Stage stays on Functional
 // Design; the packaged Claude tree (and once the Copilot tree through its
@@ -25,9 +32,17 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { artifactFilename, auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  artifactFilename,
+  auditBlockField,
+  GUARD_RECOVERY_ASK_TYPE,
+  readAuditShardEvents,
+  readStateFile,
+  stateDigest,
+  writeActiveDirectiveMarker,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { copilotAdapter, copilotCommand, SHAPES } from "../harness/code-generation-states.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
@@ -653,5 +668,160 @@ describe("a team Unit's gate is unchanged where its build owes nothing", () => {
     built(p);
     expect(step(p)).toMatchObject({ kind: "ask", ask_type: "guard-recovery", unit: p.unit, agent_work: true });
     expect(guardRecoveryAsked(p)).toBe(0);
+  });
+});
+
+const RESTART = "Start the stage over";
+// The redo of the Unit's own Code Generation, plan included: the reopen the
+// pick's command names, for that Unit and that stage only.
+const REDO = [
+  "reopen", "--target", "code-generation", "--stages", "code-generation", "--units", "orders", "--via", "redo",
+  "--scope", "feature",
+];
+
+// The person's Request Changes at the Unit's gate, carried out: the revised
+// plan approved in their words and built through the tool's own hook.
+function revisionBuilt(p: Project & { unit: string }): void {
+  approvedBuild(p);
+  built(p);
+  review(p, "code-generation", p.unit, 1, "READY");
+  expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, gate_only: true });
+  report(p, ["--result", "awaiting-approval"]);
+  says(p, "Request Changes: make the slug lower-case");
+  report(p, ["--result", "rejected", "--user-input", "Request Changes", "--reason", "make the slug lower-case"]);
+  expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, plan_approval: { status: "revise" } });
+  plan(p, "- [ ] Step 2: lower-case the slug\n");
+  expect(step(p)).toMatchObject({ kind: "ask", ask_type: "plan-approval", unit: p.unit });
+  says(p, "approve");
+  expect(engine(p, "aidlc-log.ts", ["answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", "Approve Plan"]).status).toBe(0);
+  expect(step(p)).toMatchObject({ ...BUILD, unit: p.unit, plan_approval: { status: "approved" } });
+  expect(edit(p)).toBe(0);
+  built(p, "export const slugify = (s: string) => s.toLowerCase();\n");
+}
+
+// The question whose one choice starts the stage over, as the person meets it.
+// Road A: the revision's review asked and its verdict not recorded, so the
+// agent's own step to record it comes first. Road B: the revision reviewed
+// READY and its code changed after the review.
+function restartAsked(p: Project & { unit: string }, road: "A" | "B"): void {
+  revisionBuilt(p);
+  if (road === "A") {
+    const asked = engine(p, "aidlc-log.ts", reviewArgs("code-generation", p.unit, 1, REVIEWER), p.reviews);
+    expect(asked.status, asked.out).toBe(0);
+    expect(step(p)).toMatchObject({ kind: "ask", ask_type: "guard-recovery", unit: p.unit, agent_work: true });
+  } else {
+    review(p, "code-generation", p.unit, 1, "READY");
+    writeFileSync(join(p.proj, p.source), "export const slugify = (s: string) => s.trim().toLowerCase();\n");
+  }
+  const question = step(p);
+  expect(question).toMatchObject({ kind: "ask", ask_type: "guard-recovery", stage: "code-generation", unit: p.unit });
+  expect(question.agent_work).toBeUndefined();
+  expect((question.choices as Array<{ label: string }>).map((choice) => choice.label)).toEqual([RESTART]);
+}
+
+// The person picks it: their reply through the human-turn hook, and the agent's
+// record of the pick it read, as at any engine question.
+function picksRestart(p: Project & { unit: string }, unit?: string): void {
+  says(p, RESTART);
+  const picked = engine(p, "aidlc-log.ts", [
+    "answer", "--stage", "code-generation", ...(unit ? ["--unit", unit] : []), "--checkpoint", "guard-recovery",
+    "--details", RESTART,
+  ]);
+  expect(picked.status, picked.out).toBe(0);
+}
+
+// The pick's own command, `next --stage code-generation`, and the reopen its print names, if it names one.
+function restartStep(p: Project & { unit: string }): { directive: Record<string, unknown>; command?: string } {
+  const directive = (runOrchestrateNext(join(p.tools, "aidlc-orchestrate.ts"), p.proj, ["--stage", "code-generation"], {
+    env: { ...p.lead, CLAUDE_PROJECT_DIR: p.proj, AIDLC_PROJECT_DIR: p.proj },
+  }).directive ?? {}) as Record<string, unknown>;
+  const command = /`([^`]* reopen --target code-generation [^`]*)`/.exec(String(directive.message ?? ""))?.[1];
+  return { directive, ...(command ? { command } : {}) };
+}
+
+// The reopen run as the agent runs it, through Claude Code's own hook before
+// it, which reads the engine's installed spelling: its refusal (2), or 0 once
+// it ran.
+function runsReopen(p: Project & { unit: string }, command: string): number {
+  const installed = command.replace(/^bun (?:--config=\S*aidlc-bunfig\.toml --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
+  const guarded = claudeHook(p, "guard-tool-call", {
+    hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: installed },
+  });
+  if (guarded.status !== 0) return guarded.status;
+  const ran = tool(p, "aidlc-jump.ts", installed.slice("aidlc engine jump ".length).split(" "));
+  expect(ran.status, ran.out).toBe(0);
+  return 0;
+}
+
+// After the pick: the Unit's redo printed with the line the person reads, the
+// reopen admitted and run, and the plan put to the person again; a second
+// `next --stage code-generation` redoes nothing more, and the Unit's
+// Functional Design stays as the person approved it.
+function restartRedoesTheUnit(p: Project & { unit: string }): void {
+  const restarted = restartStep(p);
+  expect(restarted.command, String(restarted.directive.message)).toBeDefined();
+  expect(restarted.command).toEndWith(REDO.join(" "));
+  expect(String(restarted.directive.message)).toContain(
+    "Redoing Code Generation for unit orders from the start, plan included. Its plan comes back to you for approval.",
+  );
+  expect(runsReopen(p, restarted.command!)).toBe(0);
+  expect(step(p)).toMatchObject({
+    kind: "ask", ask_type: "plan-approval", unit: p.unit, question: "Approve the code plan for orders?",
+  });
+  expect(restartStep(p).command).toBeUndefined();
+  expect(existsSync(join(p.record, "construction", p.unit, "functional-design", artifactFilename("entities")))).toBe(true);
+}
+
+describe("a team Unit's restart the person picks at its gate redoes that Unit's build", () => {
+  test("with the revision's review left with no verdict, their pick redoes the Unit's Code Generation, plan included", () => {
+    const p = teamAtCodeGeneration();
+    restartAsked(p, "A");
+    picksRestart(p);
+    restartRedoesTheUnit(p);
+  });
+
+  test("with the revision's code changed after its review, their pick redoes the Unit's Code Generation, plan included", () => {
+    const p = teamAtCodeGeneration();
+    restartAsked(p, "B");
+    picksRestart(p);
+    restartRedoesTheUnit(p);
+  });
+
+  // Before the pick, the stage named by name carries on where the walk is, and
+  // the Unit's reopen is not let through.
+  test("before the person picks, the restart's command asks again and the Unit's reopen is refused", () => {
+    const p = teamAtCodeGeneration();
+    restartAsked(p, "B");
+    const named = restartStep(p);
+    expect(named.command).toBeUndefined();
+    expect(named.directive).toMatchObject({ kind: "ask", ask_type: "guard-recovery", unit: p.unit });
+    expect(runsReopen(p, `aidlc engine jump ${REDO.join(" ")}`)).toBe(2);
+  });
+
+  // A pick recorded for another Unit than the one the walk is on: the
+  // restart's command prints no reopen and asks about the walk's own Unit
+  // again, and with that question on record the other Unit's reopen is not
+  // let through either.
+  test("a pick recorded for another Unit redoes neither Unit", () => {
+    const p = teamAtCodeGeneration();
+    restartAsked(p, "B");
+    writeActiveDirectiveMarker(p.proj, {
+      kind: "ask",
+      ask_type: GUARD_RECOVERY_ASK_TYPE,
+      stage: "code-generation",
+      unit: "refunds",
+      state_sha256: stateDigest(readStateFile(p.proj)),
+      remedies: [{
+        op: "redo-jump",
+        label: RESTART,
+        action: "Restart the stage from the top with /aidlc --stage code-generation.",
+        interaction: "command",
+        operation: { kind: "restart-stage", stage: "code-generation" },
+      }],
+    });
+    picksRestart(p, "refunds");
+    expect(restartStep(p).command).toBeUndefined();
+    const refunds = REDO.map((word) => word === "orders" ? "refunds" : word);
+    expect(runsReopen(p, `aidlc engine jump ${refunds.join(" ")}`)).toBe(2);
   });
 });

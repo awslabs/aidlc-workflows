@@ -466,8 +466,12 @@ then use the ignored local `dist/copilot/` output.
 - **Construction swarm is subagent fan-out only** (`AIDLC_USE_SWARM=1` is a
   loud no-op).
 - **MCP**: none ships. If you add servers, note the surfaces diverge here —
-  the CLI reads `~/.copilot/mcp-config.json`, VS Code reads `.vscode/mcp.json`;
-  the conductor can use them, but delegated worker personas cannot.
+  the CLI reads `~/.copilot/mcp-config.json` and, by default only in a folder
+  you have trusted, looks for `.mcp.json` and `.github/mcp.json` in every folder
+  from where it starts up to the repository root (`.mcp.json` takes precedence
+  when both are in one folder); VS Code reads `.vscode/mcp.json`, which the CLI
+  does not read; the conductor can use them, but delegated worker personas
+  cannot.
 
 ## VS Code request cap
 

@@ -136,7 +136,7 @@ if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.b
 fi
 cp -R "$RUNTIME_ROOT/kiro-ide/.kiro/." your-project/.kiro/
 cp -R "$RUNTIME_ROOT/kiro-ide/aidlc/." your-project/aidlc/     # the workspace shell (spaces/default/memory) — a sibling of .kiro/, not inside it
-cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro
+(cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro)
 ```
 
 To move a project set up this way to a newer release, do not run the block
@@ -419,8 +419,9 @@ a workflow. It does not change which AI-DLC checkpoints stop for you.
   or a substitution (`>`, `&&`, `$(...)`), so an allowed AI-DLC command cannot
   be stretched into another. Kiro also asks before the two AI-DLC commands
   held back on purpose (see [Native channel](#native-channel-recommended)).
-- In Kiro CLI (its v3 engine), when a side-by-side build's workers or
-  reviewers ask, Kiro gathers their requests in a "tool approval pending" box;
+- In Kiro CLI (its v3 engine), when an agent AI-DLC hands work to asks (a
+  stage's helper, or a side-by-side build's workers and reviewers), Kiro
+  gathers their requests in a "tool approval pending" box;
   (f) **Approve all pending and auto-approve future subagent requests** lets
   them run whatever they ask without asking you, reviewers that start later
   included, though on Kiro CLI 3.1.0 you may see that box again later in the
@@ -1030,7 +1031,7 @@ if kiro_copy="$(mktemp -d)"; then
   rm -rf "$kiro_copy"
 fi
 cp -R "$RUNTIME_ROOT/kiro/aidlc/." your-project/aidlc/    # the workspace shell (spaces/default/memory) — a sibling of .kiro/, not inside it
-cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro-v2
+(cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro-v2)
 ```
 
 To move a project set up this way to a newer release, do not run the block
@@ -1246,9 +1247,10 @@ top-level dot entry, and anything outside the project, still ask. Your
 project's own test and build commands (`bun test`, `npm test`, `pytest`, and so
 on), a `git push` and a recursive delete still ask, so you see each one before
 it runs. In a side-by-side build the workers and reviewers run the test command
-you approved through AI-DLC's own `swarm check`, which does not ask. When a
-side-by-side build's workers or reviewers ask, Kiro gathers their requests in a
-"tool approval pending" box; choosing (f) **Approve all pending and
+you approved through AI-DLC's own `swarm check`, which does not ask. When an
+agent AI-DLC hands work to asks (a stage's helper, or a side-by-side build's
+workers and reviewers), Kiro gathers their requests in a "tool approval
+pending" box; choosing (f) **Approve all pending and
 auto-approve future subagent requests** there lets them run whatever they ask
 without asking you, reviewers that start later included, though on Kiro CLI
 3.1.0 you may see that box again later in the same chat, for example after you
