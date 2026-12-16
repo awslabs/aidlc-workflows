@@ -772,8 +772,8 @@ taken is offered, once each. A Unit that waits on another is listed as waiting
 until that Unit is done at the lead's project, and a Unit already being built is
 listed with who took it and where (a build in a default space by who took it
 alone), or as being built at the lead's project. AI-DLC reads the lead's project's claims as the
-lead's project has them now, once per chat and at each look while nothing is ready, so
-nobody has to fetch.
+lead's project has them now, once per chat, at each look while nothing is ready, and
+again at your next message when a look could not read them, so nobody has to fetch.
 
 Picking one runs `aidlc unit take <unit> --plan <work id> --from <address>`, the
 address of the code repository the plan is shared in. Its claim there is the take: the first take wins, and anyone after it is told who
@@ -981,7 +981,8 @@ or a Unit waits for someone to take it,
 and at each step that shows or acts on them, and
 checks every pushed Unit's repos against their integration branch, with the
 lead's own login and never a password prompt, then shows the board (when a
-remote cannot be reached, one line says the board may be behind):
+remote cannot be reached, one line says the board may be behind, and your next message
+looks again):
 
 ```text
 Units of checkout-revamp:
@@ -1225,7 +1226,8 @@ waits for your answer".
 An approved change is written into the lead's record, and the stages there
 that used it stay current, so nothing at the lead's project is asked again. Every team
 whose Unit's stages read it gets the new version on its claim (a Unit's build
-fetches its claim from the lead's project once per chat, and when it takes or pushes) and
+fetches its claim from the lead's project once per chat, when it takes or pushes, and again
+at your next message when a look could not read it) and
 hears it once, on every Guard Policy, with who made the change; a team that pushed already hears it as a
 fact, and the others hear the offer to redo a stage that used it:
 "ana changed the requirements after Functional Design used them. I'm keeping

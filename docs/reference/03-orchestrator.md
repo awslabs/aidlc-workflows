@@ -905,7 +905,8 @@ shell reads (`quoteCommandArgument`'s `always` form): the opencode plugin
 refuses a bare `@` under PowerShell and cmd.exe. After the take each step reads the plan
 from the build's own `Home Location`, `Home Work` and `Home Label`
 (`planHomeOfBuild`), and `refreshHomeClaims` brings the plan's copy with the
-claims, quietly, once per chat and at a build's new stage, so a later
+claims, quietly, once per chat, at a build's new stage and, after a look that
+could not read it, at the person's next message, so a later
 plain `next` offers the lead's next Unit (`unitTakeLook` lists the lead's work
 known from the builds here) and `buildCloneOffer` offers a likely repo from the
 plan's repo list (running `intent add-repo <repo> --url <address>`). The lead's files a build follows (`Lead Project Rules`) are
@@ -983,6 +984,10 @@ build now, a result to check, a proposal to answer) and, while a team holds a
 Unit not done or a Unit left for takes has no claim yet, after each of the
 person's messages; the take offer in a clone
 runs it for each home it lists, and again at each look while nothing is ready;
+on the home's board while a team builds or a Unit waits for a take, at the take
+offer and in a build, a look that could not read a repository is taken once more
+at the person's next message (one kept in a later second than that look began),
+and its line is said with that look's step each time it misses;
 solo work built one Unit at a time (`switchSoloToTeams`) runs it once its Unit
 walk has begun (a Unit started, or the step is a per-Unit Construction stage),
 never at an Inception step: once when a chat starts and before each next Unit
