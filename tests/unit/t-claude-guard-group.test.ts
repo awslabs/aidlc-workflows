@@ -1,7 +1,7 @@
 // t-claude-guard-group: on Claude Code the checks before a tool call run in ONE
 // process, not four.
 //
-// covers: file:harness/claude/settings.json, file:tools/aidlc.ts, file:tools/aidlc-refusal-streak.ts, function:hookGroupMembers, function:noteRefusal, hook:aidlc-state-transition-guard, hook:aidlc-reviewer-scope, hook:aidlc-review-freeze, hook:aidlc-plan-approval-guard
+// covers: file:harness/claude/settings.json, file:tools/aidlc.ts, file:tools/aidlc-refusal-streak.ts, function:hookGroupMembers, function:noteRefusal, function:clearRefusalStreak, hook:aidlc-record-human-turn, hook:aidlc-state-transition-guard, hook:aidlc-reviewer-scope, hook:aidlc-review-freeze, hook:aidlc-plan-approval-guard
 //
 // WHAT. Claude Code starts the hooks of every matching PreToolUse group at
 // once, each one its own engine load, so one Bash call started four guard
@@ -439,6 +439,34 @@ describe("t-claude-guard-group the same refusal over and over stops the turn", (
       const sixth = call(project, "touch REFUSE");
       expect(sixth.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
       expect(sixth.decision?.continue).toBeUndefined();
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a message the person writes starts the count over, so the agent's first try after it never stops the turn", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      for (let i = 0; i < 4; i++) expect(call(project, "touch REFUSE").decision?.continue).toBeUndefined();
+      // The agent ends its turn asking in prose; the person answers.
+      const said = runGroup(project, {
+        hook_event_name: "UserPromptSubmit",
+        session_id: SESSION,
+        prompt: "Leave that file alone and carry on with the rest.",
+      }, undefined, "record-human-turn");
+      expect(said.code, said.stderr).toBe(0);
+      for (let i = 1; i <= 4; i++) {
+        const r = call(project, "touch REFUSE");
+        expect(r.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
+        expect(r.decision?.continue, `refusal ${i} after the person wrote`).toBeUndefined();
+      }
+      // The agent's own loop after their answer still stops at five.
+      expect(call(project, "touch REFUSE").decision?.continue).toBe(false);
+      // A message in another chat leaves this chat's count alone.
+      for (let i = 0; i < 4; i++) call(project, "touch REFUSE");
+      runGroup(project, { hook_event_name: "UserPromptSubmit", session_id: `${SESSION}-other`, prompt: "hello" }, undefined, "record-human-turn");
+      expect(call(project, "touch REFUSE").decision?.continue).toBe(false);
     } finally {
       rmSync(project, { recursive: true, force: true });
     }

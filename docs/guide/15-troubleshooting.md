@@ -361,7 +361,9 @@ Ordinary filters such as `grep latency construction/U03-scoring/nfr.md | grep en
 
 ### The agent stopped: "it tried the same ... call 5 times in a row"
 
-On Claude Code, AI-DLC ends the turn when the agent tries the same call five times in a row and a check refuses it each time for the same reason, so a retry loop does not keep spending tokens. Read the refusal just above the line: it names what was refused and the step that works instead. Then tell the agent what to do, for example "do what the refusal says" or the answer it was waiting for. The count starts over after the stop, after any call that goes through, and after a different refusal.
+On Claude Code, AI-DLC ends the turn when the agent tries the same call five times in a row and a check refuses it each time for the same reason, so a retry loop does not keep spending tokens. Read the refusal just above the line: it names what was refused and the step that works instead. Then tell the agent what to do, for example "do what the refusal says" or the answer it was waiting for. The count starts over after the stop, after any call that goes through, after a different refusal, and at each message you write. AI-DLC does not carry the turn on after this stop, even under Continue automatically.
+
+When the loop is in a helper agent, Claude Code stops only that helper. The main agent gets the helper's result and carries on, so you may not see the line. If the main agent keeps handing the same refused work to helpers, tell it what to do instead.
 
 ### Sensors are not firing
 

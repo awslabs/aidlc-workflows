@@ -320,7 +320,7 @@ settings, and machine-local derived state are ignored.
 | `audit/*.md` (per-clone shards) | `.aidlc-engine/` (framework state) |
 | All stage artifacts | `runtime-graph.json` (re-derivable from the audit shards) |
 | `verification/` phase check results | `aidlc/.aidlc-engine/clone-id` (names this clone's shard; must stay machine-local) |
-| Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map) |
+| Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map, `refusal-streak/` per-chat counts of the same refused call) |
 | Per-stage `memory.md` diaries; space `memory/` layer | `.aidlc-engine/hooks-health/`, `.aidlc-engine/sensors/` (heartbeats, advisory findings) |
 | Each reviewed stage's `reviews/` copies | `.claude/settings.local.json`, `aidlc.settings.local.json` (your own settings) |
 | `repos.json` (the workspace's repos and where they live) | `aidlc/repos.local.json` (where your own clones of them live) |

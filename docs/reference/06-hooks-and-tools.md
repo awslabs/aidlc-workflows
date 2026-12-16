@@ -90,8 +90,15 @@ five times in a row in one chat, its deny decision also carries
 stopped the agent: it tried the same Bash call 5 times in a row, and AI-DLC
 refused it each time for the same reason. Read the refusal above, then tell the
 agent what to do next." A call the group lets through, a different refusal,
-and the stop itself start the count over (the `fold-usage` row beside it does
-not); the count is one small file per chat in
+the stop itself, and each message the person writes start the count over (the
+`fold-usage` row beside it does not), so the agent's first try after the
+person answers is never the one that stops. The Stop hook that runs after the
+stop lets the turn end, under Continue automatically and in a run nobody
+attends too, so it never carries the turn straight on with "AI-DLC is carrying
+on". In a helper agent, Claude Code stops only the helper: the conductor gets
+the helper's result and carries on, and the person may not see the line. Only
+the conductor's own run of identical refusals ends the person's turn, and its
+Stop hook works as before. The count is one small file per chat in
 `aidlc/.aidlc-engine/sessions/refusal-streak/`, written only once the engine
 folder exists (`core/tools/aidlc-refusal-streak.ts`). The other harnesses
 refuse each call as before.
