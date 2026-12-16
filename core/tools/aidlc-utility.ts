@@ -460,6 +460,7 @@ import {
   mintIntentRecord,
   selectIntentForSession,
   resolveWorkflowSelection,
+  selectedRecordIsFinished,
   intentUuidForSelection,
   readStateFile,
   keepActiveDirectiveOverSettingWrite,
@@ -7627,12 +7628,12 @@ export async function collectDoctorReport(
   // Manifest ids are bare ("required-sections"); a rule's pairing value is
   // aidlc-prefixed — strip "aidlc-" before matching (milestone-7b-frozen join).
   //
-  // Emits GUARDRAIL_LOADED once per doctor run — but ONLY when an audit trail
-  // already exists (cold-safe, see auditExists below); appendAuditEntry
+  // Emits GUARDRAIL_LOADED once per doctor run, but ONLY under the receipt
+  // gate (cold-safe, see writesReceipts below); appendAuditEntry
   // self-creates the audit shard/dir, so an unconditional emit on a pristine
   // project would create a record as a side effect, making --doctor NOT
   // read-only. Doctor runs on a fresh checkout before any workflow is created, so
-  // it must create nothing. On a project with a created intent the emit goes
+  // it must create nothing. Under the gate the emit goes
   // through appendDoctorReceipt (a busy lock skips it; a real write failure
   // still propagates).
   let pairedRuleCount: number | null = null;
@@ -7773,13 +7774,17 @@ export async function collectDoctorReport(
   results.push(...extraChecks);
   const reportResults = collapseLegacyPolicyChecks(results);
 
-  // Cold-safe gate: only emit audit when an audit trail already exists. On a
-  // pristine project (no audit shard / flat audit.md) doctor prints its health
-  // report and creates NOTHING — it stays a pure read-only diagnostic. On an
-  // initialized project both GUARDRAIL_LOADED and HEALTH_CHECKED emit as before.
-  const auditExists = auditShards(projectDir).length > 0;
+  // The receipt gate. Cold-safe: only emit audit when an audit trail already
+  // exists, so on a pristine project (no audit shard) doctor prints its health
+  // report and creates nothing. And finished work's record stays as the work
+  // left it: on Completed or Archived work with no stage run of its own open,
+  // the test every hook that writes into the record reads, doctor still reports
+  // and writes neither row. doctorSelection is the same resolution the append
+  // makes, so the test reads the record the rows would land in.
+  const writesReceipts =
+    auditShards(projectDir).length > 0 && !selectedRecordIsFinished(projectDir, doctorSelection);
 
-  if (auditExists && pairedRuleCount !== null) {
+  if (writesReceipts && pairedRuleCount !== null) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("GUARDRAIL_LOADED", {
       Scope: "all",
       Path: `${harnessDir()}/${rulesSubdir()}/`,
@@ -7800,10 +7805,8 @@ export async function collectDoctorReport(
     }
   }
 
-  // Audit only if audit.md already existed when doctor started (cold-safe —
-  // see auditExists above). A pristine project gets the stdout report and no
-  // file side effects; an initialized project records HEALTH_CHECKED as before.
-  if (auditExists) {
+  // HEALTH_CHECKED under the same receipt gate (writesReceipts above).
+  if (writesReceipts) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("HEALTH_CHECKED", {
       Request: `/aidlc --doctor`,
       Details: `${passed} passed, ${failed} failed`,
