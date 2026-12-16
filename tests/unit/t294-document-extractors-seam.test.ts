@@ -210,6 +210,8 @@ const BASE_KEYS = [
 // tree declares and a new harness may leave out (then no offer is made).
 // `hostShell` is the host's own mark on its agent's commands, by which a native
 // engine with several tools set up tells which one runs a command.
+// `personaTwins` names the agents whose persona ships a copy for the inline
+// lead (Kiro IDE).
 const OPTIONAL_KEYS = [
   "agentFinishRecorded",
   "directiveMaxBytes",
@@ -217,6 +219,7 @@ const OPTIONAL_KEYS = [
   "hostShell",
   "kiroLayout",
   "newChatStep",
+  "personaTwins",
   "runnerFrontmatterAdditions",
   "statusLine",
 ] as const;

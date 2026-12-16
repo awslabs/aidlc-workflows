@@ -1979,7 +1979,8 @@ export function refreshedTablesRel(harnessDir: string, present: (rel: string) =>
 // Keys the installed source owns: a refresh takes them from the new tree, not
 // the project's copy. `name` and `kiroLayout` belong here with `distribution`:
 // a project moved to another row that kept its old name or layout would still
-// read as the old row to every reader that keys on them.
+// read as the old row to every reader that keys on them. `personaTwins` names
+// the persona copies the new tree ships.
 export const HARNESS_IDENTITY_KEYS = new Set([
   "schemaVersion",
   "distribution",
@@ -1995,4 +1996,5 @@ export const HARNESS_IDENTITY_KEYS = new Set([
   "statusLine",
   "agentFinishRecorded",
   "hostShell",
+  "personaTwins",
 ]);
