@@ -879,12 +879,19 @@ describe("t306 aidlc-learnings persist/surface — #735 follow-up (PR #747 revie
 
 describe("finding #13 (#4379) — persist must not write team.md / project.md through a link", () => {
   const DIR_LINK = process.platform === "win32" ? "junction" : "dir";
-  const REFUSED = "must be a plain file reached through no link";
+  const REFUSED = "cannot persist selections: nothing was saved: ";
   const memoryOf = (pd: string): string => join(pd, "aidlc", "spaces", DEFAULT_SPACE, "memory");
+  const memoryRel = join("aidlc", "spaces", DEFAULT_SPACE, "memory");
 
+  // The line names the link, leaves replacing it to the person (a team may
+  // share its memory through it on purpose), and gives one next step.
   function expectRefused(pd: string, result: { status: number; out: string }, text: string): void {
     expect(result.status, result.out).not.toBe(0);
     expect(result.out).toContain(REFUSED);
+    expect(result.out).toContain("is the person's choice; if they replace it, run persist again.");
+    expect(result.out.split("again").length - 1, result.out).toBe(1);
+    expect(result.out).not.toContain("no path component");
+    expect(result.out).not.toContain("Copy the file");
     expect(readAllAuditShards(pd)).not.toContain("RULE_LEARNED");
     expect(readAllAuditShards(pd)).not.toContain(text);
   }
@@ -903,7 +910,7 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
 
     const result = runPersist(pd, selectionsFile(pd, "linked-memory", text));
     expectRefused(pd, result, text);
-    expect(result.out).toContain("is a symlink");
+    expect(result.out).toContain(`${memoryRel} is a link.`);
     expect(readFileSync(join(outside, "project.md"), "utf-8")).toBe(before);
   });
 
@@ -917,6 +924,7 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
 
     const result = runPersist(pd, selectionsFile(pd, "dangling-memory", text));
     expectRefused(pd, result, text);
+    expect(result.out).toContain(`${memoryRel} is a link.`);
     expect(existsSync(target)).toBe(false);
   });
 
@@ -934,6 +942,7 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
 
       const result = runPersist(pd, selectionsFile(pd, `linked-${scope}`, text, { scope }));
       expectRefused(pd, result, text);
+      expect(result.out).toContain(`${join(memoryRel, `${scope}.md`)} is a link.`);
       expect(readFileSync(target, "utf-8")).toBe("# Elsewhere\n\n## Corrections\n- outside rule\n");
       // The link is left as it was: no copy of the outside file replaces it.
       expect(lstatSync(file).isSymbolicLink()).toBe(true);
@@ -952,7 +961,7 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
 
       const result = runPersist(pd, selectionsFile(pd, `hardlinked-${scope}`, text, { scope }));
       expectRefused(pd, result, text);
-      expect(result.out).toContain("hardlink");
+      expect(result.out).toContain(`${join(memoryRel, `${scope}.md`)} is a hardlink`);
       expect(readFileSync(target, "utf-8")).toBe(before);
       expect(readFileSync(file, "utf-8")).toBe(before);
     });
@@ -967,6 +976,7 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
 
       const result = runPersist(pd, selectionsFile(pd, `dangling-${scope}`, text, { scope }));
       expectRefused(pd, result, text);
+      expect(result.out).toContain(`${join(memoryRel, `${scope}.md`)} is a link.`);
       expect(existsSync(target)).toBe(false);
     });
 

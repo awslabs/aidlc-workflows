@@ -325,7 +325,7 @@ import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStar
 import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
 import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
 import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
-import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, syncFolderClause } from "./aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
 import { type EngineUnitDirective, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
@@ -10314,8 +10314,9 @@ function handlePracticesPromote(args: string[]): void {
     guardrailsTarget = recordFileTargetOrThrow(targetAnchor, guardrailsRel);
   } catch (e) {
     fail(
-      `team.md and project.md are not written through a link (${errorMessage(e)}). ` +
-        `Make ${targetRoot} and the files in it a plain folder and plain files, then run practices-promote again.`
+      memoryLinkRefusal(targetAnchor, teamMdRel, "practices-promote") ??
+        memoryLinkRefusal(targetAnchor, guardrailsRel, "practices-promote") ??
+        `nothing was saved: team.md and project.md in ${targetRoot} could not be reached (${errorMessage(e)}).`
     );
   }
 
@@ -10390,7 +10391,11 @@ function handlePracticesPromote(args: string[]): void {
     teamMd = teamMd.replaceAll("\r\n", "\n");
     guardrailsMd = guardrailsMd.replaceAll("\r\n", "\n");
   } catch (e) {
-    fail(`could not read targets: ${errorMessage(e)}`);
+    fail(
+      memoryLinkRefusal(targetAnchor, teamMdRel, "practices-promote") ??
+        memoryLinkRefusal(targetAnchor, guardrailsRel, "practices-promote") ??
+        `could not read targets: ${errorMessage(e)}`
+    );
     return;
   }
 

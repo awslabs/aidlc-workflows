@@ -1355,6 +1355,30 @@ export function refuseLinkOnTheWay(projectDir: string, target: string): void {
   if (link !== null) throw new LinkedFolderError(link);
 }
 
+// The refusal of a team.md / project.md save that met a link on the way to
+// `rel` under `anchor`, or a hardlinked file: which one, that nothing was
+// saved, and that replacing it is the person's choice. A team may link its
+// memory folder or team.md to a shared folder on purpose, so the line never
+// tells the agent to replace the link. Null when neither is found.
+export function memoryLinkRefusal(anchor: string, rel: string, command: string): string | null {
+  const link = linkOnTheWay(anchor, join(anchor, rel));
+  if (link !== null) {
+    return `nothing was saved: ${link} is a link. AI-DLC saves team.md and project.md only into a plain ` +
+      "folder in this project, so it leaves the link as it is. A team may link it on purpose to share it, " +
+      `so replacing the link is the person's choice; if they replace it, run ${command} again.`;
+  }
+  let nlink = 1;
+  try {
+    nlink = lstatSync(join(anchor, rel)).nlink;
+  } catch {
+    // A missing file is not a hardlink.
+  }
+  if (nlink < 2) return null;
+  return `nothing was saved: ${rel} is a hardlink (the same file also has another name elsewhere). ` +
+    "AI-DLC saves team.md and project.md only as plain files in this project, so it leaves the file as it is. " +
+    `Replacing it with a plain copy is the person's choice; if they replace it, run ${command} again.`;
+}
+
 // --- The workspace's engine folder: aidlc/.aidlc-engine/ ---------------------
 //
 // AI-DLC's own machine-local files in a workspace (per-chat records, the clone
