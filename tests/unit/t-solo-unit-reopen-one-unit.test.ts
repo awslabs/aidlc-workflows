@@ -282,6 +282,33 @@ describe("solo unit-major: a change to one Unit's design step stays that Unit's 
     });
   }
 
+  // #4494's shape: the agent names the Unit with --unit and passes the
+  // person's feedback as --reason, with no --user-input. It is beta's change
+  // only: no stage-wide rejection, and alpha's receipts still count.
+  test("report --result rejected --unit beta --reason, after beta finished Functional Design, reopens it for beta only (#4494)", () => {
+    const proj = betaOnItsWay(true);
+    const receipts = events(proj, "UNIT_COMPLETED").filter((block) => auditBlockField(block, "Unit") === "alpha");
+    says(proj, "Request Changes: the functional design of beta should greet in Portuguese");
+    const before = state(proj);
+    const reported = run(proj, "aidlc-orchestrate.ts", [
+      "report", "--result", "rejected", "--stage", FD, "--unit", "beta", "--reason", "greet in Portuguese",
+    ]);
+    expect(reported.status, reported.out).toBe(0);
+    expect(reported.out).not.toContain("Recorded rejected");
+    const step = JSON.parse(reported.out.trim()) as Step;
+    expect(step.kind, reported.out).toBe("print");
+    expect(step.message).toContain("--units beta --scope feature --via change");
+    expect(events(proj, "GATE_REJECTED")).toEqual([]);
+    expect(state(proj)).toBe(before);
+    runPrinted(proj, String(step.message));
+    for (const event of ["GATE_REJECTED", "STAGE_REVISING"]) {
+      expect(events(proj, event).map((block) => auditBlockField(block, "Unit")).filter((unit) => unit === null), event).toEqual([]);
+    }
+    expect(state(proj)).not.toContain(`- [R] ${FD}`);
+    expect(events(proj, "UNIT_COMPLETED").filter((block) => auditBlockField(block, "Unit") === "alpha")).toEqual(receipts);
+    onlyBetaReopened(proj, "change");
+  });
+
   test("Request Changes at beta's own Functional Design step, naming no Unit, reopens it for beta only", () => {
     const proj = betaOnItsWay(false);
     says(proj, "Request Changes: the functional design of beta should greet in Portuguese");
