@@ -488,3 +488,10 @@ test("the readers' own notes pass the report's rules", () => {
   expect(notes.length).toBeGreaterThan(3);
   for (const n of notes) expect([n, reasons(n)]).toEqual([n, []]);
 });
+
+test("a number after -p is a credential on a line the check reads for -p values", () => {
+  for (const t of ["mysql -u admin -p12345", "mysqldump -u root -p9876 db", "sshpass -p 1234 ssh x", "docker login -u bob -p 1234", "mongosh -u admin -p 1234"]) {
+    expect([t, reasons(t)]).toEqual([t, ["a credential"]]);
+  }
+  for (const t of ["ssh -p 22 host", "ps -p 1234"]) expect([t, reasons(t)]).toEqual([t, []]);
+});
