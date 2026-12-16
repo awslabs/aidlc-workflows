@@ -766,7 +766,7 @@ Under exact `Unit Ownership: team`, `next` also refreshes the conditional
 derived view of artifacts, receipts, reviews, and unit gate events; it is never
 a routing input and must not be edited by hand. Team unit gates report through
 the ordinary orchestrator with `--unit "<directive.unit>"`; the complete rhythm
-and dormancy contract lives in `stage-protocol-construction.md`.
+and dormancy contract lives in `stage-protocol-units.md`.
 
 **Conditional skip** is also report-owned. If the active or revising stage's
 own applicability check proves that it cannot run, call:

@@ -35,7 +35,8 @@ conductor based on workflow context:
 | `stage-protocol-reviewer-repair.md` | The adversarial NOT-READY loop and the strict stale-receipt recovery | When `directive.protocol_modules` lists `reviewer-repair`: an adversarial review, Guard Policy `strict`, a checkpoint re-check, and every invoke-swarm |
 | `stage-protocol-ensemble.md` | Ensemble topology and subagent returns | For subagent, pipeline, mob, or support-agent stages |
 | `stage-protocol-collaborators.md` | Contribution files, mob rounds, and objection triage | When `directive.protocol_modules` lists `collaborators`: a stage that dispatches support agents |
-| `stage-protocol-construction.md` | Construction routing, policy changes, the autonomy choice, halt-and-ask, the shipped per-unit walk, receipts, team-owned Units, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-construction.md` | Construction routing, policy changes, halt-and-ask, team Unit claims, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-units.md` | Unit and skeleton checkpoints, the autonomy choice, the per-Unit walk, receipts, team-owned Unit gates, and pinned merge-back | When `directive.protocol_modules` lists `units`: every Construction step of work with Units and every invoke-swarm |
 | `stage-protocol-checkpoint.md` | Unit and skeleton checkpoint verification and approval, and the verification command every checkpoint uses | When `directive.protocol_modules` lists `checkpoint`: a checkpoint step and every invoke-swarm |
 | `stage-protocol-loopback.md` | Build-and-Test failure loop-back | When `directive.protocol_modules` lists `loopback`: every Code Generation and Build and Test step and every invoke-swarm |
 | `stage-protocol-wave.md` | Per-unit batch waves | When `directive.protocol_modules` lists `wave`: a step that carries `directive.wave` |
@@ -63,10 +64,10 @@ The conductor's Routing section defines the loading rules:
   `ensemble`; the fallback trigger is a dispatched topology or support agents.
 - **`stage-protocol-construction.md`**: load on the first Construction
   directive of the session and every invoke-swarm.
-- **`stage-protocol-checkpoint.md`**, **`stage-protocol-loopback.md`**,
-  **`stage-protocol-wave.md`**, and **`stage-protocol-collaborators.md`**: load
-  when `protocol_modules` names `checkpoint`, `loopback`, `wave`, or
-  `collaborators`. The engine names each only on the steps that take that
+- **`stage-protocol-units.md`**, **`stage-protocol-checkpoint.md`**,
+  **`stage-protocol-loopback.md`**, **`stage-protocol-wave.md`**, and
+  **`stage-protocol-collaborators.md`**: load when `protocol_modules` names
+  `units`, `checkpoint`, `loopback`, `wave`, or `collaborators`. The engine names each only on the steps that take that
   branch, so the other steps never read them.
 - **`stage-protocol-summary.md`** and **`stage-protocol-sensors.md`**: load when
   `protocol_modules` names `summary` or `sensors`, which the engine does while

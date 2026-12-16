@@ -89,6 +89,9 @@ export const VALID_PROTOCOL_MODULES = [
   "reviewer",
   "ensemble",
   "construction",
+  // The per-Unit walk, the autonomy choice and Grouped Plan Approval, named on
+  // the Construction steps of work with Units.
+  "units",
   "swarm",
   "learnings",
   // The Construction and ensemble branches a step can take, each named only
@@ -1638,7 +1641,7 @@ export function unitStepNote(invocation: string): string {
  * The Construction autonomy choice, as a step. A live Kiro IDE run with no skill
  * loaded never put it to the person, so they were never asked how to carry on.
  * The question and the two choices are the protocol's own
- * (stage-protocol-construction.md, "Autonomy choice"), and only the setter
+ * (stage-protocol-units.md, "Autonomy choice"), and only the setter
  * records the answer: `log decision` would record words with no grant.
  */
 export function autonomyChoiceNote(boltInvocation: string): string {

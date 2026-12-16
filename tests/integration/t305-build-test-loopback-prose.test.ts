@@ -185,7 +185,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
   });
 
   test("the loop-back is its own module; the Construction halt-and-ask stays in the construction module", () => {
-    expect(CONSTRUCTION_PROTOCOL).toContain("**Halt-and-ask on failure**");
+    expect(CONSTRUCTION_PROTOCOL).toContain("### Halt-and-ask on failure");
     expect(CONSTRUCTION_PROTOCOL).not.toContain("### Build-and-Test failure loop-back (3.6 → 3.5)");
     expect(LOOPBACK_PROTOCOL.startsWith("# Loop-back Protocol Module\n")).toBe(true);
   });

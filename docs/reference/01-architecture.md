@@ -818,6 +818,7 @@ dist/claude/.claude/
     |   +-- stage-protocol-ensemble.md
     |   +-- stage-protocol-collaborators.md
     |   +-- stage-protocol-construction.md
+    |   +-- stage-protocol-units.md
     |   +-- stage-protocol-checkpoint.md
     |   +-- stage-protocol-loopback.md
     |   +-- stage-protocol-wave.md

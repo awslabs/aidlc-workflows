@@ -2255,6 +2255,21 @@ function nameUnitReviewModule(directive: Directive): void {
   if (modules && at >= 0 && !modules.includes("reviewer-unit")) modules.splice(at + 1, 0, "reviewer-unit");
 }
 
+// A step that carries a Unit's work reads the units module beside the
+// Construction module. Many routes set the Unit after the step is built, or
+// replace the module list, so the module is named as the step goes out.
+function nameUnitsModule(directive: Directive): void {
+  if (directive.kind !== "run-stage" && directive.kind !== "invoke-swarm") return;
+  const modules = directive.protocol_modules;
+  const at = modules?.indexOf("construction") ?? -1;
+  if (!modules || at < 0 || modules.includes("units")) return;
+  const unitWork = directive.kind === "invoke-swarm" || typeof directive.unit === "string" ||
+    directive.construction_policy !== undefined || directive.unit_gate !== undefined ||
+    directive.wave !== undefined || directive.construction_checkpoint !== undefined ||
+    directive.swarm_checkpoint !== undefined || directive.swarm_settled === true;
+  if (unitWork) modules.splice(at + 1, 0, "units");
+}
+
 // The summary confirmation and the sensor rules come with their ceremony on
 // every shape a step can take, so they are named as the step goes out.
 function nameCeremonyModules(directive: Directive): void {
@@ -2295,6 +2310,7 @@ function clearEarlierAttemptSummary(directive: Directive): void {
 
 function prepareEmission(directive: Directive): PreparedEmission {
   nameUnitReviewModule(directive);
+  nameUnitsModule(directive);
   nameCeremonyModules(directive);
   clearEarlierAttemptSummary(directive);
   const requested = directive;
@@ -12803,7 +12819,7 @@ function scopeDefaultSkeletonStance(scope: string): SkeletonStance {
 // not), and it stays `true` in every stance so that stage is always reviewed.
 // The autonomy-governed gates are the REMAINING Construction stage gates, and
 // the human can now grant autonomy ON DEMAND at any point in Construction (see
-// aidlc-common/protocols/stage-protocol-construction.md § Autonomy grant), so an
+// aidlc-common/protocols/stage-protocol-units.md § Autonomy choice), so an
 // `autonomous` grant can predate the first of them. The earlier rationale here —
 // that autonomy "cannot be true before Bolt 1 ships" — no longer holds and must
 // not be relied on. The stance changes the CEREMONY (solo + always-gate +
@@ -13729,6 +13745,8 @@ function buildRunStageDirective(
   }
   if (node.phase === "construction") {
     protocolModules.push("construction");
+    // Work without Units, and an isolated run, build one zero-Unit target.
+    if (!singleRun && !usesStageLevelPerUnitArtifacts(scope, stateContent)) protocolModules.push("units");
   }
   // A Build and Test failure can loop back to Code Generation, and a reopened
   // Code Generation runs by the same procedure.
@@ -18920,7 +18938,7 @@ function applySwarmCheckpointShape(
 // ladder fires after Bolt 1 ships"). That premise no longer holds: the human can
 // grant autonomy on demand at any point in Construction, so an autonomous grant
 // can predate the first Unit-building stage by design (see
-// aidlc-common/protocols/stage-protocol-construction.md § Autonomy grant).
+// aidlc-common/protocols/stage-protocol-units.md § Autonomy choice).
 // Scopes whose first Construction EXECUTE stage is a design stage therefore DO
 // swarm code-generation from the first Unit; scopes where code-generation is
 // itself the skeleton-gate stage still cannot, via the structural guard.

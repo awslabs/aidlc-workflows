@@ -1,4 +1,4 @@
-// covers: file:aidlc-common/protocols/stage-protocol-reviewer.md, file:aidlc-common/protocols/stage-protocol-swarm.md, file:aidlc-common/protocols/stage-protocol-ensemble.md, file:aidlc-common/protocols/stage-protocol-construction.md, file:aidlc-common/protocols/stage-protocol-learnings.md, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:report
+// covers: file:aidlc-common/protocols/stage-protocol-reviewer.md, file:aidlc-common/protocols/stage-protocol-swarm.md, file:aidlc-common/protocols/stage-protocol-ensemble.md, file:aidlc-common/protocols/stage-protocol-construction.md, file:aidlc-common/protocols/stage-protocol-units.md, file:aidlc-common/protocols/stage-protocol-learnings.md, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:report
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -32,6 +32,7 @@ const MODULES = [
   "swarm",
   "ensemble",
   "construction",
+  "units",
   "learnings",
   "checkpoint",
   "loopback",
@@ -132,6 +133,55 @@ function reportSingleRequirements(): Record<string, unknown> {
     },
   );
   return JSON.parse(result.stdout.trim()) as Record<string, unknown>;
+}
+
+// A main-workflow Construction step: the Units Generation line and a Unit DAG
+// only when the work has Units.
+function constructionDirective(scope: string, stage: string, units: boolean): Record<string, unknown> {
+  project = createOrchestrationTestProject();
+  const stages = units
+    ? ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation", "build-and-test"]
+    : ["code-generation", "build-and-test"];
+  const at = stages.indexOf(stage);
+  writeFileSync(
+    seededStateFile(project),
+    `# AI-DLC State Tracking
+
+## Project Information
+- **Project**: protocol module units test
+- **Project Type**: Greenfield
+- **Scope**: ${scope}
+- **Skeleton Stance**: off
+- **State Version**: 8
+
+## Scope Configuration
+- **Stages to Execute**: all
+- **Stages to Skip**: none
+- **Depth**: Minimal
+- **Test Strategy**: Minimal
+
+## Stage Progress
+
+### INCEPTION PHASE
+- [x] requirements-analysis — EXECUTE
+${units ? "- [x] units-generation — EXECUTE\n" : ""}
+### CONSTRUCTION PHASE
+${stages.map((slug, i) => `- [${i < at ? "x" : i === at ? "-" : " "}] ${slug} — EXECUTE`).join("\n")}
+
+## Current Status
+- **Lifecycle Phase**: CONSTRUCTION
+- **Current Stage**: ${stage}
+- **Status**: Running
+`,
+  );
+  if (units) seedBoltDagBatches(project, [["alpha"]]);
+  const result = runOrchestrateNext(ORCHESTRATE, project, [], {
+    cwd: project,
+    env: { ...process.env, AWS_AIDLC_DEFAULT_SCOPE: undefined },
+  });
+  expect(result.status).toBe(0);
+  expect(result.directive?.kind).toBe("run-stage");
+  return result.directive as Record<string, unknown>;
 }
 
 function swarmDirective(): Record<string, unknown> {
@@ -394,11 +444,38 @@ describe("t302 conditional protocol modules", () => {
       "reviewer-unit",
       "reviewer-repair",
       "construction",
+      "units",
       "checkpoint",
       "loopback",
       "swarm",
       "sensors",
     ]);
+  });
+
+  // #1330: the per-Unit walk and the autonomy choice are half of the Construction rules, and work without Units (express, poc,
+  // bugfix, refactor, infra, security-patch) never takes them.
+  test("a Construction step names units only on work with Units", () => {
+    for (const stage of ["code-generation", "build-and-test"]) {
+      const zeroUnit = constructionDirective("express", stage, false);
+      expect(zeroUnit.unit, stage).toBeUndefined();
+      expect(moduleList(zeroUnit), stage).toContain("construction");
+      expect(moduleList(zeroUnit), stage).not.toContain("units");
+      cleanupTestProject(project);
+      project = "";
+    }
+    const unit = constructionDirective("feature", "code-generation", true);
+    expect(unit.unit).toBe("alpha");
+    const modules = moduleList(unit);
+    expect(modules[modules.indexOf("construction") + 1]).toBe("units");
+    cleanupTestProject(project);
+    project = "";
+    expect(moduleList(constructionDirective("feature", "build-and-test", true))).toEqual(
+      ["construction", "units", "loopback", "learnings", "sensors"],
+    );
+    // An isolated run builds the zero-Unit target.
+    cleanupTestProject(project);
+    project = "";
+    expect(moduleList(directiveFor("code-generation", "classic"))).not.toContain("units");
   });
 
   // A step reads only the Construction branches it can take: the checkpoint
@@ -502,6 +579,15 @@ describe("t302 construction branches live in their own modules", () => {
     ["sensors", "--decision \"Blocking gate sensor failure\""],
     ["loopback", "**Autonomous failure loop-back**"],
     ["loopback", "**Gated failure loop-back**"],
+    ["units", "### Unit and skeleton checkpoints"],
+    ["units", "### Autonomy choice"],
+    ["units", "### Per-Unit iteration"],
+    ["units", "**Pinned Unit merge-back.**"],
+    // An ask carries no modules: the claim and grouped plan asks keep their
+    // rules in the Construction module.
+    ["construction", "**Team Unit claims and scoped checkouts.**"],
+    ["construction", "### Grouped Plan Approval"],
+    ["construction", "### Halt-and-ask on failure"],
   ];
   const roots = [join(REPO_ROOT, "core"), ...HARNESS_MATRIX.map((harness) => harness.engineRoot)];
   test.each(roots)("each moved section is in exactly one protocol file under %s", (root) => {
@@ -533,6 +619,21 @@ describe("t302 construction branches live in their own modules", () => {
       "**Enforcement:** State file updates happen automatically",
     ]) expect(main, cut).not.toContain(cut);
   });
+});
+
+// #1330: every Construction step of work without Units reads the Construction
+// module and nothing of the per-Unit walk. As Claude Code shipped it, the module
+// was 36,246 bytes with the Unit-only sections; without them it is 20,596. The
+// ceiling keeps them from coming back into the module every such step reads.
+describe("t302 the Construction module a zero-Unit step reads stays small", () => {
+  const CEILING_BYTES = 21_500;
+  test.each(HARNESS_MATRIX.map((harness) => [harness.name, harness.engineRoot] as const))(
+    "%s: stage-protocol-construction.md is under the ceiling",
+    (_name, root) => {
+      const bytes = readFileSync(join(root, "aidlc-common", "protocols", "stage-protocol-construction.md")).byteLength;
+      expect(bytes).toBeLessThan(CEILING_BYTES);
+    },
+  );
 });
 
 // A tool line that sends the agent to a moved part names the file it is in.
