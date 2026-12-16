@@ -1062,8 +1062,9 @@ function contributionWriteRefused(
     const contributions = targets.filter((target) => isContributionFile(target, recordRoot));
     if (contributions.length === 0) return false;
     const events = readAuditShardEvents(projectDir);
+    const session = validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined);
     for (const target of contributions) {
-      const claim = claimContribution(projectDir, target, agentId, agentType, events);
+      const claim = claimContribution(projectDir, target, agentId, agentType, events, Date.now(), session);
       if (claim.ok) continue;
       const shown = toPosix(relative(projectDir, target));
       const who = claim.holder.agentType || agentType || "this collaborator";
@@ -1080,7 +1081,7 @@ function contributionWriteRefused(
         reason: "contribution-writer",
         tool: toolName,
         target: shown,
-        session: validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined),
+        session,
       });
       return true;
     }
