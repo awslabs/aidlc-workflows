@@ -396,10 +396,15 @@ the same lead-alone loop and iteration budget as at first entry; an
 `advisory` review re-runs as one fresh advisory pass (its findings ride the
 re-presented gate using the required Review brief).
 
-> **Gate and completion precondition (enforced by the engine).** Every gate
-> opening (`gate-start` and `revise`) and completion path (`approve`, `advance`,
-> `finalize`, and `complete-workflow`) refuses a stage that declares a reviewer
-> until the audit ledger contains a fresh `REVIEW_COMPLETED` from that reviewer.
+> **Gate and completion precondition (enforced by the engine).** When a stage's
+> review evidence is required, every gate opening (`gate-start` and `revise`)
+> and completion path (`approve`, `advance`, `finalize`, and
+> `complete-workflow`) normally checks the audit ledger for a current terminal
+> review receipt. The person's own approval is the exception: at a stage gate, if
+> they approve the work as it is while a review requested in this attempt still
+> has no verdict, report their approval with their words. This is allowed when
+> Guard Policy can be read and team memory has not locked it to `strict`. At a
+> Unit checkpoint, follow the checkpoint procedure for an unfinished review.
 > Per-unit stages require one receipt for every applicable unit. A workflow
 > restart, relevant jump, or gate rejection invalidates older review receipts.
 > A later reviewed-output write or substantive question edit follows Change
@@ -409,8 +414,8 @@ re-presented gate using the required Review brief).
 > record its verdict and stop editing reviewed outputs, `source-manifest.json`,
 > and claimed source paths. Only a `READY` or
 > `NOT-READY` verdict is
-> terminal. The precondition is hard on the review having happened and soft on
-> its verdict: a NOT-READY verdict after the iteration cap still reaches the
+> terminal. Apart from the person's own approval above, the precondition is
+> hard on the review having happened and soft on its verdict: a NOT-READY verdict after the iteration cap still reaches the
 > human gate. Autonomous Construction is not exempt; each swarm
 > Unit is reviewed in the worktree hosting its Bolt after convergence and before
 > finalization. The swarm referee verifies each configured unit's terminal
