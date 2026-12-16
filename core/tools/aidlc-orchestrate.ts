@@ -21232,6 +21232,41 @@ function leadSignOffAsk(
   return null;
 }
 
+// A team proposed a change to a shared input: the owner of the plan is asked once for each, in claim order; after
+// that its Unit's row on the board says it waits, and the board offers it in a later chat (asked, it is the board's
+// offer put in this chat). Null when none is left to ask.
+function waitingChangeAsk(projectDir: string, overview: UnitClaimOverview | null): Directive | null {
+  const proposals = [...(overview?.claims.values() ?? [])].flatMap((claim) =>
+    proposalsWaiting(claim).map((entry) => ({ claim, entry }))
+  );
+  // An unattended run has nobody to answer: the row says it waits.
+  for (const proposal of isReadOnlyEngineProbe() || process.env.AIDLC_UNATTENDED === "1" ? [] : proposals) {
+    const askName = amendAskName(proposal.claim.unit, proposal.entry.input, proposal.entry.at);
+    const mark = engineAskMark(projectDir, askName);
+    if (mark !== null && engineAskAnswered(projectDir, mark, "unit-amend")) continue;
+    noteEngineAskMark(projectDir, askName);
+    const at = writeProposedText(projectDir, proposal.claim, proposal.entry.input);
+    offersOnce(projectDir, [amendOffer(projectDir, proposal.claim, proposal.entry)]);
+    const asked: Directive = {
+      kind: "ask",
+      ask_type: "unit-amend",
+      response_route: "command",
+      question: amendQuestion(proposal.claim, proposal.entry, at),
+      choices: [
+        { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
+        { label: "Not now", detail: "It waits for your answer." },
+        { label: "Turn it down", detail: "Your words go on the plan; their change is not taken in." },
+      ],
+      amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
+        `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
+    };
+    // Before the team commands every step at a team home carries, which a note of the step's own replaces.
+    const onto = waitingChangeOntoNewerNote(projectDir, proposal.claim, proposal.entry.input);
+    return onto === null ? asked : { ...asked, board_note: `${onto} ${teamCommandsNote(projectDir)}` } as Directive;
+  }
+  return null;
+}
+
 // The person answered an engine question of `askType` after its mark: a reply turn as main counts one (isReplyTurn),
 // or their message while this very question was on screen (its turn names it as the open question). A trail that
 // cannot be read proves no answer.
@@ -21843,6 +21878,13 @@ function emitTeamUnitMajorRunStage(
   // progress model (a read-only probe, the route check of `unit start`).
   const mergedHere = homeMergedUnits(projectDir, stateContent, model, auditRows, finalStage?.slug ?? "");
   const dependencies = heldElsewhere.size > 0 ? unitDependencies(projectDir) : new Map<string, string[]>();
+  // A team's change waiting for the lead is asked before any step of the walk, a Unit of the lead's own in progress
+  // or paused included; once it is answered, the walk goes on with that Unit as it was.
+  const change = waitingChangeAsk(projectDir, overview);
+  if (change !== null) {
+    emit(change);
+    return;
+  }
   const step = teamUnitMajorWalkStep(
     projectDir, refreshedState, block, homeWalkUnits(units, heldElsewhere, mergedHere, dependencies), kinds, ledgers,
     mergedHere,
@@ -21971,38 +22013,6 @@ function emitTeamUnitMajorRunStage(
   }
   // Every Unit left to the home is built: while a team still builds one, the
   // board is the step.
-  // A team proposed a change to a shared input: the owner of the plan is asked once for each, in claim order; after
-  // that its Unit's row on the board says it waits, and the board offers it in a later chat (asked, it is the board's
-  // offer put in this chat).
-  const proposals = [...(overview?.claims.values() ?? [])].flatMap((claim) =>
-    proposalsWaiting(claim).map((entry) => ({ claim, entry }))
-  );
-  // An unattended run has nobody to answer: the row says it waits.
-  for (const proposal of isReadOnlyEngineProbe() || process.env.AIDLC_UNATTENDED === "1" ? [] : proposals) {
-    const askName = amendAskName(proposal.claim.unit, proposal.entry.input, proposal.entry.at);
-    const mark = engineAskMark(projectDir, askName);
-    if (mark !== null && engineAskAnswered(projectDir, mark, "unit-amend")) continue;
-    noteEngineAskMark(projectDir, askName);
-    const at = writeProposedText(projectDir, proposal.claim, proposal.entry.input);
-    offersOnce(projectDir, [amendOffer(projectDir, proposal.claim, proposal.entry)]);
-    const asked: Directive = {
-      kind: "ask",
-      ask_type: "unit-amend",
-      response_route: "command",
-      question: amendQuestion(proposal.claim, proposal.entry, at),
-      choices: [
-        { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
-        { label: "Not now", detail: "It waits for your answer." },
-        { label: "Turn it down", detail: "Your words go on the plan; their change is not taken in." },
-      ],
-      amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
-        `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
-    };
-    // Before the team commands every step at a team home carries, which a note of the step's own replaces.
-    const onto = waitingChangeOntoNewerNote(projectDir, proposal.claim, proposal.entry.input);
-    emit(onto === null ? asked : { ...asked, board_note: `${onto} ${teamCommandsNote(projectDir)}` } as Directive);
-    return;
-  }
   // The lead's sign-off, when it is on: asked once as a team's result arrives.
   const signOffOn = leadSignOffOn(stateContent, projectDir);
   const signOff = leadSignOffAsk(projectDir, stateContent, overview, results);
