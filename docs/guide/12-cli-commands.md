@@ -693,7 +693,10 @@ conclusion from one.
 
 Each extractor probe has a five-minute backstop; extraction has fifteen minutes
 per document. A configured extractor's `timeoutMs` overrides the extraction
-budget. An extraction timeout records `extraction_failed`; it does not establish
+budget. AI-DLC's own Word, Excel and PDF readers run as their own process under
+that budget, so a file one of them is slow on does not hold `onboard` or `sync`:
+it is recorded and the run goes on to the next document. An extraction timeout
+records `extraction_failed`; it does not establish
 that the document was read successfully. These time budgets do not change the
 byte, page, or output caps above.
 
