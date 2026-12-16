@@ -466,9 +466,12 @@ import {
   validReviewFindingStatus,
 } from "./aidlc-review-records.ts";
 export {
+  dictatedReviewNotice,
+  editedReviewNotice,
   findingsReportUnreadableMessage,
   isReviewRecordRelativePath,
   isUnreadableFindingsTableFinding,
+  noReviewerNotice,
   parseReviewerFindingsReport,
   parseReviewSection,
   readFindingsTable,
@@ -17680,13 +17683,6 @@ export function reviewCompletionEdited(completionBlock: string): boolean {
   return auditBlockField(completionBlock, REVIEW_EDITED_FIELD) === "yes";
 }
 
-/** The one line the person hears at the gate (strict) or with the verdict
- *  (relaxed, off) when the review they are deciding on was edited after the
- *  reviewer finished. */
-export function editedReviewNotice(stageName: string, unit?: string | null): string {
-  return `The review file for ${stageName}${unit ? ` (${unit})` : ""} was edited after the reviewer finished.`;
-}
-
 /** The reviewer's own answer to whether its brief told it what to conclude:
  *  the value of its review file's `**Verdict Dictated:**` line. */
 export type ReviewVerdictDictated = "yes" | "no";
@@ -17704,15 +17700,6 @@ export function reviewCompletionDictated(completionBlock: string): boolean {
   return auditBlockField(completionBlock, REVIEW_DICTATED_FIELD) === "yes";
 }
 
-/** The one line the person hears at the gate (strict) or with the verdict
- *  (relaxed, off) when the review they are deciding on was dispatched with its
- *  verdict already in the brief, in the person's words: no engine vocabulary. A
- *  fact, not a judgement: a conductor quoting an earlier review's verdict on a
- *  re-review carries it too. */
-export function dictatedReviewNotice(stageName: string, unit?: string | null): string {
-  return `The reviewer for ${stageName}${unit ? ` (${unit})` : ""} was told what to conclude before it looked.`;
-}
-
 /** The REVIEW_COMPLETED field the logger writes, as `no`, when the verdict was
  *  recorded before the request's reviewer had finished since its review was
  *  requested, on a host where that absence is evidence
@@ -17725,12 +17712,6 @@ export const REVIEWER_FINISHED_FIELD = "Reviewer Finished Before Verdict";
  *  Read for what the person is told; it changes no readiness and no fingerprint. */
 export function reviewCompletionWithoutReviewer(completionBlock: string): boolean {
   return auditBlockField(completionBlock, REVIEWER_FINISHED_FIELD) === "no";
-}
-
-/** The one line the person hears with the verdict, and at the gate under
- *  strict, when no reviewer finished the review they are deciding on. */
-export function noReviewerNotice(stageName: string, unit?: string | null): string {
-  return `No reviewer finished the review for ${stageName}${unit ? ` (${unit})` : ""}; its verdict was recorded without a reviewer.`;
 }
 
 /** Whether the agent's shell is in a host whose own stop event records every
@@ -19982,6 +19963,9 @@ export function freshReviewReceipts(
   const unitIterations = new Map<string, number>();
   const unitReceiptRecovery = new Map<string, boolean>();
   const unitPending = new Map<string, PendingReviewProgress>();
+  // Per scope, the pass judged last and where it was asked: a late verdict for
+  // an earlier pass asked before it changes nothing (#931).
+  const judged = new Map<string, [number, number]>();
   const pendingRequests = new Map<
     string,
     {
@@ -19991,6 +19975,7 @@ export function freshReviewReceipts(
       binding: ReviewRequestBinding | null;
       timestamp: string;
       shard: string;
+      at: number;
       verificationFailed?: boolean;
     }
   >();
@@ -20292,6 +20277,7 @@ export function freshReviewReceipts(
         binding,
         timestamp: e.timestamp,
         shard: e.shard,
+        at: i,
       });
       continue;
     }
@@ -20309,6 +20295,8 @@ export function freshReviewReceipts(
     ) {
       continue;
     }
+    const last = judged.get(unit ?? "");
+    const superseded = last !== undefined && last[0] > iteration && last[1] > request.at;
     if (!completionCarriesVerifiedReview(projectDir, request.binding, e.block)) {
       const matchesRequest = reviewCompletionMatchesRequest(request.binding, e.block);
       const recordRef = matchesRequest ? reviewRecordRefFromBlock(e.block) : null;
@@ -20324,7 +20312,9 @@ export function freshReviewReceipts(
         continue;
       }
       const kept = keptVerdicts.get(unit ?? "");
-      if (kept !== undefined) kept.recorded = recordRef.digest;
+      if (superseded) {
+        // Not used, so not said.
+      } else if (kept !== undefined) kept.recorded = recordRef.digest;
       else {
         const change: AcceptedChange = {
           checkpoint: "review-receipt",
@@ -20340,6 +20330,8 @@ export function freshReviewReceipts(
       }
     }
     pendingRequests.delete(requestKey);
+    if (superseded) continue;
+    judged.set(unit ?? "", [iteration, request.at]);
     const recordedFingerprint = auditBlockField(e.block, "Artifact Fingerprint");
     const artifactFingerprintUsable = recordedFingerprint !== null;
     const currentFingerprint = reviewArtifactFingerprint(
