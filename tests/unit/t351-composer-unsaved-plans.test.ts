@@ -1736,7 +1736,7 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
     const state = stateOf(proj);
     expect(suffixOf(state, "reverse-engineering")).toBe("EXECUTE");
     expect(state).toContain("- **Project Type**: Brownfield");
-    expect(state).toContain("- **Project Type Source**: you");
+    expect(state).toContain("- **Project Type Source**: the plan you approved");
     const executed = (/^- \*\*Stages to Execute\*\*: (.+)$/m.exec(state)?.[1] ?? "")
       .split(",").map((n) => n.trim()).filter((n) => n && !n.startsWith("0."));
     expect(executed.length).toBe(shown);
@@ -1866,17 +1866,71 @@ describe("t351 (10) the plan the person approved is the plan created", () => {
     const state = stateOf(proj);
     expect(state).toContain("- **Project Type**: Greenfield");
     expect(suffixOf(state, "reverse-engineering")).toBe("SKIP");
+    // The type is the plan's, not the person's: the record and the creation say so.
+    expect(state).toContain("- **Project Type Source**: the plan you approved");
+    expect(auditOf(proj)).toContain("**Project Type Source**: the plan you approved");
+    expect(created.out).toContain("Project type: Greenfield\n");
+    expect(created.out).not.toContain("(you said so)");
     // Saying the work builds on that code puts its study back on the plan.
     const reclassified = runTool(proj, "aidlc-utility.ts", ["reclassify", "--project-type", "brownfield"]);
     expect(reclassified.status, reclassified.out).toBe(0);
     expect(suffixOf(stateOf(proj), "reverse-engineering")).toBe("EXECUTE");
 
-    // Their own word that it is a new project leaves them nothing to hear.
-    const own = installedProject();
-    const typed = next(own, [...newProjectOverCode(own), "--project-type", "greenfield"]);
+    // The agent repeating the plan's own type on the approval is still the plan's.
+    const repeated = installedProject();
+    const typed = next(repeated, [...newProjectOverCode(repeated), "--project-type", "greenfield"]);
     expect(typed.kind, typed.message).toBe("print");
     expect(creationOf(typed)).toContain("--project-type greenfield");
-    expect(typed.narration).not.toContain(FOLDER_HAS_CODE);
+    expect(timesSaid(typed.narration, FOLDER_HAS_CODE), typed.narration).toBe(1);
+    const repeatedCreated = runCreation(repeated, typed);
+    expect(repeatedCreated.status, repeatedCreated.out).toBe(0);
+    expect(stateOf(repeated)).toContain("- **Project Type Source**: the plan you approved");
+    expect(repeatedCreated.out).not.toContain("(you said so)");
+  });
+
+  test("a project type typed with the request is the person's own: nothing to hear, and the record says they said so", () => {
+    const proj = installedProject();
+    cpSync(join(FIXTURES_DIR, "brownfield-todo"), proj, { recursive: true });
+    const proposal = next(proj, ["--project-type", "greenfield", NEW_WORK]);
+    const first = /--propose <plan> --request ([0-9a-f]{8})/.exec(proposal.message)?.[1];
+    expect(first, proposal.message).toBeDefined();
+    const offer = rawNext(proj, ["--propose", "compose", "--request", first as string]);
+    const command = String(offer.compose_command ?? "");
+    expect(command, JSON.stringify(offer)).toContain("--project-type greenfield");
+    const dispatch = next(proj, command.split(" next ")[1].split(" ").filter(Boolean));
+    expect(dispatch.message).toContain("This request carries --project-type greenfield");
+    const id = /--request ([0-9a-f]{8})/.exec(command)?.[1] as string;
+    const echoed = validate(
+      proj,
+      { stages: { ...plannedGrid(), "reverse-engineering": "SKIP" }, scopeSettings: SETTINGS, guardPolicy: "off", depth: "standard" },
+      ["--custom", "--project-type", "greenfield"],
+    );
+    const printed = next(proj, [
+      "--scope", echoed.base_scope as string, ...lists(changesOf(echoed)),
+      ...(echoed.creation_depth ? ["--depth", echoed.creation_depth] : []),
+      "--project-type", "greenfield", "--request", id,
+    ]);
+    expect(printed.kind, printed.message).toBe("print");
+    expect(creationOf(printed)).toContain("--project-type greenfield");
+    expect(printed.narration).not.toContain(FOLDER_HAS_CODE);
+    const created = runCreation(proj, printed);
+    expect(created.status, created.out).toBe(0);
+    expect(created.out).toContain("Project type: Greenfield (you said so)");
+    expect(stateOf(proj)).toContain("- **Project Type Source**: you");
+  });
+
+  test("after a Reject, the plan's base picked with the person's own project type is theirs", () => {
+    const proj = installedProject();
+    const args = newProjectOverCode(proj);
+    const base = args[args.indexOf("--scope") + 1];
+    const id = args[args.indexOf("--request") + 1];
+    const printed = next(proj, ["--scope", base, "--project-type", "greenfield", "--request", id]);
+    expect(printed.kind, printed.message).toBe("print");
+    expect(printed.narration).not.toContain(FOLDER_HAS_CODE);
+    const created = runCreation(proj, printed);
+    expect(created.status, created.out).toBe(0);
+    expect(created.out).toContain("Project type: Greenfield (you said so)");
+    expect(stateOf(proj)).toContain("- **Project Type Source**: you");
   });
 
   test("a matched plan composed as a new project in a folder that already has code says so too", () => {

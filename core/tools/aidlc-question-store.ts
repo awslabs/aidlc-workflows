@@ -249,6 +249,15 @@ export function readQuestion(projectDir: string, id: string): StoredQuestion | n
   return question;
 }
 
+/** Whether the person typed a project type with request `id`: its question, or
+ *  the one it was composed from, keeps the settings typed with the request.
+ *  Read whatever has happened to the question since, as a fact of the request. */
+export function requestTypedProjectType(projectDir: string, id: string): boolean {
+  const own = readStoredQuestion(projectDir, id);
+  const kept = own?.settings ?? (own?.composedFrom ? readStoredQuestion(projectDir, own.composedFrom)?.settings : undefined);
+  return kept?.newWork.includes("--project-type") === true;
+}
+
 /** The `compose` entry behind `id`, under the same expiry as any question. */
 export function readComposeEntry(projectDir: string, id: string): StoredQuestion | null {
   const entry = readStoredQuestion(projectDir, id);

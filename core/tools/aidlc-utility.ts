@@ -2,6 +2,7 @@ import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aid
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import {
   answersEngineAsk,
+  composerPlanSeen,
   hasStoredMessages,
   proveMessage,
   requestMessageLead,
@@ -130,6 +131,7 @@ import {
   saveComposedScope,
   memoryDirFor,
   planChangeStarvation,
+  projectTypeIsPlans,
   recompileForRuleFiles,
   ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
@@ -7859,6 +7861,8 @@ const SUBMODULE_INIT_REMEDY = "git submodule update --init --recursive";
 export { PROJECT_TYPE_SOURCE_FIELD, PROJECT_TYPE_SOURCE_HOME };
 export const PROJECT_TYPE_SOURCE_SCAN = "workspace scan";
 export const PROJECT_TYPE_SOURCE_PERSON = "you";
+// A type the plan the person approved carries over the scan's (projectTypeIsPlans).
+export const PROJECT_TYPE_SOURCE_PLAN = "the plan you approved";
 
 export { declaredProjectType };
 
@@ -8612,8 +8616,9 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // The requests this creation answers: its own and the one it was composed
   // from (a report-only or task-less composition), for the composer's scores.
   const answers: string[] = [];
+  let session: string | undefined;
   if (questionId !== undefined) {
-    const session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
+    session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
     if (answerAlreadyStarted(projectDir, questionId, session)) return;
     const question = readQuestion(projectDir, questionId);
     if (!question) die(QUESTION_UNAVAILABLE);
@@ -8713,6 +8718,10 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   if (plannedStages.errors.length > 0) {
     die(`intent-create refused: ${plannedStages.errors.join(" ")}`);
   }
+  // A typed type the approved plan carries is the plan's, not the person's
+  // word; read before WORKFLOW_STARTED spends the composer's record.
+  const typeIsPlans = questionId !== undefined &&
+    projectTypeIsPlans(projectDir, answers, scope, flags["project-type"], planChanges, composerPlanSeen(projectDir, session ?? null));
   // The creation target. An explicit --space is the one selector creation takes:
   // the intent is created under that space, that space's memory layers govern
   // its Change Control, and the refusal rows land under that space (main seeds
@@ -9193,6 +9202,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       ceremonySetByPerson,
       composedPlan ? plannedStages.stages : null,
       startRecord,
+      typeIsPlans,
     );
     // The checks the person turned off for this work start off, set by them;
     // one they typed on starts on.
@@ -9274,6 +9284,8 @@ function handleIntentCreateStateBuild(
   composedPlan: Record<string, "EXECUTE" | "SKIP"> | null,
   // What the work started from (WORKFLOW_STARTED's Source Baseline).
   startRecord: Record<string, string>,
+  // The typed type is the approved plan's (projectTypeIsPlans).
+  typeIsPlans: boolean,
 ): void {
   const depthOverride = flags.depth;
   const testStrategyOverride = flags["test-strategy"];
@@ -9285,10 +9297,13 @@ function handleIntentCreateStateBuild(
   }, createdDir, createdSpace);
 
   const scan = detectWorkspace(projectDir);
-  // The person's word decides the type; the scan still fills in the stack.
+  // A typed type decides the type, the person's word or the plan they
+  // approved; the scan still fills in the stack.
   const declaredType = declaredProjectType(flags["project-type"]);
   const projectType = declaredType ?? scan.projectType;
-  const projectTypeSource = declaredType ? PROJECT_TYPE_SOURCE_PERSON : PROJECT_TYPE_SOURCE_SCAN;
+  const projectTypeSource = !declaredType
+    ? PROJECT_TYPE_SOURCE_SCAN
+    : typeIsPlans ? PROJECT_TYPE_SOURCE_PLAN : PROJECT_TYPE_SOURCE_PERSON;
   const uninitSubmodules = scan.submodules.filter((s) => !s.initialized);
   const submoduleRemedy =
     uninitSubmodules.length > 0
@@ -9618,7 +9633,7 @@ ${stageProgress}
   process.stdout.write(
     `Intent created: ${createdDir} (space: ${createdSpace})
 State initialized: ${scope} scope, ${shownInScope} stages, ${effectiveDepth} depth
-${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${declaredType ? " (you said so)" : ""}
+${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${projectTypeSource === PROJECT_TYPE_SOURCE_PERSON ? " (you said so)" : ""}
 ${declaredType === "Brownfield" && scan.projectType !== "Brownfield" ? `${NO_CODE_FOUND_YET}\n` : ""}Languages: ${scan.languages}
 Frameworks: ${scan.frameworks}
 Build System: ${scan.buildSystem}
@@ -14111,13 +14126,14 @@ export function projectTypeRecordedAsPersons(content: string, type: string): boo
     getField(content, PROJECT_TYPE_SOURCE_FIELD) === PROJECT_TYPE_SOURCE_PERSON;
 }
 
-// The work was set up as a new project by the scan (nobody said so), it has
-// not reached Construction, and the folder now scans as existing code. Returns
-// that scan so the question can say what was found; null otherwise.
+// The work was set up as a new project by the scan (nobody said so, and no
+// plan they approved), it has not reached Construction, and the folder now
+// scans as existing code. Returns that scan so the question can say what was
+// found; null otherwise.
 export function greenfieldWorkspaceGainedCode(projectDir: string, content: string): ScanResult | null {
   if (declaredProjectType(getField(content, "Project Type") ?? "") !== "Greenfield") return null;
   const source = getField(content, PROJECT_TYPE_SOURCE_FIELD);
-  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_HOME) return null;
+  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_PLAN || source === PROJECT_TYPE_SOURCE_HOME) return null;
   // Teams build this work: the code their Units merge is its own.
   if (homeLocation(content) !== null) return null;
   if (constructionHasStarted(content, recordDir(projectDir))) return null;

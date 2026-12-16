@@ -140,7 +140,7 @@ import {
   waitingFrontRequests,
 } from "./aidlc-question-store.ts";
 import {
-  latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, noReplySince, personTurnStands, readMessage,
+  composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, personRepliedSince, personTurnStands, readMessage,
   REQUEST_MAX_BYTES, requestMessages, requestMessageStep, standingPersonTurn, type StoredMessage, wholeMessageText,
 } from "./aidlc-message-store.ts";
 import {
@@ -829,6 +829,8 @@ import {
   openComposerScores,
   planChangeStarvation,
   producersOf,
+  projectTypeIsPlans,
+  sameStageChanges,
   scopeSettingsOf,
   subgraphForScope,
 } from "./aidlc-graph.ts";
@@ -9398,7 +9400,7 @@ function unseenComposedPlanStep(
   described = false,
 ): PrintDirective | null {
   if (!flags.request) return null;
-  const kept = keptComposerPlans(projectDir, requests, composerPlanSeen(projectDir));
+  const kept = keptComposerPlans(projectDir, requests, composerPlanSeen(projectDir, engineSessionId ?? null));
   if (kept === null) return null;
   const typed = flags.planChanges ?? { skip: [], add: [] };
   const isTyped = (plan: KeptComposerPlan): boolean => plan.scope === scope && sameStageChanges(typed, plan.changes);
@@ -9466,12 +9468,6 @@ function typedOffPlan(flags: ParsedFlags, plan: KeptComposerPlan): boolean {
 const PLAN_WORKED_OUT_AGAIN =
   "I no longer had the plan I showed you, so I worked it out again. Here it is; nothing is set up until you approve it.";
 
-const sameStageChanges = (a: PlanChanges, b: PlanChanges): boolean => {
-  const same = (x: readonly string[], y: readonly string[]): boolean =>
-    new Set(x).size === new Set(y).size && x.every((slug) => y.includes(slug));
-  return same(a.skip, b.skip) && same(a.add, b.add);
-};
-
 const stageChangesListed = (changes: PlanChanges): string =>
   [
     ...(changes.skip.length > 0 ? [`skip ${changes.skip.join(", ")}`] : []),
@@ -9499,22 +9495,6 @@ function composedApprovalCommand(
   return `${aidlcToolInvocation("orchestrate")} next --scope ${scopeArg(scope)}` +
     `${flags.newIntent ? " --new-intent" : ""}${carried.newWork}${carried.planChanges} --request ${flags.request}` +
     (described ? " -- <creationDescription>" : "");
-}
-
-// Whether the person has said something since `since`: the reply-since-shown
-// rule (noReplySince), which a person at their own terminal and a switched-off
-// presence check pass.
-function personRepliedSince(projectDir: string, since: string): boolean {
-  return humanPresenceGuardDisabled() || commandAtPersonsTerminal() || !noReplySince(projectDir, engineSessionId ?? null, since);
-}
-
-// Whether the person replied after a composed plan was kept at `at`. With no
-// reply of theirs on record at all (a host whose prompt hook keeps none, a
-// prompt it skipped) nothing places a plan before or after one, so every plan
-// counts as seen and the plan kept last stands, as before plans had times.
-function composerPlanSeen(projectDir: string): (at: string) => boolean {
-  if (!personRepliedSince(projectDir, new Date(0).toISOString())) return () => true;
-  return (at) => personRepliedSince(projectDir, at);
 }
 
 function createPrintDirective(
@@ -9557,16 +9537,17 @@ function createPrintDirective(
   // after a Reject. A creation with no list is the person's own pick of the
   // plain scope (after a Reject), and keeps it, unless the approved plan is that
   // plain scope (a matched plan). The plan created as
-  // approved keeps the project type the composer planned for on the person's
-  // word (approvedComposerPlan) when they typed none and the scan reads the
-  // folder otherwise, so creation counts and runs the stages the gate showed.
+  // approved keeps the project type the composer planned for
+  // (approvedComposerPlan) when they typed none, or only repeated the plan's
+  // (projectTypeIsPlans), and the scan reads the folder otherwise, so creation
+  // counts and runs the stages the gate showed and records the type as the plan's.
   const asked = flags.request ? readQuestion(projectDir, flags.request) : null;
   const composedFrom = asked?.composedFrom;
   const requests = flags.request ? [flags.request, ...(composedFrom ? [composedFrom] : [])] : [];
   const unseen = unseenComposedPlanStep(flags, scope, projectDir, requests);
   if (unseen) return unseen;
   const approved = flags.request
-    ? approvedComposerPlan(projectDir, requests, scope, composerPlanSeen(projectDir))
+    ? approvedComposerPlan(projectDir, requests, scope, composerPlanSeen(projectDir, engineSessionId ?? null))
     : null;
   // The approved plan was made as a new project in a folder the scan finds code
   // in: said below, as the empty folder's line is.
@@ -9582,7 +9563,10 @@ function createPrintDirective(
     // its Approve reads the same as a plain pick of that scope after a Reject.
     if (changed && flags.planChanges !== undefined) fillApprovedPlanSettings(flags, approved, projectDir);
     if (flags.planChanges) flags.planChanges = changed ? approved.changes : undefined;
-    if (asApproved && !flags.projectType && approved.projectType) {
+    const repeatsPlan = asApproved && projectTypeIsPlans(
+      projectDir, requests, scope, flags.projectType, flags.planChanges, composerPlanSeen(projectDir, engineSessionId ?? null),
+    );
+    if (asApproved && (!flags.projectType || repeatsPlan) && approved.projectType) {
       const scanned = detectedProjectType(projectDir);
       if (scanned !== null && scanned !== approved.projectType) {
         flags.projectType = approved.projectType;
@@ -15788,7 +15772,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // entry is still there for the approval it names.
     const composedScope = flags.scope ?? flags.positionalScope;
     const kept = composedScope
-      ? approvedComposerPlan(questionDir, [composition.id], composedScope, composerPlanSeen(questionDir))
+      ? approvedComposerPlan(questionDir, [composition.id], composedScope, composerPlanSeen(questionDir, engineSessionId ?? null))
       : null;
     const step = composedScope
       ? unseenComposedPlanStep(flags, composedScope, questionDir, [composition.id], true) ??
@@ -15866,7 +15850,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // their reply after it was shown.
     if (
       found.origin === "front" && (flags.scope || flags.positionalScope || flags.compose) &&
-      !personRepliedSince(questionDir, found.createdAt)
+      !personRepliedSince(questionDir, engineSessionId ?? null, found.createdAt)
     ) {
       emit(printDirective(
         "Nothing was started: the person has not answered the plan question yet, and the plan is theirs to pick. " +

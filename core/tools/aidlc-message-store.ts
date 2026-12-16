@@ -346,6 +346,23 @@ export function noReplySince(projectDir: string, session: string | null, since: 
   return !(chat.length > 0 ? chat : all).some((message) => Date.parse(message.at) >= from && !command(message));
 }
 
+// Whether the person has said something since `since` in the chat `session`:
+// the reply-since-shown rule (noReplySince), which a person at their own
+// terminal and a switched-off presence check pass.
+export function personRepliedSince(projectDir: string, session: string | null, since: string): boolean {
+  return humanPresenceGuardDisabled() || commandAtPersonsTerminal() || !noReplySince(projectDir, session, since);
+}
+
+// Whether the person replied after a composed plan was kept at `at`. With no
+// reply of theirs on record at all (a host whose prompt hook keeps none, a
+// prompt it skipped) nothing places a plan before or after one, so every plan
+// counts as seen and the plan kept last stands, as before plans had times. The
+// step that creates the work and the creation itself read the same plan by it.
+export function composerPlanSeen(projectDir: string, session: string | null): (at: string) => boolean {
+  if (!personRepliedSince(projectDir, session, new Date(0).toISOString())) return () => true;
+  return (at) => personRepliedSince(projectDir, session, at);
+}
+
 // Nothing on record: no prompt hook kept the person's message. While AI-DLC's
 // hooks beat just now and the prompt hook did not, the host skipped that hook
 // for their message (one that failed to start, as Copilot CLI's PowerShell
