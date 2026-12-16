@@ -37,6 +37,7 @@ import {
   commandChat,
   latestAskedQuestion,
   QUESTION_ID_FIELD,
+  OPEN_QUESTIONS_FIELD,
   questionEntryDigests,
   questionShows,
   shownOnlyInOtherChats,
@@ -182,8 +183,10 @@ import {
   isAnswerModeDecision,
   offeredChoiceLabel,
   ASSUMPTION_CONFIRMATION_QUESTION_KIND,
+  isBuildFailureDecision,
   openDecisionBlock,
   openDecisionMenu,
+  stageQuestionBoundary,
   isoTimestamp,
   latestPipelineLinkArtifactMtime,
   parseCheckboxes,
@@ -1230,7 +1233,7 @@ function demoteReviewHeadings(body: Buffer): { bytes: Buffer; changed: string[] 
 
 // --- Subcommand: decision ---
 // Usage: aidlc-log decision --stage <slug> (--decision <text> | --decision-file <file>) [--options <csv>]
-//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation]
+//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation|build-failure]
 //   [--checkpoint summary-confirmation --questions-file <path> [--unit <unit>] [--single]]
 //
 // Fires BEFORE AskUserQuestion, recording what options will be shown.
@@ -1401,15 +1404,18 @@ function handleDecision(args: string[]): void {
     const kind = flags["question-kind"];
     if (
       kind !== ANSWER_MODE_QUESTION_KIND && kind !== LEARNINGS_NOTE_QUESTION_KIND &&
-      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND
+      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND && kind !== "build-failure"
     ) {
       error(
         `--question-kind ${JSON.stringify(kind)} is not a kind log decision records. Its kinds are ` +
           `"${ANSWER_MODE_QUESTION_KIND}", for the question of how the person answers a stage's questions, ` +
           `"${LEARNINGS_NOTE_QUESTION_KIND}", for the learnings question about a correction ("... ${LEARNINGS_CORRECTION_ASK}"), and ` +
-          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation; leave the ` +
+          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation, or "build-failure" for Build and Test; leave the ` +
           "flag off for any other question.",
       );
+    }
+    if (kind === "build-failure" && flags.stage !== "build-and-test") {
+      error("--question-kind build-failure belongs to the build-and-test stage.");
     }
     fields[QUESTION_KIND_FIELD] = kind;
   }
@@ -2769,7 +2775,27 @@ function handleAnswer(args: string[]): void {
       ? readFileSync(stateFilePath(pd), "utf-8")
       : null;
     const stageNode = loadStageGraphAll().find((stage) => stage.slug === flags.stage);
-    const autonomousDecision = isAutonomousConstructionDecision(content, stageNode?.phase);
+    const box = flags.stage === "build-and-test"
+      ? parseCheckboxes(content ?? "").find((row) => row.slug === flags.stage)?.state
+      : undefined;
+    const failureQuestion = flags.stage === "build-and-test"
+      ? openDecisionBlock(pd, flags.stage, stageQuestionBoundary(box))
+      : null;
+    const buildFailure = failureQuestion !== null && isBuildFailureDecision(failureQuestion);
+    if (buildFailure && instruction !== undefined) {
+      const { mine } = ownShardRows(pd);
+      const id = auditBlockField(failureQuestion, QUESTION_ID_FIELD);
+      const ask = mine.findLast((row) => row.event === "DECISION_RECORDED" && row.block.trim() === failureQuestion.trim());
+      const delegatedHere = flags.message !== undefined && mine.some((row) =>
+        isReplyTurn(row) && auditBlockField(row.block, "Message Id") === flags.message &&
+        ((id !== null && optionsList(auditBlockField(row.block, OPEN_QUESTIONS_FIELD)).includes(id)) ||
+          (ask !== undefined && row.pos > ask.pos)));
+      if (!delegatedHere) {
+        error("If the person left this build failure choice to you, name their reply to this question with --message. " +
+          "If their reply leaves the choice unclear, ask which option they want.");
+      }
+    }
+    const autonomousDecision = !buildFailure && isAutonomousConstructionDecision(content, stageNode?.phase);
     const workflow =
       flags.single === "true" ? `single-stage:${flags.stage}` : undefined;
 
@@ -3238,7 +3264,7 @@ function handleAnswer(args: string[]): void {
       ? []
       : openDecisionMenu(pd, flags.stage).filter((block) =>
         isLearningsNoteDecision(block) || auditBlockField(block, "Decision") === BLOCKING_SENSOR_OVERRIDE_DECISION);
-    const chosen = instruction === undefined || autonomousDecision || flags.single === "true"
+    const chosen = instruction === undefined || autonomousDecision || buildFailure || flags.single === "true"
       ? null
       : recommendedAnswerSetting(pd);
     // With "Use your recommendations" recorded, the engine's own questions stay

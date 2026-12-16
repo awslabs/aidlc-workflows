@@ -439,6 +439,7 @@ export {
   writeStateFile,
   COMPOSE_ASK_TYPE,
 } from "./aidlc-record-core.ts";
+import { isBuildFailureDecision } from "./aidlc-answer-mode.ts";
 export {
   ANSWER_MODE_FIELD,
   ANSWER_MODE_LABELS,
@@ -447,6 +448,8 @@ export {
   answerModeFromReply,
   answerModeStageStartedFields,
   isAnswerModeDecision,
+  isBuildFailureDecision,
+  stageQuestionBoundary,
   latestRecordedAnswerMode,
   type RecordedAnswerMode,
   resolveStageAnswerMode,
@@ -14977,15 +14980,7 @@ export function rejectionIsFreshAttempt(block: string): boolean {
   return reopen !== null && reopen !== "change";
 }
 
-// A DECISION_RECORDED followed by the event that answers it (nextOpenDecision)
-// is the durable handshake for a non-gate question. Return true when the named stage has an
-// open decision in chronological audit order. `afterEvent` scopes the scan to
-// the most recent matching main-workflow boundary; synthetic `--single` rows do
-// not reset that window. This distinguishes questions opened in the current
-// stage attempt or after an approval gate from earlier interactions.
-// The open DECISION_RECORDED block for `stage` (null when none is open), in
-// chronological audit order, after the latest main-workflow `afterEvent` for
-// the stage when one is named (null when that boundary is absent).
+// The latest open question after the named main-workflow boundary, when supplied.
 export function openDecisionBlock(
   projectDir: string,
   stage: string,
@@ -15056,17 +15051,11 @@ export function hasPendingDecision(
   return openPendingDecision(projectDir, stage, afterEvent, unit, workflowAttempt) !== null;
 }
 
-// Whether an open logged question (its DECISION_RECORDED block) waits on the
-// person. Under autonomous Construction a person who is there still answers
-// the questions the agent asks them; an unattended driver (AIDLC_UNATTENDED=1)
-// has nobody to answer, so there only a checkpoint question waits (the
-// verification command, a plan approval, a summary confirmation, a
-// Construction policy change). The Stop hook (isPendingDecisionStop) and
-// `next` (openStageQuestion) both read it here.
+// In unattended autonomous Construction, checkpoints and the failure decision still wait for a person.
 export function decisionWaitsOnPerson(stateContent: string, block: string): boolean {
   return humanTurnMintAllowed() ||
     getField(stateContent, "Construction Autonomy Mode")?.trim() !== "autonomous" ||
-    auditBlockField(block, "Checkpoint") !== null;
+    auditBlockField(block, "Checkpoint") !== null || isBuildFailureDecision(block);
 }
 
 // The open DECISION_RECORDED block itself (null when none is open), so a reader

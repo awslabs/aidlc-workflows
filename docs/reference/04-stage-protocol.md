@@ -606,6 +606,10 @@ ask targeted follow-up. Do NOT proceed until resolved.
   contradictory signals; question-dodging; relaxing, lowering, or disabling a
   previously defined quality target (for example, a test coverage threshold)
   instead of meeting it
+- Build and Test records its failure question with `log decision --question-kind build-failure`.
+  The person chooses how to proceed even when they delegated ordinary stage questions.
+  If the reply leaves the choice unclear, the agent asks which option they want and waits.
+  Explicit delegation of this particular failure uses `--on-instruction --message <id>` naming the fresh reply.
 - When the user leaves a choice to the agent ("up to you", "whatever you think
   is best", or "choose the recommended answers" for this stage), the agent
   decides: it picks the option that best fits what they have said and records
