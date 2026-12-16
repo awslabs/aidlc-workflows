@@ -1735,6 +1735,69 @@ describe("a change to a shared input", () => {
     expect(after.match(/^- \[.\] [a-z-]+ /gm)).toEqual(before.match(/^- \[.\] [a-z-]+ /gm));
   });
 
+  // The lead's line for the same act: a team's change they approve reaches a Unit already done and merged. It is
+  // not rebuilt, and whether it goes back to its builder or is built here is the lead's to say, as after a redo.
+  test("a team's change the lead approves that reaches a Unit already done and merged says it is not rebuilt, and to whom it goes back", () => {
+    const { home, hosts, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    const bob = cloneOf(home.remote, "bob");
+    expect(takeIn("payments", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+    const copy = join(readdirSync(join(bob, "aidlc", "spaces", "payments", "intents")).map((name) => join(bob, "aidlc", "spaces", "payments", "intents", name)).find((dir) => dir.endsWith("-checkout-ui"))!, ...REQUIREMENTS.split("/"));
+    writeFileSync(copy, "# Requirements\n\nFR1 refunds, with receipts.\n");
+    expect(run(UNIT, ["propose", "--input", "requirements.md"], bob).status).toBe(0);
+    fetchRecords(home.dir);
+    next(home.dir);
+    const approved = run(UNIT, ["amend", "checkout-ui", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, receipts"], home.dir);
+    expect(approved.status, approved.out).toBe(0);
+    expect(approved.json?.notice).toBe("The requirements are changed here and on the plan, for refunds and checkout-ui. refunds is already " +
+      "done, so it is not rebuilt, and AI-DLC sends no notice of the change: alice hears it from you. Say if you want refunds sent back " +
+      "to alice, or built here.");
+    // The way for the lead's answer comes with the lead's next step.
+    expect(String(next(home.dir).board_note)).toContain(routeFor("refunds"));
+  });
+
+  // The proposing team's own change, approved as it sent it after its Unit was done: the text is its own, so the line
+  // names nothing as left on the old text.
+  test("a team's own change the lead approves as sent after its Unit is done and merged names nothing as not rebuilt", () => {
+    const { home, hosts, alice, record } = proposed();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    const approved = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial amounts"], home.dir);
+    expect(approved.status, approved.out).toBe(0);
+    expect(approved.json?.notice).toBe("The requirements are changed here and on the plan, for refunds.");
+  });
+
+  // The proposing team's change approved with the lead's own text of it, after its Unit was done: the text is not the
+  // one it sent, so it is named as not rebuilt.
+  test("a team's own change the lead approves with their own text after its Unit is done and merged names it as not rebuilt", () => {
+    const { home, hosts, alice, record } = proposed();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    const own = join(home.dir, "lead-requirements.md");
+    writeFileSync(own, "# Requirements\n\nFR1 refunds, full or partial amounts.\n");
+    const approved = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--file", own,
+      "--person-words", "approve it with my wording"], home.dir);
+    expect(approved.status, approved.out).toBe(0);
+    expect(approved.json?.notice).toBe("The requirements are changed here and on the plan, for refunds. refunds is already done, so it is " +
+      "not rebuilt, and AI-DLC sends no notice of the change: alice hears it from you. Say if you want refunds sent back to alice, or built here.");
+  });
+
   // A team's live run: on the first day of parallel building the lead put two teams' changes to a shared input
   // together by hand, and with no way to send it, carried the file to a builder to propose it back to them.
   const homeCopyOf = (home: { dir: string }) => join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, ...REQUIREMENTS.split("/"));
