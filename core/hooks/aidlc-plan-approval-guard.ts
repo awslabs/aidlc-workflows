@@ -1982,7 +1982,8 @@ const NO_ENGINE_CONTEXT: EngineCommandContext = { jumpAdmitted: () => false };
 // `jump reopen` it prints for a unit-major walk: one Unit's (with `--unit`,
 // that Unit's only), every reached Unit's after `--every-unit`, and the
 // person's change (`--via change`) only after `--change`. A picked restart's own `next` is not (its claim carries the
-// pick, and the settle keeps the question only for its exact print); a
+// pick, and the settle keeps the question only for its exact `jump execute`
+// print), but for the one Unit's own reopen of that stage its print named; a
 // `next --stage` carrying anything else, a stage that is no identifier, and a
 // step with no settled claim (a compaction, a status sync) fall to the wait.
 // At its Code Generation recovery question, a restart the question offers runs
@@ -2013,12 +2014,16 @@ function lastStepAdmitsPersonsMoves(projectDir: string, jump: JumpCommand, finis
       const attempt = current?.active_attempt;
       // The same exception's other case: the jump a settled print named as its
       // own step (noteNamedJump), run as named on the state it was named on, is
-      // the agent carrying that print out.
+      // the agent carrying that print out. After a claim that carried the
+      // person's picked restart (GitHub Copilot's), only one Unit's own reopen
+      // of the stage its `next --stage` named: that print is their pick.
       if (
         attempt?.status === "settled" && current?.kind === "print" &&
         attempt.named_jump_sha256 === jumpClaimSha256(jump.args) &&
         attempt.named_jump_state_sha256 === stateDigest(state) &&
-        attempt.guard_recovery_selection_sha256 === undefined
+        (attempt.guard_recovery_selection_sha256 === undefined ||
+          (jump.verb === "reopen" && jump.via !== "change" && jump.target !== undefined &&
+            jump.units?.split(",").length === 1 && attempt.command_sha256 === nextStageClaimSha256(jump.target)))
       ) return true;
       const target = jump.target;
       // The `next --stage` forms that print this reopen: for one Unit, plain

@@ -320,6 +320,12 @@ function teamAtCodeGeneration(
     ? state.replace("- **Revision Count**: 0\n", "- **Revision Count**: 0\n- **Guard Policy**: off (from scope feature)\n")
     : state);
   seedBoltDag(proj, ["orders", "refunds"]);
+  // The Unit plan as Units Generation leaves it, beside the stage graph's copy:
+  // a rebuild of that graph reads the plan from here.
+  const units = join(seededRecordDir(proj), "inception", "units-generation");
+  mkdirSync(units, { recursive: true });
+  writeFileSync(join(units, "unit-of-work-dependency.md"),
+    "# Unit dependencies\n\n```yaml\nunits:\n  - name: orders\n    depends_on: []\n  - name: refunds\n    depends_on: []\n```\n");
   const chat = copilot ? COPILOT_CHAT : CHAT;
   const p: Project = {
     proj, record: seededRecordDir(proj), source: "src/slugify.ts", writes: [{ path: "src/slugify.ts" }],
@@ -730,19 +736,40 @@ function picksRestart(p: Project & { unit: string }, unit?: string): void {
   expect(picked.status, picked.out).toBe(0);
 }
 
-// The pick's own command, `next --stage code-generation`, and the reopen its print names, if it names one.
+// The pick's own command, `next --stage code-generation`, and the reopen its print names, if it names one. On
+// GitHub Copilot's tree it runs through the adapter as the agent types it, so the adapter reads it as that command.
 function restartStep(p: Project & { unit: string }): { directive: Record<string, unknown>; command?: string } {
-  const directive = (runOrchestrateNext(join(p.tools, "aidlc-orchestrate.ts"), p.proj, ["--stage", "code-generation"], {
-    env: { ...p.lead, CLAUDE_PROJECT_DIR: p.proj, AIDLC_PROJECT_DIR: p.proj },
-  }).directive ?? {}) as Record<string, unknown>;
+  let directive: Record<string, unknown> = {};
+  if (p.chat === COPILOT_CHAT) {
+    const ran = copilotCommand(p.proj, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation"),
+      { ...p.lead, AIDLC_SESSION_OVERRIDE: undefined });
+    try {
+      directive = JSON.parse(ran.stdout.trim().split("\n").at(-1) ?? "") as Record<string, unknown>;
+    } catch {
+      directive = {};
+    }
+  } else {
+    directive = (runOrchestrateNext(join(p.tools, "aidlc-orchestrate.ts"), p.proj, ["--stage", "code-generation"], {
+      env: { ...p.lead, CLAUDE_PROJECT_DIR: p.proj, AIDLC_PROJECT_DIR: p.proj },
+    }).directive ?? {}) as Record<string, unknown>;
+  }
   const command = /`([^`]* reopen --target code-generation [^`]*)`/.exec(String(directive.message ?? ""))?.[1];
   return { directive, ...(command ? { command } : {}) };
 }
 
-// The reopen run as the agent runs it, through Claude Code's own hook before
-// it, which reads the engine's installed spelling: its refusal (2), or 0 once
-// it ran.
+// The reopen run as the agent runs it, through the tool's own hook before it:
+// its refusal (2), or 0 once it ran. On Claude Code's tree the hook reads the
+// engine's installed spelling.
 function runsReopen(p: Project & { unit: string }, command: string): number {
+  if (p.chat === COPILOT_CHAT) {
+    // The terminal runs it through a shell: only a plain command read from the
+    // engine's message goes there, with nothing a shell reads as more than words.
+    expect(command).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
+    const ran = copilotCommand(p.proj, command, { ...p.lead, AIDLC_SESSION_OVERRIDE: undefined });
+    if (ran.refused !== null) return 2;
+    expect(ran.code, `${ran.stdout}${ran.stderr}`).toBe(0);
+    return 0;
+  }
   const installed = command.replace(/^bun (?:--config=\S*aidlc-bunfig\.toml --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
   const guarded = claudeHook(p, "guard-tool-call", {
     hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: installed },
@@ -782,6 +809,13 @@ describe("a team Unit's restart the person picks at its gate redoes that Unit's 
 
   test("with the revision's code changed after its review, their pick redoes the Unit's Code Generation, plan included", () => {
     const p = teamAtCodeGeneration();
+    restartAsked(p, "B");
+    picksRestart(p);
+    restartRedoesTheUnit(p);
+  });
+
+  test("on GitHub Copilot, through its adapter, their pick redoes the Unit's Code Generation the same way", () => {
+    const p = teamAtCodeGeneration({ copilot: true });
     restartAsked(p, "B");
     picksRestart(p);
     restartRedoesTheUnit(p);

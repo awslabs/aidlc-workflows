@@ -23136,6 +23136,18 @@ function finishedUnitNotRedoneHere(
   );
 }
 
+// While GitHub Copilot's adapter runs the picked restart's own `next --stage`,
+// its claim holds the question's record for rehydration and carries the
+// person's pick on the claim (claimCopilotCommand): the record as it stood, so
+// the pick reads as they recorded it. Any other record as it is.
+function pickCarriedByClaim(marker: ActiveDirectiveMarker | null): ActiveDirectiveMarker | null {
+  const carried = marker?.active_attempt?.guard_recovery_selection_sha256;
+  return marker?.needs_rehydrate === true && marker.active_attempt?.status === "pending" &&
+      carried !== undefined && carried === marker.guard_recovery_response?.selection_sha256
+    ? { ...marker, needs_rehydrate: false }
+    : marker;
+}
+
 // The recovery question's restart, picked by the person for `unit`'s step at
 // `target` (the one the walk is on, or with every step done its last), as the
 // solo walk redoes a Unit's step (unitMajorRedo): recorded as a redo, and
@@ -23150,8 +23162,9 @@ function pickedUnitRedo(
   unit: string,
   flags: ParsedFlags,
 ): ReturnType<typeof unitMajorRedo> {
+  const marker = pickCarriedByClaim(readActiveDirectiveMarker(projectDir, stateContent));
   const picked = !flags.change && (["redo-jump", "restore-or-jump"] as const).some((op) =>
-    guardRecoveryAskSelected(projectDir, stateContent, target, unit, op)
+    guardRecoveryAskSelected(projectDir, stateContent, target, unit, op, marker)
   );
   const cursorSlug = getField(stateContent, "Current Stage")?.trim() ?? "";
   return picked ? unitMajorRedo(projectDir, scope, stateContent, cursorSlug, { unit, stage: target }) : null;
