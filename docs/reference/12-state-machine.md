@@ -649,10 +649,12 @@ the unregistered directory or symlink a package manager fills beside its
 manifest (`vendor/` beside a `composer.json` or `go.mod`, `Pods/` beside a
 `Podfile`, `deps/` and `_build/` beside `mix.exs`, `.dart_tool/` beside
 `pubspec.yaml`, `bower_components/` beside `bower.json`, `.bundle/` beside a
-`Gemfile`, `.stack-work/` beside `stack.yaml`) remain outside the source
+`Gemfile`, `.stack-work/` beside `stack.yaml`, NuGet's `packages/` beside a
+`.sln` or `.slnx` solution or a `packages.config`, and `packages/` inside a
+`.nuget/` folder) remain outside the source
 boundary. Elsewhere those names stay bound, because Node and Rails `bin/`
-scripts, hexagonal `adapter/out/` packages, and the submodules C projects keep
-under `vendor/` are real source. Bundler's `vendor/bundle` is not excluded:
+scripts, hexagonal `adapter/out/` packages, the submodules C projects keep
+under `vendor/`, and a JS monorepo's `packages/` are real source. Bundler's `vendor/bundle` is not excluded:
 Rails keeps real source in `vendor/assets`, so `vendor/` beside a `Gemfile`
 stays bound. Evidence recorded before .NET outputs left the boundary still
 matches until the source or those outputs change.
