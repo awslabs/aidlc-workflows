@@ -65,14 +65,15 @@ function namedPlaces(
 
 // Changed names a record document only when the engine recorded its write.
 function namesRecordDocument(projectDir: string, finding: Pick<ReviewFinding, "artifact" | "location">): boolean {
-  const record = resolve(projectDir, "aidlc");
+  // case folded, since a file system that ignores case also finds AIDLC/
+  const record = pathSegments(resolve(projectDir, "aidlc"));
   const bases = [projectDir, resolve(projectDir, dirname(finding.artifact))];
   return locationWords(finding)
     .flatMap((word) => withoutAnchors(word.replace(/\.+$/, "")))
     .filter((word) => word !== "")
     .some((word) => (isAbsolute(word) ? [word] : bases.map((base) => resolve(base, word))).some((at) => {
-      const inside = relative(record, at);
-      return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) && existsSync(at);
+      const parts = pathSegments(at);
+      return parts.length > record.length && record.every((part, index) => parts[index] === part) && existsSync(at);
     }));
 }
 

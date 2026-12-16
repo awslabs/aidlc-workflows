@@ -1710,6 +1710,22 @@ describe("t304 executable review brief scenarios", () => {
     expect(at(`${join(proj, "app", "src", "base.ts")}:3`)).toBe(false);
   });
 
+  test("a finding on a record file whose name starts with two dots counts as on the record", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    mkdirSync(join(proj, "aidlc"), { recursive: true });
+    writeFileSync(join(proj, "aidlc", "..notes.md"), "# Notes\n", "utf-8");
+    expect(findingChangedAfterReview(proj, { artifact: "aidlc/requirements.md", location: "aidlc/..notes.md > Q1" },
+      [{ changed: ["app/src/base.ts"] }])).toBe(true);
+  });
+
+  test("a finding on a record document named with the record folder in another case is marked", () => {
+    const { proj, relativeArtifact } = locatedFindingsProject();
+    const upper = relativeArtifact.replace(/^aidlc\//, "AIDLC/");
+    expect(findingChangedAfterReview(proj, { artifact: relativeArtifact, location: `${upper} > FR-1` },
+      [{ changed: ["app/src/other.ts"] }])).toBe(true);
+  });
+
   // #2208 part 2: a stage's approval nobody gave (Construction run on its own,
   // or the bookkeeping row after every Unit's checkpoint) leaves each Unit's
   // findings to that Unit's own approval, and never says the person accepted
