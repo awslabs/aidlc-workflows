@@ -129,17 +129,16 @@ export function offeredChoiceLabel(details: string, choices: readonly string[]):
 /**
  * The offered choice the conductor's --details names at a question whose
  * choices are shown in this order: the label, as offeredChoiceLabel reads it,
- * or the option's number as shown ("1", "2.", "(2)", "option 2"). In a
- * workflow in another language the agent shows the labels translated, so the
- * person's own reply ("1. Está correto", "2. 修正を依頼: 名前を変える") names the
- * option by its number: words after it follow a stop, a bracket or a colon,
- * the words before a colon are its label as shown, and what follows the colon
- * is what the person asked (`rest`). Unclear, so the agent asks them again:
- * a number the question did not offer; words straight after a bare number
- * ("1 test fails", "1 or 2"); an English label of another option after the
- * number ("2. Looks correct"); and, for the first option (the one that
- * approves), any word that starts another option's English label ("1. Changes
- * requested").
+ * or the option's number as shown. In a workflow in another language the agent
+ * shows the labels translated, reads the person's reply ("1. Está correto") and
+ * passes the number of the option they picked. After the number the tool reads
+ * only exact shapes, never the meaning of words, so a reply is decided the same
+ * in every language: nothing, a stop or a bracket ("2", "2.", "(2)", full-width
+ * "１。"); that same option's English label ("2. Request changes: rename it");
+ * or a colon and what the person asked (`rest`, "2: rename it"). Anything else
+ * names no choice: a number the question did not offer, another option's label
+ * ("2. Looks correct"), or any other words ("1. Está correto", "1 test fails"),
+ * which the agent reads and passes in one of those shapes.
  * `labels`: every label the conductor may name without a number, when it is
  * more than the choices shown (a Plan Approval answer names "Approve Plan" for
  * some Units of a question that showed "Approve all").
@@ -153,30 +152,15 @@ export function offeredChoice(
     .replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0))
     .replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, "").trim();
   // Full-width stops, brackets and colons are how a number is typed in Chinese or Japanese.
-  const numbered = /^(?:option\s+)?[([#（]?\s*(\d{1,2})\s*([)\]）]?)\s*([.:、。．：]?)/i.exec(text);
+  const numbered = /^[([（]?\s*(\d{1,2})\s*[)\]）]?\s*([.:、。．：]?)/.exec(text);
   if (numbered === null) return offeredChoiceLabel(details, labels);
-  const after = text.slice(numbered[0].length).trim();
-  if (after !== "" && numbered[2] === "" && numbered[3] === "") return null;
   const at = Number(numbered[1]) - 1;
   if (at < 0 || at >= choices.length) return null;
-  const named = after === "" ? null : offeredChoiceLabel(after, labels);
+  const after = text.slice(numbered[0].length).trim();
+  if (after === "") return { choice: choices[at], rest: "" };
+  const named = offeredChoiceLabel(after, labels);
   if (named !== null) return named.choice === choices[at] ? named : null;
-  const colonFirst = /^[:：]$/.test(numbered[3]);
-  const cut = colonFirst ? 0 : after.search(/[:：]/);
-  const label = colonFirst || cut < 0 ? (colonFirst ? "" : after) : after.slice(0, cut).trim();
-  const rest = colonFirst ? after : cut < 0 ? "" : after.slice(cut + 1).trim();
-  if (namesAnotherOption(at === 0 ? after : label, choices, at)) return null;
-  return { choice: choices[at], rest };
-}
-
-// Whether these words hold a word that starts another option's English label
-// ("request" for Request changes) and none that starts this option's.
-function namesAnotherOption(words: string, choices: readonly string[], at: number): boolean {
-  const first = (choice: string): string => /^[a-z']+/i.exec(choice.trim())?.[0].toLowerCase() ?? "";
-  const lower = words.toLowerCase();
-  const has = (word: string): boolean => word !== "" && new RegExp(`(?:^|[^a-z])${word}`).test(lower);
-  const own = first(choices[at]);
-  return !has(own) && choices.some((choice, index) => index !== at && first(choice) !== own && has(first(choice)));
+  return /^[:：]$/.test(numbered[2]) ? { choice: choices[at], rest: after } : null;
 }
 // --- The questions the engine asks -------------------------------------------
 

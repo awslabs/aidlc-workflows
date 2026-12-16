@@ -828,7 +828,7 @@ describe("the engine asks for Plan Approval", () => {
   // the number or the label as shown; the number names the choice the engine
   // offered there, and the English label still does.
   test.each([
-    ["1", "1"], ["1. Aprovar o plano", "1. Aprovar o plano"], ["1。計画を承認", "1。計画を承認"], ["Approve Plan", "Approve Plan"],
+    ["1", "1"], ["1. Aprovar o plano", "1"], ["1。計画を承認", "1。"], ["Approve Plan", "Approve Plan"],
     ["1. Approve Plan", "1. Approve Plan"],
   ])("a reply of %s approves the plan", (words, details) => {
     const proj = project();
@@ -846,13 +846,15 @@ describe("the engine asks for Plan Approval", () => {
     const proj = project();
     askFor(proj);
     reply(proj, "2. Solicitar alterações: renomear slugify para toSlug");
-    const recorded = answer(proj, "2. Solicitar alterações: renomear slugify para toSlug");
+    const recorded = answer(proj, "2: renomear slugify para toSlug");
     expect(recorded.code, recorded.message).toBe(0);
     expect(recorded.message).toContain('Recorded "Request Changes"');
     expect(next(proj).plan_approval).toEqual({ status: "revise", feedback: "renomear slugify para toSlug" });
   });
 
-  test.each(["4", "2. Approve Plan", "Aprovar o plano"])("--details %s records nothing: the agent reads it or asks them", (details) => {
+  // Words after the number other than its English label are not read: "1. Solicitar
+  // alterações" (Request Changes) must never record Approve Plan.
+  test.each(["4", "2. Approve Plan", "Aprovar o plano", "1. Solicitar alterações", "1. Aprovar o plano", "option 1"])("--details %s records nothing: the agent reads it or asks them", (details) => {
     const proj = project();
     askFor(proj);
     reply(proj, "sim");
