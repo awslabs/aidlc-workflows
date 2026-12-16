@@ -717,5 +717,7 @@ describe("t341 orchestrate wait: Claude Code's bindings wait in the same turn fo
     expect(binding).toContain("on a step that names no stage, use the slug of the workflow's Current Stage");
     expect(binding).toContain("keep running it in the same turn while it answers `waiting`, rather than ending the turn for Claude Code's notices, unless a notice says that builder finished or stopped");
     expect(binding).toContain("A builder you continued by sending it a message, as a retry after a failed `check` may be, keeps its earlier finish on record");
+    expect(binding).toContain("When the person writes while a builder of the batch is still unchecked, stop waiting, re-run `next` first and follow the step it prints together with what they asked");
+    expect(binding).toContain("a builder already started keeps its unit: wait on it again while it runs, or go on to its `check` once it finished, rather than starting another.");
   });
 });
