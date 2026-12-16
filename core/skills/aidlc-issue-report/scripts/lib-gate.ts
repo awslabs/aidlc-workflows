@@ -470,7 +470,9 @@ function credentialSpans(masked: string): [number, number][] {
     if (secretName(m[1].split(".").at(-1) ?? "") && !isMask(value(m[2]))) span(m);
   }
   // Commands that take a user and a password: `curl -u admin:secret`, `mysql -u admin -pSecret`, `docker login -u bob
-  // -p secret`, `sshpass -p secret`, `redis-cli -a secret`. A port (`ssh -p 22`) is a number.
+  // -p secret`, `sshpass -p secret`, `redis-cli -a secret`. On such a line a number after -p is a credential too
+  // (`mysql -p12345`): the cover holds no command line of its own, so a port written there (`psql -p 5432`) is
+  // refused as well rather than guessed at.
   for (const m of masked.matchAll(/(?<![\w-])(?:-u|--user)\s*[^\s:]+:([^\s"'`]+)/g)) if (!isMask(value(m[1]))) span(m);
   let offset = 0;
   for (const line of masked.split(/(?=\n)/)) {
@@ -478,7 +480,7 @@ function credentialSpans(masked: string): [number, number][] {
     const pass = userGiven ? [...line.matchAll(/(?<![\w-])-p(?:\s+["'`]?([^\s"'`]+)|([^\s"'`]+))/g)] : [];
     for (const m of pass) {
       const v = value(m[1] ?? m[2] ?? "");
-      if (v && !isMask(v) && !/^\d{1,5}$/.test(v) && !v.startsWith("-")) out.push([offset + (m.index ?? 0), offset + (m.index ?? 0) + m[0].length]);
+      if (v && !isMask(v) && !v.startsWith("-")) out.push([offset + (m.index ?? 0), offset + (m.index ?? 0) + m[0].length]);
     }
     for (const m of line.matchAll(/\bredis-cli\b[^\n]*?(?<![\w-])-a\s+["'`]?([^\s"'`]+)/g)) if (!isMask(value(m[1]))) out.push([offset + (m.index ?? 0), offset + (m.index ?? 0) + m[0].length]);
     offset += line.length;
