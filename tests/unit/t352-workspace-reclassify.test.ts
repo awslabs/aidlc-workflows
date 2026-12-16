@@ -1685,6 +1685,24 @@ describe("t352 the lines the person must hear ride the next step the agent speak
     expect(heard(nextIn(proj, ["--resume"]))).not.toContain("Picking up where we left off");
   });
 
+  // The work picks up at a stage that does not apply, and the agent reports it
+  // skipped in the same turn. Where the work picked up is about that stage, so
+  // the skip's report does not give that line back to the next stage's step.
+  test("picked up at a stage that does not apply, then skipped: the next stage does not say where the work picked up", () => {
+    const proj = project();
+    expect(run(UTIL, proj, ["intent-create", "--scope", "classic", "--arguments", "show the asset description on hover"], chat).status).toBe(0);
+    const ahead = spawnTool(ORCH, proj, ["next", "--resume"], { ...chat, [HOOK_PRE_DISPATCH_ENV]: "1" });
+    expect(ahead.status, said(ahead)).toBe(0);
+    const first = nextIn(proj);
+    const stage = String(first.stage);
+    expect(heard(first)).toStartWith("Picking up where we left off, at ");
+    const skip = run(ORCH, proj, ["report", "--stage", stage, "--result", "skipped", "--reason", "it does not apply to this work"], chat);
+    expect(skip.status, said(skip)).toBe(0);
+    const go = nextIn(proj);
+    expect(go.stage).not.toBe(stage);
+    expect(heard(go)).not.toContain("Picking up where we left off");
+  });
+
   test("a newer prompt from the person drops a line still waiting", () => {
     const proj = project();
     expect(run(UTIL, proj, ["intent-create", "--scope", "classic", "--arguments", "show the asset description on hover"], chat).status).toBe(0);

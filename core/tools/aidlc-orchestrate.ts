@@ -27427,11 +27427,12 @@ function workflowContinues(pd: string): { workflow_continues?: true } {
 
 // A skip reported before the person wrote again: the lines the step the agent
 // left had carried wait again for the next step it speaks from
-// (bringBackHandedPersonLines). Reverse Engineering's redo line is about the
-// stage they skipped, so it goes.
+// (bringBackHandedPersonLines). Reverse Engineering's redo line and the line
+// saying where the work picked up are about the stage they skipped, so they go.
 function linesOfTheLeftStepWait(projectDir: string): void {
   if (!engineSessionId) return;
-  bringBackHandedPersonLines(projectDir, engineSessionId, (line) => line.startsWith(REVERSE_ENGINEERING_REDO_LEAD));
+  bringBackHandedPersonLines(projectDir, engineSessionId, (line) =>
+    line.startsWith(REVERSE_ENGINEERING_REDO_LEAD) || line.startsWith(PICK_UP_LEAD));
 }
 
 // The `report` handler. Reads the acted stage + scope from state, decides the

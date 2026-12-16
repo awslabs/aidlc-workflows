@@ -540,8 +540,9 @@ writes again (the stage is reported skipped, as when they said "skip it" with
 their yes), they wait again for the next step the agent speaks from, so a project
 type and its undo said with Reverse Engineering's step are said with the stage
 after it instead. Reverse Engineering's own redo line ("Once you approve the code's
-documentation, we're back at ...") is about the stage they skipped and does not
-come back. The next stage or question step clears them. A line from a checkpoint the agent approves itself under Continue
+documentation, we're back at ...") and the line saying where the work picked up
+("Picking up where we left off, at ...") are about the stage they skipped and do
+not come back. The next stage or question step clears them. A line from a checkpoint the agent approves itself under Continue
 automatically (a landing's files settled by hand, with the landing commit and
 its `git show` and `git revert`; the batch approval's and Code Generation
 gate's change lines) is kept for the reply instead: it rides every step the
