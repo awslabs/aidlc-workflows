@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, posix, relative, resolve } from "node:path";
-import { intentRepos } from "./aidlc-lib.js";
+import { intentRepos, type RecordedSourceCheckout, readRecordedSourceCheckouts } from "./aidlc-lib.js";
 import type { ReviewFinding } from "./aidlc-review-records.ts";
 import { inertPath } from "./aidlc-runtime-paths.ts";
 import { repoDir } from "./aidlc-workspace-manifest.ts";
@@ -81,6 +81,19 @@ function namesRecordDocument(projectDir: string, finding: Pick<ReviewFinding, "a
     }));
 }
 
+function walkListingSpellings(projectDir: string, checkouts: readonly RecordedSourceCheckout[], path: string): string[] {
+  const [head, ...rest] = path.split("/");
+  const checkout = checkouts.find((each) => `${each.label}@checkout` === head);
+  const inCheckout = checkout === undefined || rest.length === 0
+    ? []
+    : [resolve(projectDir, checkout.path, ...rest), resolve(checkout.real, ...rest)];
+  return [
+    path,
+    ...(/@target(?=\/|$)/.test(path) ? [path.replace(/@target(?=\/|$)/g, "")] : []),
+    ...inCheckout.flatMap((at) => [at, relative(projectDir, at)]),
+  ];
+}
+
 export function findingChangedAfterReview(
   projectDir: string,
   finding: Pick<ReviewFinding, "artifact" | "location">,
@@ -90,7 +103,9 @@ export function findingChangedAfterReview(
   if (namesRecordDocument(projectDir, finding)) return true;
   // Changed lists repo code as `<repo name>/<path>`, whatever folder holds the repo.
   const repos = intentRepos(projectDir).map((repo) => ({ repo, dir: repoDir(projectDir, repo) }));
-  const changed = changes.flatMap(({ changed }) => (changed ?? []).flatMap((path) => {
+  const checkouts = readRecordedSourceCheckouts(projectDir);
+  const changed = changes.flatMap(({ changed }) => (changed ?? []).flatMap((path) =>
+    walkListingSpellings(projectDir, checkouts, path)).flatMap((path) => {
     const [head, ...rest] = path.split("/");
     const repo = repos.find((place) => place.repo === head);
     if (repo === undefined || rest.length === 0) return [pathSegments(path)];

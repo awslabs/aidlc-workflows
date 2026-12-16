@@ -1718,6 +1718,35 @@ describe("t304 executable review brief scenarios", () => {
     expect(at(`${join(proj, "app", "src", "base.ts")}:3`)).toBe(false);
   });
 
+  test.each([
+    ["a link to outside the project", "app", "app/src/part.ts:1", "app@target"],
+    ["a recorded checkout", ".claude/worktrees/feat", ".claude/worktrees/feat/src/part.ts:1", "feat@checkout"],
+    ["a recorded checkout outside the project", "../<project>-feat", "../<project>-feat/src/part.ts:1", "feat@checkout"],
+    ["a recorded checkout named by its real path", ".claude/worktrees/feat", "", "feat@checkout"],
+  ] as const)("a finding on a file in %s is reached by a change the source walk names there", (_, kept, named, listed) => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    const [folder, location] = [kept, named].map((path) => path.replace("<project>", basename(proj)));
+    seedStateFile(proj, "state-mid-inception.md");
+    const real = join(proj, folder);
+    tempDirs.push(real);
+    mkdirSync(join(real, "src"), { recursive: true });
+    writeFileSync(join(real, "src", "part.ts"), "export const part = 1;\n", "utf-8");
+    writeFileSync(join(real, "src", "base.ts"), "export const base = 1;\n", "utf-8");
+    mkdirSync(join(seededRecordDir(proj), ".aidlc-engine"), { recursive: true });
+    writeFileSync(
+      join(seededRecordDir(proj), ".aidlc-engine", "source-checkouts.json"),
+      JSON.stringify({ version: 1, checkouts: [{ label: "feat", path: folder, real }] }),
+      "utf-8",
+    );
+    const where = location === "" ? `${join(real, "src", "part.ts")}:1` : location;
+    const [part, base] = [`${listed}/src/part.ts`, `${listed}/src/base.ts`];
+    const at = (path: string) =>
+      findingChangedAfterReview(proj, { artifact: "aidlc/requirements.md", location: where }, [{ changed: [path] }]);
+    expect(at(part)).toBe(true);
+    expect(at(base)).toBe(false);
+  });
+
   test("a finding on a backticked path with a space is reached by a change to that file", () => {
     const proj = createTestProject();
     tempDirs.push(proj);
