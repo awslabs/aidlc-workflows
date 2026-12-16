@@ -1560,8 +1560,8 @@ Ritual handles this, not a separate guardrail-emission flow.
 When `directive.protocol_modules` lists `learnings`, the step sits between the completion message and the approval gate, and asks the person something only when they corrected the agent in that stage (asked for changes at its gate, or corrected it in their own words) in a way that would hold next time; with no correction it asks nothing and the gate follows the completion message. Bootstrap stages keep only a diary; isolated `single: true` runs keep no diary or step; per-unit `gate: false` iterations defer the step to the final stage gate, except team-owned unit-major gates run it at each emitted Unit gate. After a Request Changes, the change asked for is asked about before the revised gate. With the module absent, keep no diary, ask no learning question, and go directly to the approval gate. The enabled step is:
 
 1. **Diary**: the agent maintains a per-stage `memory.md` (Interpretations /
-   Deviations / Tradeoffs / Open questions) as it works. A Unit's turn tags its
-   entries `[unit <name>]` after the timestamp. The diary is the stage's
+   Deviations / Tradeoffs / Open questions) as it works; a stage that runs once
+   per Unit keeps one per Unit, at `<record>/construction/<unit>/<stage>/memory.md`. The diary is the stage's
    record; nothing in it is offered to the person.
 2. **Surface**: `aidlc-learnings.ts surface --slug <slug> --correction
    '<their change>'` (or `--correction-file`) prints, for each correction the agent read in the

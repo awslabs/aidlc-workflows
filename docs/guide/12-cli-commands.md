@@ -4121,7 +4121,7 @@ The `summary` counts the stages and approval gates the plan runs; its `shown` co
 
 ### `aidlc-sensor` — inspect and fire Sensors
 
-Sensors are deterministic checks that run after every `Write` or `Edit` to a stage output (see [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) and reference [Sensor System](../reference/07-sensor-system.md)). The PostToolUse hook fires them for you; this tool lets you list, describe, and manually fire one.
+Sensors are deterministic checks that run after a matching `Write` or `Edit` to a stage output, or at the stage's approval gate (see [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) and reference [Sensor System](../reference/07-sensor-system.md)). The PostToolUse hook and the approval gate fire them for you; this tool lets you list, describe, and manually fire one.
 
 With the Sensors ceremony `off`, automatic hook dispatch and blocking-sensor
 gate checks are skipped. The hook stays installed, and an explicit `fire`

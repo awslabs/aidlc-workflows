@@ -171,8 +171,9 @@ change the exit code. See
 ## Operating the learning loop
 
 The other way a rule gets authored is that you never open a file — you correct an
-agent during a workflow, confirm the correction at a gate, and the framework
-writes it for you. That is the learning loop. Most stage runs add nothing, which
+agent during a workflow, it asks once before the stage's approval whether to
+keep a correction that would hold next time, and the framework writes what you
+keep. That is the learning loop. Most stage runs add nothing, which
 is healthy; the loop comes in only when the person corrected the agent in a stage,
 or asked it to keep something for next time.
 
@@ -182,7 +183,7 @@ harness-engineer view is what the loop produces and where it lands:
 
 1. **The diary records during the stage.** The conductor (the live `/aidlc`
    session running the active stage) keeps an observation
-   log at `<record>/<phase>/<stage>/memory.md` (under the intent's record dir, `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`), with entries under four
+   log at `<record>/<phase>/<stage>/memory.md` (under the intent's record dir, `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`; a stage that runs once per Unit keeps one per Unit, at `<record>/construction/<unit>/<stage>/memory.md`), with entries under four
    headings — Interpretations, Deviations, Tradeoffs, Open questions. It is
    auto-created and maintained for you; never hand-edit it. It is the stage's
    record of the agent's reasoning, and nothing in it is offered to the person.
@@ -222,8 +223,8 @@ The resolver sorts the files on the clean integer chain org → team → project
 ### When the learning is a check, not a rule (`SENSOR_PROPOSED`)
 
 Sometimes the thing worth keeping is a *recurring manual check* — you keep eyeing
-a stage's output for the same gap. When you confirm that kind of learning at the
-gate, the framework treats it as a sensor binding rather than a rule. It does a
+a stage's output for the same gap. When you keep that kind of learning, the
+framework treats it as a sensor binding rather than a rule. It does a
 two-write install atomically: it scaffolds a sensor manifest under
 `.claude/sensors/` and appends the new sensor's id to the originating stage's
 `sensors:` import list, leaving a `SENSOR_PROPOSED` audit row. That is the one
