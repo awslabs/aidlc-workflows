@@ -98,7 +98,6 @@ import {
   clearSessionRebindOffer,
   completeSubagentInflight,
 } from "../tools/aidlc-lib.ts";
-import { separateParentProject, separateParentProjectLine } from "../tools/aidlc-separate-project.ts";
 import { withWorkPinned } from "../tools/aidlc-locks.ts";
 import { leadsPlanNotHere } from "../tools/aidlc-unit-holders.ts";
 import { writeCurrentTranscriptPath } from "../tools/aidlc-usage.ts";
@@ -683,14 +682,6 @@ if (sessionId && !rebindCheckOnly) {
     }
   } catch {
     // Tried again at the next chat's start.
-  }
-  // A folder not set up below a separate AI-DLC project: said at the chat's
-  // start, so the agent does not take that project's work for this folder's (#4410).
-  const separateParent = separateParentProject(projectDir);
-  if (separateParent) {
-    asks.push(`TELL ONCE: in your first reply, tell the person this, in their language: ${
-      JSON.stringify(separateParentProjectLine(separateParent, aidlcInvocation()))
-    }`);
   }
   trackedSteeringAsk = asks.filter(Boolean).join("\n");
 }

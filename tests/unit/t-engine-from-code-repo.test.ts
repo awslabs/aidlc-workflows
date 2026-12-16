@@ -13,14 +13,15 @@
 // holding AI-DLC's own machine folders keep the folder they had.
 //
 // Doctor keeps the folder it ran in, and says when a repo below another
-// AI-DLC project is not part of it (#4410: doctor in a repo cloned under an
+// AI-DLC project is not listed by it (#4410: doctor in a repo cloned under an
 // earlier project's folder listed that folder's problems, and the agent went
-// to work in the earlier project): a repo the project names in repos.json or
-// in an intent's repos, a plain folder of the project and a repo set up with
-// AI-DLC of its own say nothing of it.
+// to work in the earlier project). The repo may be one of the project's repos
+// not named yet, so the line offers both ways. A project with no intents yet,
+// a repo the project names in repos.json or in an intent's repos, a plain
+// folder of the project and a repo set up with AI-DLC of its own say nothing.
 import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { enclosingProjectDir, isAidlcProjectFolder } from "../../core/tools/aidlc-runtime-paths.ts";
@@ -233,9 +234,11 @@ describe("t-engine-from-code-repo: enclosingProjectDir", () => {
   );
 });
 
-// The line doctor prints for a folder below `hub`, a separate project with one intent.
+// The line doctor prints for a folder below `hub`, a project with one intent.
 const separateLine = (hub: string) =>
-  `${resolve(hub)} is a separate AI-DLC project with 1 intent; this folder is not set up.`;
+  `This folder is not set up for AI-DLC. The AI-DLC project at ${resolve(hub)} (1 intent) is above it ` +
+  "and does not list this repo.";
+const NOT_LISTED = "and does not list this repo.";
 
 function doctor(cwd: string, args: string[] = []) {
   const r = spawnSync(process.execPath, [DISPATCHER, "doctor", ...args], {
@@ -252,13 +255,14 @@ function intentNames(hub: string, repos: string[]): void {
 }
 
 describe("t-engine-from-code-repo: a separate project above (#4410)", () => {
-  test("doctor in a repo below another project says that project is separate, in text and in --json", () => {
+  test("doctor in a repo below another project that does not list it says so, in text and in --json", () => {
     const hub = workspace();
     const svc = codeRepo(join(hub, "svc"));
     expect(separateParentProject(svc)).toEqual({ dir: resolve(hub), intents: 1 });
     const out = doctor(svc);
     expect(out).toContain(separateLine(hub));
-    expect(out).toContain("config` here, or work from the project you mean.");
+    expect(out).toContain(`If this repo is part of that project, work from ${resolve(hub)}; `);
+    expect(out).toContain("if it is a project of its own, run `");
     const json = JSON.parse(doctor(svc, ["--json"]).trim().split("\n")[0]) as { data: { notes?: string[] } };
     expect(json.data.notes?.some((note) => note.startsWith(separateLine(hub)))).toBe(true);
     // A folder deeper in that repo is no part of the project either.
@@ -276,7 +280,7 @@ describe("t-engine-from-code-repo: a separate project above (#4410)", () => {
     cpSync(CLAUDE_TREE, join(own, ".claude"), { recursive: true });
     for (const dir of [hub, docs, own]) {
       expect(separateParentProject(dir)).toBeNull();
-      expect(doctor(dir)).not.toContain("is a separate AI-DLC project");
+      expect(doctor(dir)).not.toContain(NOT_LISTED);
     }
   });
 
@@ -294,7 +298,7 @@ describe("t-engine-from-code-repo: a separate project above (#4410)", () => {
     // A submodule-like repo inside a named repo belongs to it.
     expect(separateParentProject(codeRepo(join(listed, "vendor", "lib")))).toBeNull();
     expect(separateParentProject(other)).toEqual({ dir: resolve(hub), intents: 1 });
-    expect(doctor(worked)).not.toContain("is a separate AI-DLC project");
+    expect(doctor(worked)).not.toContain(NOT_LISTED);
   });
 
   test("a checkout whose git folder is in the project, a Unit's folder, or records it cannot read name none", () => {
@@ -326,10 +330,26 @@ describe("t-engine-from-code-repo: a separate project above (#4410)", () => {
     expect(separateParentProject(svc)).toBeNull();
   });
 
-  test("the line counts the intents and gives the command", () => {
+  test("a workspace with no intents yet names none of its repos, so doctor there says nothing of it", () => {
+    const hub = workspace();
+    const svc = codeRepo(join(hub, "svc"));
+    expect(separateParentProject(svc)).not.toBeNull();
+    // A fresh workspace: an empty registry and no record folder.
+    const intents = join(hub, "aidlc", "spaces", "default", "intents");
+    rmSync(intents, { recursive: true, force: true });
+    mkdirSync(intents, { recursive: true });
+    writeFileSync(join(intents, "intents.json"), "[]\n");
+    expect(isAidlcProjectFolder(hub)).toBe(true);
+    expect(separateParentProject(svc)).toBeNull();
+    expect(doctor(svc)).not.toContain(NOT_LISTED);
+  });
+
+  test("the line counts the intents and offers both ways", () => {
+    const folder = resolve("/w/projects");
     expect(separateParentProjectLine({ dir: "/w/projects", intents: 2 }, "aidlc")).toBe(
-      `${resolve("/w/projects")} is a separate AI-DLC project with 2 intents; this folder is not set up. ` +
-        "Run `aidlc config` here, or work from the project you mean.",
+      `This folder is not set up for AI-DLC. The AI-DLC project at ${folder} (2 intents) is above it ` +
+        `and does not list this repo. If this repo is part of that project, work from ${folder}; ` +
+        "if it is a project of its own, run `aidlc config` here.",
     );
   });
 

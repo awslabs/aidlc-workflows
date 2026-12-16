@@ -439,8 +439,8 @@ function withWorkflowFindings(report: DoctorReport, analysis: DoctorAnalysis): D
 }
 
 // The lines above the checks: the folder doctor reports when it is not the one
-// it ran from, and a separate AI-DLC project above a folder not set up, so its
-// state is never read as this folder's (#4410).
+// it ran from, and an AI-DLC project above a folder not set up that does not
+// list its repo, so that project's state is never read as this folder's (#4410).
 function doctorNotes(projectDir: string): string[] {
   const parent = separateParentProject(projectDir);
   return [
