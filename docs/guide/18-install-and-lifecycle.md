@@ -1824,7 +1824,9 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 For native commands, `--offline`, `AIDLC_OFFLINE=1`, or global `offline=true`
 prevents release sockets. A network operation without `--from` then fails
-before mutation. Config, doctor, version, and uninstall are local regardless.
+before mutation. Version and uninstall are local regardless. On Kiro, config
+and doctor can still ask Kiro CLI about your account's models and effort
+levels; these switches do not stop that.
 
 ## Mirrors, Proxies, CAs, and Update Settings
 
