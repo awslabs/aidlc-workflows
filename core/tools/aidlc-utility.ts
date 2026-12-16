@@ -591,6 +591,7 @@ import {
   replaceWithStaged,
   sameDirectory,
   splitKiroCommandArgs,
+  asksForHelp,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
 import {
@@ -1120,6 +1121,71 @@ export function renderHelpText(): string {
 
 function handleHelp(): void {
   process.stdout.write(`${renderHelpText()}\n`);
+}
+
+// The flags of each verb that answers `<verb> --help`, phrased as the command
+// the agent runs. The handlers' own refusals print the same line, so a verb's
+// flags are written once.
+const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: string }> = {
+  detect: {
+    route: "workspace detect",
+    flags: "[--json]",
+    about: "Prints the project type, languages, frameworks, build system, and where scope data is read. Read-only.",
+  },
+  reclassify: {
+    route: "workspace reclassify",
+    flags: "--project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]",
+    about: "Records the project type the person said. Required: --project-type.",
+  },
+  "codekb-path": {
+    route: "workspace codekb",
+    flags: "[--repo <name>] [--json]",
+    about: "Prints the repo's codekb folder; with --json also the record, intent, staging folder, and staged files. Read-only.",
+  },
+  "codekb-scope-diff": {
+    route: "workspace codekb-scope-diff",
+    flags: "[--repo <name>] [--json] [--mint --paths <path,...> | --check <file> | --compare <file>]",
+    about: "With no mode, compares the stored codekb scan with the source now. --mint prints a fingerprint for the paths; " +
+      "--check checks a timestamp file written for publication; --compare compares a scope draft with the stored scan, then removes the draft.",
+  },
+  "codekb-snapshot": {
+    route: "workspace codekb-snapshot",
+    flags: "--paths <path,...> [--repo <name>] [--json]",
+    about: "Takes the store generation and source fingerprint a scan is built from, right before scanning. Required: --paths.",
+  },
+  "codekb-publish": {
+    route: "workspace codekb-publish",
+    flags: "--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir> [--repo <name>] [--json]",
+    about: "Publishes the staged scan into the codekb store. Required: --expect-store and --expect-source from codekb-snapshot, " +
+      "--staged containing the candidate files, and --paths covering every analyzed path.",
+  },
+  "project-description": {
+    route: "workspace project-description",
+    flags: "",
+    about: "Prints the project description the work was started with, as JSON. Read-only.",
+  },
+  "document-input": {
+    route: "workspace document-input",
+    flags: "[--onboard] [--include-ignored]",
+    about: "Reads the one file named in the record's document input request. --onboard copies a PDF or Word file into the knowledge base.",
+  },
+  recompose: {
+    route: "recompose",
+    flags: "[--skip <slug,...>] [--add <slug,...>] " +
+      "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
+      "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Changes which stages run, and the settings approved with them. Pass at least one --skip or --add. Repeat either flag to list more stages.",
+  },
+  "scope-save": {
+    route: "scope save",
+    flags: "--name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Saves the work's plan as a named scope. Required: --name.",
+  },
+};
+
+function utilityVerbUsage(verb: keyof typeof UTILITY_VERB_USAGE): string {
+  const { route, flags, about } = UTILITY_VERB_USAGE[verb];
+  return `Usage: ${aidlcDispatcherInvocation(route)}${flags === "" ? "" : ` ${flags}`}\n  ${about}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -14194,8 +14260,7 @@ function projectTypeWords(type: string): string {
 // project, skips a Reverse Engineering that has not finished. One locked
 // write, audited first. Moving the workflow back to run it is `next`'s job.
 function handleReclassify(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("reclassify")}`);
   const allowed = new Set([
     "project-type", "intent", "space", "message", "person-words", "person-words-file", "then-rerun", "project-dir",
   ]);
@@ -15133,11 +15198,7 @@ function finishedWorkRecomposeRefusal(content: string, added: string[]): string 
 }
 
 function handleRecompose(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never => die(
-    `${message}\nUsage: recompose [--skip <slug,...>] [--add <slug,...>] ` +
-    "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
-    "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>] - repeat --skip/--add to list more stages.",
-  );
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("recompose")}`);
   const flips = { skip: new Set<string>(), add: new Set<string>() };
   // Settings approved together with the stage changes land in the same state
   // write, so one approval never leaves the plan half-applied.
@@ -15464,8 +15525,7 @@ function scopeNameTaken(name: string): boolean {
 }
 
 function handleScopeSave(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: scope-save --name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("scope-save")}`);
   const allowed = new Set(["name", "keywords", "intent", "space", "project-dir"]);
   for (const arg of rawArgs) {
     if (!arg.startsWith("--")) continue;
@@ -16339,6 +16399,17 @@ function handleResolveEnvScope(): void {
 export async function main(argv: string[]): Promise<void> {
   const rawArgs = argv;
   errorArgs = [...rawArgs];
+  // Help is answered before any flag is read or any turn settled: it changes
+  // nothing. Only the token right after the verb counts, so a flag value that
+  // reads like help is still the value.
+  if (asksForHelp(rawArgs)) {
+    handleHelp();
+    return;
+  }
+  if (rawArgs[0] !== undefined && Object.hasOwn(UTILITY_VERB_USAGE, rawArgs[0]) && asksForHelp(rawArgs.slice(1))) {
+    process.stdout.write(`${utilityVerbUsage(rawArgs[0])}\n`);
+    return;
+  }
   const { positional, flags, bareFlags, blankFlags } = parseArgs(rawArgs);
   const subcommand = positional[0];
   const isIntentCreate =

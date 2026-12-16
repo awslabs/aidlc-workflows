@@ -250,7 +250,7 @@ describe("t194 recompose - rejections", () => {
     ]) {
       const rejected = run(proj, "aidlc.ts", ["engine", "recompose", ...args]);
       expect(rejected.status, JSON.stringify(args)).not.toBe(0);
-      expect(rejected.out).toContain("Usage: recompose");
+      expect(rejected.out).toContain("engine recompose [--skip");
       expect(rejected.out).not.toContain('Cannot recompose \\"true\\"');
       expect(readState(proj)).toBe(before);
     }

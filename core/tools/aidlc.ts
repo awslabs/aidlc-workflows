@@ -1115,6 +1115,7 @@ export const ROUTES: readonly Route[] = [
       "project-description": "project-description",
       "document-input": "document-input",
     },
+    verbHelp: true,
   },
   {
     id: "review-brief",
