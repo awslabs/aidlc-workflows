@@ -2933,7 +2933,9 @@ Autonomy controls ordinary completion approvals. Every Unit still needs Plan
 Approval while plan approval is on (with it off, each Unit's plan is built after
 one line and recorded as skipped), and verification command selection and skeleton checkpoint approval
 always need the human. Pre-generation summary confirmation needs the human only when
-`directive.ceremony.summary_confirmation === "on"`. Failures halt. Existing
+`directive.ceremony.summary_confirmation === "on"`. The failures Construction
+stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure))
+halt. Existing
 workflows without `Construction Checkpoints` retain their legacy first-stage
 and late stage approvals; team-owned Unit gates retain their own policy.
 

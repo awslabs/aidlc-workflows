@@ -951,8 +951,8 @@ claimed-checkout write bound still apply. The engine treats such a conversation 
 having no active intent (`next` asks which intent to work on; `continue`, `report`
 and `park` refuse with a step for the agent: list the work, select the one the request is for, run the
 same command again). A chat that SessionStart (or its first command) put on the
-work the cursor named is `cursor-followed` on the hosts whose agent commands name
-their chat (Claude Code, Codex, Kiro CLI (V2), opencode: `CHAT_NAMING_HOSTS`, by harness id): it takes
+work the cursor named is `cursor-followed` on the harnesses in `CHAT_NAMING_HOSTS`
+(Claude Code, Codex, Kiro CLI (V2), opencode, by harness id): it takes
 part in that work as any chat there does, but the gates stand aside for it
 (`hookOutsideGate`, `chatAwaitsFirstStep`) until its first AI-DLC step there
 (`next`, `continue`, `report` or `park` other than a read-only probe, what it
@@ -960,9 +960,10 @@ records through `aidlc-log.ts` other than reading answers, a Unit checkpoint
 decision, or a setting it changes), which rewrites the source as
 `cursor` (`chatTookStep`); a worktree of this checkout or a Unit claimed here holds
 it from the start. Its developer dispatch meets the plan as any chat on the work
-does. On Cursor, Copilot and Kiro (Kiro IDE, and Kiro CLI on `kiro-cli --v3`, which runs that tree) a
-command finds its chat only through the process tree, so first contact there
-records `cursor` and the gates hold the chat from the start. When participation
+does. On Cursor, Copilot and Kiro (Kiro IDE, and Kiro CLI on `kiro-cli --v3`, which runs that tree)
+first contact records `cursor`, also when a Kiro command names its chat in
+`KIRO_SESSION_ID`: the set is read by harness id, not by what the command
+names. So the gates hold the chat from the start. When participation
 cannot be decided because a sibling-only
 worktree's delegated metadata is malformed or stale, no workflow is selected: hooks
 write nothing, the reviewer read scope fails open, gates do not stand aside so

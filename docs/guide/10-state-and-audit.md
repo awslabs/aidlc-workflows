@@ -373,7 +373,7 @@ The state file and audit trail serve complementary purposes:
 |---------|-----------|-------------|
 | **Purpose** | Track current position and progress | Record full history of events |
 | **Read by** | Orchestrator (for routing and resume) | Users and auditors (for traceability) |
-| **Update pattern** | Overwritten at each state change | Append-only (never modified) |
+| **Update pattern** | Overwritten at each state change | Append-only: events are added, never edited, though a team Unit's claim can move rows out of its checkout's tracked shard into a local record, leaving in the shard only the rows `unit pin` accepts |
 | **Session resume** | Primary source for determining where to continue | Provides the original project description and decision context |
 | **Git policy** | Commit to version control | Commit (per-clone shards under `audit/`; no merge conflicts) |
 
