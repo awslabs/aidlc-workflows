@@ -10521,15 +10521,15 @@ export function guardRecoveryRecordWorkOpen(marker: ActiveDirectiveMarker | null
   return phase === "pick" || (phase === "answer" && selection?.answered === true);
 }
 
-/** The person picked `op` on the open guard-recovery ask for this stage and Unit. */
+/** The person picked `op` on the open guard-recovery ask (`marker`) for this stage and Unit. */
 export function guardRecoveryAskSelected(
   projectDir: string,
   stateContent: string,
   stage: string,
   unit: string | undefined,
   op: GuardRemedyOp,
+  marker = readActiveDirectiveMarker(projectDir, stateContent),
 ): boolean {
-  const marker = readActiveDirectiveMarker(projectDir, stateContent);
   const selection = guardRecoverySelection(marker);
   return marker?.stage === stage &&
     (marker.unit ?? undefined) === unit &&
@@ -11131,17 +11131,17 @@ export function noteNamedJump(projectDir: string, attemptId: string, args: reado
   });
 }
 
-// The selected restart's own `next --stage` is matched by its claim identity
-// (nextStageClaimSha256), never by shell spelling or jumpRequest.
-// emitJumpDirective emits this exact {kind,message} print before stage-validity
-// decoration. The adapter retains only its byte-exact resultSha256, so enumerate
-// aidlcToolInvocation("jump")'s source/native representations here. Both command
-// representations share one claim identity; either may run through this adapter.
+// Null unless the command is the picked restart's own `next --stage`, matched by
+// its claim identity (nextStageClaimSha256), never by shell spelling; else the
+// hashes of the exact print emitJumpDirective makes for it before stage-validity
+// decoration (none where it does not apply), in each spelling of
+// aidlcToolInvocation("jump"), as the adapter keeps only its byte-exact
+// resultSha256.
 function copilotGuardRestartPrintHashes(
   marker: ActiveDirectiveMarker,
   stateContent: string | null,
   input: CopilotCommandClaim,
-): string[] {
+): string[] | null {
   if (
     stateContent === null ||
     marker.version !== 2 ||
@@ -11153,17 +11153,17 @@ function copilotGuardRestartPrintHashes(
     marker.guard_recovery_response?.status !== "ready" ||
     marker.guard_recovery_response.feedback_sha256 !== undefined ||
     input.commandKind !== "next"
-  ) return [];
+  ) return null;
   const selected = marker.remedies?.filter(
     (remedy) => remedy.op === marker.guard_recovery_response?.selected_op,
   ) ?? [];
-  if (selected.length !== 1 || selected[0].interaction !== "command") return [];
+  if (selected.length !== 1 || selected[0].interaction !== "command") return null;
   const operation = selected[0].operation;
   if (
     operation?.kind !== "restart-stage" ||
     !guardOperationMatchesRemedy(operation, selected[0].op, marker.stage, marker.unit) ||
     input.commandSha256 !== nextStageClaimSha256(operation.stage)
-  ) return [];
+  ) return null;
   try {
     const scope = getField(stateContent, "Scope");
     const mapping = scope ? loadScopeMapping()[scope] : undefined;
@@ -11289,7 +11289,7 @@ export function claimCopilotCommand(
     const recoverySelection =
       installedHarnessNameForTarget(target) === "copilot" &&
       marker.needs_rehydrate === false &&
-      copilotGuardRestartPrintHashes(marker, stateContent, input).length > 0
+      copilotGuardRestartPrintHashes(marker, stateContent, input) !== null
         ? marker.guard_recovery_response?.selection_sha256
         : undefined;
     const attempt: ActiveDirectiveAttempt = {
@@ -11393,7 +11393,7 @@ export function settleCopilotCommand(
       attempt.guard_recovery_selection_sha256 !== undefined &&
       attempt.guard_recovery_selection_sha256 === marker.guard_recovery_response?.selection_sha256 &&
       typeof directive.resultSha256 === "string" &&
-      copilotGuardRestartPrintHashes(marker, stateContent, input).includes(directive.resultSha256)
+      copilotGuardRestartPrintHashes(marker, stateContent, input)?.includes(directive.resultSha256)
     ) {
       const revision = (marker.revision ?? 0) + 1;
       return {

@@ -9,14 +9,18 @@
 // person's own "reopen it" too while the recovery question stood: the Unit could
 // not be restarted from its checkout at all.
 // The picked restart now passes in the scoped spelling, for exactly that stage,
-// its later per-Unit stages, and this checkout's Unit.
+// its later per-Unit stages, and this checkout's Unit. On GitHub Copilot's tree
+// the pick and its own `next --stage` run through Copilot's adapter, as its
+// terminal runs them, and the redo they print passes the same way.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AIDLC_SRC, seededStateFile } from "../harness/fixtures.ts";
+import { copilotAdapter, copilotCommand } from "../harness/code-generation-states.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { AIDLC_SRC, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import {
   ORCH,
   cleanupTempDirs,
@@ -182,5 +186,39 @@ describe("t-team-unit-guard-restart: a Unit's picked restart runs from its check
     askRestart(checkout, "alpha");
     const command = printedReopen(checkout);
     expect(guard(checkout, command).code).toBe(2);
+  });
+
+  // The person's reply, the record of their pick, and the pick's own
+  // `next --stage` go through Copilot's adapter, each as plain words; the redo
+  // it prints runs through the adapter too.
+  test("on GitHub Copilot, through its adapter, the restart picked for the Unit's own step passes as its redo", () => {
+    const checkout = claimedCheckout();
+    cpSync(join(REPO_ROOT, "dist", "copilot", ".aidlc"), join(checkout, ".aidlc"), { recursive: true });
+    askRestart(checkout, "alpha", "code-generation");
+    const env = { ...process.env, AIDLC_SESSION_OVERRIDE: undefined };
+    expect(copilotAdapter(checkout, "record-human-turn", {
+      hook_event_name: "UserPromptSubmit", prompt: "Start the stage over", timestamp: new Date().toISOString(),
+    }).code).toBe(0);
+    const picked = copilotCommand(checkout, withCopyLaunchOptions(
+      "bun .aidlc/tools/aidlc-log.ts answer --stage code-generation --unit alpha --checkpoint guard-recovery --details redo-jump",
+    ), env);
+    expect(picked.code, `${picked.stdout}${picked.stderr}`).toBe(0);
+    const next = copilotCommand(checkout, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation"), env);
+    expect(next.code, `${next.stdout}${next.stderr}`).toBe(0);
+    let message = "";
+    try {
+      message = String((JSON.parse(next.stdout.trim().split("\n").at(-1) ?? "") as { message?: unknown }).message ?? "");
+    } catch {
+      message = "";
+    }
+    const command = /`([^`]* reopen --target code-generation [^`]*)`/.exec(message)?.[1];
+    expect(command, next.stdout).toBeDefined();
+    expect(command).toContain("--stages code-generation --units alpha --via redo --scope ");
+    // The terminal runs it through a shell: only a plain command read from the
+    // engine's message goes there, with nothing a shell reads as more than words.
+    expect(command).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
+    const ran = copilotCommand(checkout, command!, env);
+    expect(ran.refused).toBeNull();
+    expect(ran.code, `${ran.stdout}${ran.stderr}`).toBe(0);
   });
 });
