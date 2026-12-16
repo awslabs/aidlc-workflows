@@ -52,14 +52,16 @@ export function startsWithWords(argv: readonly string[], words: readonly string[
 // line this journey types is (the prompt hook records it). So that call is
 // the one, whatever follows the word. Any other line is read as written: the
 // agent may add a flag of its own that takes no value (`--resume`, as the
-// resume line tells it to); `next` reads the refused value first and takes
-// nothing else from the line, so that call is the same refusal.
+// resume line tells it to), or put the entry word further on, where `next`
+// reads it as a flag it does not take; `next` answers the refused value
+// before either (`routeNext` puts it ahead of a flag it does not take) and
+// takes nothing else from the line, so that call is the same refusal.
 export function isCanonicalDepthRefusalCall(call: NativeToolCall, projectDir: string): boolean {
   const argv = literalEngineCall(call, projectDir);
   if (argv === null || !startsWithWords(argv, CANONICAL_NEXT)) return false;
   const words = argv.slice(CANONICAL_NEXT.length);
   if (words[0] === "--entry") return true;
-  const modifier = words.filter((token) => nextFlagShape(token)?.value !== "none");
+  const modifier = words.filter((token) => token !== "--entry" && nextFlagShape(token)?.value !== "none");
   return JSON.stringify(modifier) === JSON.stringify(["--depth", "extreme"]);
 }
 
