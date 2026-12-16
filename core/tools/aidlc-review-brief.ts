@@ -24,6 +24,7 @@ import {
   ACCEPT_AS_IS_REVISION_CYCLES,
   findStageBySlug,
   getField,
+  isAutonomousConstructionDecision,
   isAutonomousConstructionGate,
   isTeamUnitOwnership,
   isUnreadableFindingsTableFinding,
@@ -67,7 +68,7 @@ import {
   validateUnitName,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
-import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation } from "./aidlc-runtime-paths.ts";
 import { buildWaitsForPush, soloUnitsProgress, unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import {
   checkpointGateStages,
@@ -1184,6 +1185,66 @@ export function readReviewArtifactContexts(
     }
   }
   return contexts;
+}
+
+// The findings that stop a Unit for the person under autonomous Construction
+// (#4072): its final verdict at the stage is NOT-READY, so its review passes
+// are spent, and its latest review leaves a finding above Minor open. org.md
+// keeps failures with the person under "Continue automatically", and this is
+// one. Empty, so the Unit goes on as before, when the walk is not autonomous,
+// the verdict is READY or not in, or only Minor findings are open. A severity
+// word the engine does not know counts as above Minor.
+export function autonomousReviewStop(
+  projectDir: string,
+  stateContent: string | null,
+  stage: ReviewFingerprintStage,
+  unit: string,
+  verdict: "READY" | "NOT-READY" | null | undefined,
+): ReviewFinding[] {
+  if (verdict !== "NOT-READY" || !isAutonomousConstructionDecision(stateContent, stage.phase)) return [];
+  return readReviewArtifactContexts(projectDir, stage, unit)
+    .flatMap((context) => context.findings)
+    .filter((finding) => findingIsOpen(finding) && canonicalSeverity(finding.severity) !== "Minor");
+}
+
+// That stop in words: the findings, and the person's three ways on, each one
+// command run with the message they answered in. `review` is the request for
+// one more pass; `wave` keeps a wave's completion a wave's.
+export function autonomousReviewStopStep(
+  findings: readonly ReviewFinding[],
+  context: { unit: string; stage: string; stageName: string; review: string; wave?: boolean },
+): { line: string; question: string; choices: Array<{ label: string; detail: string; command: string }>; named: string } {
+  const named = findings.map((finding) => `${finding.id} (${canonicalSeverity(finding.severity) || finding.severity})`).join(", ");
+  const listedFindings = findings
+    .map((finding) => `${finding.id} (${canonicalSeverity(finding.severity) || finding.severity}): ${findingGist(finding.finding)}.`)
+    .join(" ");
+  const complete = (choice: string): string =>
+    `${aidlcToolInvocation("state")} unit complete --stage ${context.stage} --unit ${context.unit}` +
+    `${context.wave ? " --wave" : ""} --open-findings ${choice} --message <id>`;
+  return {
+    named,
+    line: `Unit "${context.unit}"'s ${context.stageName} review ended NOT-READY with its review passes used up, and ` +
+      `${findings.length === 1 ? "this finding is" : "these findings are"} still open: ${listedFindings} ` +
+      "Continue automatically does not decide this: it waits for the person.",
+    question: `How do you want to go on with ${context.unit}'s open ${findings.length === 1 ? "finding" : "findings"}?`,
+    choices: [
+      {
+        label: "Accept the risk",
+        detail: "The stage completes as it is, and your acceptance of the risk is recorded with the findings.",
+        command: complete("accept-risk"),
+      },
+      {
+        label: "Carry them forward",
+        detail: "The stage completes, and the findings are recorded as still open, to fix later.",
+        command: complete("carry-forward"),
+      },
+      {
+        label: "One more review pass",
+        detail: "The reviewer checks the work once more before the stage completes.",
+        command: `${context.review} --person-asked --message <id>`,
+      },
+    ],
+  };
 }
 
 function reviewFindingsText(review: string): string | null {
