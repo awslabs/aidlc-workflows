@@ -18354,7 +18354,10 @@ function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefi
   // In the plan's order, as the board lists them.
   const order = kept?.plan.units.map((entry) => entry.name) ?? [];
   const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}.`;
+  // A Unit already done is not rebuilt: said on the line, and the lead decides what comes of it, as after a redo.
+  const done = units.map((unit) => hearing.get(unit)!).filter((view) => view.payload.done === true);
+  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}.` +
+    (done.length > 0 ? notRebuilt(pd, done) : "");
   console.log(JSON.stringify({ changed: true, input, notice: withPlanNotes(line) }));
 }
 

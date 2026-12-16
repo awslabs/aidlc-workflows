@@ -1859,6 +1859,34 @@ describe("a change to a shared input", () => {
     expect(planText(home)).toBe(STORE_CREDIT.trim());
   });
 
+  // The lead's own change reaches a Unit already done and merged: it is not rebuilt, and the lead decides what comes
+  // of it, as for a change the lead approved.
+  test("the lead's own change reaching a Unit already done and merged says it is not rebuilt, and to whom it goes back", () => {
+    const { home, hosts, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    const words = "put refunds by store credit in the requirements and send it to the teams";
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, REQUIREMENTS, words, fileOf(home, STORE_CREDIT));
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toEqual({
+      changed: true,
+      input: REQUIREMENTS,
+      notice: "The requirements are changed here and on the plan, for refunds. refunds is already done, so it is not rebuilt, " +
+        "and AI-DLC sends no notice of the change: alice hears it from you. Say if you want refunds sent back to alice, or built here.",
+    });
+    expect(planText(home)).toBe(STORE_CREDIT.trim());
+    fetchRecords(alice);
+    expect(notices(next(alice))).toContain(
+      "lead changed the requirements in the plan, and refunds is already done. Do you want me to start follow-up work for it?",
+    );
+  });
+
   test("a change the plan and every team already have sends nothing and says so", () => {
     const { home } = refundsTakenInClone();
     receiptHere(home.dir);
