@@ -19742,7 +19742,7 @@ function unitReceiptOnlyStep(
       return text === null ? null : { text, receipt: false };
     }
     const open = autonomousReviewStop(projectDir, stateContent, node, unit, review.unitVerdicts.get(unit));
-    if (open.length > 0) {
+    if (open !== null) {
       const stop = autonomousReviewStopStep(open, {
         unit, stage: node.slug, stageName: node.name,
         review: renderReviewRequestCommand({

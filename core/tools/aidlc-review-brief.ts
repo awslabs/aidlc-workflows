@@ -1191,20 +1191,25 @@ export function readReviewArtifactContexts(
 // (#4072): its final verdict at the stage is NOT-READY, so its review passes
 // are spent, and its latest review leaves a finding above Minor open. org.md
 // keeps failures with the person under "Continue automatically", and this is
-// one. Empty, so the Unit goes on as before, when the walk is not autonomous,
-// the verdict is READY or not in, or only Minor findings are open. A severity
-// word the engine does not know counts as above Minor.
+// one. Null, so the Unit goes on as before, when the walk is not autonomous,
+// the verdict is READY or not in, or the open findings are all Minor. It fails
+// closed: a severity word the engine does not know counts as above Minor, and
+// a NOT-READY whose findings cannot be read as a table, or that lists none
+// open, stops too, with no finding to name (an empty list).
 export function autonomousReviewStop(
   projectDir: string,
   stateContent: string | null,
   stage: ReviewFingerprintStage,
   unit: string,
   verdict: "READY" | "NOT-READY" | null | undefined,
-): ReviewFinding[] {
-  if (verdict !== "NOT-READY" || !isAutonomousConstructionDecision(stateContent, stage.phase)) return [];
-  return readReviewArtifactContexts(projectDir, stage, unit)
-    .flatMap((context) => context.findings)
-    .filter((finding) => findingIsOpen(finding) && canonicalSeverity(finding.severity) !== "Minor");
+): ReviewFinding[] | null {
+  if (verdict !== "NOT-READY" || !isAutonomousConstructionDecision(stateContent, stage.phase)) return null;
+  const contexts = readReviewArtifactContexts(projectDir, stage, unit);
+  const open = contexts.flatMap((context) => context.findings).filter(findingIsOpen);
+  const minor = (finding: ReviewFinding): boolean => canonicalSeverity(finding.severity) === "Minor";
+  const unread = contexts.some((context) => context.findingsText !== undefined);
+  if (!unread && open.length > 0 && open.every(minor)) return null;
+  return open.filter((finding) => !minor(finding));
 }
 
 // That stop in words: the findings, and the person's three ways on, each one
@@ -1214,18 +1219,22 @@ export function autonomousReviewStopStep(
   findings: readonly ReviewFinding[],
   context: { unit: string; stage: string; stageName: string; review: string; wave?: boolean },
 ): { line: string; question: string; choices: Array<{ label: string; detail: string; command: string }>; named: string } {
-  const named = findings.map((finding) => `${finding.id} (${canonicalSeverity(finding.severity) || finding.severity})`).join(", ");
+  const named = findings.length === 0
+    ? "none read"
+    : findings.map((finding) => `${finding.id} (${canonicalSeverity(finding.severity) || finding.severity})`).join(", ");
   const listedFindings = findings
     .map((finding) => `${finding.id} (${canonicalSeverity(finding.severity) || finding.severity}): ${findingGist(finding.finding)}.`)
     .join(" ");
+  const what = findings.length === 0
+    ? "its review lists no finding as a table AI-DLC can read, so what is still open is in the review file."
+    : `${findings.length === 1 ? "this finding is" : "these findings are"} still open: ${listedFindings}`;
   const complete = (choice: string): string =>
     `${aidlcToolInvocation("state")} unit complete --stage ${context.stage} --unit ${context.unit}` +
     `${context.wave ? " --wave" : ""} --open-findings ${choice} --message <id>`;
   return {
     named,
     line: `Unit "${context.unit}"'s ${context.stageName} review ended NOT-READY with its review passes used up, and ` +
-      `${findings.length === 1 ? "this finding is" : "these findings are"} still open: ${listedFindings} ` +
-      "Continue automatically does not decide this: it waits for the person.",
+      `${what} Continue automatically does not decide this: it waits for the person.`,
     question: `How do you want to go on with ${context.unit}'s open ${findings.length === 1 ? "finding" : "findings"}?`,
     choices: [
       {

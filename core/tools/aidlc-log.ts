@@ -4391,7 +4391,7 @@ export function reviewVerdictStep(
   if (unit !== undefined) {
     // A spent NOT-READY that stops for the person under autonomy (#4072) is
     // `next`'s step to say, never the Unit's completion.
-    const stops = verdict === "NOT-READY" && autonomousReviewStop(pd, state, node, unit, verdict).length > 0;
+    const stops = verdict === "NOT-READY" && autonomousReviewStop(pd, state, node, unit, verdict) !== null;
     const complete = stops ? null : openUnitCompletionCommand(pd, flags.stage, unit);
     return reviewVerdictNote({
       kind: "unit",

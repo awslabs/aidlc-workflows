@@ -121,7 +121,6 @@ import {
   firstPlannedStageOfPhase,
   formatReceivedReply,
   freshReviewReceipts,
-  messageSinceReviewRequest,
   renderReviewRequestCommand,
   unchangedChangeRequest,
   REVIEW_KEPT_FIELD,
@@ -3393,9 +3392,11 @@ function handleUnit(args: string[]): void {
 // leaves a finding above Minor open waits for the person
 // (autonomousReviewStop), so the completion, serial or in a wave, is refused
 // until it carries their choice (--open-findings) and the message they made it
-// in (--message), sent after the review's last request. One more review pass
-// is the review's own `--person-asked` request. A choice with no stop standing
-// is refused, so it is never recorded over nothing. Empty with no stop.
+// in (--message): sent after that verdict, so they had the findings in front of
+// them, and not one that already answered another Unit's stop (a wave asks
+// each Unit's on its own). One more review pass is the review's own
+// `--person-asked` request. A choice with no stop standing is refused, so it is
+// never recorded over nothing. Empty with no stop.
 function openFindingsStatus(choice: string): string | undefined {
   return choice === "accept-risk" ? "Accepted risk" : choice === "carry-forward" ? "Carried forward" : undefined;
 }
@@ -3413,8 +3414,8 @@ function autonomousReviewStopFields(
     ? resolveReviewClass(stage.review_class ?? "adversarial", getField(content, "Scope") ?? "", content)
     : "none";
   const receipts = reviewClass === "none" ? null : freshReviewReceipts(pd, content, stage, { reviewClass });
-  const open = receipts === null ? [] : autonomousReviewStop(pd, content, stage, unit, receipts.unitVerdicts.get(unit));
-  if (open.length === 0) {
+  const open = receipts === null ? null : autonomousReviewStop(pd, content, stage, unit, receipts.unitVerdicts.get(unit));
+  if (open === null) {
     if (choice !== undefined) {
       refuse("no open Critical or Major finding waits for the person's choice, so --open-findings has nothing to " +
         "record. Run it again without --open-findings.");
@@ -3435,9 +3436,29 @@ function autonomousReviewStopFields(
   }
   const proof = proveMessage(pd, message, "decision");
   if ("refusal" in proof) error(proof.refusal);
-  if (!messageSinceReviewRequest(pd, stage.slug, stage.reviewer as string, unit, proof.message)) {
-    refuse(`message ${message} was sent before the review was last requested, so it does not answer this stop. ` +
+  let verdictRow: AuditShardEvent | null = null;
+  let turn: AuditShardEvent | null = null;
+  let answered: string | null = null;
+  for (const row of sortAttemptEvents(readAuditShardEvents(pd))) {
+    if (row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message) turn = row;
+    else if (
+      row.event === "REVIEW_COMPLETED" && auditBlockField(row.block, "Stage") === stage.slug &&
+      auditBlockField(row.block, "Reviewer") === stage.reviewer && auditBlockField(row.block, "Unit") === unit
+    ) verdictRow = row;
+    else if (
+      row.event === "UNIT_COMPLETED" && auditBlockField(row.block, "Message") === message &&
+      auditBlockField(row.block, "Open Findings") !== null
+    ) answered = auditBlockField(row.block, "Unit");
+  }
+  const afterVerdict = verdictRow === null ||
+    (turn !== null ? attemptEventDefinitelyBefore(verdictRow, turn) : verdictRow.timestamp < proof.message.at);
+  if (!afterVerdict) {
+    refuse(`message ${message} was sent before the review's last verdict, so it does not answer this stop. ` +
       "Name the message the person answered it in.");
+  }
+  if (answered !== null) {
+    refuse(`message ${message} already answered Unit "${answered}"'s open findings. Put this Unit's findings to ` +
+      "the person, and name the message they answer them in.");
   }
   return { "Open Findings": openFindingsStatus(choice) as string, Findings: stop.named, Message: message };
 }

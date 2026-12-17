@@ -125,48 +125,55 @@ function next(proj: string): Record<string, unknown> {
 
 // unit complete's artifact check is a subject here, so the suite-wide
 // artifact-guard skip is cleared per spawn, as in t260.
-function unitVerb(proj: string, action: string, extra: string[] = []): { rc: number; out: string } {
+function unitVerb(proj: string, action: string, extra: string[] = [], unit = FIRST): { rc: number; out: string } {
   const env = cleanEnv();
   delete env.AIDLC_SKIP_ARTIFACT_GUARD;
   const r = spawnSync(
     BUN,
-    [STATE, "unit", action, "--stage", SLUG, "--unit", FIRST, ...extra, "--project-dir", proj],
+    [STATE, "unit", action, "--stage", SLUG, "--unit", unit, ...extra, "--project-dir", proj],
     { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env },
   );
   return { rc: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
-function writeUnitArtifacts(proj: string): void {
-  const dir = join(seededRecordDir(proj), "construction", FIRST, SLUG);
+function writeUnitArtifacts(proj: string, unit = FIRST): void {
+  const dir = join(seededRecordDir(proj), "construction", unit, SLUG);
   mkdirSync(dir, { recursive: true });
   for (const name of findStageBySlug(SLUG)!.produces ?? []) {
-    writeFileSync(join(dir, artifactFilename(name)), `# ${name}\n${FIRST} design\n`, "utf-8");
+    writeFileSync(join(dir, artifactFilename(name)), `# ${name}\n${unit} design\n`, "utf-8");
   }
 }
 
 // One review pass through the logger: the request, the reviewer's file, the
-// verdict. A NOT-READY pass names one finding at `severity`. `asked` names the
-// message the person asked for a pass past the budget in.
+// verdict. A NOT-READY pass names one finding at `severity`, or writes
+// `findingsBody` as its findings when given. `asked` names the message the
+// person asked for a pass past the budget in; `meanwhile` runs while the
+// reviewer works, between the request and the verdict.
 function reviewPass(
   proj: string,
   iteration: number,
   verdict: "READY" | "NOT-READY",
   severity = "Major",
   asked?: string,
+  options: { findingsBody?: string; meanwhile?: () => void; unit?: string } = {},
 ): Record<string, unknown> {
+  const unit = options.unit ?? FIRST;
   const stage = findStageBySlug(SLUG)!;
   const reviewer = stage.reviewer!;
-  const args = ["review", "--stage", SLUG, "--reviewer", reviewer, "--unit", FIRST, "--iteration", String(iteration)];
+  const args = ["review", "--stage", SLUG, "--reviewer", reviewer, "--unit", unit, "--iteration", String(iteration)];
   const requested = run(LOG, [...args, ...(asked ? ["--person-asked", "--message", asked] : [])], proj);
   expect(requested.rc, requested.out).toBe(0);
   const { reviewFile } = directiveOf(requested.out) as { reviewFile: string };
   mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
-  const findings = verdict === "READY"
+  const findings = options.findingsBody !== undefined
+    ? options.findingsBody
+    : verdict === "READY"
     ? "No blocking findings.\n"
     : "| ID | Severity | Location | Finding | Required action | Status |\n|---|---|---|---|---|---|\n" +
       `| R-0${iteration} | ${severity} | ${artifactFilename(stage.produces![0])} | A rule is missing. | Add it. | New |\n`;
   writeFileSync(join(proj, reviewFile), `**Verdict:** ${verdict}\n**Reviewer:** ${reviewer}\n**Iteration:** ${iteration}\n\n` +
     `### Findings\n\n${findings}`);
+  options.meanwhile?.();
   const recorded = run(LOG, [...args, "--verdict", verdict], proj);
   expect(recorded.rc, recorded.out).toBe(0);
   return directiveOf(recorded.out);
@@ -174,15 +181,15 @@ function reviewPass(
 
 // Both passes NOT-READY at `severity`, the agent repairing a document between
 // them, as the issue's run did. Returns the last verdict's output.
-function spendReviews(proj: string, severity = "Major"): Record<string, unknown> {
-  reviewPass(proj, 1, "NOT-READY", severity);
+function spendReviews(proj: string, severity = "Major", unit = FIRST): Record<string, unknown> {
+  reviewPass(proj, 1, "NOT-READY", severity, undefined, { unit });
   const stage = findStageBySlug(SLUG)!;
   writeFileSync(
-    join(seededRecordDir(proj), "construction", FIRST, SLUG, artifactFilename(stage.produces![0])),
-    `# ${stage.produces![0]}\n${FIRST} design, repaired after pass 1\n`,
+    join(seededRecordDir(proj), "construction", unit, SLUG, artifactFilename(stage.produces![0])),
+    `# ${stage.produces![0]}\n${unit} design, repaired after pass 1\n`,
     "utf-8",
   );
-  return reviewPass(proj, 2, "NOT-READY", severity);
+  return reviewPass(proj, 2, "NOT-READY", severity, undefined, { unit });
 }
 
 // The person types `prompt`; the shipped human-turn hook keeps it. Returns the
@@ -317,20 +324,42 @@ describe("t-autonomous-not-ready-stop: autonomous, last pass NOT-READY with an o
     expect(completedRow()).toBeUndefined();
   });
 
-  test("a message sent before the last review was requested does not answer the stop", () => {
+  test("a message sent before the last verdict, even while the reviewer worked, does not answer the stop", () => {
     project("autonomous");
     expect(next(proj).unit, nexts.join("\n")).toBe(FIRST);
     writeUnitArtifacts(proj);
-    tick();
-    const early = humanTurn(proj, "Accept the risk");
-    tick();
+    let during = "";
     // classic's advisory review has one pass, so this NOT-READY spends it.
-    reviewPass(proj, 1, "NOT-READY");
+    reviewPass(proj, 1, "NOT-READY", "Major", undefined, {
+      meanwhile: () => {
+        tick();
+        during = humanTurn(proj, "Accept the risk");
+        tick();
+      },
+    });
     expectStop(next(proj), "R-01");
-    const refused = unitVerb(proj, "complete", ["--open-findings", "accept-risk", "--message", early]);
+    const refused = unitVerb(proj, "complete", ["--open-findings", "accept-risk", "--message", during]);
     expect(refused.rc, refused.out).not.toBe(0);
-    expect(refused.out).toContain(`message ${early} was sent before the review was last requested`);
+    expect(refused.out).toContain(`message ${during} was sent before the review's last verdict`);
     expect(completedRow()).toBeUndefined();
+  });
+
+  test("a NOT-READY whose findings are not a table, or list none, stops too", () => {
+    for (const body of ["The rules document is missing the main rule; this is a blocking Major problem.\n", "No blocking findings.\n"]) {
+      project("autonomous");
+      expect(next(proj).unit, nexts.join("\n")).toBe(FIRST);
+      writeUnitArtifacts(proj);
+      reviewPass(proj, 1, "NOT-READY", "Major", undefined, { findingsBody: body });
+      const step = next(proj);
+      expect(step.kind, nexts.join("\n")).toBe("print");
+      expect(stepText(step)).toContain("what is still open is in the review file");
+      expect(stepText(step)).toContain(ACCEPT);
+      expect(unitVerb(proj, "start").rc).toBe(0);
+      expect(unitVerb(proj, "complete").rc).not.toBe(0);
+      cleanupTestProject(proj);
+      proj = "";
+      nexts = [];
+    }
   });
 
   test("the person accepts the risk: the completion records it with the findings, and the Unit moves on", () => {
@@ -435,5 +464,28 @@ describe("t-autonomous-not-ready-stop: a stage run as a wave", () => {
     const done = unitVerb(proj, "complete", ["--wave", "--open-findings", "carry-forward", "--message", yes]);
     expect(done.rc, done.out).toBe(0);
     expect(auditBlockField(completedRow()!.block, "Open Findings")).toBe("Carried forward");
+  });
+
+  test("one message answers one Unit's stop: the next Unit's is put to the person on its own", () => {
+    const OTHER = "orders-api";
+    project("autonomous", "stage-major without skeleton");
+    seedAnsweredUnitQuestions(proj, SLUG, [FIRST, OTHER]);
+    expect(next(proj).wave, nexts.join("\n")).toBeDefined();
+    for (const unit of [FIRST, OTHER]) {
+      writeUnitArtifacts(proj, unit);
+      spendReviews(proj, "Major", unit);
+    }
+    tick();
+    const yes = humanTurn(proj, "Accept the risk");
+    const first = unitVerb(proj, "complete", ["--wave", "--open-findings", "accept-risk", "--message", yes]);
+    expect(first.rc, first.out).toBe(0);
+    const reused = unitVerb(proj, "complete", ["--wave", "--open-findings", "accept-risk", "--message", yes], OTHER);
+    expect(reused.rc, reused.out).not.toBe(0);
+    // The refusal comes as JSON, so the Unit's name is quoted with escapes.
+    expect(reused.out).toContain(`message ${yes} already answered Unit \\"${FIRST}\\"'s open findings`);
+    tick();
+    const again = humanTurn(proj, "Accept that one too");
+    const second = unitVerb(proj, "complete", ["--wave", "--open-findings", "accept-risk", "--message", again], OTHER);
+    expect(second.rc, second.out).toBe(0);
   });
 });
