@@ -52,7 +52,7 @@ outputs: code-review.md (under this stage's per-unit record dir, engine-resolved
 ### Critical Rules
 
 - This stage reviews the Unit's SOURCE before Build and Test, the way a pull request is reviewed before it merges. The code reviewer never writes application source, tests, or another stage's documents. The review is one advisory pass: its findings go to the person at the approval, and a change they ask for there is made by the developer (Step 6).
-- The review covers the paths Code Generation claimed for this Unit in `<record>/construction/<directive.unit>/code-generation/source-manifest.json`. Zero-Unit work (no `directive.unit`) has no manifest: the review covers the files `<record>/construction/code-generation/code-summary.md` lists as created or changed. When Code Generation was skipped and this stage was kept (the person wrote the code and asked for its review), there is neither: ask the person once which files to review, and review those.
+- The review covers the paths Code Generation claimed for this Unit in `<record>/construction/<directive.unit>/code-generation/source-manifest.json`. Zero-Unit work (no `directive.unit`) has no manifest: the review covers the files `<record>/construction/code-generation/code-summary.md` lists as created or changed.
 - Your own points before the gate (`stage-protocol-reviewer.md`, step 3) are only ever in `code-review.md` here. A finding in the source or the tests is never yours to fix: it goes to the person at the approval.
 - Run checks with the project's own configured tools only. Never install a tool or a dependency. The complete build and the integration and end-to-end suites belong to Build and Test.
 - A NOT-READY review is shown at the approval with its open findings, and the person decides: Approve takes the Unit on as it is, Request Changes sends their words to the developer.
@@ -64,7 +64,7 @@ For every later path in this stage, set `<code-review-record>` from the directiv
 - `directive.unit` present: `<record>/construction/<directive.unit>/code-review/`
 - `directive.unit` absent: `<record>/construction/code-review/`
 
-Read the Unit's `source-manifest.json` (or, with no Unit, the file list in `code-summary.md`; or the files the person named), the approved `code-generation-plan.md`, `unit-test-instructions.md`, `code-summary.md` and `traceability.json`, and the upstream artifacts in `directive.consumes`. Read each claimed source path.
+Read the Unit's `source-manifest.json` (or, with no Unit, the file list in `code-summary.md`), the approved `code-generation-plan.md`, `unit-test-instructions.md`, `code-summary.md` and `traceability.json`, and the upstream artifacts in `directive.consumes`. Read each claimed source path.
 
 ### Step 2: Run the Checks
 

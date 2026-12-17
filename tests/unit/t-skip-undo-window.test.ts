@@ -297,7 +297,7 @@ describe("t-skip-undo-window: a skip names the later stages that normally use th
         used("Observability Setup"),
     );
     expect((await skipped(proj, "skip code generation", ["--skip", "code-generation"])).said).toBe(
-      `Skipped Code Generation. ${UNTIL_PAST} Code Review, Build and Test and CI Pipeline ${used("Code Generation")}`,
+      `Skipped Code Generation. ${UNTIL_PAST} Build and Test and CI Pipeline ${used("Code Generation")} Code Review is skipped with Code Generation: it has no new code to read.`,
     );
     const infra = await atStart("infra", "lambda-stack");
     expect((await skipped(infra, "skip infrastructure design", ["--skip", "infrastructure-design"])).said).toBe(

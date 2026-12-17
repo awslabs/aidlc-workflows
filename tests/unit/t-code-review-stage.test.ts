@@ -10,7 +10,7 @@
 // piece of work adds it with `--add code-review`; in a Unit-major walk it is the
 // Unit's last step. Work whose record was written before the stage existed (a
 // Code Generation row and no Code Review row) keeps the plan the person
-// approved. A plan that skips Code Generation keeps the Code Review it lists.
+// approved. A plan that skips Code Generation skips Code Review with it.
 //
 // Gate: the review is one pass. A NOT-READY pass asks for no second one: the
 // Unit goes to its approval with the findings open.
@@ -95,9 +95,9 @@ describe("t-code-review-stage: placement", () => {
     expect(unitMajorConstructionStageSlugs("feature", current).at(-1)).toBe(CR);
   });
 
-  test("a plan that skips Code Generation keeps the Code Review it asks for", () => {
+  test("a plan that skips Code Generation skips its Code Review with it", () => {
     const wrote = `- [S] ${CG} ${DASH} SKIP\n- [ ] ${CR} ${DASH} EXECUTE\n- [ ] build-and-test ${DASH} EXECUTE\n`;
-    expect(parseStateStageSuffixes(wrote).get(CR)).toBe("EXECUTE");
+    expect(parseStateStageSuffixes(wrote).get(CR)).toBe("SKIP");
   });
 });
 

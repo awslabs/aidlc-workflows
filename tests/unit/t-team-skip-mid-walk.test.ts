@@ -240,7 +240,7 @@ const approveAlpha = (proj: string, stage: string): void => {
 
 const ONLY = "If their words mean the alpha Unit only";
 const EVERY_FROM = "If they name no Unit, they mean every Unit from here";
-const CODE_READERS = "Code Review, Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead.";
+const CODE_READERS = "Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead. Code Review is skipped with Code Generation: it has no new code to read.";
 
 describe("a skip the person asks for on a team main that works every Unit itself", () => {
   test("Code Generation for the alpha Unit only: alpha skips it, beta still owes it, and the line names the way back", () => {
