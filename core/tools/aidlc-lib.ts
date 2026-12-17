@@ -11360,7 +11360,7 @@ export function settleCopilotCommand(
       ? crossActiveDirectiveBoundary(marker, context.stateSha256, context.intentUuid, context.statePresent, "copilot-result", target.statePath)
       : marker;
     if (!directive) {
-      if (input.commandKind === "continue" && (attempt.shared_attempt || attempt.result_sha256))
+      if (input.commandKind === "continue" || !attempt.result_sha256)
         return { marker, result: "stale" as const, preserve: true };
       return {
         marker: {

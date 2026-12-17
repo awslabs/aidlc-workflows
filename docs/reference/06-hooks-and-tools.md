@@ -1375,7 +1375,12 @@ run-stage gets what a fresh `next` gives: part one again when the rules came in
 parts, as on the other harnesses. As for a tracked `next`, a claim superseded before publication (a
 newer attempt, a human turn in the owning chat, a compaction, or a duplicate
 sharing an attempt whose result is already bound) is refused instead: the error
-says the `continue` was overtaken and names the `next` command to run.
+says the `continue` was overtaken and names the `next` command to run. A shell
+call Copilot hands back while the command still runs is none of these: its
+post-tool result holds no step yet, the claim stays as it was, and when the
+command ends the engine publishes its answer under that claim, which the agent
+then reads from the finished command; no post-tool settle follows, so the
+attempt stays pending with its result bound until the chat's next claim.
 
 When the adapter cannot find or trust its own coordination record for an AI-DLC
 command (no record for this project and intent, a record it cannot read, or a

@@ -2733,9 +2733,13 @@ export async function run(
         const command = orchestrationCommand();
         if (command.status === "recognized" && sessionId) {
           try {
+            // Copilot hands a long shell call back while the command still runs,
+            // with no step in it yet: the settle then leaves the claim to the
+            // engine's own answer.
             settleCopilotCommand(projectDir, currentState(), command.claim, capturedDirective());
           } catch {
-            // A fresh next is the bounded recovery for an unsettled result.
+            // A settle that throws leaves the claim as it was, for the chat's
+            // next claim to replace.
           }
         }
         if (sessionId) {
