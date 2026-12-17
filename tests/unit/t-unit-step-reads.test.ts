@@ -1,18 +1,22 @@
-// covers: function:planAtCopy, function:lookAt
+// covers: function:planAtCopy, function:lookAt, function:unitsWalkedWithoutClaim, function:hasAnyUnitClaimRefs, function:keptTextAtCommit
 //
 // One step asks git once for what it already read: at a lead's project whose plan is shared, a step reads the
 // plan's text and a Unit record's text at a commit, and a folder's ssh setting, once in a command, so it starts
 // far fewer git processes, counted from git's own trace (git for Windows writes it too). A read that failed is
 // asked again, a copy read by its name is read where it is now, and a folder's ssh setting is read again once its
-// branch moves.
+// branch moves. While the lead builds a Unit here beside a team's, a step reads each claim record at a commit once in
+// a command, a claim whose copy moves is read at its new commit, and whether any claim is here takes one listing.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { hasAnyUnitClaimRefs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { activeIntentUuid } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { CHECKOUT_STEPS, lookAt, planAtCopy } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { unitsWalkedWithoutClaim } from "../../dist/claude/.claude/tools/aidlc-unit-holders.ts";
 import { copyOf } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
-import { cleanupTeamBuild, ENV, git, next, planRefOf, refundsTaken, tempDir } from "../harness/team-build.ts";
+import { cleanupTeamBuild, codeHost, ENV, git, inSpace, makeHome, next, planRefOf, refundsTaken, run, STATE, teamWorkspace, tempDir, UNIT } from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -34,6 +38,13 @@ const KEPT: Array<{ what: string; is: (call: string) => boolean; max: number; wh
   { what: "a Unit record's text at a commit", is: (call) => /^show [0-9a-f]{40}:unit\.json --$/.test(call), max: 2, why: "one for each engine process of the step" },
   { what: "the ssh setting", is: (call) => call === "config --get core.sshCommand", max: 1, why: "the step's quiet calls run in one folder" },
 ];
+
+// The git processes one lead's step may start while the lead builds a Unit here beside a team's: the step's count
+// with each claim record read once in a command, and room for a new read or two.
+const ALLOWED_BUILDING = 240;
+
+// A claim record's text at a commit, as the claim registry or the Unit tool asks git for it.
+const RECORD = /^show [0-9a-f]{40}:unit\.json( --)?$/;
 
 // Set, they name the ssh program themselves, and quietEnv reads no setting.
 const SSH_NAMED = ["GIT_SSH", "GIT_SSH_COMMAND"];
@@ -84,6 +95,33 @@ function leadsCopy() {
   const taken = refundsTaken(undefined, UNITS);
   const copy = copyOf(taken.hosts["checkout-api"], planRefOf(taken.home.id8));
   return { ...taken, copy, tip: git(taken.home.dir, ["rev-parse", copy]) };
+}
+
+// The lead keeps refunds to build here (assign --here) and shares the plan, alice takes ledger, and the lead's step
+// names refunds' first stage, which the agent starts: the lead's project works a Unit of its own beside a team's,
+// with two claim records here, the lead's own and its copy of alice's.
+function leadBuildsHere() {
+  const hosts = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing") };
+  const home = makeHome({ repos: hosts, dependencies: UNITS });
+  const must = (tool: string, args: string[], dir = home.dir): void => {
+    const ran = run(tool, args, dir);
+    expect(ran.status, ran.out).toBe(0);
+  };
+  must(STATE, ["set-unit-ownership", "team"]);
+  git(home.dir, ["add", "-A"]);
+  git(home.dir, ["commit", "-q", "-m", "teams"]);
+  git(home.dir, ["push", "-q", "origin", "main"]);
+  must(UNIT, ["assign", "--here", "refunds"]);
+  must(UNIT, ["share", "--plan"]);
+  const registry = JSON.parse(readFileSync(join(home.dir, "aidlc", "spaces", "default", "intents", "intents.json"), "utf-8")) as Array<{ uuid: string }>;
+  const id8 = registry[0].uuid.replace(/-/g, "").slice(-8);
+  const alice = teamWorkspace(hosts, "alice");
+  inSpace(alice, "payments");
+  must(UNIT, ["take", "ledger", "--plan", id8, "--from", hosts["checkout-api"]], alice);
+  const step = next(home.dir);
+  expect(step.unit, JSON.stringify(step).slice(0, 600)).toBe("refunds");
+  must(STATE, ["unit", "start", "--stage", String(step.stage), "--unit", "refunds"]);
+  return { hosts, home, alice };
 }
 
 describe("a lead's step at a shared plan", () => {
@@ -164,5 +202,83 @@ describe("what one command keeps", () => {
     git(home.dir, ["update-ref", copy, moved]);
     const after = planAtCopy(home.dir, copy);
     expect(after.kind === "read" ? after.oid : "").toBe(moved);
+  });
+});
+
+describe("a lead's step while the lead builds a Unit here", () => {
+  test("a lead's step while the lead builds a Unit here beside a team's reads each claim record once", () => {
+    const { home } = leadBuildsHere();
+    const trace = traceFile();
+    const env: NodeJS.ProcessEnv = { ...ENV, GIT_TRACE2_EVENT: trace };
+    for (const name of SSH_NAMED) delete env[name];
+    const started = Date.now();
+    next(home.dir, env);
+    const ms = Date.now() - started;
+    const calls = ownGitCalls(trace);
+    const records = calls.filter((call) => RECORD.test(call)).length;
+    console.log(`a lead's step while the lead builds a Unit here: ${calls.length} git processes in ${ms} ms`);
+    expect(records, `A lead's step while the lead builds a Unit here asked git for a claim record's text at a commit ` +
+      `${records} times; each of the two records here is read once in a command, so it may be asked 4 times (each ` +
+      "record once in each engine process of the step).").toBeLessThanOrEqual(4);
+    expect(calls.length, `A lead's step while the lead builds a Unit here started ${calls.length} git processes; ` +
+      `${ALLOWED_BUILDING} are allowed. Counted from git's own trace: every git process AI-DLC started in that one ` +
+      `step, git's own helpers left out. A claim record's text at a commit, read once in a command, was asked ` +
+      `${records}x. Every repeat: ${repeatsOf(calls)}.`).toBeLessThanOrEqual(ALLOWED_BUILDING);
+  });
+});
+
+describe("what one command keeps of the claims", () => {
+  const records = (calls: string[]): string[] => calls.filter((call) => RECORD.test(call));
+
+  test("a Unit's claim records read twice in one command ask git once", () => {
+    const { home } = leadBuildsHere();
+    const first = gitCallsOf(() => unitsWalkedWithoutClaim(home.dir));
+    const again = gitCallsOf(() => unitsWalkedWithoutClaim(home.dir));
+    expect(records(first), first.join("\n")).toHaveLength(2);
+    expect(records(again), again.join("\n")).toEqual([]);
+  });
+
+  test("a claim record whose copy moves to a new commit is read at that commit in the same command", () => {
+    const { home } = leadBuildsHere();
+    gitCallsOf(() => unitsWalkedWithoutClaim(home.dir));
+    const ref = git(home.dir, ["for-each-ref", "--format=%(refname)", "refs/aidlc/home/"]).split("\n").find((name) => name.endsWith("/claims/ledger"));
+    expect(ref, "the lead's copy of alice's claim").toBeDefined();
+    const tip = git(home.dir, ["rev-parse", ref!]);
+    const moved = git(home.dir, ["commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "the claim, moved"]);
+    git(home.dir, ["update-ref", ref!, moved]);
+    const after = gitCallsOf(() => unitsWalkedWithoutClaim(home.dir));
+    expect(after.filter((call) => call.startsWith(`show ${moved}:`)), after.join("\n")).toHaveLength(1);
+  });
+
+  test("whether any claim is here takes one listing of git", () => {
+    const { home } = leadBuildsHere();
+    let found = false;
+    const calls = gitCallsOf(() => {
+      found = hasAnyUnitClaimRefs(home.dir);
+    });
+    expect(found).toBe(true);
+    expect(calls, calls.join("\n")).toHaveLength(1);
+    expect(calls[0]).toStartWith("for-each-ref ");
+  });
+
+  test("a folder that is no repository, and a repository with no work, have no claims", () => {
+    const { home } = leadBuildsHere();
+    // A folder that is no repository, holding the work's record, and a plain repository with no work.
+    const plain = tempDir("no-repository");
+    cpSync(join(home.dir, "aidlc"), join(plain, "aidlc"), { recursive: true });
+    // The copy still names the work, so the answer comes from the listing, not from a missing intent.
+    expect(activeIntentUuid(plain)).not.toBeNull();
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+    // git looks for a repository no higher than the folder itself, so a temp folder inside one cannot answer.
+    process.env.GIT_CEILING_DIRECTORIES = dirname(plain).replaceAll("\\", "/");
+    try {
+      expect(hasAnyUnitClaimRefs(plain)).toBe(false);
+    } finally {
+      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+    }
+    const empty = tempDir("no-work");
+    git(empty, ["init", "-q"]);
+    expect(hasAnyUnitClaimRefs(empty)).toBe(false);
   });
 });
