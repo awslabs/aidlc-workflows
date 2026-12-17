@@ -890,7 +890,7 @@ aidlc/                                    # neutral, harness-independent, commit
             +-- <YYMMDD>-<label>/          # one record dir per intent (date-prefixed, short kebab label; UUIDv7 carries identity in intents.json)
                 +-- aidlc-state.md          # per-intent workflow state
                 +-- audit/<host>-<clone>.md # per-clone audit shards (glob-and-merge by timestamp)
-                +-- <phase>/<stage>/*.md    # artifacts + the per-stage memory.md diary
+                +-- <phase>/<stage>/*.md    # artifacts + the per-stage memory.md diary (a Unit's: construction/<unit>/<stage>/)
 ```
 
 **Resolution.** Workflow identity is resolved at one library chokepoint with

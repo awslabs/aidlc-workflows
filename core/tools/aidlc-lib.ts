@@ -37334,7 +37334,7 @@ export function parseMemoryEntries(raw: string): Array<{
 // canonical shape is `- <ISO> — <summary>; <context>`.
 // Tolerates a missing `;` (tail → summary, context empty) and a
 // missing ts/em-dash (degrade to summary = the whole line, ts empty).
-// A Unit's iteration of a stage adds `[unit <name>]` after the timestamp.
+// An older stage diary may carry `[unit <name>]` after the timestamp.
 function parseMemoryEntryLine(trimmed: string): {
   ts: string;
   unit?: string;
