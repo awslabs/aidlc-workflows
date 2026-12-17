@@ -90,7 +90,7 @@ describe("at the home", () => {
     sharePlan(home);
     const trace = join(tempDir("trace"), "trace2.json");
     for (let step = 0; step < 3; step++) {
-      const directive = next(home.dir, { ...ENV, GIT_TRACE2_EVENT: trace });
+      const directive = next(home.dir, { ...ENV, GIT_TRACE2_EVENT: trace }, [], ORCH, { lookAgain: false });
       expect(directive.unit, JSON.stringify(directive)).toBe("orders");
     }
     // One look at the records in the chat: one fetch of the work's records.
@@ -750,7 +750,7 @@ describe("at the home", () => {
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
     renameSync(hosts["checkout-api"], `${hosts["checkout-api"]}-gone`);
-    const step = next(home.dir);
+    const step = next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(String(step.narration)).toContain("- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)");
     expect((step.change_notices ?? []) as string[], JSON.stringify(step)).toEqual([

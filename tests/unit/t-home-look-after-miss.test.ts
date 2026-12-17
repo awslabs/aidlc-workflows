@@ -18,6 +18,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { countedMiss } from "../harness/look-again.ts";
 import { builtHere, oneRepoTeams } from "../harness/own-repo-teams.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
@@ -29,6 +30,7 @@ import {
   makePlanHomeWithRemote,
   mergeOnHost,
   next,
+  ORCH,
   personsChat,
   refundsTaken,
   run,
@@ -73,10 +75,11 @@ function slowedLook(): Slowed {
   };
 }
 
-// A step under the slowed look: whether it looked (the hook ran), and whether it says the path's line.
+// A step under the slowed look: whether it looked (the hook ran), and whether it says the path's line. Taken as it
+// is: the case meets the line on purpose, so the step helper does not look once more.
 function slowedStep(slow: Slowed, dir: string, chat: Env, said: (line: string) => boolean): { looked: boolean; said: boolean } {
   const before = slow.marks();
-  const step = next(dir, slow.env(chat));
+  const step = next(dir, slow.env(chat), [], ORCH, { lookAgain: false });
   return { looked: slow.marks() > before, said: noticesOf(step).some(said) };
 }
 
@@ -93,7 +96,7 @@ describe("a look at the team's repository that did not come back in time", () =>
     const session = "look-after-miss-board";
     const chat = personsChat(session);
     const line = `${basename(home.remote)} could not be reached just now, so the board may be behind: it shows what I last read from it.`;
-    const isLine = (said: string): boolean => said === line;
+    const isLine = (said: string): boolean => said === line && countedMiss(said) === "the lead's board";
     says(home.dir, session, "/aidlc");
     const first = slowedStep(slow, home.dir, chat, isLine);
     says(home.dir, session, "carry on");
@@ -124,7 +127,8 @@ describe("a look at the team's repository that did not come back in time", () =>
     const session = "look-after-miss-take";
     const chat = personsChat(session);
     const isLine = (said: string): boolean =>
-      /^\S+ could not be read just now \(it did not answer in time\), so what is ready to take in .+ may be behind\.$/.test(said);
+      /^\S+ could not be read just now \(it did not answer in time\), so what is ready to take in .+ may be behind\.$/.test(said) &&
+      countedMiss(said) === "the take offer";
     says(bob, session, "/aidlc");
     const first = slowedStep(slow, bob, chat, isLine);
     says(bob, session, "/aidlc");
@@ -148,7 +152,8 @@ describe("a look at the team's repository that did not come back in time", () =>
     const session = "look-after-miss-build";
     const chat = personsChat(session);
     const isLine = (said: string): boolean =>
-      /^.+ could not be read just now \(it did not answer in time\), so news from (it|them) may be behind\./.test(said);
+      /^.+ could not be read just now \(it did not answer in time\), so news from (it|them) may be behind\./.test(said) &&
+      countedMiss(said) === "the builder's step";
     says(alice, session, "/aidlc");
     const first = slowedStep(slow, alice, chat, isLine);
     says(alice, session, "/aidlc");
@@ -180,7 +185,8 @@ describe("a look at the team's repository that did not come back in time", () =>
     const session = "look-after-miss-second-build";
     const chat = personsChat(session);
     const isLine = (said: string): boolean =>
-      /^.+ could not be read just now \(it did not answer in time\), so news from (it|them) may be behind\./.test(said);
+      /^.+ could not be read just now \(it did not answer in time\), so news from (it|them) may be behind\./.test(said) &&
+      countedMiss(said) === "the builder's step";
     says(pay, session, "/aidlc");
     const first = slowedStep(slow, pay, chat, isLine);
     says(pay, session, "/aidlc");

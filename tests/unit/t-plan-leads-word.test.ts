@@ -619,7 +619,7 @@ describe("a change on the plan this computer did not write", () => {
       expect(run(UTILITY, ["status"], alice).out).not.toContain("not made here");
       const later = `${chat}-later`;
       says(home.dir, later, "/aidlc");
-      const offered = planOffers(next(home.dir, personsChat(later)));
+      const offered = planOffers(next(home.dir, personsChat(later), [], ORCH, { lookAgain: false }));
       expect(offered.map((offer) => [offer.question, offer.choices.map((choice) => [choice.label, choice.detail])]))
         .toEqual([[String(ask.question), [["Keep it", KEEP], ["Take it out", TAKE_OUT], ["Not now", NOT_NOW]]]]);
       expect(planOffers(next(home.dir, personsChat(later)))).toEqual([]);
@@ -1056,7 +1056,8 @@ describe("a record repository that does not answer", () => {
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     mergeOnHost(hosts.billing, "refunds", "squash");
     renameSync(hosts["checkout-web"], `${hosts["checkout-web"]}-gone`);
-    next(home.dir);
+    // Taken as it is: checkout-web stays away on purpose, and a look once more would miss it the same way.
+    next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
   });
 });

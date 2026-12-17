@@ -157,7 +157,9 @@ describe("while the plan's repository does not take the write of a slice finishe
     // folder of this case for the steps after it, so the plan's repository does not answer there.
     const lastStage = (JSON.parse(git(planHost, ["show", `${planRefOf(plan.id8)}:plan.json`])) as { unit_stages: string[] }).unit_stages.at(-1);
     let stopAt = (d: Directive): boolean => d.unit === "orders" && d.stage === lastStage && Boolean(d.unit_gate);
-    const { agent, person, end: lastGate } = leadsChat(home, { units: ["orders", "receipts", "refunds", "reporting"], until: (d) => stopAt(d) });
+    const { agent, person, end: lastGate } = leadsChat(home, {
+      units: ["orders", "receipts", "refunds", "reporting"], until: (d) => stopAt(d), lookAgain: false,
+    });
     expect(Boolean(lastGate.unit_gate), JSON.stringify(lastGate).slice(0, 600)).toBe(true);
     agent.unitGate(lastGate);
     const away = join(tempDir("plan-away"), "host");

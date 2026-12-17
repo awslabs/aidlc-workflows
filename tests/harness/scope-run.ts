@@ -27,6 +27,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { cleanupTestProject, proposalFollowUp, REPO_ROOT, setupIntegrationProject } from "./fixtures.ts";
 import { COPY_LAUNCH_CONFIG } from "./copy-launch.ts";
 import { PersonTurnLedger } from "./person-turns.ts";
+import { lookedAgain, looksAgainIn, type Taken } from "./look-again.ts";
 import { testGuardEnvironment } from "./runner-profile.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import kiroManifest from "../../harness/kiro/manifest.ts";
@@ -697,6 +698,12 @@ export interface StandInOptions {
   atGate?: (stage: string, unit: string | null, agent: AgentStandIn) => void;
   /** Follow each refusal's named step instead of stopping (the guard matrix). */
   followRefusals?: boolean;
+  /**
+   * Take a step whose look at the team's repositories did not come back once more, after the person's /aidlc
+   * (look-again.ts): on unless false, and never on an unattended host. False for a case that keeps a repository
+   * unreachable, broken or slow on purpose, reads an offer or a question the engine puts once, or counts the looks.
+   */
+  lookAgain?: boolean;
   /** The drive returns when the person stops for the day, before their next chat; `resume` carries on from there. */
   pauseAtStop?: boolean;
   /** The drive returns at the first directive this picks, before the stand-in acts on it. */
@@ -758,6 +765,7 @@ export class AgentStandIn {
   private readonly pauseAtStop: boolean;
   private readonly until?: StandInOptions["until"];
   private paused = false;
+  private readonly lookAgain: boolean;
 
   constructor(
     readonly host: ScopeHost,
@@ -776,6 +784,7 @@ export class AgentStandIn {
     this.followRefusals = options.followRefusals ?? false;
     this.pauseAtStop = options.pauseAtStop ?? false;
     this.until = options.until;
+    this.lookAgain = options.lookAgain ?? true;
   }
 
   /**
@@ -956,9 +965,23 @@ export class AgentStandIn {
     return true;
   }
 
-  /** `next`, following load-steering continuations as the skill does. */
+  /**
+   * `next`, following load-steering continuations as the skill does. A step whose look at the team's repositories
+   * did not come back is taken once more after the person's /aidlc (look-again.ts), unless the stand-in was made with
+   * `lookAgain: false` or its host runs unattended.
+   */
   next(...args: string[]): Directive {
-    return this.follow(this.host.engine("orchestrate", "next", ...args));
+    const first = this.taken(() => this.follow(this.host.engine("orchestrate", "next", ...args)));
+    if (!this.lookAgain || !looksAgainIn(this.host.env)) return first.step;
+    return lookedAgain(first, () => this.taken(() =>
+      this.fromTurn(this.person.say("/aidlc")) ?? this.follow(this.host.engine("orchestrate", "next", ...args))), args, this.host.proj);
+  }
+
+  /** A step, and every directive it printed on the way to it, that one last. */
+  private taken(step: () => Directive): Taken<Directive> {
+    const from = this.directives.length;
+    const d = step();
+    return { step: d, passed: this.directives.slice(from) };
   }
 
   /** The directive a `next` printed, after its load-steering continuations. */
