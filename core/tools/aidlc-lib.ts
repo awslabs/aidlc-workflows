@@ -30016,9 +30016,6 @@ export function invalidateLiveClaimPayloadCache(
 // `onBranchesOnly`, main's flow's own claim branches alone.
 export function hasAnyUnitClaimRefs(projectDir: string, onBranchesOnly = false): boolean {
   const localOnly = { localOnly: true };
-  if (!claimRegistryGit(projectDir, ["rev-parse", "--git-dir"], localOnly).ok) {
-    return false;
-  }
   const space = activeSpace(projectDir);
   const intentUuid = activeIntentUuid(projectDir, space);
   if (!intentUuid) return false;

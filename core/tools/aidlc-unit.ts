@@ -367,6 +367,7 @@ import {
   PLAN_BRANCHES,
   claimsOnRemote,
   isClaimTreeFile,
+  keptTextAtCommit,
   leadsPlanNotHere,
   PLAN_BRANCH,
   homeCopyOf,
@@ -10712,19 +10713,13 @@ export function planAtCopy(pd: string, copy: string, options: { commit?: string;
   return planReadOf(copy, oid, oid === "" ? null : keptTextAt(pd, oid, "plan.json"), options.found, options.refusedLeftOut);
 }
 
-// A file's text at a commit, kept for this command: a commit's content never changes, and one step reads the same
-// plan and the same Unit record at the same commit many times over. Kept only when git found it at a full commit
-// id; a commit that is not here yet can arrive with a fetch later in the same command, so it is asked again.
-const textsAtCommit = new Map<string, string>();
-
+// A file's text at a commit, kept for this command (keptTextAtCommit in aidlc-unit-holders.ts), read through this
+// tool's git, so a read inside a look keeps the look's time limit.
 function keptTextAt(pd: string, commit: string, path: string): string | null {
-  const key = `${pd}\0${commit}\0${path}`;
-  const kept = textsAtCommit.get(key);
-  if (kept !== undefined) return kept;
-  const shown = localGit(pd, ["show", `${commit}:${path}`, "--"]);
-  if (!shown.ok) return null;
-  if (OID.test(commit)) textsAtCommit.set(key, shown.stdout);
-  return shown.stdout;
+  return keptTextAtCommit(pd, commit, path, () => {
+    const shown = localGit(pd, ["show", `${commit}:${path}`, "--"]);
+    return shown.ok ? shown.stdout : null;
+  });
 }
 
 // plan.json's text at `oid` of `copy`, read as planAtCopy reads it.
