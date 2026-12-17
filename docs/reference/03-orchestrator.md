@@ -906,7 +906,10 @@ refuses a bare `@` under PowerShell and cmd.exe. After the take each step reads 
 from the build's own `Home Location`, `Home Work` and `Home Label`
 (`planHomeOfBuild`), and `refreshHomeClaims` brings the plan's copy with the
 claims, quietly, once per chat, at a build's new stage and, after a look that
-could not read it, at the person's next message, so a later
+could not read it, at the person's next message (a plan that moved to a
+repository that does not answer counts as read there: the build carries on from
+its copy and looks again at its next stage and at every step once it is
+pushed), so a later
 plain `next` offers the lead's next Unit (`unitTakeLook` lists the lead's work
 known from the builds here) and `buildCloneOffer` offers a likely repo from the
 plan's repo list (running `intent add-repo <repo> --url <address>`). The lead's files a build follows (`Lead Project Rules`) are
@@ -987,7 +990,8 @@ runs it for each home it lists, and again at each look while nothing is ready;
 on the home's board while a team builds or a Unit waits for a take, at the take
 offer and in a build, a look that could not read a repository is taken once more
 at the person's next message (one kept in a later second than that look began),
-and its line is said with that look's step each time it misses;
+and its line is said with that look's step each time it misses, while a plan that
+moved to a repository that does not answer counts as read;
 solo work built one Unit at a time (`switchSoloToTeams`) runs it once its Unit
 walk has begun (a Unit started, or the step is a per-Unit Construction stage),
 never at an Inception step: once when a chat starts and before each next Unit
