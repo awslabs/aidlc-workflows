@@ -79,8 +79,14 @@
 //  11. The CLI hands a Stop block's reason back to the agent as a new prompt,
 //      with the same keys as a typed one (live-captured on 1.0.103). The Stop
 //      case keeps a digest of the reason it sent for that chat and the chat's
-//      next prompt spends it: an exact match is the host's turn, never the
-//      person's message or reply (armStopNote, spendStopNote).
+//      next prompt but Copilot's notice (#12) spends it: an exact match is the
+//      host's turn, never the person's message or reply (armStopNote,
+//      spendStopNote).
+//  12. When a shell command it handed back still running ends, the CLI starts a
+//      turn with its own notice, one `<system_notification>` element with the
+//      same keys as a typed prompt (live-captured on 1.0.128; its session
+//      record marks it only after this hook returns). The whole element is the
+//      host's turn (COPILOT_HOST_TEMPLATES), and it spends no Stop note.
 //
 // Wiring (.github/hooks/aidlc.json, emitted by harness/copilot/emit.ts) is
 // matcher-FREE by design: VS Code parses but IGNORES matchers, so a matcher
@@ -119,7 +125,9 @@ import {
   constructionPolicyChangeAllowed,
   personCheckSwitchAllowed,
   humanActedSinceGate,
+  hostTemplateOrigin,
   type CopilotCommandClaim,
+  type HostTurnTemplate,
   type CopilotDirectiveMetadata,
   isReadOnlyNextArgv,
   nextLineFlags,
@@ -149,6 +157,13 @@ import { LAUNCHER_PATH, launcherBody, launcherVoucherUnspent, recordLauncherVouc
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const ATTEMPT_FLAG = "--aidlc-attempt-id";
+// Copilot CLI's notice that a shell command has ended (difference #12): the
+// element alone, as Claude Code's task notification is framed; no word inside
+// it is read, and a word of the person's before or after it leaves the message
+// theirs.
+const COPILOT_HOST_TEMPLATES: readonly HostTurnTemplate[] = [
+  { name: "copilot system notification", pattern: /^<system_notification>\r?\n[\s\S]*\r?\n<\/system_notification>$/ },
+];
 
 // Names the command the way this tree renders every other one: `aidlc` on a
 // shipped install, the bun entry on a source checkout (#1411).
@@ -2161,8 +2176,9 @@ export async function run(
   }
 
   // Whether `prompt` is the note this chat's last Stop sent. Every prompt in the
-  // chat spends the record, matched or not. A record that cannot be read, or
-  // cannot be spent, is no match: the prompt is the person's.
+  // chat spends the record, matched or not, but Copilot's notice (difference
+  // #12), which is read before it. A record that cannot be read, or cannot be
+  // spent, is no match: the prompt is the person's.
   function spendStopNote(chat: string, prompt: unknown): boolean {
     const path = stopNotePath(chat);
     if (!path) return false;
@@ -2244,17 +2260,23 @@ export async function run(
 
     case "record-human-turn": {
       const delivered = copilot.prompt ?? copilot.user_prompt ?? copilot.message ?? "";
-      // The note this chat's last Stop sent, handed back by Copilot (difference
-      // #11): the host's turn, so the core hook keeps nothing of the person's,
-      // and the human sequence stays where it is.
-      if (spendStopNote(coreSessionId, delivered)) {
+      // Copilot's notice that a command ended (difference #12), or the note this
+      // chat's last Stop sent, handed back by Copilot (difference #11): the
+      // host's turn, so the core hook keeps nothing of the person's, and the
+      // human sequence stays where it is. The notice is read first and spends
+      // nothing, so the note's echo after it is still the host's.
+      const hostTurn = (typeof delivered === "string" ? hostTemplateOrigin(delivered, COPILOT_HOST_TEMPLATES) : null) ??
+        (spendStopNote(coreSessionId, delivered)
+          ? { kind: "host" as const, reason: "copilot stop hook reason", source: "record" as const }
+          : null);
+      if (hostTurn) {
         runCore(
           "aidlc-record-human-turn.ts",
           JSON.stringify({
             hook_event_name: "UserPromptSubmit",
             session_id: coreSessionId,
             prompt: delivered,
-            origin: { kind: "host", reason: "copilot stop hook reason", source: "record" },
+            origin: hostTurn,
           }),
         );
         return 0;

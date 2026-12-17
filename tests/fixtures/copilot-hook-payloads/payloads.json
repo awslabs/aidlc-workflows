@@ -145,6 +145,13 @@
     "cwd": "/workspace/copilot-fixture/proj",
     "prompt": "Reply with the single word ok."
   },
+  "userPromptSubmit_shellNotification": {
+    "hook_event_name": "UserPromptSubmit",
+    "session_id": "5c1e2a7d-6b0f-4c8e-9a51-0e2f7d3b8c14",
+    "timestamp": "2026-12-17T07:18:50.420Z",
+    "cwd": "/workspace/copilot-fixture/proj",
+    "prompt": "<system_notification>\nShell command \"Continue workflow\" (shellId: 4) has completed successfully.\n</system_notification>"
+  },
   "preToolUse_askUserQuestion": {
     "hook_event_name": "PreToolUse",
     "session_id": "44e47e9b-b805-44c7-9265-342fcd064044",
