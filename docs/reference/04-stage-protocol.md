@@ -28,7 +28,7 @@ conductor based on workflow context:
 |------|----------|-------------|
 | `stage-protocol.md` | Core protocol: approval gates, completion messages, question flow, state tracking, agent persona loading, depth guidance, terminology, content validation, and the conditional §13 module pointer | Every stage (mandatory) |
 | `stage-protocol-recovery.md` | Error Recovery + Change Handling | On session resume, or when a change event is detected mid-stage |
-| `stage-protocol-governance.md` | Phase Boundary Verification (§13) | At phase boundaries (1.7->2.1, 2.9->3.1, 3.7->4.1) |
+| `stage-protocol-governance.md` | Phase Boundary Verification (§13) | At phase boundaries (1.7->2.1, 2.9->3.1, 3.8->4.1) |
 | `stage-protocol-learnings.md` | §13 diary, surfacing, human learning question, admission check, and persistence | Only when `directive.protocol_modules` lists `learnings` |
 | `stage-protocol-reviewer.md` | Reviewer dispatch, receipts, and terminal ordering | When the directive names an effective reviewer |
 | `stage-protocol-reviewer-unit.md` | A Unit's review: membership, per-Unit inputs and source, read scope, dispatch record | When `directive.protocol_modules` lists `reviewer-unit`: a Unit's review and every invoke-swarm |
@@ -54,7 +54,7 @@ The conductor's Routing section defines the loading rules:
   event is detected mid-stage. This keeps error recovery and change handling
   out of context for normal forward-progress stages.
 - **`stage-protocol-governance.md`**: load at phase boundaries
-  (1.7->2.1, 2.9->3.1, 3.7->4.1).
+  (1.7->2.1, 2.9->3.1, 3.8->4.1).
 - **`stage-protocol-learnings.md`**: load only when `protocol_modules` includes `learnings`. With `ceremony.learnings: off`, keep no diary and skip the entire ritual.
 - **`stage-protocol-reviewer.md`**: load when `protocol_modules` includes
   `reviewer`, or when the directive carries a reviewer. **`stage-protocol-reviewer-unit.md`**
@@ -87,7 +87,7 @@ is handled by the conditional §13 Learnings Ritual in `stage-protocol-learnings
 ## Overview
 
 The stage protocol is the mandatory behavioral contract governing how every
-stage in the AI-DLC workflow executes. All 33 stages across five phases
+stage in the AI-DLC workflow executes. All 34 stages across five phases
 (Initialization, Ideation, Inception, Construction, Operation) follow this protocol without
 exception. The conductor (`SKILL.md`) hands stage execution to agent
 personas; the protocol stays independent of phase and agent, defining
@@ -210,7 +210,7 @@ turn for that reply.
 
 **Build-and-Test failure loop-back:** the loop-back protocol module
 (`aidlc-common/protocols/stage-protocol-loopback.md`, "Build-and-Test failure
-loop-back") holds the bounded 3.6 to 3.5 repair loop with its
+loop-back") holds the bounded 3.7 to 3.5 repair loop with its
 impact-estimated halt-and-ask question. The loop-back reopens Code Generation for the Unit(s) the diagnosis names;
 every other Unit keeps its finished work, reviews and approvals, and only a
 cause that spans every Unit reopens it for all of them. It has two
@@ -696,7 +696,7 @@ Only when `TaskCreate`/`TaskUpdate`, or the plan or todo tool the harness's
 skill maps them to, is in the agent's tool list; otherwise the agent skips
 task transitions silently. Rules: task must be `in_progress`
 for spinner to display. Update BEFORE
-reading stage file. Applies to all 33 stages. If task IDs lost (compaction),
+reading stage file. Applies to all 34 stages. If task IDs lost (compaction),
 use `TaskList` to find by subject. For skipped stages:
 `TaskUpdate({ taskId: [ID], status: "completed", description: "[original] -- Skipped: [reason]" })`
 
@@ -872,7 +872,7 @@ stage; the finished stage is held to the setting it ran with.
 
 ### The 11 Domain Agents
 
-The full 14-agent roster comprises 11 domain agents, 2 review-only agents, and
+The full 15-agent roster comprises 11 domain agents, 3 review-only agents, and
 the adaptive-workflows composer. The domain agents that lead and support stage
 work are:
 
@@ -880,7 +880,7 @@ aidlc-product-agent, aidlc-design-agent, aidlc-delivery-agent, aidlc-architect-a
 aidlc-aws-platform-agent, aidlc-compliance-agent, aidlc-devsecops-agent, aidlc-developer-agent,
 aidlc-quality-agent, aidlc-pipeline-deploy-agent, aidlc-operations-agent.
 
-The two review-only agents run independent checks when stage frontmatter names
+The three review-only agents run independent checks when stage frontmatter names
 a reviewer; see [Reviewer Invocation](#reviewer-invocation). The composer
 proposes and reshapes adaptive stage plans instead of leading domain stage
 work. See the full [Agent Reference](agents/README.md).
@@ -1047,8 +1047,8 @@ and problem complexity.
 
 | Scope | Default Depth | Test Strategy | Typical Stages | Notes |
 |-------|--------------|---------------|---------------:|-------|
-| enterprise | Comprehensive | Comprehensive | 33 | All stages |
-| feature | Standard | Standard | 33 | All stages |
+| enterprise | Comprehensive | Comprehensive | 34 | All stages |
+| feature | Standard | Standard | 34 | All stages |
 | mvp | Standard | Standard | 23 | Skip all Operation |
 | poc | Minimal | Minimal | ~8 | Initialization + Ideation + core Inception |
 | bugfix | Minimal | Minimal | 9 | Targeted |
@@ -1097,7 +1097,7 @@ brief analysis, skip optional stages:
 | **Stage** | A discrete step within a phase (e.g., Intent Capture, Code Generation) |
 | **Scope** | Controls which stages execute and at what depth (enterprise, feature, mvp, poc, bugfix, refactor, infra, security-patch, classic, workshop, express) |
 | **Depth** | Artifact detail scale: Minimal, Standard, or Comprehensive |
-| **Unit of Work** | An independently implementable package of features; the Construction iteration unit. Each Unit runs the per-Unit stages 3.1-3.5; Build and Test (3.6) and CI Pipeline (3.7) then run once across all Units. |
+| **Unit of Work** | An independently implementable package of features; the Construction iteration unit. Each Unit runs the per-Unit stages 3.1-3.6; Build and Test (3.7) and CI Pipeline (3.8) then run once across all Units. |
 | **Service** | A deployable process or container (API server, worker, frontend app) |
 | **Module** | Code-level organizational boundary within a service (package, namespace) |
 | **Component** | Logical building block within a module (class, function group, UI component) |

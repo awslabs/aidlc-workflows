@@ -61,6 +61,7 @@ import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
 const REVIEWERS = [
   "aidlc-architecture-reviewer-agent",
+  "aidlc-code-reviewer-agent",
   "aidlc-product-lead-agent",
 ] as const;
 
@@ -180,7 +181,7 @@ describe("t279 reviewer turn budget is stated on every surface", () => {
     // there would be inert.
     const rosterDir = join(REPO_ROOT, "dist", "opencode", ".opencode", "agents");
     const roster = readdirSync(rosterDir).filter((f) => f.endsWith("-agent.md"));
-    expect(roster.length).toBe(14);
+    expect(roster.length).toBe(15);
     for (const f of roster) {
       const body = readFileSync(join(rosterDir, f), "utf-8");
       const fm = frontmatter(body, `dist/opencode ${f}`);

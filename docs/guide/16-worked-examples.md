@@ -38,7 +38,7 @@ You respond:
 | 2.1 | Reverse Engineering | Inception | aidlc-developer-agent + aidlc-architect-agent | pipeline |
 | 2.3 | Requirements Analysis | Inception | aidlc-product-agent | inline |
 | 3.5 | Code Generation | Construction | aidlc-developer-agent | subagent |
-| 3.6 | Build and Test | Construction | aidlc-quality-agent | inline |
+| 3.7 | Build and Test | Construction | aidlc-quality-agent | inline |
 | 4.1 | Deployment Pipeline | Operation | aidlc-pipeline-deploy-agent | inline |
 | 4.3 | Deployment Execution | Operation | aidlc-pipeline-deploy-agent + aidlc-developer-agent | inline |
 
@@ -128,7 +128,7 @@ You approve the plan. The subagent implements all 4 steps:
 
 **Approval gate:** You select **Approve**.
 
-### Stage 3.6 — Build and Test
+### Stage 3.7 — Build and Test
 
 The aidlc-quality-agent runs the build and tests:
 
@@ -190,7 +190,7 @@ Application code in workspace root:
 
 ## Feature Walkthrough
 
-This example builds a notification service for a task management application. The **feature** scope runs all 33 stages at Standard depth. This walkthrough highlights key stages across all phases. It runs with collaborators on (`/aidlc --collaborators on`), so the Inception ensembles below show their full roster; the feature scope ships them off, and then those stages run with the lead agent only.
+This example builds a notification service for a task management application. The **feature** scope runs all 34 stages at Standard depth. This walkthrough highlights key stages across all phases. It runs with collaborators on (`/aidlc --collaborators on`), so the Inception ensembles below show their full roster; the feature scope ships them off, and then those stages run with the lead agent only.
 
 ### Invocation
 
@@ -263,7 +263,7 @@ Defines scope boundaries: in-scope (3 trigger types, user preferences, email dig
 
 Compiles the initiative brief aggregating all Ideation outputs. Phase boundary verification confirms intent-to-scope traceability.
 
-> Progress: 7 of 30 stages done. Next: Reverse Engineering.
+> Progress: 7 of 31 stages done. Next: Reverse Engineering.
 
 ### Inception Phase (stages 2.1-2.9)
 
@@ -326,9 +326,9 @@ You choose **Approve** (in that chat, or in a new one while it is the newest
 question asked); only after recording that exact answer does the typed setter
 authorize this command for the intent's checkpoints.
 
-> Progress: 16 of 30 stages done. Next: Functional Design.
+> Progress: 16 of 31 stages done. Next: Functional Design.
 
-### Construction Phase (stages 3.1-3.7)
+### Construction Phase (stages 3.1-3.8)
 
 This new source-producing solo workflow qualifies for the **unit-major, serial
 checkpoint default**. The 2.9 Bolt plan remains planning content; the engine
@@ -417,15 +417,19 @@ The already completed preferences Unit stays complete. Any required repair-plan
 approval remains a human decision; an automatic-completion grant never counts
 as verification of a failed check.
 
-**Stage 3.6 — Build and Test** (aidlc-quality-agent, runs once after all Units)
+**Stage 3.6 — Code Review** (aidlc-code-reviewer-agent, after each Unit's Code Generation)
+
+Reads each Unit's claimed source, runs its targeted tests and the project's linter, and writes one advisory review. Its findings are shown at the Unit's checkpoint, where you decide.
+
+**Stage 3.7 — Build and Test** (aidlc-quality-agent, runs once after all Units)
 
 Generates build instructions, runs the full test suite across all 3 Units: 47 tests pass, 0 failures, 78% coverage.
 
-**Stage 3.7 — CI Pipeline** (aidlc-pipeline-deploy-agent)
+**Stage 3.8 — CI Pipeline** (aidlc-pipeline-deploy-agent)
 
 Configures CI pipeline with lint, build, test, and security scan stages. Quality gates: coverage >= 75%, no critical vulnerabilities.
 
-> Progress: 23 of 30 stages done. Next: Deployment Pipeline.
+> Progress: 24 of 31 stages done. Next: Deployment Pipeline.
 
 ### Operation Phase (stages 4.1-4.7)
 
@@ -441,7 +445,7 @@ Configures CI pipeline with lint, build, test, and security scan stages. Quality
 
 | Aspect | Bugfix | Feature |
 |--------|--------|---------|
-| Stages executed | 9 | 33 |
+| Stages executed | 9 | 34 |
 | Depth | Minimal | Standard |
 | Phases | Initialization + Inception + Construction + Operation | All 5 |
 | Units of work | No Unit DAG; stage-level work | 3 |

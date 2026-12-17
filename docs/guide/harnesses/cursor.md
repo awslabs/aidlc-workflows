@@ -21,7 +21,7 @@ projection directly (no `emit.ts`, no split dot-dir). The distribution is:
 
 - **`.cursor/`** - the framework tree. Cursor reads only a few subdirs as
   native meaning: `rules/` (always-applied onboarding, one standing and four phase method pointers),
-  `agents/` (the 14 personas as native subagents), `skills/` (the orchestrator,
+  `agents/` (the 15 personas as native subagents), `skills/` (the orchestrator,
   utility shortcuts, and generated stage runners), `hooks.json` + `hooks/`
   (the hook wiring and adapter), `cli.json` (permissions), and `mcp.json` (MCP
   servers, if you add one). The engine dirs beside them (`tools/`,
@@ -264,7 +264,7 @@ Installed and verified? The methodology is the same on every harness - keep
 going with the neutral chapters:
 
 - [Your First Workflow](../02-your-first-workflow.md) - an annotated end-to-end run.
-- [Phases and Stages](../04-phases-and-stages.md) - the 5 phases and 33 stages.
+- [Phases and Stages](../04-phases-and-stages.md) - the 5 phases and 34 stages.
 - [Scopes, Depth, and Test Strategy](../05-scopes-and-depth.md) - right-sizing a run.
 - [Glossary](../glossary.md) - every term defined.
 

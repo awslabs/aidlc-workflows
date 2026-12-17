@@ -244,7 +244,7 @@ export async function run(
   const LEDGER_TTL_MS = 30 * 60 * 1000;
   const REVIEWER_DISPATCH_TTL_MS = 6 * 60 * 60 * 1000;
   const AMBIGUOUS_REVIEWER = "__aidlc_ambiguous_reviewer__";
-  const REVIEW_AGENT_RE = /^aidlc-(architecture-reviewer|product-lead)-agent$/;
+  const REVIEW_AGENT_RE = /^aidlc-(architecture-reviewer|code-reviewer|product-lead)-agent$/;
   const WITNESS_DIR = workspaceEnginePath(projectDir, CURSOR_WITNESS_DIR);
   const LEDGER_DIR = join(sessionsDir(projectDir), "cursor-subagents");
   const ledgerPrefix = "spawn-";

@@ -229,9 +229,9 @@ The hand-authored source lives in `core/` (harness-neutral) + `harness/<name>/`
 (per-CLI surfaces); `bun scripts/package.ts` regenerates the `dist/<harness>/`
 trees. The core uses the same building blocks in every harness:
 
-- **Stages** (`aidlc-common/`): the stage protocol (`protocols/`) and 33 stage files across 5 phases (`stages/<phase>/`: initialization, ideation, inception, construction, operation); the orchestrator skill is per harness (`harness/<name>/skills/aidlc/SKILL.md`)
+- **Stages** (`aidlc-common/`): the stage protocol (`protocols/`) and 34 stage files across 5 phases (`stages/<phase>/`: initialization, ideation, inception, construction, operation); the orchestrator skill is per harness (`harness/<name>/skills/aidlc/SKILL.md`)
 - **Skills** (`skills/`): the 3 read-only session skills, `aidlc-knowledge` and `aidlc-issue-report`
-- **Agents** (`agents/`): 14 `aidlc-<role>-agent.md` files: 11 domain-expert personas (product, design, delivery, architect, aws-platform, compliance, devsecops, developer, quality, pipeline-deploy, operations), 2 review-only agents (product-lead, architecture-reviewer), and the adaptive-workflows composer (aidlc-composer-agent)
+- **Agents** (`agents/`): 15 `aidlc-<role>-agent.md` files: 11 domain-expert personas (product, design, delivery, architect, aws-platform, compliance, devsecops, developer, quality, pipeline-deploy, operations), 3 review agents (product-lead, architecture-reviewer, code-reviewer), and the adaptive-workflows composer (aidlc-composer-agent)
 - **Method/rules** (`memory/`): Layered config in the space memory layer: `org.md` (framework defaults), `team.md` (affirmed practices), `project.md` (project overrides), and `phases/<phase>.md` for ideation/inception/construction/operation
 - **Sensors** (`sensors/`): Deterministic verification manifests (advisory): `aidlc-claim-sources.md`, `aidlc-required-sections.md`, `aidlc-upstream-coverage.md`, `aidlc-traceability.md`, `aidlc-linter.md`, `aidlc-type-check.md`
 - **Knowledge** (`knowledge/`): Methodology reference. Per-agent under `aidlc-<agent>-agent/`; cross-agent material in `aidlc-shared/`

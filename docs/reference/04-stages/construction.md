@@ -1,11 +1,11 @@
-# Construction Phase -- Stage Reference (3.1-3.7)
+# Construction Phase -- Stage Reference (3.1-3.8)
 
 ## Phase Overview
 
 The Construction phase transforms design artifacts from Inception into working,
-tested software. It covers seven stages (3.1 through 3.7) that span functional
+tested software. It covers eight stages (3.1 through 3.8) that span functional
 design, non-functional requirements and design, infrastructure design, code
-generation, build/test verification, and CI pipeline configuration.
+generation, code review, build/test verification, and CI pipeline configuration.
 
 Construction is the fourth of five phases in the AI-DLC methodology. The
 compiled scope grid determines which stages execute and which are skipped.
@@ -348,8 +348,9 @@ legacy name and require the selected intent's exact `WORKTREE_DISCARDED`
 | 3.3   | NFR Design            | CONDITIONAL | NFR Requirements was executed and NFR patterns need design                                          | aidlc-architect-agent     | aidlc-aws-platform-agent| inline                      | Yes      |
 | 3.4   | Infrastructure Design | CONDITIONAL | Infrastructure services need mapping, deployment architecture required, or cloud resources needed   | aidlc-aws-platform-agent  | aidlc-devsecops-agent, aidlc-compliance-agent   | inline                      | Yes      |
 | 3.5   | Code Generation       | ALWAYS      | Always executes for every unit in the execution plan                                               | aidlc-developer-agent     | (none)            | subagent (aidlc-developer-agent)  | Yes      |
-| 3.6   | Build and Test        | ALWAYS      | Always executes once after all per-unit stages are finished                                         | aidlc-quality-agent       | aidlc-devsecops-agent   | inline                      | No       |
-| 3.7   | CI Pipeline           | CONDITIONAL | Execute when CI pipeline needs creation or significant modification                                | aidlc-pipeline-deploy-agent| (none)           | inline                      | No       |
+| 3.6   | Code Review           | ALWAYS      | Every unit after its Code Generation, in enterprise and feature                                   | aidlc-code-reviewer-agent | (none)            | inline (advisory review)          | Yes      |
+| 3.7   | Build and Test        | ALWAYS      | Always executes once after all per-unit stages are finished                                         | aidlc-quality-agent       | aidlc-devsecops-agent   | inline                      | No       |
+| 3.8   | CI Pipeline           | CONDITIONAL | Execute when CI pipeline needs creation or significant modification                                | aidlc-pipeline-deploy-agent| (none)           | inline                      | No       |
 
 ---
 
@@ -1299,7 +1300,7 @@ Strictly 2-option: Approve / Request Changes.
   the subagent. Inception-phase artifacts are summarized in 1-2 lines with
   file paths so the subagent can selectively Read what it needs.
 - **Mandatory test file inclusion**: Test files MUST be part of the code
-  generation plan. Stage 3.6 (Build and Test) verifies and extends tests but
+  generation plan. Stage 3.7 (Build and Test) verifies and extends tests but
   does not create them from scratch.
 - **Source-manifest enforcement** (Unit work only): `source-manifest.json` is engine-validated,
   not a Markdown `required-sections` target. Its strict schema and
@@ -1315,13 +1316,66 @@ Strictly 2-option: Approve / Request Changes.
 
 ---
 
-## Stage 3.6: Build and Test
+## Stage 3.6: Code Review
+
+### Metadata
+
+| Property          | Value |
+|-------------------|-------|
+| Stage             | 3.6 |
+| Phase             | Construction |
+| Execution         | ALWAYS (per unit, in the scopes that list it) |
+| Condition         | Every unit after its Code Generation, in `enterprise` and `feature`. Any other piece of work adds it with `/aidlc --add code-review`. |
+| Per-Unit          | Yes |
+| Lead Agent        | aidlc-code-reviewer-agent |
+| support_agents    | (none) |
+| mode              | inline |
+| Reviewer          | aidlc-code-reviewer-agent, `review_class: advisory` (one pass) |
+| Inputs            | The Unit's source as Code Generation's `source-manifest.json` claims it (zero-Unit work: the files `code-summary.md` lists), the approved code-generation plan and test instructions, and the agreed upstream artifacts |
+| Outputs           | `<record>/construction/<unit>/code-review/code-review.md` (the review dossier: Scope, Checks, Summary); the engine keeps the review as its review record, with a readable copy under `code-review/reviews/` |
+
+### Purpose
+
+Review each Unit's source before Build and Test, the way a pull request is
+reviewed before it merges: against what was agreed, the project's own
+conventions, its tests and its security.
+
+### Steps
+
+1. Read the Unit's claimed source and the approved Code Generation documents.
+2. Run the Unit's targeted tests and the project's own configured checks
+   (formatter in check-only mode, linter, type checker, coverage, secret
+   scanner), recording each one in the dossier's Checks table, or as skipped
+   with the reason.
+3. Write the review dossier.
+4. The code reviewer reads the dossier's Checks table (re-running a check only
+   when a finding needs it) and writes one advisory review: Critical and Major
+   findings make it NOT-READY, Minor findings are listed.
+
+### Approval Gate
+
+The review's open findings are shown at the Unit's approval. Approve takes the
+Unit on as it is. Request Changes sends the person's words to the developer,
+who changes the Unit's source and tests, and a fresh review pass follows. On a
+Unit-major walk the Unit's checkpoint is that approval, and its Request Changes
+goes back to Code Generation's developer.
+
+### Notes
+
+- The code reviewer never edits source, tests or another stage's documents.
+- The review is advisory: nothing is fixed between the review and the approval.
+- When Code Generation was skipped and Code Review kept, the review covers the
+  files the person names.
+
+---
+
+## Stage 3.7: Build and Test
 
 ### Metadata
 
 | Property          | Value                                                                                             |
 |-------------------|---------------------------------------------------------------------------------------------------|
-| Stage             | 3.6                                                                                               |
+| Stage             | 3.7                                                                                               |
 | Phase             | Construction                                                                                      |
 | Execution         | ALWAYS (after ALL units complete)                                                                 |
 | Condition         | Always executes once after all per-unit stages are finished.                                      |
@@ -1631,19 +1685,19 @@ Strictly 2-option: Approve / Request Changes.
 - **Cross-unit scope**: Unlike stages 3.1-3.5 which are per-unit, Build and
   Test runs once across all code produced by all units. It validates the
   integrated codebase, not individual units.
-- **Phase completion**: This stage (along with 3.7 if applicable) marks the
+- **Phase completion**: This stage (along with 3.8 if applicable) marks the
   end of the Construction phase. The final approved report makes the engine
   mark Construction complete and route to Operation atomically.
 
 ---
 
-## Stage 3.7: CI Pipeline
+## Stage 3.8: CI Pipeline
 
 ### Metadata
 
 | Property          | Value                                                                                             |
 |-------------------|---------------------------------------------------------------------------------------------------|
-| Stage             | 3.7                                                                                               |
+| Stage             | 3.8                                                                                               |
 | Phase             | Construction                                                                                      |
 | Execution         | CONDITIONAL (skip if CI already exists and is adequate)                                           |
 | Condition         | Execute when CI pipeline needs creation or significant modification                               |
@@ -1651,7 +1705,7 @@ Strictly 2-option: Approve / Request Changes.
 | Lead Agent        | aidlc-pipeline-deploy-agent                                                                             |
 | support_agents    | (none)                                                                                            |
 | mode              | inline                                                                                            |
-| Inputs            | Code generation output from Stage 3.5, build/test results from Stage 3.6                         |
+| Inputs            | Code generation output from Stage 3.5, build/test results from Stage 3.7                         |
 | Outputs           | `<record>/construction/ci-pipeline/` -- ci-config.md, quality-gates.md, ci-pipeline-questions.md |
 
 ### Purpose
@@ -1725,7 +1779,7 @@ Strictly 2-option: Approve / Request Changes.
   an adequate CI pipeline. The plan (the scope, plus any skip or add the person
   makes) decides whether it is reached, and the stage still applies its own
   condition; Delivery Planning plans the Bolts, not the stages.
-- **Post-unit execution**: Like Stage 3.6, this stage runs once after all
+- **Post-unit execution**: Like Stage 3.7, this stage runs once after all
   per-unit work is complete, not per-unit.
 
 ---
@@ -1735,7 +1789,7 @@ Strictly 2-option: Approve / Request Changes.
 The Construction phase transforms Inception designs into working software
 through a phased construction flow:
 
-**Per-unit stages (3.1-3.5):**
+**Per-unit stages (3.1-3.6):**
 - 3.1 Functional Design -- Business logic, domain models, rules (architect-led)
 - 3.2 NFR Requirements -- Performance, security, scalability, reliability,
   observability, tech stack (architect-led)
@@ -1744,15 +1798,17 @@ through a phased construction flow:
   (aws-platform-led)
 - 3.5 Code Generation -- Two-part planning + generation via subagent
   (developer-led)
+- 3.6 Code Review -- One advisory review of the Unit's source
+  (code-reviewer-led)
 
-**Post-unit stages (3.6-3.7):**
-- 3.6 Build and Test -- Instruction generation + actual Bash execution with
+**Post-unit stages (3.7-3.8):**
+- 3.7 Build and Test -- Instruction generation + actual Bash execution with
   failure diagnosis (quality-led)
-- 3.7 CI Pipeline -- CI configuration + phase boundary verification
+- 3.8 CI Pipeline -- CI configuration + phase boundary verification
   (pipeline-deploy-led)
 
 **Key characteristics:**
-- Stages 3.1-3.4 are CONDITIONAL; 3.5-3.6 run in every scope that includes them; 3.7 is CONDITIONAL
+- Stages 3.1-3.4 are CONDITIONAL; 3.5-3.7 run in every scope that includes them; 3.8 is CONDITIONAL
 - Which conditional stages are reached comes from the plan (the scope, plus any skip or add the person makes), not from Delivery Planning; each still applies its own condition
 - New source-producing solo Unit workflows default to unit-major, serial
   execution and verified Unit checkpoints. Preserve explicit iteration choices

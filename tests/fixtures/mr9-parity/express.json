@@ -120,6 +120,11 @@
     "action": "EXECUTE"
   },
   {
+    "slug": "code-review",
+    "phase": "construction",
+    "action": "SKIP"
+  },
+  {
     "slug": "build-and-test",
     "phase": "construction",
     "action": "EXECUTE"
