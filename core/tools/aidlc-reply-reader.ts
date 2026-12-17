@@ -110,6 +110,19 @@ export function exactOptionPick(
 
 export const APPROVAL_GATE_CHOICES = ["Approve", "Request Changes"] as const;
 
+// A change request waits for the person's words when their one reply is a
+// question box's pick of Request Changes with nothing typed beside it (the
+// box's structure, read by boxPickOfRequestChanges in aidlc-state.ts) and the
+// agent gave no reason of its own: none, or one that is itself only the
+// choice, the label or its number, as the report's copy of the pick. The step
+// is then ASK_WHAT_CHANGES, and the turn ends there.
+export function changeWaitsForTheirWords(boxPickOnly: boolean, reason: string | null | undefined): boolean {
+  return boxPickOnly &&
+    (!reason?.trim() || exactOptionPick(reason, APPROVAL_GATE_CHOICES) === APPROVAL_GATE_CHOICES.indexOf("Request Changes"));
+}
+
+export const ASK_WHAT_CHANGES = 'Ask "What should change?", end the turn, and pass their answer.';
+
 // What a question that needs the person's own reply (a Unit or batch
 // checkpoint, the verification command, a Construction policy change) offers,
 // in the order shown: Approve and Request Changes, or Request Changes alone (a

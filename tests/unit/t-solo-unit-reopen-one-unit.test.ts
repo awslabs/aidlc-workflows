@@ -8,7 +8,9 @@
 // back to it for every Unit (`jump execute --direction backward|redo`) is
 // refused with the way that keeps alpha's work. alpha's finished work stays,
 // and the walk goes on with beta. With no other Unit's finished work at stake
-// the whole-stage redo goes as it always has.
+// the whole-stage redo goes as it always has. A question box's pick of
+// Request Changes alone asks once what should change and records nothing; the
+// change they then type is the reopen's. A typed reply is the agent's to read.
 //
 // Mechanism: cli - spawns the shipped tools against temp projects created via
 // intent-create, walked to a Unit's step through the tools (the fixture of
@@ -73,19 +75,34 @@ function run(proj: string, tool: string, args: string[]): { status: number; out:
   return { status: res.status ?? -1, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
 }
 
-// What the person types, through the human-turn hook every harness uses; the
+// The person's message, through the human-turn hook every harness uses; the
 // id of the message the hook kept.
-function says(proj: string, prompt: string): string | null {
+function turn(proj: string, payload: Record<string, unknown>): string | null {
   const res = spawnSync(process.execPath, [join(proj, ".claude", "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
     cwd: proj,
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+    input: JSON.stringify({ session_id: SESSION, ...payload }),
     env: { ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
     encoding: "utf-8",
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
   expect(res.status, res.stderr).toBe(0);
-  const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
-  return turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+  const kept = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+  return kept === undefined ? null : auditBlockField(kept.block, "Message Id");
+}
+
+// What the person types.
+function says(proj: string, prompt: string): string | null {
+  return turn(proj, { hook_event_name: "UserPromptSubmit", prompt });
+}
+
+// The person's answer in the gate's question box: one of the labels it offered.
+function picks(proj: string, answer: string, labels: string[] = ["Approve", "Request Changes"]): string | null {
+  const question = "Functional Design is ready. How would you like to proceed?";
+  return turn(proj, {
+    hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+    tool_input: { questions: [{ question, options: labels.map((label) => ({ label })) }] },
+    tool_response: { answers: { [question]: answer } },
+  });
 }
 
 function stateFile(proj: string): string {
@@ -375,5 +392,101 @@ describe("solo unit-major: a change to one Unit's design step stays that Unit's 
     expect(reported.status, reported.out).toBe(0);
     expect(reported.out).toContain('Recorded rejected for \\"functional-design\\".');
     expect(events(proj, "GATE_REJECTED").map((block) => auditBlockField(block, "Unit"))).toEqual([null]);
+  });
+
+  // A reply that is only the Request Changes choice says nothing about what to
+  // change: the report asks once, ends the turn and records nothing, and the
+  // change they type next is the reopen's, with both messages. A change they
+  // already said is never asked for again.
+  const ASK_WHAT_CHANGES = 'Ask "What should change?", end the turn, and pass their answer.';
+  const CHANGE = "the functional design of beta should greet in Portuguese";
+  const reject = (proj: string, unit: readonly string[], extra: string[] = []): Step & { ends_turn?: boolean } => {
+    const reported = run(proj, "aidlc-orchestrate.ts", [
+      "report", "--stage", FD, "--result", "rejected", ...unit, "--user-input", "Request Changes", ...extra,
+    ]);
+    expect(reported.status, reported.out).toBe(0);
+    return JSON.parse(reported.out.trim()) as Step & { ends_turn?: boolean };
+  };
+  const reopensWithTheirChange = (proj: string, step: Step & { ends_turn?: boolean }, ids: Array<string | null>): void => {
+    expect(step.message).toContain("--units beta --scope feature --via change");
+    expect(step.message).not.toContain("What should change?");
+    expect(step.ends_turn).not.toBe(true);
+    runPrinted(proj, String(step.message));
+    const [row] = events(proj, "GATE_REJECTED");
+    expect(auditBlockField(row, "Feedback") ?? "").toContain(CHANGE);
+    expect(auditBlockField(row, "Message Id")).toBe(ids.at(-1) ?? null);
+    if (ids.length > 1) expect(auditBlockField(row, "Message Ids")).toBe(ids.join(","));
+    onlyBetaReopened(proj, "change");
+  };
+
+  for (const [pick, unit] of [["Request Changes", []], ["Request Changes (Recommended)", ["--unit", "beta"]]] as const) {
+    test(`a question box pick of ${pick} alone on beta's finished Functional Design${unit.length > 0 ? ", naming beta," : ""} asks what should change; the change they type next reopens it for beta only`, () => {
+      const proj = betaOnItsWay(true);
+      const chose = picks(proj, pick, ["Approve", pick]);
+      const asked = reject(proj, unit);
+      expect(asked.kind, JSON.stringify(asked)).toBe("print");
+      expect(asked.message).toContain(ASK_WHAT_CHANGES);
+      expect(asked.message).not.toContain("--via change");
+      expect(asked.ends_turn).toBe(true);
+      expect(events(proj, "GATE_REJECTED")).toEqual([]);
+      const change = says(proj, CHANGE);
+      reopensWithTheirChange(proj, reject(proj, unit), [chose, change]);
+    });
+  }
+
+  test("a change typed after a question box pick of Request Changes, with no question between, reopens it for beta only at once, with nothing asked", () => {
+    const proj = betaOnItsWay(true);
+    const chose = picks(proj, "Request Changes");
+    const change = says(proj, CHANGE);
+    reopensWithTheirChange(proj, reject(proj, []), [chose, change]);
+  });
+
+  // A reason of the agent's own beside a bare pick lifts the ask, as at a
+  // stage gate: the reopen goes on at once and nothing is asked.
+  test("a question box pick of Request Changes with a reason of the agent's own reopens it for beta only at once, with nothing asked", () => {
+    const proj = betaOnItsWay(true);
+    picks(proj, "Request Changes");
+    const step = reject(proj, [], ["--reason", "make the design greet in Portuguese"]);
+    expect(step.message).toContain("--units beta --scope feature --via change");
+    expect(step.message).not.toContain("What should change?");
+    expect(step.ends_turn).not.toBe(true);
+    runPrinted(proj, String(step.message));
+    onlyBetaReopened(proj, "change");
+  });
+
+  // After the ask, a reason of the agent's own with no new reply of theirs is
+  // the way on, as at a stage gate: the reopen goes on, nothing is asked again,
+  // and the row keeps the pick alone, the only words of theirs.
+  test("after the ask, a report with a reason of the agent's own and no new reply reopens it for beta only, the row keeping the pick alone", () => {
+    const proj = betaOnItsWay(true);
+    const chose = picks(proj, "Request Changes");
+    const asked = reject(proj, []);
+    expect(asked.message).toContain(ASK_WHAT_CHANGES);
+    expect(asked.ends_turn).toBe(true);
+    const step = reject(proj, [], ["--reason", "make the design greet in Portuguese"]);
+    expect(step.message).toContain("--units beta --scope feature --via change");
+    expect(step.message).not.toContain("What should change?");
+    expect(step.ends_turn).not.toBe(true);
+    runPrinted(proj, String(step.message));
+    const [row] = events(proj, "GATE_REJECTED");
+    expect(auditBlockField(row, "Feedback")).toBe("Request Changes");
+    expect(auditBlockField(row, "Message Id")).toBe(chose);
+    onlyBetaReopened(proj, "change");
+  });
+
+  // A typed Request Changes is the agent's to read: the engine reads no typed
+  // words, so the reopen goes on at once and files the pick as typed.
+  test("a typed bare Request Changes reopens it for beta only at once, with nothing asked", () => {
+    const proj = betaOnItsWay(true);
+    const chose = says(proj, "Request Changes");
+    const step = reject(proj, []);
+    expect(step.message).toContain("--units beta --scope feature --via change");
+    expect(step.message).not.toContain("What should change?");
+    expect(step.ends_turn).not.toBe(true);
+    runPrinted(proj, String(step.message));
+    const [row] = events(proj, "GATE_REJECTED");
+    expect(auditBlockField(row, "Feedback")).toBe("Request Changes");
+    expect(auditBlockField(row, "Message Id")).toBe(chose);
+    onlyBetaReopened(proj, "change");
   });
 });

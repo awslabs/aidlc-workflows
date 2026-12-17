@@ -38895,14 +38895,14 @@ export function printUsageAndExit(usage: string): never {
 // never holds a state file, so an unresolved selection also records nothing.
 // Refusals may need to name something outside the current project dir, such as
 // another checkout's path, on stderr while keeping the committed audit portable.
-// `agentGuidance`: the message is the agent's next step, so callers hand it to
-// the agent instead of the person: the person's question is still open, the
-// person already decided and the agent records what they chose, or a team's
-// blocking check stopped the gate and the agent asks them Fix or Override.
+// `agentGuidance`: the message is the agent's next step, not the person's:
+// their question is still open, they decided and the agent records it, a
+// team's blocking check stopped the gate (ask Fix or Override), or the agent
+// asks what should change and ends the turn.
 export type EmitErrorMessage = string | {
   message: string;
   auditMessage: string;
-  agentGuidance?: "question-open" | "person-decided" | "blocking-check";
+  agentGuidance?: "question-open" | "person-decided" | "blocking-check" | "ask-what-changes";
 };
 
 export function emitError(
