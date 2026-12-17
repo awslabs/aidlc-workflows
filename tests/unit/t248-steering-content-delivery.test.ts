@@ -631,8 +631,9 @@ describe("t248 deterministic steering delivery", () => {
 
   test("adjacent sections share their file path so a complete bundle needs only one rules page", () => {
     const proj = statefulProject(ONE_MESSAGE_STATE);
+    // The section every step hands first takes about 4 KB of the page, so org.md is that much shorter.
     const rule = `# Organization rules\n\n${Array.from(
-      { length: 120 },
+      { length: 90 },
       (_, i) => `## Policy ${i}\n\n${"x".repeat(135)}\n\n`,
     ).join("")}`;
     writeFileSync(orgPath(proj), rule, "utf-8");
@@ -646,7 +647,7 @@ describe("t248 deterministic steering delivery", () => {
     expect(reconstructed(result.contents, "aidlc/spaces/default/memory/org.md")).toBe(rule);
     expect(result.loads[0]?.rules_content?.filter((entry) => entry.path.endsWith("/org.md"))).toHaveLength(1);
     for (const path of result.final.rules_in_context ?? []) {
-      expect(reconstructed(result.contents, path)).toBe(readFileSync(join(proj, path), "utf-8"));
+      expect(reconstructed(result.contents, path)).toBe(handedText(proj, path));
     }
     expect(result.final.kind).toBe("run-stage");
     expect(result.final).not.toHaveProperty("rules_content");
