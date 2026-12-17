@@ -3534,6 +3534,140 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
+  // Once the agent's own wait (its initial_wait) is over, Copilot CLI hands a
+  // shell call back while the command still runs, with this result and no step
+  // in it (1.0.128, captured live); the engine answers when the command ends,
+  // and the agent reads that answer from the finished command.
+  const handedBack = (dir: string, session: string, command: string, attempt: string | undefined) => ({
+    ...FIXTURES.postToolUse_bash_still_running, cwd: dir, session_id: session, tool_use_id: attempt,
+    tool_input: { ...(FIXTURES.postToolUse_bash_still_running.tool_input as Record<string, unknown>), command },
+  });
+  const attendedStop = (dir: string, session: string) =>
+    runAdapter(dir, "continue-workflow", { ...FIXTURES.stop, cwd: dir, session_id: session }, { AIDLC_UNATTENDED: "0" });
+  const markerBytes = (dir: string) => readFileSync(join(seededRecordDir(dir), ".aidlc-engine/active-directive.json"), "utf-8");
+  const slowClaim = (dir: string, session: string, args: string[], attempt: string, form: CommandForm = "direct") =>
+    rewrittenCommand(runAdapter(dir, "guard-tool-call", commandPayload(dir, session, commandSpec(dir, form, args).text, attempt)));
+
+  test("22f: a next whose shell call comes back before the engine answers still hands its step over, once", () => {
+    const dir = orchestrationProject();
+    inflateRules(dir);
+    const session = "slow-step-owner";
+    const command = slowClaim(dir, session, ["next"], "slow-next");
+    const claimed = markerBytes(dir);
+    expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-next")).code).toBe(0);
+    expect(markerBytes(dir)).toBe(claimed);
+    // The agent ends its turn to wait, as Copilot tells it to.
+    expect(attendedStop(dir, session).stdout).toBe("");
+    expect(markerBytes(dir)).toBe(claimed);
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    const step = JSON.parse(executed.stdout) as Record<string, unknown>;
+    expect(step).toMatchObject({ kind: "load-steering", part: 1 });
+    expect(marker(dir)).toMatchObject({ delivery: "issued", active_attempt: { id: "slow-next", status: "pending" } });
+    // Copilot's notice says the command ended; the agent reads the answer and goes on with its receipt.
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    expect(attendedStop(dir, session).stdout).toBe("");
+    const continued = runLifecycle(dir, session, "direct", ["continue", String(step.receipt)], "slow-next-continue");
+    expect(continued.directive).toMatchObject({ kind: "load-steering", part: 2 });
+    expect(marker(dir)).toMatchObject({ delivery: "delivered", active_attempt: { id: "slow-next-continue", status: "settled" } });
+    expect(dropLines(dir)).toEqual([]);
+  });
+
+  test("22g: three slow next calls in a row each hand over the step", () => {
+    const dir = orchestrationProject();
+    const session = "slow-rounds-owner";
+    for (const round of [1, 2, 3]) {
+      const command = slowClaim(dir, session, ["next"], `slow-round-${round}`);
+      expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, `slow-round-${round}`)).code).toBe(0);
+      const executed = runShell(dir, command);
+      expect(executed.status, executed.stderr).toBe(0);
+      expect(JSON.parse(executed.stdout), `round ${round}`).toMatchObject({ kind: "load-steering", stage: "requirements-analysis" });
+    }
+    expect(dropLines(dir)).toEqual([]);
+  });
+
+  test("22h: a continue whose receipt no longer fits, handed back first, gets the current step", () => {
+    const dir = orchestrationProject();
+    inflateRules(dir);
+    const session = "slow-continue-owner";
+    const first = runLifecycle(dir, session, "direct", ["next"], "slow-continue-seed");
+    const spent = String(first.directive.receipt);
+    expect(runLifecycle(dir, session, "source", ["continue", spent], "slow-continue-advance").directive).toMatchObject({ part: 2 });
+    const command = slowClaim(dir, session, ["continue", spent], "slow-continue-again");
+    expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-continue-again")).code).toBe(0);
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(executed.stdout).not.toContain(SUPERSEDED_CONTINUE);
+    expect(["load-steering", "run-stage"]).toContain(String((JSON.parse(executed.stdout) as Record<string, unknown>).kind));
+  });
+
+  test("22i: a step worked out before the person spoke is not handed out after it; another chat's message changes nothing", () => {
+    for (const handBack of [false, true]) {
+      const dir = orchestrationProject();
+      const session = `spoke-owner-${handBack}`;
+      const command = slowClaim(dir, session, ["next"], `spoke-${handBack}`);
+      if (handBack) runAdapter(dir, "post-tool", handedBack(dir, session, command, `spoke-${handBack}`));
+      expect(typedPrompt(dir, session, "Actually, add a goodbye command too.").code).toBe(0);
+      const executed = runShell(dir, command);
+      expect(executed.status, executed.stderr).toBe(0);
+      expect(JSON.parse(executed.stdout), `handed back: ${handBack}`).toMatchObject({ kind: "error" });
+      expect(executed.stdout).toContain("stale or superseded");
+    }
+    const dir = orchestrationProject();
+    const session = "spoke-elsewhere-owner";
+    const command = slowClaim(dir, session, ["next"], "spoke-elsewhere");
+    runAdapter(dir, "post-tool", handedBack(dir, session, command, "spoke-elsewhere"));
+    expect(typedPrompt(dir, "another-chat", "What is this project about?").code).toBe(0);
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(JSON.parse(executed.stdout)).toMatchObject({ kind: "load-steering" });
+  });
+
+  test("22j: with the shell call handed back first, a newer step, a compaction, or a second copy of the same continue still wins", () => {
+    {
+      const dir = orchestrationProject();
+      const session = "slow-newer-owner";
+      const older = slowClaim(dir, session, ["next"], "slow-older");
+      runAdapter(dir, "post-tool", handedBack(dir, session, older, "slow-older"));
+      const newer = slowClaim(dir, session, ["next"], "slow-newer");
+      expect(runShell(dir, older).stdout).toContain("stale or superseded");
+      expect(JSON.parse(runShell(dir, newer).stdout)).toMatchObject({ kind: "load-steering" });
+    }
+    {
+      const dir = orchestrationProject();
+      const session = "slow-compacted-owner";
+      const command = slowClaim(dir, session, ["next"], "slow-compacted");
+      runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-compacted"));
+      runAdapter(dir, "validate-state", { cwd: dir, session_id: session });
+      expect(runShell(dir, command).stdout).toContain("stale or superseded");
+    }
+    {
+      const dir = orchestrationProject();
+      inflateRules(dir);
+      const session = "slow-shared-owner";
+      const token = String(runLifecycle(dir, session, "direct", ["next"], "slow-shared-seed").directive.receipt);
+      const first = noIdClaim(dir, session, commandSpec(dir, "direct", ["continue", token]));
+      const second = noIdClaim(dir, session, commandSpec(dir, "source", ["continue", token]), "vscode");
+      runAdapter(dir, "post-tool", handedBack(dir, session, first.updated, undefined));
+      const runs = [runShell(dir, first.updated), runShell(dir, second.updated)];
+      const kinds = runs.map((run) => String((JSON.parse(run.stdout) as Record<string, unknown>).kind));
+      expect(kinds.filter((kind) => kind === "load-steering")).toHaveLength(1);
+      expect(runs.find((run) => run.stdout.includes(SUPERSEDED_CONTINUE))).toBeDefined();
+    }
+  });
+
+  test("22k: a shell call handed back after the engine answered still marks the step unseen", () => {
+    const dir = orchestrationProject();
+    const session = "slow-late-owner";
+    const command = slowClaim(dir, session, ["next"], "slow-late");
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-late")).code).toBe(0);
+    expect(marker(dir)).toMatchObject({
+      delivery: "superseded", needs_rehydrate: true, active_attempt: { id: "slow-late", status: "failed" },
+    });
+  });
+
   test("23: explicit Resume continues directly and does not arm a resume marker", () => {
     const dir = orchestrationProject();
     const resumed = runLifecycle(dir, "resume-direct-owner", "direct", ["next", "--resume"], "resume-direct");
