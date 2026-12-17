@@ -1136,7 +1136,7 @@ When a stage detects existing output artifacts in its artifact directory:
    - **Modify** — Display existing artifacts as starting context, then walk through the stage's question flow to identify what should change. Update artifacts in-place.
    - **Redo from scratch** — Ignore existing artifacts entirely and execute the stage fresh. Existing files are overwritten.
 
-**Audit logging**: After the user's choice, call the state tool (maps the "Redo from scratch" option to `--decision redo`). A choice the engine already recorded, the `artifact_reuse` answer above that `aidlc-jump.ts reopen --via redo` writes, is not recorded again:
+**Audit logging**: A choice the engine already recorded, the `artifact_reuse` answer above that `aidlc-jump.ts reopen --via redo` writes, is not recorded again. When you ask the question, log it before showing it with `{{INVOKE}} engine log decision --stage <stage-slug> --decision '<the question>' --options '<the three labels as shown, comma-separated>' --question-kind artifact-reuse`, and record the person's choice with `{{INVOKE}} engine log answer --stage <stage-slug> --details '<Keep|Modify|Redo from scratch>'`: the English label as spelled here, whatever language you showed it in. On a per-Unit stage add `--unit <unit>` to both. That answer also writes the reuse record, so no state call follows it. When their request already chose and you asked nothing, call the state tool instead (`--decision redo` for a redo from scratch):
 
 ```bash
 {{INVOKE}} engine state reuse-artifact <stage-slug> \

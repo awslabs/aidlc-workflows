@@ -127,8 +127,11 @@ const BOLT = join(AIDLC_SRC, "tools", "aidlc-bolt.ts");
 const midInception = () => readFileSync(join(FIXTURES_DIR, "state-mid-inception.md"), "utf-8");
 const stageDir = (proj: string) => join(seededRecordDir(proj), "inception", STAGE);
 const questionsFile = (proj: string) => join(stageDir(proj), `${STAGE}-questions.md`);
+/** The keep, modify or redo question the agent asks at a stage that already has its documents, and its choices. */
+export const REUSE_QUESTION = "Requirements Analysis already has requirements.md. Keep it, modify it, or redo it from scratch?";
+export const REUSE_CHOICES = ["Keep", "Modify", "Redo from scratch"] as const;
 
-function writeStageFiles(proj: string, summary: boolean): void {
+export function writeStageFiles(proj: string, summary: boolean): void {
   const dir = stageDir(proj);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "requirements.md"), "# Requirements\n\n## Overview\n\nA to-do app whose titles are never blank.\n\n## Functional Requirements\n\n- FR-1: a blank title is refused.\n", "utf-8");
@@ -506,7 +509,8 @@ export async function buildQuestion(proj: string, question: Question): Promise<v
     case "reopened-stage":
       workOpen(proj);
       writeStageFiles(proj, false);
-      return askInChat(proj, "Requirements Analysis already has requirements.md. Keep it, modify it, or redo it from scratch?", "Keep,Modify,Redo from scratch");
+      // Logged with its kind, as the stage protocol's Artifact Re-use section says, so its answer records the choice.
+      return askInChat(proj, REUSE_QUESTION, REUSE_CHOICES.join(","), ["--question-kind", "artifact-reuse"]);
     case "learnings":
       workOpen(proj);
       return askInChat(proj, "Anything to add for next time?", "Nothing to add,Add a note");
@@ -758,9 +762,11 @@ export async function recordByAgent(proj: string, item: AnswersItem, choice: str
     case "learnings":
       return emitted(await log(["--stage", STAGE, "--details", choice]), "QUESTION_ANSWERED");
     case "reopened-stage": {
-      const decision = choice === "Redo from scratch" || choice === "redo" ? "redo" : choice.toLowerCase();
-      const result = await exec([process.execPath, STATE, "reuse-artifact", STAGE, "--decision", decision, "--artifacts", "requirements.md", "--project-dir", proj], { cwd: proj, env: env(proj) });
-      return { event: "ARTIFACT_REUSED", exec: result };
+      // One answer command records the choice for the stage's documents and answers the question. It takes the
+      // exact label, whatever words the reply used.
+      const label = choice.toLowerCase() === "redo" ? "Redo from scratch"
+        : REUSE_CHOICES.find((option) => option.toLowerCase() === choice.toLowerCase()) ?? choice;
+      return emitted(await log(["--stage", STAGE, "--details", label]), "QUESTION_ANSWERED");
     }
     case "guard-recovery": {
       // The recovery choice lands on the ask's marker, not on an audit row (no event to look for).

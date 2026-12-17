@@ -12,10 +12,17 @@ import {
   getField,
   intentRepos,
   isPerUnitStage,
+  KEPT_OUTPUTS_FIELD,
+  keptSummaryOutputs,
+  offeredChoiceLabel,
+  QUESTION_KIND_FIELD,
+  readStateFile,
   recordDir,
   assertNoSymlinkInChainOrThrow,
   readRegularFileNoFollowOrThrow,
   resolveBoltDag,
+  SUMMARY_AUTHORIZATION_FIELD,
+  auditBlockField,
   toPosix,
   usesStageLevelPerUnitArtifacts,
 } from "./aidlc-lib.js";
@@ -67,6 +74,63 @@ export interface RequiredArtifactInspection {
 
 export function isCodekbArtifactOwner(owner: { slug: string }): boolean {
   return KNOWN_CODEKB_STAGES.has(owner.slug);
+}
+
+/** The Question Kind of the keep, modify or redo question a stage asks when its documents are already there, written
+ * by the `log decision` command stage-protocol.md's Artifact Re-use section names. */
+export const ARTIFACT_REUSE_QUESTION_KIND = "artifact-reuse";
+const ARTIFACT_REUSE_DECISIONS: Readonly<Record<string, "keep" | "modify" | "redo">> = {
+  Keep: "keep", Modify: "modify", "Redo from scratch": "redo",
+};
+export const ARTIFACT_REUSE_CHOICES = Object.keys(ARTIFACT_REUSE_DECISIONS);
+
+/** True when a DECISION_RECORDED block is that question: its Question Kind says so, and nothing else does. */
+export function isArtifactReuseDecision(block: string): boolean {
+  return auditBlockField(block, QUESTION_KIND_FIELD) === ARTIFACT_REUSE_QUESTION_KIND;
+}
+
+/** Whether the answer to that question, asked at `stageSlug`, also records the choice for the stage's documents: a
+ * question with no checkpoint of its own, and not at a code knowledge base stage, whose reuse keeps `state
+ * reuse-artifact` and its own checks. The answer and the step that names it both ask here. */
+export function reuseAnswerRecordsChoice(stageSlug: string, block: string): boolean {
+  return isArtifactReuseDecision(block) && auditBlockField(block, "Checkpoint") === null &&
+    !isCodekbArtifactOwner({ slug: stageSlug });
+}
+
+/** The decision an answer to that question names: only a whole label (its "(Recommended)" mark or leading number
+ * aside), never a reading of the person's own sentence, which the agent passes when it is not one of them. */
+export function artifactReuseDecision(details: string): "keep" | "modify" | "redo" | null {
+  const picked = offeredChoiceLabel(details, ARTIFACT_REUSE_CHOICES);
+  return picked === null || picked.rest !== "" ? null : ARTIFACT_REUSE_DECISIONS[picked.choice] ?? null;
+}
+
+/** The fields of an ARTIFACT_REUSED row, for `state reuse-artifact` and for the answer to the keep, modify or redo
+ * question alike. Keep also records what it keeps under the current summary confirmation, so the kept documents need
+ * no save the host may not record; anything it cannot read leaves the row as it was. */
+export function artifactReusedFields(
+  projectDir: string,
+  stage: Parameters<typeof keptSummaryOutputs>[1],
+  reuse: { decision: string; artifacts: string; unit?: string; repo?: string; single?: boolean },
+): Record<string, string> {
+  const fields: Record<string, string> = { Stage: stage.slug, Decision: reuse.decision, Artifacts: reuse.artifacts };
+  if (reuse.repo) fields.Repo = reuse.repo;
+  if (reuse.single) fields.Workflow = `single-stage:${stage.slug}`;
+  if (reuse.decision !== "keep") return fields;
+  if (reuse.unit) fields.Unit = reuse.unit;
+  try {
+    const kept = keptSummaryOutputs(projectDir, stage, {
+      stateContent: readStateFile(projectDir),
+      ...(reuse.unit ? { unit: reuse.unit } : {}),
+      ...(reuse.single ? { single: true } : {}),
+    });
+    if (kept !== null && kept.outputs.length > 0) {
+      fields[SUMMARY_AUTHORIZATION_FIELD] = kept.authorization;
+      fields[KEPT_OUTPUTS_FIELD] = kept.outputs.join("; ");
+    }
+  } catch {
+    // Unreadable: the row holds the pick alone.
+  }
+  return fields;
 }
 
 function safeStageUnitDirectories(
