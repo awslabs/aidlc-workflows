@@ -863,6 +863,7 @@ import {
   projectTypeRecordedAsPersons,
   scanSummary,
   skipsBeforeReopen,
+  STEP_NOT_PASSED_REASONS,
   workHereRows,
 } from "./aidlc-utility.ts";
 import { checkboxIsUnitProjection, ledgerStageActivity } from "./aidlc-doctor-bundle.ts";
@@ -3639,7 +3640,7 @@ function emit(requested: Directive): void {
         }
         if (publication === "stale-attempt") {
           const claimedContinue = engineInvocation?.claimedKind === "continue";
-          recordHookDrop(projectDir, "active-directive", `tracked ${claimedContinue ? "continue" : "fresh next"} attempt was superseded before publication`);
+          recordHookDrop(projectDir, "active-directive", claimedContinue ? STEP_NOT_PASSED_REASONS.overtakenContinue : STEP_NOT_PASSED_REASONS.overtakenNext);
           // The conductor prints an error verbatim and stops, so a `continue`
           // (what the person saw it run) is named in their terms.
           writePrepared(prepareEmission(errorDirective(
@@ -3653,7 +3654,7 @@ function emit(requested: Directive): void {
           // A Copilot chat's resume question is still open, and this `next`
           // came from outside that answer: retrying repeats the refusal, so
           // name the answer instead.
-          recordHookDrop(projectDir, "active-directive", "fresh next arrived while the resume question waits");
+          recordHookDrop(projectDir, "active-directive", STEP_NOT_PASSED_REASONS.resumeWaits);
           writePrepared(prepareEmission(errorDirective(
             `The workflow is waiting for an answer to its resume question in the Copilot chat that asked it, so this \`next\` did not run. Answer that question there, or ask there to pick the work up.`,
           )));
