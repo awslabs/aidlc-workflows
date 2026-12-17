@@ -524,9 +524,22 @@ describe("t27 aidlc-utility doctor", () => {
     const summary = human.stdout.match(/\n(\d+) problems?, (\d+) warnings?\.\n/);
     expect(summary, human.stdout).not.toBeNull();
     const [, failed, warnings] = summary!;
-    const counts = new RegExp(`, ${warnings} warnings, ${failed} failed$`);
+    // Each run times this box's own git starts, so the git start row alone may
+    // pass in one run and warn in another; every other row must count the same.
+    const gitWarnedHuman = /\n {2}warn {2}Git start time: /.test(human.stdout) ? 1 : 0;
+    const otherWarnings = Number(warnings) - gitWarnedHuman;
     const json = JSON.parse(util(["doctor", "--json"], p).stdout.trim().split("\n").at(-1) ?? "{}");
-    expect(json.message).toMatch(counts);
+    const gitWarnedJson = json.data.checks.some((check: { severity?: string; label: string }) =>
+      check.severity === "warn" && check.label.startsWith("Git start time: ")
+    ) ? 1 : 0;
+    const counted = (line: string): number[] => {
+      const match = line.match(/^(\d+) passed, (\d+) warnings, (\d+) failed$/);
+      expect(match, line).not.toBeNull();
+      return match!.slice(1).map(Number);
+    };
+    const [jsonPassed, jsonWarnings, jsonFailed] = counted(json.message);
+    expect(jsonFailed).toBe(Number(failed));
+    expect(jsonWarnings - gitWarnedJson).toBe(otherWarnings);
     expect(json.status).toBe(failed === "0" ? "warning" : "failed");
     expect(json.code).toBe(human.status);
     expect(
@@ -534,7 +547,12 @@ describe("t27 aidlc-utility doctor", () => {
         check.severity === "warn" && check.label.startsWith("[runtime-graph-missing] ")
       ),
     ).toBe(true);
-    expect(util(["doctor", "--quiet"], p).stdout.trim()).toMatch(counts);
+    // --quiet shows no rows, so its run may count the git start row either way,
+    // and only that row.
+    const [quietPassed, quietWarnings, quietFailed] = counted(util(["doctor", "--quiet"], p).stdout.trim());
+    expect(quietFailed).toBe(Number(failed));
+    expect(quietPassed + quietWarnings).toBe(jsonPassed + jsonWarnings);
+    expect([0, 1]).toContain(quietWarnings - otherWarnings);
   });
 
   test("70b: the human report's workflow rows keep their words and place", () => {

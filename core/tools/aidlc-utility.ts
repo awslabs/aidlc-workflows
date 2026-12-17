@@ -4128,6 +4128,20 @@ export function firingHooksLastFired(projectDir: string, now = Date.now()): stri
 // A hook failure this recent is a doctor warning; an older one is history.
 const HOOK_FAILURE_RECENT_MS = 24 * 60 * 60 * 1000;
 
+// The reasons `emit` (aidlc-orchestrate.ts) records under active-directive when a
+// step it worked out is set aside, not handed to the agent. Doctor reads each such
+// line as one time a step was not passed on, so these words are written only
+// there: a branch that hands the step over later must not write them. Every
+// release since each was added writes the same words, so an older record reads
+// the same.
+export const STEP_NOT_PASSED_REASONS = {
+  overtakenNext: "tracked fresh next attempt was superseded before publication",
+  overtakenContinue: "tracked continue attempt was superseded before publication",
+  resumeWaits: "fresh next arrived while the resume question waits",
+} as const;
+
+const STEP_NOT_PASSED_WORDS: ReadonlySet<string> = new Set(Object.values(STEP_NOT_PASSED_REASONS));
+
 // Before the Stop hook wrote its normal waits and its interactive
 // recursion-guard release to continue-workflow.trace it wrote them to its
 // .drops file, each carrying one of these fixed fragments, which none of its
@@ -4196,6 +4210,62 @@ function hookDropEntry(hook: string, lines: readonly string[]): string {
     .slice(0, 3)
     .map(([reason, { count }]) => `${count}x "${reason}"`);
   return `${hook} x${lines.length} (last ${lastTs})${top.length > 0 ? `, top reasons: ${top.join(", ")}` : ""}`;
+}
+
+// A step line has a whole time and one of the fixed reasons, exactly; a torn
+// line stays with the hook rows, which already name one.
+function stepNotPassedLine(line: string): boolean {
+  return Number.isFinite(hookDropStamp(line)) &&
+    STEP_NOT_PASSED_WORDS.has(line.split("\t").slice(1).join(" ").trim());
+}
+
+// The row for steps `emit` worked out and set aside. The record holds when and
+// which fixed reason, never the cause, so the row says what can cause it; a
+// line is one time, and a retry of the same step is another. The file is named
+// for deleting only when it holds no other line, which the hook rows send the
+// person to read.
+function stepsNotPassedRow(lines: readonly string[], file: string, shared: boolean, sinceMs: number): DoctorCheck {
+  const times = (count: number): string => `${count} time${count === 1 ? "" : "s"}`;
+  const latest = Math.max(...lines.map(hookDropStamp));
+  const when = `${new Date(latest).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const inDay = lines.filter((line) => hookDropStamp(line) >= sinceMs).length;
+  const head = "Steps not passed to the agent: ";
+  if (inDay === 0) {
+    return { pass: true, label: `${head}none in the last day (${times(lines.length)} earlier, the latest at ${when}; nothing to do)` };
+  }
+  const waited = lines.filter((line) =>
+    line.split("\t").slice(1).join(" ").trim() === STEP_NOT_PASSED_REASONS.resumeWaits
+  ).length;
+  const overtaken = lines.length - waited;
+  const canCause =
+    "can happen when working out a step takes longer than GitHub Copilot will wait, so GitHub Copilot stops waiting before the step is ready, " +
+    "or when the chat moves on first (for example you send a new message, or GitHub Copilot compacts a long chat).";
+  const typeContinue = "type continue in the chat you are working in, and let it answer before you send anything else.";
+  const gitWarning =
+    "look in this report for a Git start time warning: if there is one, this machine is slow to start git, which makes steps take longer, and that warning says what to do.";
+  const earlierChat = "an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet";
+  const closing = shared
+    ? "This warning goes away by itself a day after the latest one."
+    : `This warning goes away by itself a day after the latest one, or sooner if you delete ${file}.`;
+  const fix = waited === 0
+    ? "Each time, AI-DLC had worked out the next step, but by the time it was ready it could not be passed on any more, so it was set aside. " +
+      `That ${canCause} If the work carried on afterwards, there is nothing to do. If it stopped, ${typeContinue} ` +
+      `If it happens again after that, ${gitWarning} ${closing}`
+    : overtaken === 0
+    ? `Each time, AI-DLC had worked out the next step, but ${earlierChat}, so the step was held back. ` +
+      "If that chat is still open and still asking, answer it there. If you cannot find it, type /aidlc --resume in the chat you are working in. " +
+      closing
+    : `Each time, AI-DLC had worked out the next step and did not pass it on. Of the ${lines.length} in all: ` +
+      `${times(overtaken)} it could not be passed on any more by the time it was ready; ${times(waited)} ${earlierChat}. ` +
+      `The first ${canCause} ` +
+      "If the earlier chat is still open and still asking, answer it there first (if you cannot find it, type /aidlc --resume in the chat you are working in). " +
+      `Then, if the work has stopped, ${typeContinue} If steps still cannot be passed on after that, ${gitWarning} ${closing}`;
+  return {
+    pass: false,
+    severity: "warn",
+    label: `${head}${times(inDay)} in the last day${inDay === lines.length ? "" : ` (${lines.length} in all)`}, the latest at ${when}`,
+    fix,
+  };
 }
 
 function harnessTreeProduct(tree: ProjectHarness): string | undefined {
@@ -6082,8 +6152,10 @@ export async function collectDoctorReport(
   // a recent failure, so the person who runs doctor because
   // something went wrong today sees it without --verbose; it clears itself a
   // day later or when the file is deleted. A hook's normal decisions are in its
-  // .trace file, never counted.
+  // .trace file, never counted. Steps `emit` set aside (STEP_NOT_PASSED_REASONS)
+  // are not a hook's failures: they are counted apart, in a row of their own.
   const advisoryEntries: string[] = [];
+  let stepsNotPassed: { lines: string[]; file: string; shared: boolean } | null = null;
   const recentEntries: string[] = [];
   const recentFiles: string[] = [];
   const recentSinceMs = Date.now() - HOOK_FAILURE_RECENT_MS;
@@ -6094,9 +6166,12 @@ export async function collectDoctorReport(
       for (const f of dropFiles) {
         try {
           const hook = f.replace(".drops", "");
-          const lines = readFileSync(join(healthDir, f), "utf-8")
+          const read = readFileSync(join(healthDir, f), "utf-8")
             .split("\n")
             .filter((l) => l.trim().length > 0 && !legacyStopHookTraceLine(hook, l));
+          const steps = hook === "active-directive" ? read.filter(stepNotPassedLine) : [];
+          const lines = steps.length > 0 ? read.filter((l) => !stepNotPassedLine(l)) : read;
+          if (steps.length > 0) stepsNotPassed = { lines: steps, file: join(healthDir, f), shared: lines.length > 0 };
           if (lines.length === 0) continue;
           const reasons = lines.map((l) => l.split("\t").slice(1).join(" "));
           const degraded = reasons.filter((r) => r.includes("[degraded]"));
@@ -6157,6 +6232,9 @@ export async function collectDoctorReport(
         `${recentFiles.join(", ")} for every line and fix the cause; this warning clears 24 hours ` +
         `after the latest failure, or when you delete ${recentFiles.length === 1 ? "the file" : "the files"}`,
     });
+  }
+  if (stepsNotPassed) {
+    results.push(stepsNotPassedRow(stepsNotPassed.lines, stepsNotPassed.file, stepsNotPassed.shared, recentSinceMs));
   }
 
   // 6c. Workspace source boundary. Plan Approval binds a plan to the source
