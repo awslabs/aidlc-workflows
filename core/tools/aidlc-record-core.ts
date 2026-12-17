@@ -3791,5 +3791,11 @@ export function parseStateStageSuffixes(
   for (const [added, listedWith] of STAGES_ADDED_TO_PLANS) {
     if (out.has(listedWith) && !out.has(added)) out.set(added, "SKIP");
   }
+  // A plan that stops running the stage a review stage reads stops the review
+  // with it: there is no new code for the review to read. A skip the person
+  // asks for says so in its line (orchestrate's skip line).
+  for (const [review, reviewed] of Object.entries(REVIEWED_STAGE)) {
+    if (out.get(reviewed) === "SKIP" && out.get(review) === "EXECUTE") out.set(review, "SKIP");
+  }
   return out;
 }

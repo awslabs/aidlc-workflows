@@ -1364,8 +1364,7 @@ goes back to Code Generation's developer.
 
 - The code reviewer never edits source, tests or another stage's documents.
 - The review is advisory: nothing is fixed between the review and the approval.
-- When Code Generation was skipped and Code Review kept, the review covers the
-  files the person names.
+- Skipping Code Generation skips Code Review with it, and the skip's line says so.
 
 ---
 
