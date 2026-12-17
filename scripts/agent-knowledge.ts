@@ -1,7 +1,7 @@
 // scripts/agent-knowledge.ts - build-time knowledge delivery for delegated
 // agent definitions.
 //
-// The two review-only agents (product-lead, architecture-reviewer) are always
+// The review agents (product-lead, architecture-reviewer, code-reviewer) are always
 // DISPATCHED (§12a), never inline, so their context is whatever the harness
 // builds from the agent definition: the .md body everywhere, plus a
 // `resources` preload on Kiro CLI only. Their `knowledge/<agent>/reviewing.md`

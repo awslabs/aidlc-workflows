@@ -156,6 +156,7 @@ const EXPECTED_SLUGS = [
   "aidlc-architect-agent",
   "aidlc-architecture-reviewer-agent",
   "aidlc-aws-platform-agent",
+  "aidlc-code-reviewer-agent",
   "aidlc-compliance-agent",
   "aidlc-composer-agent",
   "aidlc-delivery-agent",
@@ -191,8 +192,8 @@ describe("t61 agent-metadata derived from frontmatter (migrated from t61-agent-m
   // ============================================================
   // Test 2 — loadAgents() runtime contract (KEY: function:loadAgents).
   // ============================================================
-  test("2a: loadAgents() returns the 14 shipped agents", () => {
-    expect(loadAgents().length).toBe(14);
+  test("2a: loadAgents() returns the 15 shipped agents", () => {
+    expect(loadAgents().length).toBe(15);
   });
 
   test("2b: loadAgents() returns slugs in alphabetical order", () => {

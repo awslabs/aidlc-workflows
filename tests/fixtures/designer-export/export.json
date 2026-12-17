@@ -2506,8 +2506,109 @@
       ]
     },
     {
-      "slug": "build-and-test",
+      "slug": "code-review",
       "number": "3.6",
+      "name": "Code Review",
+      "phase": "construction",
+      "execution": "ALWAYS",
+      "condition": "Always executes for every unit after its Code Generation, in the scopes that list it (enterprise and feature). Any other piece of work adds it with `/aidlc --add code-review`.",
+      "lead_agent": "aidlc-code-reviewer-agent",
+      "support_agents": [],
+      "mode": "inline",
+      "for_each": "unit-of-work",
+      "produces": [
+        "code-review"
+      ],
+      "consumes": [
+        {
+          "artifact": "code-generation-plan",
+          "required": true
+        },
+        {
+          "artifact": "unit-test-instructions",
+          "required": true
+        },
+        {
+          "artifact": "code-summary",
+          "required": true
+        },
+        {
+          "artifact": "requirements",
+          "required": true
+        },
+        {
+          "artifact": "unit-of-work",
+          "required": false
+        },
+        {
+          "artifact": "functional-spec",
+          "required": false
+        },
+        {
+          "artifact": "rules",
+          "required": false
+        },
+        {
+          "artifact": "contract-summary",
+          "required": false
+        },
+        {
+          "artifact": "security-design",
+          "required": false
+        },
+        {
+          "artifact": "performance-design",
+          "required": false
+        }
+      ],
+      "requires_stage": [
+        "code-generation"
+      ],
+      "sensors": [
+        "required-sections"
+      ],
+      "scopes": [
+        "enterprise",
+        "feature"
+      ],
+      "reviewer": "aidlc-code-reviewer-agent",
+      "review_artifact": "code-review",
+      "reviewer_max_iterations": 2,
+      "review_class": "advisory",
+      "inputs": "the Unit's source as Code Generation's source-manifest.json claims it, the approved code-generation plan and test instructions, and the agreed upstream artifacts",
+      "outputs": "code-review.md (under this stage's per-unit record dir, engine-resolved); the engine keeps the review pass as its review record, with a readable copy under reviews/",
+      "rules_in_context": [
+        {
+          "path": "aidlc/spaces/default/memory/org.md",
+          "scope": "org"
+        },
+        {
+          "path": "aidlc/spaces/default/memory/team.md",
+          "scope": "team"
+        },
+        {
+          "path": "aidlc/spaces/default/memory/project.md",
+          "scope": "project"
+        },
+        {
+          "path": "aidlc/spaces/default/memory/phases/construction.md",
+          "scope": "phase"
+        }
+      ],
+      "sensors_applicable": [
+        {
+          "id": "required-sections",
+          "path": ".claude/sensors/aidlc-required-sections.md",
+          "fire_on": "gate",
+          "default_severity": "advisory",
+          "category": "document-shape",
+          "matches": "**/{aidlc-docs,intents,codekb}/**"
+        }
+      ]
+    },
+    {
+      "slug": "build-and-test",
+      "number": "3.7",
       "name": "Build and Test",
       "phase": "construction",
       "execution": "ALWAYS",
@@ -2542,6 +2643,10 @@
           "required": true
         },
         {
+          "artifact": "code-review",
+          "required": false
+        },
+        {
           "artifact": "mockups",
           "required": false
         },
@@ -2559,7 +2664,8 @@
         }
       ],
       "requires_stage": [
-        "code-generation"
+        "code-generation",
+        "code-review"
       ],
       "sensors": [
         "required-sections",
@@ -2628,7 +2734,7 @@
     },
     {
       "slug": "ci-pipeline",
-      "number": "3.7",
+      "number": "3.8",
       "name": "CI Pipeline",
       "phase": "construction",
       "execution": "CONDITIONAL",
@@ -3403,6 +3509,7 @@
         "nfr-design": "SKIP",
         "infrastructure-design": "SKIP",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "SKIP",
         "deployment-pipeline": "EXECUTE",
@@ -3459,6 +3566,7 @@
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "SKIP",
         "deployment-pipeline": "SKIP",
@@ -3508,6 +3616,7 @@
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
         "code-generation": "EXECUTE",
+        "code-review": "EXECUTE",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "EXECUTE",
         "deployment-pipeline": "EXECUTE",
@@ -3557,6 +3666,7 @@
         "nfr-design": "SKIP",
         "infrastructure-design": "SKIP",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "SKIP",
         "deployment-pipeline": "EXECUTE",
@@ -3610,6 +3720,7 @@
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
         "code-generation": "EXECUTE",
+        "code-review": "EXECUTE",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "EXECUTE",
         "deployment-pipeline": "EXECUTE",
@@ -3660,6 +3771,7 @@
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "EXECUTE",
         "deployment-pipeline": "EXECUTE",
@@ -3713,6 +3825,7 @@
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "EXECUTE",
         "deployment-pipeline": "SKIP",
@@ -3766,6 +3879,7 @@
         "nfr-design": "SKIP",
         "infrastructure-design": "SKIP",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "SKIP",
         "deployment-pipeline": "SKIP",
@@ -3820,6 +3934,7 @@
         "nfr-design": "SKIP",
         "infrastructure-design": "SKIP",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "SKIP",
         "deployment-pipeline": "EXECUTE",
@@ -3874,6 +3989,7 @@
         "nfr-design": "SKIP",
         "infrastructure-design": "SKIP",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "SKIP",
         "deployment-pipeline": "EXECUTE",
@@ -3930,6 +4046,7 @@
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
         "code-generation": "EXECUTE",
+        "code-review": "SKIP",
         "build-and-test": "EXECUTE",
         "ci-pipeline": "EXECUTE",
         "deployment-pipeline": "EXECUTE",
@@ -3977,6 +4094,7 @@
     "cicd-pipeline",
     "code-generation-plan",
     "code-quality-assessment",
+    "code-review",
     "code-structure",
     "code-summary",
     "competitive-analysis",
@@ -4104,6 +4222,11 @@
         "account-structure.md",
         "service-limits.md"
       ]
+    },
+    {
+      "slug": "aidlc-code-reviewer-agent",
+      "display_name": "Code Reviewer",
+      "examples": []
     },
     {
       "slug": "aidlc-compliance-agent",

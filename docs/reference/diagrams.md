@@ -15,7 +15,7 @@ This document contains all Mermaid diagrams that visualize the AI-DLC (AI-Driven
 
 ## 1. End-to-End Lifecycle
 
-The AI-DLC methodology organizes work into five sequential phases. The boundaries after Ideation, Inception and Construction each get a verification check, written by the stage that ends the phase (Approval & Handoff, Delivery Planning, CI Pipeline) when the plan runs it; Initialization hands off to the first phase with no check. The full lifecycle spans 33 stages across the five phases, with scope determining which stages actually execute.
+The AI-DLC methodology organizes work into five sequential phases. The boundaries after Ideation, Inception and Construction each get a verification check, written by the stage that ends the phase (Approval & Handoff, Delivery Planning, CI Pipeline) when the plan runs it; Initialization hands off to the first phase with no check. The full lifecycle spans 34 stages across the five phases, with scope determining which stages actually execute.
 
 ```mermaid
 graph LR
@@ -37,10 +37,10 @@ graph LR
         N1 -.->|"9 stages"| N7
     end
 
-    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.7)"]
+    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.8)"]
         C1["Functional Design"]
         C7["CI Pipeline"]
-        C1 -.->|"3.1–3.5 per Unit in the recorded order; 3.6–3.7 once after all Units"| C7
+        C1 -.->|"3.1–3.6 per Unit in the recorded order; 3.7–3.8 once after all Units"| C7
     end
 
     subgraph OPERATION["OPERATION (4.1-4.7)"]
@@ -191,27 +191,29 @@ flowchart TD
         S34["3.4 Infrastructure Design — conditional"]
         PLAN{{"Human Plan Approval before generation"}}
         S35{{"3.5 Code Generation<br/>Subagent work for this Unit"}}
+        S36R["3.6 Code Review — enterprise and feature"]
         S31 -.-> S32
         S32 -.-> S33
         S33 -.-> S34
         S34 --> PLAN --> S35
+        S35 -.-> S36R
         S31 -.->|Design stages skipped| PLAN
     end
     VERIFY["Real project check<br/>End-to-end for the skeleton"]
     CHECKPOINT{{"Verified checkpoint<br/>Skeleton: human approval<br/>Ordinary Unit: recorded completion policy"}}
     MORE{"More Units?"}
     BOOK["Completion-only stage bookkeeping"]
-    S36["3.6 Build and Test — once"]
-    S37["3.7 CI Pipeline — conditional, once"]
+    S37["3.7 Build and Test — once"]
+    S38["3.8 CI Pipeline — conditional, once"]
     VG3{{"Construction-to-Operation verification"}}
     START --> NEXT --> PER_UNIT --> VERIFY --> CHECKPOINT --> MORE
     MORE -->|Yes| NEXT
-    MORE -->|No| BOOK --> S36
-    S36 --> S37 --> VG3
-    S36 -.->|CI skipped| VG3
+    MORE -->|No| BOOK --> S37
+    S37 --> S38 --> VG3
+    S37 -.->|CI skipped| VG3
 ```
 
-<!-- Text fallback: For an eligible new solo workflow, complete each Unit's applicable design and Code Generation stages in DAG order, preserving human Plan Approval and any enabled summary confirmation. Verify the working result and approve its checkpoint: always human for the skeleton, according to recorded policy for ordinary Units. After all Units, settle bookkeeping and run Build and Test plus optional CI Pipeline. Other workflow paths retain their existing policy. -->
+<!-- Text fallback: For an eligible new solo workflow, complete each Unit's applicable design, Code Generation and Code Review stages in DAG order, preserving human Plan Approval and any enabled summary confirmation. Verify the working result and approve its checkpoint: always human for the skeleton, according to recorded policy for ordinary Units. After all Units, settle bookkeeping and run Build and Test plus optional CI Pipeline. Other workflow paths retain their existing policy. -->
 
 ---
 
@@ -252,7 +254,7 @@ flowchart TD
 
 ## 6. Agent Collaboration Map
 
-The full 14-agent roster comprises 11 domain agents, 2 review-only agents, and
+The full 15-agent roster comprises 11 domain agents, 3 review-only agents, and
 the adaptive-workflows composer. This diagram intentionally covers the 11
 domain agents and their primary artifact flows. The review-only agents perform
 independent product and architecture checks, while the composer proposes and
@@ -644,8 +646,9 @@ This reference table maps every stage to its execution mode and lead agent for q
 | 3.3 | NFR Design | inline | aidlc-architect-agent |
 | 3.4 | Infrastructure Design | inline | aidlc-aws-platform-agent |
 | 3.5 | Code Generation | subagent (aidlc-developer-agent) | aidlc-developer-agent |
-| 3.6 | Build and Test | inline | aidlc-quality-agent |
-| 3.7 | CI Pipeline | inline | aidlc-pipeline-deploy-agent |
+| 3.6 | Code Review | inline | aidlc-code-reviewer-agent |
+| 3.7 | Build and Test | inline | aidlc-quality-agent |
+| 3.8 | CI Pipeline | inline | aidlc-pipeline-deploy-agent |
 | 4.1 | Deployment Pipeline | inline | aidlc-pipeline-deploy-agent |
 | 4.2 | Environment Provisioning | inline | aidlc-aws-platform-agent |
 | 4.3 | Deployment Execution | inline | aidlc-pipeline-deploy-agent |

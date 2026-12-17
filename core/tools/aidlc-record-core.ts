@@ -3744,3 +3744,52 @@ export function personLineHeardThisTurn(projectDir: string, sessionId: string, l
 export function markPersonLineHeardThisTurn(projectDir: string, sessionId: string, line: string): void {
   markPersonLinesHeard(projectDir, sessionId, [turnKeyedPersonLine(projectDir, line)]);
 }
+
+// The stage plan a record carries, as each stage's EXECUTE or SKIP suffix in
+// Stage Progress, and the review stages that read another stage's code (Code
+// Review after Code Generation).
+
+// Each review stage, with the stage whose code it reads.
+// shortcut: an AI-DLC 2.8 to 2.11 tool refreshing to this release validates
+// its stage files and refuses a key it does not know, so code-review.md cannot
+// name the stage it reviews yet; move this to its frontmatter once those
+// releases no longer refresh from this one.
+const REVIEWED_STAGE: Readonly<Record<string, string>> = { "code-review": "code-generation" };
+
+// Each stage added to the stage graph after records were written, with the
+// stage whose row a record of that time already lists.
+const STAGES_ADDED_TO_PLANS: ReadonlyArray<readonly [string, string]> = [["code-review", "code-generation"]];
+
+/** The stage whose code the review stage `slug` reads, or null. A Unit that
+ *  skipped that stage has nothing for the review to read, so it skips the
+ *  review too, for the same reason. */
+export function reviewedStageOf(slug: string): string | null {
+  return REVIEWED_STAGE[slug] ?? null;
+}
+
+// Parse each stage's EXECUTE or SKIP suffix from Stage Progress. The suffix is
+// the approved plan action, independent of the checkbox run state.
+export function parseStateStageSuffixes(
+  content: string
+): Map<string, "EXECUTE" | "SKIP"> {
+  const out = new Map<string, "EXECUTE" | "SKIP">();
+  const regex = /^- \[[ xSR?-]\] (\S+)\s*—\s*(EXECUTE|SKIP)\b/gm;
+  let m: RegExpExecArray | null = regex.exec(content);
+  while (m !== null) {
+    // The regex's second capture group only matches "EXECUTE" or "SKIP";
+    // narrow via predicate so the Map.set call is fully typed.
+    const action = m[2];
+    if (action === "EXECUTE" || action === "SKIP") {
+      out.set(m[1], action);
+    }
+    m = regex.exec(content);
+  }
+  // A stage the graph gained after a record listed its plan is not in the plan
+  // the person approved: work started before Code Review existed lists Code
+  // Generation and no Code Review row, and carries on as it was approved. New
+  // work lists every stage, so its own row decides.
+  for (const [added, listedWith] of STAGES_ADDED_TO_PLANS) {
+    if (out.has(listedWith) && !out.has(added)) out.set(added, "SKIP");
+  }
+  return out;
+}

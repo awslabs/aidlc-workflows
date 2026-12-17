@@ -8,7 +8,7 @@ page: [Kiro CLI (V2)](#kiro-cli-v2).
 One of the framework's harnesses: this Kiro runtime runs the same AI-DLC
 methodology inside [Kiro](https://kiro.dev/) — Kiro IDE 1.x and Kiro CLI v3
 run one agent harness and read the same `.kiro/` tree. One deterministic core —
-the tools, 33 stage files, protocols, knowledge, sensors, scopes, and rules —
+the tools, 34 stage files, protocols, knowledge, sensors, scopes, and rules —
 is byte-shared across every harness; only the shell (skills, agent surfaces,
 hook wiring, activation) differs.
 
@@ -234,7 +234,7 @@ The install ships:
   the `/` menu). It delegates through `invoke_sub_agent` (Kiro IDE) or
   `orchestrate_subagent` (Kiro CLI), the dispatch tools that run each persona
   under its own tools and deny rules.
-- `.kiro/agents/aidlc-*-agent.md` — all 14 delegation personas, carrying
+- `.kiro/agents/aidlc-*-agent.md` — all 15 delegation personas, carrying
   `tools:` grants and `permissions.rules`. On a delegated call Kiro enforces a
   persona's deny rules but runs its commands under the conductor's allow, so
   each persona denies that allow except the AI-DLC commands a delegate may run.
@@ -944,7 +944,7 @@ See [Porting to a New Harness](../../harness-engineering/09-porting-to-a-new-har
 
 One of the framework's harnesses: the Kiro CLI (V2) runtime runs the same AI-DLC
 methodology on [Kiro CLI](https://kiro.dev/docs/cli/). One deterministic core
-— the tools, 33 stage files, protocols, knowledge, sensors, scopes, and rules
+— the tools, 34 stage files, protocols, knowledge, sensors, scopes, and rules
 — is byte-shared across every harness; only the shell (skills, agent
 configs, hook wiring, activation) differs.
 
@@ -1369,7 +1369,7 @@ over, which is why the end of a stage is the best moment (see
 |------|-------------|----------|
 | Gates & questions | `AskUserQuestion` widget | Numbered prose options (reply with a number); the questions FILE with `[Answer]:` tags stays the source of truth |
 | Statusline | Current stage + model + context % | Not available: use `/aidlc --status` and the progress line at each gate; for a chat that is filling up, see [When a Kiro CLI (V2) chat fills up](#when-a-kiro-cli-v2-chat-fills-up) |
-| Dispatched stages (2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent) | `Task` tool | Kiro `subagent` tool → the agent configs (all 14 personas ship configs) |
+| Dispatched stages (2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent) | `Task` tool | Kiro `subagent` tool → the agent configs (all 15 personas ship configs) |
 | Construction swarm | Parallel `Task` floor, optional ultracode Workflow | Subagent fan-out only; `AIDLC_USE_SWARM=1` is announced as a no-op |
 | Session audit events | `SESSION_STARTED/RESUMED/ENDED`, `SESSION_COMPACTED` | `SESSION_STARTED` only (Kiro has no session-end / pre-compaction hooks) |
 | Forwarding-loop enforcement (Stop hook) | Interactive + headless | Interactive sessions only — `--no-interactive` runs do not honor the stop-hook block |
@@ -1417,7 +1417,7 @@ Installed and activated? The methodology is the same on every harness — keep
 going with the neutral chapters:
 
 - [Your First Workflow](../02-your-first-workflow.md) — an annotated end-to-end run.
-- [Phases and Stages](../04-phases-and-stages.md) — the 5 phases and 33 stages.
+- [Phases and Stages](../04-phases-and-stages.md) — the 5 phases and 34 stages.
 - [Scopes, Depth, and Test Strategy](../05-scopes-and-depth.md) — right-sizing a run.
 - [Glossary](../glossary.md) — every term defined.
 

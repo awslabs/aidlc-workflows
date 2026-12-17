@@ -142,7 +142,8 @@ describe("a bugfix at its open Code Generation gate, switched into a scope that 
       expect(run.agent.asked.filter((q) => q.what === "guard recovery")).toEqual([]);
       expect(unitFolders(after)).toEqual([]);
       expect(approvals(rows, CG)).toHaveLength(1);
-      expect(later[0]).toBe("build-and-test");
+      // Only enterprise and feature run Code Review after Code Generation.
+      expect(later[0]).toBe(scope === "feature" || scope === "enterprise" ? "code-review" : "build-and-test");
     }, SCOPE_RUN_TIMEOUT_MS);
   }
 });
@@ -169,7 +170,7 @@ describe("the same with Code Generation still running at the switch", () => {
     expect(built.length).toBeGreaterThan(0);
     expect(built.every((d) => d.unit === undefined)).toBe(true);
     expect(approvals(rows, CG)).toHaveLength(1);
-    expect(later[0]).toBe("build-and-test");
+    expect(later[0]).toBe("code-review");
   }, SCOPE_RUN_TIMEOUT_MS);
 });
 
@@ -181,7 +182,7 @@ describe("a jump past Units Generation that never ran", () => {
     expect(rows.filter((e) => e.event === "SCOPE_CHANGED")).toHaveLength(1);
     expect(rows.filter((e) => e.event === "STAGE_JUMPED")).toHaveLength(1);
     expect(approvals(rows, CG)).toHaveLength(1);
-    expect(later).toEqual([CG, "build-and-test"]);
+    expect(later).toEqual([CG, "code-review"]);
   }, SCOPE_RUN_TIMEOUT_MS);
 
   test("the guide's /aidlc --scope enterprise --stage code-generation, from a bugfix at its Requirements Analysis gate", () => {
@@ -194,7 +195,7 @@ describe("a jump past Units Generation that never ran", () => {
     expect(rows.filter((e) => e.event === "SCOPE_CHANGED")).toHaveLength(1);
     expect(rows.filter((e) => e.event === "STAGE_JUMPED")).toHaveLength(1);
     expect(approvals(rows, CG)).toHaveLength(1);
-    expect(later).toEqual([CG, "build-and-test"]);
+    expect(later).toEqual([CG, "code-review"]);
   }, SCOPE_RUN_TIMEOUT_MS);
 
   test("feature, at its Requirements Analysis gate: /aidlc --stage code-generation runs Code Generation once, and its Approve goes through", () => {
@@ -203,7 +204,7 @@ describe("a jump past Units Generation that never ran", () => {
     expect(unitFolders(after)).toEqual([]);
     expect(rows.filter((e) => e.event === "STAGE_JUMPED")).toHaveLength(1);
     expect(approvals(rows, CG)).toHaveLength(1);
-    expect(later).toEqual([CG, "build-and-test"]);
+    expect(later).toEqual([CG, "code-review"]);
   }, SCOPE_RUN_TIMEOUT_MS);
 });
 

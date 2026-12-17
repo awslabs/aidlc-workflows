@@ -76,7 +76,7 @@ written. The support agents that take part are the directive's
 | Execution         | CONDITIONAL (skip if deployment pipeline already exists and is adequate)                           |
 | Lead Agent        | aidlc-pipeline-deploy-agent                                                                             |
 | support_agents    | (none)                                                                                            |
-| Inputs            | CI pipeline config from Stage 3.7, infrastructure design from Stage 3.4                          |
+| Inputs            | CI pipeline config from Stage 3.8, infrastructure design from Stage 3.4                          |
 
 ### Purpose
 

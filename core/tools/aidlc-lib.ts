@@ -657,6 +657,8 @@ export { repoDir } from "./aidlc-workspace-manifest.ts";
 import type { subgraphForScope as SubgraphForScope } from "./aidlc-graph.ts";
 import type * as SwarmCheckpoints from "./aidlc-swarm-checkpoints.ts";
 import type { ConstructionEvidence } from "./aidlc-construction-checkpoints.ts";
+import { parseStateStageSuffixes, reviewedStageOf } from "./aidlc-record-core.ts";
+export { parseStateStageSuffixes } from "./aidlc-record-core.ts";
 export const LEGACY_SENSORS_DIR = ".aidlc-sensors";
 const LEGACY_HOOKS_HEALTH_DIR = ".aidlc-hooks-health";
 const LEGACY_SUMMARY_AUTHORIZATION_DIR = ".aidlc-summary-authorization";
@@ -35958,8 +35960,11 @@ export function unitSkippedUnits(
       skipped.delete(row.unit);
     }
   }
+  const reviewed = reviewedStageOf(slug);
+  if (reviewed) for (const [u, r] of unitSkippedUnits(projectDir, reviewed, auditRows, stateContent)) if (!skipped.has(u)) skipped.set(u, r);
   return skipped;
 }
+
 
 export type UnitLifecycleMode = "none" | "serial" | "wave" | "mixed";
 
@@ -38059,26 +38064,6 @@ export function usesStageLevelPerUnitArtifacts(
   if (box === "completed") return false;
   if (effectivePlanAction("units-generation", scope, stateContent) !== "EXECUTE") return true;
   return stateContent !== null && box !== undefined && cursorPastStage(stateContent, "units-generation");
-}
-
-// Parse each stage's EXECUTE or SKIP suffix from Stage Progress. The suffix is
-// the approved plan action, independent of the checkbox run state.
-export function parseStateStageSuffixes(
-  content: string
-): Map<string, "EXECUTE" | "SKIP"> {
-  const out = new Map<string, "EXECUTE" | "SKIP">();
-  const regex = /^- \[[ xSR?-]\] (\S+)\s*—\s*(EXECUTE|SKIP)\b/gm;
-  let m: RegExpExecArray | null = regex.exec(content);
-  while (m !== null) {
-    // The regex's second capture group only matches "EXECUTE" or "SKIP";
-    // narrow via predicate so the Map.set call is fully typed.
-    const action = m[2];
-    if (action === "EXECUTE" || action === "SKIP") {
-      out.set(m[1], action);
-    }
-    m = regex.exec(content);
-  }
-  return out;
 }
 
 export function unitMajorConstructionStageSlugs(

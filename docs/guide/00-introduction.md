@@ -24,13 +24,13 @@ This mirrors how effective human teams work: a mob of 3-5 people covers an entir
 
 At its core, AI-DLC runs a simple loop. A deterministic **engine** decides what happens next; the **conductor** (the `/aidlc` session, `SKILL.md`) carries it out, then asks the engine for the next move. Across that loop the framework:
 
-1. **Reads stage files** — 33 stage definitions across 5 phases, each specifying inputs, steps, outputs, and the lead agent
+1. **Reads stage files** — 34 stage definitions across 5 phases, each specifying inputs, steps, outputs, and the lead agent
 2. **Loads agent personas** — Activates domain-expert perspectives (architect, developer, product manager, etc.) with specialized knowledge
 3. **Manages state and audit** — Tracks progress in `aidlc-state.md` and logs every decision to the intent's `audit/` shards for traceability
 4. **Delegates across stage topologies** — For focused autonomous work and multi-agent collaboration, dispatches subagents as a hub-and-spoke, pipeline, or mob
 5. **Presents approval gates**: after each stage from Ideation on, you review and approve before the workflow advances (in Construction you can choose to let routine checkpoints pass without stopping)
 
-The engine owns the routing (which stage is next, which scope, when to stop); the conductor owns execution quality (running the stage well, asking good questions, surfacing decisions to you). Most stages run **inline**: the conductor adopts the agent's perspective and works directly with you in conversation. Four stages use dispatched topologies: Practices Discovery and Code Generation run as `subagent` hubs, Reverse Engineering as a `pipeline`, and User Stories as a `mob`. The complete topology is 29 inline / 2 subagent / 1 pipeline / 1 mob. Their support agents take part when collaborators are on (only `enterprise` turns them on by default); otherwise each of these stages runs its lead agent alone, and Reverse Engineering's pipeline is one link instead of two. For the full architecture, see the Developer Reference's [Engine and Skill System](../reference/17-skill-system.md).
+The engine owns the routing (which stage is next, which scope, when to stop); the conductor owns execution quality (running the stage well, asking good questions, surfacing decisions to you). Most stages run **inline**: the conductor adopts the agent's perspective and works directly with you in conversation. Four stages use dispatched topologies: Practices Discovery and Code Generation run as `subagent` hubs, Reverse Engineering as a `pipeline`, and User Stories as a `mob`. The complete topology is 30 inline / 2 subagent / 1 pipeline / 1 mob. Their support agents take part when collaborators are on (only `enterprise` turns them on by default); otherwise each of these stages runs its lead agent alone, and Reverse Engineering's pipeline is one link instead of two. For the full architecture, see the Developer Reference's [Engine and Skill System](../reference/17-skill-system.md).
 
 ## Who This Guide Is For
 
@@ -48,7 +48,7 @@ To reshape *how* AI-DLC behaves — add a stage or an agent, define a scope, aut
 |--------|-------|
 | Phases | 5 (Initialization, Ideation, Inception, Construction, Operation) |
 | Stages | 33 |
-| Agents | 14 total: 11 domain experts, 2 reviewers, and the composer |
+| Agents | 15 total: 11 domain experts, 3 reviewers, and the composer |
 | Scopes | 11 (enterprise through express, plus workshop) + a plan the agent proposes from your words |
 | Depth levels | 3 (Minimal, Standard, Comprehensive) |
 | Test strategy levels | 3 (Minimal, Standard, Comprehensive) |
@@ -64,10 +64,10 @@ To reshape *how* AI-DLC behaves — add a stage or an agent, define a scope, aut
 | [Your First Workflow](02-your-first-workflow.md) | Annotated walkthrough of a complete run |
 | [Writing a Vision Document](writing-inputs/vision-document-guide.md) and [a Technical Environment Document](writing-inputs/technical-environment-guide.md) | The two notes to write before a bigger piece of work or a workshop |
 | [Spaces and Intents](03-spaces-and-intents.md) | The workspace layout: running many pieces of work across spaces and intents |
-| [Phases and Stages](04-phases-and-stages.md) | The 5 phases and 33 stages explained |
+| [Phases and Stages](04-phases-and-stages.md) | The 5 phases and 34 stages explained |
 | [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) | How to choose and override scope/depth/test strategy |
 | [Interactive Composer](05-1-interactive-composer.md) | Generate the `/aidlc` command that starts a piece of work, for any scope, settings and stages |
-| [Agents](06-agents.md) | The 14-agent roster: 11 domain experts, 2 reviewers, and the composer |
+| [Agents](06-agents.md) | The 15-agent roster: 11 domain experts, 3 reviewers, and the composer |
 | [Agent deep dives](agents/README.md) | Per-agent reference pages: responsibilities, stages, knowledge |
 | [Interaction Modes](07-interaction-modes.md) | Guide Me / Edit File / Chat and approval gates |
 | [Knowledge](08-knowledge.md) | Adding company standards and cataloguing team documents |

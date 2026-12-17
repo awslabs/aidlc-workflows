@@ -1,6 +1,6 @@
 # Phases and Stages
 
-The AI-DLC lifecycle is organized into 5 phases containing 33 stages. This chapter explains each phase, lists its stages, and shows how they connect.
+The AI-DLC lifecycle is organized into 5 phases containing 34 stages. This chapter explains each phase, lists its stages, and shows how they connect.
 
 > **Harness note.** The methodology — the phases, stages, agents, and gates this
 > guide describes — is identical on every harness. Where a mechanic differs by
@@ -33,10 +33,10 @@ graph LR
         N1 -.->|"9 stages"| N7
     end
 
-    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.7)"]
+    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.8)"]
         C1["Functional Design"]
         C7["CI Pipeline"]
-        C1 -.->|"3.1–3.5 per Unit in the recorded order; 3.6–3.7 once after all Units"| C7
+        C1 -.->|"3.1–3.6 per Unit in the recorded order; 3.7–3.8 once after all Units"| C7
     end
 
     subgraph OPERATION["OPERATION (4.1-4.7)"]
@@ -58,7 +58,7 @@ graph LR
     style OPERATION fill:#fce4ec,stroke:#e91e63,color:#000
 ```
 
-<!-- Text fallback: Linear flow: INITIALIZATION (0.1-0.3) auto-proceeds to IDEATION (1.1-1.7), which passes through Verification Gate 1 to INCEPTION (2.1-2.9), through Verification Gate 2 to CONSTRUCTION (3.1-3.7), through Verification Gate 3 to OPERATION (4.1-4.7). A feedback loop returns from 4.7 back to 1.1. -->
+<!-- Text fallback: Linear flow: INITIALIZATION (0.1-0.3) auto-proceeds to IDEATION (1.1-1.7), which passes through Verification Gate 1 to INCEPTION (2.1-2.9), through Verification Gate 2 to CONSTRUCTION (3.1-3.8), through Verification Gate 3 to OPERATION (4.1-4.7). A feedback loop returns from 4.7 back to 1.1. -->
 
 Phases execute sequentially. At each phase boundary (except Initialization → Ideation), a **verification gate** runs automated traceability checks to catch missing links, orphaned artifacts, or inconsistencies before downstream stages build on them.
 
@@ -71,7 +71,7 @@ Phases execute sequentially. At each phase boundary (except Initialization → I
 
 **Construction repeats its stages for each Unit**, in one of two walks:
 
-- **Unit-major** (the default for new solo work that has Units and produces source): one Unit goes through its design stages and Code Generation, then the next Unit starts again at the first design stage. Each Unit is approved at its Unit checkpoint; your team's blocking checks run on that Unit's own files at its checkpoint, so a check that fails is put to you there (fix it, or override it for that Unit), before the next Unit is built on it, and is not checked again at the end while that file and the check's settings stay as they were. The stage gates that follow the last Unit are recorded as bookkeeping. Workflows without Unit checkpoints, such as older ones, get one question for those stage approvals instead: one Approve approves them all, and a change request approves none of them. A change for one Unit's stage ("in beta's NFR design, retry failed calls through a queue") redoes that stage and the ones after it for that Unit only, from your words; the other Units are asked nothing, and the one question comes back once. See [Why Construction works the way it does](#why-construction-works-the-way-it-does).
+- **Unit-major** (the default for new solo work that has Units and produces source): one Unit goes through its design stages, Code Generation and Code Review, then the next Unit starts again at the first design stage. Each Unit is approved at its Unit checkpoint; your team's blocking checks run on that Unit's own files at its checkpoint, so a check that fails is put to you there (fix it, or override it for that Unit), before the next Unit is built on it, and is not checked again at the end while that file and the check's settings stay as they were. The stage gates that follow the last Unit are recorded as bookkeeping. Workflows without Unit checkpoints, such as older ones, get one question for those stage approvals instead: one Approve approves them all, and a change request approves none of them. A change for one Unit's stage ("in beta's NFR design, retry failed calls through a queue") redoes that stage and the ones after it for that Unit only, from your words; the other Units are asked nothing, and the one question comes back once. See [Why Construction works the way it does](#why-construction-works-the-way-it-does).
 - **Stage-major**: every Unit goes through one stage before the next stage starts, and that stage's gate comes once, after the last Unit. With a walking skeleton on, the first Unit still goes through every stage, including Code Generation, before the other Units start.
 
 **What can run in parallel**, within a stage or across Units in Construction:
@@ -316,26 +316,26 @@ source. Other workflows keep their recorded execution and approval policy.
 flowchart TD
     START(["Begin eligible solo Unit workflow"])
     STANCE{"Skeleton-on?"}
-    FIRST["First DAG Unit: applicable design and Code Generation<br/>Human Plan Approval and enabled summary confirmation"]
+    FIRST["First DAG Unit: applicable design, Code Generation and Code Review<br/>Human Plan Approval and enabled summary confirmation"]
     INTEGRATED["Real integrated project check passes"]
     SKELETON{{"Human approval of verified skeleton"}}
     OFFER["When offered and no choice is recorded:<br/>Continue automatically / Review each checkpoint"]
     MORE{"Another Unit owed?"}
-    UNIT["Next Unit: applicable design and Code Generation<br/>Human Plan Approval and enabled summary confirmation"]
+    UNIT["Next Unit: applicable design, Code Generation and Code Review<br/>Human Plan Approval and enabled summary confirmation"]
     VERIFY["Verify the completed Unit"]
     CHECKPOINT{{"Ordinary Unit checkpoint<br/>Human if gated; automatic under an explicit grant"}}
     BOOK["Settle completion-only stage bookkeeping"]
-    S36["3.6 Build and Test — once across the solution"]
-    S37["3.7 CI Pipeline — once, if included"]
+    S37["3.7 Build and Test — once across the solution"]
+    S38["3.8 CI Pipeline — once, if included"]
     VG3{{"Construction-to-Operation verification"}}
     START --> STANCE
     STANCE -->|Yes| FIRST --> INTEGRATED --> SKELETON --> OFFER
     STANCE -->|No| OFFER
     OFFER --> MORE
     MORE -->|Yes| UNIT --> VERIFY --> CHECKPOINT --> MORE
-    MORE -->|No| BOOK --> S36
-    S36 --> S37 --> VG3
-    S36 -.->|CI skipped| VG3
+    MORE -->|No| BOOK --> S37
+    S37 --> S38 --> VG3
+    S37 -.->|CI skipped| VG3
 ```
 
 <!-- Text fallback: An eligible solo source-producing workflow completes and verifies the first integrated Unit with human skeleton approval when skeleton-on. When offered, choose Continue automatically or Review each checkpoint unless a choice already exists. Complete remaining Units serially with human Plan Approval and any enabled summary confirmation, verify each, and approve ordinary checkpoints according to the recorded policy. Completion-only stage gates are bookkeeping; Build and Test and optional CI Pipeline run once across the solution. -->
@@ -398,8 +398,9 @@ A Code Generation failure always stops Construction, even in autonomous mode. A 
 | 3.3 | NFR Design | aidlc-architect-agent | aidlc-aws-platform-agent | NFR design specifications | Per Unit (CONDITIONAL) |
 | 3.4 | Infrastructure Design | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | Infrastructure specifications, IaC designs | Per Unit (CONDITIONAL) |
 | 3.5 | Code Generation | aidlc-developer-agent | — | Application code + code docs | Per Unit (ALWAYS) |
-| 3.6 | Build and Test | aidlc-quality-agent | aidlc-devsecops-agent | Test results, quality report | ALWAYS, once at end |
-| 3.7 | CI Pipeline | aidlc-pipeline-deploy-agent | — | CI config, quality gates | CONDITIONAL, once at end |
+| 3.6 | Code Review | aidlc-code-reviewer-agent | — | Review dossier; its review record | Per Unit (ALWAYS, in enterprise and feature) |
+| 3.7 | Build and Test | aidlc-quality-agent | aidlc-devsecops-agent | Test results, quality report | ALWAYS, once at end |
+| 3.8 | CI Pipeline | aidlc-pipeline-deploy-agent | — | CI config, quality gates | CONDITIONAL, once at end |
 
 **Key behaviors:**
 
@@ -408,6 +409,7 @@ A Code Generation failure always stops Construction, even in autonomous mode. A 
 - Ordinary completion follows the recorded autonomy policy. `completion_only` stage directives settle existing approvals without repeating bodies, reviewers, or human completion questions.
 - An autonomy answer does not choose swarm or change iteration order. Explicit stage-major/swarm selection supports guided or automatic batch checkpoints.
 - While Plan Approval is on for the work, each Unit's plan is approved; grouping its presentation never removes individual approval receipts. Enabled summary confirmation, verification command selection, and the failures Construction stops on still require the human.
+- Code Review reviews each Unit's source, as Code Generation's source manifest claims it, before Build and Test. It runs in the `enterprise` and `feature` scopes; any other piece of work adds it with `/aidlc --add code-review`. The stage runs the Unit's targeted checks, and the code reviewer judges the change against what was agreed in one advisory pass. Nothing is fixed before you see it: its findings are shown at the Unit's approval, where you decide. Approve takes the Unit on as it is; Request Changes sends your words to the developer. Critical and Major findings make a review NOT-READY; Minor findings are listed too.
 - Build and Test reads every Unit's code. When Code Generation has not finished for some Units (a jump ahead skipped it, say), it says which in one line, with its gate or with your approval when you approve before the gate is shown (also when you ask to stop for now): "Code Generation has not finished for units beta and gamma, so their code may be missing from Build and Test." It never stops the approval.
 
 ---
@@ -486,13 +488,13 @@ If verification fails, the conductor reports the issues and asks whether to proc
 | Pipeline | 2.1 | Approval gate only | Developer scan, then architect synthesis-and-write (the developer alone with collaborators off) |
 | Mob | 2.4 | Mid-stage judgment questions + approval gate | Lead drafts; design/developer/quality collaborate in parallel via contribution files |
 
-Across all 33 stages, the topology count is **29 inline / 2 subagent / 1 pipeline / 1 mob**.
+Across all 34 stages, the topology count is **30 inline / 2 subagent / 1 pipeline / 1 mob**.
 
 ---
 
 ## Next Steps
 
 - [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) — how scopes control which stages execute, including the full [Stage-by-Scope Matrix](05-scopes-and-depth.md#stage-by-scope-matrix)
-- [Agents](06-agents.md) — the 14-agent roster and its domain, review, and composition roles
+- [Agents](06-agents.md) — the 15-agent roster and its domain, review, and composition roles
 - [Your First Workflow](02-your-first-workflow.md) — annotated walkthrough
 - [Glossary](glossary.md) — terminology reference

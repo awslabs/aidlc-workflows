@@ -23,6 +23,7 @@
   "nfr-design",
   "infrastructure-design",
   "code-generation",
+  "code-review",
   "build-and-test",
   "ci-pipeline",
   "deployment-pipeline",
