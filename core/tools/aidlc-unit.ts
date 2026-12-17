@@ -16,6 +16,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -45,9 +46,11 @@ import {
   activeSpace,
   addPendingPersonLines,
   aidlcOwnedSourceKey,
+  answeredBeforeShownStep,
   artifactFilename,
   assertNoSymlinkInChainOrThrow,
   auditBlockField,
+  auditRowWritesFile,
   auditFilePath,
   auditShardBlocks,
   auditShardName,
@@ -59,6 +62,7 @@ import {
   clearClaimGeneration,
   clearEngineAskMark,
   clearUnitScopeStamp,
+  commandAtPersonsTerminal,
   committedTextBytes,
   folderRepoName,
   UNIT_GATE_RHYTHM_FIELD,
@@ -18693,6 +18697,90 @@ function amendInput(args: string[], projectDir?: string): void {
   console.log(JSON.stringify({ answered: answered.answer, unit, notice: withPlanNotes(lines.join(" ")) }));
 }
 
+// Whether the text the lead's word would send was written since the message that word came in, by the rule a stage
+// gate and the summary keep (answeredBeforeShownStep): a reply sent by the time what it shows was last written did not
+// see it. Written means the agent's file tool on the lead's copy (its edit rows), or, for a file given in place of the
+// copy (`sent`, its text not the copy's), that file's own last write. A file outside the record has no row, so its
+// time dates it: every row stamped by then is taken as a write, the message's own turn among them, and the owner's
+// rule is used as it is, since aidlc-lib.ts takes no code. A file time past the command's own clock is a second clock
+// ahead of this one and is not read: read, it would hold every yes again. Not asked with no next word to wait for (the
+// presence check off; the lead's own command at their terminal, which brings no message), nor with no message kept.
+function unshownSinceWord(
+  pd: string,
+  copy: string,
+  sent: string | undefined,
+  messageId: string | undefined,
+  name: string,
+  shown: string,
+): ReturnType<typeof answeredBeforeShownStep> | null {
+  if (messageId === undefined || humanPresenceGuardDisabled(pd) || commandAtPersonsTerminal()) return null;
+  const { readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
+  const message = readMessage(pd, messageId);
+  if (message === null) return null;
+  const sentAt = sent === undefined ? null : fileWrittenAt(sent);
+  return answeredBeforeShownStep(pd, LEAD_WORD_WINDOW, {
+    refused: `The new ${name} is not sent yet`,
+    question: `the send of the new ${name}`,
+    shown,
+    command: "amend",
+    why: "",
+    shownWriting: {
+      what: `the new ${name}`,
+      writes: (row) => auditRowWritesFile(pd, row, copy) || (sentAt !== null && row.timestamp <= sentAt),
+    },
+  }, { id: message.id, at: message.at });
+}
+
+// A file's last write in the record's own form (UTC, whole seconds, floored as a row's stamp is), or null when it is
+// past this command's own clock or cannot be read.
+function fileWrittenAt(file: string): string | null {
+  try {
+    const at = statSync(file).mtimeMs;
+    if (!Number.isFinite(at) || at > Date.now()) return null;
+    return new Date(Math.floor(at / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  } catch {
+    return null;
+  }
+}
+
+// A text's lines as the lead reads them: CRLF as LF, a final line break no line of its own, an empty text none.
+function linesOf(text: string): number {
+  const lf = text.replace(/\r\n/g, "\n");
+  if (lf === "") return 0;
+  return (lf.endsWith("\n") ? lf.slice(0, -1) : lf).split("\n").length;
+}
+
+// The two lengths the lead reads beside their own change: the new text's against the one on the plan (none there).
+// `sent` says it in the past, after the send.
+function lengthsAgainstPlan(name: string, text: string, onPlan: string | null, sent: boolean): string {
+  const are = name.endsWith("s");
+  const count = linesOf(text);
+  const has = `${are ? "they have" : "it has"} ${count} line${count === 1 ? "" : "s"}`;
+  if (onPlan === null) {
+    return `${has}, and there ${sent ? (are ? "were" : "was") : are ? "are" : "is"} none on the plan ${sent ? "before" : "yet"}`;
+  }
+  return `${has}, and the ${are ? "ones" : "one"} on the plan ${sent ? "had" : are ? "have" : "has"} ${linesOf(onPlan)}`;
+}
+
+// The same two lengths for the agent's own step, in brief: "6 lines; the one on the plan has 189".
+function lengthsInBrief(name: string, text: string, onPlan: string | null): string {
+  const are = name.endsWith("s");
+  const count = linesOf(text);
+  const lines = `${count} line${count === 1 ? "" : "s"}`;
+  return onPlan === null ? `${lines}; none on the plan yet` : `${lines}; the ${are ? "ones" : "one"} on the plan ${are ? "have" : "has"} ${linesOf(onPlan)}`;
+}
+
+// The lead's line when their own change waits for their next word: how long the new text is against the plan's, what
+// a yes does, then the file it reads, last and with no full stop, so a click or a copy takes the path only.
+function heldOwnChangeLine(name: string, units: string[], file: string, lengths: string, replaces: boolean): string {
+  const are = name.endsWith("s");
+  const to = units.length === 0 ? "" : `, for ${joinNames(units)}`;
+  const yes = replaces ? (are ? "they replace the ones on the plan" : "it replaces the one on the plan") : are ? "they go on the plan" : "it goes on the plan";
+  return are
+    ? `The new ${name} are written and not sent yet, so you can read them first: ${lengths}. Say yes and ${yes}${to}, or say what to change. They are in ${file}`
+    : `The new ${name} is written and not sent yet, so you can read it first: ${lengths}. Say yes and ${yes}${to}, or say what to change. It is in ${file}`;
+}
+
 // The lead's own change to a shared input, with no team proposing it: their text (--file), else their copy as it
 // stands, written as an approved change is, and sent to each taken Unit whose own text it changes. Their words
 // approve it; nothing is asked or answered.
@@ -18742,6 +18830,33 @@ function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefi
     }));
     return;
   }
+  // In the plan's order, as the board lists them.
+  const order = kept?.plan.units.map((entry) => entry.name) ?? [];
+  const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  // The file the lead's next word reads: their copy, also when the file given only repeats its text, so a fix they
+  // make by hand in the file the line names is what goes. From the project folder, else in full.
+  const repeatsCopy = flags.file !== undefined && existsSync(path) && textFingerprint(readFileSync(path, "utf-8")) === textFingerprint(text);
+  const source = flags.file === undefined || repeatsCopy ? path : resolve(pd, flags.file);
+  const fromProject = relative(pd, source);
+  const file = (fromProject.startsWith("..") || isAbsolute(fromProject) ? source : fromProject).split(sep).join("/");
+  // Text written since their word waits for their next one, with its length against the plan's. Only that word lifts
+  // it. With no plan shared nothing would go to a team, so nothing waits.
+  const lengths = lengthsAgainstPlan(name, text, onPlan, false);
+  const sentFile = flags.file === undefined || repeatsCopy ? undefined : source;
+  const unshown = kept === null
+    ? null
+    : unshownSinceWord(pd, path, sentFile, lead.fields["Message Id"], name, `the new ${name} in ${file} (${lengthsInBrief(name, text, onPlan)})`);
+  const leaveOff = repeatsCopy ? ["--file"] : [];
+  if (unshown?.before === true) {
+    if (ledFromElsewhere(pd)) {
+      askWhoLeads(pd, { name: `your change to the ${name}`, doIt: `hold your change to the ${name} for you to read` },
+        sameCommand(lead.fields["Message Id"], leaveOff));
+    }
+    // An older message named while a later reply came after the text: that reply is the agent's to read, so the step
+    // comes alone; a command beside it would take the newest reply as the word.
+    if (unshown.named) fail(unshown.step);
+    throw new LeadWordUnwritten(heldOwnChangeLine(name, units, file, lengths, onPlan !== null), sameCommand(undefined, leaveOff));
+  }
   const blob = planBlobOf(pd, text);
   // The plan first: until it holds the change, nothing here is changed.
   const sent = leadsPlanWrite(pd, {
@@ -18761,13 +18876,13 @@ function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefi
     ...(lead.said !== null ? { "Person Words": lead.said } : {}),
     ...(lead.fields["Message Id"] !== undefined ? { "Message Id": lead.fields["Message Id"] } : {}),
   });
-  // In the plan's order, as the board lists them.
-  const order = kept?.plan.units.map((entry) => entry.name) ?? [];
-  const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   // A Unit already done is not rebuilt: said on the line, and the lead decides what comes of it, as after a redo.
   const done = units.map((unit) => hearing.get(unit)!).filter((view) => view.payload.done === true);
-  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}.` +
-    (done.length > 0 ? notRebuilt(pd, done) : "");
+  // The way back, said where a text was replaced: the agent sends the one that was there, from the plan's history, by
+  // this same command, which then waits with its own two lengths.
+  const back = onPlan === null ? "" : ` Say if you want the ${are ? "ones that were" : "one that was"} there back.`;
+  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}: ` +
+    `${lengthsAgainstPlan(name, text, onPlan, true)}.` + (done.length > 0 ? notRebuilt(pd, done) : "") + back;
   console.log(JSON.stringify({ changed: true, input, notice: withPlanNotes(line) }));
 }
 
@@ -18841,10 +18956,13 @@ function wordVerdicts(view: UnitClaimView, verdicts: NonNullable<UnitClaimPayloa
 // The arguments this command was run with, for the same command again.
 let invokedArgs: string[] = [];
 
-// This command as it was run, naming the message the person's words came in where there is one.
-function sameCommand(message?: string): string {
-  return [aidlcToolInvocation("unit"), ...invokedArgs.filter((arg, at, all) => arg !== "--message" && all[at - 1] !== "--message").map(shellArg),
-    ...(message === undefined ? [] : ["--message", shellArg(message)])].join(" ");
+// This command as it was run, naming the message the person's words came in where there is one. The message it was
+// run with is left off in either spelling the reader takes (`--message <id>`, `--message=<id>`), and so is each flag of
+// `leaveOff` with its value.
+function sameCommand(message?: string, leaveOff: readonly string[] = []): string {
+  const off = ["--message", ...leaveOff];
+  const kept = invokedArgs.filter((arg, at, all) => !off.some((flag) => arg === flag || arg.startsWith(`${flag}=`) || all[at - 1] === flag));
+  return [aidlcToolInvocation("unit"), ...kept.map(shellArg), ...(message === undefined ? [] : ["--message", shellArg(message)])].join(" ");
 }
 
 // The lead's work selected in a checkout that does not lead it (planMadeElsewhere): a teammate's clone of the

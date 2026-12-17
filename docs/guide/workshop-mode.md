@@ -1244,6 +1244,15 @@ words.
 The lead can also change a shared input themselves, with no team proposing it:
 at their project they say the change, or edit their copy and ask AI-DLC to send
 it, and it reaches each team building with it as an approved change does, once.
+When the agent has written the text since the lead's last message, in their
+copy or in a file of its own, the change is not sent yet: AI-DLC says how long
+the new text is against the one on the plan and where it is, and it goes when
+the lead says yes. A lead who says they do not need to see it reads that line
+once too, and their yes sends it. Each send says the two lengths. A text in a
+file written before their message goes at once, as a draft they were shown
+does, and so does a copy the agent rewrote through a shell. To take a change
+back, ask the agent to send the text that was there before, from the plan's
+history or a team's copy.
 
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
