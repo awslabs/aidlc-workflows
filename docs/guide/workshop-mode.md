@@ -295,9 +295,10 @@ Normal scoped `next`, lifecycle, review, and gate work is offline-first. Network
 access is confined to explicit claim, share, publish, status, pin, and merge-ref
 verification operations, and to the board on a checkout that holds no Unit
 claim: each `/aidlc` there in team mode fetches the teams' claim refs, and only
-those, from the shared remote (best effort, a few seconds at most, no prompt;
-when the remote does not answer, the board says once that it shows what this
-clone last saw).
+those, from the shared remote (it waits up to five seconds for an answer, up to
+thirty on a computer where that remote has lately been slow or silent, and never
+asks you to sign in; when no answer comes in that time, the board says once that
+it shows what this clone last saw).
 
 ### Claim, build, and publish
 
@@ -1297,8 +1298,9 @@ it says in one line who took which Unit. Nothing is asked again. The lead's proj
 take once its Units are being built: once when a chat starts, and once at each
 boundary between Units, however many steps that takes, so the lead never fetches
 for it and never starts a Unit a teammate took; once every Unit is built there,
-it no longer looks. Each look takes a few seconds at
-most, and nothing is said when the remote cannot be reached. The board names each
+it no longer looks. Each look waits up to five seconds for an answer, up to
+thirty on a computer where the remote has lately been slow or silent, and
+nothing is said when the remote cannot be reached. The board names each
 teammate by their own git name.
 
 The lead's sign-off is off by default. With `aidlc unit lead-sign-off on` at

@@ -1013,9 +1013,16 @@ per call from the repo it runs in (`quietEnv`): `GIT_TERMINAL_PROMPT=0`,
 `GCM_INTERACTIVE=never`, `GIT_ASKPASS` set empty, `SSH_ASKPASS_REQUIRE=never`,
 git's low-speed limits, and that repo's own `core.sshCommand` plus `BatchMode`
 and `ConnectTimeout` when it is OpenSSH (any other program, and a `GIT_SSH`
-program, is left as it is). An `ls-remote` gives up after 5 seconds (a hosted
-remote answers in well under one); a fetch or push, which writes in the
-person's repo, only at a 120-second ceiling.
+program, is left as it is). A look and an `ls-remote` wait three times as long
+as reading that repository has taken lately on this computer, at least 5
+seconds (a hosted remote answers in well under one) and at most 30: after one
+runs out of time the next waits 30 seconds, after one runs out at 30 seconds
+the next ones wait 5 seconds for an hour, and in one step a repository that
+ran out of time is not waited for again and 30 seconds is waited at most once
+(`quietReadLimitMs`, kept per repository in the step's own workspace, in
+`aidlc/.aidlc-engine/sessions/read-times.json`, for the workspace and the
+repositories it lists); a fetch or push, which writes in the person's repo,
+only at a 120-second ceiling.
 Addresses are compared by `gitAddressKey` and recorded by
 `recordableGitAddress` (no user or token). When a remote cannot be reached the
 last fetch stands, with one line that the board, or the build's news from the
