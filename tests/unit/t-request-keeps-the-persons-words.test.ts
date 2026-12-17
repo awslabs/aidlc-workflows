@@ -1,5 +1,5 @@
 // covers: function:takePersonsOwnLine, function:planNamedReply, function:planQuestionChoice, function:shortcutEntryWords,
-// function:planSentBesideWaitingRequest, function:planOrWaitingRequestStep
+// function:planSentBesideWaitingRequest, function:planOrWaitingRequestStep, function:describedOnApproval
 //
 // The request a piece of work is recorded with is the person's own words. Live
 // on opencode in Spanish: the person typed "/aidlc quiero agregar un modo oscuro
@@ -274,6 +274,92 @@ describe("the request is recorded in the person's own words", () => {
     expect(id).toBeDefined();
     const again = next(proj, ["--request", id as string, "--propose", "poc"]);
     expect(JSON.stringify(again)).toContain(TYPED);
+  });
+});
+
+// A plan AI-DLC composes with no request of the person's (from a report, or a
+// composition started with nothing more) is described by the agent when the
+// person approves it. That description is the plan's: the work records it as
+// the plan's, never behind a /aidlc the person did not type.
+describe("work started from a plan AI-DLC composed records the plan's description as the plan's, not a line the person typed", () => {
+  const DESCRIPTION = "Guard the empty list in the sample widget and drop the dead store";
+  const RECORDED = `From the plan you approved: ${DESCRIPTION}`;
+  let proj: string;
+  beforeEach(() => {
+    resetAidlcEnv();
+    proj = createOrchestrationTestProject();
+  });
+  afterEach(() => cleanupTestProject(proj));
+
+  // Their Approve at the plan's gate, in a later second than the step that
+  // showed it: the record keeps whole seconds.
+  function approves(): void {
+    const second = Math.floor(Date.now() / 1000);
+    while (Math.floor(Date.now() / 1000) === second) Bun.sleepSync(25);
+    says(proj, "Approve");
+  }
+  // Their line, the first command, their Approve, the approval with the
+  // description the agent wrote, and the creation it names.
+  function startedFrom(line: string): void {
+    writeFileSync(join(proj, "scan.json"), `${JSON.stringify({
+      findings: [{ id: "W-1", file: "src/widget.ts", message: "the list may be empty" }],
+    })}\n`);
+    says(proj, line);
+    const entry = String(next(proj, ["--entry"]).message).match(/--request ([0-9a-f]{8})/)?.[1];
+    expect(entry, line).toBeDefined();
+    approves();
+    create(proj, next(proj, ["--scope", "bugfix", "--request", entry as string, "--", DESCRIPTION]));
+  }
+
+  for (const line of ["/aidlc compose --report scan.json", "/aidlc compose", "/aidlc --new-scope"]) {
+    test(`${line}: every Request row is the plan's description, said to be the plan's`, () => {
+      startedFrom(line);
+      const { requests } = recorded(proj);
+      expect(requests.length).toBeGreaterThanOrEqual(3);
+      for (const request of requests) expect(request).toBe(RECORDED);
+    });
+  }
+
+  test("with question-retention-days set, the plan's description is still recorded as the plan's", () => {
+    const previous = process.env.AIDLC_QUESTION_RETENTION_DAYS;
+    process.env.AIDLC_QUESTION_RETENTION_DAYS = "30";
+    try {
+      startedFrom("/aidlc compose --report scan.json");
+    } finally {
+      if (previous === undefined) delete process.env.AIDLC_QUESTION_RETENTION_DAYS;
+      else process.env.AIDLC_QUESTION_RETENTION_DAYS = previous;
+    }
+    const { requests } = recorded(proj);
+    expect(requests.length).toBeGreaterThanOrEqual(3);
+    for (const request of requests) expect(request).toBe(RECORDED);
+  });
+
+  test("a composition with a task typed keeps the person's words on every Request row", () => {
+    says(proj, "/aidlc compose tidy the sample widget code");
+    const id = String(next(proj, ["compose", "tidy the sample widget code"]).message).match(/--request ([0-9a-f]{8})/)?.[1];
+    expect(id).toBeDefined();
+    approves();
+    create(proj, next(proj, ["--scope", "bugfix", "--request", id as string]));
+    const { requests } = recorded(proj);
+    expect(requests.length).toBeGreaterThanOrEqual(3);
+    for (const request of requests) expect(request).toBe("/aidlc tidy the sample widget code");
+  });
+
+  // Its plan question is a copy of the request whose first copy is still kept.
+  test("a request typed with no plan, answered on its plan question, keeps the person's words on every Request row", () => {
+    says(proj, "/aidlc fix the sample date parser");
+    const proposal = String(next(proj, ["--entry"]).message).match(/--request ([0-9a-f]{8})/)?.[1];
+    expect(proposal).toBeDefined();
+    const ask = next(proj, ["--propose", "bugfix", "--request", proposal as string]) as {
+      scope_commands?: Array<{ scope: string; command: string }>;
+    };
+    const command = ask.scope_commands?.find((row) => row.scope === "bugfix")?.command;
+    expect(command, JSON.stringify(ask)).toBeDefined();
+    approves();
+    create(proj, next(proj, (command as string).split(" next ")[1].split(" ").filter(Boolean)));
+    const { requests } = recorded(proj);
+    expect(requests.length).toBeGreaterThanOrEqual(3);
+    for (const request of requests) expect(request).toBe("/aidlc fix the sample date parser");
   });
 });
 

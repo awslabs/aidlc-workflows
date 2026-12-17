@@ -258,6 +258,20 @@ export function requestTypedProjectType(projectDir: string, id: string): boolean
   return kept?.newWork.includes("--project-type") === true;
 }
 
+/**
+ * Whether `question`'s words are the description the agent wrote when the person approved a composition that held
+ * none of theirs (a report-only or task-less `compose` entry): its root is that entry, which the approval spends
+ * (routeNext), so the root's copy is gone, or is still the entry where removing it failed. No other root is gone while
+ * a copy derived from it can still start work: retireRequest marks a started request's chain answered before it
+ * removes that request's copy (and reads the same absence for when a request was asked). A first copy that
+ * `question-retention-days` removed reads the same.
+ */
+export function describedOnApproval(projectDir: string, question: StoredQuestion): boolean {
+  if (question.composedFrom === undefined) return false;
+  const root = readStoredQuestion(projectDir, question.composedFrom);
+  return root === null || root.origin === "compose";
+}
+
 /** The `compose` entry behind `id`, under the same expiry as any question. */
 export function readComposeEntry(projectDir: string, id: string): StoredQuestion | null {
   const entry = readStoredQuestion(projectDir, id);
