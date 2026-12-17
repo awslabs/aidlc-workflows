@@ -2294,9 +2294,11 @@ Once the work has started, the same call keeps the agent's writes with that
 work while a chat taking part in it writes before Code Generation: the stage
 the work is on (its Unit Stage under unit-major Construction, else its Current
 Stage) declares no `workspace_requires` and comes before code-generation, and
-the step the engine last issued is not a Code Generation step. Each approval of
-the work names the kept files that still differ, once, and spends the record;
-an approval of a stage that declares `workspace_requires` spends it unsaid.
+the step the engine last issued is not a Code Generation step. While the
+person's own park stands (`parkedByThePerson`), nothing is kept: what the agent
+writes for them then is theirs. Each approval of the work names the kept files
+that still differ, once, and spends the record; an approval of a stage that
+declares `workspace_requires` spends it unsaid.
 
 ---
 

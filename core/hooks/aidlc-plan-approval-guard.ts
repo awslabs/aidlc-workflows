@@ -158,6 +158,7 @@ import {
   selectedRecordIsFinished,
   stateDigest,
   stateFilePath,
+  stateFilePathForSelection,
   owedJumpBack,
   worktreesDir,
   writeGuardAgentContext,
@@ -2566,9 +2567,10 @@ async function mutationIntent(
 // with what each file was just before, so the pick can say what changed and
 // how to undo it; otherwise, while the work this chat takes part in is before
 // Code Generation at a stage that writes only AI-DLC's records, kept with that
-// work for its next approval to say (aidlc-before-pick.ts). It reads the
-// targets this guard reads and refuses nothing; a failure keeps nothing, and
-// the write goes unnamed.
+// work for its next approval to say (aidlc-before-pick.ts), unless the person
+// paused that work themselves: what it writes for them then is theirs. It reads
+// the targets this guard reads and refuses nothing; a failure keeps nothing,
+// and the write goes unnamed.
 async function keepWriteBeforePick(
   parsed: ClaudeCodeHookInput,
   workflow: ReturnType<typeof enterHookWorkflow>,
@@ -2584,6 +2586,9 @@ async function keepWriteBeforePick(
       ? { intent: selection.intent, space: selection.space, stage: workBeforeCodeGeneration(projectDir, selection) }
       : null;
     if (question === null && !work?.stage) return;
+    if (question === null && parkedByThePerson(readFileSync(stateFilePathForSelection(projectDir, selection), "utf-8"))) {
+      return;
+    }
     const cwd = typeof parsed.cwd === "string" ? parsed.cwd : projectDir;
     const { targets } = await mutationIntent(
       projectDir, toolName, parsed.tool_input, cwd, parsed.aidlc_shell === "powershell",
