@@ -2539,7 +2539,11 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
     60_000,
   );
 
-  test("each admission reads fresh source inside a cached routing calculation", () => {
+  // The router's preflight changes nothing and joins its command's one walk
+  // (#4507); the next command reads the tree again. An enforcing admission
+  // takes its own observation: the sensor cases above edit the source between
+  // gate-start's two admissions and are refused.
+  test("a preflight shares its routing command's source observation, and the next command reads fresh source", () => {
     // The fixture has no Units and recordReview writes stage-level artifacts.
     // Make that placement part of the approved plan, as on the sensor cases.
     writeFileSync(
@@ -2562,13 +2566,18 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
         const admitted = guardPreflight(proj, state, stage, options);
         expect(admitted.executable, JSON.stringify(admitted)).toBe(true);
         writeFileSync(src, "export const answer = 9002; // between admissions\n");
-        // The routing calculation still owns its earlier observation.
+        // The routing calculation still owns its earlier observation, and so
+        // does its second preflight.
         expect(workspaceSourceFingerprint(proj)).toBe(before);
-        const refused = guardPreflight(proj, state, stage, options);
-        expect(refused.executable).toBe(false);
-        if (refused.executable) throw new Error("expected stale source refusal");
-        expect(refused.refusal.code).toBe("SOURCE_REVIEW_STALE");
+        expect(guardPreflight(proj, state, stage, options).executable).toBe(true);
       });
+      const refused = withWorkspaceSourceStateCache(() => guardPreflight(proj, state, stage, {
+        action: "complete",
+        entrypoint: "approve",
+      }));
+      expect(refused.executable).toBe(false);
+      if (refused.executable) throw new Error("expected stale source refusal");
+      expect(refused.refusal.code).toBe("SOURCE_REVIEW_STALE");
     } finally {
       if (priorSkip === undefined) delete process.env.AIDLC_SKIP_SOURCE_FRESHNESS;
       else process.env.AIDLC_SKIP_SOURCE_FRESHNESS = priorSkip;
