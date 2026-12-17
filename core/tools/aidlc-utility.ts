@@ -45,7 +45,7 @@ import {
   sep,
 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
+import { describedOnApproval, QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
 import { sayWritesBeforePick } from "./aidlc-before-pick.ts";
 import { planApprovalAskState } from "./aidlc-plan-approval-ask.ts";
 import { shownSubagentInflightPath } from "./aidlc-subagent-inflight.ts";
@@ -8686,6 +8686,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // from (a report-only or task-less composition), for the composer's scores.
   const answers: string[] = [];
   let session: string | undefined;
+  let described = false;
   if (questionId !== undefined) {
     session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
     if (answerAlreadyStarted(projectDir, questionId, session)) return;
@@ -8693,6 +8694,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     if (!question) die(QUESTION_UNAVAILABLE);
     answers.push(questionId, ...(question.composedFrom ? [question.composedFrom] : []));
     flags.arguments = question.text;
+    described = describedOnApproval(projectDir, question);
     flags.scope ||= question.proposedScope;
     // Depth, test strategy and review the person set in this chat before any
     // work existed, kept by the setter for the request this creation answers
@@ -8724,6 +8726,13 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       `Unknown scope: "${scope}". Valid scopes: ${[...validScopes()].join(", ")}.`
     );
   }
+  // The Request the work's first rows record. A Unit's build a take starts
+  // records the take's own request (the person's words of it, or that the take
+  // started it), and a plan composed with no request of theirs records the
+  // description the agent wrote for it as the plan's: never a /aidlc line nobody
+  // typed.
+  const startRequest = flags["take-request"] ??
+    (described ? `From the plan you approved: ${flags.arguments}` : `/aidlc ${flags.arguments || scope}`);
 
   const depthOverride = flags.depth;
   if (depthOverride && !Object.hasOwn(VALID_DEPTHS, depthOverride.toLowerCase())) {
@@ -9048,7 +9057,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       // the workspace was migrated into this intent (lands in the migrated
       // intent's audit shard — the cursor points there now). No state rebuild.
       appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-        Request: `/aidlc ${flags.arguments || scope}`,
+        Request: startRequest,
         Scope: scope,
         Details: `Migrated flat aidlc-docs/ into ${migration.intentDirName}`,
         ...(reviewOverride !== undefined
@@ -9181,10 +9190,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     // audit alone. Lands in the created intent's audit (relocated from --init).
     appendAuditEvent(projectDir, "WORKFLOW_STARTED", {
       Scope: scope,
-      // A Unit's build a take starts records the take's own request (the
-      // person's words of it, or that the take started it), never a /aidlc
-      // line nobody typed.
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       ...startRecord,
       ...(reviewOverride !== undefined
         ? {
@@ -9250,7 +9256,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
 
     const phaseDirDetail = `${runningPhases.size} in-scope phase dirs + verification/ + space-level knowledge/ ensured`;
     appendAuditEvent(projectDir, "WORKSPACE_SCAFFOLDED", {
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       Details: `${phaseDirDetail} (shell shipped by SEED)`,
     }, created.dirName, created.space);
     appendAuditEvent(projectDir, "STAGE_COMPLETED", {
@@ -9272,6 +9278,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       composedPlan ? plannedStages.stages : null,
       startRecord,
       typeIsPlans,
+      startRequest,
     );
     // The checks the person turned off for this work start off, set by them;
     // one they typed on starts on.
@@ -9355,6 +9362,8 @@ function handleIntentCreateStateBuild(
   startRecord: Record<string, string>,
   // The typed type is the approved plan's (projectTypeIsPlans).
   typeIsPlans: boolean,
+  // The Request of the work's first rows (handleIntentCreate).
+  startRequest: string,
 ): void {
   const depthOverride = flags.depth;
   const testStrategyOverride = flags["test-strategy"];
@@ -9644,7 +9653,7 @@ ${stageProgress}
   // only its creation stub, which `next` refuses to route, so an interrupted
   // creation never leaves a routable workflow without its initialization audit.
   appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-    Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+    Request: startRequest,
     "Project Type": projectType,
     [PROJECT_TYPE_SOURCE_FIELD]: projectTypeSource,
     Scope: scope,
