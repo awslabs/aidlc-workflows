@@ -301,9 +301,6 @@ import {
   readRecordedSourceCheckouts,
   sourceBoundaryRepairStep,
   sourceWalkReach,
-  KEPT_OUTPUTS_FIELD,
-  keptSummaryOutputs,
-  SUMMARY_AUTHORIZATION_FIELD,
   UNIT_NAME_REGEX,
   attemptEventDefinitelyBefore,
   resolveAuditProjectPath,
@@ -324,7 +321,7 @@ import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire
 import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStartBrought, HOME_LOCATION_FIELD, homeLocation, workspaceHomeLocation } from "./aidlc-unit-teams.js";
 import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
 import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
-import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
+import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
@@ -10466,33 +10463,9 @@ function handleReuseArtifact(args: string[]): void {
   }
 
   try {
-    const fields: Record<string, string> = {
-      Stage: slug,
-      Decision: decision,
-      Artifacts: artifacts,
-    };
-    if (repo) fields.Repo = repo;
-    if (singleRun) fields.Workflow = `single-stage:${slug}`;
-    // Keep records what it keeps under the current summary confirmation, so
-    // the kept documents need no save the host may not record. Anything it
-    // cannot read leaves the row as it was.
-    if (decision === "keep") {
-      if (unitFlag) fields.Unit = unitFlag;
-      try {
-        const kept = keptSummaryOutputs(pd, stage, {
-          stateContent: readStateFile(pd),
-          ...(unitFlag ? { unit: unitFlag } : {}),
-          ...(singleRun ? { single: true } : {}),
-        });
-        if (kept !== null && kept.outputs.length > 0) {
-          fields[SUMMARY_AUTHORIZATION_FIELD] = kept.authorization;
-          fields[KEPT_OUTPUTS_FIELD] = kept.outputs.join("; ");
-        }
-      } catch {
-        // The row records the pick as before.
-      }
-    }
-    emitAudit(pd, "ARTIFACT_REUSED", fields);
+    emitAudit(pd, "ARTIFACT_REUSED", artifactReusedFields(pd, stage, {
+      decision, artifacts, ...(unitFlag ? { unit: unitFlag } : {}), ...(repo ? { repo } : {}), single: singleRun,
+    }));
   } catch (e) {
     error(`Audit emission failed: ${errorMessage(e)}`);
   }

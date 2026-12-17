@@ -30,7 +30,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { previewPolicyProblem } from "./aidlc-artifact-resolution.ts";
+import {
+  ARTIFACT_REUSE_QUESTION_KIND, artifactReuseDecision, artifactReusedFields, previewPolicyProblem, reuseAnswerRecordsChoice,
+} from "./aidlc-artifact-resolution.ts";
 import { prepareReviewCopy, removeReviewCopy, sweepReviewCopies } from "./aidlc-kiro-review-copy.ts";
 import {
   askedQuestionFields,
@@ -1230,7 +1232,7 @@ function demoteReviewHeadings(body: Buffer): { bytes: Buffer; changed: string[] 
 
 // --- Subcommand: decision ---
 // Usage: aidlc-log decision --stage <slug> (--decision <text> | --decision-file <file>) [--options <csv>]
-//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation]
+//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation|artifact-reuse]
 //   [--checkpoint summary-confirmation --questions-file <path> [--unit <unit>] [--single]]
 //
 // Fires BEFORE AskUserQuestion, recording what options will be shown.
@@ -1401,14 +1403,15 @@ function handleDecision(args: string[]): void {
     const kind = flags["question-kind"];
     if (
       kind !== ANSWER_MODE_QUESTION_KIND && kind !== LEARNINGS_NOTE_QUESTION_KIND &&
-      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND
+      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND && kind !== ARTIFACT_REUSE_QUESTION_KIND
     ) {
       error(
         `--question-kind ${JSON.stringify(kind)} is not a kind log decision records. Its kinds are ` +
           `"${ANSWER_MODE_QUESTION_KIND}", for the question of how the person answers a stage's questions, ` +
-          `"${LEARNINGS_NOTE_QUESTION_KIND}", for the learnings question about a correction ("... ${LEARNINGS_CORRECTION_ASK}"), and ` +
-          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation; leave the ` +
-          "flag off for any other question.",
+          `"${LEARNINGS_NOTE_QUESTION_KIND}", for the learnings question about a correction ("... ${LEARNINGS_CORRECTION_ASK}"), ` +
+          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation, and ` +
+          `"${ARTIFACT_REUSE_QUESTION_KIND}", for whether to keep, modify or redo a stage's documents already there; ` +
+          "leave the flag off for any other question.",
       );
     }
     fields[QUESTION_KIND_FIELD] = kind;
@@ -2553,9 +2556,18 @@ function handleAnswer(args: string[]): void {
   let wayUnasked = false;
   // The way taken back: the mode question its answer closes goes on the record with it.
   let takenBack = false;
+  // The keep, modify or redo question, answered with a whole label: that choice
+  // for the stage's documents goes on the record with the answer, in the run the
+  // question was asked in (an isolated run's own, when its row says so).
+  let reuse: "keep" | "modify" | "redo" | null = null;
+  let reuseIsolated = false;
   const laterStages = flags["later-stages"] === "true";
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
+    if (asked !== null && reuseAnswerRecordsChoice(flags.stage, asked) && auditBlockField(asked, "Unit") === (flags.unit ?? null)) {
+      reuse = artifactReuseDecision(reply);
+      reuseIsolated = auditBlockField(asked, "Workflow")?.startsWith("single-stage:") === true;
+    }
     const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
     const namesNoWay: () => never = () => error(
       `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
@@ -3365,6 +3377,18 @@ function handleAnswer(args: string[]): void {
           ...askedQuestionFields(pd, { type: ANSWER_MODE_QUESTION_KIND, shows: questionShows([decision, options]) }),
         });
       }
+      // The choice for the stage's documents, its own folder named, before the
+      // answer, so a failed second write leaves the question open for a retry.
+      if (reuse !== null && stageNode !== undefined) {
+        emitAudit(pd, "ARTIFACT_REUSED", artifactReusedFields(pd, stageNode, {
+          decision: reuse,
+          artifacts: `${flags.unit && isPerUnitStage(stageNode) ? `construction/${flags.unit}` : stageNode.phase}/${stageNode.slug}/`,
+          ...(flags.unit ? { unit: flags.unit } : {}),
+          single: flags.single === "true" || reuseIsolated,
+        }));
+      } else {
+        reuse = null;
+      }
       emitAudit(pd, "QUESTION_ANSWERED", fields);
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
@@ -3463,6 +3487,7 @@ function handleAnswer(args: string[]): void {
       JSON.stringify({
         emitted: "QUESTION_ANSWERED",
         stage: flags.stage,
+        ...(reuse !== null ? { reuse } : {}),
         ...(asksForNote
           ? {
             agent_note: "When their reply already says what the note is, that is the note: take their words and do " +

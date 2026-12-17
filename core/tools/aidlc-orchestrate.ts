@@ -958,7 +958,9 @@ import {
   maskSecretShapes,
   saySecretMaskedOnce,
 } from "./aidlc-audit.ts";
-import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
+import {
+  ARTIFACT_REUSE_CHOICES, inspectRequiredArtifactInstances, reuseAnswerRecordsChoice,
+} from "./aidlc-artifact-resolution.ts";
 import { unitMemoryPath, unitStageMemoryPath } from "./aidlc-stage-diary.ts";
 import {
   bringStateUpToDate,
@@ -5039,6 +5041,20 @@ function openQuestionAnswer(
     single: auditBlockField(block, "Workflow")?.startsWith("single-stage:") === true,
     details: choice,
   }).answer}\``;
+  // The keep, modify or redo question names one command per choice: its
+  // answer also records that choice for the stage's documents, and takes only
+  // the exact label.
+  if (reuseAnswerRecordsChoice(stage, block)) {
+    const scope = `${unit ? ` --unit ${shellArg(unit)}` : ""}` +
+      `${auditBlockField(block, "Workflow")?.startsWith("single-stage:") === true ? " --single" : ""}` +
+      `${message ? ` --message ${message}` : ""}`;
+    const run = (label: string) =>
+      `\`${aidlcToolInvocation("log")} answer --stage ${shellArg(stage)}${scope} --details ${shellArg(label)}\``;
+    const [keep, modify, redo] = ARTIFACT_REUSE_CHOICES;
+    return `${options.length > 0 ? numberedChoices(options) : ""}record the choice they made, as you read it from ` +
+      `their reply: for ${keep} run ${run(keep)}, for ${modify} run ${run(modify)} and for ${redo} run ${run(redo)}; ` +
+      "it records that choice for the stage's documents and answers the question";
+  }
   return gate
     ? `${numbered}answer it through that checkpoint, never \`log answer\` (which would not approve it): ` +
       `run \`${gate} --action approve${target}\` or \`${gate} --action reject${target}\`` +
@@ -5063,6 +5079,16 @@ function openQuestionAnswer(
         `\`${aidlcToolInvocation("log")} answer --stage ${shellArg(stage)}${message ? ` --message ${message}` : ""} ` +
         `--details '${reading ? "<their choice>" : "<their exact reply>"}'\` ` +
         "(with the checkpoint flags that question was logged with, when it has them)";
+}
+
+// What follows the answer to the stage's open question: the stage from where
+// the agent asked it, or for the keep, modify or redo question, which a new
+// chat shows again without having asked it, the stage's own step.
+function wayOnAfterAnswer(stage: string, block: string): string {
+  const next = `\`${aidlcToolInvocation("orchestrate")} next\``;
+  return reuseAnswerRecordsChoice(stage, block)
+    ? `run bare ${next} and follow the step it returns`
+    : `carry on with "${stage}" from where you asked and run bare ${next} the next time you need the engine`;
 }
 
 // Prose while the current stage has a question the person has not answered
@@ -5092,8 +5118,7 @@ function openQuestionReplyDirective(
     : "";
   return saysWaitingLines(printDirective(
     `Stage "${stage}" has a question you asked that the person has not answered yet${asked}. Read their reply. ` +
-      `If it answers that question, ${answer}, then carry on with "${stage}" from where you asked and run bare ` +
-      `\`${orchestrate} next\` the next time you need the engine. If it asks to skip this stage, run ` +
+      `If it answers that question, ${answer}, then ${wayOnAfterAnswer(stage, block)}. If it asks to skip this stage, run ` +
       `\`${orchestrate} next --skip ${shellArg(stage)}\` and follow what it returns. ${openDecisionQuestionReading(wordsAlone)}` +
       "If it is about something else, such as new work " +
       `or a change to the plan, run \`${orchestrate} next --request ${requestId}\` and follow what it returns: the ` +
@@ -5205,10 +5230,7 @@ function openQuestionAgainDirective(
   const register = protectedQuestionHeldHere(projectDir, block) ? "" : registerAgainStep(stage, block, decision, choices);
   const reshown = printDirective(
     `Stage "${stage}" has a question you asked that the person has not answered yet. ${register}${shown} ` +
-      `When they answer it, ${answer}, then ` +
-      (afterAnswer ??
-        `carry on with "${stage}" from where you asked and run bare \`${aidlcToolInvocation("orchestrate")} next\` ` +
-          "the next time you need the engine.") +
+      `When they answer it, ${answer}, then ${afterAnswer ?? `${wayOnAfterAnswer(stage, block)}.`}` +
       " If they say something else, pass their words to `next` and follow what it returns.",
   );
   // The same question shown again keeps its id; one asked again through its
