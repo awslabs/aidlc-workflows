@@ -146,6 +146,8 @@ import {
 import {
   aidlcEntryWords,
   APPROVAL_GATE_CHOICES,
+  ASK_WHAT_CHANGES,
+  changeWaitsForTheirWords,
   protectedChoices,
   shortcutEntryWords,
   SUMMARY_CONFIRMATION_CHOICES,
@@ -1050,6 +1052,7 @@ import {
 import {
   type GuardPreflightAction,
   type GuardPreflightResult,
+  boxPickOfRequestChanges,
   completionChecksStep,
   engineSettlesLateGate,
   failedCheckNotices,
@@ -25975,9 +25978,11 @@ function validGuardRecoveryAsk(
 // may end there; one the person already made (another pick, their own words)
 // is the agent's to record now. Anything else stops the workflow with the
 // tool's plain words.
-// A team's blocking check stopped the late gate: the agent asks the person Fix
-// or Override and ends its turn. The mark rides the step itself, so `next`
-// keeps it when it hands on a report's step (settleBookkeepingGate).
+// A step the agent takes and then ends its turn: a team's blocking check
+// stopped the late gate (it asks the person Fix or Override), or a change
+// request waits for the person's words (it asks what should change). The mark
+// rides the step itself, so `next` keeps it when it hands on a report's step
+// (settleBookkeepingGate).
 function blockingCheckStep(text: string): PrintDirective {
   const step = turnEndingPrint(text);
   step.ends_turn = true;
@@ -26006,7 +26011,7 @@ function stateRefusalDirective(lead: string, question: string, detail: string): 
     );
   }
   if (agentGuidance === "person-decided") return printDirective(text);
-  if (agentGuidance === "blocking-check") return blockingCheckStep(text);
+  if (agentGuidance === "blocking-check" || agentGuidance === "ask-what-changes") return blockingCheckStep(text);
   return errorDirective(
     lead + (text ? `: ${text}` : `. Run ${entrySkillInvocation()} --doctor if the reason is unclear.`),
   );
@@ -28261,7 +28266,14 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     // one Unit's step stay that Unit's while other Units finished theirs.
     const change = flags.result === "rejected" ? soloUnitStepChange(pd, scope, stateContent, flags) : null;
     if (change !== null) {
-      emit(change);
+      // The reopen files their words from this chat's window on the Current
+      // Stage (changeAsked in aidlc-jump.ts): a question box's pick of Request
+      // Changes alone waits for their words there, as at a stage gate.
+      const gateStage = getField(stateContent, "Current Stage")?.trim() ?? slug;
+      const pickOnly = change.kind !== "error" && boxPickOfRequestChanges(pd, gateStage);
+      emit(changeWaitsForTheirWords(pickOnly, flags.reason)
+        ? blockingCheckStep(`Nothing is recorded yet for "${slug}": their reply is only the Request Changes choice. ${ASK_WHAT_CHANGES}`)
+        : change);
       return;
     }
     flags.unit = undefined;

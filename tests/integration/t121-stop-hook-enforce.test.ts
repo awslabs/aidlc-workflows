@@ -2443,6 +2443,27 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect((JSON.parse(r.out) as { decision?: string }).decision).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The engine's last step ended the turn on purpose (a refused Request
+  // Changes whose step asks the person what should change): its turn-end mark
+  // lets the stop through before the autonomy check, so a gate that stays the
+  // person's under autonomous Construction waits for their answer.
+  test("(f) the turn-end mark lets the stop through under Construction Autonomy Mode=autonomous", () => {
+    const proj = makeProject();
+    seedInProgressWithQuestions(proj, { slug: "code-generation", phase: "construction", autonomy: "autonomous" });
+    const engine = join(seededRecordDir(proj), ".aidlc-engine");
+    mkdirSync(engine, { recursive: true });
+    const base = Math.floor(Date.now() / 1000) - 600;
+    for (const [name, at] of [["human-turn", base], ["turn-end", base + 60]] as const) {
+      writeFileSync(join(engine, name), "seeded\n", "utf-8");
+      utimesSync(join(engine, name), at, at);
+    }
+    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "code-generation");
+    expect(r.rc, r.diagnostic).toBe(0);
+    expect(r.out).toBe("");
+    const trace = readFileSync(join(seededRecordDir(proj), ".aidlc-engine/hooks-health", "continue-workflow.trace"), "utf-8");
+    expect(trace).toContain("the engine's last step ended the turn");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("(f) AUTONOMY GUARD — [-] + blank question BUT Construction Autonomy Mode=autonomous still BLOCKS", () => {
     const proj = makeProject();
     // The exact regression the autonomy gate prevents: in an autonomous
