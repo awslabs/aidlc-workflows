@@ -307,9 +307,7 @@ describe("t214 scope-change stdout carries the stage and gate counts", () => {
     const file = seededStateFile(proj);
     writeFileSync(file, readFileSync(file, "utf-8")
       .replace("## Stage Progress\n", "## Stage Progress\n<!-- Checkbox states: [ ] not started -->\n")
-      .replace("- [ ] reverse-engineering \u2014 EXECUTE", "- [ ] reverse-engineering \u2014 SKIP")
-      // A plan created now lists Code Review after Code Generation.
-      .replace("- [ ] code-generation \u2014 EXECUTE\n", "- [ ] code-generation \u2014 EXECUTE\n- [ ] code-review \u2014 EXECUTE\n"));
+      .replace("- [ ] reverse-engineering \u2014 EXECUTE", "- [ ] reverse-engineering \u2014 SKIP"));
     return runUtility(proj, ["scope-change", "--scope", "mvp"]);
   }
 

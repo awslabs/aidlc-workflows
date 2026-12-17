@@ -614,7 +614,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -24740,9 +24740,16 @@ function planChangeDirective(
   const usedLine = (skipped: string[]): string => {
     const from = skipped.filter((slug) => starved.from.includes(slug));
     if (starved.stages.length === 0 || from.length === 0) return "";
-    const one = starved.stages.length === 1;
-    return ` ${listed(starved.stages.map(name))} normally ${one ? "uses" : "use"} the documents from ${listed(from.map(name))}, ` +
-      `so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+    // A review stage whose code stage is skipped is skipped with it
+    // (parseStateStageSuffixes), so the line says that instead of naming it.
+    const reviews = starved.stages.filter((slug) => from.includes(reviewedStageOf(slug) ?? ""));
+    const readers = starved.stages.filter((slug) => !reviews.includes(slug));
+    const one = readers.length === 1;
+    const reads = readers.length === 0 ? "" : ` ${listed(readers.map(name))} normally ${one ? "uses" : "use"} the documents from ` +
+      `${listed(from.map(name))}, so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+    const skippedWith = reviews.map((slug) =>
+      ` ${name(slug)} is skipped with ${name(reviewedStageOf(slug) ?? "")}: it has no new code to read.`).join("");
+    return reads + skippedWith;
   };
   // Walk steps a skip for one Unit waits on: that Unit's own turn at them.
   const oneUnitOnly = (slugs: string[]): string =>
