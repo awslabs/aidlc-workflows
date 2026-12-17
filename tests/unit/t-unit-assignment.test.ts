@@ -921,7 +921,7 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
       hostMergesPlan(home.remote, how, edited);
       if (deleted) git(home.remote, ["branch", "-D", PLAN_BRANCH]);
       const chat = chatOf(`back-${how}-${edited}-${deleted}`);
-      const back = next(home.dir, chat);
+      const back = next(home.dir, chat, [], ORCH, { lookAgain: false });
       expect(String(back.question), `${how}: ${JSON.stringify(back).slice(0, 600)}`).toBe(BACK_OFFER);
       expect(labelsOf(back)).toEqual(["Switch back to main", "Not now"]);
       expect(commandOf(back, "Switch back to main")).toMatch(/ unit share --back$/);
@@ -950,7 +950,7 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
         git(home.dir, ["update-ref", "refs/heads/main", own]);
       }
       if (blocker === "change") writeFileSync(join(home.dir, UNITS_FILE), "the person's own edit\n");
-      const back = next(home.dir, chatOf(`stay-${blocker}-look`));
+      const back = next(home.dir, chatOf(`stay-${blocker}-look`), [], ORCH, { lookAgain: false });
       expect(String(back.question), blocker).toBe(BACK_OFFER);
       const main = git(home.dir, ["rev-parse", "main"]);
       const stayed = runPrinted(commandOf(back, "Switch back to main"), home.dir);
@@ -1277,7 +1277,7 @@ describe("after the share nothing is built at the lead's project until the lead 
     const chat = (name: string): NodeJS.ProcessEnv => ({ ...ENV, AIDLC_SESSION_OVERRIDE: `t-unit-assignment-rhythm-${name}` });
     const rhythm = (step: Record<string, unknown>) =>
       ((step.offers ?? []) as Offer[]).find((offer) => offer.question === RHYTHM_OFFER);
-    const board = next(home.dir, chat("first"));
+    const board = next(home.dir, chat("first"), [], ORCH, { lookAgain: false });
     expect(board.kind, JSON.stringify(board)).toBe("print");
     const offer = rhythm(board);
     expect(offer, JSON.stringify(board.offers)).toBeDefined();
@@ -1287,7 +1287,7 @@ describe("after the share nothing is built at the lead's project until the lead 
     // Fewer approvals, so the command names the message the lead picked it in.
     expect(offer!.choices[1].command).toEndWith("aidlc-state.ts set-unit-gate-rhythm unit-end --message <id>");
     // Not answered yet: a later chat is offered it again.
-    expect(rhythm(next(home.dir, chat("later"))), "unanswered, offered again").toBeDefined();
+    expect(rhythm(next(home.dir, chat("later"), [], ORCH, { lookAgain: false })), "unanswered, offered again").toBeDefined();
     // The lead keeps it: never offered again.
     expect(run(STATE, ["set-unit-gate-rhythm", "per-stage"], home.dir).status).toBe(0);
     const after = next(home.dir, chat("after"));
@@ -1312,7 +1312,7 @@ describe("after the share nothing is built at the lead's project until the lead 
       return auditBlockField(turn?.block ?? "", "Message Id") ?? "";
     };
     says("/aidlc");
-    const board = next(home.dir, lead);
+    const board = next(home.dir, lead, [], ORCH, { lookAgain: false });
     const offer = ((board.offers ?? []) as Offer[]).find((entry) => entry.question === RHYTHM_OFFER);
     expect(offer, JSON.stringify(board.offers)).toBeDefined();
     const handed = offer!.choices.find((choice) => choice.label === "Approve once at the end of each Unit")?.command ?? "";
@@ -1587,7 +1587,7 @@ describe("the approval rhythm is offered only while it can still change", () => 
     expect(teams.status, teams.out).toBe(0);
     expect(teams.out).not.toContain("set-unit-gate-rhythm");
     share(home.dir);
-    const board = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-assignment-rhythm-board" });
+    const board = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-assignment-rhythm-board" }, [], ORCH, { lookAgain: false });
     expect(board.kind, JSON.stringify(board).slice(0, 600)).toBe("print");
     expect(((board.offers ?? []) as Offer[]).some((offer) => offer.question === RHYTHM_OFFER), JSON.stringify(board.offers)).toBe(true);
     expect(String(board.change_notices_note ?? "")).not.toContain(RHYTHM_NOTE);

@@ -378,6 +378,20 @@ workspace repo, solo then a second person, and what goes wrong), in the ordinary
 own integration job (`scope-hosts`): Linux on pull requests and in the merge
 queue, and Linux, macOS and Windows in the nightly Full Suite (its `scope_runs`
 job) and in a `full_verification` Full Suite.
+The team step helpers (`next` and `personsNext` in `tests/harness/team-build.ts`,
+and the stand-in's `next` in `tests/harness/scope-run.ts`) take a step whose look
+at the team's repositories did not come back (a line `tests/harness/look-again.ts`
+lists, giving no reason or the time limit as its reason) once more after the
+person's bare `/aidlc`, as a person on a slow machine would, and say so in one
+line of the test's output that starts `look-again:`. An unattended run is taken as
+it is, and so is a step that asks the person a question, which they answer, but for
+four kinds the engine asks again at the next step, which are taken once more: the
+take offer, the pick of a work to carry on that a fresh clone asks in its place,
+the sign-off and the amend question. Every other question, the push question and
+the plan change among them, is taken as it is. A case that keeps a repository
+unreachable, broken or slow on purpose, reads an offer or a question the engine
+puts once, or counts the looks opts out with `{ lookAgain: false }` as the options
+of `next` or `personsNext`, or `lookAgain: false` in the stand-in's options.
 
 ### Guard matrix
 
@@ -653,7 +667,7 @@ Menu detection always consumes physical rows. Bun derives these from snapshot ce
 
 `wait --pattern` and `startup --ready-pattern` default to `--view auto`: physical text is tried first, with logical text from the same frame as fallback. This preserves literal patterns spanning a genuine soft wrap while supporting row-anchored UI patterns. Use `--view physical` or `--view logical` to select one interpretation. Bun obtains both from one snapshot; tmux captures both in a single synchronous command list. Menu actions always inspect the physical view, regardless of pattern-view selection. Stability is measured on the matched view without restarting the overall deadline.
 
-Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
+Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, unless the agent's last message asked a question as a numbered list: it then types the number of the choice it would take on a menu, once for each list and for at most five, though not with `--stop-at-approval-gate` or before `--reject-first-gate` has sent its gate back; and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
 
 `resize`, `paste`, and `capture --json` require the Bun backend. ANSI capture
 is also available with tmux. `--json` and `--ansi` are mutually exclusive.

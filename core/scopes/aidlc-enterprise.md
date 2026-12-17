@@ -24,8 +24,8 @@ Guard Policy defaults to strict: changed inputs reopen approval and no fences ar
 ## Why every stage
 
 Enterprise work carries compliance, security-review, and sign-off
-obligations that the skipped-stage scopes (`mvp`, `poc`, `bugfix`) are
-willing to trade away for speed. Here the cost of an undocumented decision
+obligations that scopes such as `mvp`, `poc` and `bugfix`, which skip
+stages, are willing to trade away for speed. Here the cost of an undocumented decision
 is higher than the cost of running the stage, so the scope keeps the whole
 spine: market-research and team-formation up front, the full design pass,
 and the operation stages (observability, incident-response,

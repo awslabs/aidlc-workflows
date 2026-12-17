@@ -189,13 +189,18 @@ describe("t148 dist/kiro file structure", () => {
       "phases/operation.md",
     ]) {
       // Kiro IDE does not expand file references in steering, so the file
-      // carries each memory file's text.
-      expect(steering).toContain(
-        `<memory-file path="aidlc/spaces/default/memory/${file}">\n${
-          readFileSync(join(REPO_ROOT, "dist", "kiro-ide", "aidlc", "spaces", "default", "memory", file), "utf-8")
-        }`,
-      );
+      // carries each memory file's text. org.md's block leaves out the copy of
+      // AI-DLC's own rules the shipped file carries: it is the authored file,
+      // and the block ends there.
+      const text = file === "org.md"
+        ? `${readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8")}</memory-file>`
+        : readFileSync(join(REPO_ROOT, "dist", "kiro-ide", "aidlc", "spaces", "default", "memory", file), "utf-8");
+      expect(steering).toContain(`<memory-file path="aidlc/spaces/default/memory/${file}">\n${text}`);
     }
+    // AI-DLC's own rules come in a block of their own, before org.md's.
+    const rules = steering.indexOf('<memory-file path=".kiro/aidlc-common/protocols/stage-protocol.md#rules-every-agent-follows">');
+    expect(rules).toBeGreaterThan(-1);
+    expect(rules).toBeLessThan(steering.indexOf('<memory-file path="aidlc/spaces/default/memory/org.md">'));
   });
 
   test("conductor agent: allowedCommands-only shell grant (findings 0.9b)", () => {

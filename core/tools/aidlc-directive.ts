@@ -89,6 +89,9 @@ export const VALID_PROTOCOL_MODULES = [
   "reviewer",
   "ensemble",
   "construction",
+  // The per-Unit walk, the autonomy choice and Grouped Plan Approval, named on
+  // the Construction steps of work with Units.
+  "units",
   "swarm",
   "learnings",
   // The Construction and ensemble branches a step can take, each named only
@@ -192,6 +195,7 @@ export interface RunStageWaveEntry {
 }
 
 export interface RunStageWave {
+  // Design uses one logical wave across implementation batches, so every prefix has index 0.
   batch_index: number;
   entries: RunStageWaveEntry[];
 }
@@ -553,9 +557,8 @@ export interface RunStageDirective {
   // wave: optional stage-major parallelization surface for the four inline
   // per-unit design stages. Entries come from one healed Bolt-DAG snapshot and
   // are complete per-unit execution records. build_required/review_state make
-  // crash recovery deterministic: covered-but-unreviewed units stay in their
-  // current batch as review-only work instead of allowing a dependent batch or
-  // the stage gate to advance. Absent on unit-major iteration, code-generation,
+  // crash recovery deterministic: Units with complete artifacts can finish
+  // review while sibling builds wait. The gate waits for all applicable Units. Absent on unit-major iteration, code-generation,
   // and the no-DAG degrade path.
   wave?: RunStageWave;
   // consumes_absent: REQUIRED declared inputs whose resolved file does NOT
@@ -1638,7 +1641,7 @@ export function unitStepNote(invocation: string): string {
  * The Construction autonomy choice, as a step. A live Kiro IDE run with no skill
  * loaded never put it to the person, so they were never asked how to carry on.
  * The question and the two choices are the protocol's own
- * (stage-protocol-construction.md, "Autonomy choice"), and only the setter
+ * (stage-protocol-units.md, "Autonomy choice"), and only the setter
  * records the answer: `log decision` would record words with no grant.
  */
 export function autonomyChoiceNote(boltInvocation: string): string {

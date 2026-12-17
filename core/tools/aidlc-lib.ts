@@ -466,9 +466,12 @@ import {
   validReviewFindingStatus,
 } from "./aidlc-review-records.ts";
 export {
+  dictatedReviewNotice,
+  editedReviewNotice,
   findingsReportUnreadableMessage,
   isReviewRecordRelativePath,
   isUnreadableFindingsTableFinding,
+  noReviewerNotice,
   parseReviewerFindingsReport,
   parseReviewSection,
   readFindingsTable,
@@ -10084,6 +10087,7 @@ export function issuedStepIsIsolatedRun(projectDir: string, stage: string): bool
 // marker is read before state while refreshActiveDirectiveMarker uses the same
 // lock after writing state, so a concurrent state transition either linearizes
 // after this evidence or makes the marker/state digest mismatch and fails closed.
+// Whether anyone is there to choose is the Stop hook's to read.
 export function hasCurrentSharedResumeWait(projectDir: string): boolean {
   return transactActiveDirective(projectDir, (marker, target) => {
     let stateContent: string;
@@ -10097,8 +10101,7 @@ export function hasCurrentSharedResumeWait(projectDir: string): boolean {
       marker.owner_session?.startsWith("sessionless:") === true &&
       marker.state_sha256 === stateDigest(stateContent) &&
       marker.kind === "ask" &&
-      marker.resume?.status === "waiting" &&
-      getField(stateContent, "Construction Autonomy Mode")?.trim() !== "autonomous";
+      marker.resume?.status === "waiting";
     return { marker, result: waiting, preserve: true };
   });
 }
@@ -10521,15 +10524,15 @@ export function guardRecoveryRecordWorkOpen(marker: ActiveDirectiveMarker | null
   return phase === "pick" || (phase === "answer" && selection?.answered === true);
 }
 
-/** The person picked `op` on the open guard-recovery ask for this stage and Unit. */
+/** The person picked `op` on the open guard-recovery ask (`marker`) for this stage and Unit. */
 export function guardRecoveryAskSelected(
   projectDir: string,
   stateContent: string,
   stage: string,
   unit: string | undefined,
   op: GuardRemedyOp,
+  marker = readActiveDirectiveMarker(projectDir, stateContent),
 ): boolean {
-  const marker = readActiveDirectiveMarker(projectDir, stateContent);
   const selection = guardRecoverySelection(marker);
   return marker?.stage === stage &&
     (marker.unit ?? undefined) === unit &&
@@ -11131,17 +11134,17 @@ export function noteNamedJump(projectDir: string, attemptId: string, args: reado
   });
 }
 
-// The selected restart's own `next --stage` is matched by its claim identity
-// (nextStageClaimSha256), never by shell spelling or jumpRequest.
-// emitJumpDirective emits this exact {kind,message} print before stage-validity
-// decoration. The adapter retains only its byte-exact resultSha256, so enumerate
-// aidlcToolInvocation("jump")'s source/native representations here. Both command
-// representations share one claim identity; either may run through this adapter.
+// Null unless the command is the picked restart's own `next --stage`, matched by
+// its claim identity (nextStageClaimSha256), never by shell spelling; else the
+// hashes of the exact print emitJumpDirective makes for it before stage-validity
+// decoration (none where it does not apply), in each spelling of
+// aidlcToolInvocation("jump"), as the adapter keeps only its byte-exact
+// resultSha256.
 function copilotGuardRestartPrintHashes(
   marker: ActiveDirectiveMarker,
   stateContent: string | null,
   input: CopilotCommandClaim,
-): string[] {
+): string[] | null {
   if (
     stateContent === null ||
     marker.version !== 2 ||
@@ -11153,17 +11156,17 @@ function copilotGuardRestartPrintHashes(
     marker.guard_recovery_response?.status !== "ready" ||
     marker.guard_recovery_response.feedback_sha256 !== undefined ||
     input.commandKind !== "next"
-  ) return [];
+  ) return null;
   const selected = marker.remedies?.filter(
     (remedy) => remedy.op === marker.guard_recovery_response?.selected_op,
   ) ?? [];
-  if (selected.length !== 1 || selected[0].interaction !== "command") return [];
+  if (selected.length !== 1 || selected[0].interaction !== "command") return null;
   const operation = selected[0].operation;
   if (
     operation?.kind !== "restart-stage" ||
     !guardOperationMatchesRemedy(operation, selected[0].op, marker.stage, marker.unit) ||
     input.commandSha256 !== nextStageClaimSha256(operation.stage)
-  ) return [];
+  ) return null;
   try {
     const scope = getField(stateContent, "Scope");
     const mapping = scope ? loadScopeMapping()[scope] : undefined;
@@ -11289,7 +11292,7 @@ export function claimCopilotCommand(
     const recoverySelection =
       installedHarnessNameForTarget(target) === "copilot" &&
       marker.needs_rehydrate === false &&
-      copilotGuardRestartPrintHashes(marker, stateContent, input).length > 0
+      copilotGuardRestartPrintHashes(marker, stateContent, input) !== null
         ? marker.guard_recovery_response?.selection_sha256
         : undefined;
     const attempt: ActiveDirectiveAttempt = {
@@ -11357,7 +11360,7 @@ export function settleCopilotCommand(
       ? crossActiveDirectiveBoundary(marker, context.stateSha256, context.intentUuid, context.statePresent, "copilot-result", target.statePath)
       : marker;
     if (!directive) {
-      if (input.commandKind === "continue" && (attempt.shared_attempt || attempt.result_sha256))
+      if (input.commandKind === "continue" || !attempt.result_sha256)
         return { marker, result: "stale" as const, preserve: true };
       return {
         marker: {
@@ -11393,7 +11396,7 @@ export function settleCopilotCommand(
       attempt.guard_recovery_selection_sha256 !== undefined &&
       attempt.guard_recovery_selection_sha256 === marker.guard_recovery_response?.selection_sha256 &&
       typeof directive.resultSha256 === "string" &&
-      copilotGuardRestartPrintHashes(marker, stateContent, input).includes(directive.resultSha256)
+      copilotGuardRestartPrintHashes(marker, stateContent, input)?.includes(directive.resultSha256)
     ) {
       const revision = (marker.revision ?? 0) + 1;
       return {
@@ -17680,13 +17683,6 @@ export function reviewCompletionEdited(completionBlock: string): boolean {
   return auditBlockField(completionBlock, REVIEW_EDITED_FIELD) === "yes";
 }
 
-/** The one line the person hears at the gate (strict) or with the verdict
- *  (relaxed, off) when the review they are deciding on was edited after the
- *  reviewer finished. */
-export function editedReviewNotice(stageName: string, unit?: string | null): string {
-  return `The review file for ${stageName}${unit ? ` (${unit})` : ""} was edited after the reviewer finished.`;
-}
-
 /** The reviewer's own answer to whether its brief told it what to conclude:
  *  the value of its review file's `**Verdict Dictated:**` line. */
 export type ReviewVerdictDictated = "yes" | "no";
@@ -17704,15 +17700,6 @@ export function reviewCompletionDictated(completionBlock: string): boolean {
   return auditBlockField(completionBlock, REVIEW_DICTATED_FIELD) === "yes";
 }
 
-/** The one line the person hears at the gate (strict) or with the verdict
- *  (relaxed, off) when the review they are deciding on was dispatched with its
- *  verdict already in the brief, in the person's words: no engine vocabulary. A
- *  fact, not a judgement: a conductor quoting an earlier review's verdict on a
- *  re-review carries it too. */
-export function dictatedReviewNotice(stageName: string, unit?: string | null): string {
-  return `The reviewer for ${stageName}${unit ? ` (${unit})` : ""} was told what to conclude before it looked.`;
-}
-
 /** The REVIEW_COMPLETED field the logger writes, as `no`, when the verdict was
  *  recorded before the request's reviewer had finished since its review was
  *  requested, on a host where that absence is evidence
@@ -17725,12 +17712,6 @@ export const REVIEWER_FINISHED_FIELD = "Reviewer Finished Before Verdict";
  *  Read for what the person is told; it changes no readiness and no fingerprint. */
 export function reviewCompletionWithoutReviewer(completionBlock: string): boolean {
   return auditBlockField(completionBlock, REVIEWER_FINISHED_FIELD) === "no";
-}
-
-/** The one line the person hears with the verdict, and at the gate under
- *  strict, when no reviewer finished the review they are deciding on. */
-export function noReviewerNotice(stageName: string, unit?: string | null): string {
-  return `No reviewer finished the review for ${stageName}${unit ? ` (${unit})` : ""}; its verdict was recorded without a reviewer.`;
 }
 
 /** Whether the agent's shell is in a host whose own stop event records every
@@ -19982,6 +19963,9 @@ export function freshReviewReceipts(
   const unitIterations = new Map<string, number>();
   const unitReceiptRecovery = new Map<string, boolean>();
   const unitPending = new Map<string, PendingReviewProgress>();
+  // Per scope, the pass judged last and where it was asked: a late verdict for
+  // an earlier pass asked before it changes nothing (#931).
+  const judged = new Map<string, [number, number]>();
   const pendingRequests = new Map<
     string,
     {
@@ -19991,6 +19975,7 @@ export function freshReviewReceipts(
       binding: ReviewRequestBinding | null;
       timestamp: string;
       shard: string;
+      at: number;
       verificationFailed?: boolean;
     }
   >();
@@ -20292,6 +20277,7 @@ export function freshReviewReceipts(
         binding,
         timestamp: e.timestamp,
         shard: e.shard,
+        at: i,
       });
       continue;
     }
@@ -20309,6 +20295,8 @@ export function freshReviewReceipts(
     ) {
       continue;
     }
+    const last = judged.get(unit ?? "");
+    const superseded = last !== undefined && last[0] > iteration && last[1] > request.at;
     if (!completionCarriesVerifiedReview(projectDir, request.binding, e.block)) {
       const matchesRequest = reviewCompletionMatchesRequest(request.binding, e.block);
       const recordRef = matchesRequest ? reviewRecordRefFromBlock(e.block) : null;
@@ -20324,7 +20312,9 @@ export function freshReviewReceipts(
         continue;
       }
       const kept = keptVerdicts.get(unit ?? "");
-      if (kept !== undefined) kept.recorded = recordRef.digest;
+      if (superseded) {
+        // Not used, so not said.
+      } else if (kept !== undefined) kept.recorded = recordRef.digest;
       else {
         const change: AcceptedChange = {
           checkpoint: "review-receipt",
@@ -20340,6 +20330,8 @@ export function freshReviewReceipts(
       }
     }
     pendingRequests.delete(requestKey);
+    if (superseded) continue;
+    judged.set(unit ?? "", [iteration, request.at]);
     const recordedFingerprint = auditBlockField(e.block, "Artifact Fingerprint");
     const artifactFingerprintUsable = recordedFingerprint !== null;
     const currentFingerprint = reviewArtifactFingerprint(
@@ -28305,12 +28297,8 @@ export function stopHookDir(projectDir: string, intent?: string, space?: string)
 // loop exists to catch — a conductor that consulted the engine and then bailed
 // mid-loop. The engine marker sees it.
 //
-// THE LOAD-BEARING SUBTLETY: the Stop hook consults the engine ITSELF (it runs
-// `aidlc-orchestrate next` to learn whether work is pending). If that probe
-// touched the engine marker, the engine mtime would ALWAYS be newer than the
-// human mtime and the predicate would be false forever — the carve-out would
-// look implemented and do nothing. The probe is therefore marked with
-// STOP_HOOK_PROBE_ENV and the engine skips the touch when it sees it.
+// The Stop hook's own `next` probe is marked with STOP_HOOK_PROBE_ENV, and the
+// engine skips the touch when it sees it: a probe moves no mark.
 //
 // Per-intent (under docsRoot), matching .aidlc-engine/stop-hook/block-count.json - the
 // markers describe one workflow's turn shape, so they travel with the intent.
@@ -37342,7 +37330,7 @@ export function parseMemoryEntries(raw: string): Array<{
 // canonical shape is `- <ISO> — <summary>; <context>`.
 // Tolerates a missing `;` (tail → summary, context empty) and a
 // missing ts/em-dash (degrade to summary = the whole line, ts empty).
-// A Unit's iteration of a stage adds `[unit <name>]` after the timestamp.
+// An older stage diary may carry `[unit <name>]` after the timestamp.
 function parseMemoryEntryLine(trimmed: string): {
   ts: string;
   unit?: string;
@@ -38903,14 +38891,14 @@ export function printUsageAndExit(usage: string): never {
 // never holds a state file, so an unresolved selection also records nothing.
 // Refusals may need to name something outside the current project dir, such as
 // another checkout's path, on stderr while keeping the committed audit portable.
-// `agentGuidance`: the message is the agent's next step, so callers hand it to
-// the agent instead of the person: the person's question is still open, the
-// person already decided and the agent records what they chose, or a team's
-// blocking check stopped the gate and the agent asks them Fix or Override.
+// `agentGuidance`: the message is the agent's next step, not the person's:
+// their question is still open, they decided and the agent records it, a
+// team's blocking check stopped the gate (ask Fix or Override), or the agent
+// asks what should change and ends the turn.
 export type EmitErrorMessage = string | {
   message: string;
   auditMessage: string;
-  agentGuidance?: "question-open" | "person-decided" | "blocking-check";
+  agentGuidance?: "question-open" | "person-decided" | "blocking-check" | "ask-what-changes";
 };
 
 export function emitError(

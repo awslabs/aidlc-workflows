@@ -107,6 +107,7 @@ describe("a question the agent logs", () => {
       [[], "stage-question"],
       [["--question-kind", "answer-mode"], "answer-mode"],
       [["--question-kind", "learnings-note"], "learnings-note"],
+      [["--question-kind", "artifact-reuse"], "artifact-reuse"],
     ];
     for (const [extra, type] of kinds) {
       const printed = tool(proj, A, "log", ["decision", "--stage", STAGE, "--decision", `Which ${type}?`,
@@ -120,6 +121,21 @@ describe("a question the agent logs", () => {
     }
     const ids = rows(proj, "DECISION_RECORDED").map((row) => field(row, "Question Id"));
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("the keep, modify or redo question stays listed as a stage's own question once answered, and leaves when its gate is approved", () => {
+    const proj = inception(projects);
+    tool(proj, A, "log", ["decision", "--stage", STAGE, "--decision", "Keep it, modify it, or redo it from scratch?",
+      "--options", "Keep,Modify,Redo from scratch", "--question-kind", "artifact-reuse"]);
+    const id = field(rows(proj, "DECISION_RECORDED").at(-1), "Question Id")!;
+    say(proj, A, "keep it");
+    expect(openIn(proj)).toContain(id);
+    tool(proj, A, "log", ["answer", "--stage", STAGE, "--details", "Keep"]);
+    say(proj, A, "thanks");
+    expect(openIn(proj)).toContain(id);
+    appendAuditEntry("GATE_APPROVED", { Stage: STAGE, "User Input": "Approve" }, proj);
+    say(proj, A, "on we go");
+    expect(openIn(proj)).not.toContain(id);
   });
 
   test("a question box's answer names the question it answered by its id", () => {

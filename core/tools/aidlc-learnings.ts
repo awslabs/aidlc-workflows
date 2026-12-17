@@ -96,10 +96,12 @@
 // or user-escalated selections and never judges. See docs/reference/
 // 07-sensor-system.md "Gate-ritual handoff" for the round-trip.
 //
-// Three-concerns split (explainer section 6): detection + surfacing +
-// routing + writing are deterministic (this tool); the conflict-check
-// comparison is knowledge (orchestrator-LLM); revise/skip/escalate is
-// judgement (user). No LLM call lives in this tool.
+// Three-concerns split (explainer section 6): surfacing the keep questions
+// and writing the kept selections are deterministic (this tool); reading a
+// lasting correction in the person's words, routing it to a heading and the
+// conflict-check comparison are knowledge (orchestrator-LLM); what to keep,
+// for the project or the team, and revise/skip/escalate on a conflict are
+// judgement (person). No LLM call lives in this tool.
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";

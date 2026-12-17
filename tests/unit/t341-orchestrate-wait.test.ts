@@ -1,7 +1,8 @@
 // covers: subcommand:aidlc-orchestrate:wait, function:handleWait, function:unrecordedFinishSince,
 // hook:aidlc-log-subagent, hook:aidlc-deliver-stage-rules, audit:SUBAGENT_COMPLETED, audit:REVIEW_COMPLETED,
 // function:helperFinishRecorded, function:resumeNext,
-// file:aidlc-common/protocols/stage-protocol-reviewer.md, file:aidlc-common/protocols/stage-protocol-ensemble.md
+// file:aidlc-common/protocols/stage-protocol-reviewer.md, file:aidlc-common/protocols/stage-protocol-ensemble.md,
+// file:aidlc-common/protocols/stage-protocol-swarm.md
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -682,9 +683,10 @@ describe("t341 orchestrate wait: artifacts with a helper's host id", () => {
   });
 });
 
-// Claude Code starts reviewers, support agents and pipeline links in the
-// background too. Its own tree's bindings say to run the wait at once and keep
-// it in the same turn, so the chat is not left idle past its prompt cache.
+// Claude Code starts reviewers, support agents, pipeline links and swarm
+// builders in the background too. Its own tree's bindings say to run the wait
+// at once and keep it in the same turn, so the chat is not left idle past its
+// prompt cache.
 describe("t341 orchestrate wait: Claude Code's bindings wait in the same turn for every background helper", () => {
   function claudeBinding(module: string): string {
     const text = readFileSync(join(AIDLC_SRC, "aidlc-common", "protocols", module), "utf-8");
@@ -706,5 +708,16 @@ describe("t341 orchestrate wait: Claude Code's bindings wait in the same turn fo
     expect(binding).toContain("for a pipeline link Claude Code started in the background, add `--agent-id <that link's agentId>` to the `--for artifacts` wait");
     expect(binding).toContain("for support agents it started in the background, run the §11 `--for collaborators` wait");
     expect(binding).toContain("Run it at once and keep running it in the same turn while it answers `waiting`, as for the lead");
+  });
+
+  test("swarm builders: one helper wait per builder after the batch, kept in the same turn", () => {
+    const binding = claudeBinding("stage-protocol-swarm.md");
+    expect(binding).toContain("when Claude Code's answer to a unit's `Task` in step (2) gives that builder's `agentId`, issue the rest of the batch first");
+    expect(binding).toContain("engine orchestrate wait --stage <directive.stage> --for artifacts --agent-id <that agentId>` for each builder");
+    expect(binding).toContain("on a step that names no stage, use the slug of the workflow's Current Stage");
+    expect(binding).toContain("keep running it in the same turn while it answers `waiting`, rather than ending the turn for Claude Code's notices, unless a notice says that builder finished or stopped");
+    expect(binding).toContain("A builder you continued by sending it a message, as a retry after a failed `check` may be, keeps its earlier finish on record");
+    expect(binding).toContain("When the person writes while a builder of the batch is still unchecked, stop waiting, re-run `next` first and follow the step it prints together with what they asked");
+    expect(binding).toContain("a builder already started keeps its unit: wait on it again while it runs, or go on to its `check` once it finished, rather than starting another.");
   });
 });

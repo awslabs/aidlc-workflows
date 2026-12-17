@@ -337,7 +337,7 @@ existing declared deliverable and dispatches only matching files; omitting
 code-quality sensors set it to code globs (`aidlc-linter.md` uses
 `**/*.{ts,js}`; `aidlc-type-check.md` uses `**/*.{ts,tsx}`) so they fire only on
 code writes and stay quiet on prose; the document-shape sensors scope to the
-artifact tree so they fire on any markdown artifact a stage writes.
+artifact tree so they check a stage's deliverables there at its gate.
 Decide the file shape your check is meaningful for, and write the narrowest glob
 that covers it. An empty `matches: ""` is rejected at parse time. A write-fired
 sensor must name the shape; a gate-fired sensor may omit the field to accept

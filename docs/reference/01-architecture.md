@@ -88,12 +88,12 @@ Crossing the two axes gives four quadrants. Three are populated; one is intentio
 
 |  | Framework-authored | Team-authored |
 |---|---|---|
-| **Loaded continuously** (harness config) | `.claude/skills/`, `.claude/agents/`, `.claude/knowledge/`, `aidlc/spaces/<active-space>/memory/org.md`, `aidlc/spaces/<active-space>/memory/phases/*.md`, `.claude/scopes/`, `.claude/tools/data/scope-grid.json`, `.claude/tools/data/stage-graph.json` | `aidlc/spaces/<active-space>/memory/team.md`, `aidlc/spaces/<active-space>/memory/project.md` |
+| **Loaded continuously** (harness config) | `.claude/skills/`, `.claude/agents/`, `.claude/knowledge/`, `aidlc/spaces/<active-space>/memory/phases/*.md`, `.claude/scopes/`, `.claude/tools/data/scope-grid.json`, `.claude/tools/data/stage-graph.json` | `aidlc/spaces/<active-space>/memory/org.md` (starts from AI-DLC's suggestions), `aidlc/spaces/<active-space>/memory/team.md`, `aidlc/spaces/<active-space>/memory/project.md` |
 | **Per-workflow artefact** | *(empty by design)* | `<record>/aidlc-state.md`, `<record>/audit/*.md` (per-clone shards), `<record>/<phase>/<stage>/*.md`, `.aidlc/worktrees/bolt-<id8>_<slug>/` |
 
 The framework doesn't produce per-workflow artefacts because such outputs would have to ship with the distribution — which makes them framework-authored harness config, not per-workflow output. The empty cell is the routing rule's signature, not a gap.
 
-> **Framework-authored = ships from upstream; treat as immutable in your project.** Nothing in git or the file system enforces this — `.claude/` is editable territory and you can edit `org.md` or the `phases/*.md` files if you want. But the convention is: add your practices at `team.md` / `project.md` (the right-hand cell) instead of mutating the framework defaults. That keeps your additions visible at review time, lets the framework upgrade cleanly, and prevents drift between projects sharing the same framework version.
+> **AI-DLC's own files under `.claude/` are replaced by every update; leave them as they are.** `org.md` starts as AI-DLC's suggested defaults and is your organization's from then on: `aidlc update` keeps your changes. You can edit the `phases/*.md` files too, but the convention is to add your practices at `team.md` / `project.md` (the right-hand cell).
 
 ### Boundary tests for placing a new concern
 
@@ -117,7 +117,7 @@ The top row partitions further by **form of content**:
 
 - **Framework harness mechanics** → frontmatter / JSON. Workflow ordering, stage definitions, artifact production, gate semantics. Read by tools deterministically. Lives in `.claude/skills/`, `.claude/tools/data/`.
 - **Framework domain reference** → agent KB prose under `.claude/knowledge/aidlc-<agent>-agent/`. The menu of options for a domain (the 5 branching strategies, the deployment patterns, the testing methodologies). Read by the owning agent when it needs the menu.
-- **Framework methodology defaults** → prose at `aidlc/spaces/<active-space>/memory/org.md`. What the framework recommends until a team affirms otherwise. Written in the team's voice (because until the team adds its own practices, the org defaults *are* the team's voice).
+- **Organization defaults**: prose at `aidlc/spaces/<active-space>/memory/org.md`. AI-DLC's suggested defaults in the file it starts you with, then whatever your organization sets there. AI-DLC's own rules for its agents are a section of its stage protocol and come with every update.
 - **Team practices** → prose at `aidlc/spaces/<active-space>/memory/team.md`. The team's selection — "this is how we work", populated by practices-discovery's affirmation gate. Read by agents at decision points (delivery-planning reads branching strategy; the conductor reads walking-skeleton stance in `SKILL.md`).
 - **Project overrides** → prose at `aidlc/spaces/<active-space>/memory/project.md`. Project-specific corrections loaded alongside the team and org defaults — every applicable layer is additive; fields that declare their own resolution use their own resolvers (`tier_cap` gives project precedence over team and org); also populated by practices-discovery's affirmation gate.
 - **Guardrails** (`## Forbidden`, `## Mandated`, `## Corrections` sections) — present in `org.md`, `team.md`, and `project.md`. Corrective rules for agents — `ALWAYS X`, `NEVER Y`. Loaded into agent context continuously.
@@ -818,6 +818,7 @@ dist/claude/.claude/
     |   +-- stage-protocol-ensemble.md
     |   +-- stage-protocol-collaborators.md
     |   +-- stage-protocol-construction.md
+    |   +-- stage-protocol-units.md
     |   +-- stage-protocol-checkpoint.md
     |   +-- stage-protocol-loopback.md
     |   +-- stage-protocol-wave.md
@@ -889,7 +890,7 @@ aidlc/                                    # neutral, harness-independent, commit
             +-- <YYMMDD>-<label>/          # one record dir per intent (date-prefixed, short kebab label; UUIDv7 carries identity in intents.json)
                 +-- aidlc-state.md          # per-intent workflow state
                 +-- audit/<host>-<clone>.md # per-clone audit shards (glob-and-merge by timestamp)
-                +-- <phase>/<stage>/*.md    # artifacts + the per-stage memory.md diary
+                +-- <phase>/<stage>/*.md    # artifacts + the per-stage memory.md diary (a Unit's: construction/<unit>/<stage>/)
 ```
 
 **Resolution.** Workflow identity is resolved at one library chokepoint with
@@ -921,7 +922,12 @@ binding then precede the two shared per-user cursors:
   aidlc/spaces/<space>/intents/active-intent cursor (if it names a real record
   holding aidlc-state.md) > lone-intent > null`. A `null` intent
   means "no record yet" - the signal the orchestrator uses to auto-creation the
-  first intent.
+  first intent. A worktree with no cursor of its own reads the main checkout's,
+  except a swarm Unit's worktree: it reads the work its worktree metadata names,
+  so another chat moving or removing the main checkout's cursor does not move
+  the Unit (a worktree without the records falls back to its validated creation
+  record, `delegatedWorktreeIntent`), and its plan checks against the parent's
+  record read that same work.
 
 **Participation.** Resolution names a record; it does not decide whether this
 conversation may write into or be held by it. `workflowParticipation()` does, from
@@ -945,8 +951,8 @@ claimed-checkout write bound still apply. The engine treats such a conversation 
 having no active intent (`next` asks which intent to work on; `continue`, `report`
 and `park` refuse with a step for the agent: list the work, select the one the request is for, run the
 same command again). A chat that SessionStart (or its first command) put on the
-work the cursor named is `cursor-followed` on the hosts whose agent commands name
-their chat (Claude Code, Codex, Kiro CLI (V2), opencode: `CHAT_NAMING_HOSTS`, by harness id): it takes
+work the cursor named is `cursor-followed` on the harnesses in `CHAT_NAMING_HOSTS`
+(Claude Code, Codex, Kiro CLI (V2), opencode, by harness id): it takes
 part in that work as any chat there does, but the gates stand aside for it
 (`hookOutsideGate`, `chatAwaitsFirstStep`) until its first AI-DLC step there
 (`next`, `continue`, `report` or `park` other than a read-only probe, what it
@@ -954,9 +960,10 @@ records through `aidlc-log.ts` other than reading answers, a Unit checkpoint
 decision, or a setting it changes), which rewrites the source as
 `cursor` (`chatTookStep`); a worktree of this checkout or a Unit claimed here holds
 it from the start. Its developer dispatch meets the plan as any chat on the work
-does. On Cursor, Copilot and Kiro (Kiro IDE, and Kiro CLI on `kiro-cli --v3`, which runs that tree) a
-command finds its chat only through the process tree, so first contact there
-records `cursor` and the gates hold the chat from the start. When participation
+does. On Cursor, Copilot and Kiro (Kiro IDE, and Kiro CLI on `kiro-cli --v3`, which runs that tree)
+first contact records `cursor`, also when a Kiro command names its chat in
+`KIRO_SESSION_ID`: the set is read by harness id, not by what the command
+names. So the gates hold the chat from the start. When participation
 cannot be decided because a sibling-only
 worktree's delegated metadata is malformed or stale, no workflow is selected: hooks
 write nothing, the reviewer read scope fails open, gates do not stand aside so

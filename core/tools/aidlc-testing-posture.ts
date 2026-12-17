@@ -11,6 +11,7 @@ import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pend
 import { gitCommonDirOf, gitSubmoduleNames, isWindowsDeviceName } from "./aidlc-git.ts";
 import { markdownBlocks, withoutCommentBlocks } from "./aidlc-markdown.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { pinnedWork, withWorkPinned } from "./aidlc-locks.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -4045,6 +4046,14 @@ export function codeGenerationPlanApprovalFence(
   if (!existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) {
     return decideFence(projectDir, "plan-approval", options);
   }
+  return withUnitWork(projectDir, () => delegatedPlanApprovalFence(projectDir, target, options));
+}
+
+function delegatedPlanApprovalFence(
+  projectDir: string,
+  target: CodeGenerationTarget,
+  options: Parameters<typeof decideFence>[2],
+): ReturnType<typeof decideFence> {
   const authority = resolveCodeGenerationAuthority(projectDir, target);
   const path = join(authority.stageDir, "code-generation-questions.md");
   const fingerprint = existsSync(path)
@@ -4066,9 +4075,11 @@ export function codeGenerationExecutionAllowed(
   approval?: CodeGenerationApproval,
   issued?: CodeGenerationIssuance,
 ): boolean {
-  const current = approval ?? evaluateCodeGenerationApproval(projectDir, target, issued);
-  return !current.executionFailure &&
-    (current.ok || codeGenerationContinuation(projectDir, target, issued) !== null);
+  return withUnitWork(projectDir, () => {
+    const current = approval ?? evaluateCodeGenerationApproval(projectDir, target, issued);
+    return !current.executionFailure &&
+      (current.ok || codeGenerationContinuation(projectDir, target, issued) !== null);
+  });
 }
 
 // Whether the workflow is parked where it stands. A park the workflow has
@@ -6275,11 +6286,35 @@ export function readCodeGenerationWorktreeSourceBaseline(childDir: string, unit:
   return readBaselineSourceSnapshot(childDir, CODE_GENERATION_STAGE, receipt.delegation.baselineSha256);
 }
 
+// A swarm Unit's worktree checks its plan against its parent's record, and the
+// parent's cursor can be moved to other work, or removed, by another chat while
+// the Unit is built (#1274): those reads are of the work the worktree resolves.
+function withUnitWork<T>(projectDir: string, run: () => T): T {
+  if (pinnedWork() !== null || !existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) return run();
+  let own: { space: string; intent: string | null };
+  try {
+    own = resolveWorkflowSelection(projectDir, { bind: false });
+  } catch {
+    // The caller's own resolution meets the same failure and reports it.
+    return run();
+  }
+  return own.intent === null ? run() : withWorkPinned({ space: own.space, intent: own.intent }, run);
+}
+
 export function evaluateCodeGenerationApproval(
   projectDir: string,
   target: CodeGenerationTarget,
   issued?: CodeGenerationIssuance,
   use: CodeGenerationApprovalUse = "build",
+): CodeGenerationApproval {
+  return withUnitWork(projectDir, () => evaluateCodeGenerationApprovalOf(projectDir, target, issued, use));
+}
+
+function evaluateCodeGenerationApprovalOf(
+  projectDir: string,
+  target: CodeGenerationTarget,
+  issued: CodeGenerationIssuance | undefined,
+  use: CodeGenerationApprovalUse,
 ): CodeGenerationApproval {
   let normalizedUnit: string | null = null;
   const empty: CodeGenerationApproval = {

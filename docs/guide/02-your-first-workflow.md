@@ -339,7 +339,8 @@ Skeleton-off offers this choice at Construction entry instead. Your answer is
 recorded as `Construction Autonomy Mode` and respected on resume; explicit
 on-demand requests can change it later. **Continue automatically** skips routine
 completion questions, while Plan Approval, enabled summary confirmation,
-verification command selection, and failures still require your attention.
+verification command selection, and the failures Construction stops on
+([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still require your attention.
 Summary confirmation applies only when
 `directive.ceremony.summary_confirmation === "on"`. **Review each checkpoint**
 waits for your approval at each completed Unit.

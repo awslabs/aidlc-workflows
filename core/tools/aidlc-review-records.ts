@@ -1,7 +1,8 @@
 // Review records and their findings: the finding types, statuses and
 // fingerprints, the reviewer's findings report and its parser, the review
-// section readers, and the paths of review records and drafts. With them ride
-// the helpers they use: toPosix, REVIEW_REQUEST_ID_RE and ReviewVerdict, and
+// section readers, the paths of review records and drafts, and the line the
+// person hears when a review was edited, dictated or had no reviewer. With them
+// ride the helpers they use: toPosix, REVIEW_REQUEST_ID_RE and ReviewVerdict, and
 // the unit-name check (validateUnitName, UNIT_NAME_REGEX, UNIT_NAME_MAX_LENGTH),
 // which aidlc-unit-dag.ts owns and this module re-exports. aidlc-lib.ts
 // re-exports the names it exported before, so its callers are unchanged, and it
@@ -659,4 +660,26 @@ export function isReviewRecordRelativePath(path: string): boolean {
     REVIEW_RECORD_SEGMENT_RE.test(parts[3]) &&
     /^[0-9a-f]{16}$/.test(parts[4]) &&
     /^[1-9][0-9]*\.json$/.test(parts[5]);
+}
+
+/** The one line the person hears at the gate (strict) or with the verdict
+ *  (relaxed, off) when the review they are deciding on was edited after the
+ *  reviewer finished. */
+export function editedReviewNotice(stageName: string, unit?: string | null): string {
+  return `The review file for ${stageName}${unit ? ` (${unit})` : ""} was edited after the reviewer finished.`;
+}
+
+/** The one line the person hears at the gate (strict) or with the verdict
+ *  (relaxed, off) when the review they are deciding on was dispatched with its
+ *  verdict already in the brief, in the person's words: no engine vocabulary. A
+ *  fact, not a judgement: a conductor quoting an earlier review's verdict on a
+ *  re-review carries it too. */
+export function dictatedReviewNotice(stageName: string, unit?: string | null): string {
+  return `The reviewer for ${stageName}${unit ? ` (${unit})` : ""} was told what to conclude before it looked.`;
+}
+
+/** The one line the person hears with the verdict, and at the gate under
+ *  strict, when no reviewer finished the review they are deciding on. */
+export function noReviewerNotice(stageName: string, unit?: string | null): string {
+  return `No reviewer finished the review for ${stageName}${unit ? ` (${unit})` : ""}; its verdict was recorded without a reviewer.`;
 }

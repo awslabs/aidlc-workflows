@@ -9462,6 +9462,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:e6f32c845119d4ed0478c5ac7bd6872ca805c1321c6e75b7c74d0127dfdc7b7e",
         ],
       },
       kiro: {
@@ -9497,6 +9498,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:e6f32c845119d4ed0478c5ac7bd6872ca805c1321c6e75b7c74d0127dfdc7b7e",
         ],
       },
       "kiro-ide": {
@@ -9533,6 +9535,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:e6f32c845119d4ed0478c5ac7bd6872ca805c1321c6e75b7c74d0127dfdc7b7e",
         ],
       },
       cursor: {
@@ -9557,6 +9560,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:e6f32c845119d4ed0478c5ac7bd6872ca805c1321c6e75b7c74d0127dfdc7b7e",
         ],
         "install.ts": [
           "sha256:338e1d36257108ce908eb42992e87e5df7cf96003a45e04a72189e4d79110aba",
@@ -9584,6 +9588,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:e6f32c845119d4ed0478c5ac7bd6872ca805c1321c6e75b7c74d0127dfdc7b7e",
         ],
         "opencode.json": [
           "sha256:3be60b2be72b7a423fdaa90fd7d0d9d19613875c05ad5f1a2b6e20fcb54cd1e5",
@@ -9635,6 +9640,7 @@ describe("t243 projection channel", () => {
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
           "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
           "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
+          "sha256:c69f41ac63df27e4e8fc87cf6ab1f3b76cdadb88f10165829d3d7558a6fa2197",
         ],
       },
     };

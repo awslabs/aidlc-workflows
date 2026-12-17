@@ -16,6 +16,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -45,9 +46,11 @@ import {
   activeSpace,
   addPendingPersonLines,
   aidlcOwnedSourceKey,
+  answeredBeforeShownStep,
   artifactFilename,
   assertNoSymlinkInChainOrThrow,
   auditBlockField,
+  auditRowWritesFile,
   auditFilePath,
   auditShardBlocks,
   auditShardName,
@@ -59,6 +62,7 @@ import {
   clearClaimGeneration,
   clearEngineAskMark,
   clearUnitScopeStamp,
+  commandAtPersonsTerminal,
   committedTextBytes,
   folderRepoName,
   UNIT_GATE_RHYTHM_FIELD,
@@ -437,6 +441,7 @@ function gitBytes(projectDir: string, args: string[], env?: NodeJS.ProcessEnv, i
     : result.signal
       ? `git stopped by ${result.signal}\n`
       : "";
+  if (MOVES_HEAD.has(args[0])) sshCommandIn.clear();
   return {
     ok: result.status === 0 && !result.error && !result.signal,
     stdout: result.stdout ?? Buffer.alloc(0),
@@ -1425,11 +1430,11 @@ function recordIntegrationRef(value: unknown): string {
 // work it is for (a walk back through the record's own history reads it so);
 // null when the commit holds no record this release reads.
 function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | null {
-  const shown = localGit(projectDir, ["show", `${oid}:${RECORD_FILE}`, "--"]);
-  if (!shown.ok) return null;
+  const text = keptTextAt(projectDir, oid, RECORD_FILE);
+  if (text === null) return null;
   let read: Record<string, unknown>;
   try {
-    read = JSON.parse(shown.stdout) as Record<string, unknown>;
+    read = JSON.parse(text) as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -10704,8 +10709,22 @@ export function planAtCopy(pd: string, copy: string, options: { commit?: string;
   { kind: "unreadable"; format: number } {
   if (homeCopyOf(copy)?.kind !== "plan") return { kind: "unreadable", format: 0 };
   const oid = options.commit ?? localGit(pd, ["rev-parse", "--verify", "--quiet", copy]).stdout.trim();
-  const shown = oid === "" ? null : localGit(pd, ["show", `${oid}:plan.json`, "--"]);
-  return planReadOf(copy, oid, shown?.ok ? shown.stdout : null, options.found, options.refusedLeftOut);
+  return planReadOf(copy, oid, oid === "" ? null : keptTextAt(pd, oid, "plan.json"), options.found, options.refusedLeftOut);
+}
+
+// A file's text at a commit, kept for this command: a commit's content never changes, and one step reads the same
+// plan and the same Unit record at the same commit many times over. Kept only when git found it at a full commit
+// id; a commit that is not here yet can arrive with a fetch later in the same command, so it is asked again.
+const textsAtCommit = new Map<string, string>();
+
+function keptTextAt(pd: string, commit: string, path: string): string | null {
+  const key = `${pd}\0${commit}\0${path}`;
+  const kept = textsAtCommit.get(key);
+  if (kept !== undefined) return kept;
+  const shown = localGit(pd, ["show", `${commit}:${path}`, "--"]);
+  if (!shown.ok) return null;
+  if (OID.test(commit)) textsAtCommit.set(key, shown.stdout);
+  return shown.stdout;
 }
 
 // plan.json's text at `oid` of `copy`, read as planAtCopy reads it.
@@ -10961,7 +10980,7 @@ function planChangesNotHere(projectDir: string, tip: string): { commits: string[
   // two marks made in one second (a move marks its plan and its note) never
   // read in the wrong order; the note, which is not a plan, is never it.
   const marked = new Set(here);
-  const isPlan = (commit: string): boolean => planJsonOf(localGit(projectDir, ["show", `${commit}:plan.json`, "--"]).stdout).plan !== null;
+  const isPlan = (commit: string): boolean => planJsonOf(keptTextAt(projectDir, commit, "plan.json") ?? "").plan !== null;
   const history = localGit(projectDir, ["rev-list", tip]).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const base = history.find((commit) => marked.has(commit) && isPlan(commit)) ?? here.find(isPlan) ?? here[0];
   return { commits: commits.filter((commit) => !onlyMovedThePlan(projectDir, commit)).reverse(), base };
@@ -14099,7 +14118,7 @@ function saidWithNextStep(pd: string, line: string, options: { forReply?: boolea
 // password, a passphrase or a sign-in (git, an askpass program, Git Credential
 // Manager and ssh are each told not to, for these calls only; the person's
 // config is left as it is), so a step never waits on a window or a prompt. Each
-// call reads the repo it runs in, so a code repo's own ssh setup (a deploy key,
+// call takes its setup from the repo it runs in (read once a command), so a code repo's own ssh setup (a deploy key,
 // an includeIf) is the one used. A stalled transfer ends by git's own low-speed
 // limit; a read gives up after a short while, and a fetch or push, which writes
 // in the person's repo, only at a ceiling that keeps a step from never ending.
@@ -14128,13 +14147,29 @@ function quietEnv(dir: string): NodeJS.ProcessEnv {
   };
   // GIT_SSH alone names the person's own ssh program (plink, say): left as it is.
   if (process.env.GIT_SSH && !process.env.GIT_SSH_COMMAND) return env;
-  const ssh = process.env.GIT_SSH_COMMAND ||
-    spawnSync("git", ["config", "--get", "core.sshCommand"], { cwd: dir, encoding: "utf-8" }).stdout?.trim() || "ssh";
+  const ssh = process.env.GIT_SSH_COMMAND || sshCommandOf(dir);
   // Only OpenSSH takes these options; another program is left as it is.
   const program = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(ssh);
   const name = (program?.[1] ?? program?.[2] ?? program?.[3] ?? "").split(/[\\/]/).at(-1)?.toLowerCase();
   if (name === "ssh" || name === "ssh.exe") env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes -o ConnectTimeout=15`;
   return env;
+}
+
+// The ssh program a folder's git setup names (core.sshCommand, else ssh), kept for this command: quietEnv asks for it
+// before every quiet call, and nothing AI-DLC runs sets it. Any switch, checkout, rebase, symbolic-ref or branch
+// command forgets them all, since those are how the engine moves a folder's branch and an includeIf on a branch can
+// name another program; a read that could not run is not kept.
+const sshCommandIn = new Map<string, string>();
+const MOVES_HEAD = new Set(["switch", "checkout", "rebase", "symbolic-ref", "branch"]);
+
+function sshCommandOf(dir: string): string {
+  const kept = sshCommandIn.get(dir);
+  if (kept !== undefined) return kept;
+  const read = spawnSync("git", ["config", "--get", "core.sshCommand"], { cwd: dir, encoding: "utf-8" });
+  const ssh = read.stdout?.trim() || "ssh";
+  // Found (0) or not set (1): git's own answer for this folder.
+  if (!read.error && (read.status === 0 || read.status === 1)) sshCommandIn.set(dir, ssh);
+  return ssh;
 }
 
 function quietly<T>(work: () => T): T {
@@ -14185,9 +14220,11 @@ function quietFetch(dir: string, args: string[]): GitResult {
 // person's own fetch uses (through this workspace's remote, or by the home's
 // address into AI-DLC's own refs), so nobody has to fetch to see what the other
 // side sent. Once per chat, at every step that shows or acts on the claims
-// (`now`), and with `sincePerson` again after each message of the person's
-// once the last fetch reached the home (both stamps are to the second, so a
-// message in the fetch's own second counts as after it). A look this .git
+// (`now`), with `sincePerson` again after each message of the person's once
+// the last fetch reached the home (both stamps are to the second, so a message
+// in the fetch's own second counts as after it), and with `afterMiss` once more
+// after a message in a later second than a fetch that did not reach it, so one
+// message earns at most one more wait. A look this .git
 // could not take in is taken again once, at the chat's next look. `unreached`
 // lists each repository that could not be read: the last look stands for it.
 const CLAIMS_FETCHED_FILE = "claims-fetched.json";
@@ -14206,7 +14243,7 @@ export function refreshHomeClaims(
   projectDir: string,
   options: {
     home?: { id8: string; location?: string; solo?: boolean; plan?: PlanJson; space?: string };
-    sessionId?: string; now?: boolean; sincePerson?: boolean;
+    sessionId?: string; now?: boolean; sincePerson?: boolean; afterMiss?: boolean;
   } = {},
 ): {
   fetched: boolean; unreached: RecordRepoUnread[]; planGone?: true; refused?: string; lookedThisCommand?: true;
@@ -14236,12 +14273,13 @@ export function refreshHomeClaims(
   // Their message since that fetch, read by time only: a turn on the record,
   // or any message of this chat's (any chat's when none is named) the
   // human-turn hook kept, beside finished work too, where it writes no turn.
-  const spoke = options.sincePerson === true && last?.chat === chat && last.reached &&
-    (readAuditShardEvents(pd).some((row) => isRequestTurn(row) && row.timestamp >= last.at) ||
+  const after = (stamp: string): boolean => last !== undefined && (last.reached ? stamp >= last.at : stamp > last.at);
+  const spoke = last?.chat === chat && (last.reached ? options.sincePerson === true : options.afterMiss === true) &&
+    (readAuditShardEvents(pd).some((row) => isRequestTurn(row) && after(row.timestamp)) ||
       ((): boolean => {
         const { listMessages } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
         return listMessages(pd).some((message) =>
-          (options.sessionId === undefined || message.session === options.sessionId) && message.at >= last.at);
+          (options.sessionId === undefined || message.session === options.sessionId) && after(message.at));
       })());
   // The look .git refused stopped the step with its way on: the same command
   // run again with write access, which looks again whether or not they spoke.
@@ -17632,13 +17670,15 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
 // down, and an input the home amended (the copy here takes the new version,
 // and the stages that used it read as current, on every Guard Policy).
 // The home's answer to a proposal is kept heard by that proposal (`once`), so a
-// second answer to the same input is heard in a chat that heard the first.
+// second answer to the same input is heard in a chat that heard the first. A
+// look that could not read the home says so with its own step (`look`), each
+// time it misses, whatever the chat heard before.
 export function buildClaimNotes(projectDir: string, stateContent: string, sessionId?: string):
-  Array<string | { line: string; once?: string; reply?: true }> {
+  Array<string | { line: string; once?: string; reply?: true; look?: true }> {
   const build = unitBuildOf(stateContent);
   if (build === null) return [];
   const space = buildHomeSpace(projectDir, build);
-  const lines: Array<string | { line: string; once?: string; reply?: true }> = [];
+  const lines: Array<string | { line: string; once?: string; reply?: true; look?: true }> = [];
   if (!isReadOnlyEngineProbe()) {
     let home: HomeWork | null = null;
     try {
@@ -17648,7 +17688,8 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     }
     // A pushed build waits on the home's answer: each step of it fetches.
     // Building, it looks again once each time its chat reaches a new stage,
-    // so a change the lead approves meanwhile is heard there.
+    // so a change the lead approves meanwhile is heard there, and once more at
+    // the person's next message after a look that could not read the home.
     const waits = getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed";
     // Started early on a Unit that is not done yet: its merge is news this
     // build waits on before its push, so each step looks, as a pushed one does.
@@ -17662,7 +17703,7 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
     })();
     const atStage = `${recordDir(projectDir) ?? ""}:${getField(stateContent, "Current Stage")?.trim() ?? ""}`;
     const newStage = buildStageLooked(projectDir, sessionId) !== atStage;
-    const refreshed = home === null ? null : refreshHomeClaims(projectDir, { home, sessionId, now: waits || newStage || waitsOnEarly });
+    const refreshed = home === null ? null : refreshHomeClaims(projectDir, { home, sessionId, now: waits || newStage || waitsOnEarly, afterMiss: true });
     // Its plan moved and it reads it where it went now: the rest is read from its state as it is now, once, only
     // when its Home Location did change, so a look that followed and re-keyed nothing never goes round again.
     if (refreshed?.followed !== undefined) {
@@ -17673,8 +17714,8 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       const names = [...new Set(refreshed.unreached.map((unread) => unread.repo))];
       // The plan's own repository among them: the way on for a plan that moved, the new address the builder can give.
       const plan = refreshed.unreached.find((unread) => sameGitAddress(unread.address, build.homeLocation));
-      lines.push(`${joinNames(names)} could not be read just now (${refreshed.unreached[0].said}), so news from ` +
-        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(homeLabelOf(stateContent, build), plan.repo)));
+      lines.push({ line: `${joinNames(names)} could not be read just now (${refreshed.unreached[0].said}), so news from ` +
+        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(homeLabelOf(stateContent, build), plan.repo)), look: true });
     }
     const over = planSharedOverLine(projectDir, stateContent);
     if (over !== null) lines.push(over);
@@ -18672,7 +18713,12 @@ function amendInput(args: string[], projectDir?: string): void {
     // In the plan's order, as the board lists them.
     const order = keptPlan(pd, activeIdentity(pd).intentId8)?.plan.units.map((entry) => entry.name) ?? [];
     const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    lines.unshift(`The ${name} ${name.endsWith("s") ? "are" : "is"} changed here and on the plan, for ${joinNames(units)}.`);
+    // A Unit already done is not rebuilt: said on the line, and the lead decides what comes of it, as after a redo. The
+    // proposing Unit, approved as it sent it, is not named: the text is its own, and its side hears the approval.
+    const asSent = textFingerprint(text) === textFingerprint(proposed);
+    const done = units.map((other) => hearing.get(other)!).filter((view) => view.payload.done === true && !(asSent && view.unit === unit));
+    lines.unshift(`The ${name} ${name.endsWith("s") ? "are" : "is"} changed here and on the plan, for ${joinNames(units)}.` +
+      (done.length > 0 ? notRebuilt(pd, done) : ""));
   } else {
     const sent = writeUnitWord(pd, live, `${name} change from ${unit} turned down`, withAnswer);
     failUnlessWritten(pd, sent, `your answer on ${builderOf(live)}'s change to the ${name}`, lead.fields["Message Id"]);
@@ -18686,6 +18732,90 @@ function amendInput(args: string[], projectDir?: string): void {
     ...lead.fields,
   }, pd);
   console.log(JSON.stringify({ answered: answered.answer, unit, notice: withPlanNotes(lines.join(" ")) }));
+}
+
+// Whether the text the lead's word would send was written since the message that word came in, by the rule a stage
+// gate and the summary keep (answeredBeforeShownStep): a reply sent by the time what it shows was last written did not
+// see it. Written means the agent's file tool on the lead's copy (its edit rows), or, for a file given in place of the
+// copy (`sent`, its text not the copy's), that file's own last write. A file outside the record has no row, so its
+// time dates it: every row stamped by then is taken as a write, the message's own turn among them, and the owner's
+// rule is used as it is, since aidlc-lib.ts takes no code. A file time past the command's own clock is a second clock
+// ahead of this one and is not read: read, it would hold every yes again. Not asked with no next word to wait for (the
+// presence check off; the lead's own command at their terminal, which brings no message), nor with no message kept.
+function unshownSinceWord(
+  pd: string,
+  copy: string,
+  sent: string | undefined,
+  messageId: string | undefined,
+  name: string,
+  shown: string,
+): ReturnType<typeof answeredBeforeShownStep> | null {
+  if (messageId === undefined || humanPresenceGuardDisabled(pd) || commandAtPersonsTerminal()) return null;
+  const { readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
+  const message = readMessage(pd, messageId);
+  if (message === null) return null;
+  const sentAt = sent === undefined ? null : fileWrittenAt(sent);
+  return answeredBeforeShownStep(pd, LEAD_WORD_WINDOW, {
+    refused: `The new ${name} is not sent yet`,
+    question: `the send of the new ${name}`,
+    shown,
+    command: "amend",
+    why: "",
+    shownWriting: {
+      what: `the new ${name}`,
+      writes: (row) => auditRowWritesFile(pd, row, copy) || (sentAt !== null && row.timestamp <= sentAt),
+    },
+  }, { id: message.id, at: message.at });
+}
+
+// A file's last write in the record's own form (UTC, whole seconds, floored as a row's stamp is), or null when it is
+// past this command's own clock or cannot be read.
+function fileWrittenAt(file: string): string | null {
+  try {
+    const at = statSync(file).mtimeMs;
+    if (!Number.isFinite(at) || at > Date.now()) return null;
+    return new Date(Math.floor(at / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  } catch {
+    return null;
+  }
+}
+
+// A text's lines as the lead reads them: CRLF as LF, a final line break no line of its own, an empty text none.
+function linesOf(text: string): number {
+  const lf = text.replace(/\r\n/g, "\n");
+  if (lf === "") return 0;
+  return (lf.endsWith("\n") ? lf.slice(0, -1) : lf).split("\n").length;
+}
+
+// The two lengths the lead reads beside their own change: the new text's against the one on the plan (none there).
+// `sent` says it in the past, after the send.
+function lengthsAgainstPlan(name: string, text: string, onPlan: string | null, sent: boolean): string {
+  const are = name.endsWith("s");
+  const count = linesOf(text);
+  const has = `${are ? "they have" : "it has"} ${count} line${count === 1 ? "" : "s"}`;
+  if (onPlan === null) {
+    return `${has}, and there ${sent ? (are ? "were" : "was") : are ? "are" : "is"} none on the plan ${sent ? "before" : "yet"}`;
+  }
+  return `${has}, and the ${are ? "ones" : "one"} on the plan ${sent ? "had" : are ? "have" : "has"} ${linesOf(onPlan)}`;
+}
+
+// The same two lengths for the agent's own step, in brief: "6 lines; the one on the plan has 189".
+function lengthsInBrief(name: string, text: string, onPlan: string | null): string {
+  const are = name.endsWith("s");
+  const count = linesOf(text);
+  const lines = `${count} line${count === 1 ? "" : "s"}`;
+  return onPlan === null ? `${lines}; none on the plan yet` : `${lines}; the ${are ? "ones" : "one"} on the plan ${are ? "have" : "has"} ${linesOf(onPlan)}`;
+}
+
+// The lead's line when their own change waits for their next word: how long the new text is against the plan's, what
+// a yes does, then the file it reads, last and with no full stop, so a click or a copy takes the path only.
+function heldOwnChangeLine(name: string, units: string[], file: string, lengths: string, replaces: boolean): string {
+  const are = name.endsWith("s");
+  const to = units.length === 0 ? "" : `, for ${joinNames(units)}`;
+  const yes = replaces ? (are ? "they replace the ones on the plan" : "it replaces the one on the plan") : are ? "they go on the plan" : "it goes on the plan";
+  return are
+    ? `The new ${name} are written and not sent yet, so you can read them first: ${lengths}. Say yes and ${yes}${to}, or say what to change. They are in ${file}`
+    : `The new ${name} is written and not sent yet, so you can read it first: ${lengths}. Say yes and ${yes}${to}, or say what to change. It is in ${file}`;
 }
 
 // The lead's own change to a shared input, with no team proposing it: their text (--file), else their copy as it
@@ -18737,6 +18867,33 @@ function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefi
     }));
     return;
   }
+  // In the plan's order, as the board lists them.
+  const order = kept?.plan.units.map((entry) => entry.name) ?? [];
+  const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  // The file the lead's next word reads: their copy, also when the file given only repeats its text, so a fix they
+  // make by hand in the file the line names is what goes. From the project folder, else in full.
+  const repeatsCopy = flags.file !== undefined && existsSync(path) && textFingerprint(readFileSync(path, "utf-8")) === textFingerprint(text);
+  const source = flags.file === undefined || repeatsCopy ? path : resolve(pd, flags.file);
+  const fromProject = relative(pd, source);
+  const file = (fromProject.startsWith("..") || isAbsolute(fromProject) ? source : fromProject).split(sep).join("/");
+  // Text written since their word waits for their next one, with its length against the plan's. Only that word lifts
+  // it. With no plan shared nothing would go to a team, so nothing waits.
+  const lengths = lengthsAgainstPlan(name, text, onPlan, false);
+  const sentFile = flags.file === undefined || repeatsCopy ? undefined : source;
+  const unshown = kept === null
+    ? null
+    : unshownSinceWord(pd, path, sentFile, lead.fields["Message Id"], name, `the new ${name} in ${file} (${lengthsInBrief(name, text, onPlan)})`);
+  const leaveOff = repeatsCopy ? ["--file"] : [];
+  if (unshown?.before === true) {
+    if (ledFromElsewhere(pd)) {
+      askWhoLeads(pd, { name: `your change to the ${name}`, doIt: `hold your change to the ${name} for you to read` },
+        sameCommand(lead.fields["Message Id"], leaveOff));
+    }
+    // An older message named while a later reply came after the text: that reply is the agent's to read, so the step
+    // comes alone; a command beside it would take the newest reply as the word.
+    if (unshown.named) fail(unshown.step);
+    throw new LeadWordUnwritten(heldOwnChangeLine(name, units, file, lengths, onPlan !== null), sameCommand(undefined, leaveOff));
+  }
   const blob = planBlobOf(pd, text);
   // The plan first: until it holds the change, nothing here is changed.
   const sent = leadsPlanWrite(pd, {
@@ -18756,13 +18913,13 @@ function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefi
     ...(lead.said !== null ? { "Person Words": lead.said } : {}),
     ...(lead.fields["Message Id"] !== undefined ? { "Message Id": lead.fields["Message Id"] } : {}),
   });
-  // In the plan's order, as the board lists them.
-  const order = kept?.plan.units.map((entry) => entry.name) ?? [];
-  const units = [...hearing.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   // A Unit already done is not rebuilt: said on the line, and the lead decides what comes of it, as after a redo.
   const done = units.map((unit) => hearing.get(unit)!).filter((view) => view.payload.done === true);
-  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}.` +
-    (done.length > 0 ? notRebuilt(pd, done) : "");
+  // The way back, said where a text was replaced: the agent sends the one that was there, from the plan's history, by
+  // this same command, which then waits with its own two lengths.
+  const back = onPlan === null ? "" : ` Say if you want the ${are ? "ones that were" : "one that was"} there back.`;
+  const line = `The ${name} ${are ? "are" : "is"} changed here and on the plan${units.length === 0 ? "" : `, for ${joinNames(units)}`}: ` +
+    `${lengthsAgainstPlan(name, text, onPlan, true)}.` + (done.length > 0 ? notRebuilt(pd, done) : "") + back;
   console.log(JSON.stringify({ changed: true, input, notice: withPlanNotes(line) }));
 }
 
@@ -18836,10 +18993,13 @@ function wordVerdicts(view: UnitClaimView, verdicts: NonNullable<UnitClaimPayloa
 // The arguments this command was run with, for the same command again.
 let invokedArgs: string[] = [];
 
-// This command as it was run, naming the message the person's words came in where there is one.
-function sameCommand(message?: string): string {
-  return [aidlcToolInvocation("unit"), ...invokedArgs.filter((arg, at, all) => arg !== "--message" && all[at - 1] !== "--message").map(shellArg),
-    ...(message === undefined ? [] : ["--message", shellArg(message)])].join(" ");
+// This command as it was run, naming the message the person's words came in where there is one. The message it was
+// run with is left off in either spelling the reader takes (`--message <id>`, `--message=<id>`), and so is each flag of
+// `leaveOff` with its value.
+function sameCommand(message?: string, leaveOff: readonly string[] = []): string {
+  const off = ["--message", ...leaveOff];
+  const kept = invokedArgs.filter((arg, at, all) => !off.some((flag) => arg === flag || arg.startsWith(`${flag}=`) || all[at - 1] === flag));
+  return [aidlcToolInvocation("unit"), ...kept.map(shellArg), ...(message === undefined ? [] : ["--message", shellArg(message)])].join(" ");
 }
 
 // The lead's work selected in a checkout that does not lead it (planMadeElsewhere): a teammate's clone of the

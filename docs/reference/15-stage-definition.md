@@ -519,8 +519,9 @@ artifacts; pipeline links advance the artifacts directly instead. On mob and
 subagent-with-supports stages the contribution files are the completion
 evidence — the engine refuses approval while one is missing. The review loop
 is NOT a mode: `reviewer` + `reviewer_max_iterations` deliver the two-party
-critique topology on top of any mode, and a NOT-READY re-invokes the lead
-alone.
+critique topology on top of any mode. On an `adversarial` review a finished
+NOT-READY that calls for repairs re-invokes the lead alone; an `advisory` review's
+verdict is terminal.
 
 **Consumer contract.** Orchestrator code reading the `mode` field must
 handle `agent-team` explicitly — at minimum throw "mode agent-team not yet

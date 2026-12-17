@@ -1099,7 +1099,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${ORCH}#ensureSingleStageStarted`]: { use: "decides", why: "a stage run on its own with no work: keeps the words typed with it as its request, and starts the run over when they are not the same bytes as the ones its start kept (their digest; identity, never meaning)", from: [`${ORCH}#emitSingleRunStage`] },
   [`${LIB}#singleRunRequestDigest`]: { use: "keeps", why: "the isolated run's request: the digest that binds the kept words to their start", from: [`${LIB}#keepSingleRunRequest`, `${ORCH}#ensureSingleStageStarted`] },
   [`${LIB}#keepSingleRunRequest`]: { use: "keeps", why: "the isolated run's request: the words typed with it, kept whole beside its start for project-description", from: [`${ORCH}#ensureSingleStageStarted`] },
-  [`${READER}#stripRecommendedDecorator`]: { use: "keeps", why: "a cut of the agent's \"(Recommended)\" mark, given words by the places that compare (each listed)", from: [`${LIB}#isSummaryConfirmationChoice`, `${LIB}#offeredChoiceLabel`, `${READER}#exactOptionPick`, `${READER}#isOneOfChoices`, `${READER}#recommendedChoices`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
+  [`${READER}#stripRecommendedDecorator`]: { use: "keeps", why: "a cut of the agent's \"(Recommended)\" mark, given words by the places that compare (each listed)", from: [`${LIB}#isSummaryConfirmationChoice`, `${LIB}#offeredChoiceLabel`, `${READER}#exactOptionPick`, `${READER}#isOneOfChoices`, `${READER}#recommendedChoices`, `${STATE}#boxPickOfRequestChanges`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
   // A question box's labels, host structure: the box's own labels the agent gave it, never the person's reply.
   [`${READER}#recommendedChoices`]: { use: "decides", why: "a question box's labels, host structure: which of the labels the box showed carry the agent's \"(Recommended)\" mark, kept as the reply row's Recommended", from: [`${HOOK}#respond`] },
   [`${LOG}#questionView`]: { use: "decides", why: "log answers: lists a question row's Recommended, the labels the agent marked, beside its Options; nothing of the reply" },
@@ -1140,6 +1140,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-utility.ts#handleScopeChange": { use: "decides", why: "prints the setter's lines, each ended with a full stop when it has none (the line's last character) for the person's next line" },
   "core/tools/aidlc-utility.ts#handleReclassify": { use: "keeps", why: "the audit writer: the reclassify row's Person Reply, the named message's words" },
   [`${STATE}#handleReject`]: { use: "keeps", why: "the audit writer: a reject's Feedback (their words) and Message Id, the agent's text beside them as Conductor Summary" },
+  [`${STATE}#boxPickOfRequestChanges`]: { use: "decides", why: "a question box's pick, host structure: whether the one reply since the gate is the box's pick of its Request Changes choice, its reply one of the labels that box offered, never a typed reply" },
   // The questions files' `[Answer]:` line (ANSWER_LINE_READERS): its presence, and the agent's own writes checked
   // against its own arguments (O4's class), never what the person wrote there.
   [`${LIB}#checkSummaryConfirmationEvidence`]: { use: "decides", why: "O4: the summary's [Answer]: tag is the agent's write (log's summary step has it write the choice label), checked against the engine's own label (SUMMARY_ANSWER_INVALID)" },
@@ -1213,7 +1214,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-utility.ts#typedTheirYes": { use: "keeps", why: "the /aidlc parse of the chat's latest line, by the dispatcher's own parse: whether it is the delete of this work with its --yes, so a --yes they typed stays theirs; never what the words mean" },
   // The host-text identities kept where the host gives no mark (Arden 2026-10-22, DESIGN section 3 item 4).
   [`${LIB}#hostEnvelopeTurnText`]: { use: "decides", why: "host-text identity: Kiro Crew's request header (P2)", from: [`${HOOK}#respond`] },
-  [`${LIB}#hostTemplateOrigin`]: { use: "decides", why: "host-text identity: the Kiro CLI v2, Claude no-row and Kiro workflow brief templates (P1)", from: [`${HOOK}#respond`] },
+  [`${LIB}#hostTemplateOrigin`]: { use: "decides", why: "host-text identity: the Kiro CLI v2, Claude no-row and Kiro workflow brief templates, and the Copilot CLI completion notice (P1)", from: [`${HOOK}#respond`] },
   [`${LIB}#claudeTranscriptOrigin`]: { use: "decides", why: "host-text identity: finds Claude Code's transcript row for this prompt (P1's marked path)", from: [`${HOOK}#respond`, `${TURN}#verdictOf`] },
   [`${TURN}#verdictOf`]: { use: "decides", why: "host-text identity on the marked path: hands a pending turn's prompt to claudeTranscriptOrigin, the key to Claude Code's own row for it (#3541)", from: [`${TURN}#settleClaudeTurns`] },
   [`${TURN}#settleClaudeTurns`]: { use: "decides", why: "a pending Claude Code turn's prompt, read from its message record, as the key to its own row (verdictOf) and, once the row says the host started it, to the guard-recovery reply kept for it (withdrawKeptReplies)" },
@@ -1238,7 +1239,7 @@ export const ALLOWED: Record<string, Allowed> = {
  * is held to its use the day it appears.
  */
 export const ALLOWED_UNREACHED: Record<string, Allowed> = {
-  "harness/copilot/hooks/aidlc-copilot-adapter.ts#run": { use: "decides", why: "host-text identity: Copilot's subagent briefs by the digest of a brief AI-DLC recorded (P4: briefingDigest, checkBriefing)" },
+  "harness/copilot/hooks/aidlc-copilot-adapter.ts#run": { use: "decides", why: "host-text identity: Copilot's subagent briefs by the digest of a brief AI-DLC recorded (P4: briefingDigest, checkBriefing), and Copilot CLI's completion notice by its whole element (COPILOT_HOST_TEMPLATES)" },
   "harness/kiro/hooks/aidlc-kiro-adapter.ts#run": { use: "decides", why: "host-text identity: the Crew header and the Kiro CLI templates on the verb-intercept path (P1, P2)" },
   "harness/kiro-ide/hooks/aidlc-kiro-adapter.ts#messageOrigin": { use: "decides", why: "host-text identity: the Kiro workflow brief template (P1)" },
   "harness/kiro-ide/hooks/aidlc-kiro-adapter.ts#processLegacyPlanApprovalWrite": { use: "decides", why: "the presence shape and an exact match, for a write that carries no tool arguments: no Plan Approval [Answer]: line is refused with how to write one, an empty one records the plan question, exactly Approve Plan or Request Changes is recorded as that choice, anything else is left; read through the dist copy of questionsFilePlanApprovalAnswer, which the scan does not follow" },

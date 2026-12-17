@@ -55,7 +55,7 @@ diagnostic and lifecycle routes.
 | `/aidlc unit propose --input <file>` | In a Unit's build, send the lead a change to an input the Unit was approved with |
 | `/aidlc unit rebase` | In a Unit's build started early, move it onto the branch the Unit it waited on merged into |
 | `/aidlc unit amend <unit> --input <file> --answer <approve\|reject>` | At the lead's project, answer a builder's proposed change, in your own words |
-| `/aidlc unit amend --input <file> [--file <text>]` | At the lead's project, change a shared input yourself and send it to every team building with it; your own words approve it |
+| `/aidlc unit amend --input <file> [--file <text>]` | At the lead's project, change a shared input yourself and send it to every team building with it; your own words approve it, and a text the agent wrote since your last message waits for your yes, with its length against the one on the plan |
 | `/aidlc unit lead-sign-off on\|off` | At the lead's project, make each taken Unit's result wait for your sign-off, or not (off by default) |
 | `/aidlc unit plan-change keep\|take-out --tip <commit>` | At the lead's project, answer the question about a change on the shared plan that was not made here: keep it, or put the plan back as you last had it at your next write to it |
 | `/aidlc unit lead-here [--off]` | In a checkout that did not make the plan (the lead on another machine), record the lead's own word that they lead the work there, so the lead's questions are put there; `--off` takes that word back |
@@ -693,7 +693,10 @@ conclusion from one.
 
 Each extractor probe has a five-minute backstop; extraction has fifteen minutes
 per document. A configured extractor's `timeoutMs` overrides the extraction
-budget. An extraction timeout records `extraction_failed`; it does not establish
+budget. AI-DLC's own Word, Excel and PDF readers run as their own process under
+that budget, so a file one of them is slow on does not hold `onboard` or `sync`:
+it is recorded and the run goes on to the next document. An extraction timeout
+records `extraction_failed`; it does not establish
 that the document was read successfully. These time budgets do not change the
 byte, page, or output caps above.
 
@@ -2930,7 +2933,9 @@ Autonomy controls ordinary completion approvals. Every Unit still needs Plan
 Approval while plan approval is on (with it off, each Unit's plan is built after
 one line and recorded as skipped), and verification command selection and skeleton checkpoint approval
 always need the human. Pre-generation summary confirmation needs the human only when
-`directive.ceremony.summary_confirmation === "on"`. Failures halt. Existing
+`directive.ceremony.summary_confirmation === "on"`. The failures Construction
+stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure))
+halt. Existing
 workflows without `Construction Checkpoints` retain their legacy first-stage
 and late stage approvals; team-owned Unit gates retain their own policy.
 
@@ -4121,7 +4126,7 @@ The `summary` counts the stages and approval gates the plan runs; its `shown` co
 
 ### `aidlc-sensor` — inspect and fire Sensors
 
-Sensors are deterministic checks that run after every `Write` or `Edit` to a stage output (see [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) and reference [Sensor System](../reference/07-sensor-system.md)). The PostToolUse hook fires them for you; this tool lets you list, describe, and manually fire one.
+Sensors are deterministic checks that run after a matching `Write` or `Edit` to a stage output, or at the stage's approval gate (see [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) and reference [Sensor System](../reference/07-sensor-system.md)). The PostToolUse hook and the approval gate fire them for you; this tool lets you list, describe, and manually fire one.
 
 With the Sensors ceremony `off`, automatic hook dispatch and blocking-sensor
 gate checks are skipped. The hook stays installed, and an explicit `fire`

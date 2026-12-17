@@ -1059,9 +1059,9 @@ export const ROUTES: readonly Route[] = [
     // this literal, because reading the route is exactly what missed it.
     kind: "noun-passthrough",
     classification: "passthrough",
-    // `read-pdf` is the built-in PDF reader's child-process entry in a compiled binary (aidlc-knowledge.ts
-    // extractDocument); it is routed but never listed in help.
-    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf"],
+    // `read-pdf` and `read-office` are the built-in PDF and Word/Excel readers' child-process entries in a
+    // compiled binary (aidlc-knowledge.ts extractDocument); they are routed but never listed in help.
+    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf", "read-office"],
     tool: TOOLS.knowledge,
     ...PUBLIC_ENGINE,
     // ONE line in the human help, which is capped at 20 lines: it is a summary
@@ -1115,6 +1115,7 @@ export const ROUTES: readonly Route[] = [
       "project-description": "project-description",
       "document-input": "document-input",
     },
+    verbHelp: true,
   },
   {
     id: "review-brief",

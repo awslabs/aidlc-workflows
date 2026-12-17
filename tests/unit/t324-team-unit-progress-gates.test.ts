@@ -1189,6 +1189,61 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     expect(auditBlockField(row("STAGE_REVISING"), "Feedback")).toBe(typed);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // A question box's pick of Request Changes alone at a team Unit's gate is
+  // not yet a change request: the step asks what should change and ends the
+  // turn, and their answer is then recorded with the pick. The presence guard
+  // is off here, so the report passes its own Request Changes on as the
+  // reason, which says nothing more.
+  test("a team Unit gate's question box pick of Request Changes alone is not recorded yet; the words they then type are", () => {
+    const proj = seedProject({ ownership: "team" }, ["alpha"]);
+    settleBody(proj, runNext(proj));
+    expect(runNext(proj)).toMatchObject({ stage: "functional-design", unit: "alpha", gate: true });
+    const args = ["--stage", "functional-design", "--unit", "alpha"];
+    expect(runReport(proj, [...args, "--result", "awaiting-approval"]).kind).toBe("print");
+    const session = "01995000-7a11-7000-8000-0000000324ab";
+    const env: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0" };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        cwd: proj,
+        input: JSON.stringify({ session_id: session, ...payload }),
+        env: { ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(turn.status, turn.stderr).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Functional Design for alpha is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const rejected = spawnSync(BUN, [
+        ORCH, "report", ...args, "--result", "rejected", "--user-input", "Request Changes", "--project-dir", proj,
+      ], { env, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+      return JSON.parse((rejected.stdout ?? "").trim()) as Directive & { ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((entry) => entry.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const typed = 'Split "alpha" & "beta" entities; keep the rules as they are.';
+    says(typed);
+    const recorded = reject();
+    expect(recorded.message, JSON.stringify(recorded)).toStartWith('Recorded rejected for unit "alpha" of "functional-design".');
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(auditBlockField(rejections().at(-1)!.block, "Unit")).toBe("alpha");
+    expect(auditBlockField(rejections().at(-1)!.block, "Feedback")).toBe(`Request Changes\\n${typed}`);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   // A teammate's Unit documents are in the checkout (the team's work arrives
   // by git): the decisions they leave open, and their checks, are that team's
   // to decide. One Unit's gate, opened and re-opened, records its own, and its

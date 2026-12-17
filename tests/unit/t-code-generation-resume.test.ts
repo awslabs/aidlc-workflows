@@ -51,6 +51,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import {
+  addTeamRules,
   AIDLC_SRC,
   cleanupTestProject,
   cleanupWorktreeFixture,
@@ -1379,6 +1380,9 @@ describe("the developer is handed its plan as it starts", () => {
 
   test("a plan that changed after its approval, with the check on: the developer is told to write nothing", () => {
     const proj = project();
+    // The shipped rules and the line telling the developer to write nothing fit
+    // inline; a team's own rules take the start over the size.
+    addTeamRules(proj);
     approvedBuild(proj);
     writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8").replace("Step 9:", "Step 9: and more,"), "utf-8");
     const context = startContext(proj);

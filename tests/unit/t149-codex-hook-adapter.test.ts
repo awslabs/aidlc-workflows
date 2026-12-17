@@ -1342,7 +1342,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       expect(out.hookSpecificOutput?.hookEventName).toBe("PreToolUse");
       expect(out.hookSpecificOutput?.permissionDecision).toBe("allow");
       const message = out.hookSpecificOutput?.updatedInput?.message ?? "";
-      expect(message).toContain("first-class");
+      expect(message).toContain("trunk-based development");
       expect(message).toContain("Given/When/Then");
       expect(message).toContain("AIDLC_DISPATCH_RULES_BEGIN");
     } finally {

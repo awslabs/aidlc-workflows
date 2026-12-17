@@ -483,14 +483,16 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     writeFileSync(record(proj), `${JSON.stringify(saved)}\n`, "utf-8");
   };
 
-  test("with nothing written since the read, the handed lines go and nothing else changes", () => {
+  test("with nothing written since the read, the handed lines are marked and nothing else changes", () => {
     const proj = project();
     expect(addPendingPersonLines(proj, SESSION, ["First line."])).toBe(true);
     expect(addPendingPersonLines(proj, SESSION, ["Reply line."], { forReply: true })).toBe(true);
     const read = pendingPersonLines(proj, SESSION);
     expect(read.lines).toEqual(["First line.", "Reply line."]);
     read.said();
-    expect(raw(proj).lines.map((entry) => [entry.line, entry.handed])).toEqual([["Reply line.", true]]);
+    expect(raw(proj).lines.map((entry) => [entry.line, entry.handed])).toEqual([["First line.", true], ["Reply line.", true]]);
+    // The ordinary line rides no later step; the reply line does, until the person writes.
+    expect(pendingPersonLines(proj, SESSION).lines).toEqual(["Reply line."]);
   });
 
   test("a line queued after the read, even in the same words as one it handed, stays with its time and flags", () => {
@@ -503,8 +505,12 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     });
     read.said();
     const after = raw(proj).lines;
-    expect(after.map((entry) => entry.line)).toEqual(["Same words.", "Kept for the reply."]);
-    expect(after[1]).toEqual({ line: "Kept for the reply.", at: 1234, turn: after[1].turn, reply: true });
+    expect(after.map((entry) => [entry.line, entry.handed])).toEqual([
+      ["Same words.", true],
+      ["Same words.", undefined],
+      ["Kept for the reply.", undefined],
+    ]);
+    expect(after[2]).toEqual({ line: "Kept for the reply.", at: 1234, turn: after[2].turn, reply: true });
   });
 
   test("a carry and a heard mark written after the read stay as written", () => {
@@ -517,7 +523,10 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     });
     read.said();
     const after = raw(proj);
-    expect(after.lines).toEqual([{ line: "Carried line.", at: after.lines[0].at, turn: "another-turn" }]);
+    expect(after.lines).toEqual([
+      { line: "Handed line.", at: after.lines[0].at, turn: after.lines[0].turn, handed: true },
+      { line: "Carried line.", at: after.lines[1].at, turn: "another-turn" },
+    ]);
     expect(after.said).toEqual(["Heard elsewhere."]);
   });
 });

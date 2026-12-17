@@ -3,7 +3,7 @@
 // parser read `--help` as a flag waiting for a value: "--help expects a value,
 // got end of arguments.", exit 1, and an ERROR_LOGGED row in the audit. Help is
 // read before any flag, prints to stdout, exits 0 and records nothing.
-// covers: function:asksForHelp, function:sensorFireUsage
+// covers: function:asksForHelp, function:sensorFireUsage, function:utilityVerbUsage
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -110,6 +110,11 @@ describe("log", () => {
     }
   });
 
+  test("recompose requires a stage change even when changing settings", () => {
+    const help = run(project(), "aidlc.ts", ["engine", "recompose", "--help"]);
+    expect(help.stdout).toContain("Pass at least one --skip or --add.");
+  });
+
   test("a value that only looks like help is still the value", () => {
     const p = project();
     const r = run(p, "aidlc-log.ts", ["decision", "--stage", "feasibility", "--decision", "-h", "--options", "help,-h"]);
@@ -136,13 +141,15 @@ describe("log", () => {
 
 // Each routed verb asked for help first, the one place no flag can be waiting
 // for its argument as a value.
-function describeVerbHelp(noun: string, tool: string, verbs: readonly string[]): void {
+// A verb the dispatcher renames (`workspace codekb` runs `codekb-path`) names
+// the tool's own verb in toolVerbs.
+function describeVerbHelp(noun: string, tool: string, verbs: readonly string[], toolVerbs: Record<string, string> = {}): void {
   for (const verb of verbs) {
     for (const help of [["--help"], ["-h"], ["help"]]) {
       test(`${noun} ${verb} ${help.join(" ")} prints its usage, exits 0 and records nothing`, () => {
         const p = project();
         const before = errorRows(p);
-        for (const [file, args] of [[tool, [verb, ...help]], ["aidlc.ts", ["engine", noun, verb, ...help]]] as const) {
+        for (const [file, args] of [[tool, [toolVerbs[verb] ?? verb, ...help]], ["aidlc.ts", ["engine", noun, verb, ...help]]] as const) {
           const r = run(p, file, [...args]);
           expect(r.status, r.out).toBe(0);
           expect(r.stdout).toContain(`engine ${noun} ${verb}`);
@@ -267,6 +274,76 @@ describe("orchestrate park", () => {
   }
 });
 
+// A Reverse Engineering conductor asked `codekb-snapshot --help` after a
+// compaction and was told to pass --paths; `codekb-scope-diff --help` ran the
+// comparison (#4417).
+describe("workspace", () => {
+  describeVerbHelp(
+    "workspace",
+    "aidlc-utility.ts",
+    ["detect", "reclassify", "codekb", "codekb-scope-diff", "codekb-snapshot", "codekb-publish", "project-description", "document-input"],
+    { codekb: "codekb-path" },
+  );
+
+  test("the usage names the flags each codekb verb requires", () => {
+    const p = project();
+    expect(run(p, "aidlc-utility.ts", ["codekb-snapshot", "--help"]).stdout).toContain("codekb-snapshot --paths <path,...>");
+    const publish = run(p, "aidlc-utility.ts", ["codekb-publish", "--help"]).stdout;
+    expect(publish).toContain("--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir>");
+    const scopeDiff = run(p, "aidlc-utility.ts", ["codekb-scope-diff", "--help"]).stdout;
+    expect(scopeDiff).toContain("--mint --paths <path,...> | --check <file> | --compare <file>");
+    expect(scopeDiff).not.toContain("NO_STORE");
+  });
+
+  test("a value that only looks like help is still the value", () => {
+    const p = project();
+    const r = run(p, "aidlc-utility.ts", ["codekb-path", "--repo", "help"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.stdout).toContain("/codekb/help/");
+  });
+});
+
+describe("utility verbs outside workspace", () => {
+  for (const [tool, args, usage] of [
+    ["aidlc-utility.ts", ["recompose"], "engine recompose [--skip <slug,...>]"],
+    ["aidlc.ts", ["engine", "recompose"], "engine recompose [--skip <slug,...>]"],
+    ["aidlc-utility.ts", ["scope-save"], "engine scope save --name <name>"],
+  ] as const) {
+    for (const help of ["--help", "-h", "help"]) {
+      test(`${[...args, help].join(" ")} prints its usage, exits 0 and changes nothing`, () => {
+        const p = project();
+        const before = errorRows(p);
+        const state = readAllAuditShards(p);
+        const r = run(p, tool, [...args, help]);
+        expect(r.status, r.out).toBe(0);
+        expect(r.stdout).toContain(usage);
+        expect(r.out).not.toContain("does not accept");
+        expect(errorRows(p)).toBe(before);
+        expect(readAllAuditShards(p)).toBe(state);
+      });
+    }
+  }
+
+  test("a refusal prints the same usage", () => {
+    const r = run(project(), "aidlc-utility.ts", ["recompose", "--bogus"]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("recompose does not accept --bogus.");
+    expect(r.out).toContain("engine recompose [--skip <slug,...>]");
+  });
+
+  test("the tool asked for help with no verb lists its commands, as help does", () => {
+    const p = project();
+    const listed = run(p, "aidlc-utility.ts", ["help"]);
+    expect(listed.status, listed.out).toBe(0);
+    for (const help of ["--help", "-h"]) {
+      const r = run(p, "aidlc-utility.ts", [help]);
+      expect(r.status, r.out).toBe(0);
+      expect(r.stdout).toBe(listed.stdout);
+      expect(r.out).not.toContain("Unknown command");
+    }
+  });
+});
+
 // The same agent's next try was `engine sensors`, answered with the public
 // help, which lists no engine noun.
 describe("an engine noun the route table does not hold", () => {
@@ -298,6 +375,7 @@ describe("engine <noun> --help", () => {
     ["worktree", ["create", "restore"], true],
     ["sensor", ["list", "describe", "fire"], true],
     ["review-brief", ["review", "context", "summary"], true],
+    ["workspace", ["detect", "codekb", "codekb-snapshot", "codekb-publish"], true],
     ["state", ["unit"], false],
   ] as const) {
     for (const help of ["--help", "-h"]) {
@@ -317,7 +395,7 @@ describe("engine <noun> --help", () => {
   test("every verb of a route marked verbHelp answers --help", () => {
     const p = project();
     const marked = ROUTES.filter((route) => route.verbHelp === true);
-    expect(marked.map((route) => route.group).sort()).toEqual(["bolt", "log", "review-brief", "sensor", "worktree"]);
+    expect(marked.map((route) => route.group).sort()).toEqual(["bolt", "log", "review-brief", "sensor", "workspace", "worktree"]);
     const before = errorRows(p);
     for (const route of marked) {
       for (const verb of route.verbs) {

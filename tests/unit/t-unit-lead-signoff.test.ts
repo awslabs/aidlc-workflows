@@ -285,7 +285,7 @@ describe("a Unit on the workspace's own repository", () => {
       }
       const later = `${session}-later`;
       says(home.dir, later, "/aidlc");
-      const first = next(home.dir, personsChat(later));
+      const first = next(home.dir, personsChat(later), [], ORCH, { lookAgain: false });
       expect([first.kind, offersOf(first).filter((offer) => offer === SIGN_OFF_OFFER)], shown(first)).toEqual(["print", [SIGN_OFF_OFFER]]);
       const second = next(home.dir, personsChat(later));
       expect([second.kind, offersOf(second)], shown(second)).toEqual(["print", []]);
@@ -769,7 +769,7 @@ describe("a Unit on the workspace's own repository", () => {
       }
       const later = `${session}-later`;
       says(home.dir, later, "/aidlc");
-      const offered = next(home.dir, personsChat(later));
+      const offered = next(home.dir, personsChat(later), [], ORCH, { lookAgain: false });
       expect([offered.kind, offersOf(offered).filter((offer) => offer.includes("proposes a change"))], shown(offered))
         .toEqual(["print", [proposal("alice", "refunds", "faster refunds", proposedAt(home, "refunds"))]]);
       expect(offersOf(next(home.dir, personsChat(later))).filter((offer) => offer.includes("proposes a change"))).toEqual([]);
@@ -920,7 +920,8 @@ describe("a Unit on the workspace's own repository", () => {
       expect(offersOf(next(home.dir, personsChat(session))).filter((offer) => offer.includes("proposes a change"))).toEqual([]);
       const later = `${session}-later`;
       says(home.dir, later, "/aidlc");
-      expect(offersOf(next(home.dir, personsChat(later))).filter((offer) => offer.includes("proposes a change"))).toEqual([proposal("alice", "refunds", words, at)]);
+      expect(offersOf(next(home.dir, personsChat(later), [], ORCH, { lookAgain: false })).filter((offer) => offer.includes("proposes a change")))
+        .toEqual([proposal("alice", "refunds", words, at)]);
     });
   }
 

@@ -8,9 +8,10 @@
 // share is done on the plan at the step after its last approval. A look (the
 // board, the status, a run of one stage) writes nothing, and while the plan
 // still holds such a Unit the board says so as it does for a team's merge, never
-// that a Unit waiting on it is open; the step that cannot write it says what
-// could not be written, once, without calling it a merge, and the next step
-// writes it. With the workspace itself listed among the work's repos, the slice
+// that a Unit waiting on it is open; while the plan's repository does not
+// answer, each step after a message looks again and says it could not be
+// reached, never calling it a merge, and the next step once it answers writes
+// it. With the workspace itself listed among the work's repos, the slice
 // is done on its approval alone, as across repos. On the workspace's own
 // repository the share says the slice done only once its code is in main, and a
 // Unit built there alone before teams were chosen too.
@@ -145,7 +146,7 @@ describe("a Unit the lead builds here after the share is done on the plan at the
 const WITH_RECEIPTS = UNITS.replace("  - name: refunds\n", "  - name: receipts\n    kind: service\n    repos: [billing]\n    depends_on: []\n  - name: refunds\n");
 
 describe("while the plan's repository does not take the write of a slice finished after the share", () => {
-  test("the step says once what could not be written, without a merge in it; the board says what holds the Units; looks write nothing; the next step writes it", () => {
+  test("each step after a message says the plan's repository could not be reached, without a merge in it; the board says what holds the Units; looks write nothing; the next step writes it", () => {
     const hosts = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing") };
     const home = makeHome({ repos: hosts, dependencies: WITH_RECEIPTS, state: SLICE_ON });
     teamsChosen(home);
@@ -156,7 +157,9 @@ describe("while the plan's repository does not take the write of a slice finishe
     // folder of this case for the steps after it, so the plan's repository does not answer there.
     const lastStage = (JSON.parse(git(planHost, ["show", `${planRefOf(plan.id8)}:plan.json`])) as { unit_stages: string[] }).unit_stages.at(-1);
     let stopAt = (d: Directive): boolean => d.unit === "orders" && d.stage === lastStage && Boolean(d.unit_gate);
-    const { agent, person, end: lastGate } = leadsChat(home, { units: ["orders", "receipts", "refunds", "reporting"], until: (d) => stopAt(d) });
+    const { agent, person, end: lastGate } = leadsChat(home, {
+      units: ["orders", "receipts", "refunds", "reporting"], until: (d) => stopAt(d), lookAgain: false,
+    });
     expect(Boolean(lastGate.unit_gate), JSON.stringify(lastGate).slice(0, 600)).toBe(true);
     agent.unitGate(lastGate);
     const away = join(tempDir("plan-away"), "host");
@@ -165,15 +168,17 @@ describe("while the plan's repository does not take the write of a slice finishe
     stopAt = isBoard;
     const end = agent.drive(agent.next());
     expect(isBoard(end), JSON.stringify(end).slice(0, 600)).toBe(true);
+    // Each message in a later second than the look before it, so it earns its look again.
     const step = (...args: string[]): Directive => {
+      Bun.sleepSync(1100);
       person.say(args.length === 0 ? "/aidlc" : `/aidlc ${args.join(" ")}`);
       return agent.next(...args);
     };
-    step();
-    step();
+    const unreached = "checkout-api could not be reached just now, so the board may be behind: it shows what I last read from it.";
+    const steps = [step(), step()];
     const said = agent.directives.slice(from).flatMap((d) => (d.change_notices ?? []) as string[]);
-    const told = said.filter((line) => line.includes("on the plan in checkout-api"));
-    expect(told, said.join("\n")).toEqual(["orders is done, but I could not write that on the plan in checkout-api just now. The next step tries again."]);
+    expect(steps.map((d) => ((d.change_notices ?? []) as string[]).includes(unreached)), said.join("\n")).toEqual([true, true]);
+    expect(said.filter((line) => line.includes("on the plan in checkout-api")), said.join("\n")).toEqual([]);
     expect(said.join("\n")).not.toContain("merge of orders");
     renameSync(away, planHost);
     const tip = git(planHost, ["rev-parse", planRefOf(plan.id8)]);

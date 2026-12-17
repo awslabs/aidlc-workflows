@@ -737,7 +737,6 @@ defaultScope
 defaultScopeResolution
 deriveHarnessDir
 developerHandoffPaths
-dictatedReviewNotice
 discardSubagentInflight
 discoverSiblingRepos
 dispatchStep
@@ -748,7 +747,6 @@ dropLegacyPoisonNamingFreshAuthority
 dropSessionSelectionNotice
 earlierBoundarySources
 earlierBoundaryWorkspaceSources
-editedReviewNotice
 effectivePlanAction
 effectiveSupportAgents
 effectiveSupportAgentsForProject
@@ -1123,7 +1121,6 @@ nextStageClaimSha256
 nextStageInvocation
 nextTokenKind
 noReviewerFinishedSinceReview
-noReviewerNotice
 normalizeGenerationPath
 normalizeGitObjectId
 normalizeGuardRecoveryText

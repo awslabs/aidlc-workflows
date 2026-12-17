@@ -1,4 +1,4 @@
-// covers: file:aidlc-common/protocols/stage-protocol-construction.md
+// covers: file:aidlc-common/protocols/stage-protocol-construction.md, file:aidlc-common/protocols/stage-protocol-units.md
 //
 // The Construction module carries one "Harness construction bindings"
 // subsection per tool. They tell the agent the same two things on every tool:
@@ -10,8 +10,8 @@
 // holds every copy to one text, in the authored module and in every shipped
 // tree (a tree may carry all seven subsections or only its own).
 //
-// It also holds the module's Unit lifecycle receipts paragraph to what receipt
-// mode actually does, in the same trees.
+// It also holds the Unit lifecycle receipts paragraph, which the units module
+// carries, to what receipt mode actually does, in the same trees.
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -20,6 +20,7 @@ import { REPO_ROOT } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
 const MODULE = "aidlc-common/protocols/stage-protocol-construction.md";
+const UNITS_MODULE = "aidlc-common/protocols/stage-protocol-units.md";
 const BLOCK_HEADING = "## Harness construction bindings";
 
 // The subsection heading each shipped tree names its own tool by.
@@ -113,8 +114,8 @@ describe("Construction bindings say the same thing on every tool", () => {
 // the first Unit, so an agent that believed it skipped the receipt and looped.
 describe("the Unit lifecycle receipts paragraph matches receipt mode", () => {
   const trees = [
-    { name: "core", path: join(REPO_ROOT, "core", MODULE) },
-    ...HARNESS_MATRIX.map((harness) => ({ name: harness.name, path: join(harness.engineRoot, MODULE) })),
+    { name: "core", path: join(REPO_ROOT, "core", UNITS_MODULE) },
+    ...HARNESS_MATRIX.map((harness) => ({ name: harness.name, path: join(harness.engineRoot, UNITS_MODULE) })),
   ];
   for (const tree of trees) {
     test(`${tree.name}: receipts are required under checkpoints, and the printed receipt step is named`, () => {

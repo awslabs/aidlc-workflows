@@ -236,6 +236,10 @@ const manifest: HarnessManifest = {
           // The variant whose harness-neutral bullet said to keep the trees in sync via the
           // framework's packaging, a step no install has.
           "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
+          // The variant whose harness-neutral bullet named `config --harness` and doctor,
+          // before the onboarding named a Unit's own diary and said how often the gate
+          // sensors run.
+          "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
         ],
       },
     },
