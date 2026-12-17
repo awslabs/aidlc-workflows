@@ -154,6 +154,16 @@ const stepASecond = (): void => Bun.sleepSync(1100);
 // When a message of the lead's was sent, as the store keeps it and the agent's step names it.
 const sentAt = (dir: string, id: string): string => readMessage(dir, id)?.at ?? "";
 
+// A message of the lead's kept as sent in `second`, a row's own stamp: a case that ties a message to a second sets
+// the tie here, since two hooks on a loaded box can fall either side of one second of the clock however often a
+// case tries. The store keeps its time before the prompt hook writes the turn row, so a second no later than that
+// row's is one the hook could have kept.
+function sentInSecond(dir: string, id: string, second: string): void {
+  const record = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages", `${id}.json`);
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf-8")), at: second }));
+  expect(sentAt(dir, id)).toBe(second);
+}
+
 // The same command again, as the Unit tool rebuilds it from the words it ran with (sameCommand): this tree's Unit
 // command, each word quoted as a POSIX shell reads it, the project folder `run` adds last, then the message named.
 const UNIT_TOOL = withCopyLaunchOptions("bun .claude/tools/aidlc-unit.ts");
@@ -2353,17 +2363,12 @@ describe("a change to a shared input", () => {
 
     test("a message of the lead's in the same second as the agent's edit did not see it: held", () => {
       const { home } = refundsTakenInClone();
-      // The edit, then the message, at the start of a fresh second. Two hooks can straddle a second on a slow box,
-      // so the pair is made again there; the latest of each is what the command reads.
-      let tied = false;
-      for (let tries = 0; tries < 3 && !tied; tries++) {
-        Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
-        agentWrites(home.dir, homeCopyOf(home), STORE_CREDIT);
-        const id = leadSays(home.dir, ASKED);
-        const edit = readAuditShardEvents(home.dir).findLast((row) => row.event === "ARTIFACT_UPDATED");
-        tied = edit !== undefined && edit.timestamp === sentAt(home.dir, id);
-      }
-      expect(tied, "the edit and the message never fell in one second").toBe(true);
+      // The edit, then the message, kept as sent in the edit row's own second.
+      agentWrites(home.dir, homeCopyOf(home), STORE_CREDIT);
+      const id = leadSays(home.dir, ASKED);
+      const edit = readAuditShardEvents(home.dir).findLast((row) => row.event === "ARTIFACT_UPDATED");
+      expect(edit, "no edit row for the lead's copy").toBeDefined();
+      sentInSecond(home.dir, id, edit!.timestamp);
       const held = leadsOwnChange(home.dir, REQUIREMENTS, ASKED);
       expect(held.status, held.out).toBe(1);
       expect(held.json).toEqual({
@@ -2677,10 +2682,9 @@ describe("a change to a shared input", () => {
       expectSentRows(home.dir, rows, { words: "Yes, send it.", id: yes });
     });
 
-    // Their reply in the same second as the file's write is one they sent by the time it was written. The file is dated
-    // into that reply's own second with utimesSync, so the tie does not hang on how fast the box runs. The store keeps the
-    // reply's time and its turn row is stamped after it; the two can straddle a second on a slow box, so the reply is made
-    // again at the start of a fresh second there, and the latest is the one the command reads.
+    // Their reply in the same second as the file's write is one they sent by the time it was written. The three stamps
+    // are one second, the reply's turn row's own: the reply is kept as sent then, and the file is dated then with
+    // utimesSync, so the tie does not hang on how fast the box runs.
     test("after a hold on a file of the agent's own, a reply in the same second as the file's write is held, and one after it sends it with that reply on the record", () => {
       const { home } = refundsTakenInClone();
       receiptHere(home.dir);
@@ -2689,16 +2693,12 @@ describe("a change to a shared input", () => {
       const args = ["amend", "--input", REQUIREMENTS, "--file", draft, "--person-words", ASKED];
       const line = { error: heldLine("requirements", "refunds", `${ANSWER_TEXT}/requirements.md`, 3, 3), again: againOf(home.dir, args) };
       expect(run(UNIT, args, home.dir, lead).json).toEqual(line);
-      let paired = false;
-      for (let tries = 0; tries < 3 && !paired; tries++) {
-        Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
-        const tie = leadSays(home.dir, "Yes, send it.");
-        const turn = readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === tie);
-        paired = turn !== undefined && turn.timestamp === sentAt(home.dir, tie);
-        const second = new Date(sentAt(home.dir, tie));
-        utimesSync(draft, second, second);
-      }
-      expect(paired, "the reply and its turn row never fell in one second").toBe(true);
+      const tie = leadSays(home.dir, "Yes, send it.");
+      const turn = readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === tie);
+      expect(turn, "no turn row for the reply").toBeDefined();
+      sentInSecond(home.dir, tie, turn!.timestamp);
+      const second = new Date(turn!.timestamp);
+      utimesSync(draft, second, second);
       const tied = run(UNIT, args, home.dir, lead);
       expect(tied.status, tied.out).toBe(1);
       expect(tied.json).toEqual(line);
