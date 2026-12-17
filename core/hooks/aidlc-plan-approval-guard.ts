@@ -111,6 +111,7 @@ import {
   ENGINE_TEXT_DIRS,
   REQUEST_TEXT_DIRS,
   errorMessage,
+  fenceSwitchSentence,
   getField,
   GUARD_RECOVERY_ASK_TYPE,
   loadScopeMapping,
@@ -134,6 +135,7 @@ import {
   mainCheckoutChangeAllowed,
   mainCheckoutChangeRefusal,
   mainCheckoutPathKey,
+  memoryStrictHoldsGuardPolicy,
   personAskedSinceGate,
   plansNamePath,
   readActiveDirectiveMarker,
@@ -202,6 +204,7 @@ import {
   codeGenerationStepOnRecord,
   type CodeGenerationTarget,
   evaluateCodeGenerationApproval,
+  parkedByThePerson,
   parkedWhereItStands,
   planReviewAppendix,
   briefHandedAtStart,
@@ -2977,6 +2980,12 @@ async function evaluate(
   // The step a held jump's wait lets it through after (jumpIsPersonsMove), for
   // the refusal to name in place of `next`.
   let jumpWayOn: EngineInvocation | null = null;
+  // A write on the person's own park held by the team's locked strict: where
+  // its refusal would send the agent to `next` (no build step on record), it
+  // names the lock instead, never the `next` that would undo their park; a
+  // refusal naming the person's own step or an error keeps its words.
+  let lockedPark = false;
+  let noBuildStep = false;
   try {
     const statePath = stateFilePath(projectDir);
     if (!existsSync(statePath)) return 0; // no workflow - fail open
@@ -3137,14 +3146,22 @@ async function evaluate(
         judgedStep = { projectDir, marker: activeDirective };
       }
     }
-    // Work parked where it stands is not being built: as while its plan waits,
-    // only the build waits for the resume (the developer, the files its plans
-    // name, AI-DLC's own commands the admission holds), and what else the
-    // person asks for in the project runs, under every Guard Policy.
-    if (
-      !guardedDispatch && knownMutationTool && parkedWhereItStands(state) &&
-      besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))
-    ) return 0;
+    // Work parked where it stands is not being built: only the build waits for
+    // the resume (the developer and AI-DLC's own commands the admission holds),
+    // under every Guard Policy. A park the person asked for is theirs, so what
+    // else they ask for runs, the files its plans name included, as at a stage
+    // that is not Code Generation; a line naming AI-DLC that the guard cannot
+    // read keeps its verdict, as on finished work. A strict Guard Policy the
+    // team locked in memory outranks that request (Prior judgement): their park
+    // then lets through what any park does. Any other park holds the files its
+    // plans name too, as while its plan waits.
+    if (!guardedDispatch && knownMutationTool && parkedWhereItStands(state)) {
+      if (parkedByThePerson(state) && !mutation.engineRefused && !mutation.hidesEngine) {
+        if (!memoryStrictHoldsGuardPolicy(projectDir, state)) return 0;
+        lockedPark = true;
+      }
+      if (besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))) return 0;
+    }
     rulesArriving = codeGenerationRulesArrivingReason(activeDirective, projectDir);
     // A pass on the person's turn leaves its row: the call, and their message and words.
     const askedChange = (turn: AuditShardEvent, why: Record<string, string>): void => {
@@ -3207,6 +3224,7 @@ async function evaluate(
         authorityFailure = TEAMS_WAIT_ASKED;
       } else {
         authorityFailure = NO_CURRENT_DIRECTIVE;
+        noBuildStep = true;
       }
       verdict = { block: true, mentioned: [] };
     } else if (rulesArriving !== null) {
@@ -3352,6 +3370,7 @@ async function evaluate(
         };
       } else if (activeDirective.kind !== "run-stage" && setAside === null) {
         authorityFailure = staleOr(activeDirective, NO_CURRENT_DIRECTIVE);
+        noBuildStep = true;
         standing = planStanding(projectDir, activeDirective);
         verdict = { block: true, mentioned: [] };
       } else {
@@ -3408,6 +3427,7 @@ async function evaluate(
   } catch (e) {
     recordHookDrop(projectDir, HOOK_NAME, errorMessage(e));
     authorityFailure = `its plan's approval could not be checked: ${errorMessage(e).replace(/\.+$/, "")}`;
+    noBuildStep = false;
     verdict = { block: true, mentioned: [] };
   }
   // No refusal names a switch. `guard.plan-approval off` is plan approval off
@@ -3599,7 +3619,7 @@ async function evaluate(
     }
   }
 
-  process.stderr.write(`${refusalProse(null)}\n`);
+  process.stderr.write(`${lockedPark && noBuildStep ? fenceSwitchSentence(projectDir, "plan-approval", state) : refusalProse(null)}\n`);
   recordGuardBlockedRow(projectDir, {
     eventType: "PLAN_APPROVAL_BLOCKED",
     hook: HOOK_NAME,

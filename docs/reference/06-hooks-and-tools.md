@@ -2156,10 +2156,21 @@ question not yet asked: a file-tool or shell write to a file the plan on disk
 does not name (before any plan is written, only a document). Work parked at
 Code Generation is not being built either: while it is parked where it stands
 (`parkedWhereItStands`, the engine's own reading of the park), only the build
-(the developer, and a write to a file named by the stage-level plan or by the
-plan of a Unit whose Code Generation is not recorded complete) waits for the
-resume, and what else the person asks for in the project runs, the same under
-every Guard Policy. The plan's own
+waits for the resume, the same under every Guard Policy. A park the person asked
+for (`Parked By: person`, `parkedByThePerson`) is theirs: the developer and
+AI-DLC's own commands the admission holds wait, a shell line naming AI-DLC that
+the guard cannot read keeps its verdict, and every other write or shell command
+they ask for runs, a file the plans name included, as at a stage that is not
+Code Generation (the runtime records above stay the harness's). Any other park,
+the conductor's own or one recorded with no Parked By, also holds a write to a
+file named by the stage-level plan or by the plan of a Unit whose Code
+Generation is not recorded complete, and before any plan is written lets only a
+document through. Where the team locked Guard Policy to strict in its memory
+(`memoryStrictHoldsGuardPolicy`), the person's park lets through nothing more
+than any other park, and where such a write meets the refusal that would name
+`next` (no build step on record), that refusal says where the lock is instead
+(`fenceSwitchSentence`); a refusal that names the person's own step keeps its
+words. The plan's own
 files are AI-DLC's records: the conductor can write the asked plan's plan and
 test instructions for what the person asked with their answer ("approve, but add
 a test for the empty cart") and then record their choice; the approval takes the

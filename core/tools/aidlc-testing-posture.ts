@@ -4090,6 +4090,12 @@ export function parkedWhereItStands(stateContent: string): boolean {
     parkedAt === (getField(stateContent, "Current Stage") ?? "").trim();
 }
 
+// Whether the park standing is one the person asked for: the state tool writes
+// Parked By only for theirs (parkWorkflow) and removes it from any other.
+export function parkedByThePerson(stateContent: string): boolean {
+  return parkedWhereItStands(stateContent) && (getField(stateContent, "Parked By") ?? "").trim() === "person";
+}
+
 /** Code Generation is the current stage and its gate is open, waiting for the person's answer. */
 export function codeGenerationGateHeld(state: string): boolean {
   return (getField(state, "Current Stage") ?? "").trim().toLowerCase().replace(/\s+/g, "-") === CODE_GENERATION_STAGE &&
