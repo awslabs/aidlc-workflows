@@ -3751,6 +3751,11 @@ const REVIEWED_STAGE: Readonly<Record<string, string>> = { "code-review": "code-
 // stage whose row a record of that time already lists.
 const STAGES_ADDED_TO_PLANS: ReadonlyArray<readonly [string, string]> = [["code-review", "code-generation"]];
 
+/** The review stage that reads `slug`'s code, or null. */
+export function reviewStageOf(slug: string): string | null {
+  return Object.entries(REVIEWED_STAGE).find(([, reviewed]) => reviewed === slug)?.[0] ?? null;
+}
+
 /** The stage whose code the review stage `slug` reads, or null. A Unit that
  *  skipped that stage has nothing for the review to read, so it skips the
  *  review too, for the same reason. */

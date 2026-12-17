@@ -71,13 +71,13 @@ describe("the first Construction step names a Bolt only where code is built", ()
   test("stock infra builds its IaC without Units: its first Construction step gets the ordinary line", () => {
     const line = firstConstructionLine(["--scope", "infra"], "nfr-requirements");
     expect(line).not.toContain("Bolt");
-    expect(line).toBe("Now working on NFR Requirements (stage 1 of 11), wearing the architect hat.");
+    expect(line).toBe("Now working on NFR Requirements (stage 1 of 10), wearing the architect hat.");
   });
 
   test("a plan made for an analysis, with Code Generation skipped, gets the ordinary line", () => {
     const line = firstConstructionLine([
       "--scope", "security-patch",
-      "--skip", "code-generation,code-review,build-and-test,deployment-pipeline,deployment-execution",
+      "--skip", "code-generation,build-and-test,deployment-pipeline,deployment-execution",
       "--label", "analysis plan",
     ], "nfr-requirements");
     expect(line).not.toContain("Bolt");
@@ -87,24 +87,24 @@ describe("the first Construction step names a Bolt only where code is built", ()
   test("a plan that builds code in Units still starts the first Bolt", () => {
     // Units Generation, done, counts among the stages: Functional Design is the second.
     expect(firstConstructionLine(["--scope", "feature"], "functional-design", true))
-      .toBe(`${BOLT_LINE} First step is Functional Design (stage 2 of 16).`);
+      .toBe(`${BOLT_LINE} First step is Functional Design (stage 2 of 15).`);
   });
 
   test("a jump over a Units Generation that never ran makes no Units: the ordinary line", () => {
     const line = firstConstructionLine(["--scope", "feature"], "functional-design");
     expect(line).not.toContain("Bolt");
-    expect(line).toBe("Now working on Functional Design (stage 1 of 15), wearing the architect hat.");
+    expect(line).toBe("Now working on Functional Design (stage 1 of 14), wearing the architect hat.");
   });
 
   test("a plan that builds code without Units starts no Bolt: security-patch gets the ordinary line", () => {
     const line = firstConstructionLine(["--scope", "security-patch"], "nfr-requirements");
     expect(line).not.toContain("Bolt");
-    expect(line).toBe("Now working on NFR Requirements (stage 1 of 6), wearing the architect hat.");
+    expect(line).toBe("Now working on NFR Requirements (stage 1 of 5), wearing the architect hat.");
   });
 
   test("refactor, Code Generation without Units, gets the ordinary line too", () => {
     const line = firstConstructionLine(["--scope", "refactor"], "functional-design");
     expect(line).not.toContain("Bolt");
-    expect(line).toBe("Now working on Functional Design (stage 1 of 6), wearing the architect hat.");
+    expect(line).toBe("Now working on Functional Design (stage 1 of 5), wearing the architect hat.");
   });
 });
