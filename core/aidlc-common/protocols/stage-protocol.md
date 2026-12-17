@@ -1165,3 +1165,26 @@ again.
 This applies to ALL stages, not just jump targets: when the workflow replays forward after a backward jump, each subsequent stage will also encounter existing artifacts and offer the same choice, unless the person already said what they want for it.
 
 A replay the Build-and-Test failure loop-back started decides Keep or Modify without this question: the loop-back module says how.
+
+## Rules every agent follows
+
+### Conversation language
+
+- Conductor: work out the conversation language from the person's own prose, and put the line `Conversation language: <language>` in every brief you hand a delegated lead, support or reviewer. A reply with no language in it (`Approve`, `Looks correct`, an option letter or number, pasted code, a quoted error, a path or identifier) never changes it. Only the person asking to switch changes it, at once, for everything written after and every later brief. At the first turn of a new session, before you hand out any work, work it out again from, in order: the saved rule in project.md, the language of the documents this work already produced, the person's first description of the work; if none tells, ask the person instead of using English. Working it out again is not a switch: do not announce or save it.
+- Save a switch only when the learnings step offers it, as one rule under `## Corrections` in project.md, never in team.md; never edit a memory file yourself to record it. When it is not saved, keep using the new language for the rest of the session.
+- Delegated lead, support or reviewer: write in the language your brief's `Conversation language:` line names. With no such line, use a language rule in project.md (the last one under `## Corrections` when there are several), then one in team.md, then the person's first description of the work (`<record>/project-description.json`), then the documents you were handed.
+- Write in that language everything a person reads: documents, plans, reviews, questions (their prompt, header, option descriptions and follow-ups), the practices and rules you write for team.md and project.md, chat, status and progress lines. Keep the person's own words exactly as they wrote them.
+- Keep exactly as written, in English, every literal a stage file or the stage protocol spells in backticks and tells you to write exactly, and translate only the prose around it; of a question's option labels, only those the protocol spells so stay English. You may gloss such a literal when you show it to the person; what you write into a document is the literal itself. Such literals include:
+  - choice labels such as `Approve`, `Request Changes`, `Approve Plan`, `Looks correct` and `Request changes`;
+  - `[Answer]:` lines with their option letters, and question headings that start `Q<n>.`;
+  - `A. Accept assumptions`, `B. Convert to follow-up questions`, and `None.` under `## Assumptions & Open Questions`;
+  - the headings `## Sources`, `## Assumptions & Open Questions`, `## Assumption Confirmation`, `## Review`, `## Initial Scope Signal`, `## Consolidated Summary Confirmation`, and every `##` heading of a template you were given;
+  - the source tags `[desc]`, `[scope]`, `[assumption]`, `[Q<n>]`, `[memory:M<n>]`, the prefixes `Initial description:` and `Workflow-selected scope:`, and `workflow-selected`;
+  - the first line `**Collaborator:** <agent-slug>` of a contribution file, and the review verdicts `READY` and `NOT-READY`;
+  - a Unit list's YAML: `units`, `name`, `kind`, `depends_on`, `repos`, and the kinds `service`, `spec`, `ui`, `packaging`, `library`; a story table's `Reached through` column with its `interface` and `existing:` values;
+  - IDs in the form the stage files give (`FR1`, `NFR3`, `US1.1`, `AC1.1.1`, `BR1.1`, `U1`) unless the team's own form is already in use, and any other ID as the document that made it wrote it;
+  - the field labels, values and checkboxes of AI-DLC's state, audit and plan files; code, identifiers, file paths and mermaid keywords.
+
+### Commits
+
+A commit the person asks for goes where they already are, on the branch they are on. Make a branch for it only when they ask for one, or when org.md, team.md or project.md says the project works that way. Where they differ, team.md and project.md go before org.md.

@@ -7,6 +7,7 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codexExecDiagnostic, type CodexExecution } from "./codex-test-lifecycle.ts";
 import { turnEvidence } from "./codex-turn-evidence.ts";
+import { carriedAgentRulesText, memoryCopyText } from "./fixtures.ts";
 
 const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CODEX_TOOL = /^(?:\.\/)?\.codex\/tools\/aidlc\.ts$|^\/[^\s'"]*\/\.codex\/tools\/aidlc\.ts$/;
@@ -138,13 +139,16 @@ export function expectCliSuccess<T>(
 export function expectSpaceInclude(root: string, space: string): void {
   expect(readFileSync(join(root, "aidlc", "active-space"), "utf-8").trim()).toBe(space);
   // The engine's copy every harness include reads holds this space's memory
-  // files, each behind one line that names the file to edit.
+  // files, each behind one line that names the file to edit; org.md's after
+  // AI-DLC's own rules, and without the copy of them it carries.
+  const org = readFileSync(join(root, "aidlc", "spaces", space, "memory", "org.md"), "utf-8");
   expect(readFileSync(join(root, "aidlc", ".aidlc-engine", "active-memory", "org.md"), "utf-8"))
-    .toBe(`${copyHeader(space, "org.md")}${readFileSync(join(root, "aidlc", "spaces", space, "memory", "org.md"), "utf-8")}`);
+    .toBe(`${copyHeader(space, "org.md")}${org.replace(carriedAgentRulesText(), "")}`);
 }
 
+/** What the engine's copy of a memory file holds before the file's own text. */
 export function copyHeader(space: string, rel: string): string {
-  return `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/${rel}. Edit that file; this copy is replaced. -->\n`;
+  return memoryCopyText(space, rel, "");
 }
 
 /** Session hooks may append audit rows; count creation events, not shard bytes. */

@@ -94,6 +94,7 @@ import {
   resolveTestingPosture,
 } from "../../core/tools/aidlc-testing-posture.ts";
 import {
+  addTeamRules,
   DEFAULT_RECORD_DIR,
   DEFAULT_SPACE,
   intentsDirOf,
@@ -1023,7 +1024,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     const updated = output.hookSpecificOutput?.updatedInput ?? {};
     const prompt = String(updated.prompt ?? "");
     expect(prompt).toContain("AIDLC_DISPATCH_RULES_BEGIN");
-    expect(prompt).toContain("first-class");
+    expect(prompt).toContain("trunk-based development");
     expect(prompt).toContain("Given/When/Then");
     expect(prompt.match(/AIDLC_DISPATCH_RULES_BEGIN/g)?.length).toBe(1);
     expect(updated.agent).toBe("aidlc-product-agent");
@@ -4319,10 +4320,12 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
 
   // A long Construction chat compacts its context, or the person pauses the
   // work and comes back. Neither is a new decision: the plan they approved is
-  // built, and they are not asked about it again (#1411).
+  // built, and they are not asked about it again (#1411). In 29 to 32 a few
+  // rules of the team's own bring the build after its rules parts.
   for (const when of ["right after the approval", "while the plan is being built"]) {
     test(`29: an approved plan still builds after the chat compacts ${when}`, () => {
       const dir = orchestrationProject();
+      addTeamRules(dir);
       const { posture, recorded, answer } = planWritten(dir);
       const session = "copilot-plan-compacted";
       approvePlan(dir, session, recorded);
@@ -4350,6 +4353,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
 
   test("30: an approved plan still builds after the work is parked and resumed", () => {
     const dir = orchestrationProject();
+    addTeamRules(dir);
     const { posture, recorded, answer } = planWritten(dir);
     const session = "copilot-plan-parked";
     approvePlan(dir, session, recorded);
@@ -4380,6 +4384,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
   // shown for approval before anything more is built.
   test("32: 'review the plan first' after parking shows the plan again before more is built", () => {
     const dir = orchestrationProject();
+    addTeamRules(dir);
     const { recorded, answer } = planWritten(dir);
     const session = "copilot-plan-parked-review";
     approvePlan(dir, session, recorded);
@@ -4419,6 +4424,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
   // answer is still theirs to give, and it counts.
   test("31: an approval typed after the chat compacts is recorded", () => {
     const dir = orchestrationProject();
+    addTeamRules(dir);
     const { recorded, answer } = planWritten(dir);
     const session = "copilot-plan-compacted-before-reply";
     const ask = runLifecycle(dir, session, "direct", ["next"], "compact-before-reply-ask");

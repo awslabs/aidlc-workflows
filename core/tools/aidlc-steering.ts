@@ -27,13 +27,25 @@ import {
   memoryDirFor,
   teamFileSeed,
 } from "./aidlc-graph.ts";
+import { installedAgentRules, withoutCarriedAgentRules } from "./aidlc-includes.ts";
 import { withoutCommentBlocks } from "./aidlc-markdown.ts";
 
 // `seed`: the framework's copy of a phase rule file, for a space that may lack
 // its own (see restoreSpacePhaseRules).
 // `lead`: one of the lead's files a team's build follows, read where it is
 // (leadRuleFiles), its text null when it cannot be read now.
-export type RuleEntry = { rel: string; abs: string; seed?: string; lead?: { text: string | null } };
+// `section`: AI-DLC's own rules for every agent, handed as they are (agentRules
+// in aidlc-includes.ts); `carried`: the same text, which an org.md entry leaves
+// out where a new project's org.md carries a copy of it. rulesContentEntries
+// sets both or neither.
+export type RuleEntry = {
+  rel: string;
+  abs: string;
+  seed?: string;
+  lead?: { text: string | null };
+  section?: string;
+  carried?: string;
+};
 export type RuleContent = { path: string; text: string };
 
 // These are explanatory preambles in the shipped empty team/project templates,
@@ -98,6 +110,9 @@ export function rulesContentEntries(
   const seedPhases = configuredMemoryDir || space === DEFAULT_SPACE
     ? null
     : join(frameworkMemorySeedDir(), "phases");
+  // AI-DLC's own rules for every agent come first, from the install; a tree
+  // without them (an earlier release's) hands org.md as it is.
+  const rules = installedAgentRules(projectDir);
   const entries = (node.rules_in_context ?? []).map((rule) => {
     const marker = "/memory/";
     const index = rule.path.indexOf(marker);
@@ -118,6 +133,7 @@ export function rulesContentEntries(
     if (seedPhases && subpath.startsWith("phases/")) {
       entry.seed = join(seedPhases, subpath.slice("phases/".length));
     }
+    if (rules !== null && rule.scope === "org") entry.carried = rules.text;
     return entry;
   });
   // A team's build that follows the lead's rules too reads each of the lead's
@@ -140,7 +156,7 @@ export function rulesContentEntries(
     const at = own >= 0 ? own : out.length;
     out = [...out.slice(0, at), { rel, abs: join(projectDir, lead.path), lead: { text: lead.text } }, ...out.slice(at)];
   }
-  return out;
+  return rules === null ? out : [{ rel: rules.rel, abs: rules.abs, section: rules.text }, ...out];
 }
 
 // On Kiro CLI's agent JSON the brief cannot be rewritten, and a worker's
@@ -349,6 +365,10 @@ export function readRuleBundle(
     if (seen.has(entry.rel)) continue;
     seen.add(entry.rel);
     let text: string;
+    if (entry.section !== undefined) {
+      content.push({ path: entry.rel, text: entry.section });
+      continue;
+    }
     // A lead's file that cannot be read now never stops the step: the step
     // goes on under the team's own rules, and says so once (routeNext).
     if (entry.lead !== undefined) {
@@ -384,7 +404,8 @@ export function readRuleBundle(
     }
     // The templates' notes for the person who edits them are not rules: the
     // agent gets the rest of the file as it is, and the file stays as it is.
-    const rules = withoutCommentBlocks(text);
+    const own = entry.carried === undefined ? text : withoutCarriedAgentRules(text, entry.carried);
+    const rules = withoutCommentBlocks(own);
     if (holdsRule(rules)) content.push({ path: entry.rel, text: rules });
   }
   return { content, error: null };

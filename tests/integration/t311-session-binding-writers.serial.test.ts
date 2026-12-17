@@ -35,6 +35,7 @@ import {
   AIDLC_SRC,
   cleanupTestProject,
   createTestProject,
+  memoryCopyText,
   removeWorkspaceRecord,
 } from "../harness/fixtures.ts";
 
@@ -191,9 +192,7 @@ describe("t311 session binding writers", () => {
     );
     expect(readFileSync(stub, "utf-8")).toContain("aidlc/.aidlc-engine/active-memory/");
     expect(readFileSync(stub, "utf-8")).not.toContain("aidlc/spaces/default/memory/org.md");
-    expect(readFileSync(copyOrg, "utf-8")).toBe(
-      "<!-- AI-DLC keeps this copy in step with aidlc/spaces/default/memory/org.md. Edit that file; this copy is replaced. -->\n# default org\n",
-    );
+    expect(readFileSync(copyOrg, "utf-8")).toBe(memoryCopyText("default", "org.md", "# default org\n"));
 
     expect(fireSessionStart("space-session-b")).toBe(0);
     expect(resolveWorkflowSelection(proj, { sessionId: "space-session-b" })).toMatchObject({
@@ -204,9 +203,7 @@ describe("t311 session binding writers", () => {
       "**Event**: SESSION_STARTED",
     );
     expect(readFileSync(stub, "utf-8")).toContain("aidlc/.aidlc-engine/active-memory/");
-    expect(readFileSync(copyOrg, "utf-8")).toBe(
-      "<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md. Edit that file; this copy is replaced. -->\n# team-b org\n",
-    );
+    expect(readFileSync(copyOrg, "utf-8")).toBe(memoryCopyText("team-b", "org.md", "# team-b org\n"));
   });
 
   test("intent switch rebinds the nearest ancestry session, not current-session", () => {

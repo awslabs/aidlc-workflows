@@ -1225,7 +1225,7 @@ describe("t241 OpenCode adapter dispatch rules", () => {
     // rules must be on that object, not on a new one in output.args.
     expect(output.args).toBe(handed);
     const prompt = String(handed.prompt ?? "");
-    expect(prompt).toContain("first-class");
+    expect(prompt).toContain("trunk-based development");
     expect(prompt).toContain("Given/When/Then");
     expect(prompt).toContain("AIDLC_DISPATCH_RULES_BEGIN");
     expect(handed).toMatchObject({ subagent_type: "aidlc-product-agent", run_in_background: true });

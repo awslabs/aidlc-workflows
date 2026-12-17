@@ -12,7 +12,7 @@ Rules live as Markdown files in the active space memory layer at `aidlc/spaces/<
 
 ```
 aidlc/spaces/<active-space>/memory/
-├── org.md                 # framework + organization-wide defaults
+├── org.md                 # your organization's defaults
 ├── team.md                # your team's affirmed practices
 ├── project.md             # this project's specialization
 └── phases/
@@ -22,7 +22,7 @@ aidlc/spaces/<active-space>/memory/
     └── operation.md
 ```
 
-There is no `scope:` field inside the files — scope comes from the filename. `org.md` carries framework defaults (trunk-based development, testing posture, walking-skeleton policy). `team.md` holds what your team has affirmed. `project.md` holds anything specific to this one project. The four `phases/<phase>.md` files carry rules that apply to every stage in a given phase — for example, the inception phase rule requires every architecture decision to document at least two alternatives.
+There is no `scope:` field inside the files: scope comes from the filename. `org.md` carries your organization's defaults; the file AI-DLC starts you with suggests trunk-based development, tests written after the code, and a walking skeleton for the kinds of work that call for one. `team.md` holds what your team has affirmed. `project.md` holds anything specific to this one project. The four `phases/<phase>.md` files carry rules that apply to every stage in a given phase: for example, the inception phase rule requires every architecture decision to document at least two alternatives.
 
 Each file is plain prose under topical headings (`## Way of Working`, `## Testing Posture`, `## Deployment`, `## Code Style`, and so on). You read them, you can edit them by hand, and the framework writes to them through the learning loop.
 

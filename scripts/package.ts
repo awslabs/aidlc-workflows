@@ -112,7 +112,7 @@ import { BUN_LAUNCH_CONFIG, copyLaunchPrefix } from "../core/tools/aidlc-runtime
 import { AIDLC_VERSION } from "../core/tools/aidlc-version.ts";
 import { BUILD_VERSION_ENV, releaseBuildVersion } from "../core/tools/aidlc-channel.ts";
 import { copyStartsWithout, harnessChoiceTextIsPlain, sha256Bytes, writtenRootIntegration } from "../core/tools/aidlc-distribution.ts";
-import { kiroIdeSteering } from "../core/tools/aidlc-includes.ts";
+import { AGENT_RULES_HEADING, agentRulesSection, carriedAgentRules, kiroIdeSteering } from "../core/tools/aidlc-includes.ts";
 import { AIDLC_SETTINGS_SCHEMA } from "../core/tools/aidlc-settings.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -820,8 +820,28 @@ function emitMemory(
     const rel = relative(srcDir, file);
     const outPath = join(outRoot, MEMORY_DST, rel);
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, transform(file, readFileSync(file), harnessDir, rulesRename, harness, invoke));
+    writeFileSync(outPath, memoryFileOut(file, rel, join(outRoot, harnessDir), harnessDir, rulesRename, harness, invoke));
   }
+}
+
+// A new project's org.md carries AI-DLC's own rules for every agent at its end,
+// cut from the tree's own stage protocol, for a teammate on an older AI-DLC that
+// reads org.md alone. The engine leaves this copy out wherever it hands the
+// section (aidlc-includes.ts), so core/memory/org.md never holds it.
+function memoryFileOut(
+  file: string,
+  rel: string,
+  treeRoot: string,
+  harnessDir: string,
+  rulesRename: string | null,
+  harness: Harness,
+  invoke: string,
+): Buffer {
+  const out = transform(file, readFileSync(file), harnessDir, rulesRename, harness, invoke);
+  if (rel !== "org.md") return out;
+  const section = agentRulesSection(readFileSync(join(treeRoot, "aidlc-common", "protocols", "stage-protocol.md"), "utf-8"));
+  if (section === null) throw new Error(`${treeRoot}: the stage protocol has no "${AGENT_RULES_HEADING}" section for org.md to carry`);
+  return Buffer.from(`${out.toString("utf-8")}\n${carriedAgentRules(section)}`, "utf-8");
 }
 
 // Engine-only-install self-heal: emit the SAME core/memory/ tree a SECOND time,
@@ -844,7 +864,7 @@ function emitMemorySeed(
     const rel = relative(srcDir, file);
     const outPath = join(treeRoot, MEMORY_SEED_DST, rel);
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, transform(file, readFileSync(file), harnessDir, rulesRename, harness, invoke));
+    writeFileSync(outPath, memoryFileOut(file, rel, treeRoot, harnessDir, rulesRename, harness, invoke));
   }
 }
 

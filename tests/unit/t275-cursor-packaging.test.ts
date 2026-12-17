@@ -792,7 +792,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
         readFileSync(join(project, ".cursor", "rules", "aidlc.mdc"), "utf-8"),
       ).toContain("aidlc/.aidlc-engine/active-memory/org.md");
       expect(readFileSync(join(project, "aidlc", ".aidlc-engine", "active-memory", "org.md"), "utf-8"))
-        .toStartWith("<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md.");
+        .toStartWith("<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md: ");
       expect(
         readFileSync(join(project, ".cursor", "rules", "aidlc-onboarding.mdc"), "utf-8"),
       ).toContain("aidlc/spaces/<space>/memory/");

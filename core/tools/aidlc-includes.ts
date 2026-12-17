@@ -45,13 +45,117 @@ import {
   unionBlocks,
 } from "./aidlc-distribution.ts";
 import { activeSpace, isAidlcAgentFile, sessionsDir, writeFileAtomic } from "./aidlc-lib.ts";
-import { discoverProjectHarnesses, kiroTreeLayout, runtimeHarnessName, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
+import { extractMarkdownSection } from "./aidlc-markdown.ts";
+import {
+  discoverProjectHarnesses,
+  kiroTreeLayout,
+  resolveHarnessRoot,
+  runtimeHarnessDir,
+  runtimeHarnessName,
+  workspaceEnginePath,
+} from "./aidlc-runtime-paths.ts";
 
 /** Workspace-relative POSIX memory path for a space: `aidlc/spaces/<space>/memory`.
  *  POSIX separators — these strings live in include files read identically on
  *  every OS. */
 function spaceMemoryRel(space: string): string {
   return `aidlc/spaces/${space}/memory`;
+}
+
+// --- AI-DLC's own rules for every agent ---------------------------------------
+//
+// One section of the stage protocol: what every agent is told whatever a
+// project's memory says (which language to write in, which words stay as they
+// are, where a commit goes). It ships with the install, so every update brings
+// the current text to every project, whose org.md no update writes. A step
+// hands it first in its rules (rulesContentEntries), the engine's copy of
+// org.md starts with it, and Kiro IDE's steering carries it in a block of its
+// own. A new project's org.md carries the same text at its end for a teammate
+// on an older AI-DLC, which reads org.md alone; wherever the section is handed,
+// that copy is left out (withoutCarriedAgentRules), and nowhere else.
+
+export const AGENT_RULES_HEADING = "## Rules every agent follows";
+const AGENT_RULES_ANCHOR = "#rules-every-agent-follows";
+// The note over the copy a new project's org.md carries, for the person who
+// opens the file; the bundle drops it with every other comment.
+const CARRIED_AGENT_RULES_NOTE =
+  "<!-- AI-DLC's rules for its agents, kept here for teammates still on an older AI-DLC. A newer AI-DLC " +
+  "brings its own current copy and leaves this one out. Leave it as it is; your own rules go in the sections above. -->";
+
+/** The section, where it was read from, and the label it is handed under: the
+ *  protocol's path with the section's anchor, so it never reads as the whole
+ *  protocol (which the conductor is told to read once a session). */
+export type AgentRules = { rel: string; abs: string; text: string };
+
+/** The section from a stage protocol's text: its heading, then its body, with
+ *  LF endings; null when the protocol has no such section. */
+export function agentRulesSection(protocol: string): string | null {
+  const body = extractMarkdownSection(protocol, AGENT_RULES_HEADING).replace(/\r\n?/g, "\n").trimEnd();
+  return body.trim() === "" ? null : `${AGENT_RULES_HEADING}\n${body}\n`;
+}
+
+/** The section as the install tree at `root` holds it; `dir` is that tree's
+ *  harness folder, for the label. Null when the tree has no stage protocol or
+ *  no section: nothing is handed then, and nothing is left out of org.md. */
+export function agentRules(root: string, dir: string): AgentRules | null {
+  const abs = join(root, "aidlc-common", "protocols", "stage-protocol.md");
+  let protocol: string;
+  try {
+    protocol = readFileSync(abs, "utf-8");
+  } catch {
+    return null;
+  }
+  const text = agentRulesSection(protocol);
+  return text === null ? null : { rel: `${dir}/aidlc-common/protocols/stage-protocol.md${AGENT_RULES_ANCHOR}`, abs, text };
+}
+
+/** The section as the running engine's install holds it. */
+export function installedAgentRules(projectDir: string): AgentRules | null {
+  try {
+    return agentRules(resolveHarnessRoot({ projectDir }), runtimeHarnessDir(projectDir));
+  } catch {
+    return null;
+  }
+}
+
+/** The section a chat may hold under `label`: the running install's, or the
+ *  tree the label names (Kiro IDE's steering is written from its own tree). */
+export function agentRulesUnder(projectDir: string, label: string): AgentRules | null {
+  if (!label.endsWith(AGENT_RULES_ANCHOR)) return null;
+  const installed = installedAgentRules(projectDir);
+  if (installed?.rel === label) return installed;
+  const dir = label.slice(0, label.indexOf("/"));
+  const tree = dir === "" ? null : agentRules(join(projectDir, dir), dir);
+  return tree?.rel === label ? tree : null;
+}
+
+/** What the packager writes at the end of a new project's org.md. */
+export function carriedAgentRules(section: string): string {
+  return `${CARRIED_AGENT_RULES_NOTE}\n\n${section}`;
+}
+
+/** `text` (an org.md) without the copy of `section` a new project's org.md
+ *  carries. Only an exact copy goes, line endings aside: the section's lines,
+ *  followed by nothing but blank lines before the next `##` heading or the end
+ *  (a plugin's rules section may follow), together with the note and the blank
+ *  line placed with it. Every other line keeps its bytes and its own ending. A
+ *  copy the team changed, or wrote a line under, is left in whole. */
+export function withoutCarriedAgentRules(text: string, section: string): string {
+  const lines = text.split(/(?<=\n)/);
+  const bare = (index: number): string => lines[index].replace(/\r?\n$/, "");
+  const want = section.replace(/\n$/, "").split("\n");
+  for (let at = 0; at + want.length <= lines.length; at++) {
+    if (!want.every((line, offset) => bare(at + offset) === line)) continue;
+    const end = at + want.length;
+    let next = end;
+    while (next < lines.length && bare(next).trim() === "") next++;
+    if (next < lines.length && !bare(next).startsWith("## ")) return text;
+    let start = at;
+    if (start >= 2 && bare(start - 1) === "" && bare(start - 2) === CARRIED_AGENT_RULES_NOTE) start -= 2;
+    if (start >= 1 && bare(start - 1).trim() === "") start -= 1;
+    return [...lines.slice(0, start), ...lines.slice(end)].join("");
+  }
+  return text;
 }
 
 // --- Kiro IDE: the memory text in the always-included steering file ----------
@@ -129,17 +233,27 @@ function kiroIdeReferenceSteering(space: string): string {
 /** The memory files of `space` as inline blocks (`<memory-file path="...">`),
  *  with the project-relative path of each; null when the text cannot be put in
  *  a chat (a file that is not UTF-8, a memory too large, or no file at all).
- *  `only` limits it to those files (by their path under memory/). */
+ *  `only` limits it to those files (by their path under memory/). Where org.md
+ *  is inlined, AI-DLC's own rules (`rules`) come just before it in a block of
+ *  their own, and org.md's block leaves out the copy of them it carries. */
 export function inlineMemoryFiles(
   projectDir: string,
   space: string,
   only?: readonly string[],
+  rules: AgentRules | null = installedAgentRules(projectDir),
 ): { parts: string[]; inlined: string[]; bytes: number } | null {
   const rel = spaceMemoryRel(space);
   const memoryDir = join(projectDir, ...rel.split("/"));
   const parts: string[] = [];
   const inlined: string[] = [];
   let bytes = 0;
+  const add = (path: string, text: string): boolean => {
+    bytes += Buffer.byteLength(text, "utf-8");
+    if (bytes > KIRO_IDE_INLINE_MAX_BYTES) return false;
+    parts.push(`<memory-file path="${path}">\n${text}${text.endsWith("\n") ? "" : "\n"}</memory-file>\n`);
+    inlined.push(path);
+    return true;
+  };
   for (const file of memoryLayerFiles(memoryDir).filter((name) => only === undefined || only.includes(name))) {
     let text: string;
     try {
@@ -147,26 +261,40 @@ export function inlineMemoryFiles(
     } catch {
       return null;
     }
-    bytes += Buffer.byteLength(text, "utf-8");
-    if (bytes > KIRO_IDE_INLINE_MAX_BYTES) return null;
-    parts.push(`<memory-file path="${rel}/${file}">\n${text}${text.endsWith("\n") ? "" : "\n"}</memory-file>\n`);
-    inlined.push(`${rel}/${file}`);
+    if (file === "org.md" && rules !== null) {
+      if (!add(rules.rel, rules.text)) return null;
+      text = withoutCarriedAgentRules(text, rules.text);
+    }
+    if (!add(`${rel}/${file}`, text)) return null;
   }
   return inlined.length === 0 ? null : { parts, inlined, bytes };
 }
 
 /** The steering file Kiro IDE should hold for `space`, and the memory files
  *  (project-relative) whose exact text it carries. `inlined` is empty when the
- *  text cannot be inlined (a file that is not UTF-8, or a memory too large). */
-export function kiroIdeSteering(projectDir: string, space: string): { text: string; inlined: string[] } {
+ *  text cannot be inlined (a file that is not UTF-8, or a memory too large).
+ *  AI-DLC's own rules come from the Kiro tree the file belongs to (`kiroRoot`):
+ *  the packager and config write the file into a tree this process does not
+ *  run from. */
+export function kiroIdeSteering(
+  projectDir: string,
+  space: string,
+  kiroRoot: string = join(projectDir, ".kiro"),
+): { text: string; inlined: string[] } {
   const rel = spaceMemoryRel(space);
-  const inline = inlineMemoryFiles(projectDir, space);
+  const rules = agentRules(kiroRoot, ".kiro");
+  const inline = inlineMemoryFiles(projectDir, space, undefined, rules);
   if (inline === null) return { text: kiroIdeReferenceSteering(space), inlined: [] };
   const { parts, inlined } = inline;
+  // The first line says where the blocks below come from, AI-DLC's own rules first where they are.
+  const source = rules !== null && inlined.includes(rules.rel)
+    ? `<!-- AI-DLC writes this file for every chat: first the rules for every agent that come with AI-DLC (from its ` +
+      `stage protocol), then your files in ${rel}/. Edit those files for your own rules; this file is replaced. -->`
+    : `<!-- AI-DLC writes this file from ${rel}/ for every chat. Do not edit it: edit those files instead. -->`;
   return {
     text: [
       ...KIRO_IDE_STEERING_HEAD,
-      `<!-- AI-DLC writes this file from ${rel}/ for every chat. Do not edit it: edit those files instead. -->`,
+      source,
       "",
       "The text of each file below is the active AI-DLC method and policy layers. They apply to the",
       "conductor and delegated agents.",
@@ -343,9 +471,17 @@ function utf8Text(path: string): string | null {
   }
 }
 
+// org.md's copy starts with AI-DLC's own rules, so every include that reads it
+// (Claude Code's import, Copilot's lines, Cursor's rule, Kiro CLI's and
+// opencode's globs) holds them, in a project of any age; its first line says
+// so, in words that still start as every copy's first line does.
 function copiedText(projectDir: string, space: string, rel: string): string | null {
   const text = utf8Text(join(spaceMemoryDir(projectDir, space), rel));
-  return text === null ? null : `${activeMemoryCopyHeader(space, rel)}${text}`;
+  if (text === null) return null;
+  const rules = rel === "org.md" ? installedAgentRules(projectDir) : null;
+  if (rules === null) return `${activeMemoryCopyHeader(space, rel)}${text}`;
+  return `${COPY_HEADER_START}${spaceMemoryRel(space)}/org.md: first its own rules for its agents, then that file. ` +
+    `Edit that file for your own rules; this copy is replaced. -->\n${rules.text}\n${withoutCarriedAgentRules(text, rules.text)}`;
 }
 
 /** The copy's files that are not the memory files of `space` now, by their path
