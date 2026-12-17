@@ -441,6 +441,7 @@ function gitBytes(projectDir: string, args: string[], env?: NodeJS.ProcessEnv, i
     : result.signal
       ? `git stopped by ${result.signal}\n`
       : "";
+  if (MOVES_HEAD.has(args[0])) sshCommandIn.clear();
   return {
     ok: result.status === 0 && !result.error && !result.signal,
     stdout: result.stdout ?? Buffer.alloc(0),
@@ -1429,11 +1430,11 @@ function recordIntegrationRef(value: unknown): string {
 // work it is for (a walk back through the record's own history reads it so);
 // null when the commit holds no record this release reads.
 function recordPayloadAt(projectDir: string, oid: string): UnitClaimPayload | null {
-  const shown = localGit(projectDir, ["show", `${oid}:${RECORD_FILE}`, "--"]);
-  if (!shown.ok) return null;
+  const text = keptTextAt(projectDir, oid, RECORD_FILE);
+  if (text === null) return null;
   let read: Record<string, unknown>;
   try {
-    read = JSON.parse(shown.stdout) as Record<string, unknown>;
+    read = JSON.parse(text) as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -10708,8 +10709,22 @@ export function planAtCopy(pd: string, copy: string, options: { commit?: string;
   { kind: "unreadable"; format: number } {
   if (homeCopyOf(copy)?.kind !== "plan") return { kind: "unreadable", format: 0 };
   const oid = options.commit ?? localGit(pd, ["rev-parse", "--verify", "--quiet", copy]).stdout.trim();
-  const shown = oid === "" ? null : localGit(pd, ["show", `${oid}:plan.json`, "--"]);
-  return planReadOf(copy, oid, shown?.ok ? shown.stdout : null, options.found, options.refusedLeftOut);
+  return planReadOf(copy, oid, oid === "" ? null : keptTextAt(pd, oid, "plan.json"), options.found, options.refusedLeftOut);
+}
+
+// A file's text at a commit, kept for this command: a commit's content never changes, and one step reads the same
+// plan and the same Unit record at the same commit many times over. Kept only when git found it at a full commit
+// id; a commit that is not here yet can arrive with a fetch later in the same command, so it is asked again.
+const textsAtCommit = new Map<string, string>();
+
+function keptTextAt(pd: string, commit: string, path: string): string | null {
+  const key = `${pd}\0${commit}\0${path}`;
+  const kept = textsAtCommit.get(key);
+  if (kept !== undefined) return kept;
+  const shown = localGit(pd, ["show", `${commit}:${path}`, "--"]);
+  if (!shown.ok) return null;
+  if (OID.test(commit)) textsAtCommit.set(key, shown.stdout);
+  return shown.stdout;
 }
 
 // plan.json's text at `oid` of `copy`, read as planAtCopy reads it.
@@ -10965,7 +10980,7 @@ function planChangesNotHere(projectDir: string, tip: string): { commits: string[
   // two marks made in one second (a move marks its plan and its note) never
   // read in the wrong order; the note, which is not a plan, is never it.
   const marked = new Set(here);
-  const isPlan = (commit: string): boolean => planJsonOf(localGit(projectDir, ["show", `${commit}:plan.json`, "--"]).stdout).plan !== null;
+  const isPlan = (commit: string): boolean => planJsonOf(keptTextAt(projectDir, commit, "plan.json") ?? "").plan !== null;
   const history = localGit(projectDir, ["rev-list", tip]).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const base = history.find((commit) => marked.has(commit) && isPlan(commit)) ?? here.find(isPlan) ?? here[0];
   return { commits: commits.filter((commit) => !onlyMovedThePlan(projectDir, commit)).reverse(), base };
@@ -14103,7 +14118,7 @@ function saidWithNextStep(pd: string, line: string, options: { forReply?: boolea
 // password, a passphrase or a sign-in (git, an askpass program, Git Credential
 // Manager and ssh are each told not to, for these calls only; the person's
 // config is left as it is), so a step never waits on a window or a prompt. Each
-// call reads the repo it runs in, so a code repo's own ssh setup (a deploy key,
+// call takes its setup from the repo it runs in (read once a command), so a code repo's own ssh setup (a deploy key,
 // an includeIf) is the one used. A stalled transfer ends by git's own low-speed
 // limit; a read gives up after a short while, and a fetch or push, which writes
 // in the person's repo, only at a ceiling that keeps a step from never ending.
@@ -14132,13 +14147,29 @@ function quietEnv(dir: string): NodeJS.ProcessEnv {
   };
   // GIT_SSH alone names the person's own ssh program (plink, say): left as it is.
   if (process.env.GIT_SSH && !process.env.GIT_SSH_COMMAND) return env;
-  const ssh = process.env.GIT_SSH_COMMAND ||
-    spawnSync("git", ["config", "--get", "core.sshCommand"], { cwd: dir, encoding: "utf-8" }).stdout?.trim() || "ssh";
+  const ssh = process.env.GIT_SSH_COMMAND || sshCommandOf(dir);
   // Only OpenSSH takes these options; another program is left as it is.
   const program = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(ssh);
   const name = (program?.[1] ?? program?.[2] ?? program?.[3] ?? "").split(/[\\/]/).at(-1)?.toLowerCase();
   if (name === "ssh" || name === "ssh.exe") env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes -o ConnectTimeout=15`;
   return env;
+}
+
+// The ssh program a folder's git setup names (core.sshCommand, else ssh), kept for this command: quietEnv asks for it
+// before every quiet call, and nothing AI-DLC runs sets it. Any switch, checkout, rebase, symbolic-ref or branch
+// command forgets them all, since those are how the engine moves a folder's branch and an includeIf on a branch can
+// name another program; a read that could not run is not kept.
+const sshCommandIn = new Map<string, string>();
+const MOVES_HEAD = new Set(["switch", "checkout", "rebase", "symbolic-ref", "branch"]);
+
+function sshCommandOf(dir: string): string {
+  const kept = sshCommandIn.get(dir);
+  if (kept !== undefined) return kept;
+  const read = spawnSync("git", ["config", "--get", "core.sshCommand"], { cwd: dir, encoding: "utf-8" });
+  const ssh = read.stdout?.trim() || "ssh";
+  // Found (0) or not set (1): git's own answer for this folder.
+  if (!read.error && (read.status === 0 || read.status === 1)) sshCommandIn.set(dir, ssh);
+  return ssh;
 }
 
 function quietly<T>(work: () => T): T {
