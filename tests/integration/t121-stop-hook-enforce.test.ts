@@ -114,8 +114,10 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
-import { writeSessionPidEntry, stateDigest, writeActiveDirectiveMarker,
+import { writeSessionPidEntry, stateDigest, writeActiveDirectiveMarker, addPendingPersonLines, writeUnitScopeStamp,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { markSubagentInflight } from "../../dist/claude/.claude/tools/aidlc-subagent-inflight.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -3815,18 +3817,20 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
   test("(f2) THE PROBE IS MARKED - the hook delivers AIDLC_STOP_HOOK_PROBE=1 to its own engine consultation", () => {
     const proj = makeProject();
     seedActive(proj, "requirements-analysis");
-    seedTurnMarkers(proj, { humanNewer: true });
+    // A turn that ran the engine, so the hook asks it; the person is there, so it lets go.
+    seedTurnMarkers(proj, { humanNewer: false });
     const enginePath = join(seededRecordDir(proj), ".aidlc-engine/engine-touch");
     const before = statSync(enginePath).mtimeMs;
-    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage");
+    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "requirements-analysis", "", false, { AIDLC_UNATTENDED: "0" });
     expect(r.rc).toBe(0);
     expect(r.out).toBe(""); // still allowed after a real hook run
 
-    // THE ASSERTION THAT ACTUALLY BITES. The hook runs `aidlc-orchestrate next`
-    // on every stop to learn whether work is pending. If that consultation were
-    // unmarked, the real engine would refresh `.aidlc-engine/engine-touch` on every
-    // stop, the engine mtime would always end up newer than the human mtime, and
-    // the carve-out would be permanently false — implemented-looking dead code.
+    // THE ASSERTION THAT ACTUALLY BITES. Where the record does not already settle
+    // the stop, the hook runs `aidlc-orchestrate next` to learn whether work is
+    // pending. If that consultation were unmarked, the real engine would refresh
+    // `.aidlc-engine/engine-touch` on those stops, so a probe would move the
+    // evidence the next turn end's conversational reading rests on, where a probe
+    // must write nothing.
     //
     // The mtime check below CANNOT catch that: the mock engine never calls
     // markEngineTouch, so the marker is unrefreshable here regardless of the
@@ -3879,7 +3883,8 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
   test("(f2) the probe mark is scoped to the engine consultation, not leaked into the hook's own process", () => {
     const proj = makeProject();
     seedActive(proj, "requirements-analysis");
-    seedTurnMarkers(proj, { humanNewer: true });
+    // A turn that ran the engine, so the hook starts its probe.
+    seedTurnMarkers(proj, { humanNewer: false });
     // The hook must mark the CHILD's env only. Were it to set the variable on
     // itself (process.env mutation) the mark would outlive the spawn and leak
     // into anything else the session runs afterwards, silently suppressing real
@@ -5628,5 +5633,195 @@ describe("t121 (#4068) under Continue automatically a wait on the person ends th
     }
     // The mandatory Plan Approval of a unit-major walk waits even there.
     expect(stopOn("claude", WAITS["a Unit's Plan Approval in a unit-major walk"](), '{"stop_hook_active":false}', unattended).out).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+// A turn end the record already settles asks the engine nothing: a turn in
+// which the person wrote and the agent answered in words, or work parked where
+// it stands by a park that ends the turn (at a team's project the engine's
+// `next` starts many git processes). Every case where the loop hands a step
+// back asks, each one recorded fact away from a state that is let go. The mock
+// engine's witness file says whether the hook started it.
+describe("t121 a turn end that needs nothing more from AI-DLC asks the engine nothing", () => {
+  const asked = (proj: string): boolean => existsSync(join(proj, ".probe-env-witness.json"));
+  const decision = (out: string): string | undefined => (JSON.parse(out || "{}") as { decision?: string }).decision;
+  const ATTENDED = { AIDLC_UNATTENDED: "0" };
+  const UNATTENDED = { AIDLC_UNATTENDED: "1" };
+  const hook = (proj: string, kind: string, env: Record<string, string>, payload: Record<string, unknown> = {}): HookResult =>
+    runHook(proj, JSON.stringify({ stop_hook_active: false, ...payload }), kind, "", "", "requirements-analysis", "", false, env);
+
+  // Work parked at Requirements Analysis, at the State Version this build reads.
+  function seedParked(
+    proj: string,
+    opts: { by?: string | null; at?: string; autonomous?: boolean; version?: string; team?: boolean } = {},
+  ): void {
+    writeFileSync(
+      seededStateFile(proj),
+      `- **Workflow**: feature\n- **Scope**: feature\n- **State Version**: ${opts.version ?? "8"}\n` +
+        "- **Current Stage**: requirements-analysis\n" +
+        (opts.autonomous ? "- **Construction Autonomy Mode**: autonomous\n" : "") +
+        (opts.team ? "- **Unit Ownership**: team\n" : "") +
+        `\n## Runtime State\n- **Parked**: 2026-12-17T00:00:00Z\n- **Parked At Stage**: ${opts.at ?? "requirements-analysis"}\n` +
+        (opts.by === null ? "" : `- **Parked By**: ${opts.by ?? "person"}\n`),
+      "utf-8",
+    );
+    seedAuditShard(proj);
+  }
+
+  // A teammate's checkout of the work, holding a claim on alpha: its own Unit is routed there, not the park.
+  function seedUnitStamp(proj: string): void {
+    writeUnitScopeStamp(proj, {
+      version: 1,
+      space: DEFAULT_SPACE,
+      intent_uuid: "00000000-0000-7000-8000-000000000001",
+      intent_id8: "00000001",
+      unit: "alpha",
+      owner: "teammate",
+      generation: 1,
+      nonce: "turn-end-nonce",
+      claim_ref: "refs/aidlc/claims/00000001/alpha",
+      claim_oid: "a".repeat(40),
+      claimed_from_oid: "b".repeat(40),
+      integration_ref: "refs/heads/main",
+      gate_rhythm: "per-stage",
+    });
+  }
+
+  test("a conversational turn ends without asking the engine, on the marks, a Claude Code transcript and a Codex rollout, attended or not", () => {
+    for (const env of [ATTENDED, UNATTENDED]) {
+      for (const evidence of ["marks", "claude", "codex"] as const) {
+        const proj = makeProject();
+        seedActive(proj, "requirements-analysis");
+        let payload: Record<string, unknown> = {};
+        if (evidence === "marks") seedTurnMarkers(proj, { humanNewer: true });
+        else payload = { transcript_path: seedTranscriptEntries(proj, evidence, [{ kind: "human", text: "what does this stage decide?" }, { kind: "text" }]) };
+        const r = hook(proj, "run-stage", env, payload);
+        expect(r.rc, r.diagnostic).toBe(0);
+        expect(r.out, `${evidence} ${env.AIDLC_UNATTENDED}`).toBe("");
+        expect(asked(proj), `${evidence} ${env.AIDLC_UNATTENDED}`).toBe(false);
+      }
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("work parked where it stands by the person ends a turn that ran an engine command without asking the engine, and clears the no-progress count", () => {
+    // Each one recorded fact away from a row of the case below: under Continue
+    // automatically, and in the lead's own checkout of team-owned Units.
+    for (const opts of [{}, { autonomous: true }, { team: true }]) {
+      const proj = makeProject();
+      seedParked(proj, opts);
+      seedTurnMarkers(proj, { humanNewer: false });
+      mkdirSync(dirname(guardFilePath(proj)), { recursive: true });
+      writeFileSync(guardFilePath(proj), JSON.stringify({ signature: "an earlier streak", count: 1 }));
+      const r = hook(proj, "parked", UNATTENDED);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(r.out, JSON.stringify(opts)).toBe("");
+      expect(asked(proj), JSON.stringify(opts)).toBe(false);
+      expect(guardCount(proj)).toBe(0);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a park that does not end the turn, one the work moved past, a State Version this build does not read, or a Unit checkout asks the engine and is handed back", () => {
+    const rows: Array<{ name: string; seed: (proj: string) => void; kind: string; reason?: string }> = [
+      { name: "no Parked By under Continue automatically", seed: (proj) => seedParked(proj, { by: null, autonomous: true }), kind: "parked" },
+      { name: "a park the work moved past", seed: (proj) => seedParked(proj, { at: "user-stories" }), kind: "run-stage" },
+      { name: "a newer State Version", seed: (proj) => seedParked(proj, { version: "99" }), kind: "print" },
+      {
+        name: "an older State Version",
+        seed: (proj) => seedParked(proj, { version: "7" }),
+        kind: "error",
+        reason: "The last AI-DLC step stopped on a problem: The requirements source could not be read.",
+      },
+      {
+        name: "a checkout whose stamp routes its own Unit",
+        seed: (proj) => {
+          seedParked(proj, { team: true });
+          seedUnitStamp(proj);
+        },
+        kind: "run-stage",
+      },
+    ];
+    for (const row of rows) {
+      const proj = makeProject();
+      row.seed(proj);
+      seedTurnMarkers(proj, { humanNewer: false });
+      const r = hook(proj, row.kind, UNATTENDED);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(decision(r.out), row.name).toBe("block");
+      if (row.reason) expect((JSON.parse(r.out) as { reason?: string }).reason, row.name).toBe(row.reason);
+      expect(asked(proj), row.name).toBe(true);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a record with no marks, as in a fresh clone, is no evidence: a turn that answered in words asks the engine", () => {
+    for (const [env, blocked] of [[ATTENDED, false], [UNATTENDED, true]] as const) {
+      const proj = makeProject();
+      seedActive(proj, "requirements-analysis");
+      const r = hook(proj, "run-stage", env);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(decision(r.out) === "block", env.AIDLC_UNATTENDED).toBe(blocked);
+      expect(asked(proj), env.AIDLC_UNATTENDED).toBe(true);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a problem the engine has at a conversational turn end comes once, at the next turn end that asks it", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const message = "Incompatible workflow state: the State Version field is missing.";
+    const stop = (): HookResult => runHook(proj, '{"session_id":"problem-later","stop_hook_active":false}', "error", "", "", "requirements-analysis", "", false, { ...ATTENDED, MOCK_MESSAGE: message });
+    seedTurnMarkers(proj, { humanNewer: true });
+    const chat = stop();
+    expect(chat.out, chat.diagnostic).toBe("");
+    expect(asked(proj)).toBe(false);
+    expect(readFileSync(pinnedShardPath(proj), "utf-8")).not.toContain("ERROR_LOGGED");
+    seedTurnMarkers(proj, { humanNewer: false });
+    const step = stop();
+    expect(decision(step.out), step.diagnostic).toBe("block");
+    expect((JSON.parse(step.out) as { reason?: string }).reason).toBe(`The last AI-DLC step stopped on a problem: ${message}`);
+    expect(asked(proj)).toBe(true);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a conversational turn end while a helper of this chat still works keeps the reply's kept line for the stop after the helper", () => {
+    const SESSION = "helper-chat";
+    const LANDED = "Landed Unit beta with src/shared.ts settled by hand. `git revert 1234567` undoes the landing.";
+    const CLI = { ...ATTENDED, AIDLC_HARNESS_NAME: "claude", CLAUDE_CODE_ENTRYPOINT: "cli" };
+    const keep = (proj: string): void => {
+      expect(addPendingPersonLines(proj, SESSION, [LANDED], { forReply: true })).toBe(true);
+      const record = `${sessionRecordPath(proj, SESSION)}.person-lines`;
+      const saved = JSON.parse(readFileSync(record, "utf-8")) as { lines: Array<Record<string, unknown>> };
+      for (const entry of saved.lines) if (entry.line === LANDED) entry.tool = true;
+      writeFileSync(record, `${JSON.stringify(saved)}\n`, "utf-8");
+    };
+    for (const [kind, helper, shown] of [["ask", true, false], ["ask", false, true], ["run-stage", true, false]] as const) {
+      const proj = makeProject();
+      seedActive(proj, "requirements-analysis");
+      seedTurnMarkers(proj, { humanNewer: true });
+      keep(proj);
+      if (helper) expect(markSubagentInflight(proj, SESSION)).toBe(true);
+      const r = runHook(proj, JSON.stringify({ session_id: SESSION, stop_hook_active: false }), kind, "", "", "requirements-analysis", "", false, CLI);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(r.out, `${kind} helper=${helper}`).toBe(shown ? JSON.stringify({ systemMessage: LANDED }) : "");
+      expect(asked(proj), `${kind} helper=${helper}`).toBe(false);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("on Copilot the retained step still decides: a retained problem with a conversation on record, and parked work with a retained step", () => {
+    const problem = makeProject();
+    seedActive(problem);
+    const message = "Copilot retained this exact engine diagnostic.";
+    seedCopilotDirective(problem, "error", undefined, message);
+    rewriteCopilotMarker(problem, (marker) => {
+      marker.event_sequence = 2;
+      marker.human_sequence = 2;
+      marker.engine_sequence = 1;
+    });
+    const first = runCopilotStop(problem);
+    expect(decision(first.out), first.diagnostic).toBe("block");
+    expect((JSON.parse(first.out) as { reason?: string }).reason).toContain(message);
+
+    const parked = makeProject();
+    seedParked(parked);
+    seedCopilotDirective(parked);
+    const handedBack = runCopilotStop(parked, "2", UNATTENDED);
+    expect(decision(handedBack.out), handedBack.diagnostic).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

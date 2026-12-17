@@ -969,6 +969,7 @@ import {
   newerWorkInstall,
   newerWorkLead,
   newerWorkRefresh,
+  parkAnswersPlainNext,
 } from "./aidlc-state-upgrade.ts";
 import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operation.ts";
 import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
@@ -4116,11 +4117,10 @@ function roleInWords(agent: string): string {
 // engine => the conductor engaged the workflow => a bail mid-loop must still be
 // nudged; older => the human's last prompt was answered as pure chat.
 //
-// TWO exclusions keep the marker honest, and BOTH are load-bearing:
+// TWO exclusions keep the marker honest:
 //   1. The Stop hook's OWN `next` probe. markEngineTouch is a no-op when
-//      STOP_HOOK_PROBE_ENV is set (aidlc-lib.ts). Without it the hook's own
-//      consultation would refresh the marker on every stop, the predicate would
-//      be permanently false, and the carve-out would be silently dead code.
+//      STOP_HOOK_PROBE_ENV is set (aidlc-lib.ts), so the probe moves no mark
+//      the hook reads at a later stop.
 //   2. Read-only routing (--status / --doctor / --help / --version, and the
 //      workspace verbs). These carry no workflow intent, so counting them as
 //      engagement would make "what's my status?" a non-conversational turn.
@@ -16745,6 +16745,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   //   2. STALE-BY-PROGRESS - only emit `parked` while `Parked At Stage` still
   //      equals `Current Stage`. If the workflow has advanced past the parked
   //      slug (a stale marker), ignore it and fall through to the normal route.
+  // Which parks a plain `next` answers here is parkAnswersPlainNext, the one
+  // rule the Stop hook reads too (a checkout whose Unit scope stamp routes its
+  // own Unit is answered by its own park above, or not at all).
   // A change the person typed to the parked work (another scope, stages to
   // skip or add, a reshape, a setting, another plan's name alone) is made, and
   // the work stays parked: answering it with the park would drop it.
@@ -16755,38 +16758,34 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   );
   if (
     stateContent &&
-    !unitScope &&
     !resuming &&
     !flags.stage &&
     !flags.phase &&
     !parkedWorkChange &&
     !flags.newIntent &&
-    (getField(stateContent, "Parked") ?? "").trim().length > 0
+    parkAnswersPlainNext(pd, stateContent)
   ) {
     const parkedAt = (getField(stateContent, "Parked At Stage") ?? "").trim();
-    const currentSlug = (getField(stateContent, "Current Stage") ?? "").trim();
-    if (parkedAt.length > 0 && parkedAt === currentSlug) {
-      // The person came back after the park (a bare `/aidlc` in the same chat,
-      // or their own words): the work carries on, as `--resume` does, and
-      // their words are read below. The Stop hook's probe still sees the park.
-      const back = !isReadOnlyEngineProbe() && personSpokeSincePark(pd);
-      // "part of that work, continue it", chosen on the routing question, is
-      // that same carrying on (its words were read when the question was asked).
-      if (back && (args.length === 0 || routingAnsweredAsActiveWork)) {
-        // The routing answer is re-run as it was, so the work it continues
-        // still knows the person's words were about it (a bare `next` would
-        // ask the code plan question again with their reply unread).
-        const again = routingAnsweredAsActiveWork && args.length > 0 ? `next ${args.join(" ")}` : "next";
-        emit(printDirective(
-          `This workflow is parked. Run \`${aidlcToolInvocation("state")} unpark\` ` +
-            `to clear the park marker, then re-run \`${again}\` to continue.`,
-        ));
-        return;
-      }
-      if (!back || flags.intent === undefined) {
-        emit(workflowParkedDirective(pd, stateContent, parkedAt));
-        return;
-      }
+    // The person came back after the park (a bare `/aidlc` in the same chat,
+    // or their own words): the work carries on, as `--resume` does, and
+    // their words are read below. The Stop hook's probe still sees the park.
+    const back = !isReadOnlyEngineProbe() && personSpokeSincePark(pd);
+    // "part of that work, continue it", chosen on the routing question, is
+    // that same carrying on (its words were read when the question was asked).
+    if (back && (args.length === 0 || routingAnsweredAsActiveWork)) {
+      // The routing answer is re-run as it was, so the work it continues
+      // still knows the person's words were about it (a bare `next` would
+      // ask the code plan question again with their reply unread).
+      const again = routingAnsweredAsActiveWork && args.length > 0 ? `next ${args.join(" ")}` : "next";
+      emit(printDirective(
+        `This workflow is parked. Run \`${aidlcToolInvocation("state")} unpark\` ` +
+          `to clear the park marker, then re-run \`${again}\` to continue.`,
+      ));
+      return;
+    }
+    if (!back || flags.intent === undefined) {
+      emit(workflowParkedDirective(pd, stateContent, parkedAt));
+      return;
     }
   }
 
@@ -17218,7 +17217,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     const scopeWithWords = Boolean(flags.intent) && !planChanges && !flags.resume;
     // Parked work stays parked through the change: the line the person reads
     // also says so, and how to pick the work back up.
-    const stillParked = !unitScope && parkedWhereItStands(stateContent) ? stillParkedLine() : null;
+    const stillParked = parkAnswersPlainNext(pd, stateContent) ? stillParkedLine() : null;
     const verbatimThenStop = stillParked === null
       ? "print its output verbatim and stop."
       : `print its output verbatim followed by "${stillParked}", and stop.${resumeOnYes()}`;

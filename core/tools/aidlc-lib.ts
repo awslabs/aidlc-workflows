@@ -28297,12 +28297,8 @@ export function stopHookDir(projectDir: string, intent?: string, space?: string)
 // loop exists to catch — a conductor that consulted the engine and then bailed
 // mid-loop. The engine marker sees it.
 //
-// THE LOAD-BEARING SUBTLETY: the Stop hook consults the engine ITSELF (it runs
-// `aidlc-orchestrate next` to learn whether work is pending). If that probe
-// touched the engine marker, the engine mtime would ALWAYS be newer than the
-// human mtime and the predicate would be false forever — the carve-out would
-// look implemented and do nothing. The probe is therefore marked with
-// STOP_HOOK_PROBE_ENV and the engine skips the touch when it sees it.
+// The Stop hook's own `next` probe is marked with STOP_HOOK_PROBE_ENV, and the
+// engine skips the touch when it sees it: a probe moves no mark.
 //
 // Per-intent (under docsRoot), matching .aidlc-engine/stop-hook/block-count.json - the
 // markers describe one workflow's turn shape, so they travel with the intent.
