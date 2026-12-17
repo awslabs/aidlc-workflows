@@ -9,7 +9,7 @@ import { kiroHome, type KiroPolicyReader } from "./lib-transcripts.ts";
 import { TOOL_KEYS, type ToolKey } from "./lib-tools.ts";
 
 // The engine dirs AI-DLC's harness rows install into (AI-DLC's harness table in aidlc-lib.ts).
-export const ENGINE_DIRS = [".claude", ".kiro", ".codex", ".cursor", ".agent", ".aidlc"] as const;
+export const ENGINE_DIRS = [".claude", ".kiro", ".codex", ".cursor", ".agents", ".aidlc"] as const;
 
 // A tool the person named (set-version.ts), with the version they read or null, written into safe.json's environment.
 // A version already found or given is not dropped by a later "I don't know". When no chat log showed which tool the
@@ -44,6 +44,10 @@ export function ownTree<T extends { dir: string }>(
 ): T | undefined {
   const rel = relative(resolve(project), resolve(scriptDir));
   const top = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(/[\\/]/)[0] : "";
+  if (top) {
+    const direct = trees.find((t) => t.dir === top);
+    if (direct) return direct;
+  }
   const dir = top ? SKILL_HOMES[top] ?? top : harnessDir;
   return trees.find((t) => t.dir === dir) ?? trees[0];
 }

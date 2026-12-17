@@ -1327,7 +1327,7 @@ function toolsDir(): string {
 type AdapterHarness = "antigravity" | "codex" | "copilot" | "cursor" | "kiro" | "kiro-ide";
 
 const ADAPTER_HARNESS_LEAF: Record<AdapterHarness, string> = {
-  antigravity: ".agent",
+  antigravity: ".agents",
   codex: ".codex",
   copilot: ".aidlc",
   cursor: ".cursor",
@@ -1402,7 +1402,7 @@ export function resolveHookPath(
         ".kiro",
         ".codex",
         ".cursor",
-        ".agent",
+        ".agents",
       ].filter((value, index, values): value is string =>
         typeof value === "string" && value.length > 0 && values.indexOf(value) === index
       );

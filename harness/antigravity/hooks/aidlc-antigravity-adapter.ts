@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
-// Antigravity hook adapter — translates Antigravity's `.agent/hooks.json`
+// Antigravity hook adapter — translates Antigravity's `.agents/hooks.json`
 // command hook payloads into the shared core hook scripts (`aidlc-*.ts`), and
 // maps core hook verdicts back to Antigravity's native hook stdout schema.
 //
-// Antigravity hook events wired in `.agent/hooks.json`:
+// Antigravity hook events wired in `.agents/hooks.json`:
 //   - SessionStart  -> `session-start`     (aidlc-session-start.ts)
 //   - PreInvocation -> `mint`              (aidlc-record-human-turn.ts)
 //   - PreToolUse    -> `guards`            (aidlc-state-transition-guard.ts,
@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const ENGINE_DIR = dirname(HOOKS_DIR);
 const DEFAULT_PROJECT_DIR =
-  basename(ENGINE_DIR) === ".agent" ? dirname(ENGINE_DIR) : ENGINE_DIR;
+  basename(ENGINE_DIR) === ".agents" ? dirname(ENGINE_DIR) : ENGINE_DIR;
 
 type JsonObject = Record<string, unknown>;
 

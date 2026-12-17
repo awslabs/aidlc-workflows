@@ -5,4 +5,4 @@ description: AI-DLC Operation phase practices
 
 When working in the Operation phase of an AI-DLC workflow, read and follow:
 
-- aidlc/active-memory/phases/operation.md
+- aidlc/.aidlc-engine/active-memory/phases/operation.md

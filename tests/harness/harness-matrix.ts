@@ -52,19 +52,19 @@ type HarnessCapabilities = {
 // manifest from inheriting an accidental default.
 const HARNESS_CAPABILITIES = {
   antigravity: {
-    harnessDir: ".agent",
+    harnessDir: ".agents",
     onboarding: {
       mode: "manifest",
       fills: "onboarding.fills.ts",
       dist: "AGENTS.md",
-      harnessDist: ".agent/rules/aidlc-onboarding.md",
+      harnessDist: ".agents/rules/aidlc-onboarding.md",
     },
     rootFiles: [".gitignore", "AGENTS.md"],
-    skillsRoot: ".agent/skills",
+    skillsRoot: ".agents/skills",
     plugin: {
       kind: "store",
-      manifestDir: ".agent-plugin",
-      marketplaceDir: ".agent-plugin",
+      manifestDir: ".agents-plugin",
+      marketplaceDir: ".agents-plugin",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "antigravity-rule",
@@ -320,10 +320,11 @@ function validateManifest(
       (manifest.harnessDir === ".claude" &&
         manifest.harnessFiles.some((file) => file.dst === "rules/aidlc.md")) ||
     (capabilities.memoryInclude === "antigravity-rule") !==
-      (manifest.harnessDir === ".agent" &&
+      (manifest.harnessDir === ".agents" &&
         manifest.harnessFiles.some((file) => file.dst === "rules/aidlc.md")) ||
     (capabilities.memoryInclude === "codex-engine") !==
-      (manifest.orchestratorSkillPath === ".agents/skills/aidlc/SKILL.md") ||
+      (manifest.harnessDir === ".codex" &&
+        manifest.orchestratorSkillPath === ".agents/skills/aidlc/SKILL.md") ||
     (capabilities.memoryInclude === "opencode-instructions") !==
       manifest.harnessFiles.some((file) => file.dst === "opencode.json") ||
     (capabilities.memoryInclude === "copilot-agents-md") !==

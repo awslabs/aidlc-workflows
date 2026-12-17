@@ -1,13 +1,13 @@
 // harness/antigravity/manifest.ts — the Antigravity distribution row.
 //
-// Projects the harness-neutral core/ tree into dist/antigravity/.agent/.
+// Projects the harness-neutral core/ tree into dist/antigravity/.agents/.
 // Antigravity (Google's AI development environment — IDE and CLI) natively
-// discovers workspace customizations under `.agent/`:
-//   - `.agent/skills/<name>/SKILL.md` — Agent Skills (invoked via `/aidlc` etc.)
-//   - `.agent/agents/<name>.md`       — Subagents (dispatched via `invoke_subagent`)
-//   - `.agent/rules/*.md`             — Standing (`trigger: always_on`) and
-//                                       phase (`trigger: model_decision`) rules
-//   - `.agent/hooks.json`             — Native lifecycle hooks (`SessionStart`,
+// discovers workspace customizations under `.agents/`:
+//   - `.agents/skills/<name>/SKILL.md` — Agent Skills (invoked via `/aidlc` etc.)
+//   - `.agents/agents/<name>.md`       — Subagents (dispatched via `invoke_subagent`)
+//   - `.agents/rules/*.md`             — Standing (`trigger: always_on`) and
+//                                        phase (`trigger: model_decision`) rules
+//   - `.agents/hooks.json`             — Native lifecycle hooks (`SessionStart`,
 //                                       `PreInvocation`, `PreToolUse`,
 //                                       `PostToolUse`, `Stop`)
 //   - `AGENTS.md`                     — Project-root workspace instructions
@@ -47,8 +47,8 @@ const manifest: HarnessManifest = {
   name: "antigravity",
   productName: "Antigravity",
   configNextStep: "open this project in Antigravity, then run `/aidlc --doctor`",
-  harnessDir: ".agent",
-  orchestratorSkillPath: ".agent/skills/aidlc/SKILL.md",
+  harnessDir: ".agents",
+  orchestratorSkillPath: ".agents/skills/aidlc/SKILL.md",
   tierFlavor: "antigravity",
   questionOptions: 4,
   rootIntegrations: [
@@ -120,12 +120,12 @@ const manifest: HarnessManifest = {
 
   nativeReplacements: [
     {
-      from: "run `bun .agent/tools/aidlc.ts doctor` (after installing Bun from https://bun.sh/install if `bun` is not found),",
+      from: "run `bun .agents/tools/aidlc.ts doctor` (after installing Bun from https://bun.sh/install if `bun` is not found),",
       to: "run `aidlc doctor`,",
     },
   ],
 
-  plugin: { manifestDir: ".agent-plugin", kind: "store" },
+  plugin: { manifestDir: ".agents-plugin", kind: "store" },
 };
 
 export default manifest;

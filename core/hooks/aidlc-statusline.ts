@@ -21,7 +21,7 @@ const KNOWN_HARNESS_DIRS = [
   ".kiro",
   ".codex",
   ".cursor",
-  ".agent",
+  ".agents",
   ".aidlc",
 ] as const;
 

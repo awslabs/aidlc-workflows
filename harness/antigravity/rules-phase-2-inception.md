@@ -5,4 +5,4 @@ description: AI-DLC Inception phase practices
 
 When working in the Inception phase of an AI-DLC workflow, read and follow:
 
-- aidlc/active-memory/phases/inception.md
+- aidlc/.aidlc-engine/active-memory/phases/inception.md

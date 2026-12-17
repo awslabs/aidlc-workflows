@@ -4626,7 +4626,7 @@ export async function collectDoctorReport(
           hashes.every((hash) => seedText.includes(`trusted_hash = "${hash}"`));
       } else if (currentHarnessDir === ".cursor") {
         nativePermission = commands.includes(cursorTrustedShell());
-      } else if (currentHarnessDir === ".agent") {
+      } else if (currentHarnessDir === ".agents") {
         nativePermission = nativeHooks;
       } else if (currentHarnessName === "copilot") {
         // Copilot has no project command allowlist. Its folder-trust contract
@@ -5146,7 +5146,7 @@ export async function collectDoctorReport(
       );
     }
     if (harness === ".cursor") tsHooks.push("aidlc-cursor-adapter");
-    if (harness === ".agent") tsHooks.push("aidlc-antigravity-adapter");
+    if (harness === ".agents") tsHooks.push("aidlc-antigravity-adapter");
     for (const h of tsHooks) {
       const hookPath = join(projectDir, harness, "hooks", `${h}.ts`);
       results.push({
@@ -5331,9 +5331,9 @@ export async function collectDoctorReport(
       label: "project is in a git repository (Cursor may skip project hooks outside one)",
       fix: "run `git init` in this project, then fully restart Cursor and trust the folder",
     });
-  } else if (harness === ".agent") {
+  } else if (harness === ".agents") {
     // Antigravity: hooks.json (the hook wiring) and the standing + phase method
-    // rule pointers are all inside .agent/.
+    // rule pointers are all inside .agents/.
     for (const [file, what] of [
       ["hooks.json", "hook wiring"],
       ["rules/aidlc.md", "standing method rule (always_on read instruction)"],
@@ -5345,7 +5345,7 @@ export async function collectDoctorReport(
       results.push({
         pass: existsSync(join(projectDir, harness, file)),
         label: `${file} present (${what})`,
-        fix: projectedFileRepair("antigravity", `.agent/${file}`),
+        fix: projectedFileRepair("antigravity", `.agents/${file}`),
       });
     }
   } else if (harness === ".aidlc") {
@@ -7921,7 +7921,7 @@ const SCAN_EXCLUDE = new Set([
   ".opencode",
   ".aidlc",
   ".cursor",
-  ".agent",
+  ".agents",
   "aidlc-docs",
   "node_modules",
   ".git",

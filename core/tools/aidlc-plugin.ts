@@ -466,7 +466,7 @@ function harnessKind(harnessDir = runtimeHarnessDir(), projectDir = resolveProje
   if (harnessDir === ".codex") return "codex";
   if (harnessDir === ".kiro") return "kiro";
   if (harnessDir === ".cursor") return "cursor";
-  if (harnessDir === ".agent") return "antigravity";
+  if (harnessDir === ".agents") return "antigravity";
   return "claude";
 }
 

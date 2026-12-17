@@ -3,7 +3,7 @@ name: aidlc
 description: >
   AI-DLC. Start, resume, or manage an AI-driven
   development lifecycle. Scopes are defined one file per scope under
-  `.agent/scopes/`; run
+  `.agents/scopes/`; run
   `{{INVOKE}} engine orchestrate help` for the authoritative list
   and descriptions. Utilities, each an argument to
   `{{INVOKE}} engine orchestrate next` and never a command of its own:
@@ -117,7 +117,7 @@ For directives not already handled by Construction routing, `run-stage` folds th
 
 - **State sync is conductor-owned here.** There is no plan/todo hook wired on this harness: state-file sync rides on the state tools (`aidlc-state.ts advance/approve` etc., dispatched by the engine's `report`). Keep a todo list per stage for visibility if the surface offers one; it is bookkeeping, never state.
 - **Stage visibility**: there is no statusline. Surface position with the Part 4 progress line after every gate, and `/aidlc --status` on demand.
-- **Subagent delegation**: the persona files in `.agent/agents/` ARE live native subagents (Antigravity discovers them by frontmatter `name`); the `invoke_subagent` tool targets them by name, and the same files provide inline persona framing. Worker agents do NOT get the `invoke_subagent` tool and cannot delegate (no nested delegation).
+- **Subagent delegation**: the persona files in `.agents/agents/` ARE live native subagents (Antigravity discovers them by frontmatter `name`); the `invoke_subagent` tool targets them by name, and the same files provide inline persona framing. Worker agents do NOT get the `invoke_subagent` tool and cannot delegate (no nested delegation).
 - **Forwarding-loop enforcement is advisory**: Cursor's stop hook cannot refuse a stop; a pending directive surfaces as a follow-up nudge instead. The loop above is the only forwarding discipline — never end a turn mid-workflow without either a gate question or a completed `report`.
 
 ---
