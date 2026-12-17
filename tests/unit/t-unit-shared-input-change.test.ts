@@ -695,6 +695,15 @@ describe("a change to a shared input", () => {
     expect(notices(personsNext(home.dir, lead, "lead-chat")).join(" ")).not.toContain("you changed reach");
   });
 
+  // The lead's step keeps a Unit's merge to the second (UNIT_MERGED), and a done Unit counts a change as one it was not
+  // rebuilt for only when the change is in a later second (doneUnitsChangedSinceMerge): the test's own run is faster,
+  // so a case that changes an input right after the merge first waits out the merge row's second.
+  function pastTheMergeSecond(home: PlanHome): void {
+    const mergedAt = readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_MERGED").map((row) => row.timestamp).sort().at(-1);
+    expect(mergedAt, "no merge row at the lead's").toBeString();
+    Bun.sleepSync(Math.max(0, Date.parse(mergedAt!) + 1000 - Date.now()));
+  }
+
   // A live run: the team's Unit was built, pushed and merged; the lead
   // redid Requirements Analysis with a wording change "so the web team gets
   // it too", and the team's next chat heard nothing.
@@ -709,6 +718,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     const homeRecord = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD);
     writeFileSync(join(homeRecord, ...REQUIREMENTS.split("/")), "# Requirements\n\nFR1 refunds, said the new way.\n");
     writeFileSync(join(homeRecord, "inception", "units-generation", "unit-of-work.md"), "# Units of work\n\nrefunds, checkout-ui, reporting, said the new way.\n");
@@ -767,6 +777,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     // The lead's project is past its Unit stages, at Build and Test.
     const statePath = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, "aidlc-state.md");
     writeFileSync(statePath, readFileSync(statePath, "utf-8")
@@ -813,6 +824,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     const homeRecord = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD);
     const statePath = join(homeRecord, "aidlc-state.md");
     writeFileSync(statePath, readFileSync(statePath, "utf-8")
@@ -862,6 +874,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     leadChangesRequirements(home, "said the new way");
     expect(String(next(home.dir).board_note)).toContain(routeFor("refunds"));
     const here = run(UNIT, ["assign", "--here", "refunds", "--person-words", "we build refunds again here"], home.dir);
@@ -891,6 +904,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     expectDoneLine(leadChangesRequirements(home, "said the new way"), "The requirements you changed are on the plan now, for refunds. " +
       "refunds is already done, so it is not rebuilt, and AI-DLC sends no notice of the change: its builder hears it from you. " +
       "Say if you want refunds sent back to its builder, or built here.", "refunds");
@@ -920,6 +934,7 @@ describe("a change to a shared input", () => {
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
     expect(planWordAt(home, "checkout-ui")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     expectDoneLine(leadChangesRequirements(home, "for both teams"), "The requirements you changed are on the plan now, for refunds and checkout-ui. " +
       "refunds and checkout-ui are already done, so they are not rebuilt, and AI-DLC sends no notice of the change: their builders hear it from you. " +
       "Say which you want sent back, or built here.", null);
@@ -941,6 +956,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     expectDoneLine(leadChangesRequirements(home, "said the new way"), "The requirements you changed are on the plan now, for refunds. " +
       "refunds is already done, so it is not rebuilt. Say if you want refunds sent back to alice, or built here.", "refunds");
   });
@@ -954,6 +970,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     const bob = cloneOf(home.remote, "bob");
     expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
     fetchRecords(home.dir);
@@ -1276,6 +1293,7 @@ describe("a change to a shared input", () => {
     fetchRecords(home.dir);
     next(home.dir);
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    pastTheMergeSecond(home);
     const bob = cloneOf(home.remote, "bob");
     expect(takeIn("payments", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
     const copy = join(readdirSync(join(bob, "aidlc", "spaces", "payments", "intents")).map((name) => join(bob, "aidlc", "spaces", "payments", "intents", name)).find((dir) => dir.endsWith("-checkout-ui"))!, ...REQUIREMENTS.split("/"));
