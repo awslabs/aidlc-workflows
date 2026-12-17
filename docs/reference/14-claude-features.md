@@ -88,7 +88,7 @@ All framework hooks are registered project-wide in `settings.json` (the workflow
 
 SKILL.md references the shared protocol family and stage files:
 
-- **`aidlc-common/protocols/stage-protocol.md`** -- Mandatory static protocol for all 33 stages.
+- **`aidlc-common/protocols/stage-protocol.md`** -- Mandatory static protocol for all 34 stages.
 - **Conditional protocol modules** -- reviewer, ensemble, Construction, swarm, recovery, and governance files loaded only when their trigger fires.
 - **Stage files** in `stages/initialization/`, `stages/ideation/`, `stages/inception/`, `stages/construction/`, `stages/operation/` -- 33 individual stage definitions.
 
@@ -98,7 +98,7 @@ SKILL.md references the shared protocol family and stage files:
 
 ### Agent File Format
 
-This implementation renders AI-DLC's agent roles as flat `.md` files in `.claude/agents/` — 14 files: the 11 domain-expert personas, 2 review-only agents (product-lead, architecture-reviewer), and the adaptive-workflows composer. Each uses YAML frontmatter followed by a markdown body. The frontmatter controls Claude Code's behavior when the agent is activated; the body provides persona, responsibilities, collaboration patterns, relevant memory focus, and key principles. The packager injects a compact mandatory delegated-knowledge preflight into the projected file.
+This implementation renders AI-DLC's agent roles as flat `.md` files in `.claude/agents/` — 15 files: the 11 domain-expert personas, 3 review-only agents (product-lead, architecture-reviewer, code-reviewer), and the adaptive-workflows composer. Each uses YAML frontmatter followed by a markdown body. The frontmatter controls Claude Code's behavior when the agent is activated; the body provides persona, responsibilities, collaboration patterns, relevant memory focus, and key principles. The packager injects a compact mandatory delegated-knowledge preflight into the projected file.
 
 For full agent system documentation, see [Agent System](05-agent-system.md).
 
@@ -106,7 +106,7 @@ For full agent system documentation, see [Agent System](05-agent-system.md).
 
 The conductor uses two modes of agent activation - persona adoption and Task dispatch - across the four stage topologies:
 
-**Inline execution (29 of 33 stages):**
+**Inline execution (30 of 34 stages):**
 The conductor reads the agent's `.md` file and adopts the persona directly within the main conversation. The user interacts with the agent in real time.
 
 **Dispatched execution (4 stages: 2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent):**
@@ -364,7 +364,7 @@ An MCP server appearing in the session is a function of `.mcp.json` plus availab
 | Skill annex | `.claude/skills/aidlc/composer.md` | When the engine's print names the composer agent | Composing a workflow plan: the dispatch, the proposal gate, what approval runs |
 | Skill tables | `.claude/skills/aidlc/tables.md` | Not loaded; human-readable data | The generated scope and stage tables (the engine routes from the compiled grid and graph) |
 | Workflow-spine hooks | `.claude/settings.json` | Always on; self-gate when no workflow | PostToolUse, PreCompact, SubagentStop, Stop |
-| Agents (inline) | `.claude/agents/*.md` | Persona activation | 29 of 33 stages: conductor adopts agent persona |
+| Agents (inline) | `.claude/agents/*.md` | Persona activation | 30 of 34 stages: conductor adopts agent persona |
 | Agents (dispatched) | `.claude/agents/*.md` | Task tool delegation | 4 stages (2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent): isolated execution |
 | Knowledge (Tier 1) | `.claude/knowledge/` | Persona activation (steps 2-3) | 61 methodology reference files |
 | Knowledge (Tier 2) | space-level `aidlc/knowledge/` (sibling of `intents/`) | Persona activation (steps 4-5) | Team-managed customization |

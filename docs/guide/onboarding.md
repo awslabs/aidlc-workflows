@@ -98,16 +98,16 @@ see [When something looks stuck](#when-something-looks-stuck).
 
 ### 3. Scope controls how much runs — pick a small one first
 
-A full `feature` runs all 30 stages after setup. That is the right amount of ceremony for a
+A full `feature` runs all 31 stages after setup. That is the right amount of ceremony for a
 production feature and far too much for your first look. **Scope** (also called a
 *workflow profile*) is how you dial the ceremony up or down:
 
 | You want to... | Use | Stages |
 |---|---|---|
-| See the whole thing end to end, fast | `express` | 7 / 30 |
-| Fix one known bug | `bugfix` | 6 / 30 |
-| Test if an idea is even feasible | `poc` | 5 / 30 |
-| Build a real production feature | `feature` | 30 / 30 |
+| See the whole thing end to end, fast | `express` | 7 / 31 |
+| Fix one known bug | `bugfix` | 6 / 31 |
+| Test if an idea is even feasible | `poc` | 5 / 31 |
+| Build a real production feature | `feature` | 31 / 31 |
 
 Start small. A `poc` or `express` run teaches you the loop in minutes without
 drowning you in gates. See [Workflow Profiles](workflow-profiles.md) for the full
@@ -285,7 +285,7 @@ predictability, not friction — which is the point.
 
 - [Your First Workflow](02-your-first-workflow.md) — the fully annotated feature run
 - [Workflow Profiles](workflow-profiles.md) — every scope and when to use it
-- [Phases and Stages](04-phases-and-stages.md) — the full 5-phase, 33-stage map
+- [Phases and Stages](04-phases-and-stages.md) — the full 5-phase, 34-stage map
 - [Interaction Modes](07-interaction-modes.md) — Guide Me, Edit File, Chat, and gates
 - [Spaces and Intents](03-spaces-and-intents.md) — how the workspace holds many runs
 - [Glossary](glossary.md) — every term defined

@@ -21,13 +21,13 @@
 //   .sh L12  SKILL.md exists                          -> "ships skills/aidlc/SKILL.md"
 //   .sh L15-17  3 stage-protocol files                -> "ships the 3 stage-protocol spine files" (each asserted)
 //   .sh L20-29  11 hooks (each)                        -> "ships each of the 17 framework hooks" + exact-set strengthening
-//   .sh L32-34  11 agents (loop)                       -> "ships each of the 14 agent personas" + "ships EXACTLY 14 aidlc-*-agent.md files" (count strengthening; roster grew to 13 with the two reviewer personas, then 14 with the composer)
+//   .sh L32-34  11 agents (loop)                       -> "ships each of the 15 agent personas" + "ships EXACTLY 15 aidlc-*-agent.md files" (count strengthening; roster grew to 13 with the two reviewer personas, then 14 with the composer, then 15 with the code reviewer)
 //   .sh L38-40  3 initialization stages (loop)         -> "ships the 3 initialization stages"
 //   .sh L43-45  7 ideation stages (loop)               -> "ships the 7 ideation stages"
 //   .sh L48-50  8 inception stages (loop)              -> "ships the 8 inception stages"
-//   .sh L53-55  7 construction stages (loop)           -> "ships the 7 construction stages"
+//   .sh L53-55  7 construction stages (loop)           -> "ships the 8 construction stages"
 //   .sh L58-60  7 operation stages (loop)              -> "ships the 7 operation stages"
-//   .sh (all stages)                                   -> "ships EXACTLY 33 stage files across the 5 phases" (count strengthening)
+//   .sh (all stages)                                   -> "ships EXACTLY 34 stage files across the 5 phases" (count strengthening)
 //   .sh L63-64  settings.json + settings.local.json.example -> "ships settings.json and settings.local.json.example"
 //   .sh L67  state-template.md                          -> "ships knowledge/aidlc-shared/state-template.md"
 //   .sh L70-71  org + project rules                     -> "ships the org and project rule layers"
@@ -68,6 +68,7 @@ const AGENTS = [
   "operations",
   "product-lead",
   "architecture-reviewer",
+  "code-reviewer",
   "composer",
 ] as const;
 
@@ -122,6 +123,7 @@ const STAGES: Record<string, readonly string[]> = {
     "nfr-design",
     "infrastructure-design",
     "code-generation",
+    "code-review",
     "build-and-test",
     "ci-pipeline",
   ],
@@ -177,19 +179,19 @@ describe("t01 — shipped-tree file-structure invariant (mechanism: none)", () =
     expect(shipped).toEqual([...HOOKS].sort());
   });
 
-  test("ships each of the 14 agent personas [.sh L32-34]", () => {
+  test("ships each of the 15 agent personas [.sh L32-34]", () => {
     for (const a of AGENTS) {
       expect(existsSync(at("agents", `aidlc-${a}-agent.md`))).toBe(true);
     }
   });
 
-  // STRONGER than the .sh: the agents dir holds EXACTLY 14 aidlc-*-agent.md
+  // STRONGER than the .sh: the agents dir holds EXACTLY 15 aidlc-*-agent.md
   // files — pins the roster size, not only the named members.
-  test("ships EXACTLY 14 aidlc-*-agent.md files [.sh L32-34 — count strengthening]", () => {
+  test("ships EXACTLY 15 aidlc-*-agent.md files [.sh L32-34 — count strengthening]", () => {
     const shipped = readdirSync(at("agents")).filter(
       (f) => f.startsWith("aidlc-") && f.endsWith("-agent.md"),
     );
-    expect(shipped.length).toBe(14);
+    expect(shipped.length).toBe(15);
     const expected = AGENTS.map((a) => `aidlc-${a}-agent.md`).sort();
     expect(shipped.sort()).toEqual(expected);
   });
@@ -214,7 +216,7 @@ describe("t01 — shipped-tree file-structure invariant (mechanism: none)", () =
     }
   });
 
-  test("ships the 7 construction stages [.sh L53-55]", () => {
+  test("ships the 8 construction stages [.sh L53-55]", () => {
     for (const s of STAGES.construction) {
       expect(existsSync(at("aidlc-common", "stages", "construction", `${s}.md`))).toBe(
         true,
@@ -231,7 +233,7 @@ describe("t01 — shipped-tree file-structure invariant (mechanism: none)", () =
   // STRONGER: the 5 phase dirs together hold EXACTLY 32 .md stage files, and
   // each phase dir holds exactly its expected count. The .sh's per-phase loops
   // asserted membership; this also pins that no extra stage file ships.
-  test("ships EXACTLY 33 stage files across the 5 phases [.sh all stages — count strengthening]", () => {
+  test("ships EXACTLY 34 stage files across the 5 phases [.sh all stages — count strengthening]", () => {
     let total = 0;
     for (const [phase, stages] of Object.entries(STAGES)) {
       const dir = at("aidlc-common", "stages", phase);
@@ -241,7 +243,7 @@ describe("t01 — shipped-tree file-structure invariant (mechanism: none)", () =
       expect(shipped).toEqual([...stages].map((s) => `${s}.md`).sort());
       total += shipped.length;
     }
-    expect(total).toBe(33);
+    expect(total).toBe(34);
   });
 
   test("ships settings.json and settings.local.json.example [.sh L63-64]", () => {
@@ -276,7 +278,7 @@ describe("t01 — shipped-tree file-structure invariant (mechanism: none)", () =
   // producer to 72, then the plan-approval guard to 73. Re-drive the
   // data the loops drove and pin its length, so the migrated suite cannot
   // silently shrink the structural surface the .sh enforced.
-  test("asserts EXACTLY 78 shipped paths (prior 74 + 4 conditional protocol modules) [.sh L9]", () => {
+  test("asserts EXACTLY 80 shipped paths (prior 74 + 4 conditional protocol modules + the code reviewer and Code Review) [.sh L9]", () => {
     const paths: string[] = [
       at("skills", "aidlc", "SKILL.md"), // 1
       at("aidlc-common", "protocols", "stage-protocol.md"), // 2
@@ -298,8 +300,8 @@ describe("t01 — shipped-tree file-structure invariant (mechanism: none)", () =
       mem("project.md"),
       at("CLAUDE.md"),
     ];
-    expect(paths.length).toBe(78);
-    // Every one of the 78 must exist — the .sh's full TAP plan, re-proven as a
+    expect(paths.length).toBe(80);
+    // Every one of the 80 must exist — the .sh's full TAP plan, re-proven as a
     // single set so the count and the existence checks cannot drift apart.
     for (const p of paths) {
       expect(existsSync(p)).toBe(true);

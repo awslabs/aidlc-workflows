@@ -1349,7 +1349,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     const slugs = graph(project).map((s) => s.slug);
     expect(slugs).toContain("test-pro-integration");
     expect(slugs).toContain("test-pro-full-suite");
-    expect(graph(project).length).toBe(35); // 33 core + 2 test-pro
+    expect(graph(project).length).toBe(36); // 34 core + 2 test-pro
   });
 
   test("plugin stages carry their authored ars: prior into the graph and the ars subcommand screens them", () => {
@@ -1862,7 +1862,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   });
 
   test("adds.requires_stage set-unions an earlier stage and strips on disable", () => {
-    // nfr-requirements (3.2) is pinned before build-and-test (3.6), so the edge
+    // nfr-requirements (3.2) is pinned before build-and-test (3.7), so the edge
     // holds. code-generation is already a core edge: the union must not
     // duplicate it, and the sidecar records only what was actually added.
     const contrib = [
@@ -2163,7 +2163,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   test("adds.requires_stage compares full pinned numbers when a stage moved phase", () => {
     // The compiler keeps a pinned row's number when its stage moves phase
     // directory: feedback-optimization moved to inception still compiles as
-    // 4.7, after build-and-test (3.6). The guard must follow the number, not
+    // 4.7, after build-and-test (3.7). The guard must follow the number, not
     // the directory, so only that edge is refused and the plugin's valid edge
     // still lands instead of the whole compose rolling back.
     const scope = [
@@ -2192,7 +2192,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     });
     expect(drops).not.toContain("compile failed");
     expect(drops).toContain(
-      'adds.requires_stage "feedback-optimization" (4.7) is not lower-numbered than build-and-test (3.6)',
+      'adds.requires_stage "feedback-optimization" (4.7) is not lower-numbered than build-and-test (3.7)',
     );
     const node = stage(proj, "build-and-test");
     expect(node?.requires_stage).toContain("nfr-requirements");
