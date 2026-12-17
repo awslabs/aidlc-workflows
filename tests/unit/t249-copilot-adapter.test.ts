@@ -5,7 +5,8 @@
 //
 // WHAT. Each case pipes a fixture from tests/fixtures/copilot-hook-payloads/
 // (field-verbatim captures off Copilot CLI 1.0.74, plus a task launch off 1.0.74
-// and 1.0.96 and a question box off 1.0.103, sanitized for publication) into
+// and 1.0.96, a question box off 1.0.103 and a shell command's completion
+// notice off 1.0.128, sanitized for publication) into
 // the generated Copilot adapter inside a scratch project carrying an active
 // workflow state, then asserts the observable core-hook effect:
 //   continue-workflow → block fields at top level for CLI and under
@@ -70,6 +71,7 @@ import {
   auditBlockField,
   auditLockDir,
   engineDir,
+  humanRepliedSinceGate,
   humanTurnMarkerPath,
   humanTurnState,
   markSubagentInflight,
@@ -5117,6 +5119,162 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     expect(typedPrompt(dir, chat, note).code).toBe(0);
     expect(humanTurnCount(dir)).toBe(4);
     expect(auditRows(dir, "HOST_TURN")).toHaveLength(1);
+  });
+
+  // When a shell call the agent made runs past its wait, Copilot CLI hands it
+  // back still running and, once it ends, starts a turn with its own notice
+  // (1.0.128, captured live; the notices of one chat differ only in the
+  // command's description and its shell id).
+  const shellNotices = (dir: string, session: string): Record<string, unknown>[] =>
+    ([["Start AI-DLC workflow", 0], ["Propose express plan", 1], ["Confirm express plan", 2], ["Continue workflow", 4],
+      ["Continue current workflow", 5], ["Run fresh workflow next", 6]] as const)
+      .map(([description, shell]) => ({
+        ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session,
+        prompt: `<system_notification>\nShell command "${description}" (shellId: ${shell}) has completed successfully.\n</system_notification>`,
+      }));
+
+  test("35l: Copilot CLI's notice that a command it handed back has finished is not the person's turn", () => {
+    const dir = orchestrationProject();
+    const session = "ed5ea5b5-0000-4000-8000-000000000294";
+    runLifecycle(dir, session, "direct", ["next"], "notice-next");
+    const before = marker(dir);
+    const notices = [{ ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }, ...shellNotices(dir, session)];
+    for (const [index, notice] of notices.entries()) {
+      expect(runAdapter(dir, "record-human-turn", notice).code).toBe(0);
+      expect(auditRows(dir, "HOST_TURN")).toHaveLength(index + 1);
+    }
+    // The same notice with Windows line ends is Copilot's too.
+    const crlf = String(FIXTURES.userPromptSubmit_shellNotification.prompt).replace(/\n/g, "\r\n");
+    expect(typedPrompt(dir, session, crlf).code).toBe(0);
+    expect(auditRows(dir, "HOST_TURN")).toHaveLength(notices.length + 1);
+    expect(humanTurnCount(dir)).toBe(0);
+    expect(messageRecordTexts(dir)).toEqual([]);
+    expect(keptWords(dir)).toBe("");
+    // The Stop hook reads human_sequence as the person speaking: it stays, and
+    // so does the step the engine issued before the notices.
+    const after = marker(dir);
+    expect(after.revision).toBe(before.revision);
+    expect(after.human_sequence).toBe(before.human_sequence);
+    const host = auditRows(dir, "HOST_TURN")[0];
+    expect(auditBlockField(host.block, "Reason")).toBe("copilot system notification");
+    expect(auditBlockField(host.block, "Source")).toBe("template");
+    expect(auditBlockField(host.block, "Session")).toBe(session);
+  });
+
+  test("35m: a gate shown before Copilot CLI's notice still waits for the person's own reply", () => {
+    const dir = rulesProject();
+    const session = "ed5ea5b5-0000-4000-8000-000000000295";
+    const stage = "requirements-analysis";
+    appendInteractionEvent(dir, "STAGE_AWAITING_APPROVAL", stage);
+    for (const notice of shellNotices(dir, session)) expect(runAdapter(dir, "record-human-turn", notice).code).toBe(0);
+    expect(humanRepliedSinceGate(dir)).toBe(false);
+    expect(personsGateReply(dir, session, stage).words).toBeNull();
+
+    expect(typedPrompt(dir, session, "Approve").code).toBe(0);
+    expect(humanRepliedSinceGate(dir)).toBe(true);
+    expect(personsGateReply(dir, session, stage).words).toBe("Approve");
+  });
+
+  test("35q: an approval after only Copilot CLI's notice is refused until the person replies", () => {
+    const dir = rulesProject();
+    const session = "ed5ea5b5-0000-4000-8000-000000000298";
+    // A gate with no reviewer, so presence is the only check in play.
+    writeFileSync(
+      seededStateFile(dir),
+      readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-mid-ideation.md"), "utf-8"),
+    );
+    const stage = "feasibility";
+    const state = (args: string[]) => {
+      const r = spawnSync("bun", [join(dir, ".aidlc", "tools", "aidlc-state.ts"), ...args, "--project-dir", dir], {
+        cwd: dir,
+        encoding: "utf-8",
+        env: {
+          ...process.env,
+          AIDLC_SKIP_ARTIFACT_GUARD: "1",
+          AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+          AIDLC_SKIP_HUMAN_PRESENCE_GUARD: undefined,
+          AIDLC_UNATTENDED: undefined,
+          AIDLC_PROJECT_DIR: undefined,
+          CLAUDE_PROJECT_DIR: undefined,
+        } as NodeJS.ProcessEnv,
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+    };
+    const opened = state(["gate-start", stage]);
+    expect(opened.code, opened.out).toBe(0);
+    // A slow command's notice arrives after the gate, then the agent reports an
+    // approval nobody typed.
+    for (const notice of shellNotices(dir, session)) expect(runAdapter(dir, "record-human-turn", notice).code).toBe(0);
+    const refused = state(["approve", stage, "--user-input", "Approve"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain("no new human reply has been received");
+    expect(readAuditShardEvents(dir).some((entry) => entry.event === "GATE_APPROVED")).toBe(false);
+
+    // The person types their choice; the same approval now records.
+    typedPrompt(dir, session, "Approve");
+    const approved = state(["approve", stage, "--user-input", "Approve"]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(readAuditShardEvents(dir).filter((entry) => entry.event === "GATE_APPROVED")).toHaveLength(1);
+  });
+
+  test("35r: before any work exists Copilot CLI's notice is no message of the person's", () => {
+    const dir = scratchProject(false);
+    const session = "ed5ea5b5-0000-4000-8000-000000000299";
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    expect(messageRecordTexts(dir)).toEqual([]);
+    expect(typedPrompt(dir, session, "Build a small greeter").code).toBe(0);
+    expect(messageRecordTexts(dir)).toEqual(["Build a small greeter"]);
+  });
+
+  test("35s: after Copilot CLI's notice a run nobody attends carries on at the turn end; an attended one ends it", () => {
+    const notice = (dir: string, session: string) =>
+      runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session });
+    const unattended = scratchProject(true);
+    const lone = "ed5ea5b5-0000-4000-8000-00000000029a";
+    expect(notice(unattended, lone).code).toBe(0);
+    // The notice is no chat of the person's, so the loop's own rule decides.
+    blockedStop(unattended, lone);
+
+    const attended = scratchProject(true);
+    const present = "ed5ea5b5-0000-4000-8000-00000000029b";
+    expect(notice(attended, present).code).toBe(0);
+    const stop = runAdapter(attended, "continue-workflow", { ...FIXTURES.stop, cwd: attended, session_id: present }, { AIDLC_UNATTENDED: "0" });
+    expect(stop.code, stop.stderr).toBe(0);
+    expect(stop.stdout).toBe("");
+  });
+
+  test("35p: Copilot CLI's notice between a Stop block and its echo leaves the echo the host's", () => {
+    const dir = scratchProject(true);
+    const session = "ed5ea5b5-0000-4000-8000-00000000029c";
+    const note = blockedStop(dir, session);
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    expect(typedPrompt(dir, session, note).code).toBe(0);
+    expect(humanTurnCount(dir)).toBe(0);
+    expect(auditRows(dir, "HOST_TURN").map((row) => auditBlockField(row.block, "Source"))).toEqual(["template", "record"]);
+  });
+
+  test("35n: what the person types right after Copilot CLI's notice is theirs, whole", () => {
+    const dir = scratchProject(true);
+    const session = "ed5ea5b5-0000-4000-8000-000000000296";
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    const sequence = humanSequence(dir);
+    expect(typedPrompt(dir, session, "Looks good, carry on.").code).toBe(0);
+    expect(humanTurnCount(dir)).toBe(1);
+    expect(messageRecordTexts(dir)).toEqual(["Looks good, carry on."]);
+    expect(auditRows(dir, "HOST_TURN")).toHaveLength(1);
+    expect(humanSequence(dir)).not.toBe(sequence);
+  });
+
+  test("35o: a message that holds Copilot CLI's notice among the person's own words is theirs", () => {
+    const dir = scratchProject(true);
+    const session = "ed5ea5b5-0000-4000-8000-000000000297";
+    const notice = String(FIXTURES.userPromptSubmit_shellNotification.prompt);
+    const texts = [`What does this mean?\n${notice}`, `${notice}\nIs that the build finishing?`];
+    for (const text of texts) expect(typedPrompt(dir, session, text).code).toBe(0);
+    expect(humanTurnCount(dir)).toBe(2);
+    expect(messageRecordTexts(dir).sort()).toEqual([...texts].sort());
+    expect(auditRows(dir, "HOST_TURN")).toHaveLength(0);
   });
 
   // #1411: VS Code asks "Run command? Allow / Skip" before every shell call no

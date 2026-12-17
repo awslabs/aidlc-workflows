@@ -174,7 +174,10 @@ then use the ignored local `dist/copilot/` output.
   agent when a turn ends with work still pending (such as "The last AI-DLC step
   stopped on a problem: ...") is not your turn either: the Copilot CLI hands it
   back as a chat message, and AI-DLC recognizes it and does not record it as
-  yours.
+  yours. When a command the agent started takes a long time, the Copilot CLI
+  tells the agent in your chat once it has finished. That notice comes from the
+  Copilot CLI, not from you: AI-DLC does not count it as your message, so a
+  question or an approval still waits for your own reply.
 - **Typing `/aidlc` with your request keeps your words.** Copilot hands a
   skill you invoke by its slash name to AI-DLC as the skill's own text with
   your words filled in, not as the line you typed. AI-DLC rebuilds that line
