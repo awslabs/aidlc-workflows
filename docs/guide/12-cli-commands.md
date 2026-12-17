@@ -353,7 +353,7 @@ Parking is also how you do something in the project without AI-DLC for a while, 
 Two cases work differently:
 
 - If your team has locked Guard Policy to strict and you park at Code Generation, only a document of your own (Markdown or plain text) can change until the code plan is written; after that the files the plan names wait for the build, and any other file of yours can change. The lock holds until your team changes the file that holds it.
-- If you build a team's Unit in your own checkout of it, parking there does not free the code: at Code Generation, before that Unit's code plan is approved, AI-DLC still stops a change to the code as if the work were not parked.
+- If you build a team's Unit in your own checkout of it, parking there changes nothing at Code Generation: only a document of yours can change until that Unit's code plan is written, and then the files it names are stopped until it is approved.
 
 If you lead a team's work, a Unit that is merged while your work is parked is marked done on the team's plan only once you bring the work back. Meanwhile your teammates are already offered the Units that were waiting for it, as soon as their own copy of each repository shows the merge; if you turned on the lead's sign-off (`/aidlc unit lead-sign-off on`), those Units wait until you are back and have signed it off.
 
