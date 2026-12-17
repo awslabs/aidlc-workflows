@@ -4,7 +4,8 @@
 // code-generation checkpoint. Within one review command the freshness and
 // currency accounting each recomputed the whole-tree walk, per unit — so a
 // brownfield command re-walked the tree 3+ times. withWorkspaceSourceStateCache
-// shares one observation within each admission or routing calculation.
+// shares one observation within each command, the router's admission
+// preflight included (#4507).
 //
 // This suite pins the contract:
 //   1. inside a cache scope, repeated calls for the same (projectDir,intent,
@@ -103,13 +104,18 @@ describe("t-brownfield-source-walk-cache: share the source walk within each read
     const after = withWorkspaceSourceStateCache(() => workspaceSourceFingerprint(dir));
     expect(after).not.toBeNull();
     expect(after).not.toBe(before);
-    // Re-entrancy: a nested scope restores the outer scope's memo on exit.
+    // Re-entrancy: a nested scope joins the outer memo (#4507); a fresh one
+    // walks on its own and restores the outer scope's memo on exit.
     withWorkspaceSourceStateCache(() => {
       const outer = workspaceSourceState(dir);
       withWorkspaceSourceStateCache(() => {
-        // inner scope is a fresh memo
-        expect(workspaceSourceState(dir)).not.toBeNull();
+        expect(workspaceSourceState(dir)).toBe(outer);
       });
+      withWorkspaceSourceStateCache(() => {
+        const fresh = workspaceSourceState(dir);
+        expect(fresh).not.toBeNull();
+        expect(fresh).not.toBe(outer);
+      }, true);
       expect(workspaceSourceState(dir)).toBe(outer);
     });
   });
@@ -181,23 +187,21 @@ describe("t-brownfield-source-walk-cache: share the source walk within each read
     expect(workspaceSourceFingerprint(dir)).not.toBe(before);
   });
 
-  // Regression for the key-collision landmine: workspaceSourceState(dir) [intent
-  // undefined -> active-cursor intent] and workspaceSourceState(dir, "") [explicit
-  // empty -> legacy empty selection] resolve to DIFFERENT source sets in
-  // resolveWorkflowSelection, so they must occupy separate memo slots. An earlier
-  // key `${dir}\0${intent ?? ""}\0...` collapsed both to one slot, so the second
-  // call would falsely return the first's cached object. Assert they do NOT share
-  // a slot: the "" call must not be served the undefined call's memoized object.
-  test('6. intent=undefined and intent="" never share a cache slot (key faithfulness)', () => {
+  // workspaceSourceState(dir) [intent undefined -> the active cursor's intent]
+  // and workspaceSourceState(dir, "") [no intent] can resolve to different repo
+  // sets. The memo is keyed on the resolved repos and checkouts (#4507), so the
+  // two share a slot only when they read the same source: here, a project with
+  // no intent, both read the workspace alone. Repos that differ never share one
+  // (t-source-walk-once-per-command.test.ts covers an intent with repos).
+  test('6. intent=undefined and intent="" share a slot only when they resolve to the same source', () => {
     const dir = project();
     withWorkspaceSourceStateCache(() => {
-      const viaUndefined = workspaceSourceState(dir); // key tuple [dir, null, null]
-      const viaEmpty = workspaceSourceState(dir, ""); // key tuple [dir, "", null]
-      // Distinct keys -> the second call is a miss that computed its own object,
-      // never a false hit returning the undefined-call's object.
-      expect(viaUndefined).not.toBe(viaEmpty);
-      expect(workspaceSourceState(dir)).toBe(viaUndefined);
-      expect(workspaceSourceState(dir, "")).toBe(viaEmpty);
+      const viaUndefined = workspaceSourceState(dir);
+      const viaEmpty = workspaceSourceState(dir, "");
+      expect(viaUndefined).not.toBeNull();
+      expect(viaEmpty).toBe(viaUndefined);
+      const otherRepos = workspaceSourceState(dir, undefined, undefined, ["elsewhere"]);
+      expect(otherRepos).not.toBe(viaUndefined);
     });
   });
 
