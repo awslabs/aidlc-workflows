@@ -13,9 +13,10 @@
 // The same holds once the work has started, until Code Generation (Arden's
 // call on an agent that edited the code at the Requirements Analysis gate):
 // while the work is at a stage that writes only AI-DLC's own records, the guard
-// keeps each write with the work (keepWritesDuringWork), and the work's next
-// approval names the kept files that still differ (sayWritesDuringWork) with the
-// same way back.
+// keeps each write with the work (keepWritesDuringWork), except while the
+// person's own park stands, when what it writes for them is theirs and nothing
+// is kept; the work's next approval names the kept files that still differ
+// (sayWritesDuringWork) with the same way back.
 //
 // Whether a file changed is the source listing's own reading of it
 // (`stableFileSha256`), the one Code Generation's accounting compares. How it
