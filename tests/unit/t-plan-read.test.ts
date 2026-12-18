@@ -46,6 +46,7 @@ import {
   recordAt,
   run,
   sharePlan,
+  shellHook,
   STATE,
   teamWorkspace,
   tempDir,
@@ -1957,6 +1958,76 @@ describe("a build reads the plan at an address its builder says, after the repos
     expect(unread(plan, "checkout-api"), JSON.stringify(plan).slice(0, 900)).toHaveLength(1);
     expect(unread(plan, "checkout-api")[0]).toEndWith("so news from it may be behind. If the plan of fixture has moved from checkout-api, " +
       "tell me its new address and this build will read it there.");
+  });
+
+  // On Claude Code's interactive CLI a hook shows the person the line itself, under the call that looked, so an agent
+  // that asks in its box with no message before it cannot leave it out. Each call is followed by the shell hook, as the
+  // host runs it, unless the case says the hook did not run.
+  function lookMissesOnTheCli(session: string) {
+    const home = makePlanHome();
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    expect(run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", home.hosts["checkout-api"]], pay).status).toBe(0);
+    const cli = { ...chat(session), CLAUDE_CODE_ENTRYPOINT: "cli" };
+    // One `next` and every rules part after it: the steps, and what the shell hook after each call showed.
+    const calls = (hookRuns = true): { steps: Array<Record<string, unknown>>; shown: string[] } => {
+      const steps: Array<Record<string, unknown>> = [];
+      const shown: string[] = [];
+      let result = run(ORCH, ["next"], pay, cli);
+      for (let part = 0; part < 50; part++) {
+        expect(result.status, result.out).toBe(0);
+        const step = JSON.parse(result.stdout) as Record<string, unknown>;
+        steps.push(step);
+        const said = hookRuns ? shellHook(pay, cli, session) : "";
+        if (said !== "") shown.push(String((JSON.parse(said) as { systemMessage?: unknown }).systemMessage));
+        if (step.kind !== "load-steering" || typeof step.receipt !== "string") break;
+        result = run(ORCH, ["continue", step.receipt], pay, cli);
+      }
+      return { steps, shown };
+    };
+    // The person's next message, in a later second than the look that missed, as a person's comes.
+    const personWrites = (): void => {
+      const second = Math.floor(Date.now() / 1000);
+      while (Math.floor(Date.now() / 1000) === second) Bun.sleepSync(20);
+      expect(hook(pay, cli, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
+    };
+    const carried = (steps: Array<Record<string, unknown>>): string[] =>
+      steps.flatMap((step) => (step.change_notices ?? []) as string[]).filter(unread);
+    const unread = (line: string): boolean => line.startsWith("checkout-api could not be read just now (");
+    renameSync(home.hosts["checkout-api"], `${home.hosts["checkout-api"]}.away`);
+    const restore = (): void => renameSync(`${home.hosts["checkout-api"]}.away`, home.hosts["checkout-api"]);
+    return { pay, cli, calls, personWrites, carried, unread, restore };
+  }
+
+  test("on Claude Code's interactive CLI the line that the plan's repository could not be read rides no step: the shell hook after the call that looked shows it once, and again at the next look that misses", () => {
+    const { pay, cli, calls, personWrites, carried, unread, restore } = lookMissesOnTheCli("pay-cli");
+    try {
+      for (const look of ["the first look", "the look at the person's next message"]) {
+        const { steps, shown } = calls();
+        const kinds = steps.map((step) => step.kind).join(", ");
+        expect(carried(steps), `${look}: ${JSON.stringify(steps).slice(0, 900)}`).toEqual([]);
+        expect(shown.filter(unread), `${look} (${kinds}): ${JSON.stringify(shown)}`).toHaveLength(1);
+        expect(shown.find(unread)).toEndWith("so news from it may be behind. If the plan of fixture has moved from checkout-api, " +
+          "tell me its new address and this build will read it there.");
+        expect(shellHook(pay, cli, "pay-cli")).toBe("");
+        personWrites();
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test("on Claude Code's interactive CLI a line of a missed look that its call's hook did not show rides the next step once when the next look misses too, and no hook shows it as well", () => {
+    const { pay, cli, calls, personWrites, carried, unread, restore } = lookMissesOnTheCli("pay-cli-unshown");
+    try {
+      expect(carried(calls(false).steps)).toEqual([]);
+      personWrites();
+      const { steps, shown } = calls();
+      expect(carried(steps), JSON.stringify(steps).slice(0, 900)).toHaveLength(1);
+      expect(shown.filter(unread), JSON.stringify(shown)).toEqual([]);
+      expect(shellHook(pay, cli, "pay-cli-unshown")).toBe("");
+    } finally {
+      restore();
+    }
   });
 
   // An ordinary move to a mirror the old place is still copied into: the plan at the mirror, one commit on the old tip

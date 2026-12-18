@@ -30,10 +30,10 @@ import { createCodeGenerationProject, reply, reviewText, runNamed, stageDir, wri
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { broughtFilesChanged, broughtFilesLine, withWayBack } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
 import { driveCodeGeneration, teammateTakes } from "../harness/early-start.ts";
-import { cleanupTeamBuild } from "../harness/team-build.ts";
+import { cleanupTeamBuild, shellHook } from "../harness/team-build.ts";
 import {
-  artifactFilename, committedTextSha256, findStageBySlug, latestMainWorkflowStageRunFloorForProject, reviewArtifactFingerprint, sourceBaselineAuditFields,
-  workspaceBaselineStageSlugs,
+  addPendingPersonLines, artifactFilename, committedTextSha256, findStageBySlug, latestMainWorkflowStageRunFloorForProject, reviewArtifactFingerprint,
+  sourceBaselineAuditFields, workspaceBaselineStageSlugs,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -583,6 +583,24 @@ describe("t-gate-says-replaced-files at a Unit checkpoint", () => {
     );
     expect(String(following.narration ?? "")).not.toContain("you had before this work started");
     expect(told(next(p))).not.toContain("you had before this work started");
+  });
+
+  // On Claude Code's interactive CLI no step hands the agent a line kept for the person's reply, so the Unit's own
+  // question shows it: the shell hook after the call that asks it, right above its box.
+  test("on Claude Code's interactive CLI the shell hook after the Unit checkpoint's question shows a line kept for the reply, once", () => {
+    const p = checkpointProject();
+    recordCommand(p);
+    cover(p, "alpha");
+    expect((next(p) as { construction_checkpoint?: { unit: string } }).construction_checkpoint?.unit).toBe("alpha");
+    const kept = "The plan this build follows was closed by its lead. Your build is still here: carry it on, or tell me and I will hand it back.";
+    expect(addPendingPersonLines(p, CHAT_A, [kept], { forReply: true })).toBe(true);
+    const cli = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1", ...chat(CHAT_A, { CLAUDE_CODE_ENTRYPOINT: "cli" }) };
+    const verified = tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", "verify"], cli);
+    expect(verified.verified, JSON.stringify(verified)).toBe(true);
+    const asked = tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", "ask", "--session", CHAT_A], cli);
+    expect(JSON.stringify(asked)).not.toContain(kept);
+    expect(shellHook(p, cli, CHAT_A)).toBe(JSON.stringify({ systemMessage: kept }));
+    expect(shellHook(p, cli, CHAT_A)).toBe("");
   });
 });
 

@@ -140,8 +140,9 @@ import {
   waitingFrontRequests,
 } from "./aidlc-question-store.ts";
 import {
-  composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, personRepliedSince, personTurnStands, readMessage,
-  REQUEST_MAX_BYTES, requestMessages, requestMessageStep, standingPersonTurn, type StoredMessage, wholeMessageText,
+  composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, messageIsReply, personRepliedSince,
+  personTurnStands, readMessage, REQUEST_MAX_BYTES, requestMessages, requestMessageStep, skipReasonWithTheirWords, standingPersonTurn,
+  type StoredMessage, wholeMessageText,
 } from "./aidlc-message-store.ts";
 import {
   aidlcEntryWords,
@@ -613,7 +614,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD } from "./aidlc-record-core.ts";
+import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -1031,6 +1032,7 @@ import {
   codeGenerationStartNarration,
   codeGenerationStepOnRecord,
   notePlanApprovalOverrideOffered,
+  parkedByThePerson,
   parkedWhereItStands,
   promotableTestingPosture,
   setTestingPostureRoute,
@@ -2179,8 +2181,9 @@ export function personLinesForRelay(
 // Person lines kept from steps the agent passed through this turn are said,
 // in order and once, with the step it speaks from, in its change_notices and
 // under their note (`withAgentNotes` again); a line kept for the reply rides
-// each such step until the person writes (pendingPersonLines), except a marked
-// one where a hook shows it (the gate's box or the turn's end). One that would
+// each such step until the person writes (pendingPersonLines), except where a
+// hook shows it (the call that ends the turn in a question, the gate's box or
+// the turn's end). One that would
 // push the step over its size limit waits for the next one. They count as said
 // only once that step is written (the returned callback; for a prompt hook's
 // own `next`, once the hook writes it), so a step replaced by an error leaves
@@ -2917,6 +2920,13 @@ function legacyKiroPlanApprovalSession(projectDir: string): string | null {
 function writePrepared(prepared: PreparedEmission): void {
   writeFileSync(1, `${prepared.serialized}\n`, "utf-8");
   prepared.personLinesSaid?.();
+  // A question of the engine's own ends the turn: where a hook shows the lines
+  // kept for the reply, the shell hook after this call shows them, above its box.
+  const asked = prepared.transported as { kind?: unknown; agent_work?: unknown };
+  if (
+    asked.kind === "ask" && asked.agent_work !== true && engineProjectDir && engineSessionId &&
+    !isReadOnlyEngineProbe() && gateNoticesInBox(engineProjectDir)
+  ) showReplyLinesWithThisCall(engineProjectDir, engineSessionId);
   recordNoGitLineSaid(prepared.transported as { kind?: unknown; change_notices?: unknown });
   const narration = (prepared.transported as { narration?: unknown }).narration;
   for (const { key, line } of broughtFilesLines.splice(0)) {
@@ -11004,15 +11014,27 @@ function planEndsOwed(pd: string): AskDirective | null {
   return null;
 }
 
-// What the home said about this checkout's Unit build, each note said once with the step, and a look's miss each time.
+// What the home said about this checkout's Unit build, each note said once with the step, and a look's miss each time
+// (on Claude Code's interactive CLI, under the call that looked).
 function sayBuildNotes(pd: string, state: string | null): void {
   for (const note of state ? buildClaimNotes(pd, state, engineSessionId) : []) {
     if (typeof note === "string") sayWithStepOnce(pd, note);
     // Kept for the reply the person reads, where the chat can keep it; else with this step.
     else if (note.reply === true && keptForReply(pd, [note.line]).length === 0) continue;
-    else if (note.look === true) sayWithItsLook(note.line);
-    else sayWithStepOnce(pd, note.line, note.once);
+    else if (note.look === true && !lookShownByTheHook(pd, note.line)) sayWithItsLook(note.line);
+    else if (note.look !== true) sayWithStepOnce(pd, note.line, note.once);
   }
+}
+
+// Where a hook shows the marked lines, a look that missed is shown under the call
+// that looked (the shell hook) and rides no step, since the agent may end its turn
+// in a box with no message before it. The same words already waiting are that
+// line. False when it rides the step.
+function lookShownByTheHook(pd: string, line: string): boolean {
+  const session = engineSessionId;
+  if (!session || isReadOnlyEngineProbe() || !gateNoticesInBox(pd)) return false;
+  if (pendingPersonLines(pd, session).lines.includes(line)) return true;
+  return addPendingPersonLines(pd, session, [line], { tool: true });
 }
 
 // The plans a look reads: the lead's team work on disk here, each Unit build's
@@ -15482,6 +15504,22 @@ function turnIsLatestRow(pd: string, messageId: string): boolean {
   }
 }
 
+// The message the person named a stage change in, for the recompose the step
+// prints to name (planChangeDirective), so the record keeps their words with
+// the change and no shell reads them: this chat's latest typed line, kept
+// whole, with words the message proof takes (a line of flags is a command),
+// while nothing has run since they sent it. Null otherwise.
+function changeAskedIn(pd: string): string | null {
+  if (engineSessionId === undefined || isReadOnlyEngineProbe()) return null;
+  try {
+    const message = chatLatestMessage(pd, engineSessionId);
+    if (message === null || message.source !== "prompt" || message.cut === true) return null;
+    return messageIsReply(readAuditShardEvents(pd), message) && turnIsLatestRow(pd, message.id) ? message.id : null;
+  } catch {
+    return null;
+  }
+}
+
 // `--resume` with words beside it: the agent's own addition to the person's
 // `/aidlc <words>`, or their own `/aidlc --resume redo the scan`. The readings
 // of words below leave a resume out (a bare one carries the work on), so the
@@ -16794,7 +16832,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     const parkedAt = (getField(stateContent, "Parked At Stage") ?? "").trim();
     // The person came back after the park (a bare `/aidlc` in the same chat,
     // or their own words): the work carries on, as `--resume` does, and
-    // their words are read below. The Stop hook's probe still sees the park.
+    // their words are read below, but for a plain line over a pause they
+    // asked for (the step after these two). The Stop hook's probe still sees
+    // the park.
     const back = !isReadOnlyEngineProbe() && personSpokeSincePark(pd);
     // "part of that work, continue it", chosen on the routing question, is
     // that same carrying on (its words were read when the question was asked).
@@ -16811,6 +16851,28 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     }
     if (!back || flags.intent === undefined) {
       emit(workflowParkedDirective(pd, stateContent, parkedAt));
+      return;
+    }
+    // A plain line of theirs over a pause they asked for: whether it asks to
+    // pick the work back up, or answers a question the work has open, is the
+    // agent's to read, and that road is the resume, which lifts the park first
+    // and carries their words; anything else is outside the paused work, done
+    // as they asked, and the work stays paused. Their words are not read here,
+    // only whether the line starts with the entry word; nothing is asked, and
+    // no question is kept. An `/aidlc` line, and a request kept before
+    // (`--request`), are read against the work in Branch 9c, as before.
+    const line = readingMessage(pd);
+    if (
+      parkedByThePerson(stateContent) && flags.request === undefined && line !== null &&
+      typedEntryWords(personsWordsText(line.text)) === null
+    ) {
+      emit(turnEndingPrint(
+        "The person paused this work themselves, and it is still paused. Read their words. If they ask to pick the " +
+          "work back up, or answer a question this work has open, run " +
+          `\`${aidlcToolInvocation("orchestrate")} ${resumeAgain(flags, pd)}\` and follow what it returns: it lifts ` +
+          "the pause first and keeps every word of theirs. Otherwise what they ask for is outside the paused work: " +
+          "do it as they asked, say in one line what you did, then stop: run no `next` after it.",
+      ));
       return;
     }
   }
@@ -16937,6 +16999,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         stateContent,
         together: openGateApprovesTogether(pd, (getField(stateContent, "Current Stage") ?? "").trim()),
         switchedTo: flags.scope,
+        askedIn: flags.planChanges ? changeAskedIn(pd) : null,
       };
       emit(flags.planChanges ? planChangeDirective(flags.planChanges, command, switching, false, null, fill) : turnEndingPrint(
         `Run \`${command}\` to change scope${fill}, then print its output verbatim and stop.`,
@@ -17237,6 +17300,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       passedOver: planChanges
         ? planChanges.add.filter((slug) => addReachesPassedOver(stateContent, slug, recordDir(pd), planChanges.add))
         : [],
+      askedIn: planChanges ? changeAskedIn(pd) : null,
     };
     // Words typed with a differing scope may be new work or the reason for
     // the change: Branch 9c asks which, so they are never dropped.
@@ -19388,7 +19452,7 @@ function unitLedgerFor(
 // The line the human sees at a stage's approval for each unit that skipped it.
 function skippedUnitNotice(node: GraphStage, unit: string, reason: string): string {
   return `${node.name} was skipped for unit "${unit}"` +
-    (reason ? `: ${reason}` : ".");
+    (reason ? `: ${shownSkipReason(reason)}` : ".");
 }
 
 // A unit owes this stage nothing when its kind prunes every output or when it
@@ -24522,9 +24586,10 @@ function planChangeDirective(
   // `carriesOn`: the switch alone goes on with the work rather than ending the turn.
   // `skippedFirst`: the skips `before` itself carries out, the stages the switch
   // would have reopened finished work at (skipsBeforeReopen).
+  // `askedIn`: the id of the message the person named the change in (changeAskedIn).
   plan: {
     scope: string; stateContent: string; walk?: PlanChangeWalk | null; together?: string[]; passedOver?: string[];
-    switchedTo?: string; carriesOn?: boolean; skippedFirst?: string[];
+    switchedTo?: string; carriesOn?: boolean; skippedFirst?: string[]; askedIn?: string | null;
   } | null,
   // The code plan's question is open: it stays the open step, so what the
   // person says next is kept as their answer to it, and an answer this
@@ -24622,22 +24687,28 @@ function planChangeDirective(
   const planSkip = skip.filter((slug) =>
     slug !== started && slug !== firstStep && !skippedFirst.includes(slug) &&
     (unitStep === null || slug !== unitStep.stage || unitStep.others));
+  // The engine's reason for the person's own skip, and the message they named
+  // it in, whose words the skip's row keeps (askedIn, never on an undo).
+  const personsReason = (asked: string | null): string =>
+    ` --reason ${shellArg(PERSON_ASKED_SKIP_REASON)}${asked === null ? "" : ` --message ${shellArg(asked)}`}`;
+  const askedIn = plan?.askedIn ?? null;
   // The walk's first step for every Unit from here, when another Unit still owes it.
   const firstSkip = firstStep === null || !unitStep?.others ? null
-    : `${aidlcToolInvocation("orchestrate")} report --stage ${firstStep} --result skipped ` +
-      `--reason ${shellArg(PERSON_ASKED_SKIP_REASON)}`;
+    : `${aidlcToolInvocation("orchestrate")} report --stage ${firstStep} --result skipped` +
+      personsReason(askedIn);
   const flips = (skipped: string[], added: string[]): string => [
     ...(skipped.length > 0 ? [`--skip ${skipped.join(",")}`] : []),
     ...(added.length > 0 ? [`--add ${added.join(",")}`] : []),
   ].join(" ");
   // The person's own skip, in their change or in the undo of their add:
   // recompose carries it out over its check that later stages keep what they
-  // read, as a stage skipped where it stands is. The undo of their skip is a
-  // plain add, which recompose takes for a stage this work skipped.
-  const recomposed = (skipped: string[], added: string[]): string =>
-    `${aidlcDispatcherInvocation("recompose")} ${flips(skipped, added)}` +
-    (skipped.length > 0 ? ` --reason ${shellArg(PERSON_ASKED_SKIP_REASON)}` : "");
-  const replan = (skipped: string[]): string => recomposed(skipped, add);
+  // read, as a stage skipped where it stands is. The change names the message
+  // they asked in when there is one; the undo is printed before they ask for
+  // it, so it names none. The undo of their skip is a plain add, which
+  // recompose takes for a stage this work skipped.
+  const recomposed = (skipped: string[], added: string[], asked: string | null = null): string =>
+    `${aidlcDispatcherInvocation("recompose")} ${flips(skipped, added)}${skipped.length > 0 ? personsReason(asked) : ""}`;
+  const replan = (skipped: string[]): string => recomposed(skipped, add, askedIn);
   const undone = recomposed(add, planSkip);
   const skipName = (slug: string): string =>
     unitStep !== null && !unitStep.others && slug === unitStep.stage
@@ -24683,11 +24754,10 @@ function planChangeDirective(
     ...(putBack.length > 0 ? [`put ${named(putBack)} back on the plan`] : []),
   ].join(" and ");
   const startedSkip = started === null ? null
-    : `${aidlcToolInvocation("orchestrate")} report --stage ${started} --result skipped ` +
-      `--reason ${shellArg(PERSON_ASKED_SKIP_REASON)}`;
+    : `${aidlcToolInvocation("orchestrate")} report --stage ${started} --result skipped${personsReason(askedIn)}`;
   const unitSkip = unitStep === null ? null
-    : `${aidlcToolInvocation("orchestrate")} report --stage ${unitStep.stage} --unit ${unitStep.unit} --result skipped ` +
-      `--reason ${shellArg(PERSON_ASKED_SKIP_REASON)}`;
+    : `${aidlcToolInvocation("orchestrate")} report --stage ${unitStep.stage} --unit ${unitStep.unit} --result skipped` +
+      personsReason(askedIn);
   const forTheUnit = unitStep === null ? ""
     : `It can still be run for that Unit with \`${entrySkillInvocation()} --stage ${unitStep.stage} --unit ${unitStep.unit}\`.`;
   // How long the opposite flip holds: recompose takes it only while the work
@@ -25564,7 +25634,8 @@ const REPORT_FLAGS = [
 // choice the conductor read from the person's reply, while --reason carries
 // rejection feedback or an early completion reason. --park records that the
 // person also asked to stop for now. --message names the one message of theirs
-// the decision was read from, when it is not every reply since the last one.
+// the decision was read from, when it is not every reply since the last one,
+// or, for the person's own skip, the one they asked it in.
 // --skeleton-stance carries the walking-skeleton stance the conductor settled
 // (the person's word for this work, else the classify round-trip): it does NOT
 // commit a transition; it records the stance so the next `next` resolves the
@@ -27851,6 +27922,9 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       ));
       return;
     }
+    // The person's own skip keeps their words with it, from the message the
+    // step named (skipReasonWithTheirWords), proved once for every Unit it covers.
+    const recorded = personAsked ? skipReasonWithTheirWords(pd, reason, flags.message) : reason;
     // Under solo unit-major, the walk runs one (stage, unit) beat at a time
     // while Current Stage stays on the first block stage, and a stage's
     // condition is judged for that unit. So the skip names the live beat's
@@ -27867,7 +27941,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     if (beat && personAsked && !unit && slug === beat.stage.slug && slug === currentSlug) {
       const fromHere = [beat.unit, ...unitsOwingStage(pd, beat.stage, beat.context, stateContent).filter((u) => u !== beat.unit)];
       for (const each of fromHere) {
-        const res = spawnState(pd, ["skip", slug, "--reason", reason, "--unit", each]);
+        const res = spawnState(pd, ["skip", slug, "--reason", recorded, "--unit", each]);
         if (res.exitCode !== 0) {
           emit(stateRefusalDirective(
             `Could not skip "${slug}" for unit "${each}"`,
@@ -27907,7 +27981,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         "skip",
         slug,
         "--reason",
-        reason,
+        recorded,
         "--unit",
         beat.unit,
       ]);
@@ -28025,7 +28099,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       "skip",
       slug,
       "--reason",
-      reason,
+      recorded,
       "--route",
     ]);
     if (res.exitCode !== 0) {

@@ -333,7 +333,7 @@ import {
   testingContractCurrent,
 } from "./aidlc-testing-posture.ts";
 import { beforePerUnitBlock, frameworkMemorySeedDir, memoryDirFor } from "./aidlc-graph.ts";
-import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
+import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, shownSkipReason, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
 import { withWorkPinned } from "./aidlc-locks.ts";
 import { approvalCoversOpenFindings, approvalOpenFindings } from "./aidlc-review-brief.ts";
 import {
@@ -1859,9 +1859,11 @@ function typedRecordRead(
   }
 }
 
-// The way on when the plan's own repository did not answer: the new address the builder can give.
-function planMovedWayOn(label: string, repo: string): string {
-  return ` If the plan of ${label} has moved from ${repo}, tell me its new address and this build will read it there.`;
+// The way on when the plan's own repository could not be read: the new address the builder can give. None when its
+// read ran out of time in this command (quietReadRanOut): a read that ran out says nothing of a move.
+function planMovedWayOn(projectDir: string, label: string, plan: { repo: string; address: string }): string {
+  if (readRanOutThisCommand(projectDir, repoCopyKey(plan.address))) return "";
+  return ` If the plan of ${label} has moved from ${plan.repo}, tell me its new address and this build will read it there.`;
 }
 
 // Whether this workspace's copy of a Unit's record is one a newer AI-DLC
@@ -3836,7 +3838,7 @@ function skippedStepsLine(transaction: UnitMergeTransaction): Record<string, str
   if (skipped.length === 0) return {};
   const graph = loadStageGraphAll();
   const steps = skipped.map(({ stage, reason }) =>
-    `${graph.find((entry) => entry.slug === stage)?.name || stage} (${reason})`
+    `${graph.find((entry) => entry.slug === stage)?.name || stage} (${shownSkipReason(reason)})`
   );
   return {
     skipped_steps: `Unit "${transaction.unit}" skipped ${steps.join(" and ")}. Say so in the question, in one line.`,
@@ -15458,9 +15460,11 @@ function pushUnit(args: string[], projectDir?: string,
   // the result goes onto this build's own take, never onto anyone else's: read
   // against the record as its repository has it now, and the lead's word on it
   // as the plan has it now (an open-again since the take). When the plan's own
-  // repository did not answer either, its stop says the way on for a plan that moved.
+  // repository could not be read either, its stop says the way on for a plan that
+  // moved, unless that read ran out of time.
   const planRepo = planUnanswered ? (home.plan ?? planOfWork(pd, home.id8, home.location))?.plan_repo.name ?? repoNameOf(home.location) : null;
-  typedRecordRead(pd, place, recordWork(home), unit, undefined, planRepo === null ? "" : planMovedWayOn(homeLabelOf(state, build), planRepo));
+  typedRecordRead(pd, place, recordWork(home), unit, undefined,
+    planRepo === null ? "" : planMovedWayOn(pd, homeLabelOf(state, build), { repo: planRepo, address: build.homeLocation }));
   if (!home.solo && isGitAddress(home.location)) lookAt(pd, home.location, [planRecordRef(home.id8)]);
   let standing = takeStanding(pd, build);
   const recorded = standing.state === "pending" ? recordTakeHere(pd, build, home, standing, true) : null;
@@ -17900,8 +17904,9 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
 // and the stages that used it read as current, on every Guard Policy).
 // The home's answer to a proposal is kept heard by that proposal (`once`), so a
 // second answer to the same input is heard in a chat that heard the first. A
-// look that could not read the home says so with its own step (`look`), each
-// time it misses, whatever the chat heard before.
+// look that could not read the home says so with its own step (`look`), or on
+// Claude Code's interactive CLI under the call that looked, each time it misses,
+// whatever the chat heard before.
 export function buildClaimNotes(projectDir: string, stateContent: string, sessionId?: string):
   Array<string | { line: string; once?: string; reply?: true; look?: true }> {
   const build = unitBuildOf(stateContent);
@@ -17944,7 +17949,7 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       // The plan's own repository among them: the way on for a plan that moved, the new address the builder can give.
       const plan = refreshed.unreached.find((unread) => sameGitAddress(unread.address, build.homeLocation));
       lines.push({ line: `${joinNames(names)} could not be read just now (${refreshed.unreached[0].said}), so news from ` +
-        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(homeLabelOf(stateContent, build), plan.repo)), look: true });
+        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(projectDir, homeLabelOf(stateContent, build), plan)), look: true });
     }
     const over = planSharedOverLine(projectDir, stateContent);
     if (over !== null) lines.push(over);

@@ -241,7 +241,11 @@ reason is the one the engine's skip step names for a stage the person asked
 to skip, `the person asked to skip it`), equals `Current Stage`, and is
 Active or Revising, or AwaitingApproval when its plan row now says SKIP or
 the reason is that token (a gate the person's own decision made moot; under
-Unit-by-Unit Construction the Units' files for it stay as they are). Such a
+Unit-by-Unit Construction the Units' files for it stay as they are). With
+that token and `--message <id>` naming the message the person asked for the
+skip in, the `STAGE_SKIPPED` (or `UNIT_SKIPPED`) row's Reason is the token, a
+colon and their words; a message that does not prove leaves the reason as
+given and refuses nothing. Such a
 report naming a stage that is not `Current Stage`, while no Unit walk step is
 in hand (Construction stage by stage, for one), skips nothing and returns a
 `print` step: `next --skip <slug>` when the person asked

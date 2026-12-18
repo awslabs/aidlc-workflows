@@ -7,6 +7,7 @@ import {
   proveMessage,
   requestMessageLead,
   requestMessageStep,
+  skipReasonWithTheirWords,
   type StoredMessage,
 } from "./aidlc-message-store.ts";
 import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
@@ -852,8 +853,9 @@ let errorSelection: { intent?: string; space?: string } = {};
 // outside the workspace is kept for the reply (forReply), so every AI-DLC step
 // the agent speaks from in that turn carries it, a decision log included, and
 // the reply the turn ends on says it once, with no age limit; the agent may not
-// pass the command's own output on. With no chat it is printed after the add's
-// line.
+// pass the command's own output on. On Claude Code's interactive CLI a hook shows
+// it instead (showReplyLinesWithThisCall). With no chat it is printed after the
+// add's line.
 let stagingLeftChat: string | null = null;
 
 function stagingLeftToSay(projectDir: string): string[] {
@@ -15291,11 +15293,14 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
   // write, so one approval never leaves the plan half-applied.
   const settingKeys = new Set<ConfigKey>(["sensors", "learnings", "summary-confirmation", "collaborators", "review"]);
   const settings: IntentSettingsRequest = {};
-  // Why the plan changed, when the engine knows (a jump to a skipped stage).
+  // Why the plan changed, when the engine knows (a jump to a skipped stage, or
+  // the engine's own reason for a skip the person named).
   let reason: string | undefined;
   // The message of theirs that approved the settings, as the agent names it
-  // (--message): proved before the settings are recorded as theirs. Words from
-  // the form before it (--person-words, --person-words-file) are the agent's.
+  // (--message): proved before the settings are recorded as theirs. With no
+  // setting it is the message the person named their skip in, whose words the
+  // row keeps. Words from the form before it (--person-words,
+  // --person-words-file) are the agent's.
   const named: Record<string, string> = {};
   const allowed = new Set<string>([
     "skip", "add", "reason", "message", "person-words", "person-words-file", "intent", "space", "project-dir",
@@ -15332,7 +15337,12 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       settings[name as ConfigKey] = { value, source: "you" };
     }
   }
-  const asked = setterMessage(projectDir, named, false, { request: Object.keys(settings).length === 0 });
+  // With a setting, the message named proves the setting is theirs
+  // (setterMessage); with none, it only adds their words to the engine's reason
+  // for their skip (skipReasonWithTheirWords), which never refuses.
+  const noSettings = Object.keys(settings).length === 0;
+  const asked: ReturnType<typeof setterMessage> = noSettings ? {} : setterMessage(projectDir, named, false);
+  const recorded = reason !== undefined && noSettings ? skipReasonWithTheirWords(projectDir, reason, named.message) : reason;
   const skipList = [...flips.skip];
   const addList = [...flips.add];
   if (skipList.length === 0 && addList.length === 0) {
@@ -15563,7 +15573,7 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
           "Stages skipped": skipList.length > 0 ? skipList.join(", ") : "none",
           "Stages added": addList.length > 0 ? addList.join(", ") : "none",
           "Stages in Scope": String(executeStages.length),
-          ...(reason ? { Reason: reason } : {}),
+          ...(recorded ? { Reason: recorded } : {}),
           ...(isPersonAskedSkipReason(reason) || approvedAtCompose ? personGitNameField(projectDir) : {}),
         },
       },

@@ -526,6 +526,21 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
     expect(stopped(proj)).toBe("");
   });
 
+  // Seen on Claude Code: a line kept for the reply that its writer did not mark rode the steps to the agent, which
+  // asked in its box with no message before it. Every line kept for the reply is the box's or the stop's to show.
+  test("one its writer did not mark goes after the gate's own lines too, and the answer takes it", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    expect(addPendingPersonLines(proj, SESSION, [LANDED], { forReply: true })).toBe(true);
+    const step = await report(proj, "awaiting-approval", CLI);
+    expect(heard(step)).not.toContain("Landed Unit beta");
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).toBe([QUESTION, producedOf(step), ...lines, LANDED].join("\n\n"));
+    answered(proj, shown, "Request Changes");
+    expect(waits(proj)).toBe(false);
+    expect(stopped(proj)).toBe("");
+  });
+
   test("after what the stage produced alone when the gate has none of its own lines left to say, and the answer takes it", async () => {
     const proj = await atGate();
     const produced = producedOf(await report(proj, "awaiting-approval", CLI));

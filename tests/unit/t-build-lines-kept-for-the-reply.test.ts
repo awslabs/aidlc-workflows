@@ -5,7 +5,9 @@
 // reads it now, and that the plan closed, by whom and when. Each is kept for
 // the reply the person reads: it rides every step the agent speaks from in that
 // turn, the question step that ends it included, and is gone once the person
-// writes. It is one line, said once, never a second time at a later step.
+// writes. It is one line, said once, never a second time at a later step. On Claude Code's interactive CLI, where a
+// hook shows the person a line itself, no step hands it to the agent: the shell hook shows it under the call of the
+// question that ends the turn, so an agent that asks in its box with no message before it cannot leave it out.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -17,9 +19,11 @@ import {
   hook,
   HOME_RECORD,
   next,
+  ORCH,
   personsChat,
   refundsTaken,
   run,
+  shellHook,
   UNIT,
   UTILITY,
 } from "../harness/team-build.ts";
@@ -78,5 +82,33 @@ describe("a line of the lead's plan to a team building its Unit, at a step that 
     expect(notices(question.json)).toContain(line);
     expect(kept(alice, session).some((entry) => entry.line === line)).toBe(false);
     expect(notices(after)).not.toContain(line);
+  });
+});
+
+describe("on Claude Code's interactive CLI, where a hook shows the person a line itself", () => {
+  test("the plan closed: the step hands the agent nothing of it, the shell hook after the call of the engine's own question shows it once, and nothing later carries it", () => {
+    const { home, alice, record } = refundsTaken();
+    expect(run(UTILITY, ["intent", "archive", HOME_RECORD], home.dir).status).toBe(0);
+    const session = "alice-cli";
+    const chat = { ...personsChat(session), CLAUDE_CODE_ENTRYPOINT: "cli" };
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
+    // The build's first step is a question of the engine's own: the turn ends on it.
+    const first = run(ORCH, ["next"], alice, chat);
+    expect(first.status, first.out).toBe(0);
+    expect(first.json?.kind, first.out.slice(0, 800)).toBe("ask");
+    expect(notices(first.json).filter((entry) => entry.includes(" was closed by "))).toEqual([]);
+    const shown = shellHook(alice, chat, session);
+    const line = String((JSON.parse(shown || "{}") as { systemMessage?: unknown }).systemMessage ?? "");
+    expect(line, shown).toStartWith("The plan of fixture in checkout-api was closed by lead, ");
+    expect(line).toEndWith("still here: carry it on, or tell me and I will hand it back.");
+    expect(kept(alice, session).some((entry) => entry.line === line)).toBe(false);
+    expect(shellHook(alice, chat, session)).toBe("");
+    const stage = /- \*\*Current Stage\*\*: (\S+)/.exec(readFileSync(join(record, "aidlc-state.md"), "utf-8"))?.[1] ?? "";
+    const question = run(LOG, ["decision", "--stage", stage, "--decision", "Q1", "--option", "A. one", "--option", "B. two"], alice, chat);
+    expect(question.status, question.out).toBe(0);
+    expect(notices(question.json)).not.toContain(line);
+    expect(shellHook(alice, chat, session)).toBe("");
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "A" }).status).toBe(0);
+    expect(notices(next(alice, chat))).not.toContain(line);
   });
 });

@@ -1167,7 +1167,7 @@ export function gateBoxAsked(projectDir: string, toolInput: unknown, session: un
 // reader matches (the code plan question, an engine ask, a logged decision):
 // the line of what the stage produced (`produced`, read for a box that asks the
 // gate, gateBoxAsked) unless the agent's question holds it, then, on the
-// interactive CLI, the chat's kept lines and a marked line kept for the reply
+// interactive CLI, the chat's kept lines and the lines kept for the reply
 // (markedLinesMessage), which the answer takes.
 function gateNoticeLines(
   projectDir: string,
@@ -1273,8 +1273,9 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
 // line to the person: taken off the chat's waiting lines first, so they are
 // shown once and no step hands them out. The shell hook shows the ordinary ones
 // (a move forward's) under the call that made them; one kept for the reply (a
-// landing settled by hand) waits for the gate's box or for the Stop hook on a
-// stop that ends the turn (`reply`), as the person may be away until then.
+// landing settled by hand, a plan closed) waits for the call that ends the turn
+// in a question (showReplyLinesWithThisCall), the gate's box, or the Stop hook on
+// a stop that ends the turn (`reply`), as the person may be away until then.
 // Finished work still owes its lines, so only a chat that has not joined this
 // work stands aside. Null when there are none or they could not be taken; they
 // wait for the next call.
