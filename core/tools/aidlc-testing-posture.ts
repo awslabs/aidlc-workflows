@@ -192,6 +192,7 @@ import {
   resolveProjectFlag,
   readWorkspaceSourceSnapshot,
   recordedSourceListingUnderCurrentBoundary,
+  removeField,
 } from "./aidlc-lib.ts";
 import { swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
@@ -4094,6 +4095,11 @@ export function parkedWhereItStands(stateContent: string): boolean {
 // Parked By only for theirs (parkWorkflow) and removes it from any other.
 export function parkedByThePerson(stateContent: string): boolean {
   return parkedWhereItStands(stateContent) && (getField(stateContent, "Parked By") ?? "").trim() === "person";
+}
+
+// The park's fields taken away, as the unpark takes them away, and nothing else.
+export function parkLifted(stateContent: string): string {
+  return ["Parked", "Parked At Stage", "Parked By"].reduce((content, field) => removeField(content, field), stateContent);
 }
 
 /** Code Generation is the current stage and its gate is open, waiting for the person's answer. */
