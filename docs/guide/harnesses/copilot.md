@@ -186,12 +186,13 @@ then use the ignored local `dist/copilot/` output.
   it, so your request is on the record and reaches the work even when the
   agent's first command carries none of it. Anything that is not exactly that
   file is recorded as Copilot delivered it.
-- **AI-DLC's agents get the stage rules, and the builder waits for your plan
-  approval.** Whether the agent starts one of AI-DLC's agents with VS Code's
-  `runSubagent` tool or the CLI's `task` tool, AI-DLC hands it the current
-  stage's rules, and during Code Generation it does not start the developer
-  agent until you have approved the plan. The agent gets the same "approve the
-  plan first" refusal on both surfaces.
+- **AI-DLC's agents get the stage rules, and while plan approval is on the
+  builder waits for your plan approval.** Whether the agent starts one of
+  AI-DLC's agents with VS Code's `runSubagent` tool or the CLI's `task` tool,
+  AI-DLC hands it the current stage's rules, and during Code Generation, while
+  [plan approval](../13-customization.md#plan-approval) is on, it does not start
+  the developer agent until you have approved the plan. The agent gets the same
+  "approve the plan first" refusal on both surfaces.
 - **AI-DLC says when its hooks have not run.** Both surfaces skip repo hooks
   without a word in the chat (see Folder trust above), so AI-DLC watches for
   it. When no hook has run for your first message, or once a stage has

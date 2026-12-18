@@ -28,7 +28,7 @@ This agent takes part in these stages only when collaborators are on (the `colla
 
 ## What to Expect
 
-During Code Generation, the aidlc-developer-agent runs as a subagent — you will not interact with it directly. You see a progress indicator and then the results when it completes. The orchestrator first presents a code generation plan for your approval, then the subagent implements each step.
+During Code Generation, the aidlc-developer-agent runs as a subagent — you will not interact with it directly. You see a progress indicator and then the results when it completes. The orchestrator first writes a code generation plan and, while [plan approval](../13-customization.md#plan-approval) is on, asks you to approve it; then the subagent implements each step.
 
 Application code is written directly to the workspace root (not into the intent's record dir). The `code-summary.md` artifact in the intent's record dir documents what was created or modified.
 

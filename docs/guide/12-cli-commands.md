@@ -3550,7 +3550,7 @@ the committed approved baseline for recreation. The replacement can keep the
 same approval while other batch members continue or have already landed.
 Missing directories and unrelated old discard records do not authorize this
 recovery.
-Per-Unit approval remains mandatory however the question is presented.
+While [plan approval](13-customization.md#plan-approval) is on, each Unit's plan gets its own approval record, however the question is presented.
 See [Construction Execution](../reference/03-orchestrator.md#construction-execution).
 
 ### `aidlc engine worktree restore` — recover files from a set-aside attempt<a id="aidlc-engine-worktree-restore-recover-files-from-a-set-aside-attempt"></a>
