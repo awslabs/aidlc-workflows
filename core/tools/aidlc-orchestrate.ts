@@ -141,8 +141,8 @@ import {
 } from "./aidlc-question-store.ts";
 import {
   composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, messageIsReply, personRepliedSince,
-  personTurnStands, readMessage, REQUEST_MAX_BYTES, requestMessages, requestMessageStep, standingPersonTurn, type StoredMessage,
-  wholeMessageText,
+  personTurnStands, readMessage, REQUEST_MAX_BYTES, requestMessages, requestMessageStep, skipReasonWithTheirWords, standingPersonTurn,
+  type StoredMessage, wholeMessageText,
 } from "./aidlc-message-store.ts";
 import {
   aidlcEntryWords,
@@ -614,7 +614,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
+import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -19452,7 +19452,7 @@ function unitLedgerFor(
 // The line the human sees at a stage's approval for each unit that skipped it.
 function skippedUnitNotice(node: GraphStage, unit: string, reason: string): string {
   return `${node.name} was skipped for unit "${unit}"` +
-    (reason ? `: ${reason}` : ".");
+    (reason ? `: ${shownSkipReason(reason)}` : ".");
 }
 
 // A unit owes this stage nothing when its kind prunes every output or when it
@@ -24687,10 +24687,15 @@ function planChangeDirective(
   const planSkip = skip.filter((slug) =>
     slug !== started && slug !== firstStep && !skippedFirst.includes(slug) &&
     (unitStep === null || slug !== unitStep.stage || unitStep.others));
+  // The engine's reason for the person's own skip, and the message they named
+  // it in, whose words the skip's row keeps (askedIn, never on an undo).
+  const personsReason = (asked: string | null): string =>
+    ` --reason ${shellArg(PERSON_ASKED_SKIP_REASON)}${asked === null ? "" : ` --message ${shellArg(asked)}`}`;
+  const askedIn = plan?.askedIn ?? null;
   // The walk's first step for every Unit from here, when another Unit still owes it.
   const firstSkip = firstStep === null || !unitStep?.others ? null
-    : `${aidlcToolInvocation("orchestrate")} report --stage ${firstStep} --result skipped ` +
-      `--reason ${shellArg(PERSON_ASKED_SKIP_REASON)}`;
+    : `${aidlcToolInvocation("orchestrate")} report --stage ${firstStep} --result skipped` +
+      personsReason(askedIn);
   const flips = (skipped: string[], added: string[]): string => [
     ...(skipped.length > 0 ? [`--skip ${skipped.join(",")}`] : []),
     ...(added.length > 0 ? [`--add ${added.join(",")}`] : []),
@@ -24698,14 +24703,12 @@ function planChangeDirective(
   // The person's own skip, in their change or in the undo of their add:
   // recompose carries it out over its check that later stages keep what they
   // read, as a stage skipped where it stands is. The change names the message
-  // they asked in, whose words recompose keeps on its row; the undo is printed
-  // before they ask for it, so it names none. The undo of their skip is a
-  // plain add, which recompose takes for a stage this work skipped.
-  const recomposed = (skipped: string[], added: string[], askedIn: string | null = null): string =>
-    `${aidlcDispatcherInvocation("recompose")} ${flips(skipped, added)}` +
-    (skipped.length > 0 ? ` --reason ${shellArg(PERSON_ASKED_SKIP_REASON)}` : "") +
-    (skipped.length > 0 && askedIn !== null ? ` --message ${shellArg(askedIn)}` : "");
-  const replan = (skipped: string[]): string => recomposed(skipped, add, plan?.askedIn ?? null);
+  // they asked in when there is one; the undo is printed before they ask for
+  // it, so it names none. The undo of their skip is a plain add, which
+  // recompose takes for a stage this work skipped.
+  const recomposed = (skipped: string[], added: string[], asked: string | null = null): string =>
+    `${aidlcDispatcherInvocation("recompose")} ${flips(skipped, added)}${skipped.length > 0 ? personsReason(asked) : ""}`;
+  const replan = (skipped: string[]): string => recomposed(skipped, add, askedIn);
   const undone = recomposed(add, planSkip);
   const skipName = (slug: string): string =>
     unitStep !== null && !unitStep.others && slug === unitStep.stage
@@ -24751,11 +24754,10 @@ function planChangeDirective(
     ...(putBack.length > 0 ? [`put ${named(putBack)} back on the plan`] : []),
   ].join(" and ");
   const startedSkip = started === null ? null
-    : `${aidlcToolInvocation("orchestrate")} report --stage ${started} --result skipped ` +
-      `--reason ${shellArg(PERSON_ASKED_SKIP_REASON)}`;
+    : `${aidlcToolInvocation("orchestrate")} report --stage ${started} --result skipped${personsReason(askedIn)}`;
   const unitSkip = unitStep === null ? null
-    : `${aidlcToolInvocation("orchestrate")} report --stage ${unitStep.stage} --unit ${unitStep.unit} --result skipped ` +
-      `--reason ${shellArg(PERSON_ASKED_SKIP_REASON)}`;
+    : `${aidlcToolInvocation("orchestrate")} report --stage ${unitStep.stage} --unit ${unitStep.unit} --result skipped` +
+      personsReason(askedIn);
   const forTheUnit = unitStep === null ? ""
     : `It can still be run for that Unit with \`${entrySkillInvocation()} --stage ${unitStep.stage} --unit ${unitStep.unit}\`.`;
   // How long the opposite flip holds: recompose takes it only while the work
@@ -25632,7 +25634,8 @@ const REPORT_FLAGS = [
 // choice the conductor read from the person's reply, while --reason carries
 // rejection feedback or an early completion reason. --park records that the
 // person also asked to stop for now. --message names the one message of theirs
-// the decision was read from, when it is not every reply since the last one.
+// the decision was read from, when it is not every reply since the last one,
+// or, for the person's own skip, the one they asked it in.
 // --skeleton-stance carries the walking-skeleton stance the conductor settled
 // (the person's word for this work, else the classify round-trip): it does NOT
 // commit a transition; it records the stance so the next `next` resolves the
@@ -27919,6 +27922,9 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       ));
       return;
     }
+    // The person's own skip keeps their words with it, from the message the
+    // step named (skipReasonWithTheirWords), proved once for every Unit it covers.
+    const recorded = personAsked ? skipReasonWithTheirWords(pd, reason, flags.message) : reason;
     // Under solo unit-major, the walk runs one (stage, unit) beat at a time
     // while Current Stage stays on the first block stage, and a stage's
     // condition is judged for that unit. So the skip names the live beat's
@@ -27935,7 +27941,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     if (beat && personAsked && !unit && slug === beat.stage.slug && slug === currentSlug) {
       const fromHere = [beat.unit, ...unitsOwingStage(pd, beat.stage, beat.context, stateContent).filter((u) => u !== beat.unit)];
       for (const each of fromHere) {
-        const res = spawnState(pd, ["skip", slug, "--reason", reason, "--unit", each]);
+        const res = spawnState(pd, ["skip", slug, "--reason", recorded, "--unit", each]);
         if (res.exitCode !== 0) {
           emit(stateRefusalDirective(
             `Could not skip "${slug}" for unit "${each}"`,
@@ -27975,7 +27981,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         "skip",
         slug,
         "--reason",
-        reason,
+        recorded,
         "--unit",
         beat.unit,
       ]);
@@ -28093,7 +28099,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       "skip",
       slug,
       "--reason",
-      reason,
+      recorded,
       "--route",
     ]);
     if (res.exitCode !== 0) {
