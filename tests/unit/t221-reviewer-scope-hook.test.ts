@@ -35,6 +35,7 @@ import {
   blockReason,
   evaluateReviewerScope,
   parseDispatchRecord,
+  searchFromUnitFolder,
   startsBelow,
   type ScopeContext,
   type ReviewerDispatch,
@@ -724,6 +725,7 @@ function scratchProject(): string {
     "aidlc-runtime-budget.ts",
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
+    "aidlc-review-reads.ts",
     "aidlc-command.ts",
     // aidlc-lib.ts reads a plugin command leading a line with this.
     "aidlc-plugin-commands.ts",
@@ -1717,5 +1719,106 @@ describe("t221 (c) harness registration and protocol prose", () => {
     expect(body).toContain("stage-protocol-reviewer.md");
     expect(body).not.toContain(".aidlc-engine/reviewer-dispatch.json");
     expect(body).not.toContain("reviewer-scope PreToolUse hook enforces");
+  });
+});
+
+describe("t221 (a) a search that names no folder starts in this unit's folder", () => {
+  const unitFolder = toPosix(join(RECORD_ROOT, "construction", "U03-scoring"));
+
+  test("a Grep or a relative Glob with no folder, or an empty one, gets this unit's folder", () => {
+    for (const [tool, input] of [
+      ["Grep", { pattern: "zulip", glob: "*.md" }],
+      ["Grep", { pattern: "zulip", path: "" }],
+      ["Glob", { pattern: "**/*.md" }],
+    ] as const) {
+      expect(evaluateReviewerScope(tool, input, DISPATCH, SCOPE_CONTEXT)).toMatchObject({ block: true, defaulted: true });
+      expect(searchFromUnitFolder(tool, input, DISPATCH, SCOPE_CONTEXT)).toEqual({ ...input, path: unitFolder });
+    }
+  });
+
+  test("a Glob whose pattern is absolute or climbs into another unit keeps its refusal", () => {
+    for (const pattern of [`${toPosix(REPO_ROOT)}/**/*.ts`, "../*/design.md", "../../construction/**"]) {
+      expect(searchFromUnitFolder("Glob", { pattern }, DISPATCH, SCOPE_CONTEXT)).toBeNull();
+    }
+  });
+
+  test("only Grep and Glob are started elsewhere", () => {
+    for (const tool of ["LS", "Read", "Bash"]) {
+      expect(searchFromUnitFolder(tool, { pattern: "x" }, DISPATCH, SCOPE_CONTEXT)).toBeNull();
+    }
+  });
+});
+
+describe("t221 (b) the shipped hook starts a search with no folder in this unit's folder, on Claude Code", () => {
+  const grep = (proj: string, toolInput: Record<string, unknown>, env: Record<string, string> = {}) =>
+    runHook(proj, {
+      hook_event_name: "PreToolUse",
+      tool_name: "Grep",
+      tool_input: toolInput,
+      cwd: proj,
+      agent_type: "aidlc-architecture-reviewer-agent",
+    }, env);
+
+  test("a Grep with no folder is let through, started in this unit's folder", () => {
+    const proj = scratchProject();
+    seedRecord(proj);
+    const r = grep(proj, { pattern: "zulip" });
+    expect(r.code, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout) as { hookSpecificOutput: { hookEventName: string; updatedInput: Record<string, unknown> } };
+    expect(out.hookSpecificOutput.hookEventName).toBe("PreToolUse");
+    expect(out.hookSpecificOutput.updatedInput.pattern).toBe("zulip");
+    expect(String(out.hookSpecificOutput.updatedInput.path)).toEndWith("/aidlc/spaces/default/intents/construction/U03-scoring");
+  });
+
+  test("a typed '.', another unit's folder, and every other host keep the refusal", () => {
+    const proj = scratchProject();
+    seedRecord(proj);
+    const sibling = join(proj, "aidlc", "spaces", "default", "intents", "construction", "U01-infra");
+    for (const [input, env] of [
+      [{ pattern: "zulip", path: "." }, {}],
+      [{ pattern: "zulip", path: sibling }, {}],
+      [{ pattern: "zulip" }, { AIDLC_HARNESS_NAME: "copilot" }],
+      [{ pattern: "zulip" }, { AIDLC_HARNESS_NAME: "kiro" }],
+    ] as const) {
+      const r = grep(proj, input, env);
+      expect(r.code, JSON.stringify(input)).toBe(2);
+      expect(r.stdout).toBe("");
+    }
+  });
+});
+
+describe("t221 (b) the shipped hook keeps what the dispatched reviewer read", () => {
+  const ledger = (proj: string) => join(dirname(recordPath(proj)), "reviewer-reads.jsonl");
+  const lines = (proj: string) =>
+    readFileSync(ledger(proj), "utf-8").trim().split("\n").map((line) => JSON.parse(line) as { unit: string; spans: Array<{ from: number; to: number }> });
+  const call = (proj: string, tool: string, toolInput: Record<string, unknown>, agent?: string, env: Record<string, string> = {}) =>
+    runHook(proj, {
+      hook_event_name: "PreToolUse",
+      tool_name: tool,
+      tool_input: toolInput,
+      cwd: proj,
+      ...(agent ? { agent_type: agent } : {}),
+    }, env);
+  const REVIEWER = "aidlc-architecture-reviewer-agent";
+
+  test("each Read keeps its window; a refused read and another agent's call keep only the watch", () => {
+    const proj = scratchProject();
+    seedRecord(proj);
+    const own = join(proj, "aidlc", "spaces", "default", "intents", "construction", "U03-scoring", "design.md");
+    mkdirSync(dirname(own), { recursive: true });
+    writeFileSync(own, "# Design\n");
+    expect(call(proj, "Bash", { command: "ls" }).code).toBe(0);
+    expect(call(proj, "Read", { file_path: own }, REVIEWER).code).toBe(0);
+    expect(call(proj, "Read", { file_path: own, offset: 40, limit: 10 }, REVIEWER).code).toBe(0);
+    expect(call(proj, "Read", { file_path: join(dirname(own), "..", "U01-infra", "x.md") }, REVIEWER).code).toBe(2);
+    expect(lines(proj).map((line) => line.spans.map(({ from, to }) => [from, to]))).toEqual([[], [[1, 2000]], [[40, 49]]]);
+    expect(new Set(lines(proj).map((line) => line.unit))).toEqual(new Set(["U03-scoring"]));
+  });
+
+  test("on another host nothing is kept", () => {
+    const proj = scratchProject();
+    seedRecord(proj);
+    expect(call(proj, "Read", { file_path: join(proj, "README.md") }, REVIEWER, { AIDLC_HARNESS_NAME: "copilot" }).code).toBe(0);
+    expect(existsSync(ledger(proj))).toBe(false);
   });
 });
