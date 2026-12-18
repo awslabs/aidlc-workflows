@@ -27,6 +27,7 @@ import {
   codeGenerated,
   codeHost,
   DEPENDENCIES,
+  ENV,
   fetchRecords,
   git,
   GIT_ENV,
@@ -205,7 +206,50 @@ describe("the record's repository cannot be read at the push", () => {
     expect(pushed.out).toContain("). Nothing was switched or pushed; say when to try again.");
     expect(pushed.out).not.toContain("has moved from");
   });
+
+  test("the plan's repository only did not answer in time: the push says only to try again, and asks for no new address", () => {
+    const { home, web, took } = takeCheckoutUi();
+    expect(took.status, took.out).toBe(0);
+    checkoutUiGenerated(web);
+    // The lead's project closes the plan, so the push's look at the plan has something to fetch and runs out of time;
+    // the plan stays where it was. Nothing remembered, so that look waits its first five seconds.
+    const archived = run(UTILITY, ["intent", "archive", HOME_RECORD], home.dir);
+    expect(archived.status, archived.out).toBe(0);
+    const sessions = join(web, "aidlc", ".aidlc-engine", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, "read-times.json"), `${JSON.stringify({ format: 1, repos: {} })}\n`);
+    const host = home.hosts["checkout-web"];
+    renameSync(host, `${host}-away`);
+    try {
+      const pushed = run(UNIT, ["push"], web, heldPlanRead());
+      const kept = JSON.parse(readFileSync(join(sessions, "read-times.json"), "utf-8")) as { repos: Record<string, { missed_ms?: number }> };
+      expect({
+        failed: pushed.status !== 0,
+        planMissed: kept.repos[unitTeams.repoCopyKey(home.hosts["checkout-api"])]?.missed_ms,
+        tryAgain: pushed.out.includes("checkout-ui was not pushed: checkout-web could not be read (") &&
+          pushed.out.includes("). Nothing was switched or pushed; say when to try again."),
+        asked: pushed.out.includes("has moved from"),
+      }, pushed.out).toEqual({ failed: true, planMissed: 5_000, tryAgain: true, asked: false });
+    } finally {
+      renameSync(`${host}-away`, host);
+    }
+  });
 });
+
+// The push's look at the plan's repository held past its first five seconds, as on a slow link: git's pack hook, in a
+// global config file of the case's own (the runner's included), waits six seconds for each fetch with something to
+// pack. Only the push's own environment has it.
+function heldPlanRead(): NodeJS.ProcessEnv {
+  const dir = tempDir("held-plan-read");
+  const posix = (path: string): string => path.replace(/\\/g, "/");
+  const script = join(dir, "slow-pack.sh");
+  writeFileSync(script, "#!/bin/sh\nsleep 6\nexec \"$@\"\n");
+  chmodSync(script, 0o755);
+  const config = join(dir, "global-gitconfig");
+  const runners = process.env.GIT_CONFIG_GLOBAL;
+  writeFileSync(config, `${runners ? `[include]\n\tpath = ${posix(runners)}\n` : ""}[uploadpack]\n\tpackObjectsHook = '${posix(script)}'\n`);
+  return { ...ENV, GIT_CONFIG_GLOBAL: config };
+}
 
 // A record is written by anyone who can push to its repository: its
 // integration_ref is read only in the shapes AI-DLC writes.
