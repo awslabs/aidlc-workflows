@@ -17904,8 +17904,9 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
 // and the stages that used it read as current, on every Guard Policy).
 // The home's answer to a proposal is kept heard by that proposal (`once`), so a
 // second answer to the same input is heard in a chat that heard the first. A
-// look that could not read the home says so with its own step (`look`), each
-// time it misses, whatever the chat heard before.
+// look that could not read the home says so with its own step (`look`), or on
+// Claude Code's interactive CLI under the call that looked, each time it misses,
+// whatever the chat heard before.
 export function buildClaimNotes(projectDir: string, stateContent: string, sessionId?: string):
   Array<string | { line: string; once?: string; reply?: true; look?: true }> {
   const build = unitBuildOf(stateContent);

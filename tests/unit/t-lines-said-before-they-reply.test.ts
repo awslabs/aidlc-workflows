@@ -617,8 +617,9 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     expect(shell(proj)).toBe("");
   });
 
-  // A marked line kept for the reply (a landing settled by hand) is the gate's box's or the Stop hook's to show, so on
-  // the interactive CLI nothing before them hands it to the agent or shows it mid-turn.
+  // A line kept for the reply (a landing settled by hand), marked by its writer or not, is a hook's to show on the
+  // interactive CLI, so nothing hands it to the agent: the shell hook after the call that ends the turn in a question
+  // (a question the agent logs before asking it), else the gate's box or the Stop hook.
   const REPLY = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
   function replyWaiting(): string {
     const proj = project();
@@ -637,13 +638,50 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
   }
 
-  test("one kept for the reply: on the interactive CLI no step, no logged question and no shell call hands or shows it", () => {
+  const shownReply = `${JSON.stringify({ systemMessage: REPLY })}\n`;
+
+  test("one kept for the reply: on the interactive CLI no step and no logged question hands it, and the shell call after the logged question shows it once", () => {
     const proj = replyWaiting();
     const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
     expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
-    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
     expect(shell(proj)).toBe("");
     expect(left(proj)).toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
+    expect(shell(proj)).toBe("");
+  });
+
+  // Seen on Claude Code: a line kept for the reply that its writer did not mark rode every step and the logged
+  // question to the agent, and the agent asked in its box with no message before it, so the person never read it.
+  test("one kept for the reply with no mark of its writer's: on the interactive CLI no step and no logged question hands it, and the shell call after the logged question shows it", () => {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
+    expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
+  });
+
+  // Said means shown: answering the box the agent logged, before any hook showed the line, does not count it said.
+  test("one kept for the reply stays waiting when the person answers the logged box before any hook showed it, and the next shell call shows it once", () => {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const question = "Build and Test failed: how would you like to proceed?";
+    logged(proj, cli(proj));
+    const questions = [{ question, options: [{ label: "Accept failure" }, { label: "Abort" }] }];
+    const answered = spawnSync(BUN, [AIDLC, "engine", "hook", "record-human-turn"], {
+      encoding: "utf-8", cwd: proj, env: cli(proj), timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
+        tool_input: { questions }, tool_response: { questions, answers: { [question]: "Accept failure" } } }),
+    });
+    expect(answered.status, `${answered.stdout}${answered.stderr}`).toBe(0);
+    expect(left(proj)).toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
   });
 
   test("one kept for the reply, off the interactive CLI: the step and the logged question carry it, as before", () => {

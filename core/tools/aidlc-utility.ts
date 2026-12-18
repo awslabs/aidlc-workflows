@@ -852,8 +852,9 @@ let errorSelection: { intent?: string; space?: string } = {};
 // outside the workspace is kept for the reply (forReply), so every AI-DLC step
 // the agent speaks from in that turn carries it, a decision log included, and
 // the reply the turn ends on says it once, with no age limit; the agent may not
-// pass the command's own output on. With no chat it is printed after the add's
-// line.
+// pass the command's own output on. On Claude Code's interactive CLI a hook shows
+// it instead (showReplyLinesWithThisCall). With no chat it is printed after the
+// add's line.
 let stagingLeftChat: string | null = null;
 
 function stagingLeftToSay(projectDir: string): string[] {

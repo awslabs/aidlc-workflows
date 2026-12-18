@@ -220,6 +220,16 @@ describe("a marked line kept for the reply is shown by a stop that ends the turn
     expect(stopped(proj)).toBe("");
   });
 
+  // Every line kept for the reply is a hook's to show on the interactive CLI, marked by its writer or not.
+  test("one its writer did not mark is shown by an attended stop once, and the next stop shows nothing", async () => {
+    const proj = project();
+    await askedInProse(proj);
+    expect(addPendingPersonLines(proj, SESSION, [LANDED], { forReply: true })).toBe(true);
+    expect(stopped(proj)).toBe(shown);
+    expect(waiting(proj)).toBe(false);
+    expect(stopped(proj)).toBe("");
+  });
+
   test("the stop after a carried-on one (stop_hook_active) shows it", async () => {
     const proj = project();
     await askedInProse(proj);

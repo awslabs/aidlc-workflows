@@ -357,7 +357,7 @@ import {
 } from "./aidlc-testing-posture.js";
 import { aidlcDispatcherInvocation, aidlcEngineCommand, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, quoteCommandArgument, swarmUnitTestCommand } from "./aidlc-runtime-paths.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { chatTookStepHere } from "./aidlc-record-core.ts";
+import { chatTookStepHere, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
 import { namesRepoOfItsOwn, ownRepoStep, unitPastCodeGeneration } from "./aidlc-unit-teams.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -1522,7 +1522,9 @@ function handleDecision(args: string[]): void {
   // automatically) ride with it, once, with their order; a run that keeps none
   // prints as before.
   let forReply: { lines: string[]; said(): void } = { lines: [], said: () => {} };
-  // A marked one is the box's or the Stop hook's to show where they do (markedLinesMessage).
+  let chat: string | undefined;
+  // Where a hook shows them, none rides the question: the shell hook after this
+  // call shows them (showReplyLinesWithThisCall, below).
   let leave: { tool?: "leave" } = {};
   try {
     if (planApprovalAsk().gateNoticesInBox(pd)) leave = { tool: "leave" };
@@ -1530,7 +1532,7 @@ function handleDecision(args: string[]): void {
     // Read as any host: the question carries them.
   }
   try {
-    const chat = fields.Session || resolveInvokingSessionId(pd);
+    chat = fields.Session || resolveInvokingSessionId(pd) || undefined;
     if (chat) forReply = pendingPersonLines(pd, chat, { replyOnly: true, ...leave });
   } catch {
     // The next reply says them.
@@ -1562,6 +1564,7 @@ function handleDecision(args: string[]): void {
     })
   );
   forReply.said();
+  if (chat && leave.tool === "leave" && !isReadOnlyEngineProbe()) showReplyLinesWithThisCall(pd, chat);
 }
 
 // What a logged question shows the person (aidlc-questions.ts): the command or

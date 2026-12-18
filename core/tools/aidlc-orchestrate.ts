@@ -614,7 +614,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD } from "./aidlc-record-core.ts";
+import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -2180,8 +2180,9 @@ export function personLinesForRelay(
 // Person lines kept from steps the agent passed through this turn are said,
 // in order and once, with the step it speaks from, in its change_notices and
 // under their note (`withAgentNotes` again); a line kept for the reply rides
-// each such step until the person writes (pendingPersonLines), except a marked
-// one where a hook shows it (the gate's box or the turn's end). One that would
+// each such step until the person writes (pendingPersonLines), except where a
+// hook shows it (the call that ends the turn in a question, the gate's box or
+// the turn's end). One that would
 // push the step over its size limit waits for the next one. They count as said
 // only once that step is written (the returned callback; for a prompt hook's
 // own `next`, once the hook writes it), so a step replaced by an error leaves
@@ -2918,6 +2919,13 @@ function legacyKiroPlanApprovalSession(projectDir: string): string | null {
 function writePrepared(prepared: PreparedEmission): void {
   writeFileSync(1, `${prepared.serialized}\n`, "utf-8");
   prepared.personLinesSaid?.();
+  // A question of the engine's own ends the turn: where a hook shows the lines
+  // kept for the reply, the shell hook after this call shows them, above its box.
+  const asked = prepared.transported as { kind?: unknown; agent_work?: unknown };
+  if (
+    asked.kind === "ask" && asked.agent_work !== true && engineProjectDir && engineSessionId &&
+    !isReadOnlyEngineProbe() && gateNoticesInBox(engineProjectDir)
+  ) showReplyLinesWithThisCall(engineProjectDir, engineSessionId);
   recordNoGitLineSaid(prepared.transported as { kind?: unknown; change_notices?: unknown });
   const narration = (prepared.transported as { narration?: unknown }).narration;
   for (const { key, line } of broughtFilesLines.splice(0)) {
@@ -11005,15 +11013,27 @@ function planEndsOwed(pd: string): AskDirective | null {
   return null;
 }
 
-// What the home said about this checkout's Unit build, each note said once with the step, and a look's miss each time.
+// What the home said about this checkout's Unit build, each note said once with the step, and a look's miss each time
+// (on Claude Code's interactive CLI, under the call that looked).
 function sayBuildNotes(pd: string, state: string | null): void {
   for (const note of state ? buildClaimNotes(pd, state, engineSessionId) : []) {
     if (typeof note === "string") sayWithStepOnce(pd, note);
     // Kept for the reply the person reads, where the chat can keep it; else with this step.
     else if (note.reply === true && keptForReply(pd, [note.line]).length === 0) continue;
-    else if (note.look === true) sayWithItsLook(note.line);
-    else sayWithStepOnce(pd, note.line, note.once);
+    else if (note.look === true && !lookShownByTheHook(pd, note.line)) sayWithItsLook(note.line);
+    else if (note.look !== true) sayWithStepOnce(pd, note.line, note.once);
   }
+}
+
+// Where a hook shows the marked lines, a look that missed is shown under the call
+// that looked (the shell hook) and rides no step, since the agent may end its turn
+// in a box with no message before it. The same words already waiting are that
+// line. False when it rides the step.
+function lookShownByTheHook(pd: string, line: string): boolean {
+  const session = engineSessionId;
+  if (!session || isReadOnlyEngineProbe() || !gateNoticesInBox(pd)) return false;
+  if (pendingPersonLines(pd, session).lines.includes(line)) return true;
+  return addPendingPersonLines(pd, session, [line], { tool: true });
 }
 
 // The plans a look reads: the lead's team work on disk here, each Unit build's
