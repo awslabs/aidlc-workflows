@@ -3285,8 +3285,8 @@ export function isoTimestamp(): string {
 export const PERSON_ASKED_SKIP_REASON = "the person asked to skip it";
 
 // Whether a skip's reason is the person's: the engine's token, as the step
-// names it or with the agent's words after it (the person's why, which stays
-// in the record).
+// names it or with words after it: the person's own, which recompose copies
+// from the message they named the skip in, or the agent's.
 export function isPersonAskedSkipReason(reason: string | null | undefined): boolean {
   return reason?.startsWith(PERSON_ASKED_SKIP_REASON) === true;
 }
