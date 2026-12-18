@@ -345,7 +345,7 @@ import {
   questionShows,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { codeGenerationPlanWaitsStep, promotableTestingPosture } from "./aidlc-testing-posture.ts";
+import { codeGenerationPlanWaitsStep, parkLifted, promotableTestingPosture } from "./aidlc-testing-posture.ts";
 import {
   askWhoLeads,
   ledFromElsewhere,
@@ -2818,9 +2818,7 @@ function handleUnpark(_args: string[]): void {
     let content = readStateFile(pd);
     const wasParked = (getField(content, "Parked") ?? "").trim().length > 0;
     // Remove the runtime markers (no-op if absent - unpark is idempotent).
-    content = removeField(content, "Parked");
-    content = removeField(content, "Parked At Stage");
-    content = removeField(content, "Parked By");
+    content = parkLifted(content);
     if (wasParked) {
       const ts = isoTimestamp();
       emitAudit(pd, "WORKFLOW_UNPARKED", {});

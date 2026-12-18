@@ -3702,8 +3702,10 @@ function emit(requested: Directive): void {
         // Asked where their words belong, the person said the work in
         // progress, which waits on its code plan question: the question is
         // the open step again, and the words it kept as their reply answer it.
-        // Words typed while the work was parked never reached the question
-        // (parked, it was not the open step): now that it is, they are its
+        // Words typed while the work was parked may not have reached the
+        // question (under a park the agent made, or while another step stood,
+        // it was not the open step; under the person's own park the hook keeps
+        // them, and a copy kept stays where it is): now that it is, they are its
         // reply, kept once, in the order they sent them. In a chat that was not
         // shown the question as it stands, the question goes out instead.
         if (
