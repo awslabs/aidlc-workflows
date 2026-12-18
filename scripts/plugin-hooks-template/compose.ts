@@ -152,12 +152,12 @@ const quoteArgument: (value: string) => string = await import(join(HARNESS_DIR, 
   .catch(() => (value: string) => value);
 // The installed tree's launch up to a tool's path, for a command compose names
 // for the agent: with a copy launch's two Bun options when the tree holds their
-// config file (copyLaunchPrefix), the spelling its allowlists pre-approve;
-// plain bun in a tree from before that file.
+// config file (copyLaunchPrefix), in the spelling of the harness the tree is,
+// the one its allowlists pre-approve; plain bun in a tree from before that file.
 const toolLaunch: string = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
   .then((m) => typeof m.copyLaunchPrefix === "function" && typeof m.BUN_LAUNCH_CONFIG === "string" &&
       existsSync(join(HARNESS_DIR, "tools", m.BUN_LAUNCH_CONFIG))
-    ? m.copyLaunchPrefix(HARNESS_LEAF) as string
+    ? m.copyLaunchPrefix(HARNESS_LEAF, HARNESS_NAME) as string
     : "bun")
   .catch(() => "bun");
 // The installed tree's Bun options for a tool it runs (bunLaunchFlags: its

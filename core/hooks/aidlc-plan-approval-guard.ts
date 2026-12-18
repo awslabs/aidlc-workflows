@@ -119,6 +119,7 @@ import {
   nextLineFlags,
   normalizeStageName,
   parseCheckboxes,
+  parseLiteralShellInvocation,
   parseStateStageSuffixes,
   PLAN_APPROVAL_ASK_TYPE,
   guardStandAsideSpeaks,
@@ -1879,8 +1880,11 @@ function isSelectedGuardRestartContinuation(
 ): boolean {
   const continuation = parseGuardRestartContinuationCommand(command, { harnessDir: harnessDir() });
   // The source spelling names a script: it must be the installed tool itself,
-  // and a copy launch's config file the install's own.
-  const words = command.split(" ");
+  // and a copy launch's config file the install's own. The words as a shell
+  // reads them, so Copilot's tree's config argument in double quotes is the
+  // same word; a line that reader gives up on (an unquoted backslash, as an
+  // agent on Windows may type) is read as it always was.
+  const words = parseLiteralShellInvocation(command)?.argv ?? command.split(" ");
   const options = bunLaunchOptionWords(words, 1);
   const script = words[1 + options] ?? "";
   if (

@@ -188,7 +188,7 @@ describe("t285 - the knowledge skill ships everywhere, and its prose matches the
         // Every invocation the skill prints, not just the first: a skill can get
         // one path right and another wrong. The launch config a copy tree names
         // must resolve too, or Bun refuses to start.
-        const refs = [...new Set([...text.matchAll(/bun (?:--config=(\S+) --no-env-file )?(\S*tools\/aidlc-\S+\.ts)/g)]
+        const refs = [...new Set([...text.matchAll(/bun (?:"?--config=([^\s"]+)"? --no-env-file )?(\S*tools\/aidlc-\S+\.ts)/g)]
           .flatMap((m) => m[1] === undefined ? [m[2]] : [m[1], m[2]]))];
         expect(refs.length, "the skill names no tool to run").toBeGreaterThan(0);
         for (const ref of refs) {

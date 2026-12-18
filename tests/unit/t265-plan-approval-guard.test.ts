@@ -2742,6 +2742,49 @@ describe("t265b hook lifecycle", () => {
     }
   });
 
+  // A copy install's launch, as each tree prints it: Copilot's writes its
+  // config argument in double quotes. The selected restart reads alike in
+  // either spelling, and the config file is still the install's own.
+  test("a selected restart continues in a copy launch's spelling, its config argument bare or in double quotes", () => {
+    // Its scratch folder is left for the run's own temporary folder.
+    const proj = scratchProject();
+    seedRestartRecoveryState(proj);
+    writeFileSync(join(proj, ".claude", "tools", "aidlc-jump.ts"), "// installed tool\n");
+    writeFileSync(join(proj, ".claude", "tools", "aidlc-bunfig.toml"), "# empty\n");
+    mkdirSync(join(proj, "other", ".claude", "tools"), { recursive: true });
+    writeFileSync(join(proj, "other", ".claude", "tools", "aidlc-bunfig.toml"), 'preload = ["./x.ts"]\n');
+    const jump = ".claude/tools/aidlc-jump.ts execute --target code-generation --direction redo --scope poc";
+    const bare = `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file ${jump}`;
+    const quoted = `bun "--config=.claude/tools/aidlc-bunfig.toml" --no-env-file ${jump}`;
+    publishRestartRecovery(proj);
+    expect(runHook(proj, BASH(quoted)).code).toBe(2);
+    recordRecoverySelection(proj);
+    for (const command of [bare, quoted]) {
+      const result = runHook(proj, BASH(command));
+      expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      expect(runHook(proj, BASH(`${command} --force`)).code, command).toBe(2);
+    }
+    // A config file that is not the install's own is refused in either spelling.
+    for (const config of ["--config=other/.claude/tools/aidlc-bunfig.toml", '"--config=other/.claude/tools/aidlc-bunfig.toml"']) {
+      expect(runHook(proj, BASH(`bun ${config} --no-env-file ${jump}`)).code, config).toBe(2);
+    }
+    // An agent on Windows may type backslashes. With them in the config argument
+    // only, today's bare spelling is refused on every platform. The quoted one
+    // keeps them in its word, which Windows reads as the install's own config
+    // file, so it continues there; elsewhere it is refused too. Both answers in
+    // one check, so a run shows both.
+    const backslashed = ["--config=.claude\\tools\\aidlc-bunfig.toml", '"--config=.claude\\tools\\aidlc-bunfig.toml"'];
+    const [bareConfig, quotedConfig] = backslashed.map((config) => runHook(proj, BASH(`bun ${config} --no-env-file ${jump}`)).code);
+    expect({ bare: bareConfig, quoted: quotedConfig }).toEqual({ bare: 2, quoted: process.platform === "win32" ? 0 : 2 });
+    // With the jump tool's path in backslashes too, as an agent on Windows types
+    // the whole line, it is not the restart's shape (that names the tool with
+    // forward slashes) and both spellings are read as before: the quoted one
+    // gets the bare one's answer.
+    const jumpBackslashes = jump.replace(".claude/tools/", ".claude\\tools\\");
+    const [bareAnswer, quotedAnswer] = backslashed.map((config) => runHook(proj, BASH(`bun ${config} --no-env-file ${jumpBackslashes}`)).code);
+    expect(quotedAnswer).toBe(bareAnswer);
+  });
+
   test("native reset checks the effective plan and rejects a forward target even with a reset direction", () => {
     const proj = scratchProject();
     try {

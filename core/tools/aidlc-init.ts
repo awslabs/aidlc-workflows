@@ -2944,9 +2944,13 @@ function configInvocationFor(projectDir = process.cwd()): string {
   const harnessDir = ran === null
     ? configTargetHarnessDir ?? runtimeHarnessDir()
     : basename(dirname(dirname(ran)));
-  // A tool spelled from the project folder, or by its full path, with its tree's launch options.
-  const relativeIn = (root: string) =>
-    `${existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir) : "bun"} ${harnessDir}/tools/aidlc.ts`;
+  // A tool spelled from the project folder, or by its full path, with its tree's launch options
+  // in the spelling of the harness that tree is.
+  const relativeIn = (root: string) => {
+    const harnessName = discoverProjectHarnesses(root).find((tree) => tree.harnessDir === harnessDir)?.distribution;
+    const launch = existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir, harnessName) : "bun";
+    return `${launch} ${harnessDir}/tools/aidlc.ts`;
+  };
   const full = (tool: string) => `${bunLaunchAt(dirname(tool))} ${quoteCommandArgument(tool)}`;
   const toolIn = (root: string) => join(root, harnessDir, "tools", "aidlc.ts");
   if (ran === null || sameFile(ran, toolIn(projectDir))) {
@@ -12898,7 +12902,7 @@ function treesLeftBehindLines(
   const writtenTools = dirname(writtenTool);
   const tool = source.copyChannel
     ? ranFromProject(projectDir)
-      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
+      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir, written.distribution) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
       : `${bunLaunchAt(writtenTools)} ${quoteCommandArgument(writtenTool)}`
     : configInvocationFor(projectDir);
   const command = (args: string): string => `\`${tool} config ${args}${projectTarget(projectDir)}\``;

@@ -3048,7 +3048,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
   // --stage` that names the Unit lets only that Unit's reopen through.
   const COPILOT = SHAPES.find((shape) => shape.name === "copilot")!;
   // The Copilot tree's own `next`, with the copy launch's two Bun options.
-  const COPILOT_ORCHESTRATE = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts");
+  const COPILOT_ORCHESTRATE = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts", "copilot");
   function copilotNext(p: string, args: string): Step {
     let step = copilotStep(p, args);
     for (let i = 0; i < 4 && step.kind === "load-steering"; i++) {
@@ -3064,7 +3064,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     expect(said.code, said.stderr).toBe(0);
   }
   const printedReopen = (step: Step) =>
-    /Run `(bun (?:--config=\S+ --no-env-file )?\.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
+    /Run `(bun (?:"?--config=\S+ --no-env-file )?\.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
 
   for (const policy of ["strict", "off"]) {
     test(`Copilot, Guard Policy ${policy}: the person's redo of a built Unit runs the reopen next --stage prints`, () => {
@@ -3170,7 +3170,7 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
   // built Unit's step is redone as their redo. Only the reopen the print named
   // runs that way.
   const redoReopen = (step: Step) =>
-    /`(bun (?:--config=\S+ --no-env-file )?\.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
+    /`(bun (?:"?--config=\S+ --no-env-file )?\.aidlc\/tools\/aidlc-jump\.ts reopen [^`]+)`/.exec(String(step.message ?? ""))?.[1];
   function betaBuildingUnder(policy: string): string {
     const p = betaBuilding();
     writeFileSync(seededStateFile(p), readFileSync(seededStateFile(p), "utf-8")

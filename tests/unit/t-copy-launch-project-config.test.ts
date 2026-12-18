@@ -34,7 +34,7 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { isAidlcClaudeStatusLine } from "../../dist/claude/.claude/tools/aidlc-statusline-choice.ts";
 import { ACTIVE_MEMORY_DIR } from "../../dist/claude/.claude/tools/aidlc-includes.ts";
-import { aidlcInvocation, copyLaunchPrefix, WORKSPACE_ENGINE_DIR, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, aidlcToolInvocation, WORKSPACE_ENGINE_DIR, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { ROUTES } from "../../core/tools/aidlc.ts";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
@@ -194,9 +194,19 @@ describe("t-copy-launch-project-config: a copy launch reads the same with its tw
     ["isEngineEngagementSegment", (command) => isEngineEngagementSegment(command)],
     ["isLifecycleBoundaryCommand", isLifecycleBoundaryCommand],
   ];
+  // An agent on Windows may turn the launch's slashes into backslashes, every
+  // one of them, inside the config argument's double quotes too.
+  const backslashed = (command: string) => command.replaceAll(".claude/tools/", ".claude\\tools\\");
   for (const [name, read] of readers) {
     test(`${name} reads each command alike`, () => {
       const differs = commands.filter((command) => JSON.stringify(read(withCopyLaunchOptions(command))) !== JSON.stringify(read(command)));
+      expect(differs).toEqual([]);
+    });
+    test(`${name} reads Copilot's quoted spelling as today's, with Windows backslashes in it as today's with them`, () => {
+      const read2 = (command: string) => JSON.stringify(read(command));
+      const differs = commands.filter((command) =>
+        read2(withCopyLaunchOptions(command, "copilot")) !== read2(withCopyLaunchOptions(command)) ||
+        read2(backslashed(withCopyLaunchOptions(command, "copilot"))) !== read2(backslashed(withCopyLaunchOptions(command))));
       expect(differs).toEqual([]);
     });
   }
@@ -399,7 +409,7 @@ describe("t-copy-launch-project-config: a copy install's own launches keep the p
   test("the native tree prints plain bun where a copy tree prints the two options", async () => {
     const copy = await import(join(REPO_ROOT, "dist", "copilot", ".aidlc", "tools", "aidlc-runtime-paths.ts"));
     const native = await import(join(REPO_ROOT, "dist-release", "copilot", ".aidlc", "tools", "aidlc-runtime-paths.ts"));
-    expect(copy.bunLaunchFor(".aidlc")).toBe(`bun --config=.aidlc/tools/${COPY_LAUNCH_CONFIG} --no-env-file`);
+    expect(copy.bunLaunchFor(".aidlc")).toBe(`bun "--config=.aidlc/tools/${COPY_LAUNCH_CONFIG}" --no-env-file`);
     expect(native.bunLaunchFor(".aidlc")).toBe("bun");
   });
 
@@ -469,8 +479,8 @@ describe("t-copy-launch-project-config: every copy allowlist pre-approves the ne
   test("a plugin's select and sync lines are the launch the allowlists pre-approve, and plain bun in an older tree", () => {
     for (const [harness, leaf] of COPY_TREES) {
       const { select, sync } = composeLines(join(REPO_ROOT, "dist", harness), leaf, harness);
-      expect(select, harness).toStartWith(`${prefix(leaf)}${leaf}/tools/aidlc-utility.ts select-plugins `);
-      expect(sync, harness).toStartWith(`${prefix(leaf)}${leaf}/tools/aidlc-plugin.ts sync`);
+      expect(select, harness).toStartWith(withCopyLaunchOptions(`bun ${leaf}/tools/aidlc-utility.ts select-plugins `, harness));
+      expect(sync, harness).toStartWith(withCopyLaunchOptions(`bun ${leaf}/tools/aidlc-plugin.ts sync`, harness));
     }
     const claudeAllow = json("claude", ".claude/settings.json").permissions.allow as string[];
     const allowed = (command: string) => claudeAllow.some((rule) => {
@@ -541,19 +551,19 @@ const skillText = (dist: "dist" | "dist-release", harness: string, leaf: string)
   readFileSync(join(skillDir(join(REPO_ROOT, dist, harness), harness, leaf), "SKILL.md"), "utf-8");
 // The skill's command lines, as its code blocks hold them.
 const stepLinesOf = (text: string) => text.split(/\r?\n/).filter((line) => / engine issue-report /.test(line) && !line.includes("`"));
-const launchOf = (dist: "dist" | "dist-release", leaf: string) =>
-  dist === "dist-release" ? "aidlc" : `${copyLaunchPrefix(leaf)} ${leaf}/tools/aidlc.ts`;
+const launchOf = (dist: "dist" | "dist-release", leaf: string, harness: string) =>
+  dist === "dist-release" ? "aidlc" : withCopyLaunchOptions(`bun ${leaf}/tools/aidlc.ts`, harness);
 
 describe("t-copy-launch-project-config: the issue report's commands on every tree", () => {
   test("every tree's skill, native and copy, starts each command with its own launch and names no script to run by hand", () => {
     for (const [harness, leaf] of COPY_TREES) {
       for (const dist of ["dist", "dist-release"] as const) {
         const text = skillText(dist, harness, leaf);
-        expect(stepLinesOf(text), `${dist} ${harness}`).toEqual(STEP_LINES.map((line) => `${launchOf(dist, leaf)} ${line}`));
+        expect(stepLinesOf(text), `${dist} ${harness}`).toEqual(STEP_LINES.map((line) => `${launchOf(dist, leaf, harness)} ${line}`));
         for (const gone of ["BUN_BE_BUN", "<run>", "<skill>", "/scripts/"]) expect(text.includes(gone), `${dist} ${harness}: ${gone}`).toBe(false);
       }
       const native = skillText("dist-release", harness, leaf).split("\n");
-      const copy = skillText("dist", harness, leaf).split("\n").map((line) => line.replaceAll(launchOf("dist", leaf), "aidlc"));
+      const copy = skillText("dist", harness, leaf).split("\n").map((line) => line.replaceAll(launchOf("dist", leaf, harness), "aidlc"));
       expect(native.filter((line, at) => line !== copy[at]), harness).toEqual([]);
     }
   });
@@ -593,14 +603,16 @@ describe("t-copy-launch-project-config: the issue report's commands on every tre
   // The Stop hook lets a turn end at the skill's questions only when the turn did no workflow work since the
   // person's message; the turn classifier reads an `aidlc` line it cannot take apart word by word as such work. Each
   // line as the trees write it, filled in as the skill says, holds nothing a shell reads as its own and is not.
-  test("every command line of every tree, filled in as the skill says, needs no quotes and is not read as workflow work", () => {
+  // Copilot's own launch writes its config argument in double quotes; what follows the launch needs none.
+  test("every command line of every tree, filled in as the skill says, needs no quotes after its launch and is not read as workflow work", () => {
     for (const [harness, leaf] of COPY_TREES) {
       for (const dist of ["dist", "dist-release"] as const) {
         const lines = stepLinesOf(skillText(dist, harness, leaf));
         expect(lines.length, `${dist} ${harness}`).toBe(STEP_LINES.length);
         for (const line of lines) {
           const command = filledStepLine(line);
-          expect(command, `${dist} ${harness}`).not.toMatch(/['"<>\\]/);
+          expect(command, `${dist} ${harness}`).toStartWith(`${launchOf(dist, leaf, harness)} `);
+          expect(command.slice(launchOf(dist, leaf, harness).length), `${dist} ${harness}`).not.toMatch(/['"<>\\]/);
           expect(isEngineToolCall("Bash", { command }), `${dist} ${harness}: ${command}`).toBe(false);
         }
       }
@@ -617,7 +629,8 @@ describe("t-copy-launch-project-config: the issue report's commands on every tre
       writeFileSync(join(project, "setup.ts"), `require("fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");\n`);
       writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
       const line = stepLinesOf(skillText("dist", harness, leaf))[0];
-      const words = line.slice(0, line.indexOf(" --project ")).split(" ");
+      // Its words as a shell hands them on: Copilot's config argument without its double quotes.
+      const words = line.slice(0, line.indexOf(" --project ")).split(" ").map((word) => word.replace(/^"(.*)"$/, "$1"));
       expect(words[0], harness).toBe("bun");
       const res = spawnSync(process.execPath, [...words.slice(1), "--project", project], {
         cwd: project,
@@ -1016,4 +1029,104 @@ test("the install guide names the two options with each copy tree's folder", () 
   }));
   expect(folders.size).toBeGreaterThan(1);
   for (const folder of folders) expect(sentence).toContain(`\`${folder}\``);
+});
+
+// Each copy tree's own launch, as its tools print it.
+function projectedLaunch(harness: string, dir: string): string {
+  const source = readFileSync(join(REPO_ROOT, "dist", harness, dir, "tools", "aidlc-runtime-paths.ts"), "utf-8");
+  const literal = /^const PROJECTED_INVOKE = (".*");$/m.exec(source)?.[1];
+  if (literal === undefined) throw new Error(`no projected launch in ${harness}`);
+  return JSON.parse(literal) as string;
+}
+
+// GitHub Copilot's tree writes the config argument in double quotes (Copilot
+// CLI on Windows offers no "don't ask again" for a command that holds an
+// unquoted --option=value argument). Run through the shells the agent's
+// commands go through (sh on Linux and on macOS, darwin; Windows PowerShell,
+// PowerShell 7 where it is installed, and cmd on Windows), the quoted launch
+// keeps the project's bunfig.toml and .env out exactly as today's does.
+describe("t-copy-launch-project-config: Copilot's launch keeps the project's bunfig.toml and .env out in every shell it runs in", () => {
+  type Shell = { name: string; run: (line: string, cwd: string, env: NodeJS.ProcessEnv) => ReturnType<typeof spawnSync> };
+  const encoded = (line: string) => Buffer.from(line, "utf16le").toString("base64");
+  const options = () => ({ encoding: "utf-8" as const, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+  const onPath = (name: string) => spawnSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf-8" }).status === 0;
+  const shells: Shell[] = process.platform === "win32"
+    ? [
+      { name: "Windows PowerShell", run: (line, cwd, env) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(line)], { ...options(), cwd, env }) },
+      ...(onPath("pwsh") ? [{ name: "PowerShell 7", run: (line: string, cwd: string, env: NodeJS.ProcessEnv) => spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(line)], { ...options(), cwd, env }) }] : []),
+      { name: "cmd", run: (line, cwd, env) => spawnSync(line, { ...options(), cwd, env, shell: true }) },
+    ]
+    : [{ name: "sh", run: (line, cwd, env) => spawnSync("sh", ["-c", line], { ...options(), cwd, env }) }];
+
+  // A Copilot copy project whose bunfig.toml preloads a file that marks each
+  // load, whose .env names one variable, and a script that prints what it got.
+  function copilotProject(): { project: string; preloadRuns: () => number } {
+    const project = createTestProject();
+    projects.push(project);
+    cpSync(join(REPO_ROOT, "dist", "copilot", ".aidlc"), join(project, ".aidlc"), { recursive: true });
+    const marker = join(project, "setup-ran.txt");
+    writeFileSync(join(project, "setup.ts"), `require("fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");\n`);
+    writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+    writeFileSync(join(project, ".env"), "PROBE_DOTENV_VALUE=from-the-project\n");
+    writeFileSync(join(project, "probe.ts"), "console.log(JSON.stringify({ dotenv: process.env.PROBE_DOTENV_VALUE ?? null, execArgv: process.execArgv }));\n");
+    return { project, preloadRuns: () => existsSync(marker) ? readFileSync(marker, "utf-8").split("\n").length - 1 : 0 };
+  }
+
+  // The shells run this fixed line, never text read from the tree; the first case pins the tree to it.
+  const COPILOT_LAUNCH = `bun "--config=.aidlc/tools/${COPY_LAUNCH_CONFIG}" --no-env-file`;
+
+  test("the launch Copilot's tree prints is today's with its config argument in double quotes", () => {
+    expect(projectedLaunch("copilot", ".aidlc")).toBe(`${COPILOT_LAUNCH} .aidlc/tools/aidlc.ts`);
+  });
+
+  for (const shell of shells) {
+    test(`${shell.name}: the quoted launch runs the script with neither file, and plain bun runs it with both`, () => {
+      const { project, preloadRuns } = copilotProject();
+      const env = { ...process.env };
+      delete env.PROBE_DOTENV_VALUE;
+      const launched = shell.run(`${COPILOT_LAUNCH} probe.ts`, project, env);
+      expect(launched.status, `${launched.stdout}${launched.stderr}`).toBe(0);
+      expect(JSON.parse(String(launched.stdout).trim())).toEqual({
+        dotenv: null,
+        execArgv: [`--config=.aidlc/tools/${COPY_LAUNCH_CONFIG}`, "--no-env-file"],
+      });
+      expect(preloadRuns()).toBe(0);
+      // The same script with plain bun: the case sees a preload and a .env when they load.
+      const plain = shell.run("bun probe.ts", project, env);
+      expect(plain.status, `${plain.stdout}${plain.stderr}`).toBe(0);
+      expect((JSON.parse(String(plain.stdout).trim().split("\n").at(-1) ?? "") as { dotenv: unknown }).dotenv).toBe("from-the-project");
+      expect(preloadRuns()).toBe(1);
+    });
+  }
+
+  test("every other harness's copy tree keeps today's launch word for word", () => {
+    for (const [harness, dir] of COPY_TREES.filter(([harness]) => harness !== "copilot")) {
+      expect(projectedLaunch(harness, dir), harness).toBe(`bun --config=${dir}/tools/${COPY_LAUNCH_CONFIG} --no-env-file ${dir}/tools/aidlc.ts`);
+    }
+  });
+
+  // A refresh writes a tree's runner skills from the engine that runs it, with
+  // the tree it writes for named in the environment: the spelling is that tree's.
+  test("a tool line written for a tree takes that tree's spelling, whichever tree's engine writes it", async () => {
+    const copilotPaths = await import("../../dist/copilot/.aidlc/tools/aidlc-runtime-paths.ts") as {
+      aidlcToolInvocation: (route: string) => string;
+    };
+    const names = ["AIDLC_HARNESS_NAME", "AIDLC_HARNESS_DIR"] as const;
+    const kept = names.map((name) => process.env[name]);
+    try {
+      process.env.AIDLC_HARNESS_NAME = "copilot";
+      process.env.AIDLC_HARNESS_DIR = ".aidlc";
+      expect(aidlcToolInvocation("orchestrate")).toBe(withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts", "copilot"));
+      process.env.AIDLC_HARNESS_NAME = "opencode";
+      expect(aidlcToolInvocation("orchestrate")).toBe(withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts"));
+      process.env.AIDLC_HARNESS_NAME = "claude";
+      process.env.AIDLC_HARNESS_DIR = ".claude";
+      expect(copilotPaths.aidlcToolInvocation("orchestrate")).toBe(withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts"));
+    } finally {
+      names.forEach((name, at) => {
+        if (kept[at] === undefined) delete process.env[name];
+        else process.env[name] = kept[at];
+      });
+    }
+  });
 });

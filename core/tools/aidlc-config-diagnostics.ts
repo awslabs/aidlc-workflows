@@ -2347,13 +2347,18 @@ export function completionInstruction(
   harnessDir: string,
   shell: Exclude<CompletionShell, "none">,
 ): string {
-  // The tree's files name its launch, with a copy launch's two Bun options or (an older tree) without.
+  // The tree's files name its launch, with a copy launch's two Bun options in
+  // its harness's spelling or the bare one (a tree an earlier release wrote),
+  // or (an older tree) without them.
+  const harnessName = discoverProjectHarnesses(projectDir).find((tree) => tree.harnessDir === harnessDir)?.distribution;
+  const spellings = [...new Set([copyLaunchPrefix(harnessDir, harnessName), copyLaunchPrefix(harnessDir)])]
+    .map((prefix) => `${prefix} ${harnessDir}/tools/aidlc.ts`);
   const launches = runtimeCommandFiles(projectDir, harnessDir).flatMap((file) => {
     if (file.replaceAll("\\", "/").includes("/skills/")) return [];
     try {
       const text = readFileSync(file, "utf-8");
-      const flagged = `${copyLaunchPrefix(harnessDir)} ${harnessDir}/tools/aidlc.ts`;
-      if (text.includes(flagged)) return [flagged];
+      const flagged = spellings.find((launch) => text.includes(launch));
+      if (flagged !== undefined) return [flagged];
       return text.includes(`bun ${harnessDir}/tools/aidlc.ts`) ? [`bun ${harnessDir}/tools/aidlc.ts`] : [];
     } catch {
       return [];
