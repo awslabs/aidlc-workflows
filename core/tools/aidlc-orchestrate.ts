@@ -140,8 +140,9 @@ import {
   waitingFrontRequests,
 } from "./aidlc-question-store.ts";
 import {
-  composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, personRepliedSince, personTurnStands, readMessage,
-  REQUEST_MAX_BYTES, requestMessages, requestMessageStep, standingPersonTurn, type StoredMessage, wholeMessageText,
+  composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, messageIsReply, personRepliedSince,
+  personTurnStands, readMessage, REQUEST_MAX_BYTES, requestMessages, requestMessageStep, standingPersonTurn, type StoredMessage,
+  wholeMessageText,
 } from "./aidlc-message-store.ts";
 import {
   aidlcEntryWords,
@@ -15482,6 +15483,22 @@ function turnIsLatestRow(pd: string, messageId: string): boolean {
   }
 }
 
+// The message the person named a stage change in, for the recompose the step
+// prints to name (planChangeDirective), so the record keeps their words with
+// the change and no shell reads them: this chat's latest typed line, kept
+// whole, with words the message proof takes (a line of flags is a command),
+// while nothing has run since they sent it. Null otherwise.
+function changeAskedIn(pd: string): string | null {
+  if (engineSessionId === undefined || isReadOnlyEngineProbe()) return null;
+  try {
+    const message = chatLatestMessage(pd, engineSessionId);
+    if (message === null || message.source !== "prompt" || message.cut === true) return null;
+    return messageIsReply(readAuditShardEvents(pd), message) && turnIsLatestRow(pd, message.id) ? message.id : null;
+  } catch {
+    return null;
+  }
+}
+
 // `--resume` with words beside it: the agent's own addition to the person's
 // `/aidlc <words>`, or their own `/aidlc --resume redo the scan`. The readings
 // of words below leave a resume out (a bare one carries the work on), so the
@@ -16937,6 +16954,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
         stateContent,
         together: openGateApprovesTogether(pd, (getField(stateContent, "Current Stage") ?? "").trim()),
         switchedTo: flags.scope,
+        askedIn: flags.planChanges ? changeAskedIn(pd) : null,
       };
       emit(flags.planChanges ? planChangeDirective(flags.planChanges, command, switching, false, null, fill) : turnEndingPrint(
         `Run \`${command}\` to change scope${fill}, then print its output verbatim and stop.`,
@@ -17237,6 +17255,7 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       passedOver: planChanges
         ? planChanges.add.filter((slug) => addReachesPassedOver(stateContent, slug, recordDir(pd), planChanges.add))
         : [],
+      askedIn: planChanges ? changeAskedIn(pd) : null,
     };
     // Words typed with a differing scope may be new work or the reason for
     // the change: Branch 9c asks which, so they are never dropped.
@@ -24522,9 +24541,10 @@ function planChangeDirective(
   // `carriesOn`: the switch alone goes on with the work rather than ending the turn.
   // `skippedFirst`: the skips `before` itself carries out, the stages the switch
   // would have reopened finished work at (skipsBeforeReopen).
+  // `askedIn`: the id of the message the person named the change in (changeAskedIn).
   plan: {
     scope: string; stateContent: string; walk?: PlanChangeWalk | null; together?: string[]; passedOver?: string[];
-    switchedTo?: string; carriesOn?: boolean; skippedFirst?: string[];
+    switchedTo?: string; carriesOn?: boolean; skippedFirst?: string[]; askedIn?: string | null;
   } | null,
   // The code plan's question is open: it stays the open step, so what the
   // person says next is kept as their answer to it, and an answer this
@@ -24632,12 +24652,15 @@ function planChangeDirective(
   ].join(" ");
   // The person's own skip, in their change or in the undo of their add:
   // recompose carries it out over its check that later stages keep what they
-  // read, as a stage skipped where it stands is. The undo of their skip is a
+  // read, as a stage skipped where it stands is. The change names the message
+  // they asked in, whose words recompose keeps on its row; the undo is printed
+  // before they ask for it, so it names none. The undo of their skip is a
   // plain add, which recompose takes for a stage this work skipped.
-  const recomposed = (skipped: string[], added: string[]): string =>
+  const recomposed = (skipped: string[], added: string[], askedIn: string | null = null): string =>
     `${aidlcDispatcherInvocation("recompose")} ${flips(skipped, added)}` +
-    (skipped.length > 0 ? ` --reason ${shellArg(PERSON_ASKED_SKIP_REASON)}` : "");
-  const replan = (skipped: string[]): string => recomposed(skipped, add);
+    (skipped.length > 0 ? ` --reason ${shellArg(PERSON_ASKED_SKIP_REASON)}` : "") +
+    (skipped.length > 0 && askedIn !== null ? ` --message ${shellArg(askedIn)}` : "");
+  const replan = (skipped: string[]): string => recomposed(skipped, add, plan?.askedIn ?? null);
   const undone = recomposed(add, planSkip);
   const skipName = (slug: string): string =>
     unitStep !== null && !unitStep.others && slug === unitStep.stage

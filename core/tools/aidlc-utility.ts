@@ -15291,11 +15291,14 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
   // write, so one approval never leaves the plan half-applied.
   const settingKeys = new Set<ConfigKey>(["sensors", "learnings", "summary-confirmation", "collaborators", "review"]);
   const settings: IntentSettingsRequest = {};
-  // Why the plan changed, when the engine knows (a jump to a skipped stage).
+  // Why the plan changed, when the engine knows (a jump to a skipped stage, or
+  // the engine's own reason for a skip the person named).
   let reason: string | undefined;
   // The message of theirs that approved the settings, as the agent names it
-  // (--message): proved before the settings are recorded as theirs. Words from
-  // the form before it (--person-words, --person-words-file) are the agent's.
+  // (--message): proved before the settings are recorded as theirs. With no
+  // setting it is the message the person named their skip in, whose words the
+  // row keeps. Words from the form before it (--person-words,
+  // --person-words-file) are the agent's.
   const named: Record<string, string> = {};
   const allowed = new Set<string>([
     "skip", "add", "reason", "message", "person-words", "person-words-file", "intent", "space", "project-dir",
@@ -15332,7 +15335,21 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       settings[name as ConfigKey] = { value, source: "you" };
     }
   }
-  const asked = setterMessage(projectDir, named, false, { request: Object.keys(settings).length === 0 });
+  // With no setting the message only adds the person's words to the row, so
+  // one that does not prove, or a proof that cannot be read, leaves the change
+  // as the same command without it makes it: the skip never waits on it.
+  const noSettings = Object.keys(settings).length === 0;
+  let asked: ReturnType<typeof setterMessage> = {};
+  try {
+    asked = setterMessage(projectDir, named, false, { request: noSettings, theirsWithout: () => noSettings });
+  } catch (e) {
+    if (!noSettings) throw e;
+  }
+  // The engine's reason for the person's own skip, then their words as the
+  // message they named it in keeps them (masked like every row's).
+  const words = noSettings && reason === PERSON_ASKED_SKIP_REASON && asked.message?.words
+    ? personsWordsText(asked.message.words).trim()
+    : "";
   const skipList = [...flips.skip];
   const addList = [...flips.add];
   if (skipList.length === 0 && addList.length === 0) {
@@ -15563,7 +15580,7 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
           "Stages skipped": skipList.length > 0 ? skipList.join(", ") : "none",
           "Stages added": addList.length > 0 ? addList.join(", ") : "none",
           "Stages in Scope": String(executeStages.length),
-          ...(reason ? { Reason: reason } : {}),
+          ...(reason ? { Reason: words === "" ? reason : `${reason}: ${words}` } : {}),
           ...(isPersonAskedSkipReason(reason) || approvedAtCompose ? personGitNameField(projectDir) : {}),
         },
       },
@@ -15826,8 +15843,10 @@ function readPersonWordsFile(projectDir: string, flags: Record<string, string>, 
 // `request` is a caller that changes no setting (what the folder is, or a scope
 // or stage change that carries none), proved as any request is. A message that
 // does not prove refuses with the proof's own words, unless `theirsWithout`
-// says the setting is already theirs with no message named: it is then carried
-// out as the same command with no --message is. Words passed the way from
+// says the setting is already theirs with no message named, or that the
+// command needs none (a recompose with no setting, whose message only adds
+// their words to its row): it is then carried out as the same command with no
+// --message is. Words passed the way from
 // before --message (--person-words, --person-words-file) are the agent's own
 // text: kept as such, proving nothing.
 function setterMessage(
