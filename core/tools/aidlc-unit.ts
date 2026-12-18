@@ -333,7 +333,7 @@ import {
   testingContractCurrent,
 } from "./aidlc-testing-posture.ts";
 import { beforePerUnitBlock, frameworkMemorySeedDir, memoryDirFor } from "./aidlc-graph.ts";
-import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
+import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, shownSkipReason, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
 import { withWorkPinned } from "./aidlc-locks.ts";
 import { approvalCoversOpenFindings, approvalOpenFindings } from "./aidlc-review-brief.ts";
 import {
@@ -3838,7 +3838,7 @@ function skippedStepsLine(transaction: UnitMergeTransaction): Record<string, str
   if (skipped.length === 0) return {};
   const graph = loadStageGraphAll();
   const steps = skipped.map(({ stage, reason }) =>
-    `${graph.find((entry) => entry.slug === stage)?.name || stage} (${reason})`
+    `${graph.find((entry) => entry.slug === stage)?.name || stage} (${shownSkipReason(reason)})`
   );
   return {
     skipped_steps: `Unit "${transaction.unit}" skipped ${steps.join(" and ")}. Say so in the question, in one line.`,
