@@ -635,3 +635,46 @@ describe("t190 a plan change's new strict errors and the stages they name", () =
     expect(starved(["incident-response"]).from).toEqual([]);
   });
 });
+
+// The line that sums up a plan before the person approves it says the printed
+// summary's stage and approval counts, and the work is created with the stages
+// the plan runs after Initialization. So the summary holds that count and no
+// count of the whole grid, which takes in the Initialization stages a person
+// never sees as stages of their plan.
+describe("t190 validate-grid's summary counts the stages a plan runs after Initialization, and no others", () => {
+  const KEPT = ["gates", "shown", "perUnitStages", "off", "skipped_inputs", "depth"];
+  const SETTINGS = {
+    sensors: "on", learnings: "on", summary_confirmation: "off", plan_approval: "on", collaborators: "off", review_cap: "advisory",
+  };
+  function stock(scope: string, edits: Record<string, "EXECUTE" | "SKIP">): Record<string, string> {
+    const grids = require("../../dist/claude/.claude/tools/data/scope-grid.json") as Record<string, { stages: Record<string, string> }>;
+    return { ...grids[scope].stages, ...edits };
+  }
+  function printedSummary(name: string, proposal: Record<string, unknown>, route: string[]): Record<string, unknown> {
+    const path = join(tmp, name);
+    writeFileSync(path, JSON.stringify(proposal), "utf-8");
+    const r = runValidateGrid(path, route, { AIDLC_PROJECT_DIR: tmp });
+    expect(r.rc, r.out).toBe(0);
+    return (JSON.parse(r.out) as { summary: Record<string, unknown> }).summary;
+  }
+  const afterInitialization = (stages: Record<string, string>): number =>
+    loadGraph().filter((stage) => stage.phase !== "initialization" && stages[stage.slug] === "EXECUTE").length;
+
+  test("a custom plan for a new project and a plan re-shaped in flight each print one stage count, the one the plan line says", () => {
+    tmp = mkdtempSync(join(tmpdir(), "aidlc-t190-count-"));
+    const custom = stock("express", {
+      "reverse-engineering": "SKIP", "intent-capture": "EXECUTE", feasibility: "EXECUTE", "scope-definition": "EXECUTE",
+      "ci-pipeline": "EXECUTE", "incident-response": "EXECUTE", "performance-validation": "EXECUTE",
+    });
+    const reshaped = stock("feature", { "market-research": "SKIP", "team-formation": "SKIP" });
+    const runs: Array<[string, Record<string, string>, Record<string, unknown>]> = [
+      ["custom", custom, printedSummary("custom.json", { stages: custom, scopeSettings: SETTINGS, guardPolicy: "off", depth: "standard" }, ["--custom", "--project-type", "greenfield"])],
+      ["in flight", reshaped, printedSummary("in-flight.json", { stages: reshaped }, ["--strict"])],
+    ];
+    for (const [label, stages, summary] of runs) {
+      expect(summary.shown, label).toBe(afterInitialization(stages));
+      expect(summary.gates, label).toBe(afterInitialization(stages));
+      expect(Object.keys(summary).filter((key) => !KEPT.includes(key)), label).toEqual([]);
+    }
+  });
+});
