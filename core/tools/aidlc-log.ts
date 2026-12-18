@@ -4016,6 +4016,23 @@ function unitStartRouted(pd: string, stage: string, unit: string): boolean {
   return !routesWave(routed, stage) && routesUnitStep(routed, stage, unit);
 }
 
+export function engineRouteCheckFailure(
+  result: { error?: Error; signal?: NodeJS.Signals | null; stderr?: string | null },
+  timeoutMs: number,
+): string {
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    const limit = timeoutMs % 60_000 === 0
+      ? `${timeoutMs / 60_000} minute${timeoutMs === 60_000 ? "" : "s"}`
+      : `${timeoutMs / 1_000} seconds`;
+    return `: its route check (\`orchestrate next\`) was stopped after ${limit}, before it finished, ` +
+      "because routing takes longer than that in this workspace. Running the same command again stops the same way; " +
+      "leave large dependency or generated folders outside the source boundary with the `exclude` list in " +
+      ".aidlc-source-paths.json, then try again.";
+  }
+  if (result.signal) return ` (\`orchestrate next\` was stopped by ${result.signal}).`;
+  return ` (${(result.stderr ?? "").trim() || "no diagnostic"}).`;
+}
+
 export function readEngineUnitDirective(
   pd: string,
   stage: string,
@@ -4047,7 +4064,7 @@ export function readEngineUnitDirective(
     if (result.status !== 0) {
       refuse(
         `Refusing to ${action} unit "${unit}" for "${stage}": the orchestration engine could not resolve ` +
-          `the current routed unit (${(result.stderr ?? "").trim() || "no diagnostic"}).`,
+          `the current routed unit${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
       );
     }
     try {
