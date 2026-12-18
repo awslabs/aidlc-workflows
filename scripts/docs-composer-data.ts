@@ -22,6 +22,7 @@ import {
   CEREMONY_KEYS,
   CEREMONY_SETTINGS,
   GUARD_POLICY_VALUES,
+  isPerUnitStage,
   loadScopeMetadata,
   NEXT_FLAGS,
 } from "../core/tools/aidlc-lib.ts";
@@ -38,6 +39,12 @@ export interface ComposerStage {
   consumes: Array<{ artifact: string; required: boolean; conditional_on?: string }>;
   /** The stage's declared review class, or null when it has no reviewer. */
   reviewClass: "adversarial" | "advisory" | null;
+  /** CONDITIONAL stages may skip themselves at runtime when their condition does not hold. */
+  conditional: boolean;
+  /** The stage's own condition text, shown as a tooltip on the stage board. */
+  condition: string;
+  /** Repeated for each Unit of Work when the plan has Units (isPerUnitStage). */
+  perUnit: boolean;
 }
 
 export interface ComposerScope {
@@ -106,6 +113,9 @@ export function buildComposerData(): ComposerData {
     // The engine reads a reviewer-bearing stage with no declared class as
     // adversarial (`node.review_class ?? "adversarial"` in aidlc-orchestrate.ts).
     reviewClass: stage.reviewer ? (stage.review_class ?? "adversarial") : null,
+    conditional: stage.execution === "CONDITIONAL",
+    condition: (stage.condition ?? "").trim(),
+    perUnit: isPerUnitStage(stage),
   }));
 
   const scopes: ComposerScope[] = Object.values(metadata)

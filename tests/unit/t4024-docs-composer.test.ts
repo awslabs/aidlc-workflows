@@ -1,4 +1,4 @@
-// covers: function:validateGrid, function:gridCostSummary, function:planWithChanges, function:resolveReviewClass, function:readNextLine, function:loadScopeMapping
+// covers: function:isPerUnitStage, function:validateGrid, function:gridCostSummary, function:planWithChanges, function:resolveReviewClass, function:readNextLine, function:loadScopeMapping
 //
 // t4024 - the docs site's Interactive composer (docs/guide/05-1-interactive-composer.md)
 // says what the engine does.
@@ -58,9 +58,14 @@ interface ComposerLogic {
   asCreated(grid: Grid, projectType?: string): Grid;
   planSummary(data: ComposerData, state: ComposerState): {
     total: number; execute: number; skip: number; gates: number;
+    shown: number; shownTotal: number; perUnitStages: number;
     reviews: { adversarial: number; advisory: number };
   };
   lostInputs(data: ComposerData, state: ComposerState): Gap[];
+  scopeShown(data: ComposerData, scope: string): number;
+  togglePhase(data: ComposerData, state: ComposerState, phase: string): ComposerState;
+  toHash(data: ComposerData, state: ComposerState): string;
+  fromHash(data: ComposerData, hash: string, fallbackScope: string): ComposerState;
   effectiveReview(data: ComposerData, state: ComposerState): string;
   buildCommand(data: ComposerData, state: ComposerState): string;
   commandArgv(data: ComposerData, state: ComposerState): string[];
@@ -161,8 +166,14 @@ describe("t4024 - Interactive composer counts what the engine runs", () => {
         const created = logic.asCreated(applied.stages, projectType);
         const engine = gridCostSummary(created);
         const page = logic.planSummary(data, state);
-        expect({ label, execute: page.execute, gates: page.gates, total: page.total })
-          .toEqual({ label, execute: engine.execute, gates: engine.gates, total: engine.total });
+        expect({ label, execute: page.execute, gates: page.gates, total: page.total, shown: page.shown, perUnit: page.perUnitStages })
+          .toEqual({ label, execute: engine.execute, gates: engine.gates, total: engine.total, shown: engine.shown, perUnit: engine.perUnitStages });
+
+        // A shared link opens the same plan, on the same scope.
+        const hash = logic.toHash(data, state);
+        const restored = logic.fromHash(data, hash, "feature");
+        expect({ label, hash, line: logic.buildCommand(data, restored) })
+          .toEqual({ label, hash, line: logic.buildCommand(data, state) });
 
         // Missing inputs: the engine's off-path inputs the stock scope does not
         // already leave unmade.
@@ -220,6 +231,71 @@ describe("t4024 - Interactive composer review counts and settings lines", () => 
         expect({ line, reading: engineReading(logic.commandArgv(data, state)) }).toEqual({ line, reading: "exact" });
       }
     }
+  });
+
+  test("every setting survives the page address", () => {
+    for (const scope of data.scopes) {
+      const base = logic.scopeDefaults(data, scope.name);
+      const variants: ComposerState[] = [
+        ...data.flags.guardPolicy.map((guardPolicy) => ({ ...base, guardPolicy })),
+        ...data.flags.depth.map((depth) => ({ ...base, depth })),
+        ...data.flags.testStrategy.map((testStrategy) => ({ ...base, testStrategy })),
+        ...data.flags.review.map((review) => ({ ...base, review })),
+        ...PROJECT_TYPES.map((projectType) => ({ ...base, projectType })),
+        ...data.flags.ceremony.flatMap(({ key }) =>
+          data.flags.ceremonyValues.map((value) => ({ ...base, ceremony: { ...base.ceremony, [key]: value } }))),
+      ];
+      for (const state of variants) {
+        const line = logic.buildCommand(data, state);
+        expect({ scope: scope.name, line: logic.buildCommand(data, logic.fromHash(data, logic.toHash(data, state), "feature")) })
+          .toEqual({ scope: scope.name, line });
+      }
+    }
+  });
+
+  test("an address with unknown values opens a valid plan on the fallback scope", () => {
+    const state = logic.fromHash(data, "#scope=nope&depth=huge&skip=workspace-scaffold,not-a-stage&add=", "feature");
+    expect(logic.buildCommand(data, state)).toBe(`/aidlc --scope feature "<what to build>"`);
+  });
+
+  test("the plan keeps the scope picked, even when its stages equal another scope's", () => {
+    for (const scope of data.scopes) {
+      for (const other of data.scopes) {
+        if (other.name === scope.name) continue;
+        const state = { ...logic.scopeDefaults(data, scope.name), grid: logic.scopeDefaults(data, other.name).grid };
+        expect(logic.buildCommand(data, state).startsWith(`/aidlc --scope ${scope.name} `)).toBe(true);
+      }
+    }
+  });
+
+  test("a scope button's count is the stages after Initialization, as the plan offer counts", () => {
+    for (const scope of data.scopes) {
+      const grid = Object.fromEntries(data.stages.map((s) => [s.slug, scope.stages[s.slug]])) as Grid;
+      expect({ scope: scope.name, shown: logic.scopeShown(data, scope.name) })
+        .toEqual({ scope: scope.name, shown: gridCostSummary(grid).shown });
+    }
+  });
+
+  test("a phase header ticks every stage of the phase, then clears them", () => {
+    const base = logic.scopeDefaults(data, "poc");
+    for (const phase of data.phases) {
+      const slugs = data.stages.filter((s) => s.phase === phase.slug).map((s) => s.slug);
+      const once = logic.togglePhase(data, base, phase.slug);
+      const twice = logic.togglePhase(data, once, phase.slug);
+      if (phase.slug === "initialization") {
+        expect(once.grid).toEqual(base.grid);
+        continue;
+      }
+      expect(slugs.every((slug) => once.grid[slug])).toBe(true);
+      expect(slugs.every((slug) => !twice.grid[slug])).toBe(true);
+    }
+  });
+
+  test("the stage board's marks come from the graph", () => {
+    const graph = new Map(data.stages.map((s) => [s.slug, s]));
+    expect([...graph.values()].some((s) => s.conditional)).toBe(true);
+    for (const slug of ["functional-design", "code-generation"]) expect(graph.get(slug)?.perUnit).toBe(true);
+    expect(graph.get("build-and-test")?.perUnit).toBe(false);
   });
 
   test("a setting appears on the line only when it differs from the scope", () => {

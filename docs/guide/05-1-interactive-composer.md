@@ -1,10 +1,14 @@
+---
+hide:
+  - navigation
+  - toc
+---
+
 # Interactive Composer
 
-Generate the `/aidlc` command that starts a new piece of work. Pick a scope,
-adjust its settings, choose which stages run, then copy the command into your
-agent's chat. The command includes only the options you change; everything else
-keeps the scope's defaults. This page only generates the command; it doesn't
-touch your project.
+Generate the `/aidlc` command that starts a new piece of work. The command
+includes only the options you change; everything else keeps the scope's
+defaults. This page only generates the command; it doesn't touch your project.
 
 <div id="aidlc-composer">
   <p><em>The composer needs JavaScript. Without it, see the
