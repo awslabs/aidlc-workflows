@@ -199,6 +199,26 @@ describe("a look at the team's repository that did not come back in time", () =>
     });
   });
 
+  test("a team's build whose look runs out of time is told its news may be behind, and is not asked for a new address of a plan that did not move", () => {
+    const slow = slowedLook();
+    // refunds taken by alice; then the lead's project closes the plan, so the plan's look has something to fetch and
+    // runs out of time. The plan stays where it was.
+    const { home, alice } = refundsTaken();
+    const archived = run(UTILITY, ["intent", "archive", HOME_RECORD], home.dir);
+    expect(archived.status, archived.out).toBe(0);
+    const session = "look-after-miss-no-move";
+    nothingRemembered(alice);
+    says(alice, session, "/aidlc");
+    const before = slow.marks();
+    const step = next(alice, slow.env(personsChat(session)), [], ORCH, { lookAgain: false });
+    const missed = noticesOf(step).filter((said) => countedMiss(said) === "the builder's step");
+    expect({
+      looked: slow.marks() > before,
+      whole: missed.map((said) => /^\S+ could not be read just now \(it did not answer in time\), so news from it may be behind\.$/.test(said)),
+      asked: noticesOf(step).some((said) => said.includes("has moved from")),
+    }, shown(step)).toEqual({ looked: true, whole: [true], asked: false });
+  });
+
   test("a clone that holds a second build of the same plan: the build's look is the one the next message earns, and it waits longer and brings the lead's news, with no line", () => {
     const slow = slowedLook();
     // One workspace takes two Units of one plan; checkout-ui, the last taken, is the build in hand. Then the lead's
