@@ -421,7 +421,9 @@ with git object plumbing, not by merging or creating a worktree:
   open, under either verdict, with each finding's id, severity and what the
   approval recorded for it;
 - for a Unit that ran Code Generation, the plan fingerprint and either its
-  approval or the record that it was built with plan approval off;
+  approval or the record that it was built with plan approval off, a
+  `unit-test-instructions.md` that is not blank, and a Testing Contract in the
+  plan that still matches the project's current one;
 - the candidate state row;
 - the transportable team audit shard;
 - a merge with main that leaves no file in conflict, tried with
@@ -431,7 +433,8 @@ with git object plumbing, not by merging or creating a worktree:
   bring the owner nothing).
 
 **Trust model.** The claim-bound team shard may carry that team's own
-attempt-keyed `UNIT_COMPLETED`, team-gate, and reviewer receipts. Those rows are
+attempt-keyed `UNIT_COMPLETED`, team-gate, reviewer, and plan approval
+(`PLAN_APPROVAL_RECORDED`, `PLAN_APPROVAL_SKIPPED`) receipts. Those rows are
 team assertions: pin re-verifies required artifacts and fingerprints, and the
 human reviews the remaining trust at the pinned merge gate. A team shard may
 never carry `HUMAN_TURN`, `MERGE_DISPATCH_*`, `UNIT_MERGED`, a unit-merge gate,
