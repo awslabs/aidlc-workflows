@@ -1032,6 +1032,7 @@ import {
   codeGenerationStartNarration,
   codeGenerationStepOnRecord,
   notePlanApprovalOverrideOffered,
+  parkedByThePerson,
   parkedWhereItStands,
   promotableTestingPosture,
   setTestingPostureRoute,
@@ -16811,7 +16812,9 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     const parkedAt = (getField(stateContent, "Parked At Stage") ?? "").trim();
     // The person came back after the park (a bare `/aidlc` in the same chat,
     // or their own words): the work carries on, as `--resume` does, and
-    // their words are read below. The Stop hook's probe still sees the park.
+    // their words are read below, but for a plain line over a pause they
+    // asked for (the step after these two). The Stop hook's probe still sees
+    // the park.
     const back = !isReadOnlyEngineProbe() && personSpokeSincePark(pd);
     // "part of that work, continue it", chosen on the routing question, is
     // that same carrying on (its words were read when the question was asked).
@@ -16828,6 +16831,28 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     }
     if (!back || flags.intent === undefined) {
       emit(workflowParkedDirective(pd, stateContent, parkedAt));
+      return;
+    }
+    // A plain line of theirs over a pause they asked for: whether it asks to
+    // pick the work back up, or answers a question the work has open, is the
+    // agent's to read, and that road is the resume, which lifts the park first
+    // and carries their words; anything else is outside the paused work, done
+    // as they asked, and the work stays paused. Their words are not read here,
+    // only whether the line starts with the entry word; nothing is asked, and
+    // no question is kept. An `/aidlc` line, and a request kept before
+    // (`--request`), are read against the work in Branch 9c, as before.
+    const line = readingMessage(pd);
+    if (
+      parkedByThePerson(stateContent) && flags.request === undefined && line !== null &&
+      typedEntryWords(personsWordsText(line.text)) === null
+    ) {
+      emit(turnEndingPrint(
+        "The person paused this work themselves, and it is still paused. Read their words. If they ask to pick the " +
+          "work back up, or answer a question this work has open, run " +
+          `\`${aidlcToolInvocation("orchestrate")} ${resumeAgain(flags, pd)}\` and follow what it returns: it lifts ` +
+          "the pause first and keeps every word of theirs. Otherwise what they ask for is outside the paused work: " +
+          "do it as they asked, say in one line what you did, then stop: run no `next` after it.",
+      ));
       return;
     }
   }
