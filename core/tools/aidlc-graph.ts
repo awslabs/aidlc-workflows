@@ -4548,7 +4548,16 @@ const COMMANDS: Record<string, Handler> = {
         if (depth !== undefined && r.summary) r.summary.depth = depth;
       }
     }
-    process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    // The plan offer's line says the summary's stage and approval counts, and
+    // the work is created with the stages after Initialization. The counts of
+    // the whole grid take Initialization in, so the printed summary leaves them
+    // out and the line has one stage count to say.
+    const printed: Record<string, unknown> = { ...r };
+    if (r.summary) {
+      const { total: _total, execute: _execute, skip: _skip, ...offered } = r.summary;
+      printed.summary = offered;
+    }
+    process.stdout.write(`${JSON.stringify(printed, null, 2)}\n`);
     if (!r.valid) process.exit(1);
   },
   compile: (args) => {
