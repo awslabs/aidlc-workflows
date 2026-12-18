@@ -344,8 +344,11 @@ then use the ignored local `dist/copilot/` output.
   pass to it; anything else, typed by the agent or run with the hooks off,
   stops with the plain command to run instead, which Copilot then asks about.
   The commands that keep the prompt in VS Code keep it here, and so do the
-  agent's own commands. In a Windows terminal AI-DLC's commands are asked as
-  before.
+  agent's own commands. In a Windows terminal Copilot still asks before each
+  of AI-DLC's commands. On a copied Bun runtime they start with `bun`, so
+  Copilot's choice "Yes, and don't ask again for `bun` in this repo" is for
+  every `bun` command the agent runs in that folder, not only AI-DLC's; pick
+  Yes to keep being asked.
   - Copilot checks a shell rule against a command's first word, and these
     commands now start with the launcher, so your own `--deny-tool=shell(bun)`
     or `shell(aidlc)` no longer stops them. To stop them, deny the launcher too:
