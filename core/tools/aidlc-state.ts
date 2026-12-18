@@ -32,7 +32,7 @@ import {
   APPROVAL_GATE_CHOICES, ASK_WHAT_CHANGES, changeWaitsForTheirWords, stripRecommendedDecorator,
 } from "./aidlc-reply-reader.ts";
 import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
-import { buildStartListing, remoteBranchCopies, unitSourceManifests, withPlacesLinkedLate } from "./aidlc-brought-files.ts";
+import { buildStartListing, keepParkListing, remoteBranchCopies, unitSourceManifests, withPlacesLinkedLate } from "./aidlc-brought-files.ts";
 import {
   approvalDispositionField,
   findingNeverShown,
@@ -345,7 +345,7 @@ import {
   questionShows,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { codeGenerationPlanWaitsStep, parkLifted, promotableTestingPosture } from "./aidlc-testing-posture.ts";
+import { codeGenerationPlanWaitsStep, parkedByThePerson, parkLifted, promotableTestingPosture } from "./aidlc-testing-posture.ts";
 import {
   askWhoLeads,
   ledFromElsewhere,
@@ -2760,8 +2760,10 @@ export function parkWorkflow(pd: string, opts: { attended?: boolean } = {}): Par
     );
     return { parked: true, unit: scopeStamp.unit, checkout_local: true };
   }
-  return withAuditLock(pd, (): ParkResult => {
+  // The person's park, and the Parked time of theirs it replaces: Code Generation's accounting takes its listing after the lock.
+  const { parked, theirs } = withAuditLock(pd, (): { parked: ParkResult; theirs: { state: string; standing: string | null } | null } => {
     let content = readStateFile(pd);
+    const standing = parkedByThePerson(content) ? getField(content, "Parked") : null;
     const status = getField(content, "Status");
     if (status === "Completed") {
       error("Workflow is already Completed - nothing to park.");
@@ -2790,8 +2792,13 @@ export function parkWorkflow(pd: string, opts: { attended?: boolean } = {}): Par
       : removeField(content, "Parked By");
     content = setField(content, "Last Updated", timestamp);
     writeStateFile(pd, content);
-    return { parked: true, stage: currentSlug, timestamp };
+    return {
+      parked: { parked: true, stage: currentSlug, timestamp },
+      theirs: parkedByThePerson(content) ? { state: content, standing } : null,
+    };
   });
+  if (theirs !== null) keepParkListing(pd, theirs.state, "paused", theirs.standing);
+  return parked;
 }
 
 // unpark - clear the `Parked` / `Parked At Stage` fields on explicit re-entry
@@ -2814,9 +2821,11 @@ function handleUnpark(_args: string[]): void {
     }));
     return;
   }
-  withAuditLock(pd, () => {
+  // The person's park it lifts: Code Generation's accounting takes the files as the park leaves them, after the lock.
+  const theirs = withAuditLock(pd, (): string | null => {
     let content = readStateFile(pd);
     const wasParked = (getField(content, "Parked") ?? "").trim().length > 0;
+    const lifted = parkedByThePerson(content) ? content : null;
     // Remove the runtime markers (no-op if absent - unpark is idempotent).
     content = parkLifted(content);
     if (wasParked) {
@@ -2826,7 +2835,9 @@ function handleUnpark(_args: string[]): void {
     }
     writeStateFile(pd, content);
     console.log(JSON.stringify({ unparked: true, was_parked: wasParked }));
+    return lifted;
   });
+  if (theirs !== null) keepParkListing(pd, theirs, "resumed");
 }
 
 // unit <start|pause|resume|complete> --stage <slug> --unit <name>
