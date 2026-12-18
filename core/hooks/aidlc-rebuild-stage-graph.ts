@@ -45,7 +45,8 @@
 // it waits for the chat's next shell call; elsewhere a step carries it. A line
 // kept for the reply (a landing settled by hand, a plan closed) is this hook's
 // only after the call that ends the turn in a question (a question the agent
-// logs, or one of the engine's own: showReplyLinesWithThisCall); otherwise the
+// logs, one of the engine's own, or a Construction checkpoint's:
+// showReplyLinesWithThisCall); otherwise the
 // gate's box or the Stop hook shows it.
 
 import { LONG_SUBPROCESS_TIMEOUT_MS } from "../tools/aidlc-runtime-budget.ts";

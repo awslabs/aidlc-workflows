@@ -555,8 +555,8 @@ the reply that ends the turn. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in
-a question (that `log decision`, but for the plan approval batch, or the step of a
-question of the engine's own), else the gate's box under its question, or the Stop
+a question (that `log decision`, but for the plan approval batch, the step of a
+question of the engine's own, or a Construction checkpoint's `bolt checkpoint --action ask`), else the gate's box under its question, or the Stop
 hook when the turn ends. Once that call has handed it to the shell hook it waits as
 an ordinary marked line does: fifteen minutes, and with the next step the agent
 speaks from if that hook did not show it. In a run where the person approves each checkpoint those

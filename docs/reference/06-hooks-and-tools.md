@@ -1592,8 +1592,8 @@ step hands it to the agent. Beside a relay line or a say-once note it waits for
 the next shell call, and one an earlier command left rides the next step as
 before. One kept for the reply (a landing settled by hand, a plan closed) is this
 hook's after a call that ends the turn in a question (a `log decision`, but for the
-plan approval batch, or the step of a question of the engine's own,
-`showReplyLinesWithThisCall`); otherwise the gate's box or the Stop hook shows it. Under the SDK, `claude -p`,
+plan approval batch, the step of a question of the engine's own, or a
+Construction checkpoint's question, `showReplyLinesWithThisCall`); otherwise the gate's box or the Stop hook shows it. Under the SDK, `claude -p`,
 unattended and on every other harness it rides a step as before.
 
 See [Runtime Graph](13-runtime-graph.md) for the compile lifecycle and the locked schema.

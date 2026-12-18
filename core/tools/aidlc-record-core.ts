@@ -3638,7 +3638,8 @@ export function carryPendingPersonLines(
 }
 
 // Where a hook shows the marked lines, the call that ends the turn in a question
-// (a question the agent logs before it asks it, or one of the engine's own) is
+// (a question the agent logs before it asks it, one of the engine's own, or a
+// Construction checkpoint's) is
 // the last the person sees before they answer, so the lines kept for the reply
 // become lines this command wrote: the shell hook after it shows them, above the
 // box, and takes them (markedLinesMessage). Called once the call's output is
