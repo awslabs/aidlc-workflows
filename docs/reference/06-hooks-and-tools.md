@@ -159,14 +159,14 @@ step that shows a stage's approval gate hands the agent none of the gate's own
 lines for the person (the state tool's notices for the gate, the no-git line,
 what a plain Approve leaves open): they are kept for the chat, and the same row
 puts them under the agent's question (after the line of what the stage produced)
-when the box asks this work's open gate, each after a blank line, word for word. A review check offer and a line kept from elsewhere
+when the box asks this work's open gate, each after a blank line, word for word. A review check offer and an ordinary line kept from elsewhere
 stay on the step for the agent to say. When the step is written the agent's
 question does not exist yet, so the lines kept are the whole ones that fit in
 2,000 characters beside a 500-character room for it (`gateLinesThatFit`); the
 rest stay on the step, said before the question. A box that is the code plan
 question, an engine ask or a logged decision is left alone, and an agent
 question past the room leaves the box as written, the lines waiting for the
-next step. A marked line kept for the reply (a landing settled by hand) goes
+next step. A line kept for the reply (a landing settled by hand, a plan closed) goes
 after the gate's own lines when both fit, or after the line of what the stage
 produced when the gate has none, and the answer takes what the box showed. The human-turn hook takes the lines off the list when the box's
 answer comes back, and `QUESTION_REPLIED` keeps the box as the person saw it.
@@ -1584,13 +1584,16 @@ terminal it is never printed.
 On Claude Code's interactive CLI (where the question box carries a gate's
 lines, `gateNoticesInBox`) a line the engine owes the person that its writer
 marks (`tool` on its entry in `aidlc/.aidlc-sessions/<session>.person-lines`:
-the move forward's line) is shown by this hook as a `systemMessage` after the
+the move forward's line, or the line that a build's look at a team's repository
+did not answer) is shown by this hook as a `systemMessage` after the
 shell call that made it, right under that call, and taken off the chat's
 waiting lines first, under the workspace audit lock, so it is shown once; no
 step hands it to the agent. Beside a relay line or a say-once note it waits for
 the next shell call, and one an earlier command left rides the next step as
-before. One kept for the reply (a landing settled by hand) is not this hook's:
-the gate's box or the Stop hook shows it. Under the SDK, `claude -p`,
+before. One kept for the reply (a landing settled by hand, a plan closed) is this
+hook's after a call that ends the turn in a question (a `log decision`, but for the
+plan approval batch, the step of a question of the engine's own, or a
+Construction checkpoint's question, `showReplyLinesWithThisCall`); otherwise the gate's box or the Stop hook shows it. Under the SDK, `claude -p`,
 unattended and on every other harness it rides a step as before.
 
 See [Runtime Graph](13-runtime-graph.md) for the compile lifecycle and the locked schema.
@@ -1662,7 +1665,7 @@ This is one of the framework's six flow-altering hooks, alongside the five PreTo
 12. **Pending -> block and inject:** Under autonomous Construction or in a run nobody attends, for any other known pending directive - `run-stage`, `dispatch-subagent`, `invoke-swarm`, `present-gate`, `print`, or recovery `rehydrate` - it prints `{"decision":"block","reason":"AI-DLC is carrying on with <stage>."}`, so the same session resumes. On Claude Code 2.1.163 or later (read from the version Claude Code stamps on every transcript entry; an older or unreadable version keeps the block) the same line goes as `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"AI-DLC is carrying on with <stage>."}}`: Claude Code shows it as "Stop hook feedback: ..." instead of "Stop hook error: ...", with no error notification, and keeps the turn going under the same `stop_hook_active` input and cap (its changelog, 2.1.163). Every other tool's adapter reads the block, so they keep it, and so does the problem line below, where the error label is true. The reason is one plain line: the stage by the name status uses, the Unit when one is named, and no stage after a finished Unit's step, a result that moved the work on under unit-major Construction, or missing or stale evidence. It carries no command, slug, or receipt (see the security property below), and it is the same line on every tool. What the conductor does with it is in every conductor SKILL ("When AI-DLC carries on by itself") and in the session-start context, which is sent again after a compaction: record a question it showed before recording it with `engine log decision` and end the turn without asking again or saying anything else (the one wait the hook cannot see, so the person sees the question once), `aidlc-orchestrate park --person-asked` when the person asked to stop or pause, `continue` with the rules receipt it holds, finish a stage whose `run-stage` it still holds and run the `report` built from that directive (its stage, plus `--unit` in team-owned Unit work and `--single` in an isolated run), or run one fresh `next`. The conductor says nothing about the line on any tool. The hook knows its own re-prompt by the host's mark, never by its words: Claude Code's `isMeta` on the injected entry, or Codex's `<hook_prompt hook_run_id="stop:...">` wrapper around the whole message, with nothing inside it read. Any other message is the person's, whatever it says.
 13. **Fail open:** Any unexpected failure (unreadable state, an engine that exits non-zero or returns no parseable directive, malformed stdin) allows the stop and records a drop. Failing open is the only safe failure mode for a hook that can otherwise trap a turn. Failing open never means falling through to a write: the probe path has no write to fall through to, and a barrier violation is one of the non-zero exits this step absorbs.
 
-On Claude Code's interactive CLI, a stop the hook lets through that ends the turn also prints the chat's marked lines kept for the reply (a landing settled by hand) as one `systemMessage`, which Claude Code draws as "Stop says: ..." under the last message, after a carried-on stop too, without carrying the turn on; a block never does, nor a stop while a helper this chat started still runs. Finished work still shows them.
+On Claude Code's interactive CLI, a stop the hook lets through that ends the turn also prints the chat's lines kept for the reply (a landing settled by hand, a plan closed) as one `systemMessage`, which Claude Code draws as "Stop says: ..." under the last message, after a carried-on stop too, without carrying the turn on; a block never does, nor a stop while a helper this chat started still runs. Finished work still shows them.
 
 **Cursor background agents.** The Cursor adapter never invokes this hook for a
 background agent's stop, since the nudge would tell a side worker to run `next`

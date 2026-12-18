@@ -86,7 +86,8 @@ import {
   printUsageAndExit,
   resolveInvokingSessionId,
 } from "./aidlc-lib.js";
-import { chatTookStepHere } from "./aidlc-record-core.ts";
+import { isReadOnlyEngineProbe } from "./aidlc-locks.ts";
+import { chatTookStepHere, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
 import { aidlcDispatcherInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
 import { type EngineInvocation, renderEngineInvocation } from "./aidlc-guard-operation.ts";
 import {
@@ -1441,12 +1442,14 @@ async function handleCheckpoint(args: string[]): Promise<void> {
   // A checkpoint decision is the chat's step on the work; its status is a read.
   if ((flags.action ?? "status") !== "status") chatTookStepHere(pd);
   let result: ReturnType<typeof resolveConstructionCheckpoint>;
+  let asked: string | null = null;
   switch (flags.action ?? "status") {
     case "status":
       result = resolveConstructionCheckpoint(pd, flags.unit, checkpointKind);
       break;
     case "ask":
-      result = askConstructionCheckpoint(pd, flags.unit, checkpointKind, checkpointSession(pd, flags.session, true));
+      asked = checkpointSession(pd, flags.session, true);
+      result = askConstructionCheckpoint(pd, flags.unit, checkpointKind, asked);
       break;
     case "verify":
       result = await verifyConstructionCheckpoint(
@@ -1474,6 +1477,19 @@ async function handleCheckpoint(args: string[]): Promise<void> {
   }
   console.log(JSON.stringify(result));
   if (flags.action === "verify" && !result.verified && !result.check_not_passed) process.exitCode = 1;
+  // The checkpoint's question ends the turn: where a hook shows the lines kept
+  // for the reply, the shell hook after this call shows them, above its box.
+  // When the person's reply is already in, no box opens, and the lines wait for
+  // the next question, the gate's box or the turn's end, as they do when this
+  // cannot be read.
+  if (asked !== null && !("earlier_reply" in result) && !isReadOnlyEngineProbe()) {
+    try {
+      const { gateNoticesInBox } = await import("./aidlc-plan-approval-ask.ts");
+      if (gateNoticesInBox(pd)) showReplyLinesWithThisCall(pd, asked);
+    } catch {
+      // The question is already out; the lines wait as above.
+    }
+  }
 }
 
 function handleSwarmCheckpoint(args: string[]): void {

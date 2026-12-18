@@ -3315,11 +3315,13 @@ export function isPersonAskedSkipReason(reason: string | null | undefined): bool
 // only once the person has written after a step carried it (the prompt hook's
 // carry); it has no age limit.
 //
-// A line its writer marks `tool` is one a hook may show the person itself where
-// the host draws a hook's line (gateNoticesInBox): the hook takes it off this
-// record before it prints it, and no step hands out a line a hook is still to
-// show. Everywhere else, and to an engine that does not know the mark, it is an
-// ordinary line and rides a step.
+// A line its writer marks `tool`, and every line kept for the reply, is one a
+// hook may show the person itself where the host draws a hook's line
+// (gateNoticesInBox): the hook takes it off this record before it prints it, and
+// no step hands out a line a hook is still to show. There a box often ends the
+// turn with no message before it, so a line handed to the agent for its last
+// message was never read. Everywhere else, and to an engine that does not know
+// the mark, it is an ordinary line and rides a step.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
 const PERSON_LINES_SAID_MAX = 20;
 
@@ -3431,8 +3433,8 @@ export function addPendingPersonLines(
 // line stays waiting. What was written to the record
 // after the read (a line a command queued while its output was relayed, a
 // carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
-// the marked lines) leaves out every marked line kept for the reply, which the
-// gate's box or the Stop hook shows, and a marked line this command wrote, which
+// the marked lines) leaves out every line kept for the reply, which a hook shows
+// (showReplyLinesWithThisCall), and a marked line this command wrote, which
 // the shell hook after it shows; one an earlier command left (its hook did not
 // run, or waited beside an engine error) rides this step as any line does. `tool:
 // "only"` hands the marked ones to the hook, which takes them (`take()`) before
@@ -3474,13 +3476,13 @@ export function pendingPersonLines(
   const saved = readPendingPersonLines(path, turn, work, read);
   // When this command started: a line written since is its own.
   const started = Date.now() - process.uptime() * 1000;
-  const hookShows = (entry: PendingPersonLine): boolean =>
-    entry.tool === true && (entry.reply === true || entry.at >= started);
+  const marked = (entry: PendingPersonLine): boolean => entry.tool === true || entry.reply === true;
+  const hookShows = (entry: PendingPersonLine): boolean => entry.reply === true || (entry.tool === true && entry.at >= started);
   const leftBehind = (entry: PendingPersonLine): boolean => entry.handed === true && entry.reply !== true;
   const handed = saved.lines.filter((entry) =>
     !leftBehind(entry) &&
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
-    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))) &&
+    (options.tool === undefined || (options.tool === "only" ? marked(entry) : !hookShows(entry))) &&
     (options.carried === undefined ||
       (entry.at <= options.carried.by &&
         (options.carried.notices.includes(entry.line) || options.carried.narration.includes(entry.line)))));
@@ -3632,6 +3634,29 @@ export function carryPendingPersonLines(
     });
   } catch {
     // A line the person may miss never blocks the turn or creation.
+  }
+}
+
+// Where a hook shows the marked lines, the call that ends the turn in a question
+// (a question the agent logs before it asks it, one of the engine's own, or a
+// Construction checkpoint's) is
+// the last the person sees before they answer, so the lines kept for the reply
+// become lines this command wrote: the shell hook after it shows them, above the
+// box, and takes them (markedLinesMessage). Called once the call's output is
+// written; a line it cannot rewrite waits for the gate's box or the turn's end.
+export function showReplyLinesWithThisCall(projectDir: string, sessionId: string): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    if (!saved.lines.some((entry) => entry.reply === true)) return;
+    const at = Date.now();
+    const lines = saved.lines.map((entry): PendingPersonLine =>
+      entry.reply === true ? { line: entry.line, at, turn, tool: true } : entry);
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+  } catch {
+    // They wait for the gate's box or the turn's end.
   }
 }
 
