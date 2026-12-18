@@ -31,7 +31,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { keepOwnHarnessBindings } from "../../scripts/harness-bindings.ts";
-import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { AIDLC_SRC, REPO_ROOT } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
@@ -153,13 +153,10 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
     // projections back before the byte comparison so real prose drift still fails. Each tree ships only its
     // own tool's binding subsection, so it is compared with that cut. Only the
     // folder is folded: `.aidlc` is also the start of `aidlc/.aidlc-engine/request-text/`.
-    const normalize = (body: string, harnessDir: string) =>
+    const normalize = (body: string, harnessDir: string, harness = "claude") =>
       body
-        .replaceAll(`${harnessDir}/`, "{{HARNESS_DIR}}/")
-        .replaceAll(
-          `bun --config={{HARNESS_DIR}}/tools/${COPY_LAUNCH_CONFIG} --no-env-file {{HARNESS_DIR}}/tools/aidlc.ts`,
-          "{{INVOKE}}",
-        );
+        .replaceAll(withCopyLaunchOptions(`bun ${harnessDir}/tools/aidlc.ts`, harness), "{{INVOKE}}")
+        .replaceAll(`${harnessDir}/`, "{{HARNESS_DIR}}/");
     const authoredFor = (harness: string) =>
       keepOwnHarnessBindings(AUTHORED_CONSTRUCTION_PROTOCOL, harness, "stage-protocol-construction.md");
     expect(normalize(CONSTRUCTION_PROTOCOL, ".claude")).toBe(authoredFor("claude"));
@@ -173,6 +170,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
       return normalize(
         readFileSync(path, "utf-8"),
         harness.capabilities.harnessDir,
+        harness.name,
       ) === authoredFor(harness.name)
         ? []
         : [harness.name];

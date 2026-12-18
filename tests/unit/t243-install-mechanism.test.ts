@@ -9373,7 +9373,7 @@ describe("t243 projection channel", () => {
         copyFiles.filter((path) => /\.(md|mdc|json|toml|hook|ts)$/.test(path)))).join("\n");
       const releaseText = (await projectionTexts(release,
         walkFiles(release).filter((path) => /\.(md|mdc|json|toml|hook|ts)$/.test(path)))).join("\n");
-      expect(copyText).toContain(withCopyLaunchOptions(`bun ${manifest.harnessDir}/tools/aidlc.ts`));
+      expect(copyText).toContain(withCopyLaunchOptions(`bun ${manifest.harnessDir}/tools/aidlc.ts`, harness));
       expect(releaseText).not.toMatch(
         new RegExp(`\\bbun\\s+[^\\n]*${manifest.harnessDir.replace(".", "\\.")}/(?:tools|hooks)/aidlc`),
       );
@@ -9641,6 +9641,7 @@ describe("t243 projection channel", () => {
           "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
           "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
           "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
+          "sha256:6124aa398f9e570442917f47c1439532bbed204297bad19fe8cb2de2cc783a11",
         ],
       },
     };

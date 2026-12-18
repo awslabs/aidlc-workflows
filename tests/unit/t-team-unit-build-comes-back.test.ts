@@ -205,7 +205,7 @@ function edit(p: Project): number {
 // An engine command of the Code Generation part: through Copilot's adapter on its tree, else directly.
 function engine(p: Project, file: string, args: string[], env: NodeJS.ProcessEnv = p.lead) {
   if (p.chat !== COPILOT_CHAT) return tool(p, file, args, env);
-  const command = withCopyLaunchOptions(`bun .aidlc/tools/${file} ${args.map((arg) => JSON.stringify(arg)).join(" ")}`);
+  const command = withCopyLaunchOptions(`bun .aidlc/tools/${file} ${args.map((arg) => JSON.stringify(arg)).join(" ")}`, "copilot");
   // The terminal runs it with this command's settings; the chat is the adapter's own.
   const ran = copilotCommand(p.proj, command, { ...env, AIDLC_SESSION_OVERRIDE: undefined });
   let json: Record<string, unknown> = {};
@@ -741,7 +741,7 @@ function picksRestart(p: Project & { unit: string }, unit?: string): void {
 function restartStep(p: Project & { unit: string }): { directive: Record<string, unknown>; command?: string } {
   let directive: Record<string, unknown> = {};
   if (p.chat === COPILOT_CHAT) {
-    const ran = copilotCommand(p.proj, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation"),
+    const ran = copilotCommand(p.proj, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation", "copilot"),
       { ...p.lead, AIDLC_SESSION_OVERRIDE: undefined });
     try {
       directive = JSON.parse(ran.stdout.trim().split("\n").at(-1) ?? "") as Record<string, unknown>;
@@ -762,15 +762,19 @@ function restartStep(p: Project & { unit: string }): { directive: Record<string,
 // engine's installed spelling.
 function runsReopen(p: Project & { unit: string }, command: string): number {
   if (p.chat === COPILOT_CHAT) {
-    // The terminal runs it through a shell: only a plain command read from the
-    // engine's message goes there, with nothing a shell reads as more than words.
-    expect(command).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
-    const ran = copilotCommand(p.proj, command, { ...p.lead, AIDLC_SESSION_OVERRIDE: undefined });
+    // The terminal runs it through a shell: the tree's own launch, written here,
+    // and after it only plain words read from the engine's message, nothing a
+    // shell reads as more than words.
+    const launch = withCopyLaunchOptions("bun .aidlc/tools/aidlc-jump.ts", "copilot");
+    expect(command).toStartWith(`${launch} `);
+    const words = command.slice(launch.length);
+    expect(words).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
+    const ran = copilotCommand(p.proj, `${launch}${words}`, { ...p.lead, AIDLC_SESSION_OVERRIDE: undefined });
     if (ran.refused !== null) return 2;
     expect(ran.code, `${ran.stdout}${ran.stderr}`).toBe(0);
     return 0;
   }
-  const installed = command.replace(/^bun (?:--config=\S*aidlc-bunfig\.toml --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
+  const installed = command.replace(/^bun (?:"?--config=\S*aidlc-bunfig\.toml"? --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
   const guarded = claudeHook(p, "guard-tool-call", {
     hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: installed },
   });

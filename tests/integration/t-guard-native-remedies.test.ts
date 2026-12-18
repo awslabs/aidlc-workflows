@@ -736,7 +736,7 @@ describe("source and native guard remedies execute their owning operations", () 
     });
     const output = succeeded(p.exact(command!));
     const jump = returnedJump(json(output));
-    expect(jump).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc-jump.ts execute "));
+    expect(jump).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc-jump.ts execute ", "copilot"));
     succeeded(p.copilotAdapter("post-tool", {
       ...input, hook_event_name: "PostToolUse", tool_input: { command },
       tool_result: { result_type: "success", text_result_for_llm: output.stdout.trim() },

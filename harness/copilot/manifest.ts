@@ -240,6 +240,9 @@ const manifest: HarnessManifest = {
           // before the onboarding named a Unit's own diary and said how often the gate
           // sensors run.
           "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
+          // The copy channel's variant before its commands wrote the copy launch's config
+          // argument in double quotes.
+          "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
         ],
       },
     },

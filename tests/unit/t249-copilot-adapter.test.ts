@@ -5508,7 +5508,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
       expect(routed.status, routed.stderr).toBe(0);
       const message = String((JSON.parse(routed.stdout.trim()) as { message?: unknown }).message);
       const command = message.match(/^Run `([^`]+)`/)?.[1] ?? "";
-      expect(command, flag).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts "));
+      expect(command, flag).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts ", "copilot"));
       return command;
     });
     const dispatcherForms = forms.filter((form): form is "source" | "compiled" => form !== "direct");

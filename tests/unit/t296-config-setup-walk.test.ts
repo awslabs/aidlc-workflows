@@ -234,6 +234,21 @@ describe("t296 first-run config setup walk", () => {
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // GitHub Copilot's tree writes its launch's config argument in double quotes,
+  // and config's own follow-up lines for that tree are spelled the same way.
+  test("on a GitHub Copilot project, config's follow-up lines name Copilot's own launch", () => {
+    const path = project("aidlc-t296-copilot-launch-");
+    const result = run(
+      ["config", "--project-dir", path, "--from", COPILOT_RELEASE, "--harness", "copilot", "--mcp", "none", "--yes"],
+      path,
+      hookPathEnv(null, true),
+      "y\n",
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/\bbun "--config=\.aidlc\/tools\/aidlc-bunfig\.toml" --no-env-file \.aidlc\/tools\/aidlc\.ts config /);
+    expect(result.stdout).not.toContain("bun --config=.aidlc/");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a Bedrock-oriented harness defaults to keeping the current provider", () => {
     const path = project("aidlc-t296-walk-unchanged-");
     const env = hookPathEnv("aidlc", true, {

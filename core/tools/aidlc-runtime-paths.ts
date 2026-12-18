@@ -222,19 +222,37 @@ export function bunLaunchFlags(toolsDir = MODULE_TOOLS_DIR, bun = !isCompiledExe
   return existsSync(config) ? [`--config=${config}`, "--no-env-file"] : ["--no-env-file"];
 }
 
-/** A copy install's launch up to its script, as it writes and prints it: `bun --config=<dir>/tools/<file> --no-env-file`. */
-export function copyLaunchPrefix(harnessDir: string): string {
-  return `bun --config=${harnessDir}/tools/${BUN_LAUNCH_CONFIG} --no-env-file`;
+// The harnesses whose copy launch writes its config argument in double quotes.
+// GitHub Copilot CLI on Windows asks about a command holding an unquoted
+// `--option=value` argument one command at a time, with no choice to stop
+// asking; quoted, it offers "don't ask again". Bun gets the same argument from
+// the double-quoted one in bash, PowerShell 7 and 5.1, cmd and Git Bash; single
+// quotes reach Bun whole in cmd.
+const QUOTED_LAUNCH_CONFIG_HARNESSES: ReadonlySet<string> = new Set(["copilot"]);
+
+/**
+ * A copy install's launch up to its script, as it writes and prints it for the
+ * harness named: `bun --config=<dir>/tools/<file> --no-env-file`, the config
+ * argument in double quotes for GitHub Copilot's tree.
+ */
+export function copyLaunchPrefix(harnessDir: string, harnessName?: string): string {
+  const config = `--config=${harnessDir}/tools/${BUN_LAUNCH_CONFIG}`;
+  const quoted = harnessName !== undefined && QUOTED_LAUNCH_CONFIG_HARNESSES.has(harnessName);
+  return `bun ${quoted ? `"${config}"` : config} --no-env-file`;
 }
 
 /**
  * `bun` as a command this tree prints launches a copied tool from the project
  * folder: with the two options in a copy tree (whose launch the packager wrote
- * into PROJECTED_INVOKE); plain in the source tree, which has no config file to
- * name, and in the native tree, whose own launch is `aidlc`.
+ * into PROJECTED_INVOKE), spelled for the harness the line is written for (a
+ * refresh that writes another tree names it in AIDLC_HARNESS_NAME); plain in
+ * the source tree, which has no config file to name, and in the native tree,
+ * whose own launch is `aidlc`.
  */
 export function bunLaunchFor(harnessDir: string): string {
-  return PROJECTED_INVOKE.startsWith("bun ") ? copyLaunchPrefix(harnessDir) : "bun";
+  return PROJECTED_INVOKE.startsWith("bun ")
+    ? copyLaunchPrefix(harnessDir, runtimeHarnessName(runtimeProjectDir(), harnessDir))
+    : "bun";
 }
 
 /**
