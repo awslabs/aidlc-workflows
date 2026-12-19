@@ -2900,7 +2900,19 @@ question's already-changed line and the close's check of changes outside the
 Units leave the same files out). That
 includes a change the build made once it is pushed to that branch and merged
 here; a change only on this machine (uncommitted, or committed and not pushed)
-is named and counted as before. The listings are AI-DLC's ignored
+is named and counted as before. A change made while the person's own park
+stood (`parkedByThePerson`) during Code Generation is not the build's either:
+their park takes a listing on this machine, and its resume another when
+something changed (`keepParkListing`: `.aidlc-engine/brought-files/paused-<attempt>-<time>.tsv`
+and `resumed-<attempt>-<time>.tsv`, the first 12 hex of the attempt's starting
+listing's hash and the digits of the Parked time), and a file that changed
+between the two, and that the build's start still holds as the park found it,
+is measured from the resume. The build's own change to such a file after the
+resume is still named: with the command that puts back the person's version
+when git holds it, otherwise in a sentence of its own that putting the file
+back from git would remove their edit too, or, with no git, that there is no
+saved copy to go back to; one the build deleted is named as any deleted file
+is, put back as the build found it. A park the agent made on its own takes none. The listings are AI-DLC's ignored
 files, so a teammate's clone does not hold them: there, the files the project
 held when its Code Generation first ran a step on this machine stand for what
 the person brought (taken then, beside the record's other engine files under
