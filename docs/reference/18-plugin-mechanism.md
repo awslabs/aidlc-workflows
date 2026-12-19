@@ -666,7 +666,10 @@ TOML), the OpenCode `.opencode/agents/` and Copilot `.github/agents/`
 native agents, and on Kiro IDE the persona without its tool permissions
 (`.kiro/aidlc-common/personas/<agent>.md`, the file the engine roster names
 there for an agent a stage reads inline). Doctor checks each of these files, a refresh replays the
-fragments into each, and disable and prune strip them from each.
+fragments into each, and disable and prune strip them from each. Kiro IDE's
+`tools/data/harness.json` names the agents that copy ships for
+(`personaTwins`), so for an agent only ever dispatched, such as a reviewer,
+doctor and plugin sync's check for lost additions read its agent file alone.
 
 On Kiro CLI, Codex, and OpenCode, a Markdown persona in the engine roster is
 available only for `mode: inline`. Native dispatch also requires a per-harness
