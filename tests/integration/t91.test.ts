@@ -36,7 +36,7 @@
 // aidlc-channel.ts, aidlc-version.ts,
 // aidlc-artifact-vocabulary.ts, aidlc-runtime-paths.ts, aidlc-guard-fences.ts,
 // aidlc-guard-operation.ts, aidlc-reply-reader.ts, aidlc-answer-mode.ts,
-// aidlc-audit.ts),
+// aidlc-source-output-tree.ts, aidlc-audit.ts),
 // data/stage-graph.json, and the hook copied in, plus a minimal
 // aidlc-state.md ("- **Scope**: feature"). The COPY (not symlink) matters:
 // the hook spawns `<projectDir>/.claude/tools/aidlc-runtime.ts`, whose
@@ -275,6 +275,10 @@ function makeProject(): string {
   copyFileSync(
     join(SRC_TOOLS, "aidlc-answer-mode.ts"),
     join(proj, ".claude", "tools", "aidlc-answer-mode.ts"),
+  );
+  copyFileSync(
+    join(SRC_TOOLS, "aidlc-source-output-tree.ts"),
+    join(proj, ".claude", "tools", "aidlc-source-output-tree.ts"),
   );
   copyFileSync(
     join(SRC_TOOLS, "aidlc-audit.ts"),
