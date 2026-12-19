@@ -1646,6 +1646,8 @@ once an intent exists it also adds a `HEALTH_CHECKED` row to the audit log of th
 
 When a workflow has issues, `--doctor` also lists the structured findings in its Project section, one `warn [<id>] <summary>` row with a `fix:` line each (e.g. `runtime-graph-missing`), for a missing runtime graph, cold hooks, and similar "it will not advance" causes. The live report and `--export` share one analysis, so the findings are identical either way.
 
+Doctor checks the folder it runs in. When that folder is not set up and sits in a git repo of its own below an AI-DLC project that has at least one intent and does not name the repo in `repos.json` or in an intent's repos, the report opens with one line, also in `--json` as `data.notes`: "This folder is not set up for AI-DLC. The AI-DLC project at `<parent>` (1 intent) is above it and does not list this repo. If this repo is part of that project, work from `<parent>`; if it is a project of its own, run `aidlc config` here." Such a repo may be one of the project's repos that no record names yet, or a separate checkout cloned under the project's folder; doctor cannot tell which, so the line offers both. A project with no intents yet, a plain folder of a project, a repo the workspace names, and a repo set up with AI-DLC of its own get no such line.
+
 **Syntax:**
 
 ```

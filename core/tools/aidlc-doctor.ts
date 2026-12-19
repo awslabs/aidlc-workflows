@@ -11,6 +11,7 @@ import {
   parseArgs,
   resolveProjectDir,
 } from "./aidlc-lib.ts";
+import { separateParentProject, separateParentProjectLine } from "./aidlc-separate-project.ts";
 import {
   adaptLegacyResult,
   buildBundle,
@@ -570,6 +571,17 @@ function withWorkflowFindings(report: DoctorReport, analysis: DoctorAnalysis): D
   return { ...report, checks: [...report.checks, ...rows], warnings: report.warnings + rows.length };
 }
 
+// The lines above the checks: the folder doctor reports when it is not the one
+// it ran from, and an AI-DLC project above a folder not set up that does not
+// list its repo, so that project's state is never read as this folder's (#4410).
+function doctorNotes(projectDir: string): string[] {
+  const parent = separateParentProject(projectDir);
+  return [
+    otherFolderLine(projectDir, "doctor"),
+    parent && separateParentProjectLine(parent, aidlcInvocation()),
+  ].filter((line): line is string => Boolean(line));
+}
+
 function humanReport(
   report: DoctorReport,
   projectDir: string,
@@ -624,8 +636,7 @@ function humanReport(
     return rows;
   };
   let output = `${heading("AI-DLC doctor", out)}\n\n`;
-  const elsewhere = otherFolderLine(projectDir, "doctor");
-  if (elsewhere) output += `${elsewhere}\n\n`;
+  for (const note of doctorNotes(projectDir)) output += `${note}\n\n`;
   output += `${heading("Machine", out)}\n`;
   output += renderSection(machine);
   output += `\n${heading(`Project${
@@ -843,7 +854,7 @@ export async function main(argv: string[]): Promise<void> {
 
   const shown = withWorkflowFindings(report, analysis);
   if (flags.json === "true") {
-    const elsewhere = otherFolderLine(projectDir, "doctor");
+    const notes = doctorNotes(projectDir);
     process.stdout.write(`${JSON.stringify({
       schemaVersion: 1,
       ok: code === 0,
@@ -854,7 +865,7 @@ export async function main(argv: string[]): Promise<void> {
         ? "warning"
         : "ok",
       message: `${shown.passed} passed, ${shown.warnings} warnings, ${shown.failed} failed`,
-      data: elsewhere ? { ...shown, notes: [elsewhere] } : shown,
+      data: notes.length > 0 ? { ...shown, notes } : shown,
     })}\n`);
   } else if (flags.quiet === "true") {
     process.stdout.write(

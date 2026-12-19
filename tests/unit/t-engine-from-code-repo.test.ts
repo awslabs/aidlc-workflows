@@ -1,4 +1,5 @@
 // covers: function:enclosingProjectDir, function:isAidlcProjectFolder, function:moduleProjectDir, file:tools/aidlc.ts
+// covers: function:separateParentProject, function:separateParentProjectLine, file:tools/aidlc-separate-project.ts, file:tools/aidlc-doctor.ts
 // An AI-DLC command the agent runs from a folder inside the person's workspace
 // that is not a project of its own (a code repo cloned beside `aidlc/`, a
 // plain subfolder) acts on the workspace, as from its root: the decision is
@@ -10,13 +11,22 @@
 // up, records, a Unit worktree AI-DLC made), a project named by flag or env,
 // `aidlc config`, the copy channel (its path names its project) and a workspace
 // holding AI-DLC's own machine folders keep the folder they had.
+//
+// Doctor keeps the folder it ran in, and says when a repo below another
+// AI-DLC project is not listed by it (#4410: doctor in a repo cloned under an
+// earlier project's folder listed that folder's problems, and the agent went
+// to work in the earlier project). The repo may be one of the project's repos
+// not named yet, so the line offers both ways. A project with no intents yet,
+// a repo the project names in repos.json or in an intent's repos, a plain
+// folder of the project and a repo set up with AI-DLC of its own say nothing.
 import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { enclosingProjectDir, isAidlcProjectFolder } from "../../core/tools/aidlc-runtime-paths.ts";
 import { readAllAuditShards } from "../../core/tools/aidlc-lib.ts";
+import { separateParentProject, separateParentProjectLine } from "../../core/tools/aidlc-separate-project.ts";
 import {
   cleanupTestProject, createTestProject, REPO_ROOT, seedAidlcMemory, seedStateFile, seedWorkspaceShell,
 } from "../harness/fixtures.ts";
@@ -222,6 +232,142 @@ describe("t-engine-from-code-repo: enclosingProjectDir", () => {
       }
     },
   );
+});
+
+// The line doctor prints for a folder below `hub`, a project with one intent.
+const separateLine = (hub: string) =>
+  `This folder is not set up for AI-DLC. The AI-DLC project at ${resolve(hub)} (1 intent) is above it ` +
+  "and does not list this repo.";
+const NOT_LISTED = "and does not list this repo.";
+
+function doctor(cwd: string, args: string[] = []) {
+  const r = spawnSync(process.execPath, [DISPATCHER, "doctor", ...args], {
+    cwd, env: agentEnv(), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  return `${r.stdout}\n${r.stderr}`;
+}
+
+// The workspace's one intent names `repos`, as a set found or named does.
+function intentNames(hub: string, repos: string[]): void {
+  const registry = join(hub, "aidlc", "spaces", "default", "intents", "intents.json");
+  const rows = JSON.parse(readFileSync(registry, "utf-8")) as Array<Record<string, unknown>>;
+  writeFileSync(registry, `${JSON.stringify(rows.map((row) => ({ ...row, repos })), null, 2)}\n`);
+}
+
+describe("t-engine-from-code-repo: a separate project above (#4410)", () => {
+  test("doctor in a repo below another project that does not list it says so, in text and in --json", () => {
+    const hub = workspace();
+    const svc = codeRepo(join(hub, "svc"));
+    expect(separateParentProject(svc)).toEqual({ dir: resolve(hub), intents: 1 });
+    const out = doctor(svc);
+    expect(out).toContain(separateLine(hub));
+    expect(out).toContain(`If this repo is part of that project, work from ${resolve(hub)}; `);
+    expect(out).toContain("if it is a project of its own, run `");
+    const json = JSON.parse(doctor(svc, ["--json"]).trim().split("\n")[0]) as { data: { notes?: string[] } };
+    expect(json.data.notes?.some((note) => note.startsWith(separateLine(hub)))).toBe(true);
+    // A folder deeper in that repo is no part of the project either.
+    mkdirSync(join(svc, "src"));
+    expect(doctor(join(svc, "src"))).toContain(separateLine(hub));
+  });
+
+  test("doctor in the project, in a plain folder of it, and in a repo set up of its own names no separate project", () => {
+    const hub = workspace();
+    const docs = join(hub, "docs", "deep");
+    mkdirSync(docs, { recursive: true });
+    const own = codeRepo(join(hub, "own"));
+    seedWorkspaceShell(own);
+    seedStateFile(own, "state-brownfield-feature.md");
+    cpSync(CLAUDE_TREE, join(own, ".claude"), { recursive: true });
+    for (const dir of [hub, docs, own]) {
+      expect(separateParentProject(dir)).toBeNull();
+      expect(doctor(dir)).not.toContain(NOT_LISTED);
+    }
+  });
+
+  test("a repo the workspace names in repos.json or in an intent's repos is part of it", () => {
+    const hub = workspace();
+    const listed = codeRepo(join(hub, "listed"));
+    const elsewhere = codeRepo(join(hub, "src", "billing"));
+    const worked = codeRepo(join(hub, "worked"));
+    const other = codeRepo(join(hub, "other"));
+    writeFileSync(join(hub, "aidlc", "repos.json"),
+      `${JSON.stringify({ repos: [{ name: "listed" }, { name: "billing", path: "src/billing" }] })}\n`);
+    intentNames(hub, ["worked"]);
+    mkdirSync(join(elsewhere, "pkg"));
+    for (const dir of [listed, elsewhere, join(elsewhere, "pkg"), worked]) expect(separateParentProject(dir)).toBeNull();
+    // A submodule-like repo inside a named repo belongs to it.
+    expect(separateParentProject(codeRepo(join(listed, "vendor", "lib")))).toBeNull();
+    expect(separateParentProject(other)).toEqual({ dir: resolve(hub), intents: 1 });
+    expect(doctor(worked)).not.toContain(NOT_LISTED);
+  });
+
+  test("a checkout whose git folder is in the project, a Unit's folder, or records it cannot read name none", () => {
+    const hub = workspace();
+    git(hub, ["init", "-q"]);
+    git(hub, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    // A linked worktree of the project's own repo, and one of a repo elsewhere.
+    git(hub, ["worktree", "add", "-q", "--detach", join(hub, "feat")]);
+    expect(separateParentProject(join(hub, "feat"))).toBeNull();
+    const base = mkdtempSync(join(tmpdir(), "aidlc-separate-"));
+    made.push(base);
+    const away = codeRepo(join(base, "away"));
+    git(away, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    git(away, ["worktree", "add", "-q", "--detach", join(hub, "away-wt")]);
+    expect(separateParentProject(join(hub, "away-wt"))).toEqual({ dir: resolve(hub), intents: 1 });
+    // A Unit's folder being made, before its meta file is there.
+    const unit = join(hub, ".aidlc", "worktrees", "intent-1234abcd", "bolt-alpha");
+    mkdirSync(unit, { recursive: true });
+    writeFileSync(join(unit, ".git"), `gitdir: ${join(base, "elsewhere")}\n`);
+    expect(separateParentProject(unit)).toBeNull();
+    // A repo list or intent registry it cannot read may name the repo.
+    const svc = codeRepo(join(hub, "svc"));
+    expect(separateParentProject(svc)).not.toBeNull();
+    writeFileSync(join(hub, "aidlc", "repos.json"), "{ repos: [ {name: svc \n");
+    expect(separateParentProject(svc)).toBeNull();
+    writeFileSync(join(hub, "aidlc", "repos.json"), `${JSON.stringify({ repos: [{ name: "other" }] })}\n`);
+    expect(separateParentProject(svc)).not.toBeNull();
+    writeFileSync(join(hub, "aidlc", "spaces", "default", "intents", "intents.json"), "[ {broken\n");
+    expect(separateParentProject(svc)).toBeNull();
+  });
+
+  test("a workspace with no intents yet names none of its repos, so doctor there says nothing of it", () => {
+    const hub = workspace();
+    const svc = codeRepo(join(hub, "svc"));
+    expect(separateParentProject(svc)).not.toBeNull();
+    // A fresh workspace: an empty registry and no record folder.
+    const intents = join(hub, "aidlc", "spaces", "default", "intents");
+    rmSync(intents, { recursive: true, force: true });
+    mkdirSync(intents, { recursive: true });
+    writeFileSync(join(intents, "intents.json"), "[]\n");
+    expect(isAidlcProjectFolder(hub)).toBe(true);
+    expect(separateParentProject(svc)).toBeNull();
+    expect(doctor(svc)).not.toContain(NOT_LISTED);
+  });
+
+  test("the line counts the intents and offers both ways", () => {
+    const folder = resolve("/w/projects");
+    expect(separateParentProjectLine({ dir: "/w/projects", intents: 2 }, "aidlc")).toBe(
+      `This folder is not set up for AI-DLC. The AI-DLC project at ${folder} (2 intents) is above it ` +
+        `and does not list this repo. If this repo is part of that project, work from ${folder}; ` +
+        "if it is a project of its own, run `aidlc config` here.",
+    );
+  });
+
+  test("a folder in no project, or below a workspace holding AI-DLC's machine folder, names none", () => {
+    const base = mkdtempSync(join(tmpdir(), "aidlc-separate-"));
+    made.push(base);
+    expect(separateParentProject(codeRepo(join(base, "lone")))).toBeNull();
+    const hub = workspace();
+    const svc = codeRepo(join(hub, "svc"));
+    const previous = process.env.AIDLC_INSTALL_ROOT;
+    process.env.AIDLC_INSTALL_ROOT = join(hub, ".machine", "aidlc");
+    try {
+      expect(separateParentProject(svc)).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+      else process.env.AIDLC_INSTALL_ROOT = previous;
+    }
+  });
 });
 
 describe("t-engine-from-code-repo: the compiled engine", () => {
