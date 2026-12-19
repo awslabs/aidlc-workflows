@@ -453,7 +453,6 @@ import {
   readNextLine,
   readNextTokens,
   readOrchestratorLauncherOptions,
-  requestWordsBeginAt,
   asksForHelp,
   printUsageAndExit,
   REQUEST_TEXT_DIR,
@@ -29953,9 +29952,12 @@ export function main(argv: string[]): void {
     const outside = chatOutsideWork(resolvedProjectDir, selected);
     engineSelections.set(resolvedProjectDir, outside ? outsideSelection(selected) : selected);
     if (entryLine(resolvedProjectDir, selected, outside) === "step" && !isShortcutTail(entryTail)) {
-      // Here their words run as the command, so an entry word that stood among
-      // them may be one of theirs: that line runs as it was sent.
-      subArgs = entryAt + 1 < requestWordsBeginAt(["next", ...sent]) ? entryTail : sent;
+      // Here their words run as the command, so an entry word that stood after
+      // a word of theirs (as readNextTokens reads the line, which takes a
+      // request opening with one of this engine's own words as theirs too) may
+      // be one of theirs: that line runs as it was sent.
+      const afterTheirs = readNextTokens(sent).tokens.some(({ role, at }) => role === "word" && at < entryAt);
+      subArgs = afterTheirs ? sent : entryTail;
       entryCommand = false;
     }
   }

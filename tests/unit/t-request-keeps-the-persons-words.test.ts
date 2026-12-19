@@ -1607,8 +1607,12 @@ describe("AI-DLC's first command carries none of the person's words", () => {
     expect(JSON.stringify(dispatched(["--", "add", "an", "--entry", "flag"], UNATTENDED))).toContain("add an --entry flag");
   });
   // Among their unmarked words, with no line of theirs to read, an entry word may be one of theirs: the line runs as
-  // the agent sent it, and next says what it could not take.
-  for (const [args, named] of [[["add", "an", "--entry", "flag"], "--entry flag"], [["build", "the", "export", "--entry"], "--entry"]] as Array<[string[], string]>) {
+  // the agent sent it, and next says what it could not take. Their words may open with one of the engine's own words
+  // (`help me ...`, `park the ...`) and are still theirs.
+  for (const [args, named] of [
+    [["add", "an", "--entry", "flag"], "--entry flag"], [["build", "the", "export", "--entry"], "--entry"],
+    [["help", "me", "add", "an", "--entry", "flag"], "--entry flag"], [["park", "the", "--entry", "flag", "idea"], "--entry flag"],
+  ] as Array<[string[], string]>) {
     test(`in a run nobody attends, next ${args.join(" ")} runs as it was sent`, () => {
       expect(dispatched(args, UNATTENDED).message).toStartWith(`\`next\` does not take \`${named}\`.`);
     });
