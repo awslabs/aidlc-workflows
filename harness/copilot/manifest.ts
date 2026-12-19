@@ -86,6 +86,17 @@ const manifest: HarnessManifest = {
       'do not touch the project\'s files or the workflow, and read any "fix it" as this setting. ' +
       "End your turn right after " +
       "the line: your own next command in this turn would still run without the change.",
+    // Nothing Copilot documents tells a `copilot -p` run from an interactive
+    // one, so the Copilot CLI's line is true in both.
+    agentStepInHost: {
+      env: ["COPILOT_CLI"],
+      text:
+        "Copilot is not running AI-DLC's hooks in this folder. Show the person this line: \"Quit Copilot if it " +
+        "is open, start copilot in this folder and trust the folder when it asks (choose to remember it if you " +
+        "use copilot -p here). Then type <entry> to carry on, or run your copilot -p command again.\" Until the " +
+        "person has done their step, do not touch the project's files or the workflow. End your turn right " +
+        "after the line.",
+    },
   },
   // Copilot CLI marks every process it starts with COPILOT_CLI=1 (#2921). VS
   // Code agent mode marks none, so beside another tool it is not told apart.

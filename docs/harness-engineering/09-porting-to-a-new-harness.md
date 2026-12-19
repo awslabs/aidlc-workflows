@@ -157,7 +157,7 @@ Create `harness/<name>/manifest.ts` exporting a `HarnessManifest`
   `change_notices` instead. Claude Code, Codex CLI, Kiro CLI and opencode
   declare `recovery`, `agentStep` and `notRunYet` (Kiro CLI also `missedReply`,
   which names its agent picker); Copilot also
-  `notRunInWorkflow`; Kiro IDE `recovery`, `missedReply`, `missedReplyInHost`,
+  `notRunInWorkflow` and `agentStepInHost`, for the Copilot CLI's `COPILOT_CLI`; Kiro IDE `recovery`, `missedReply`, `missedReplyInHost`,
   `notRunYet`, `notRunYetCliFirst`, `agentStep` and `agentStepInHost`. In a folder Kiro has not
   been allowed to run commands in, no AI-DLC command can run, so Kiro IDE
   also keeps that step in its orchestrator skill.
