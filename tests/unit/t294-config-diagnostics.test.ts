@@ -7702,7 +7702,7 @@ process.exit(0);
     // Each specialist keeps its own tools and allowedTools, with the grants given.
     const specialists = readdirSync(join(DIST_RELEASE, "kiro", ".kiro", "agents"))
       .filter((file) => /^aidlc-.+-agent\.json$/.test(file));
-    expect(specialists).toHaveLength(14);
+    expect(specialists).toHaveLength(15);
     const specialistGrants = (root: string, grants: string[], file?: string) => {
       for (const name of file ? [file] : specialists) {
         const shipped = JSON.parse(readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "agents", name), "utf-8")) as Agent;

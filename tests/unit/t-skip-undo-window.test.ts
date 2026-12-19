@@ -290,14 +290,14 @@ describe("t-skip-undo-window: a skip names the later stages that normally use th
     const proj = await atStart("feature", "dashboards");
     expect((await skipped(proj, "skip requirements analysis", ["--skip", "requirements-analysis"])).said).toBe(
       `Skipped Requirements Analysis. ${UNTIL_PAST} User Stories, Refined Mockups, Domain Design, Units Generation, ` +
-        `Delivery Planning, Functional Design, NFR Requirements and Code Generation ${used("Requirements Analysis")}`,
+        `Delivery Planning, Functional Design, NFR Requirements, Code Generation and Code Review ${used("Requirements Analysis")}`,
     );
     expect((await skipped(proj, "skip observability setup", ["--skip", "observability-setup"])).said).toBe(
       `Skipped Observability Setup. ${UNTIL_PAST} Incident Response, Performance Validation and Feedback & Optimization ` +
         used("Observability Setup"),
     );
     expect((await skipped(proj, "skip code generation", ["--skip", "code-generation"])).said).toBe(
-      `Skipped Code Generation. ${UNTIL_PAST} Build and Test and CI Pipeline ${used("Code Generation")}`,
+      `Skipped Code Generation. ${UNTIL_PAST} Build and Test and CI Pipeline ${used("Code Generation")} Code Review is skipped with Code Generation: it has no new code to read.`,
     );
     const infra = await atStart("infra", "lambda-stack");
     expect((await skipped(infra, "skip infrastructure design", ["--skip", "infrastructure-design"])).said).toBe(

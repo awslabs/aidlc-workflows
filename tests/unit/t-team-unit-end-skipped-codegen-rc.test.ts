@@ -206,12 +206,12 @@ describe("Request Changes at a unit-end approval keeps the step the Unit skipped
     const proj = walk(["alpha"]);
     expect(runNamed(proj, skip("code-generation")).status).toBe(0);
     const gate = next(proj);
-    expect(`${gate.stage}/${gate.unit} ${gate.gate}`, JSON.stringify(gate)).toBe("code-generation/alpha true");
-    const shown = run(proj, "aidlc-orchestrate.ts", ["report", "--stage", "code-generation", "--unit", "alpha", "--result", "awaiting-approval"]);
+    expect(`${gate.stage}/${gate.unit} ${gate.gate}`, JSON.stringify(gate)).toBe("code-review/alpha true");
+    const shown = run(proj, "aidlc-orchestrate.ts", ["report", "--stage", "code-review", "--unit", "alpha", "--result", "awaiting-approval"]);
     expect(shown.status, shown.out).toBe(0);
     says(proj, "Request Changes: the functional spec should name the greeting it returns");
     const rejected = run(proj, "aidlc-orchestrate.ts", [
-      "report", "--stage", "code-generation", "--unit", "alpha", "--result", "rejected",
+      "report", "--stage", "code-review", "--unit", "alpha", "--result", "rejected",
       "--user-input", "Request Changes", "--reason", "the functional spec should name the greeting it returns",
     ]);
     expect(rejected.status, rejected.out).toBe(0);
@@ -229,11 +229,13 @@ describe("Request Changes at a unit-end approval keeps the step the Unit skipped
         continue;
       }
       handed.push(`${step.kind} ${step.stage}/${step.unit}${step.gate ? " gate" : ""}`);
-      if (step.gate || step.kind !== "run-stage" || step.stage === "code-generation" || !DESIGN[String(step.stage)]) break;
+      if (step.gate || step.kind !== "run-stage" || step.stage === "code-generation" || step.stage === "code-review" || !DESIGN[String(step.stage)]) break;
       workStep(proj, "alpha", String(step.stage));
     }
     const why = `Gate Stages ${gateStages}; walk: ${handed.join(" | ")}`;
     expect(handed, why).not.toContain("run-stage code-generation/alpha");
-    expect(handed.at(-1), why).toBe("run-stage code-generation/alpha gate");
+    expect(handed, why).not.toContain("run-stage code-review/alpha");
+    // The approval sits on the Unit's last step, Code Review, skipped with Code Generation.
+    expect(handed.at(-1), why).toBe("run-stage code-review/alpha gate");
   });
 });

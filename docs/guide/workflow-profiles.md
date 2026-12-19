@@ -23,17 +23,17 @@ and gate counts; named alone, it first asks what the work is for.
 
 | Workflow profile | Best for | Stages | Depth | Test strategy | Start with |
 |------------------|----------|--------|-------|---------------|------------|
-| **Classic** | V1-style ceremony through Inception and Construction, ending at Build and Test | 15 / 30 | Standard | Standard | `/aidlc classic` |
-| **Express** | The lightest requirements-to-code-and-test path | 7 / 30 | Minimal | Minimal | `/aidlc express` |
-| **Feature** | A production feature using the complete lifecycle | 30 / 30 | Standard | Standard | `/aidlc feature` |
-| **Enterprise** | Regulated or high-assurance work with full traceability | 30 / 30 | Comprehensive | Comprehensive | `/aidlc enterprise` |
-| **MVP** | A real first product increment without the Operation phase | 20 / 30 | Standard | Standard | `/aidlc mvp` |
-| **Proof of concept** | Testing feasibility with the smallest useful implementation path | 5 / 30 | Minimal | Minimal | `/aidlc poc` |
-| **Bugfix** | A known defect that needs a focused fix and regression test | 6 / 30 | Minimal | Minimal | `/aidlc bugfix` |
-| **Refactor** | Improving existing code without changing product behavior | 7 / 30 | Minimal | Minimal | `/aidlc refactor` |
-| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 12 / 30 | Standard | Standard | `/aidlc infra` |
-| **Security patch** | A CVE or focused vulnerability response | 7 / 30 | Minimal | Minimal | `/aidlc security-patch` |
-| **Workshop** | A facilitated training or group delivery session | 23 / 30 | Standard | Minimal | `/aidlc workshop` |
+| **Classic** | V1-style ceremony through Inception and Construction, ending at Build and Test | 15 / 31 | Standard | Standard | `/aidlc classic` |
+| **Express** | The lightest requirements-to-code-and-test path | 7 / 31 | Minimal | Minimal | `/aidlc express` |
+| **Feature** | A production feature using the complete lifecycle | 31 / 31 | Standard | Standard | `/aidlc feature` |
+| **Enterprise** | Regulated or high-assurance work with full traceability | 31 / 31 | Comprehensive | Comprehensive | `/aidlc enterprise` |
+| **MVP** | A real first product increment without the Operation phase | 20 / 31 | Standard | Standard | `/aidlc mvp` |
+| **Proof of concept** | Testing feasibility with the smallest useful implementation path | 5 / 31 | Minimal | Minimal | `/aidlc poc` |
+| **Bugfix** | A known defect that needs a focused fix and regression test | 6 / 31 | Minimal | Minimal | `/aidlc bugfix` |
+| **Refactor** | Improving existing code without changing product behavior | 7 / 31 | Minimal | Minimal | `/aidlc refactor` |
+| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 12 / 31 | Standard | Standard | `/aidlc infra` |
+| **Security patch** | A CVE or focused vulnerability response | 7 / 31 | Minimal | Minimal | `/aidlc security-patch` |
+| **Workshop** | A facilitated training or group delivery session | 23 / 31 | Standard | Minimal | `/aidlc workshop` |
 
 Stage counts describe the static route. They count the stages after
 Initialization's three setup stages, which every profile runs first: the count
@@ -102,7 +102,7 @@ work. Its speed comes from intentionally removing those decision surfaces.
 **Choose Feature when:** you are building a production feature and want the
 complete lifecycle at practical depth.
 
-Feature runs all 30 stages after setup at Standard depth, from intent discovery through
+Feature runs all 31 stages after setup at Standard depth, from intent discovery through
 design, implementation, deployment, and feedback. It gives the workflow the
 widest opportunity to surface unknowns without the heavier documentation floor
 of Enterprise.
@@ -112,7 +112,7 @@ of Enterprise.
 **Choose Enterprise when:** the work is regulated, high risk, audit-sensitive,
 or requires formal compliance and operational evidence.
 
-Enterprise runs all 30 stages after setup at Comprehensive depth. It retains market,
+Enterprise runs all 31 stages after setup at Comprehensive depth. It retains market,
 compliance, security, design, observability, incident-response, and performance
 work because the cost of an undocumented decision is higher than the cost of
 the additional ceremony.

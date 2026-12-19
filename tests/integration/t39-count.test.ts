@@ -115,13 +115,13 @@ describe("t39 scope EXECUTE-count validation — loadScopeMapping (migrated from
   });
 
   // 1. Enterprise: all 32 stages EXECUTE.
-  test("1: enterprise executes all 33 stages", () => {
-    expect(execCount("enterprise")).toBe(33);
+  test("1: enterprise executes all 34 stages", () => {
+    expect(execCount("enterprise")).toBe(34);
   });
 
   // 2. Feature: all 32 stages EXECUTE.
-  test("2: feature executes all 33 stages", () => {
-    expect(execCount("feature")).toBe(33);
+  test("2: feature executes all 34 stages", () => {
+    expect(execCount("feature")).toBe(34);
   });
 
   // 3. MVP: range 15-25 (operations skipped; inception+construction+init).

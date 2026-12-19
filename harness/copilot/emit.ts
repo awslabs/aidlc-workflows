@@ -8,7 +8,7 @@
 //     the {"version":1} envelope (the shared-recipe: BOTH surfaces then
 //     deliver snake_case payloads to the adapter), matcher-FREE (VS Code
 //     parses but IGNORES matchers, so every adapter target self-filters).
-//   - .github/agents/aidlc-*-agent.md — the 14 personas as native Copilot
+//   - .github/agents/aidlc-*-agent.md — the 15 personas as native Copilot
 //     custom agents: NO model key (tierFlavor copilot is model-omitted by
 //     type — the two surfaces disagree on model: value syntax), and the core
 //     Task denial projected to a supported `tools:` allowlist that omits

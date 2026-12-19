@@ -33,7 +33,7 @@ performance-validation) on the back end.
 
 ## Membership
 
-`enterprise` marks all 33 core stages EXECUTE, as `feature` does; the two
+`enterprise` marks all 34 core stages EXECUTE, as `feature` does; the two
 differ in their defaults for depth (Comprehensive here, Standard there),
 Guard Policy (strict here, off there) and collaborators (on here, off
 there), not in which of those stages run. It is the

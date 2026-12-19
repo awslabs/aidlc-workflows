@@ -2631,7 +2631,7 @@ describe("t242 state-transition ownership guard", () => {
   });
 
   test("non-initialization stages delegate lifecycle transitions and Learn writes through the conditional module", () => {
-    expect(NON_INITIALIZATION_STAGES).toHaveLength(30);
+    expect(NON_INITIALIZATION_STAGES).toHaveLength(31);
     for (const path of NON_INITIALIZATION_STAGES) {
       const body = readFileSync(path, "utf-8");
       const label = relative(REPO_ROOT, path);

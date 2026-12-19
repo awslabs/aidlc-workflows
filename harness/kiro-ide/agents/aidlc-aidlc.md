@@ -46,6 +46,7 @@ permissions:
         - "aidlc-architect-agent"
         - "aidlc-product-lead-agent"
         - "aidlc-architecture-reviewer-agent"
+        - "aidlc-code-reviewer-agent"
         - "aidlc-product-agent"
         - "aidlc-design-agent"
         - "aidlc-delivery-agent"

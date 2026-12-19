@@ -143,7 +143,7 @@ aidlc-units-generation
 aidlc-user-stories
 ```
 
-That is 43 entries: `/aidlc`, the 30 stage-runners, the 5 scope-runners, `/aidlc-init`, `/aidlc-compose`, `/aidlc-knowledge`, `/aidlc-issue-report` and the 3 session skills.
+That is 44 entries: `/aidlc`, the 31 stage-runners, the 5 scope-runners, `/aidlc-init`, `/aidlc-compose`, `/aidlc-knowledge`, `/aidlc-issue-report` and the 3 session skills.
 
 ---
 

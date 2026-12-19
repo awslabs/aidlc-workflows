@@ -180,7 +180,7 @@ Mirroring the reference recipe, here is the workflow end to end.
    (persona-prose-only) on Codex CLI, Cursor, GitHub Copilot, and both Kiro
    surfaces, which expose no per-agent cap key (the Codex TOML emit rewrites
    the persona's frontmatter citation, and the kiro agent JSONs never receive
-   the key - their schema fail-closes on unknown fields); the two review-only
+   the key - their schema fail-closes on unknown fields); the three review-only
    agents ship it today (see the reviewer personas' `## Turn Budget` section
    for the pairing convention).
    Write the body to match the shipped files' structure (Core Responsibilities,

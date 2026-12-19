@@ -24,7 +24,7 @@
 //     "## 5. Multi-agent stages" - forbids dispatching inline support agents
 //   aidlc-common/conductor.md — mirrors the inline-support-agent guidance
 //          and makes the conductor the only delegator
-//   aidlc-common/stages/<phase>/<slug>.md - 33 stage files; all reference
+//   aidlc-common/stages/<phase>/<slug>.md - 34 stage files; all reference
 //          "stage-protocol"
 //   knowledge/aidlc-shared/state-template.md — the 7 required ## sections
 //   knowledge/aidlc-<agent>-agent/ — one knowledge dir per agents/*.md file
@@ -99,8 +99,8 @@ function allStageFiles(): { slug: string; path: string }[] {
 const STAGE_FILES = allStageFiles();
 
 describe("every stage references the stage protocol", () => {
-  test("the shipped tree has exactly 33 stage files [.sh TOTAL_STAGES]", () => {
-    expect(STAGE_FILES.length).toBe(33);
+  test("the shipped tree has exactly 34 stage files [.sh TOTAL_STAGES]", () => {
+    expect(STAGE_FILES.length).toBe(34);
   });
 
   for (const { slug, path } of STAGE_FILES) {
@@ -125,8 +125,8 @@ describe("every agent has a knowledge directory", () => {
     .map((f) => basename(f, ".md"))
     .sort();
 
-  test("there are 14 agent files [structure guard]", () => {
-    expect(agents.length).toBe(14);
+  test("there are 15 agent files [structure guard]", () => {
+    expect(agents.length).toBe(15);
   });
 
   for (const agent of agents) {
