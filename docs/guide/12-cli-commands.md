@@ -2886,6 +2886,16 @@ none of its words. The id is
 engine-to-agent text and is never shown to the person.
 See [Hooks and Tools](../reference/06-hooks-and-tools.md#read-only-audit-commands) for pairing rules, ordering, and filters.
 
+At the summary confirmation, the Plan Approval question and the Construction
+policy and verification command questions, `--details` also takes the option's
+number in the order it was shown, so a reply in any language names its choice:
+the number alone (`--details "1"`, `"1."` or `"(1)"`), the number with that same
+option's English label (`--details "2. Request changes"`), or the number, a colon
+and what the person asked to change (`--details '2: rename the handler'`). No
+other words after the number are read: for "1. Está correto" the agent passes
+`--details "1"`. A number the question did not offer, or one followed by another
+option's label (`--details "2. Looks correct"`), names no choice and is refused.
+
 ### `aidlc engine log install` - a system install the person asked for
 
 ```bash

@@ -182,6 +182,7 @@ import {
   BLOCKING_SENSOR_OVERRIDE_DECISION,
   answerModeFromReply,
   isAnswerModeDecision,
+  offeredChoice,
   offeredChoiceLabel,
   ASSUMPTION_CONFIRMATION_QUESTION_KIND,
   openDecisionBlock,
@@ -746,7 +747,9 @@ function summaryQuestionEvidence(
     const rendered = expectedAnswer || "a blank value";
     error(
       `Summary confirmation section in ${supplied} must contain exactly one ` +
-      `\`[Answer]:\` line with ${rendered} before this command runs.`,
+      `\`[Answer]:\` line with ${rendered} before this command runs.` +
+      (expectedAnswer ? " Write that English label there whatever language the summary was shown in; " +
+        "the person's own words are kept on the receipt." : ""),
     );
   }
 
@@ -1132,7 +1135,7 @@ function stageWaitsAtItsGate(flags: Record<string, string>, verb: "decision" | "
 function refusePlainSummaryConfirmation(flags: Record<string, string>, verb: "decision" | "answer"): void {
   if (flags.checkpoint !== undefined) return;
   // An answer names a summary choice by its label, with what to change after it.
-  const summaryRead = verb === "answer" ? offeredChoiceLabel(flags.details ?? "", SUMMARY_CONFIRMATION_CHOICES) : null;
+  const summaryRead = verb === "answer" ? offeredChoice(flags.details ?? "", SUMMARY_CONFIRMATION_CHOICES) : null;
   const summaryReply = summaryRead?.choice ?? null;
   const pd = resolveActiveProjectDir(projectDir, flags.stage);
   const stage = loadStageGraphAll().find((entry) => entry.slug === flags.stage);
@@ -2154,6 +2157,16 @@ function settingRidesOnlyApprovePlan(setting: string): never {
   );
 }
 
+// A reply in the workflow's own language names a choice as an English one
+// does: the agent reads it, and passes the label or the option's number in
+// one of the shapes offeredChoice reads.
+const ANY_LANGUAGE_REPLY =
+  "A reply in any language names a choice the same way: read it, then pass the label above, or the number of " +
+  "the option as shown, alone (\"1\", \"1.\", \"(1)\"), with that option's English label after it, or with a colon " +
+  "and what they asked to change (\"2: <what to change>\"). No other words after the number are read: for " +
+  "\"1. Está correto\" pass \"1\", and never ask them to type the English label. When their reply is unclear, or its " +
+  "number and its words name different options, ask them once which they meant.";
+
 function answerEnginePlanApproval(
   pd: string,
   flags: Record<string, string>,
@@ -2164,7 +2177,7 @@ function answerEnginePlanApproval(
     error(
       `Plan Approval --details ${formatReceivedReply(flags.details)} does not name a choice. Pass the choice ` +
         `the person made, as you read it from their reply: "${PLAN_APPROVAL_CHOICES.join('", "')}", or "` +
-        `${PLAN_REVIEW_CHOICE}" when they want to look at a plan before it is built.`,
+        `${PLAN_REVIEW_CHOICE}" when they want to look at a plan before it is built. ${ANY_LANGUAGE_REPLY}`,
     );
   }
   if (picked.choice === PLAN_REVIEW_CHOICE) {
@@ -2518,7 +2531,12 @@ function handleAnswer(args: string[]): void {
     const pd = resolveActiveProjectDir(projectDir, flags.stage);
     if (planApprovalAskIsOpen(pd) || offeredChoiceLabel(flags.details, [PLAN_REVIEW_CHOICE]) !== null ||
       planApprovalCorrectionPendingSafe(pd)) {
-      answerEnginePlanApproval(pd, flags, offeredChoiceLabel(flags.details, enginePlanApprovalChoices()));
+      // The question on screen names its choices by number in the order shown,
+      // whatever language their labels were shown in.
+      const shown = planApprovalAsk().openPlanApprovalQuestion(pd)?.choices;
+      answerEnginePlanApproval(pd, flags, shown === undefined
+        ? offeredChoiceLabel(flags.details, enginePlanApprovalChoices())
+        : offeredChoice(flags.details, shown, enginePlanApprovalChoices()));
       return;
     }
   }
@@ -2534,12 +2552,12 @@ function handleAnswer(args: string[]): void {
   // meaning into them. An answer with no words keeps its own refusal below.
   const reply = flags.details;
   if ((policyCheckpoint || verificationCheckpoint) && !isNonAnswer(reply)) {
-    const picked = offeredChoiceLabel(reply, APPROVAL_GATE_CHOICES);
+    const picked = offeredChoice(reply, APPROVAL_GATE_CHOICES);
     if (picked === null) {
       error(
         `${policyCheckpoint ? "Construction policy" : "Construction verification command"} --details ` +
           `${formatReceivedReply(reply)} does not name a choice. Pass the choice the person made, ` +
-          '"Approve" or "Request Changes", as you read it from their reply.',
+          `"Approve" or "Request Changes", as you read it from their reply. ${ANY_LANGUAGE_REPLY}`,
       );
     }
     flags.details = picked.choice;
@@ -2646,12 +2664,12 @@ function handleAnswer(args: string[]): void {
   if (summaryCheckpoint && !isNonAnswer(reply)) {
     // The conductor names the choice the person made; what they said to
     // change may follow the label ("Request changes: rename the handler").
-    const picked = offeredChoiceLabel(reply, SUMMARY_CONFIRMATION_CHOICES);
+    const picked = offeredChoice(reply, SUMMARY_CONFIRMATION_CHOICES);
     if (picked === null) {
       error(
         `Cannot record the summary choice because --details ${formatReceivedReply(reply)} does not name ` +
           `a choice. Pass the choice the person made, "${SUMMARY_CONFIRMATION_CHOICES.join('" or "')}", as you ` +
-          "read it from their reply, with what they asked to change after it.",
+          `read it from their reply, with what they asked to change after it. ${ANY_LANGUAGE_REPLY}`,
       );
     }
     flags.details = picked.choice;

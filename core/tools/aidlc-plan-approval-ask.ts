@@ -2099,15 +2099,16 @@ function planQuestionDue(projectDir: string): boolean {
 /**
  * The engine's Plan Approval question while it is the open step: whether every
  * plan it asks about has an answer, the choice on record when every plan has
- * the same one, whether the person is editing the files, and its question id
- * (null on a record from before ids). It reads none of the person's words: the
- * conductor reads their reply and records the choice. Null when it is not the
- * open step.
+ * the same one, whether the person is editing the files, its question id
+ * (null on a record from before ids), and the choices it offers, in the order
+ * shown. It reads none of the person's words: the conductor reads their reply
+ * and records the choice. Null when it is not the open step.
  */
 export function openPlanApprovalQuestion(
   projectDir: string,
 ): {
   answered: boolean; editing: boolean; recorded: PlanApprovalAnswerChoice | null; questionId: string | null;
+  choices: readonly string[];
 } | null {
   try {
     const open = currentPlanApprovalAsk(projectDir, "all");
@@ -2121,6 +2122,7 @@ export function openPlanApprovalQuestion(
       editing: record.mode === "editing",
       recorded: record.mode === "editing" ? "edit" : answered && only !== null && only !== "repair" ? only : null,
       questionId: record.questionId ?? null,
+      choices: record.choices,
     };
   } catch {
     return null;
