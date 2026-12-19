@@ -6,6 +6,7 @@
 
 import { statSync } from "node:fs";
 import { nextFlagShape, parseLiteralShellInvocation } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { entryWordAt } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { withCopyLaunchOptions } from "./copy-launch.ts";
 import type { NativeToolCall } from "./t139-fidelity.ts";
 
@@ -45,23 +46,20 @@ export function startsWithWords(argv: readonly string[], words: readonly string[
 
 // The call that took the person's `--depth extreme` to `next`. The skill's
 // first command is `next --entry`: the orchestrator's entry point (`main` in
-// core/tools/aidlc-orchestrate.ts) takes the word off when it is the first of
-// `next`'s own words, and runs the line the person typed, read from its own
-// record (`entryTokens`); what the agent put after it is the command only
-// where no line of theirs is on record (`entryLine` returns "step"), and the
-// line this journey types is (the prompt hook records it). So that call is
-// the one, whatever follows the word. Any other line is read as written: the
-// agent may add a flag of its own that takes no value (`--resume`, as the
-// resume line tells it to), or put the entry word further on, where `next`
-// reads it as a flag it does not take; `next` answers the refused value
-// before either (`routeNext` puts it ahead of a flag it does not take) and
-// takes nothing else from the line, so that call is the same refusal.
+// core/tools/aidlc-orchestrate.ts) takes the word off wherever it stands among
+// `next`'s own words (entryWordAt), and runs the line the person typed, read
+// from its own record (`entryTokens`), and the line this journey types is on
+// record (the prompt hook records it). So that call is the one, whatever else
+// is on it. Any other line is read as written: the agent may add a flag of its
+// own that takes no value (`--resume`, as the resume line tells it to); `next`
+// answers the refused value and takes nothing else from the line, so that call
+// is the same refusal.
 export function isCanonicalDepthRefusalCall(call: NativeToolCall, projectDir: string): boolean {
   const argv = literalEngineCall(call, projectDir);
   if (argv === null || !startsWithWords(argv, CANONICAL_NEXT)) return false;
   const words = argv.slice(CANONICAL_NEXT.length);
-  if (words[0] === "--entry") return true;
-  const modifier = words.filter((token) => token !== "--entry" && nextFlagShape(token)?.value !== "none");
+  if (entryWordAt(words) >= 0) return true;
+  const modifier = words.filter((token) => nextFlagShape(token)?.value !== "none");
   return JSON.stringify(modifier) === JSON.stringify(["--depth", "extreme"]);
 }
 

@@ -15210,8 +15210,8 @@ function cutMessageStep(shape: ParsedFlags, message: StoredMessage, reply: boole
 // such line; no chat), the agent hands their words over in the request
 // file, never on a command line (noTypedLineStep), which cannot know what they
 // typed, so it always says where their flags go; a shortcut's own arguments stay
-// on that step's command, and anything else the agent put after
-// `--entry` is the command there instead (`main`). One plain message on record
+// on that step's command, and what else the agent put on the command runs
+// there instead (`main` says how). One plain message on record
 // goes on itself: a reply while a plan or routing question waits, while work
 // here is in progress and none is selected, while a plan is shared in this
 // clone's own repository (planSharedHere), or over a teammate's finished Unit
@@ -15351,6 +15351,15 @@ function shortcutTokensAlone(text: string): string[] | null {
   if (typed === null) return null;
   const tokens = splitKiroCommandArgs(typed);
   return parseNextFlags(tokens).intent === undefined ? tokens : null;
+}
+// Where the entry word stands among `next`'s own words: the first `--entry` its
+// token reading takes as a word of its own (readNextTokens), so never one behind
+// `--`, a flag's value or a word inside one argument; -1 for none. A later one
+// stays in the tail, as it does after a first `--entry`.
+export function entryWordAt(args: readonly string[]): number {
+  if (args[0] === "--entry") return 0;
+  if (!args.includes("--entry")) return -1;
+  return readNextTokens(args).tokens.find(({ token }) => token === "--entry")?.at ?? -1;
 }
 // The arguments a shortcut's first command carries after `--entry`, as its
 // generated file writes them: a plan, the compose verb, or new work.
@@ -29900,13 +29909,16 @@ export function main(argv: string[]): void {
 
   const subcommand = filteredArgs[0];
   let subArgs = filteredArgs.slice(1);
-  // The skill's first command is `next --entry`; it comes off before anything
-  // reads the command, and their typed line is read from the record (see
-  // entryLine). What an agent puts after it is the command only where no line
+  // The skill's first command is `next --entry`; the word comes off before
+  // anything reads the command, wherever the agent put it among next's own
+  // words (entryWordAt), and their typed line is read from the record (see
+  // entryLine). What an agent puts beside it is the command only where no line
   // of theirs is on record, and a shortcut's own arguments not even there: they
   // stay on the request-file step's command.
-  const entry = subcommand === "next" && subArgs[0] === "--entry";
-  const entryTail = entry ? subArgs.slice(1) : [];
+  const sent = subArgs;
+  const entryAt = subcommand === "next" ? entryWordAt(subArgs) : -1;
+  const entry = entryAt >= 0;
+  const entryTail = entry ? [...subArgs.slice(0, entryAt), ...subArgs.slice(entryAt + 1)] : [];
   if (entry) subArgs = [];
   entryCommand = entry;
   planNamedReplyTaken = false;
@@ -29936,11 +29948,16 @@ export function main(argv: string[]): void {
     subArgs = typedAlone;
   } else if (entryTail.length > 0) {
     // Whether a line of theirs is on record is settled here, read as `next`
-    // reads it below, so where none is the tail is the command from the start.
+    // reads it below, so where none is, the command is settled from the start.
     const outside = chatOutsideWork(resolvedProjectDir, selected);
     engineSelections.set(resolvedProjectDir, outside ? outsideSelection(selected) : selected);
     if (entryLine(resolvedProjectDir, selected, outside) === "step" && !isShortcutTail(entryTail)) {
-      subArgs = entryTail;
+      // Here their words run as the command, so an entry word that stood after
+      // a word of theirs (as readNextTokens reads the line, which takes a
+      // request opening with one of this engine's own words as theirs too) may
+      // be one of theirs: that line runs as it was sent.
+      const afterTheirs = readNextTokens(sent).tokens.some(({ role, at }) => role === "word" && at < entryAt);
+      subArgs = afterTheirs ? sent : entryTail;
       entryCommand = false;
     }
   }
