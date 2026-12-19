@@ -7154,10 +7154,11 @@ function admitStageAction(
   options: StageAdmissionOptions,
 ): void {
   // One admission shares a source observation across its review accounting.
-  // Never retain it across the whole command: gate-start/revise run sensors
-  // outside the audit lock, then admit again inside the transaction. That
+  // An admission that enforces takes its own: gate-start/revise run sensors
+  // outside the audit lock, then admit again inside the transaction, and that
   // second admission must see source changes made during dispatch or waiting
-  // for the lock, even when a routing caller has an outer read cache.
+  // for the lock. The router's preflight changes nothing, so it joins the
+  // routing command's observation rather than walking the tree again.
   withWorkspaceSourceStateCache(() => {
     assertWorkflowNotArchived(stateContent, options.entrypoint ?? options.action);
     if (options.unit !== undefined) {
@@ -7218,7 +7219,7 @@ function admitStageAction(
       verifyPipelineLinkPrecondition(pd, stage);
       verifyConstructionCheckpointPrecondition(pd, stateContent, stage, options.action);
     }
-  });
+  }, !changeControlPreflight);
 }
 
 // The router's view of admitStageAction: the same call, with the two throw
