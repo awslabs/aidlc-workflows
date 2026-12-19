@@ -4,6 +4,8 @@
 // changed, under Guard Policy strict. A re-check of a document stage
 // dispatches that stage's own reviewer inputs. Two changed stages are
 // re-checked one at a time, in stage order, and the checkpoint then opens.
+// Units that build in one source tree (#4070): another Unit's build leaves an
+// approved Unit approved unless it changes a file only that Unit's review saw.
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -172,8 +174,9 @@ function review(stage: string, unit: string, iteration: number): string[] {
 }
 
 // A Unit built as a run records it: each stage's outputs, its review through
-// the logger, then its completion, as a solo run records it.
-function buildReviewed(p: string, unit: string) {
+// the logger, then its completion, as a solo run records it. Its Code
+// Generation writes `build`'s files and claims `claims`.
+function buildReviewed(p: string, unit: string, claims = [`src/${unit}.ts`], build: () => void = () => {}) {
   for (const slug of stages) {
     const stage = findStageBySlug(slug)!;
     const output = join(seededRecordDir(p), "construction", unit, slug);
@@ -182,8 +185,9 @@ function buildReviewed(p: string, unit: string) {
       writeFileSync(join(output, artifactFilename(name)), `# ${unit} ${name}\n`);
     }
     if (stage.workspace_requires) {
+      build();
       writeFileSync(join(output, "source-manifest.json"), JSON.stringify({
-        stage: slug, unit, version: 1, writes: [{ path: `src/${unit}.ts` }],
+        stage: slug, unit, version: 1, writes: claims.map((path) => ({ path })),
       }));
     }
     reviewThroughLog(p, review(slug, unit, 1));
@@ -245,5 +249,93 @@ describe("t-checkpoint-recheck-routing: re-checks of an approved Unit's changed 
     approve(p, "alpha");
     expect(next(p)).toMatchObject({ stage: "functional-design", unit: "beta" });
     expect(rejected(p)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+// #4070: Units whose code lives in one source tree. An approved Unit's Code
+// Generation review covers the files its manifest claims, so another Unit's
+// build of other files, or of a shared file it claims and has reviewed, leaves
+// it approved; an edit no review saw to a file it claims re-checks it, each
+// time, with no restart of the stage.
+describe("t-checkpoint-recheck-routing: Units that build in the same source tree (#4070)", () => {
+  const SHARED = "src/routes.ts";
+  const routes = (p: string, units: string[]) =>
+    writeFileSync(join(p, SHARED), `export const routes = ${JSON.stringify(units)};\n`);
+  const verify = (p: string, unit: string) => {
+    const result = tool(p, "bolt", ["checkpoint", "--unit", unit, "--kind", "unit", "--action", "verify"]);
+    expect(result.status, result.out).toBe(0);
+    return JSON.parse(result.stdout) as { approved: boolean; errors: string[] };
+  };
+  const restarts = (p: string) =>
+    readAuditShardEvents(p).filter((row) => ["STAGE_JUMPED", "STAGE_RESTARTED", "GATE_REJECTED"].includes(row.event));
+
+  test("another Unit's build of other files, and of a shared file it claims and has reviewed, keeps the approved Unit approved", () => {
+    const p = fixture("strict (set by you)");
+    buildReviewed(p, "alpha", ["src/alpha.ts", SHARED], () => routes(p, ["alpha"]));
+    approve(p, "alpha");
+    // beta's build is under way: a file of its own changed, not yet reviewed.
+    writeFileSync(join(p, "src", "beta.ts"), "export const beta = 2;\n");
+    expect(next(p)).toMatchObject({ stage: "functional-design", unit: "beta" });
+    expect(verify(p, "alpha")).toMatchObject({ approved: true, errors: [] });
+    // beta's reviewed build: its own file, a new file, and the shared router.
+    buildReviewed(p, "beta", ["src/beta.ts", "src/beta-page.ts", SHARED], () => {
+      writeFileSync(join(p, "src", "beta-page.ts"), "export const page = 1;\n");
+      routes(p, ["alpha", "beta"]);
+    });
+    const beat = next(p);
+    expect(beat, JSON.stringify(beat)).toMatchObject({ stage: "code-generation", unit: "beta", gate: true });
+    expect(beat.construction_checkpoint).toMatchObject({ unit: "beta", ready: true });
+    expect(beat.construction_checkpoint?.rereview).toBeUndefined();
+    expect(verify(p, "alpha")).toMatchObject({ approved: true, errors: [] });
+    approve(p, "beta");
+    expect(next(p).unit).not.toBe("alpha");
+    expect(restarts(p)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("an edit no review saw to a file the approved Unit claims re-checks it, again past two passes, with no restart", () => {
+    const p = fixture("strict (set by you)");
+    seedBoltDag(p, ["alpha", "beta", "gamma"]);
+    writeFileSync(join(p, "src", "gamma.ts"), "export const gamma = 1;\n");
+    buildReviewed(p, "alpha", ["src/alpha.ts", SHARED], () => routes(p, ["alpha"]));
+    approve(p, "alpha");
+    // beta changes alpha's router and does not claim it: alpha's review no longer covers it.
+    buildReviewed(p, "beta", ["src/beta.ts"], () => routes(p, ["alpha", "beta"]));
+    for (const [later, iteration] of [["beta", 2], ["gamma", 3]] as const) {
+      const recheck = next(p);
+      expect(recheck.construction_checkpoint, JSON.stringify(recheck)).toMatchObject({
+        unit: "alpha", rereview: { stage: "code-generation", iteration },
+      });
+      const refused = tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", "verify"]);
+      expect(refused.status, refused.out).toBe(1);
+      expect(refused.out).toContain(`What code-generation reviewed changed since its review`);
+      expect(refused.out).toContain(`--unit alpha --iteration ${iteration}`);
+      expect(reviewThroughLog(p, review("code-generation", "alpha", iteration)).recovery).toBe("stale-receipt");
+      expect(next(p).construction_checkpoint).toMatchObject({ unit: "alpha", ready: true });
+      approve(p, "alpha");
+      const own = next(p);
+      expect(own.construction_checkpoint, JSON.stringify(own)).toMatchObject({ unit: later, ready: true });
+      approve(p, later);
+      if (later === "beta") {
+        expect(next(p)).toMatchObject({ stage: "functional-design", unit: "gamma" });
+        buildReviewed(p, "gamma", ["src/gamma.ts"], () => routes(p, ["alpha", "beta", "gamma"]));
+      }
+    }
+    expect(restarts(p)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS * 2);
+
+  test("one Unit alone: an edit to its own code after approval re-checks it, as before", () => {
+    const p = fixture("strict (set by you)");
+    seedBoltDag(p, ["alpha"]);
+    buildReviewed(p, "alpha");
+    approve(p, "alpha");
+    writeFileSync(join(p, "src", "alpha.ts"), "export const alpha = 2;\n");
+    const recheck = next(p);
+    expect(recheck.construction_checkpoint, JSON.stringify(recheck)).toMatchObject({
+      unit: "alpha", rereview: { stage: "code-generation", iteration: 2 },
+    });
+    expect(reviewThroughLog(p, review("code-generation", "alpha", 2)).recovery).toBe("stale-receipt");
+    expect(next(p).construction_checkpoint).toMatchObject({ unit: "alpha", ready: true });
+    approve(p, "alpha");
+    expect(restarts(p)).toEqual([]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
