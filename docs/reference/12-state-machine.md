@@ -653,7 +653,8 @@ the unregistered directory or symlink a package manager fills beside its
 manifest (`vendor/` beside a `composer.json` or `go.mod`, `Pods/` beside a
 `Podfile`, `deps/` and `_build/` beside `mix.exs`, `.dart_tool/` beside
 `pubspec.yaml`, `bower_components/` beside `bower.json`, `.bundle/` beside a
-`Gemfile`, `.stack-work/` beside `stack.yaml`) remain outside the source
+`Gemfile`, `.stack-work/` beside `stack.yaml`, `.build/` beside a
+`Package.swift`) remain outside the source
 boundary. Elsewhere those names stay bound, because Node and Rails `bin/`
 scripts, hexagonal `adapter/out/` packages, and the submodules C projects keep
 under `vendor/` are real source. Bundler's `vendor/bundle` is not excluded:
