@@ -57,7 +57,7 @@ jobs:
         with:
           version: '0.11.28'
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -89,7 +89,7 @@ jobs:
       - name: Emit legacy /roadmap.html redirect
         run: printf '%s\n' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=roadmap/"><title>Roadmap moved</title><a href="roadmap/">The roadmap has moved.</a>' > site/roadmap.html
 
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request'
         with:
           path: site
