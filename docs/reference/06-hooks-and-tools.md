@@ -80,6 +80,29 @@ their own registrations. Changing a registration changes what the host must
 trust: Codex asks the person to trust the project's hooks once more after the
 upgrade, and Claude Code picks the new row up at its next start.
 
+**The same refusal over and over stops the turn (Claude Code).** An agent that
+retries a refused call instead of reading the refusal spends tokens on every
+try (#1344). When the `guard-tool-call` group refuses the same call (same
+tool, same input apart from its `description`, same agent) for the same reason
+five times in a row in one chat, its deny decision also carries
+`continue: false` and a
+`stopReason`, so Claude Code ends the turn and shows the person: "AI-DLC
+stopped the agent: it tried the same Bash call 5 times in a row, and AI-DLC
+refused it each time for the same reason. Read the refusal above, then tell the
+agent what to do next." A call the group lets through, a different refusal,
+the stop itself, and each message the person writes start the count over (the
+`fold-usage` row beside it does not), so the agent's first try after the
+person answers is never the one that stops. The Stop hook that runs after the
+stop lets the turn end, under Continue automatically and in a run nobody
+attends too, so it never carries the turn straight on with "AI-DLC is carrying
+on". In a helper agent, Claude Code stops only the helper: the conductor gets
+the helper's result and carries on, and the person may not see the line. Only
+the conductor's own run of identical refusals ends the person's turn, and its
+Stop hook works as before. The count is one small file per chat in
+`aidlc/.aidlc-engine/sessions/refusal-streak/`, written only once the engine
+folder exists (`core/tools/aidlc-refusal-streak.ts`). The other harnesses
+refuse each call as before.
+
 **AI-DLC's own command in another spelling (Claude Code).** The copy
 channel's settings allow AI-DLC's tool commands in their relative spelling,
 after the copy launch's two Bun options
