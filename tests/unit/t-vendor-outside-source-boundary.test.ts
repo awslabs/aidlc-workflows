@@ -37,6 +37,7 @@ const MANIFEST_ROWS: ReadonlyArray<readonly [manifest: string, dir: string]> = [
   ["bower.json", "bower_components"],
   ["Gemfile", ".bundle"],
   ["stack.yaml", ".stack-work"],
+  ["Package.swift", ".build"],
 ];
 
 function sourceProject(): string {
@@ -99,6 +100,29 @@ describe("t-vendor-outside-source-boundary: the directory a package manager fill
     expect(withVendored).not.toBe(before);
     writeFileSync(join(project, "vendor", "libfoo", "foo.c"), "int foo(void) { return 2; }\n");
     expect(fingerprint(project)).not.toBe(withVendored);
+  });
+
+  test("swift build's .build/ beside Package.swift is outside, while Sources/ stays bound", () => {
+    const project = sourceProject();
+    writeFileSync(join(project, "Package.swift"), "// swift-tools-version:6.0\n");
+    mkdirSync(join(project, "Sources", "App"), { recursive: true });
+    writeFileSync(join(project, "Sources", "App", "main.swift"), "print(1)\n");
+    const before = fingerprint(project);
+    mkdirSync(join(project, ".build", "checkouts", "swift-log", "Sources"), { recursive: true });
+    writeFileSync(join(project, ".build", "checkouts", "swift-log", "Sources", "Log.swift"), "// 1.6.0\n");
+    mkdirSync(join(project, ".build", "debug"), { recursive: true });
+    writeFileSync(join(project, ".build", "debug", "App.swiftmodule"), "module\n");
+    expect(fingerprint(project)).toBe(before);
+    writeFileSync(join(project, "Sources", "App", "main.swift"), "print(2)\n");
+    expect(fingerprint(project)).not.toBe(before);
+  });
+
+  test("a .build/ with no Package.swift beside it stays bound", () => {
+    const project = sourceProject();
+    const before = fingerprint(project);
+    mkdirSync(join(project, ".build"), { recursive: true });
+    writeFileSync(join(project, ".build", "release.sh"), "echo 1\n");
+    expect(fingerprint(project)).not.toBe(before);
   });
 
   test("a vendor/ beside a Gemfile stays bound (Rails keeps source in vendor/assets)", () => {

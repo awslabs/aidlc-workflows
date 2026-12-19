@@ -21573,7 +21573,9 @@ function holdsDotnetProject(names: readonly string[]): boolean {
 // manifest; a registered path under it is bound again. One row per manifest:
 // its file name, then the directories it owns in the same directory. Bundler's
 // vendor/bundle is not a row: it sits two levels below its Gemfile, and Rails
-// keeps real source in vendor/assets.
+// keeps real source in vendor/assets. Swift Package Manager builds into .build/
+// beside Package.swift: resolved package checkouts plus compiled products,
+// rewritten by every `swift build` or `swift test`.
 const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["composer.json", new Set(["vendor"])],
   ["go.mod", new Set(["vendor"])],
@@ -21583,6 +21585,7 @@ const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlyS
   ["bower.json", new Set(["bower_components"])],
   ["Gemfile", new Set([".bundle"])],
   ["stack.yaml", new Set([".stack-work"])],
+  ["Package.swift", new Set([".build"])],
 ]);
 /** The dependency directories the manifests among `names` own in that directory. */
 function manifestDependencyDirs(names: readonly string[]): ReadonlySet<string> {
