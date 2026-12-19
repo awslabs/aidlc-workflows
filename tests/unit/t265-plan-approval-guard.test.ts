@@ -571,6 +571,7 @@ function scratchProject(): string {
     // aidlc-doctor-bundle.ts writes its archive through this.
     "aidlc-archive.ts",
     "aidlc-review-brief.ts",
+    "aidlc-review-finding-changed.ts",
     "aidlc-construction-checkpoints.ts",
     // The checkpoint question names the person's files a build changed.
     "aidlc-brought-files.ts",

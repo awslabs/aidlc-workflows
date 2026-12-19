@@ -1477,7 +1477,8 @@ back to the decision made before it was fixed. A Redo row resets the list of
 each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Left open` for each
 current open finding the person approved without naming it, `Approved autonomously` for one
 Construction approved on its own, or `Changed after review` for one whose
-reviewed work changed after that review with no finished review since. One
+Location names a path that changed after that review with no finished review
+since (also one on a document in AI-DLC's own record, whose changes the list names only when the engine recorded the write, or whose Location names no file AI-DLC can find; every open finding when the change names no paths or more paths than it lists). One
 the approval names records what the person said instead: `Fix requested`
 (`--fix-finding <review-artifact>#R-NN`), `Accepted risk` (`--accept-finding`),
 `Rejected: <reason>` (`--reject-finding`) or, for one the reviewer marked
