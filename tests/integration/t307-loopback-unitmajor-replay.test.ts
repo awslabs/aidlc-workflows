@@ -300,6 +300,8 @@ describe("t307 autonomous unit-major loop-back receipts", () => {
     const alphaStarted = unit("start", "alpha");
     expect(alphaStarted.status, alphaStarted.out).toBe(0);
     expect(alphaStarted.stdout).toContain('"emitted":"UNIT_STARTED"');
+    const begun = run(join(AIDLC_SRC, "tools", "aidlc-testing-posture.ts"), ["begin", "--unit", "alpha"]);
+    expect(begun.status, begun.out).toBe(0);
     recordReview("alpha");
     const alphaCompleted = unit("complete", "alpha");
     expect(alphaCompleted.status, alphaCompleted.out).toBe(0);
