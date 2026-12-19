@@ -29162,7 +29162,7 @@ function handlePark(args: string[], projectDir: string | undefined): void {
   // latest in the order they came, never the last row of a teammate's shard.
   if (asked) {
     try {
-      const turn = standingPersonTurn(pd, "request");
+      const turn = standingPersonTurn(pd, "request", { stop: true });
       const messageId = turn === null ? null : auditBlockField(turn.block, "Message Id");
       if (messageId !== null) withdrawPlanApprovalReplies(pd, { messageId });
     } catch {
