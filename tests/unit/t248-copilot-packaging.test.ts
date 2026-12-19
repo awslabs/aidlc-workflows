@@ -434,13 +434,15 @@ describe("t248 dist/copilot packaging parity + shell shape", () => {
       .filter((file) => readFileSync(file, "utf-8").includes("GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS"))
       .map((file) => relative(COPILOT_ROOT, file).split(sep).join("/"));
     expect(naming).toEqual([]);
-    // Where a headless run's hooks did not run, the agent gives the step that works.
+    // Where a headless run's hooks did not run, the agent gives the step that works: Copilot CLI marks a
+    // `copilot -p` run's commands as it marks an interactive one's, so the CLI's one line tells them to remember.
     const activation = (JSON.parse(readFileSync(join(ENGINE, "tools", "data", "harness.json"), "utf-8")) as {
-      hookActivation: { agentStep: string };
+      hookActivation: { agentStepInHost?: { env: string[]; text: string } };
     }).hookActivation;
-    expect(activation.agentStep).toContain(
-      'In a headless `copilot -p` run, show this line instead: "Start copilot in this folder once, trust the folder ' +
-        'when it asks and choose to remember it, then run copilot -p again."',
+    expect(activation.agentStepInHost?.env).toEqual(["COPILOT_CLI"]);
+    expect(activation.agentStepInHost?.text).toContain(
+      '"Quit Copilot if it is open, start copilot in this folder and trust the folder when it asks (choose to ' +
+        'remember it if you use copilot -p here). Then type <entry> to carry on, or run your copilot -p command again."',
     );
   });
 

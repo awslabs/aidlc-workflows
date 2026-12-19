@@ -183,11 +183,19 @@ describe("t-native-engine-caller-lines: a native engine in a project with two to
     });
   }
 
-  test("one tool set up: its own mark and no mark read the same, for every tree", () => {
-    for (const tree of Object.keys(TREES)) {
+  test("one tool set up: its own mark and no mark read the same, for every tree but Copilot's, whose CLI's mark picks the CLI's line", () => {
+    for (const tree of Object.keys(TREES).filter((name) => name !== "copilot")) {
       const proj = project([tree]);
       expect(next(proj, {}), tree).toEqual(next(proj, TREES[tree].mark));
     }
+    // Copilot's own step either way: VS Code agent mode marks none and gets every host's line.
+    const proj = project(["copilot"]);
+    const unmarked = next(proj, {});
+    const marked = next(proj, TREES.copilot.mark);
+    expect([isStop(unmarked), isStop(marked)], JSON.stringify([unmarked, marked])).toEqual([true, true]);
+    expect(unmarked.message).toContain("In VS Code:");
+    expect(marked.message).toContain("or run your copilot -p command again.");
+    expect(marked.message).not.toContain("In VS Code:");
   });
 
   test("work a Kiro CLI chat starts beside Claude Code's setup is bound to that Kiro chat, as with Kiro alone", () => {
