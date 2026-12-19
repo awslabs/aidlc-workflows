@@ -22,7 +22,7 @@ import {
   unitsRepoChangeAcceptance,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
-import { readWorkspaceRepos, reposManifestPath } from "./aidlc-workspace-manifest.ts";
+import { readReposListFile, readWorkspaceRepos, reposManifestPath } from "./aidlc-workspace-manifest.ts";
 
 // The checkouts repos.json and repos.local.json place at a path of their own.
 function mappedRepoDirs(projectDir: string): string[] {
@@ -184,7 +184,7 @@ export function noteReposManifestWritten(projectDir: string, text: string): void
 export function reposManifestListsOnlyAddedWorkspace(projectDir: string): boolean {
   try {
     const mark = JSON.parse(readFileSync(join(sessionsDir(projectDir), REPOS_WRITTEN_FILE), "utf-8")) as { digest?: unknown };
-    if (mark.digest !== textDigest(readFileSync(reposManifestPath(projectDir), "utf-8"))) return false;
+    if (mark.digest !== textDigest(readReposListFile(reposManifestPath(projectDir)))) return false;
   } catch {
     return false;
   }
