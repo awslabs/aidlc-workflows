@@ -1,5 +1,6 @@
 // covers: function:takePersonsOwnLine, function:planNamedReply, function:planQuestionChoice, function:shortcutEntryWords,
-// function:planSentBesideWaitingRequest, function:planOrWaitingRequestStep, function:describedOnApproval
+// function:planSentBesideWaitingRequest, function:planOrWaitingRequestStep, function:describedOnApproval,
+// function:entryWordAt
 //
 // The request a piece of work is recorded with is the person's own words. Live
 // on opencode in Spanish: the person typed "/aidlc quiero agregar un modo oscuro
@@ -35,7 +36,7 @@ import {
   splitKiroCommandArgs,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { CUT_MESSAGE_PERSON_LINE, parseNextFlags, requestAsTyped } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
+import { CUT_MESSAGE_PERSON_LINE, entryWordAt, parseNextFlags, requestAsTyped } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 
 setDefaultTimeout(120_000);
 
@@ -1521,6 +1522,96 @@ describe("AI-DLC's first command carries none of the person's words", () => {
         }
       });
     }
+  }
+
+  // An agent may put the entry word after its own reading of their line (`next --stage reverse-engineering --single
+  // --entry`), in the middle of it, or after a flag of its own: wherever it stands among next's own words it is the
+  // same first command, so with their line on record it gives what the entry word alone gives in a project set up
+  // alike, and the agent's copy is not what runs.
+  const JUMP = ["--stage", "reverse-engineering", "--single"];
+  const PLACED: Array<[string, string[]]> = [
+    ["last", [...JUMP, "--entry"]],
+    ["in the middle", ["--stage", "reverse-engineering", "--entry", "--single"]],
+    ["twice, neither first", [...JUMP, "--entry", "--entry"]],
+    ["after a flag of the agent's own that reads otherwise", ["--status", "--entry"]],
+  ];
+  // Where the entry word stands among next's own words, as `main` reads it: the first `--entry` that is a word of its
+  // own there, never one behind `--`, a flag's value or a word inside one argument.
+  test("the entry word is the first --entry among next's own words, never one behind the mark or a flag's value", () => {
+    const at = (lines: string[][]): number[] => lines.map((args) => entryWordAt(args));
+    expect(at([
+      ["--entry"], ["--entry", ...JUMP], [...JUMP, "--entry"], ["--stage", "reverse-engineering", "--entry", "--single"],
+      ["--stage", "reverse-engineering", "--entry", "--entry"], ["--depth", "--entry"], ["--scope", "bugfix", "--entry"],
+      ["build", "the", "export", "--entry"], ["add", "an", "--entry", "flag"],
+    ])).toEqual([0, 0, 3, 2, 2, 1, 2, 3, 2]);
+    expect(at([
+      [], JUMP, ["--stage", "reverse-engineering", "--", "--entry"], ["--scope", "--entry"], ["--stage", "--entry"],
+      ["add an --entry flag"],
+    ])).toEqual([-1, -1, -1, -1, -1, -1]);
+  });
+  for (const work of ["fresh", "over work in hand"] as const) {
+    // What the first command `args` gives in a project of its own, just after they typed `line` there.
+    const firstCommand = (args: string[], through: typeof run = run, line = JUMP.join(" ")): string => {
+      const at = createOrchestrationTestProject();
+      try {
+        if (work === "over work in hand") seedStateFile(at, join(FIXTURES_DIR, "state-mid-inception.md"));
+        typed(`/aidlc ${line}`, {}, at);
+        return shape(through(args, {}, at)).replace(/continue [A-Za-z0-9_-]{8}\b/g, "continue <r>");
+      } finally {
+        cleanupTestProject(at);
+      }
+    };
+    test(`/aidlc ${JUMP.join(" ")}, ${work}: the entry word first gives what the entry word alone gives`, () => {
+      expect(firstCommand(["--entry", ...JUMP])).toBe(firstCommand(["--entry"]));
+    });
+    for (const [where, args] of PLACED) {
+      test(`/aidlc ${JUMP.join(" ")}, ${work}: the entry word ${where} gives what the entry word alone gives`, () => {
+        expect(firstCommand(args)).toBe(firstCommand(["--entry"]));
+      });
+    }
+    test(`/aidlc ${JUMP.join(" ")}, ${work}: the entry word last gives what it gives alone, through the dispatcher`, () => {
+      expect(firstCommand([...JUMP, "--entry"], dispatched)).toBe(firstCommand(["--entry"], dispatched));
+    });
+    test(`their request typed, ${work}: the entry word after the agent's copy of their words gives what it gives alone`, () => {
+      expect(firstCommand([REQUEST, "--entry"], run, REQUEST)).toBe(firstCommand(["--entry"], run, REQUEST));
+    });
+  }
+
+  // In a run nobody attends AI-DLC has no line of theirs, so the words beside the entry word are the command: where
+  // the agent put the word changes nothing of what runs, the request file is read, a shortcut's plan stays on the
+  // request-file step's command, and a word behind `--` is one of theirs.
+  const PUT_AFTER: Array<[string[], string[]]> = [
+    [["--scope", "bugfix", "--entry", "--request-file", FILE], ["--entry", "--scope", "bugfix", "--request-file", FILE]],
+    [["--status", "--entry"], ["--entry", "--status"]],
+    [["--scope", "bugfix", "--entry"], ["--entry", "--scope", "bugfix"]],
+  ];
+  for (const [args, first] of PUT_AFTER) {
+    test(`in a run nobody attends, next ${args.join(" ")} gives what next ${first.join(" ")} gives`, () => {
+      const [placed, entered] = [createOrchestrationTestProject(), createOrchestrationTestProject()];
+      try {
+        for (const at of [placed, entered]) {
+          mkdirSync(join(at, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+          writeFileSync(join(at, ...FILE.split("/")), REQUEST, "utf-8");
+        }
+        const step = dispatched(args, UNATTENDED, placed);
+        expect(shape(step)).toBe(shape(dispatched(first, UNATTENDED, entered)));
+        if (args.includes("--request-file")) expect(step.message).toContain("intent create --scope bugfix --request ");
+        if (args.join(" ") === "--scope bugfix --entry") expect(step.message).toContain("next --scope bugfix --request-file");
+      } finally {
+        cleanupTestProject(placed);
+        cleanupTestProject(entered);
+      }
+    });
+  }
+  test("in a run nobody attends, an entry word behind -- is one of their words, kept with the rest", () => {
+    expect(JSON.stringify(dispatched(["--", "add", "an", "--entry", "flag"], UNATTENDED))).toContain("add an --entry flag");
+  });
+  // Among their unmarked words, with no line of theirs to read, an entry word may be one of theirs: the line runs as
+  // the agent sent it, and next says what it could not take.
+  for (const [args, named] of [[["add", "an", "--entry", "flag"], "--entry flag"], [["build", "the", "export", "--entry"], "--entry"]] as Array<[string[], string]>) {
+    test(`in a run nobody attends, next ${args.join(" ")} runs as it was sent`, () => {
+      expect(dispatched(args, UNATTENDED).message).toStartWith(`\`next\` does not take \`${named}\`.`);
+    });
   }
 
   // Over finished work the human-turn hook writes no turn row in the record, so a jump, a plan, a setting or plain
