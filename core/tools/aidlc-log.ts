@@ -326,6 +326,7 @@ import type {
   AuditShardEvent,
 } from "./aidlc-lib.js";
 import {
+  autonomousReviewStop,
   deriveReviewFindingsList,
   readReviewArtifactContexts,
   renderReadableReviewCopy,
@@ -4368,7 +4369,10 @@ export function reviewVerdictStep(
     });
   }
   if (unit !== undefined) {
-    const complete = openUnitCompletionCommand(pd, flags.stage, unit);
+    // A spent NOT-READY that stops for the person under autonomy (#4072) is
+    // `next`'s step to say, never the Unit's completion.
+    const stops = verdict === "NOT-READY" && autonomousReviewStop(pd, state, node, unit, verdict) !== null;
+    const complete = stops ? null : openUnitCompletionCommand(pd, flags.stage, unit);
     return reviewVerdictNote({
       kind: "unit",
       next: aidlcDispatcherInvocation("orchestrate next"),
