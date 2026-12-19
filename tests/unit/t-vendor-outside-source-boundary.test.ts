@@ -16,7 +16,8 @@
 // with no manifest beside it IN, and pin the registration escape back IN.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceSourceState } from "../../core/tools/aidlc-lib.ts";
 import { cleanupTestProject, createTestProject } from "../harness/fixtures.ts";
@@ -34,6 +35,7 @@ const MANIFEST_ROWS: ReadonlyArray<readonly [manifest: string, dir: string]> = [
   ["mix.exs", "deps"],
   ["mix.exs", "_build"],
   ["pubspec.yaml", ".dart_tool"],
+  ["pubspec.yaml", ".fvm"],
   ["bower.json", "bower_components"],
   ["Gemfile", ".bundle"],
   ["stack.yaml", ".stack-work"],
@@ -79,6 +81,29 @@ describe("t-vendor-outside-source-boundary: the directory a package manager fill
     expect(fingerprint(project)).toBe(before);
     installDependencies(join(project, dir), "1.1.0");
     expect(fingerprint(project)).toBe(before);
+  });
+
+  test("fvm's .fvm/flutter_sdk link to the shared Flutter SDK is outside, while the app's Dart source stays bound (#4213)", () => {
+    const project = sourceProject();
+    writeFileSync(join(project, "pubspec.yaml"), "name: app\n");
+    mkdirSync(join(project, "lib"), { recursive: true });
+    writeFileSync(join(project, "lib", "main.dart"), "void main() {}\n");
+    const sdk = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-fvm-sdk-"));
+    try {
+      mkdirSync(join(sdk, "packages", "flutter", "lib"), { recursive: true });
+      writeFileSync(join(sdk, "packages", "flutter", "lib", "widgets.dart"), "// 3.50.0\n");
+      const before = fingerprint(project);
+      mkdirSync(join(project, ".fvm"), { recursive: true });
+      symlinkSync(sdk, join(project, ".fvm", "flutter_sdk"), "dir");
+      writeFileSync(join(project, ".fvm", "fvm_config.json"), '{"flutterSdkVersion":"3.50.0"}\n');
+      expect(fingerprint(project)).toBe(before);
+      writeFileSync(join(sdk, "packages", "flutter", "lib", "widgets.dart"), "// 3.50.1\n");
+      expect(fingerprint(project)).toBe(before);
+      writeFileSync(join(project, "lib", "main.dart"), "void main() { print(1); }\n");
+      expect(fingerprint(project)).not.toBe(before);
+    } finally {
+      rmSync(sdk, { recursive: true, force: true });
+    }
   });
 
   test("a sub-project's vendor/ beside its own composer.json is outside too, while its source stays bound", () => {
