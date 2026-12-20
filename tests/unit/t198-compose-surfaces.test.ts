@@ -153,11 +153,18 @@ describe("t198 cold-start compose surfaces -> composer dispatch", () => {
     expect(String(d.message)).toContain("pass `--guard-policy <value>` for `strict` or `relaxed`, never for `off`");
     expect(String(d.message)).toContain("flips a matched plan's value below its stock default");
     expect(String(d.message)).toContain("a flip above the default keeps the plan matched");
-    // Every stage a custom plan skips reaches the offer in one line, once; the
-    // tables stay on request.
-    expect(String(d.message).split("when the summary carries skipped_inputs").length).toBe(2);
-    expect(String(d.message)).toContain("one plain line saying so, once, for all of them together");
-    expect(String(d.message)).toContain("Apart from the skipped_inputs line, keep the composer's stage-decision table");
+    // Every stage a custom plan skips reaches the offer in the plan check's own
+    // line, once; the tables stay on request. The print hands that line on and
+    // does not say what the list holds, so an agent is given no recipe to write
+    // one for a plan the check gave none.
+    const message = String(d.message);
+    expect([
+      ...(message.split("when the summary carries skipped_note, that line, once").length === 2 ? [] : ["the plan check's skip line, once"]),
+      ...(message.includes("Apart from the skipped_note line, keep the composer's stage-decision table")
+        ? [] : ["the tables stay on request apart from that line"]),
+      ...(message.includes("skipped_inputs") ? ["no recipe for the skip line: the list"] : []),
+      ...(message.includes("each a stage this plan skips") ? ["no recipe for the skip line: what it holds"] : []),
+    ]).toEqual([]);
   });
 
   test("--report <path> consumes its value (no leak into the intent text)", () => {
@@ -334,7 +341,7 @@ describe("t198 mid-flow compose -> in-flight dispatch, not an advance", () => {
       expect(String(d.message)).toContain("Dispatch the composer subagent with this message as its task");
       expect(String(d.message)).toContain("use its validated proposal at the approval gate");
       // A recompose validates strictly, so an unmade input is refused, never a line on the offer.
-      expect(String(d.message)).not.toContain("skipped_inputs");
+      expect(String(d.message)).not.toContain("skipped_note");
       expect(String(d.message)).toContain("Keep the composer's stage-decision table");
       // The counterfactual: a guard-less engine routes this to the current
       // run-stage. Pin the absence.
