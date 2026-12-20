@@ -38,6 +38,8 @@ import {
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { ACTIVE_DIRECTIVE_MARKER, stateWritesPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { engineDirFor } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import { guardOperationInvocation } from "../../dist/claude/.claude/tools/aidlc-guard-operation.ts";
 import {
   codeGenerationRecordDir, renderTestingContract, resolveTestingPosture,
@@ -172,6 +174,78 @@ function next(p: string, env: NodeJS.ProcessEnv = process.env) {
     protocol_modules?: string[]; change_notices?: string[];
   };
 }
+
+// The Bun processes started under the commands `start` runs (in this file's
+// fixture, each one an engine command), by tool and words. Counted by Bun's
+// own preload option: Bun reads BUN_OPTIONS in every process it starts, as git
+// reads GIT_TRACE2_EVENT, so the preload logs each process (its id, its
+// parent's id and its words) in a folder of the case's own. A parent's line
+// comes before its children's, so one pass finds every process under them.
+function engineProcessesUnder<T>(start: (env: NodeJS.ProcessEnv) => T): { result: T; started: string[] } {
+  const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "t342-processes-"));
+  projects.push(dir);
+  const log = join(dir, "processes.log");
+  const preload = join(dir, "log-process.mjs");
+  writeFileSync(preload, 'import { appendFileSync } from "node:fs";\n' +
+    `appendFileSync(${JSON.stringify(log)}, JSON.stringify([process.pid, process.ppid, process.argv.slice(1)]) + "\\n");\n`);
+  // Bun splits the option's words at spaces.
+  expect(preload).not.toContain(" ");
+  const result = start({ ...process.env, BUN_OPTIONS: `--preload=${preload.replaceAll("\\", "/")}` });
+  const seen = readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line) as [number, number, string[]]);
+  const under = new Set(seen.filter(([, parent]) => parent === process.pid).map(([pid]) => pid));
+  expect(under.size, "the log holds the command the case ran").toBeGreaterThan(0);
+  const started: string[] = [];
+  for (const [pid, parent, words] of seen) {
+    if (!under.has(parent)) continue;
+    under.add(pid);
+    const at = words.indexOf("--project-dir");
+    started.push([(words[0] ?? "").replace(/^.*[\\/]/, ""), ...words.slice(1, at === -1 ? undefined : at)].join(" "));
+  }
+  return { result, started };
+}
+
+// A row as the late-gate cases pin it: its event, then each field by name, with
+// its value where the value carries no time, id, digest or path of this run.
+function pinnedRow(p: string, row: { event: string; block: string }): string {
+  const fields = [...row.block.matchAll(/^\*\*([^*]+)\*\*: ?(.*)$/gm)]
+    .filter(([, name]) => name !== "Event" && name !== "Timestamp")
+    .map(([, name, value]) =>
+      / Id$/.test(name) || /\d{4}-\d\d-\d\dT\d\d:|[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(value) || value.includes(p)
+        ? name
+        : `${name}=${value}`);
+  return [row.event, ...fields].join(" | ");
+}
+
+// Which command wrote the state while a step was issued (state-writes.json beside the record's state).
+function stateWriters(p: string): string[] {
+  const path = stateWritesPath(seededStateFile(p));
+  if (path === null || !existsSync(path)) return [];
+  return (JSON.parse(readFileSync(path, "utf-8")) as { by?: string }[]).map((write) => write.by ?? "");
+}
+
+// Taken from the late gates' state commands run as children.
+const SETTLED_ROWS: string[] = [
+  "STAGE_AWAITING_APPROVAL | Stage=functional-design | Next Stage=nfr-requirements | Brief Digest=none | Sensor State | Open Decisions=0 | Question Id | Question Type=gate | Question Shows",
+  "GATE_APPROVED | Stage=functional-design | Brief Digest=none",
+  "STAGE_COMPLETED | Stage=functional-design | Validation Basis | Details=Stage Functional Design approved by gate",
+  "STAGE_STARTED | Stage=nfr-requirements | Agent=aidlc-architect-agent",
+  "STAGE_AWAITING_APPROVAL | Stage=nfr-requirements | Next Stage=nfr-design | Brief Digest=none | Sensor State | Open Decisions=0 | Question Id | Question Type=gate | Question Shows",
+  "GATE_APPROVED | Stage=nfr-requirements | Brief Digest=none",
+  "STAGE_COMPLETED | Stage=nfr-requirements | Validation Basis | Details=Stage NFR Requirements approved by gate",
+  "STAGE_STARTED | Stage=nfr-design | Agent=aidlc-architect-agent",
+  "STAGE_AWAITING_APPROVAL | Stage=nfr-design | Next Stage=infrastructure-design | Brief Digest=none | Sensor State | Open Decisions=0 | Question Id | Question Type=gate | Question Shows",
+  "GATE_APPROVED | Stage=nfr-design | Brief Digest=none",
+  "STAGE_COMPLETED | Stage=nfr-design | Validation Basis | Details=Stage NFR Design approved by gate",
+  "STAGE_STARTED | Stage=infrastructure-design | Agent=aidlc-aws-platform-agent",
+  "STAGE_AWAITING_APPROVAL | Stage=infrastructure-design | Next Stage=code-generation | Brief Digest=none | Sensor State | Open Decisions=0 | Question Id | Question Type=gate | Question Shows",
+  "GATE_APPROVED | Stage=infrastructure-design | Brief Digest=none",
+  "STAGE_COMPLETED | Stage=infrastructure-design | Validation Basis | Details=Stage Infrastructure Design approved by gate",
+  "STAGE_STARTED | Stage=code-generation | Agent=aidlc-developer-agent | Source Baseline",
+  "STAGE_AWAITING_APPROVAL | Stage=code-generation | Next Stage=build-and-test | Brief Digest=none | Sensor State | Open Decisions=0 | Question Id | Question Type=gate | Question Shows",
+  "GATE_APPROVED | Stage=code-generation | Brief Digest=none",
+  "STAGE_COMPLETED | Stage=code-generation | Validation Basis | Details=Stage Code Generation approved by gate",
+  "STAGE_STARTED | Stage=build-and-test | Agent=aidlc-quality-agent",
+];
 
 // `learnings surface` against the fixture. A compiled graph also lists the
 // stages, whose diary paths surface reads.
@@ -812,6 +886,190 @@ describe("t342 Construction checkpoint routing", () => {
       expect(readFileSync(seededStateFile(settled), "utf-8")).toMatch(new RegExp(`^- \\[x\\] ${slug} `, "m"));
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Each process a command starts loads the engine and reads the record and
+  // the source again, which is most of this step's time on a big project. Each
+  // gate's report runs its state changes inside its own process.
+  test("the bookkeeping stage gates' state changes run inside their reports' processes", () => {
+    const p = fixture();
+    for (const unit of ["alpha", "beta"]) {
+      cover(p, unit);
+      approve(p, unit);
+    }
+    const { result: step, started } = engineProcessesUnder((env) => next(p, env));
+    expect(step.kind, JSON.stringify(step).slice(0, 400)).not.toBe("error");
+    expect(step.construction_policy?.completion_only, JSON.stringify(step).slice(0, 400)).not.toBe(true);
+    expect(step.stage, JSON.stringify(step).slice(0, 400)).toBe("build-and-test");
+    expect(started, "the engine processes the next started").toEqual(stages.flatMap((stage) => [
+      `aidlc-orchestrate.ts report --stage ${stage} --result awaiting-approval`,
+      `aidlc-orchestrate.ts report --stage ${stage} --result approved`,
+    ]));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The count's control: a route check at the same gates records nothing and starts nothing.
+  test("a route check at the bookkeeping stage gates starts no other engine process", () => {
+    const p = fixture();
+    for (const unit of ["alpha", "beta"]) {
+      cover(p, unit);
+      approve(p, unit);
+    }
+    const { result: step, started } = engineProcessesUnder((env) => next(p, { ...env, AIDLC_ROUTE_CHECK: "1" }));
+    expect(step.construction_policy?.completion_only).toBe(true);
+    expect(started, "the engine processes the route check started").toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // What the late gates record, wherever their state changes run: every row the
+  // one `next` writes and the change lines its step carries. The rows were taken
+  // from state commands run as children.
+  test("the one next records the bookkeeping stage gates with the rows their state commands write", () => {
+    const p = fixture();
+    for (const unit of ["alpha", "beta"]) {
+      cover(p, unit);
+      approve(p, unit);
+    }
+    const before = readAuditShardEvents(p).length;
+    const step = next(p);
+    expect(step.stage, JSON.stringify(step).slice(0, 400)).toBe("build-and-test");
+    expect(readAuditShardEvents(p).slice(before).map((row) => pinnedRow(p, row))).toEqual(SETTLED_ROWS);
+    expect(step.change_notices ?? []).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A gate's state change run inside the report's process does what a child the
+  // report starts does: the same exit, lines, rows and state, and, beside a step
+  // that is out, the same record of who wrote the state.
+  test("a gate-start run inside the report's process writes what a child writes", async () => {
+    const { runStateCommand } = await import("../../dist/claude/.claude/tools/aidlc-state.ts") as {
+      runStateCommand?: (argv: string[]) => { exitCode: number; stdout: string; stderr: string };
+    };
+    expect(typeof runStateCommand, "the state command run inside the report's process").toBe("function");
+    const child = fixture();
+    const here = fixture();
+    for (const p of [child, here]) {
+      for (const unit of ["alpha", "beta"]) {
+        cover(p, unit);
+        approve(p, unit);
+      }
+      const engine = engineDirFor(dirname(seededStateFile(p)));
+      mkdirSync(engine, { recursive: true });
+      writeFileSync(join(engine, ACTIVE_DIRECTIVE_MARKER), "{}\n");
+    }
+    const from = { child: readAuditShardEvents(child).length, here: readAuditShardEvents(here).length };
+    // As spawnState starts it: the owner token names this process as its parent.
+    const ran = spawnSync(process.execPath, [
+      join(AIDLC_SRC, "tools/aidlc-state.ts"), "gate-start", "functional-design", "--project-dir", child,
+    ], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
+      env: { ...process.env, AIDLC_STATE_TRANSITION_OWNER: `orchestrate:${process.pid}` },
+    });
+    const call = runStateCommand!(["gate-start", "functional-design", "--project-dir", here]);
+    // The project in each spelling: the fixture names it with forward slashes, and
+    // a path joined on Windows (the verification command's script) has backslashes.
+    const said = (text: string, p: string) => text.replaceAll(p, "<p>").replaceAll(p.replaceAll("\\", "/"), "<p>")
+      .replaceAll(p.replaceAll("/", "\\"), "<p>")
+      .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, "<time>").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{14,}/gi, "<id>")
+      .replace(/\b[0-9a-f]{8,}\b/gi, "<hex>");
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    expect({ code: call.exitCode, stdout: said(call.stdout, here), stderr: said(call.stderr, here) })
+      .toEqual({ code: ran.status ?? -1, stdout: said(ran.stdout, child), stderr: said(ran.stderr, child) });
+    expect(readAuditShardEvents(here).slice(from.here).map((row) => pinnedRow(here, row)))
+      .toEqual(readAuditShardEvents(child).slice(from.child).map((row) => pinnedRow(child, row)));
+    expect(said(readFileSync(seededStateFile(here), "utf-8"), here))
+      .toBe(said(readFileSync(seededStateFile(child), "utf-8"), child));
+    expect(stateWriters(here)).toEqual(stateWriters(child));
+    expect(stateWriters(child)).toEqual(["aidlc-state.ts gate-start functional-design"]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A state change refused inside the report's process says what a child says:
+  // the same line, the same ERROR_LOGGED row, exit 1.
+  test("a refused late gate state change says the same inside the report's process as in a child", async () => {
+    const { runStateCommand } = await import("../../dist/claude/.claude/tools/aidlc-state.ts") as {
+      runStateCommand?: (argv: string[]) => { exitCode: number; stdout: string; stderr: string };
+    };
+    expect(typeof runStateCommand, "the state command run inside the report's process").toBe("function");
+    const own = fixture();
+    const here = fixture();
+    for (const p of [own, here]) {
+      for (const unit of ["alpha", "beta"]) {
+        cover(p, unit);
+        approve(p, unit);
+      }
+    }
+    // functional-design's gate is not open yet, so approve refuses it.
+    const child = spawnSync(process.execPath, [
+      join(AIDLC_SRC, "tools/aidlc-state.ts"), "approve", "functional-design", "--project-dir", own,
+    ], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
+      env: { ...process.env, AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1" },
+    });
+    const call = runStateCommand!(["approve", "functional-design", "--project-dir", here]);
+    const said = (text: string, p: string) => text.replaceAll(p, "<p>").replaceAll(p.replaceAll("\\", "/"), "<p>");
+    expect({ code: call.exitCode, stdout: call.stdout, stderr: said(call.stderr, here) })
+      .toEqual({ code: child.status ?? -1, stdout: child.stdout, stderr: said(child.stderr, own) });
+    expect(child.status).toBe(1);
+    const lastError = (p: string) => {
+      const row = readAuditShardEvents(p).findLast((event) => event.event === "ERROR_LOGGED");
+      return row && ["Tool", "Command", "Error"].map((name) => auditBlockField(row.block, name));
+    };
+    expect(lastError(here)).toEqual(lastError(own));
+    expect(lastError(own)?.[1]).toBe("aidlc-state approve functional-design --project-dir <project-dir>");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // One row for each refusal: a second one in the same process writes its row too.
+  test("two refusals in one process each write their ERROR_LOGGED row", async () => {
+    const { errorLoggedLine } = await import("../../dist/claude/.claude/tools/aidlc-audit.ts") as {
+      errorLoggedLine?: (projectDir: string, tool: string, command: string, msg: string) => string;
+    };
+    expect(typeof errorLoggedLine, "the ERROR_LOGGED row and line in aidlc-audit.ts").toBe("function");
+    const p = fixture();
+    expect(errorLoggedLine!(p, "aidlc-state", "aidlc-state gate-start one", "the first refusal"))
+      .toBe(JSON.stringify({ error: "the first refusal" }));
+    expect(errorLoggedLine!(p, "aidlc-state", "aidlc-state gate-start two", "the second refusal"))
+      .toBe(JSON.stringify({ error: "the second refusal" }));
+    expect(readAuditShardEvents(p).filter((row) => row.event === "ERROR_LOGGED").map((row) => auditBlockField(row.block, "Error")))
+      .toEqual(["the first refusal", "the second refusal"]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Only a report the settle starts runs its state change inside its process: a
+  // report started any other way, on any tool, starts the state process as a
+  // child, as before. Here the case starts the report itself: with no chat, with
+  // its chat named as opencode's shell names it for every command, with its chat
+  // named without the mark that the name was handed down (as a report that
+  // found its chat itself hands its children), at a terminal (its input and its
+  // output), and with a settle mark that names another parent (a copy inherited
+  // further down).
+  for (const [how, extra] of [
+    ["with no chat", {}],
+    ["with no chat, at a terminal", { AIDLC_TEST_CONFIG_TTY: "1" }],
+    ["with its chat named as opencode names it", { AIDLC_SESSION_OVERRIDE: "t342-opencode-chat", AIDLC_SESSION_OVERRIDE_SOURCE: "payload" }],
+    ["with its chat named as opencode names it, at a terminal", {
+      AIDLC_SESSION_OVERRIDE: "t342-opencode-chat", AIDLC_SESSION_OVERRIDE_SOURCE: "payload", AIDLC_TEST_CONFIG_TTY: "1",
+    }],
+    ["with its chat named without the mark that it was handed down", { AIDLC_SESSION_OVERRIDE: "t342-own-chat" }],
+    ["with a settle mark that names another parent", { AIDLC_SETTLE_PARENT: `orchestrate:${process.ppid}` }],
+  ] as const) {
+    test(`a report started ${how}, not by the settle, starts its state change as a child`, () => {
+      const p = fixture();
+      for (const unit of ["alpha", "beta"]) {
+        cover(p, unit);
+        approve(p, unit);
+      }
+      const { started } = engineProcessesUnder((env) => {
+        const shaped: NodeJS.ProcessEnv = { ...env };
+        for (const name of ["AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE", "AIDLC_TEST_CONFIG_TTY", "AIDLC_SETTLE_PARENT"]) {
+          delete shaped[name];
+        }
+        const report = spawnSync(process.execPath, [
+          join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), "report",
+          "--stage", "functional-design", "--result", "awaiting-approval", "--project-dir", p,
+        ], {
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
+          env: { ...shaped, ...extra },
+        });
+        expect(report.status, `${report.stdout}${report.stderr}`).toBe(0);
+      });
+      expect(started).toEqual(["aidlc-state.ts gate-start functional-design"]);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
 
   test("a kind-vacuous Unit's approval survives the stage going [S] on another Unit's skip", () => {
     // A spec Unit owes no infrastructure design, so its checkpoint records the

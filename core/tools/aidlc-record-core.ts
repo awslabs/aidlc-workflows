@@ -3089,11 +3089,20 @@ export function stateWritesPath(statePath: string): string | null {
   }
 }
 
+// The words of a state command run inside a report's process (runStateCommand
+// in aidlc-state.ts), as a child would have them in process.argv from its
+// second word on; null outside such a call.
+let runningStateCommandArgv: readonly string[] | null = null;
+
+export function setRunningStateCommandArgv(argv: readonly string[] | null): void {
+  runningStateCommandArgv = argv;
+}
+
 // The command's own words (the tool file and its lowercase verbs), never its
 // arguments: those can carry a person's text.
 function stateWriterWords(): string | null {
   const words: string[] = [];
-  for (const [index, arg] of process.argv.slice(1).entries()) {
+  for (const [index, arg] of (runningStateCommandArgv ?? process.argv.slice(1)).entries()) {
     const word = index === 0 ? basename(arg) : arg;
     if (!/^[a-z][a-z0-9._-]{0,39}$/.test(word)) break;
     words.push(word);

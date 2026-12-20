@@ -49,6 +49,15 @@ describe("a team's blocking check at the late Code Generation gate", () => {
     expect(r.host.stop().blocked).toBe(false);
   }, SCOPE_RUN_TIMEOUT_MS);
 
+  test("the refusal's ERROR_LOGGED row is the gate's own state command's, and nothing is approved over it", () => {
+    const r = toLateGate();
+    const row = auditEvents(r.proj).findLast((event) => event.event === "ERROR_LOGGED");
+    expect(row && ["Tool", "Command"].map((name) => field(row.block, name)))
+      .toEqual(["aidlc-state", "aidlc-state gate-start code-generation --project-dir <project-dir>"]);
+    expect(row && field(row.block, "Error")).toMatch(/^Blocking gate sensor evaluation did not pass for "code-generation"/);
+    expect(stageApproved(r.proj)).toBe(false);
+  }, SCOPE_RUN_TIMEOUT_MS);
+
   test("an Override in the person's own words counts when the agent records the question after their reply", () => {
     const r = toLateGate();
     const reply = overrideInOwnWordsLogged(r);

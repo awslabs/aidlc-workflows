@@ -614,7 +614,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -1068,6 +1068,7 @@ import {
   guardPreflight as stateGuardPreflight,
   leftOutNotice,
   parkWorkflow,
+  runStateCommand,
   practicesRulesToAdd,
   unitGateRhythmCanBe,
   unitsWithoutInputsNotice,
@@ -20651,8 +20652,11 @@ function emitPerUnitRunStage(
 // opened it) owes only its approval, so its checks are not run, or asked about,
 // again. A report that does not go through is shown as it is, and so is one
 // that answered with a step instead of opening the gate (a team's blocking
-// check): nothing is approved over it. True when this call emitted.
+// check): nothing is approved over it. True when this call emitted. Each report
+// it starts carries SETTLE_PARENT_ENV naming this process, so that report alone
+// runs its state changes inside its own process (runGateStateChange).
 const MAX_SETTLED_GATES = 12;
+const SETTLE_PARENT_ENV = "AIDLC_SETTLE_PARENT";
 function settleBookkeepingGate(
   projectDir: string,
   stateContent: string | null,
@@ -20679,7 +20683,7 @@ function settleBookkeepingGate(
         fileURLToPath(import.meta.url),
         IS_COMPILED ? process.execPath : null,
       ),
-      env: engineChildEnv(),
+      env: engineChildEnv({ [SETTLE_PARENT_ENV]: `orchestrate:${process.pid}` }),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -25800,6 +25804,28 @@ function spawnState(
   };
 }
 
+// A gate's own state change (gate-start, approve), as spawnState runs it, but
+// inside this report's process (runStateCommand), for a report the late gates'
+// settle started and no other: the settle hands its reports SETTLE_PARENT_ENV
+// naming its own process, which only a report whose parent is that process
+// matches (a copy inherited further down names another parent). There the child
+// would have had the same chat and ends as this report: its session variables
+// would be this process's own and this is not a terminal at both ends. Each
+// child loads the engine and reads the record and the source again, which on a
+// big project is most of the late gates' time. The arguments, a person's words
+// among them, reach the command as they would reach a child.
+function runGateStateChange(
+  projectDir: string,
+  subArgs: string[],
+): { exitCode: number; stdout: string; stderr: string } {
+  const env = engineChildEnv({ AIDLC_STATE_TRANSITION_OWNER: `orchestrate:${process.pid}` });
+  const sameChat = ["AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"].every((name) => env[name] === process.env[name]);
+  return (subArgs[0] === "gate-start" || subArgs[0] === "approve") &&
+      process.env[SETTLE_PARENT_ENV] === `orchestrate:${process.ppid}` && sameChat && !atATerminal()
+    ? runStateCommand([...subArgs, "--project-dir", projectDir])
+    : spawnState(projectDir, subArgs);
+}
+
 // The human lines a state transition printed for input changes it accepted
 // under Change Control `relaxed`: every stdout line that is a JSON object with a
 // `change_notices` string array. The state tool writes them as it records the
@@ -28604,7 +28630,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       emit(preflight);
       return;
     }
-    const res = spawnState(pd, subArgs);
+    const res = runGateStateChange(pd, subArgs);
     if (res.exitCode !== 0) {
       const detail = (res.stderr || res.stdout).trim();
       const guardAsk = guardRecoveryAskFromToolOutput(detail);
@@ -28890,7 +28916,8 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     // Reviewer precondition (§12a / RFC Track 1) is NOT enforced here. Like the
     // artifact, human-presence, and revision guards, it lives in
     // aidlc-state.ts handleApprove — the ONE seam every approve passes through
-    // (report shells out to `state.ts approve`, but agents also call it directly
+    // (report runs `state.ts approve`, as a child or inside the report's process
+    // through runGateStateChange, but agents also call it directly
     // on recovery, so a report-only guard is bypassable, issue #366). See
     // verifyReviewerPrecondition in aidlc-state.ts.
     sequence.push(approveArgs(slug, fixesOf(slug)));
@@ -28955,7 +28982,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
     changeNotices.push(...set.lines);
   }
   for (const subArgs of sequence) {
-    const res = spawnState(pd, subArgs);
+    const res = runGateStateChange(pd, subArgs);
     if (res.exitCode !== 0) {
       // aidlc-state.ts rejected the transition (error() exits non-zero). Surface
       // its words so the rejection is a clear signal, not a silent miss.
