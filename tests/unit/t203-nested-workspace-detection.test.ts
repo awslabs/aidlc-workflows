@@ -69,7 +69,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTestProject } from "../harness/fixtures.ts";
-import { detectWorkspace } from "../../dist/claude/.claude/tools/aidlc-utility.ts";
+import { detectWorkspace, LANG_BY_EXT } from "../../dist/claude/.claude/tools/aidlc-utility.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -371,6 +371,30 @@ describe("t203 nested-project detection (bounded recursive fallback)", () => {
     const nestedScan = detectWorkspace(nested);
     expect(nestedScan.projectType).toBe("Brownfield");
     expect(nestedScan.nestedRoot).toBe("ops/deploy");
+  });
+
+  // The stage an agent reads names the file types the scan counts as code;
+  // each one added to the scan is added to Step 3 too.
+  test("Step 3's source-file list names exactly the file types the scan counts", () => {
+    const stage = readFileSync(
+      join(REPO_ROOT, "core", "aidlc-common", "stages", "initialization", "workspace-detection.md"),
+      "utf-8",
+    );
+    const bullet = stage.split("\n").find((line) => line.startsWith("- Source code files exist"));
+    expect(bullet).toBeDefined();
+    const named = new Set(
+      [...(bullet ?? "").matchAll(/`([^`]+)`/g)]
+        .map((m) => m[1] ?? "")
+        .filter((token) => /^\.[a-z0-9]+$/.test(token)),
+    );
+    const counted = new Set(Object.keys(LANG_BY_EXT));
+    expect({
+      "counted by the scan, missing from Step 3": [...counted].filter((ext) => !named.has(ext)).sort(),
+      "named in Step 3, not counted by the scan": [...named].filter((ext) => !counted.has(ext)).sort(),
+    }).toEqual({
+      "counted by the scan, missing from Step 3": [],
+      "named in Step 3, not counted by the scan": [],
+    });
   });
 
   // Hooks in tool folders are setup for the tools, not the project's code.
