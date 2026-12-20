@@ -805,13 +805,15 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
   // with the stage table, off screen. The plan's own gaps reach the offer once,
   // in one line; the tables still come when asked.
   test("a stage the plan skips that a stage it keeps uses is said once on the offer", () => {
-    const line = "When the `summary` carries `skipped_inputs`";
+    const line = "When the `summary` carries `skipped_note`, say that line once, after the plan line.";
     const missing = skills.flatMap((rel) => {
       const composer = readFileSync(join(REPO_ROOT, rel.replace(/SKILL\.md$/, "composer.md")), "utf-8");
       return [
-        ...(composer.split(line).length === 2 ? [] : [`${rel}: the skipped_inputs line, once`]),
-        ...(composer.includes("Apart from the `skipped_inputs` line, the composer's stage-decision table")
+        ...(composer.split(line).length === 2 ? [] : [`${rel}: the plan check's skip line, once`]),
+        ...(composer.includes("Apart from the `skipped_note` line, the composer's stage-decision table")
           ? [] : [`${rel}: the tables stay on request apart from that line`]),
+        // The plan check writes the line, so nothing here says what its list holds.
+        ...(composer.includes("skipped_inputs") ? [`${rel}: no recipe for the skip line`] : []),
       ];
     });
     expect(missing).toEqual([]);
