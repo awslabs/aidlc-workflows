@@ -90,7 +90,7 @@ export {
 } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { committedTreeModes, gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import {
   INTENT_VERBS,
@@ -24754,14 +24754,14 @@ let workspaceSourceStateCache:
   | null = null;
 
 /**
- * Run `fn` with a fresh workspaceSourceState memo active. Repeated calls
- * with the same (projectDir, intent, space) inside `fn` share one computed
- * state. The scope is restored (including a nested prior scope) on exit, so this
- * is re-entrant and never leaks a cache across calls. The caller must bound
- * the scope to work that may share one source observation. State admissions
- * open their own scope, including when called by a cached routing calculation.
+ * Run `fn` with a workspaceSourceState memo active: calls inside it that walk
+ * the same repos and checkouts share one state. A scope opened inside an
+ * active one joins it, so one command walks once; `fresh` starts an empty memo
+ * instead (an admission that must see a change made earlier in its command).
+ * The prior scope is restored on exit, so no memo outlives its scope.
  */
-export function withWorkspaceSourceStateCache<T>(fn: () => T): T {
+export function withWorkspaceSourceStateCache<T>(fn: () => T, fresh = false): T {
+  if (!fresh && workspaceSourceStateCache !== null) return fn();
   const previous = workspaceSourceStateCache;
   workspaceSourceStateCache = new Map();
   try {
@@ -24783,40 +24783,28 @@ export function workspaceSourceState(
   // The repo set of a record not listed yet (start-work lists it last).
   knownRepos?: string[],
 ): WorkspaceSourceState | null {
+  clearSourceFailure();
+  const repos = knownRepos ?? intentRepos(projectDir, intent, space);
+  const checkouts = readRecordedSourceCheckouts(projectDir, intent, space);
   const cache = workspaceSourceStateCache;
-  if (cache === null) {
-    return workspaceSourceStateUncached(projectDir, intent, space, knownRepos);
-  }
-  // Key faithfully distinguishes an ABSENT arg (undefined) from an explicit
-  // empty string: intentRepos/resolveWorkflowSelection resolve `undefined` to
-  // the active cursor's intent but `""` to the empty (legacy single-repo)
-  // selection, so those two must never share a memo slot. JSON-encoding the
-  // tuple with `?? null` keeps `undefined`->null distinct from `""`.
-  const key = JSON.stringify([projectDir, intent ?? null, space ?? null, knownRepos ?? null]);
+  if (cache === null) return workspaceSourceStateUncached(projectDir, repos, checkouts);
+  // Keyed on what the walk reads, so a call naming the active intent and one
+  // leaving it out share a slot, while `""` (no intent) resolves apart.
+  const key = JSON.stringify([resolvePath(projectDir), repos, checkouts]);
+  // A hit carries no failure, as a fresh success clears it above.
   const hit = cache.get(key);
-  if (hit !== undefined) {
-    // A cached success carries no failure; keep the side-channel consistent
-    // with a freshly-successful walk so a caller reading the failure suffix
-    // does not see a stale reason from an unrelated earlier call.
-    clearSourceFailure();
-    return hit;
-  }
-  const state = workspaceSourceStateUncached(projectDir, intent, space, knownRepos);
-  // Only memoize a bound state. A null result must recompute next time so its
-  // failure reason is re-derived rather than silently suppressed.
+  if (hit !== undefined) return hit;
+  const state = workspaceSourceStateUncached(projectDir, repos, checkouts);
+  // A null is never kept, so its failure reason is derived again.
   if (state !== null) cache.set(key, state);
   return state;
 }
 
 function workspaceSourceStateUncached(
   projectDir: string,
-  intent?: string,
-  space?: string,
-  knownRepos?: string[],
+  repos: readonly string[],
+  checkouts: readonly RecordedSourceCheckout[],
 ): WorkspaceSourceState | null {
-  clearSourceFailure();
-  const repos = knownRepos ?? intentRepos(projectDir, intent, space);
-  const checkouts = readRecordedSourceCheckouts(projectDir, intent, space);
   const walked = walkWorkspaceSource(projectDir, repos, true, checkouts);
   if (walked === null) return null;
   const { fingerprint } = walked.state;
@@ -24898,6 +24886,9 @@ function walkWorkspaceSource(
   dotnetOutputs: boolean,
   checkouts: readonly RecordedSourceCheckout[] = [],
 ): WorkspaceSourceWalk | null {
+  // Tests count the walks one command takes.
+  const trace = process.env.AIDLC_TEST_SOURCE_WALK_TRACE;
+  if (trace) writeFileSync(trace, `${projectDir}\n`, { flag: "a" });
   if (repos.length === 0) {
     const hasWorktreeContext = existsSync(
       join(projectDir, ".aidlc", "worktree-meta.json"),
@@ -25308,7 +25299,7 @@ interface GitSourceClaimValidationRepoCache {
   ignored: Map<string, boolean>;
   ignoredBatchAttempted: boolean;
   ignoredPathspecs: Set<string>;
-  treeModes: Map<string, string> | null;
+  treeModes: ReadonlyMap<string, string> | null;
 }
 
 type GitSourceClaimValidationCache =
@@ -25356,7 +25347,7 @@ function gitSourceClaimHeadAndTree(
   cache: GitSourceClaimValidationCache,
 ): {
   head: string | null;
-  treeModes: Map<string, string> | null;
+  treeModes: ReadonlyMap<string, string> | null;
 } {
   const repoCache = gitSourceClaimRepoCache(sourceRepoDir, cache);
   if (!repoCache.headAndTreeLoaded) {
@@ -25370,32 +25361,7 @@ function gitSourceClaimHeadAndTree(
     if (repoCache.head === null) {
       repoCache.treeModes = new Map();
     } else {
-      const listed = spawnSync(
-        "git",
-        [
-          "-C",
-          sourceRepoDir,
-          "ls-tree",
-          "-r",
-          "-t",
-          "-z",
-          "--full-tree",
-          repoCache.head,
-        ],
-        { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 },
-      );
-      if (listed.status !== 0) {
-        repoCache.treeModes = null;
-      } else {
-        const treeModes = new Map<string, string>();
-        for (const record of listed.stdout.split("\0")) {
-          const tab = record.indexOf("\t");
-          if (tab === -1) continue;
-          const mode = /^(\d{6}) /.exec(record.slice(0, tab))?.[1];
-          if (mode !== undefined) treeModes.set(record.slice(tab + 1), mode);
-        }
-        repoCache.treeModes = treeModes;
-      }
+      repoCache.treeModes = committedTreeModes(sourceRepoDir, repoCache.head);
     }
     repoCache.headAndTreeLoaded = true;
   }

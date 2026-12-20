@@ -295,3 +295,51 @@ export function recordChanged(dir: string): boolean | null {
   const changed = git(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...recordPaths(dir)]);
   return changed === null ? null : changed !== "";
 }
+
+// A commit's whole file list, each path's mode as `git ls-tree -r -t` names it
+// (a folder is 040000), kept for the process: a commit's files never change,
+// and the checks of one step read the same Units' source claims at the same
+// commit many times over. gitSourceClaimHeadAndTree asks where HEAD is at every
+// read, so a moved HEAD is a new key. Kept only for a full commit id git
+// listed; a list git could not give is asked for again. Only the eight used
+// last are kept, to bound memory: readCommittedUnitSourceManifest lists each
+// reviewed commit in a throwaway checkout of its own, and such a list is never
+// asked for again.
+const keptTreeModes = new Map<string, ReadonlyMap<string, string>>();
+
+export function committedTreeModes(repoDir: string, commit: string): ReadonlyMap<string, string> | null {
+  const key = `${resolve(repoDir)}\0${commit}`;
+  const kept = keptTreeModes.get(key);
+  if (kept !== undefined) {
+    keptTreeModes.delete(key);
+    keptTreeModes.set(key, kept);
+    return kept;
+  }
+  const listed = spawnSync(
+    "git",
+    [
+      "-C",
+      repoDir,
+      "ls-tree",
+      "-r",
+      "-t",
+      "-z",
+      "--full-tree",
+      commit,
+    ],
+    { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 },
+  );
+  if (listed.status !== 0) return null;
+  const treeModes = new Map<string, string>();
+  for (const record of listed.stdout.split("\0")) {
+    const tab = record.indexOf("\t");
+    if (tab === -1) continue;
+    const mode = /^(\d{6}) /.exec(record.slice(0, tab))?.[1];
+    if (mode !== undefined) treeModes.set(record.slice(tab + 1), mode);
+  }
+  if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+    keptTreeModes.set(key, treeModes);
+    if (keptTreeModes.size > 8) keptTreeModes.delete([...keptTreeModes.keys()][0]);
+  }
+  return treeModes;
+}
