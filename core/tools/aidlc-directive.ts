@@ -1638,6 +1638,10 @@ export function unitStepNote(invocation: string): string {
     `work for this stage is done, run \`${invocation} next\` and follow the step it returns.`;
 }
 
+/** The Construction autonomy choice's question and its choices, as the protocol words them. */
+export const AUTONOMY_CHOICE_QUESTION = "How should I continue building the remaining work?";
+export const AUTONOMY_CHOICES = ["Continue automatically", "Review each checkpoint"] as const;
+
 /**
  * The Construction autonomy choice, as a step. A live Kiro IDE run with no skill
  * loaded never put it to the person, so they were never asked how to carry on.
@@ -1646,9 +1650,10 @@ export function unitStepNote(invocation: string): string {
  * records the answer: `log decision` would record words with no grant.
  */
 export function autonomyChoiceNote(boltInvocation: string): string {
-  return 'Before this step\'s work, put one question to the person: "How should I continue building the remaining ' +
-    'work?", with the choices "Continue automatically" (through the ordinary completion checkpoints; plans, enabled ' +
-    'summaries, the verification command and failures still come to them) and "Review each checkpoint" (they approve ' +
+  const [automatically, eachCheckpoint] = AUTONOMY_CHOICES;
+  return `Before this step's work, put one question to the person: "${AUTONOMY_CHOICE_QUESTION}", with the choices ` +
+    `"${automatically}" (through the ordinary completion checkpoints; plans, enabled ` +
+    `summaries, the verification command and failures still come to them) and "${eachCheckpoint}" (they approve ` +
     `each one). It is theirs to answer: never answer it yourself and never infer it from silence. Record what they ` +
     `say with \`${boltInvocation} set-autonomy --mode autonomous --message <id>\` (Continue automatically, with ` +
     "<id> the message they chose it in) or `--mode gated` (Review each checkpoint), then run `next` again for the policy " +

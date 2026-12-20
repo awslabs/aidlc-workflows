@@ -2964,7 +2964,10 @@ in that same message ("approve the plan, and run Construction on its own from
 here"), or the answer they gave the agent's own question in it, leaves it standing. Revocation needs no message. New checkpoint
 workflows offer the choice at Construction entry with skeleton-off, or after
 the first working integrated Unit has passed its skeleton checkpoint with
-skeleton-on. A known choice is not asked again; on-demand changes remain valid.
+skeleton-on. The offer goes on the record as a question of its own
+(`QUESTION_ASKED`, `Question Type: autonomy-choice`), and the
+`AUTONOMY_MODE_SET` that answers it names its `Question Id`. A known choice is
+not asked again; on-demand changes remain valid.
 
 Autonomy controls ordinary completion approvals. Every Unit still needs Plan
 Approval while plan approval is on (with it off, each Unit's plan is built after
