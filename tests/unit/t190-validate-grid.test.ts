@@ -433,8 +433,10 @@ describe("t190 validate-grid --keywords - collision check", () => {
 // runs on (the stages creation records as skipped) and every stage a kept stage
 // needs that only the plan's own changes leave out (a stock scope leaves some
 // required inputs unmade by design: t66 pins those edges), each with every kept
-// stage that uses what it makes, in the names the person reads. The composer
-// copies summary verbatim, and the conductor says it once on the offer.
+// stage that uses what it makes, in the names the person reads; and, as
+// summary.skipped_note, the one sentence the offer says for them, so its words
+// are the tool's on every harness. The composer copies summary verbatim, and the
+// conductor says that sentence once on the offer.
 // ===========================================================================
 describe("t190 validate-grid --custom names every stage a plan skips, with the stages it keeps that use it", () => {
   const SETTINGS = {
@@ -446,7 +448,7 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     routing?: string;
     base_scope?: string;
     plan_changes?: { skip: string[]; add: string[] };
-    summary: { skipped_inputs?: Array<{ stage: string; used_by: string[] }> };
+    summary: { skipped_inputs?: Array<{ stage: string; used_by: string[] }>; skipped_note?: string };
   };
   function stock(scope: string, edits: Record<string, "EXECUTE" | "SKIP"> = {}): Record<string, string> {
     const grids = require("../../dist/claude/.claude/tools/data/scope-grid.json") as Record<string, { stages: Record<string, string> }>;
@@ -474,6 +476,7 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
   const UNITS = { stage: "Units Generation", used_by: ["Contract Design", "Functional Design", "Code Generation"] };
   const DELIVERY = { stage: "Delivery Planning", used_by: [] };
   const named = (body: Body): string[] => (body.summary.skipped_inputs ?? []).map((entry) => entry.stage);
+  const UNITS_NOTE = "Units Generation, which Contract Design, Functional Design and Code Generation use";
 
   test("the live run's plan on a new project names what it drops, Units Generation with the three stages that use it", () => {
     const body = finalRun(stock("classic", {
@@ -494,6 +497,7 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     ]);
     // The validator's own words stay in the advisories, beside the stage table.
     expect(body.advisories.filter((a) => a.includes("[units-generation]")).length).toBe(4);
+    expect(body.summary.skipped_note).toBe(`This plan skips User Stories; Refined Mockups; ${UNITS_NOTE}; and Delivery Planning.`);
   });
 
   test("a matched stock plan says nothing: its unmade inputs are the scope's design", () => {
@@ -501,6 +505,13 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     expect(body.routing).toBe("matched");
     expect(body.advisories.length).toBeGreaterThan(0);
     expect(body.summary).not.toHaveProperty("skipped_inputs");
+    expect(body.summary).not.toHaveProperty("skipped_note");
+    // The same plan for a code-findings report on existing code.
+    const report = finalRun(stock("bugfix"), ["--matched", "bugfix", "--report"], { projectType: "brownfield" });
+    expect(report.routing).toBe("matched");
+    expect(report.advisories.length).toBeGreaterThan(0);
+    expect(report.summary).not.toHaveProperty("skipped_inputs");
+    expect(report.summary).not.toHaveProperty("skipped_note");
   });
 
   test("a custom plan that leaves unmade only what its base already does names only the stage it drops", () => {
@@ -508,12 +519,14 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     expect(body.base_scope).toBe("classic");
     expect(body.advisories.some((a) => a.includes('"refined-mockups"'))).toBe(true);
     expect(body.summary.skipped_inputs).toEqual([{ stage: "User Stories", used_by: [] }]);
+    expect(body.summary.skipped_note).toBe("This plan skips User Stories.");
   });
 
   test("a custom plan that only adds stages its base makes the inputs for says nothing", () => {
     const body = finalRun(stock("classic", { "intent-capture": EXECUTE }), ["--custom"]);
     expect(body).toMatchObject({ base_scope: "classic", plan_changes: { skip: [], add: ["intent-capture"] } });
     expect(body.summary).not.toHaveProperty("skipped_inputs");
+    expect(body.summary).not.toHaveProperty("skipped_note");
   });
 
   test("a stage the plan adds whose producer its base skips names that producer with every stage that uses it", () => {
@@ -525,6 +538,9 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
       { stage: "Domain Design", used_by: ["Functional Design"] },
       { stage: "Units Generation", used_by: ["Functional Design", "Code Generation"] },
     ]);
+    expect(body.summary.skipped_note).toBe(
+      "This plan skips Domain Design, which Functional Design uses, and Units Generation, which Functional Design and Code Generation use.",
+    );
   });
 
   test("existing code: the project type reaches the walk and the same gap is named", () => {
@@ -535,6 +551,8 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     );
     expect(body.base_scope).toBe("classic");
     expect(body.summary.skipped_inputs).toEqual([UNITS, DELIVERY]);
+    // Two stages, one used by others.
+    expect(body.summary.skipped_note).toBe(`This plan skips ${UNITS_NOTE}, and Delivery Planning.`);
   });
 
   // A live run: a plan for hardening a deployment pipeline dropped Deployment
@@ -546,6 +564,30 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     });
     expect(body).toMatchObject({ valid: true, base_scope: "express", plan_changes: { skip: ["deployment-execution"] } });
     expect(body.summary.skipped_inputs).toEqual([{ stage: "Deployment Execution", used_by: [] }]);
+    expect(body.summary.skipped_note).toBe("This plan skips Deployment Execution.");
+  });
+
+  // Build and Test is the one stage whose name holds "and": a list that holds
+  // it takes a comma before its last "and", so the name reads whole.
+  test("a list of skipped stages that holds Build and Test keeps the name whole", () => {
+    const body = finalRun(stock("express", { "build-and-test": SKIP, "deployment-execution": SKIP }), ["--custom"], {
+      projectType: "brownfield", depth: "minimal",
+    });
+    expect(body.base_scope).toBe("express");
+    expect(body.summary.skipped_inputs).toEqual([
+      { stage: "Build and Test", used_by: [] },
+      { stage: "Deployment Execution", used_by: [] },
+    ]);
+    expect(body.summary.skipped_note).toBe("This plan skips Build and Test, and Deployment Execution.");
+  });
+
+  test("a list of stages that use a skipped one that holds Build and Test keeps the name whole", () => {
+    const body = finalRun(stock("classic", { "code-generation": SKIP, "ci-pipeline": EXECUTE }), ["--custom"], {
+      projectType: "brownfield",
+    });
+    expect(body.base_scope).toBe("classic");
+    expect(body.summary.skipped_inputs).toEqual([{ stage: "Code Generation", used_by: ["Build and Test", "CI Pipeline"] }]);
+    expect(body.summary.skipped_note).toBe("This plan skips Code Generation, which Build and Test, and CI Pipeline use.");
   });
 
   test("existing code names a dropped Reverse Engineering; a new project, where creation skips it, does not", () => {
@@ -555,6 +597,8 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     const fresh = finalRun(plan, ["--custom"], { projectType: "greenfield", depth: "minimal" });
     expect(fresh.base_scope).toBe("express");
     expect(fresh.summary).not.toHaveProperty("skipped_inputs");
+    expect(fresh.summary).not.toHaveProperty("skipped_note");
+    expect(existing.summary.skipped_note).toBe("This plan skips Reverse Engineering.");
   });
 
   test("two skipped stages are named in the plan's order, each with the stages that use it", () => {
@@ -568,6 +612,9 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
       DELIVERY,
       { stage: "NFR Design", used_by: ["Infrastructure Design"] },
     ]);
+    expect(body.summary.skipped_note).toBe(
+      `This plan skips ${UNITS_NOTE}; Delivery Planning; and NFR Design, which Infrastructure Design uses.`,
+    );
   });
 
   // The record says "Stages skipped: <plan_changes.skip>" under the person's
@@ -577,6 +624,7 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
   test("every stage creation will record as skipped is on the line", () => {
     const graph = require("../../dist/claude/.claude/tools/data/stage-graph.json") as Array<{ slug: string; name: string }>;
     const display = new Map(graph.map((stage) => [stage.slug, stage.name]));
+    const bodies: Body[] = [];
     for (const [scope, edits, projectType] of [
       ["express", { "deployment-execution": SKIP, "requirements-analysis": SKIP }, "brownfield"],
       ["feature", { "deployment-execution": SKIP, "observability-setup": SKIP, "user-stories": SKIP }, "brownfield"],
@@ -585,6 +633,7 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
       const body = finalRun(stock(scope, edits), ["--custom"], { projectType, depth: "minimal" });
       expect(body.plan_changes?.skip.length, JSON.stringify(body)).toBeGreaterThan(0);
       for (const slug of body.plan_changes?.skip ?? []) expect(named(body)).toContain(display.get(slug) ?? slug);
+      bodies.push(body);
     }
     const fresh = finalRun(
       stock("express", { "reverse-engineering": SKIP, "deployment-execution": SKIP }),
@@ -594,6 +643,10 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     expect(fresh.plan_changes?.skip).toEqual(["reverse-engineering", "deployment-execution"]);
     expect((fresh.plan_changes?.skip ?? []).filter((slug) => !named(fresh).includes(display.get(slug) ?? slug)))
       .toEqual(["reverse-engineering"]);
+    // The sentence the offer says names each of them too.
+    const unsaid = bodies.flatMap((body) =>
+      (body.plan_changes?.skip ?? []).filter((slug) => !(body.summary.skipped_note ?? "").includes(display.get(slug) ?? slug)));
+    expect(unsaid).toEqual([]);
   });
 });
 
@@ -642,7 +695,7 @@ describe("t190 a plan change's new strict errors and the stages they name", () =
 // count of the whole grid, which takes in the Initialization stages a person
 // never sees as stages of their plan.
 describe("t190 validate-grid's summary counts the stages a plan runs after Initialization, and no others", () => {
-  const KEPT = ["gates", "shown", "perUnitStages", "off", "skipped_inputs", "depth"];
+  const KEPT = ["gates", "shown", "perUnitStages", "off", "skipped_inputs", "skipped_note", "depth"];
   const SETTINGS = {
     sensors: "on", learnings: "on", summary_confirmation: "off", plan_approval: "on", collaborators: "off", review_cap: "advisory",
   };

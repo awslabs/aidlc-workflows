@@ -283,11 +283,12 @@ export interface ScopeValidation {
   // counts). The composer copies this into its proposal verbatim so the gate the
   // human sees leads with numbers the validator computed, not an LLM recount.
   // A passing --custom run adds skipped_inputs when the plan drops a stage from
-  // its base or leaves a kept stage without what it uses: the offer says it
-  // once, in one line. A passing --matched or --custom run adds depth, the
+  // its base or leaves a kept stage without what it uses, and skipped_note, the
+  // one line the offer says for them (skippedNote), so the words are the tool's
+  // on every harness. A passing --matched or --custom run adds depth, the
   // depth the plan's work is created at unless the person named one
   // (composedPlanDepth), which the offer's plan line names.
-  summary?: ScopeCostSummary & { skipped_inputs?: SkippedInput[]; depth?: CreationDepth };
+  summary?: ScopeCostSummary & { skipped_inputs?: SkippedInput[]; skipped_note?: string; depth?: CreationDepth };
   // Graph/plugin-authored stock scopes ranked by grid distance from the
   // validated proposal; composer-authored entries are excluded. A front/report
   // matched-vs-custom verdict routes on nearest_stock[0].diff (match when <= 2
@@ -2015,6 +2016,28 @@ function skippedInputs(
         gaps.filter((gap) => gap.producers.some((p) => p.slug === producer.slug)).map((gap) => gap.stage.name),
       )],
     }));
+}
+
+/** The offer's one line for what a custom plan skips (skippedInputs), as the
+ *  person reads it: each stage, with the kept stages that use what it makes.
+ *  Two stages join with ", and" when either is used by others, more than two
+ *  with semicolons then, so the "which" parts do not run together. A list of
+ *  names that holds one with "and" in it (Build and Test) takes a comma before
+ *  its last "and", so that name reads whole. */
+function skippedNote(skipped: readonly SkippedInput[]): string {
+  const names = (list: readonly string[]): string =>
+    list.length === 1
+      ? list[0]
+      : `${list.slice(0, -1).join(", ")}${list.some((name) => name.includes(" and ")) ? "," : ""} and ${list[list.length - 1]}`;
+  const parts = skipped.map(({ stage, used_by }) =>
+    used_by.length === 0 ? stage : `${stage}, which ${names(used_by)} ${used_by.length === 1 ? "uses" : "use"}`);
+  const which = skipped.some(({ used_by }) => used_by.length > 0);
+  const list = !which || parts.length === 1
+    ? names(parts)
+    : parts.length === 2
+      ? `${parts[0]}, and ${parts[1]}`
+      : `${parts.slice(0, -1).join("; ")}; and ${parts[parts.length - 1]}`;
+  return `This plan skips ${list}.`;
 }
 
 /** Check a composer proposal's `scopeSettings` member. All four keys are
@@ -4521,7 +4544,10 @@ const COMMANDS: Record<string, Handler> = {
           r.base_scope = base.scope;
           r.plan_changes = base.changes;
           const skipped = skippedInputs(grid, loadScopeGrid()[base.scope]?.stages ?? {}, projectType);
-          if (skipped.length > 0 && r.summary) r.summary.skipped_inputs = skipped;
+          if (skipped.length > 0 && r.summary) {
+            r.summary.skipped_inputs = skipped;
+            r.summary.skipped_note = skippedNote(skipped);
+          }
           r.creation_settings = creationSettingsFor(base.scope, r.scope_settings);
           const baseDepth = (loadScopeMapping()[base.scope]?.depth ?? "").toLowerCase();
           if (planDepth !== undefined && planDepth !== baseDepth) r.creation_depth = planDepth;
