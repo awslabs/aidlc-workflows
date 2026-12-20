@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import {
   closeSync,
@@ -15,10 +15,11 @@ import {
   readSync,
   realpathSync,
   statSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { unitBuildLog } from "./aidlc-record-core.ts";
+import { unitBuildLog, type WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -62,6 +63,8 @@ import {
   resolveInvokingSessionId,
   resolveProjectDir,
   resolveWorkflowSelection,
+  stateFilePathForSelection,
+  type EmitErrorMessage,
   validateBoltSlug,
   validSessionId,
   validateLiveUnitScope,
@@ -1151,6 +1154,121 @@ export function appendCoordinationStoodAside(
   } catch {
     return false;
   }
+}
+
+// Recursion guard: if the row is entered again while emitting ERROR_LOGGED
+// fails, it is not written again. Cleared when the call ends, written or not,
+// so a second refusal in one process writes its own row (a state command run
+// inside a report's process, runStateCommand in aidlc-state.ts).
+let _errorEmitInProgress = false;
+
+function waitAtErrorEmitSelectionBarrier(selection: WorkflowSelection): void {
+  const barrier = process.env.AIDLC_TEST_ERROR_EMIT_SELECTION_BARRIER?.trim();
+  if (!barrier) return;
+  writeFileSync(
+    `${barrier}.selected`,
+    `${selection.space}/${selection.intent ?? ""}\n`,
+    "utf-8",
+  );
+  const waitCell = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  while (!existsSync(`${barrier}.release`)) {
+    if (Date.now() >= deadline) {
+      throw new Error("timed out waiting at the ERROR_LOGGED selection barrier");
+    }
+    Atomics.wait(waitCell, 0, 0, 10);
+  }
+}
+
+// A refused command's ERROR_LOGGED row and its JSON error line: emitError
+// (aidlc-lib.ts) prints the line and exits; a state command run inside a
+// report's process returns it. The row is written best-effort: a failure is
+// swallowed, as the caller is already refusing and the line is said regardless.
+//
+// It uses the canonical unlocked audit emitter inside withAuditLock so the drift
+// test's forward and reverse check sees ERROR_LOGGED as a standard emission call
+// site without coupling the lock bucket to the selected destination.
+//
+// The row lands in the workflow the command was TARGETING. The caller's
+// explicit selectors (--intent/--space, or the per-intent lock context a
+// state transaction set) are resolved once with the same resolver the lock and
+// the append use, and the append is gated on THAT selection's state file: a
+// refusal for an explicit target with no active cursor still records, and a
+// refusal naming an intent that does not exist records nothing (an append
+// there would create a phantom audit directory). The bare space record root
+// never holds a state file, so an unresolved selection also records nothing.
+// Refusals may need to name something outside the current project dir, such as
+// another checkout's path, on stderr while keeping the committed audit portable.
+export function errorLoggedLine(
+  projectDir: string,
+  tool: string,
+  command: string,
+  msg: EmitErrorMessage,
+  intent?: string,
+  space?: string,
+  changeNotices: readonly string[] = [],
+): string {
+  const message = typeof msg === "string" ? msg : msg.message;
+  const auditCommand = redactProjectDirPrefix(command, projectDir);
+  const auditMessage = redactProjectDirPrefix(typeof msg === "string" ? msg : msg.auditMessage, projectDir);
+  if (!_errorEmitInProgress) {
+    _errorEmitInProgress = true;
+    try {
+      const selection = resolveWorkflowSelection(projectDir, { intent, space });
+      if (
+        selection.intent !== null &&
+        existsSync(stateFilePathForSelection(projectDir, selection))
+      ) {
+        waitAtErrorEmitSelectionBarrier(selection);
+        // Preserve the caller's lock class: an omitted intent uses the workspace
+        // sentinel, while an explicit intent uses its per-intent bucket. Pin the
+        // destination to the resolved selection so a concurrent cursor move
+        // cannot redirect the row between validation and append. Recheck the
+        // state under that lock so a removed record is not recreated as a
+        // phantom audit directory.
+        const lockIntent = intent === undefined ? undefined : selection.intent;
+        const lockSpace = selection.space;
+        withAuditLock(
+          projectDir,
+          () => {
+            if (!existsSync(stateFilePathForSelection(projectDir, selection))) {
+              return;
+            }
+            appendAuditEntryUnlocked(
+              "ERROR_LOGGED",
+              {
+                Tool: tool,
+                Command: auditCommand,
+                Error: auditMessage,
+              },
+              projectDir,
+              selection.intent ?? undefined,
+              selection.space,
+            );
+          },
+          lockIntent,
+          lockSpace,
+          // ERROR_LOGGED is optional reporting on an already failing command.
+          // Retain its original short wait rather than delaying error delivery.
+          50,
+          100,
+        );
+      }
+    } catch {
+      // Audit write failed: the caller is already refusing, swallow.
+    } finally {
+      _errorEmitInProgress = false;
+    }
+  }
+  // A caller may have persisted a Change Control acceptance before a later
+  // validation failed. Carry its notice on the failure too: a retry will
+  // correctly deduplicate that already-recorded acceptance. Keep the text in
+  // `error` for existing consumers and expose it structurally for newer ones.
+  return JSON.stringify({
+    error: changeNotices.length > 0 ? `${changeNotices.join("\n")}\n${message}` : message,
+    ...(changeNotices.length > 0 ? { change_notices: changeNotices } : {}),
+    ...(typeof msg !== "string" && msg.agentGuidance ? { agent_guidance: msg.agentGuidance } : {}),
+  });
 }
 
 // Lock-already-held variant for callers that need to hold the audit lock

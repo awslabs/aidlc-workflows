@@ -38661,27 +38661,12 @@ export function hookDebug(
   }
 }
 
-// Recursion guard: if emitError is entered while emitting ERROR_LOGGED fails,
-// do not re-enter. The guard is process-local (one flag) — tools exit after
-// one error(), so nested error() calls inside a single process are bugs.
-let _errorEmitInProgress = false;
-
-// Centralised error-exit used by all tool CLIs. Emits ERROR_LOGGED (best-
-// effort, no-op if no workflow in cwd, swallows any audit failure), prints
-// JSON error to stderr, exits 1.
-//
-// `tool`    — tool name (e.g. "aidlc-state", "aidlc-jump")
-// `command` — the failing subcommand + args (typically process.argv.slice(2).join(" "))
-// `msg`     — human-readable error shown to the caller and recorded in audit
-//
-// Uses the canonical unlocked audit emitter inside withAuditLock so the drift
-// test's forward/reverse check sees ERROR_LOGGED as a standard emission call
-// site without coupling the lock bucket to the selected destination.
 // Type-only import for the lazy-loaded aidlc-audit.ts dependency. Same
 // pattern as aidlc-graph.ts above — the runtime cycle is broken by
 // require() below; type erases at compile time.
 import type {
   appendAuditEntryUnlocked as AppendAuditEntryUnlocked,
+  errorLoggedLine as ErrorLoggedLine,
 } from "./aidlc-audit.ts";
 
 export function redactProjectDirPrefix(
@@ -38729,24 +38714,6 @@ export function redactProjectDirPrefix(
   return redacted;
 }
 
-function waitAtErrorEmitSelectionBarrier(selection: WorkflowSelection): void {
-  const barrier = process.env.AIDLC_TEST_ERROR_EMIT_SELECTION_BARRIER?.trim();
-  if (!barrier) return;
-  writeFileSync(
-    `${barrier}.selected`,
-    `${selection.space}/${selection.intent ?? ""}\n`,
-    "utf-8",
-  );
-  const waitCell = new Int32Array(new SharedArrayBuffer(4));
-  const deadline = Date.now() + DEFAULT_SUBPROCESS_TIMEOUT_MS;
-  while (!existsSync(`${barrier}.release`)) {
-    if (Date.now() >= deadline) {
-      throw new Error("timed out waiting at the ERROR_LOGGED selection barrier");
-    }
-    Atomics.wait(waitCell, 0, 0, 10);
-  }
-}
-
 /**
  * An engine subcommand's arguments ask for its usage (#2449). Read before any
  * flag parsing, so `--help` never needs a value, is never an error, and adds no
@@ -38765,19 +38732,6 @@ export function printUsageAndExit(usage: string): never {
   process.exit(0);
 }
 
-// Failures are swallowed: we're already exiting, the caller gets the JSON
-// error on stderr regardless.
-//
-// The row lands in the workflow the command was TARGETING. The caller's
-// explicit selectors (--intent/--space, or the per-intent lock context a
-// state transaction set) are resolved once with the same resolver the lock and
-// the append use, and the append is gated on THAT selection's state file: a
-// refusal for an explicit target with no active cursor still records, and a
-// refusal naming an intent that does not exist records nothing (an append
-// there would create a phantom audit directory). The bare space record root
-// never holds a state file, so an unresolved selection also records nothing.
-// Refusals may need to name something outside the current project dir, such as
-// another checkout's path, on stderr while keeping the committed audit portable.
 // `agentGuidance`: the message is the agent's next step, not the person's:
 // their question is still open, they decided and the agent records it, a
 // team's blocking check stopped the gate (ask Fix or Override), or the agent
@@ -38788,6 +38742,11 @@ export type EmitErrorMessage = string | {
   agentGuidance?: "question-open" | "person-decided" | "blocking-check" | "ask-what-changes";
 };
 
+// Centralised error-exit used by all tool CLIs: writes the ERROR_LOGGED row and
+// prints the JSON error line that errorLoggedLine (aidlc-audit.ts) gives, then
+// exits 1. `tool` is the tool's name ("aidlc-state", "aidlc-jump"), `command`
+// the failing subcommand and its arguments (typically process.argv.slice(2)),
+// `msg` the error shown to the caller and recorded in the row.
 export function emitError(
   projectDir: string,
   tool: string,
@@ -38797,72 +38756,12 @@ export function emitError(
   space?: string,
   changeNotices: readonly string[] = [],
 ): never {
-  const message = typeof msg === "string" ? msg : msg.message;
-  const auditCommand = redactProjectDirPrefix(command, projectDir);
-  const auditMessage = redactProjectDirPrefix(typeof msg === "string" ? msg : msg.auditMessage, projectDir);
-  if (!_errorEmitInProgress) {
-    _errorEmitInProgress = true;
-    try {
-      const selection = resolveWorkflowSelection(projectDir, { intent, space });
-      if (
-        selection.intent !== null &&
-        existsSync(stateFilePathForSelection(projectDir, selection))
-      ) {
-        waitAtErrorEmitSelectionBarrier(selection);
-        // Lazy import to break the lib.ts <-> aidlc-audit.ts cycle at load time.
-        // aidlc-audit.ts imports from lib.ts, and importing it at top of lib.ts
-        // would create a circular dependency. Dynamic import is synchronous via
-        // require under Bun and keeps the dependency one-way at module-init time.
-        const audit = require("./aidlc-audit.ts") as {
-          appendAuditEntryUnlocked: typeof AppendAuditEntryUnlocked;
-        };
-        // Preserve the caller's lock class: an omitted intent uses the workspace
-        // sentinel, while an explicit intent uses its per-intent bucket. Pin the
-        // destination to the resolved selection so a concurrent cursor move
-        // cannot redirect the row between validation and append. Recheck the
-        // state under that lock so a removed record is not recreated as a
-        // phantom audit directory.
-        const lockIntent = intent === undefined ? undefined : selection.intent;
-        const lockSpace = selection.space;
-        withAuditLock(
-          projectDir,
-          () => {
-            if (!existsSync(stateFilePathForSelection(projectDir, selection))) {
-              return;
-            }
-            audit.appendAuditEntryUnlocked(
-              "ERROR_LOGGED",
-              {
-                Tool: tool,
-                Command: auditCommand,
-                Error: auditMessage,
-              },
-              projectDir,
-              selection.intent ?? undefined,
-              selection.space,
-            );
-          },
-          lockIntent,
-          lockSpace,
-          // ERROR_LOGGED is optional reporting on an already failing command.
-          // Retain its original short wait rather than delaying error delivery.
-          50,
-          100,
-        );
-      }
-    } catch {
-      // Audit write failed — we're already in an error path, swallow.
-    }
-  }
-  // A caller may have persisted a Change Control acceptance before a later
-  // validation failed. Carry its notice on the failure too: a retry will
-  // correctly deduplicate that already-recorded acceptance. Keep the text in
-  // `error` for existing consumers and expose it structurally for newer ones.
-  console.error(JSON.stringify({
-    error: changeNotices.length > 0 ? `${changeNotices.join("\n")}\n${message}` : message,
-    ...(changeNotices.length > 0 ? { change_notices: changeNotices } : {}),
-    ...(typeof msg !== "string" && msg.agentGuidance ? { agent_guidance: msg.agentGuidance } : {}),
-  }));
+  // Lazy import to break the lib.ts <-> aidlc-audit.ts cycle at load time.
+  // aidlc-audit.ts imports from lib.ts, and importing it at top of lib.ts
+  // would create a circular dependency. Dynamic import is synchronous via
+  // require under Bun and keeps the dependency one-way at module-init time.
+  const audit = require("./aidlc-audit.ts") as { errorLoggedLine: typeof ErrorLoggedLine };
+  console.error(audit.errorLoggedLine(projectDir, tool, command, msg, intent, space, changeNotices));
   process.exit(1);
 }
 

@@ -516,7 +516,6 @@ WorkspaceSourceState
 WorkspaceSourceWalk
 WorktreeReviewAttemptProjection
 _agents
-_errorEmitInProgress
 _harnessDir
 _legacyWorkspaceSourceFingerprintForTests
 _resetAgentsForTests
@@ -1789,7 +1788,6 @@ visibleHeading
 visibleHtmlHeading
 visibleQuestionId
 visibleSetextHeading
-waitAtErrorEmitSelectionBarrier
 walkSourceCheckouts
 walkWorkspaceSource
 warnOfflineClaimBoundaryOnce
