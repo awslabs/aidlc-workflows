@@ -90,7 +90,7 @@ export {
 } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { committedTreeModes, gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import {
   INTENT_VERBS,
@@ -25308,7 +25308,7 @@ interface GitSourceClaimValidationRepoCache {
   ignored: Map<string, boolean>;
   ignoredBatchAttempted: boolean;
   ignoredPathspecs: Set<string>;
-  treeModes: Map<string, string> | null;
+  treeModes: ReadonlyMap<string, string> | null;
 }
 
 type GitSourceClaimValidationCache =
@@ -25356,7 +25356,7 @@ function gitSourceClaimHeadAndTree(
   cache: GitSourceClaimValidationCache,
 ): {
   head: string | null;
-  treeModes: Map<string, string> | null;
+  treeModes: ReadonlyMap<string, string> | null;
 } {
   const repoCache = gitSourceClaimRepoCache(sourceRepoDir, cache);
   if (!repoCache.headAndTreeLoaded) {
@@ -25370,32 +25370,7 @@ function gitSourceClaimHeadAndTree(
     if (repoCache.head === null) {
       repoCache.treeModes = new Map();
     } else {
-      const listed = spawnSync(
-        "git",
-        [
-          "-C",
-          sourceRepoDir,
-          "ls-tree",
-          "-r",
-          "-t",
-          "-z",
-          "--full-tree",
-          repoCache.head,
-        ],
-        { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 },
-      );
-      if (listed.status !== 0) {
-        repoCache.treeModes = null;
-      } else {
-        const treeModes = new Map<string, string>();
-        for (const record of listed.stdout.split("\0")) {
-          const tab = record.indexOf("\t");
-          if (tab === -1) continue;
-          const mode = /^(\d{6}) /.exec(record.slice(0, tab))?.[1];
-          if (mode !== undefined) treeModes.set(record.slice(tab + 1), mode);
-        }
-        repoCache.treeModes = treeModes;
-      }
+      repoCache.treeModes = committedTreeModes(sourceRepoDir, repoCache.head);
     }
     repoCache.headAndTreeLoaded = true;
   }
