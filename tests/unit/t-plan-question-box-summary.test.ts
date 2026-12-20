@@ -13,7 +13,8 @@
 //     question, a multi-select, another harness, a box that already shows the
 //     lines, an answered question, a payload or record that cannot be read;
 //   - past Claude Code's 2,000 characters of question text only the plan's
-//     path is added, and past that nothing;
+//     path is added, and past that nothing; a Touches line is never cut, so
+//     one too long for the box leaves the path alone;
 //   - in work with several repositories, the repositories the plan names are
 //     said in one line under the summary, or under the path when the summary
 //     does not fit, and once for several Units; nothing in one-repository work;
@@ -358,7 +359,7 @@ describe("in work with several repositories the box names the plan's repositorie
     "api/src/services/payments-service.ts, api/src/models/order.ts, api/src/models/payment.ts, " +
     "api/src/db/migrations.ts, web/src/pages/Checkout.tsx";
 
-  function reposAsked(repos: string[]): { proj: string; question: string } {
+  function reposAsked(repos: string[], touches = TOUCHES): { proj: string; question: string } {
     const proj = project();
     const registry = join(intentsDirOf(proj), "intents.json");
     const rows = JSON.parse(readFileSync(registry, "utf-8"));
@@ -367,7 +368,7 @@ describe("in work with several repositories the box names the plan's repositorie
     for (const repo of repos) mkdirSync(join(proj, repo, "src"), { recursive: true });
     mkdirSync(planDir(proj), { recursive: true });
     writeFileSync(join(planDir(proj), "code-generation-plan.md"),
-      `# Code Generation Plan\n\n## Summary\n\n- Builds: checkout\n- Touches: ${TOUCHES}\n- Tests: 6 unit tests\n\n` +
+      `# Code Generation Plan\n\n## Summary\n\n- Builds: checkout\n- Touches: ${touches}\n- Tests: 6 unit tests\n\n` +
         `## Steps\n\n- [ ] Step 1: write it\n\n${renderTestingContract(resolveTestingPosture(proj))}`, "utf-8");
     writeFileSync(join(planDir(proj), "unit-test-instructions.md"), "# Unit Test Instructions\n\nRun `bun test`.\n", "utf-8");
     const ask = next(proj);
@@ -375,18 +376,19 @@ describe("in work with several repositories the box names the plan's repositorie
     return { proj, question: ask.question ?? "" };
   }
 
-  const CUT = `- ${`Touches: ${TOUCHES}`.slice(0, 197)}...`;
+  // The Touches line is shown whole, past 200 characters too.
+  const WHOLE = `- Touches: ${TOUCHES}`;
 
-  test("two repositories: the line under the cut summary, then the path; the answer reads the agent's question", () => {
+  test("two repositories: the line under the whole summary, then the path; the answer reads the agent's question", () => {
     const { proj, question } = reposAsked(["api", "web"]);
-    expect(CUT).not.toContain("web/");
+    expect(WHOLE.length).toBeGreaterThan(202);
     const shown = filled(proj, [planBox(question)])?.[0];
     expect(shown?.question).toBe([
-      question, "", "- Builds: checkout", CUT, "- Tests: 6 unit tests", "- Names files in api and web.", "",
+      question, "", "- Builds: checkout", WHOLE, "- Tests: 6 unit tests", "- Names files in api and web.", "",
       `Full plan: ${planPath(proj)}`,
     ].join("\n"));
     // A question that already shows every other line still gets this one.
-    const own = [question, "- Builds: checkout", CUT, "- Tests: 6 unit tests", `Full plan: ${planPath(proj)}`].join("\n");
+    const own = [question, "- Builds: checkout", WHOLE, "- Tests: 6 unit tests", `Full plan: ${planPath(proj)}`].join("\n");
     expect(filled(proj, [planBox(own)])?.[0].question).toBe(`${own}\n\n- Names files in api and web.`);
     answered(proj, shown!, "Request Changes");
     expect(field(rows(proj, "QUESTION_REPLIED")[0], "Question")).toBe(question);
@@ -400,12 +402,22 @@ describe("in work with several repositories the box names the plan's repositorie
     quiet(proj, boxPayload([planBox(`${"x".repeat(1900)} Approve?`)]));
   });
 
-  test("one repository: the box is as it always was", () => {
+  test("one repository: no line names the repositories", () => {
     const { proj, question } = reposAsked(["api"]);
     expect(filled(proj, [planBox(question)])?.[0].question).toBe([
-      question, "", "- Builds: checkout", `- ${`Touches: ${TOUCHES}`.slice(0, 197)}...`, "- Tests: 6 unit tests", "",
+      question, "", "- Builds: checkout", WHOLE, "- Tests: 6 unit tests", "",
       `Full plan: ${planPath(proj)}`,
     ].join("\n"));
+  });
+
+  // A Touches line too long for the box is never cut there: the box shows the
+  // plan's path, and the repositories line under it.
+  test("a Touches line too long for the box: the path, then the line, whole", () => {
+    const touches = `${"api/src/routes/orders.ts, ".repeat(80)}web/src/pages/Checkout.tsx`;
+    expect(touches.length).toBeGreaterThan(2000);
+    const { proj, question } = reposAsked(["api", "web"], touches);
+    expect(filled(proj, [planBox(question)])?.[0].question)
+      .toBe(`${question}\n\nFull plan: ${planPath(proj)}\n\nNames files in api and web.`);
   });
 });
 

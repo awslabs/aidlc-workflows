@@ -579,12 +579,17 @@ export function codeGenerationPlanReadiness(
 const SUMMARY_HEADING_RE = /^(#{1,6})[ \t]+summary[ \t]*#*[ \t]*$/i;
 const HEADING_RE = /^(#{1,6})[ \t]+/;
 const TASK_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX-]\]/;
+// The Touches line: its first word is Touches, in bold or code or not.
+const TOUCHES_LINE_RE = /^[*_`]*touches(?![a-z])/i;
 
 /**
  * The few lines the question shows for one plan. Step 2 asks for a
  * `## Summary` section with Builds / Touches / Tests lines, and an Adds line
  * when the plan adds an element no requirement asks for; without one, the
- * engine counts plan steps instead of refusing.
+ * engine counts plan steps instead of refusing. A line is cut at 200
+ * characters, except the Touches line: it names the person's own files the
+ * build changes, often at its end, so it is shown whole. A question box too
+ * small for it shows the plan's path instead (boxText).
  */
 export function planSummaryLines(plan: string, instructions: string): string[] {
   // Only what renders: nothing hidden in a comment or a code block reaches the
@@ -598,7 +603,7 @@ export function planSummaryLines(plan: string, instructions: string): string[] {
       const heading = HEADING_RE.exec(line);
       if (heading && heading[1].length <= depth) break;
       const text = line.trim().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, "").trim();
-      if (text) summary.push(text.length > 200 ? `${text.slice(0, 197)}...` : text);
+      if (text) summary.push(text.length > 200 && !TOUCHES_LINE_RE.test(text) ? `${text.slice(0, 197)}...` : text);
       if (summary.length === 5) break;
     }
   }
@@ -762,8 +767,8 @@ function plansNamedPaths(projectDir: string, units: Array<string | null>): strin
 // The recorded repos the plans name a file or folder in, in work with more than
 // one: a path counts for a repo when it starts with the repo's name. Read from
 // the plans' own paths, as the guard reads them, so a summary line cut at 200
-// characters never hides one. None on any failure: the question goes out
-// without them.
+// characters, or a box that shows only the plan's path, never hides one. None
+// on any failure: the question goes out without them.
 function namedRepos(projectDir: string, units: Array<string | null>): string[] {
   try {
     const repos = intentRepos(projectDir);
