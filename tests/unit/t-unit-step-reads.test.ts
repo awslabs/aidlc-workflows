@@ -1,4 +1,4 @@
-// covers: function:planAtCopy, function:lookAt, function:unitsWalkedWithoutClaim, function:hasAnyUnitClaimRefs, function:keptTextAtCommit
+// covers: function:planAtCopy, function:lookAt, function:unitsWalkedWithoutClaim, function:hasAnyUnitClaimRefs, function:keptTextAtCommit, function:committedTreeModes
 //
 // One step asks git once for what it already read: at a lead's project whose plan is shared, a step reads the
 // plan's text and a Unit record's text at a commit, and a folder's ssh setting, once in a command, so it starts
@@ -6,17 +6,19 @@
 // asked again, a copy read by its name is read where it is now, and a folder's ssh setting is read again once its
 // branch moves. While the lead builds a Unit here beside a team's, a step reads each claim record at a commit once in
 // a command, a claim whose copy moves is read at its new commit, and whether any claim is here takes one listing.
+// A Unit's source claims read again at the same commits ask git for each commit's file list once in a command, a
+// repository that gets a new commit is listed at that commit, and a file list git could not give is asked again.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { hasAnyUnitClaimRefs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { hasAnyUnitClaimRefs, readUnitSourceManifest } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { activeIntentUuid } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { CHECKOUT_STEPS, lookAt, planAtCopy } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { unitsWalkedWithoutClaim } from "../../dist/claude/.claude/tools/aidlc-unit-holders.ts";
 import { copyOf } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
-import { cleanupTeamBuild, codeHost, ENV, git, inSpace, makeHome, next, planRefOf, refundsTaken, run, STATE, teamWorkspace, tempDir, UNIT } from "../harness/team-build.ts";
+import { cleanupTeamBuild, codeGenerated, codeHost, ENV, git, inSpace, makeHome, next, planRefOf, refundsTaken, run, STATE, teamWorkspace, tempDir, UNIT } from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -280,5 +282,84 @@ describe("what one command keeps of the claims", () => {
     const empty = tempDir("no-work");
     git(empty, ["init", "-q"]);
     expect(hasAnyUnitClaimRefs(empty)).toBe(false);
+  });
+});
+
+describe("what one command keeps of a commit's file list", () => {
+  // A commit's whole file list, as the check of a Unit's source claims asks git for it, and the commit it names.
+  const FILE_LIST = / ls-tree -r -t -z --full-tree ([0-9a-f]{40}|[0-9a-f]{64})$/;
+  const HEAD_ASKED = / rev-parse --verify HEAD\^\{commit\}$/;
+  const listedByCommit = (calls: string[]): Map<string, number> => {
+    const listed = new Map<string, number>();
+    for (const call of calls) {
+      const commit = FILE_LIST.exec(call)?.[1];
+      if (commit !== undefined) listed.set(commit, (listed.get(commit) ?? 0) + 1);
+    }
+    return listed;
+  };
+
+  // alice's Code Generation of refunds: a file in each of the work's two repositories, and the manifest naming both.
+  function refundsBuilt() {
+    const taken = refundsTaken(undefined, UNITS);
+    codeGenerated(taken.alice, taken.record);
+    const read = () => readUnitSourceManifest(taken.alice, "code-generation", "refunds");
+    return { ...taken, read };
+  }
+
+  test("a Unit's source claims read twice at the same commits in one command ask git for each commit's file list once", () => {
+    const { read } = refundsBuilt();
+    let first: ReturnType<typeof read> | undefined;
+    let again: ReturnType<typeof read> | undefined;
+    // Several checks of one step read the same Unit's claims, each on its own.
+    const calls = gitCallsOf(() => {
+      first = read();
+      again = read();
+    });
+    expect(first?.ok, JSON.stringify(first)).toBe(true);
+    expect(again).toEqual(first);
+    // Where each repository's HEAD is now is still asked at each read.
+    expect(calls.filter((call) => HEAD_ASKED.test(call)), calls.join("\n")).toHaveLength(4);
+    const listed = listedByCommit(calls);
+    expect([...listed.keys()], calls.join("\n")).toHaveLength(2);
+    expect([...listed].map(([commit, n]) => `${commit} ${n}x`), "Each commit's file list, by how many times one " +
+      `command asked git for it; a commit's files never change, so each is asked once. Every repeat: ${repeatsOf(calls)}.`)
+      .toEqual([...listed.keys()].map((commit) => `${commit} 1x`));
+  });
+
+  test("a repository that gets a new commit is listed at that commit in the same command", () => {
+    const { alice, read } = refundsBuilt();
+    expect(read().ok).toBe(true);
+    const repo = join(alice, "checkout-api");
+    writeFileSync(join(repo, "notes.txt"), "a note\n");
+    git(repo, ["add", "notes.txt"]);
+    git(repo, ["-c", "user.name=alice", "-c", "user.email=alice@example.test", "commit", "-q", "-m", "a note"]);
+    const moved = git(repo, ["rev-parse", "HEAD"]);
+    let after: ReturnType<typeof read> | undefined;
+    const calls = gitCallsOf(() => {
+      after = read();
+    });
+    expect(after?.ok, JSON.stringify(after)).toBe(true);
+    expect(listedByCommit(calls).get(moved), calls.join("\n")).toBe(1);
+  });
+
+  test("a file list git could not give is asked for again in the same command", () => {
+    const { alice, read } = refundsBuilt();
+    const repo = join(alice, "checkout-api");
+    const head = git(repo, ["rev-parse", "HEAD"]);
+    const tree = git(repo, ["rev-parse", "HEAD^{tree}"]);
+    // The commit's top folder, as git keeps it in this clone, put aside: git can name the commit but not list it.
+    const object = join(repo, ".git", "objects", tree.slice(0, 2), tree.slice(2));
+    expect(existsSync(object), object).toBe(true);
+    renameSync(object, `${object}.aside`);
+    const refused = read();
+    expect(refused.ok, JSON.stringify(refused)).toBe(false);
+    expect(refused.ok ? "" : refused.reason).toContain("Git could not verify HEAD membership");
+    renameSync(`${object}.aside`, object);
+    let after: ReturnType<typeof read> | undefined;
+    const calls = gitCallsOf(() => {
+      after = read();
+    });
+    expect(after?.ok, JSON.stringify(after)).toBe(true);
+    expect(listedByCommit(calls).get(head), calls.join("\n")).toBe(1);
   });
 });
