@@ -148,6 +148,8 @@ function walkScript(project: string, options: WalkOptions): string {
     ${options.before ?? ""}
     // Loaded once the watch is in place, so the walk's opens go through it.
     const lib = await import(${JSON.stringify(LIB)});
+    // The walk keeps the notes, as a step's own command does.
+    (await import(${JSON.stringify(NOTES_MODULE)})).keepSourceNotes();
     const state = lib.workspaceSourceState(${JSON.stringify(project)}, undefined, undefined, ${JSON.stringify(options.repos)});
     const compared = {};
     for (const [name, recorded] of Object.entries(${JSON.stringify(options.compare ?? {})})) {

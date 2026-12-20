@@ -1,9 +1,11 @@
 // What a source walk noted of each file it hashed, so a later walk does not
 // read a file again that has not changed since: its size, its times and its
 // identity on the disk, and the hashes taken. A walk of the project's live tree
-// keeps one notes file per walked root and walk shape in the project's own
+// in one of a step's own processes (keepSourceNotes) keeps one notes file per
+// walked root and walk shape in the project's own
 // aidlc/.aidlc-engine/source-files/ (git leaves it out: aidlc/.aidlc-engine/
-// has its own .gitignore). A file whose identity is exactly what was noted, on
+// has its own .gitignore); a walk in any other process reads the notes and
+// writes none. A file whose identity is exactly what was noted, on
 // the drive the notes folder is on, is not opened; any other file is read as
 // before, so every walk returns what a full read returns. Deleting the folder
 // only costs the next walk its reads.
@@ -155,6 +157,17 @@ export function _setSourceFileRecordTestHooksForTests(hooks: SourceFileRecordTes
   testHooks = hooks;
 }
 
+let keepsNotes = false;
+/**
+ * For the rest of this process, walks keep the notes they take. Called by a
+ * step's own commands (next, report and the state changes the engine runs),
+ * which write the work's record anyway; every other process reads the notes
+ * and keeps none, so a look that must change nothing never writes them.
+ */
+export function keepSourceNotes(): void {
+  keepsNotes = true;
+}
+
 export interface SourceFileRecord {
   /** The file's hashes, as stableFileShas gives them. */
   shas(path: string, afterStat?: () => void): SourceFileShas;
@@ -162,7 +175,7 @@ export interface SourceFileRecord {
   sha256(path: string): string | null;
   /** Whether the file starts with `#!`. */
   startsWithShebang(path: string, size: number): boolean;
-  /** Writes the notes when this walk changed them. */
+  /** Writes the notes when this walk changed them, in a process that keeps them. */
   keep(): void;
 }
 
@@ -400,7 +413,7 @@ export function openSourceFileRecord(
       return value;
     },
     keep: () => {
-      if (isReadOnlyEngineProbe()) return;
+      if (!keepsNotes || isReadOnlyEngineProbe()) return;
       let met = 0;
       for (const note of notes.values()) if (note.seen) met += 1;
       try {

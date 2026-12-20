@@ -980,6 +980,7 @@ import {
 import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operation.ts";
 import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
 import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
+import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import {
   askedQuestionFields,
   engineAskQuestionId,
@@ -15576,6 +15577,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   const withoutResume = resumeWithWords(flags, taken);
   const args = withoutResume ?? taken;
   terminalNextArgs = isReadOnlyNextArgv(args);
+  // A step keeps the notes on the files its walks read; a read-only form keeps none.
+  if (!terminalNextArgs) keepSourceNotes();
   // Only the park branches still see a resume that carried words.
   const resuming = flags.resume === true || withoutResume !== null;
   handOutSettingsLine(flags, resolveProjectDir(projectDir));
@@ -27706,6 +27709,8 @@ function linesOfTheLeftStepWait(projectDir: string): void {
 // inside the spawned subcommand(s); the engine itself writes only the lines kept
 // for the person (linesOfTheLeftStepWait).
 function handleReport(args: string[], projectDir: string | undefined): void {
+  // A report is a step: it keeps the notes on the files its walks read.
+  keepSourceNotes();
   const flags = parseReportFlags(args);
 
   // Turn-shape marker: a `report` is unambiguous workflow engagement (it commits
