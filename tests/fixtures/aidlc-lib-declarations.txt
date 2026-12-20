@@ -1612,8 +1612,6 @@ splitFlagShapedArguments
 splitKiroCommandArgs
 splitSlugList
 splitSourcePathKey
-stableFileSha256
-stableFileShas
 stageAddedBack
 stageDeclaresSummaryQuestions
 stageDir

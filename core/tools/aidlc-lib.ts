@@ -1,6 +1,6 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
-import { committedTextBytes, committedTextParts, reviewManifestForms } from "./aidlc-review-manifest.ts";
+import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
 export { committedTextBytes } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { claimedCheckoutReopens } from "./aidlc-unit-landing.ts";
@@ -32,6 +32,8 @@ export {
   unitsWalkedWithoutClaim,
 } from "./aidlc-unit-holders.ts";
 import { KIRO_SESSION_DIR_RE, kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
+import { openSourceFileRecord, type SourceFileShas } from "./aidlc-source-file-record.ts";
+export { stableFileSha256 } from "./aidlc-source-file-record.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, cpSync, type Dirent, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
@@ -16315,9 +16317,10 @@ export function committedTextSha256(bytes: Buffer): string {
 
 // Fingerprints this process computed both in an older form (the raw bytes, as
 // recorded before line endings were read as LF; in the first map only, a
-// review's reviewManifestForms) and as read now. Only content read in this
-// process is here, so a recorded older value maps to the current form of the
-// same content and nothing else.
+// review's reviewManifestForms) and as read now. Only content this process
+// read, or found unchanged since an earlier walk read it
+// (aidlc-source-file-record.ts), is here, so a recorded older value maps to
+// the current form of the same content and nothing else.
 const RAW_FINGERPRINTS = new Map<string, string>();
 const CURRENT_FINGERPRINTS = new Map<string, string>();
 export function rememberRawFingerprint(raw: string, current: string): void {
@@ -23027,77 +23030,6 @@ function isAidlcSensorCachePath(path: string): boolean {
   return false;
 }
 
-// A source file's sha256 with its line endings read as LF (committedTextBytes),
-// so a checkout that turns them is no change, and the raw bytes' digest when
-// that differs. The file is read a chunk at a time, never whole; only one with
-// a CR is read a second time, for its text form. "vanished" when the file is
-// gone by the time it is opened (the directory listed it a moment earlier);
-// null when it could not be read, or changed under the read. `afterStat` is a
-// test seam that runs once the file's size and times are taken.
-function stableFileShas(
-  path: string,
-  afterStat?: () => void,
-): { sha: string; raw?: string } | "vanished" | null {
-  let fd: number | undefined;
-  try {
-    try {
-      fd = openSync(path, "r");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "vanished";
-      throw error;
-    }
-    const opened = fd;
-    const before = fstatSync(opened);
-    if (!before.isFile()) return null;
-    afterStat?.();
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    let position = 0;
-    const chunks = function* (): Generator<Buffer> {
-      for (position = 0; ; ) {
-        const count = readSync(opened, buffer, 0, buffer.length, position);
-        if (count === 0) return;
-        position += count;
-        yield buffer.subarray(0, count);
-      }
-    };
-    const unchanged = (): boolean => {
-      const after = fstatSync(opened);
-      return before.size === after.size &&
-        before.mtimeMs === after.mtimeMs &&
-        before.ctimeMs === after.ctimeMs &&
-        position === after.size;
-    };
-    const hash = createHash("sha256");
-    let carriageReturn = false;
-    for (const chunk of chunks()) {
-      hash.update(chunk);
-      carriageReturn ||= chunk.includes(13);
-    }
-    if (!unchanged()) return null;
-    const raw = hash.digest("hex");
-    if (!carriageReturn || process.env.AIDLC_TEST_RAW_LINE_ENDINGS === "1") return { sha: raw };
-    const text = createHash("sha256");
-    if (!committedTextParts(chunks(), (part) => text.update(part))) return { sha: raw };
-    return unchanged() ? { sha: text.digest("hex"), raw } : null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // The fingerprint already fails closed on any earlier read error.
-      }
-    }
-  }
-}
-
-// The content id a source listing gives the file at `path`.
-export function stableFileSha256(path: string): string | null {
-  const shas = stableFileShas(path);
-  return shas === null || shas === "vanished" ? null : shas.sha;
-}
-
 // How many times a file whose size or times move under the read is read again
 // before it counts as unreadable: a build or an indexer writing it at that
 // instant finishes within a read or two; one that never settles still fails
@@ -23706,6 +23638,9 @@ function filesystemSourceIdentity(
   // False walks .NET output directories as the walk did before they left the
   // boundary, so old evidence can be compared (see sameWorkspaceSource).
   dotnetOutputs = true,
+  // The project whose own tree this is: its walks note the files they hash
+  // (aidlc-source-file-record.ts). A commit copied to a temp folder passes none.
+  projectDir?: string,
 ): FilesystemSourceIdentity | null {
   const maxEntries = sourceIdentityBudget(
     "AIDLC_TEST_SOURCE_MAX_ENTRIES",
@@ -23747,7 +23682,7 @@ function filesystemSourceIdentity(
       legacyUnavailable = true;
       return;
     }
-    const sha = stableFileSha256(path);
+    const sha = record.sha256(path);
     if (sha === null) {
       legacyUnavailable = true;
       return;
@@ -23860,6 +23795,12 @@ function filesystemSourceIdentity(
         );
     });
   };
+  const record = openSourceFileRecord(
+    projectDir,
+    rootReal,
+    JSON.stringify([carriesWorkspaceShell, [...excludedPaths].sort(), symlinkTargetMode, dotnetOutputs]),
+    (rel) => (carriesWorkspaceShell && rel.startsWith("aidlc/")) || exactPathExcluded(rel),
+  );
   const registry = sourceFingerprintRegistry(
     rootReal,
     carriesWorkspaceShell,
@@ -23989,27 +23930,6 @@ function filesystemSourceIdentity(
       }
     }
   };
-  const hasShebang = (path: string, size: number): boolean => {
-    if (size < 2) return false;
-    let fd: number | undefined;
-    try {
-      fd = openSync(path, "r");
-      const sample = Buffer.alloc(2);
-      return readSync(fd, sample, 0, 2, 0) === 2 &&
-        sample[0] === 0x23 &&
-        sample[1] === 0x21;
-    } catch {
-      return false;
-    } finally {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd);
-        } catch {
-          // The later full read remains fail-closed.
-        }
-      }
-    }
-  };
   const snapshotCandidate = (
     path: string,
     rel: string,
@@ -24019,7 +23939,7 @@ function filesystemSourceIdentity(
     registeredPathIncludes(rel) ||
     sourceExtension.test(name) ||
     sourceBasename.test(name) ||
-    hasShebang(path, size);
+    record.startsWithShebang(path, size);
   // Test hooks standing in for another process writing while the walk reads
   // (set in-process by a test, never read from the environment): the named
   // file is removed right before its entry is examined or before its read, or
@@ -24086,9 +24006,9 @@ function filesystemSourceIdentity(
       : undefined;
     // A file still being written moves under the read; read it again a few
     // times before it counts as unreadable.
-    let shas: ReturnType<typeof stableFileShas> = null;
+    let shas: SourceFileShas = null;
     for (let attempt = 0; attempt < SOURCE_FILE_READ_ATTEMPTS && shas === null; attempt++) {
-      shas = stableFileShas(path, afterStat);
+      shas = record.shas(path, afterStat);
     }
     if (shas === "vanished") {
       totalFiles -= 1;
@@ -24626,6 +24546,7 @@ function filesystemSourceIdentity(
     }
     return null;
   }
+  record.keep();
   const filesystemFingerprint = createHash("sha256")
     .update(["aidlc-filesystem-source-v2", ...lines].join("\n"))
     .digest("hex");
@@ -24837,6 +24758,7 @@ interface SourceCheckoutWalk {
 function walkSourceCheckouts(
   checkouts: readonly RecordedSourceCheckout[],
   dotnetOutputs: boolean,
+  projectDir: string,
 ): SourceCheckoutWalk | null {
   const walk: SourceCheckoutWalk = { lines: [], legacyLines: [], legacyDiffers: false, listing: new Map(), dotnetOutputSeen: false };
   for (const checkout of [...checkouts].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))) {
@@ -24852,7 +24774,7 @@ function walkSourceCheckouts(
       walk.legacyLines.push(`checkout:${checkout.label}=missing`);
       continue;
     }
-    const source = filesystemSourceIdentity(checkout.real, true, new Set(), "follow", true, new Map(), dotnetOutputs);
+    const source = filesystemSourceIdentity(checkout.real, true, new Set(), "follow", true, new Map(), dotnetOutputs, projectDir);
     if (source === null) {
       if (lastSourceFailure !== null) lastSourceFailure = { ...lastSourceFailure, repo: name };
       return null;
@@ -24912,10 +24834,11 @@ function walkWorkspaceSource(
       true,
       new Map(),
       dotnetOutputs,
+      projectDir,
     );
     if (source === null) return null;
     if (checkouts.length > 0 && worktreeContext === null) {
-      const extra = walkSourceCheckouts(checkouts, dotnetOutputs);
+      const extra = walkSourceCheckouts(checkouts, dotnetOutputs, projectDir);
       if (extra === null) return null;
       const lines = [`filesystem=${source.fingerprint}`, ...extra.lines];
       const legacyDiffers = source.legacyFingerprint !== undefined || extra.legacyDiffers;
@@ -24955,7 +24878,7 @@ function walkWorkspaceSource(
   if (!repos.some((name) => repoIsWorkspace(projectDir, name))) {
     const roofExcluded = multiRepoRoofExcludedTopLevel(projectDir, repos);
     if (roofExcluded === null) return null;
-    const roof = filesystemSourceIdentity(projectDir, true, roofExcluded, "follow", true, new Map(), dotnetOutputs);
+    const roof = filesystemSourceIdentity(projectDir, true, roofExcluded, "follow", true, new Map(), dotnetOutputs, projectDir);
     if (roof === null) return null;
     dotnetOutputSeen = roof.dotnetOutputSeen;
     lines.push(`roof=filesystem:${roof.fingerprint}`);
@@ -24996,6 +24919,7 @@ function walkWorkspaceSource(
       true,
       new Map(),
       dotnetOutputs,
+      projectDir,
     );
     if (source === null) {
       // The walk recorded its own reason; name the member repo it happened in.
@@ -25011,7 +24935,7 @@ function walkWorkspaceSource(
     }
   }
   if (checkouts.length > 0) {
-    const extra = walkSourceCheckouts(checkouts, dotnetOutputs);
+    const extra = walkSourceCheckouts(checkouts, dotnetOutputs, projectDir);
     if (extra === null) return null;
     dotnetOutputSeen ||= extra.dotnetOutputSeen;
     lines.push(...extra.lines);

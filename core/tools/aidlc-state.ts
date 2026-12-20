@@ -1,6 +1,7 @@
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
+import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import { CHECKPOINT_GLOSS } from "./aidlc-guard-fences.ts";
 import { git, inProject, isGitRepo, projectInRepo } from "./aidlc-git.ts";
 import { spawnSync } from "node:child_process";
@@ -1028,6 +1029,9 @@ export function main(argv: string[]): void {
     resolveWorkflowSelection(resolveProjectDir(projectDir)).sessionId ?? undefined;
 
   const subcommand = args[0];
+  // A state change the engine runs for its step keeps the notes on the files
+  // its walks read; the same command from anywhere else keeps none.
+  if (process.env.AIDLC_STATE_TRANSITION_OWNER === `orchestrate:${process.ppid}`) keepSourceNotes();
 
   // Lifecycle transitions and generic state writes are engine-owned, and this
   // is the one place that rule is enforced: whatever spelling ran the verb, it

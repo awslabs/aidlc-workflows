@@ -1405,7 +1405,7 @@ const LEGACY_NAMES: ReadonlyMap<string, string> = new Map(
 
 const SETTLED_ENGINE_FOLDERS = new Set<string>();
 
-function isRealFolder(path: string): boolean {
+export function isRealFolder(path: string): boolean {
   try {
     const stat = lstatSync(path);
     return stat.isDirectory() && !stat.isSymbolicLink();
@@ -1416,7 +1416,7 @@ function isRealFolder(path: string): boolean {
 
 // The folders from `root` down to `dir`, made where missing; false when one
 // of them is a link or not a folder, so nothing is written through it.
-function realFolderChain(root: string, dir: string): boolean {
+export function realFolderChain(root: string, dir: string): boolean {
   let path = root;
   for (const part of relative(root, dir).split(/[\\/]/).filter(Boolean)) {
     path = join(path, part);
