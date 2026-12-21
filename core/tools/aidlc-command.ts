@@ -229,8 +229,8 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   adopt: { name: true, options: [], usage: "unit adopt <unit>" },
   amend: {
     name: true,
-    options: ["input", "answer", "file", "message", "request-file", "person-words"],
-    usage: "unit amend <unit> --input <file> --answer <approve|reject> [--file <text the lead approves>] " +
+    options: ["input", "answer", "proposal", "file", "message", "request-file", "person-words"],
+    usage: "unit amend <unit> --input <file> --answer <approve|reject> [--proposal <revision>] [--file <text the lead approves>] " +
       "[--message <id>] (--request-file <file> | --person-words <text>), or unit amend --input <file> " +
       "[--file <file with the lead's new text>] [--message <id>] (--request-file <file> | --person-words <text>) " +
       "for the lead's own change",
