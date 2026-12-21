@@ -37,9 +37,16 @@ export function projectDirFlag(argv: readonly string[]): string | undefined {
  * person's turns, with the project it resolves; t-claude-turn-origin lists
  * them): settle the project's pending Claude Code turns before anything reads
  * one. Loads the settle only when a turn waits. Never throws.
+ *
+ * A tool its parent runs under the parent's workspace lock (compose's graph,
+ * table and runner generators, named by AIDLC_WORKSPACE_LOCK_OWNER_PID)
+ * settles nothing: the settle takes that lock, which the parent holds while it
+ * waits on the tool, so neither would move (#4579). Such a tool reads no
+ * person's turn; the next engine entry settles them.
  */
 export function settleClaudeTurnsFirst(projectDir: string): void {
   try {
+    if (process.env.AIDLC_WORKSPACE_LOCK_OWNER_PID === String(process.ppid)) return;
     if (!claudeTurnsPending(projectDir)) return;
     // Typed by hand, so the engine's lean entry takes none of the settle's types with it.
     (require("./aidlc-claude-turn-origin.ts") as { settleClaudeTurns(projectDir: string): void }).settleClaudeTurns(projectDir);
