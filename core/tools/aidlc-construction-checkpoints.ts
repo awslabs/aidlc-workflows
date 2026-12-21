@@ -112,6 +112,7 @@ import {
   type AuditShardEvent,
   type BoltDagResolution,
   type FreshReviewReceipts,
+  type ReadUnitSourceManifestOptions,
   type SourceClaimModel,
   type UnitLifecycleSnapshot,
   type WorkspaceSourceListing,
@@ -1139,6 +1140,10 @@ function snapshot(
   // The unfinished review `rereview` names is one the person may go on without.
   let unfinishedMayGoOn = false;
 
+  // The manifest reads of this check share git's answers, as
+  // validateUnitSourceManifestBytes says.
+  const claimLook: ReadUnitSourceManifestOptions["claimLook"] = new Map();
+
   for (const slug of stages) {
     const stage = findStageBySlug(slug);
     if (!stage) throw new Error(`Unknown per-unit Construction stage "${slug}".`);
@@ -1191,7 +1196,7 @@ function snapshot(
       try {
         const path = recordFileTargetOrThrow(root, `construction/${unit}/${slug}/source-manifest.json`);
         const bytes = readRegularFileNoFollowOrThrow(path, "Unit source manifest");
-        const manifest = readUnitSourceManifest(projectDir, slug, unit);
+        const manifest = readUnitSourceManifest(projectDir, slug, unit, { claimLook });
         if (
           !manifest.ok ||
           manifest.rawBytesSha256 !== committedTextSha256(bytes)
@@ -1224,6 +1229,7 @@ function snapshot(
           boltDag: dag, reviewClass,
           attemptWindow: reviewAttemptWindow(projectDir, evidenceState, stage, shared.allRows),
           sourceState: shared.source,
+          claimLook,
         });
         shared.receipts.set(slug, receipts);
       }

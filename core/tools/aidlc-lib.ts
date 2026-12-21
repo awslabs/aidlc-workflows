@@ -19815,6 +19815,7 @@ export function freshReviewReceipts(
     // The stage's close asks the batch checkpoint whether every batch of a
     // side-by-side build is approved (verifyReviewerPrecondition).
     batchesApproved?: () => boolean;
+    claimLook?: GitSourceClaimValidationCache;
   } = {},
 ): FreshReviewReceipts {
   const empty: FreshReviewReceipts = {
@@ -20628,6 +20629,7 @@ export function freshReviewReceipts(
         )
         .map(([, receipt]) => receipt.timestamp),
     );
+    const claimLook = options.claimLook ?? new Map();
     for (const [unit, receipt] of receiptsNewestFirst) {
       // Shielding needs a real newest claimant. Equal-second receipts from
       // different shards are causally unordered, so invalidate that tied set
@@ -20665,7 +20667,7 @@ export function freshReviewReceipts(
           unit,
           receipt.fingerprint,
         );
-        const manifest = readUnitSourceManifest(projectDir, stage.slug, unit);
+        const manifest = readUnitSourceManifest(projectDir, stage.slug, unit, { claimLook });
         if (snapshot === null || !manifest.ok || currentFingerprintForm(snapshot.manifestSha256) !== manifest.rawBytesSha256) {
           if (!isRelaxed()) {
             stale = true;
@@ -25208,6 +25210,7 @@ export interface ReadUnitSourceManifestOptions {
   worktreeRelative?: boolean;
   /** The repos of the manifest's own work, when it is not this one. */
   recordedRepos?: string[];
+  claimLook?: GitSourceClaimValidationCache;
 }
 
 interface GitPathModeIndex {
@@ -25221,7 +25224,7 @@ interface GitSourceClaimValidationRepoCache {
   head: string | null;
   headAndTreeLoaded: boolean;
   ignored: Map<string, boolean>;
-  ignoredBatchAttempted: boolean;
+  ignoredSent: number;
   ignoredPathspecs: Set<string>;
   treeModes: ReadonlyMap<string, string> | null;
 }
@@ -25248,7 +25251,7 @@ function gitSourceClaimRepoCache(
       head: null,
       headAndTreeLoaded: false,
       ignored: new Map(),
-      ignoredBatchAttempted: false,
+      ignoredSent: 0,
       ignoredPathspecs: new Set(),
       treeModes: null,
     };
@@ -25296,10 +25299,10 @@ function seedGitSourceClaimIgnoredPaths(
   sourceRepoDir: string,
   repoCache: GitSourceClaimValidationRepoCache,
 ): void {
-  if (repoCache.ignoredBatchAttempted) return;
-  repoCache.ignoredBatchAttempted = true;
-  const pathspecs = [...repoCache.ignoredPathspecs];
-  if (pathspecs.length === 0) return;
+  if (repoCache.ignoredSent === repoCache.ignoredPathspecs.size) return;
+  // A Set keeps insertion order: the paths past ignoredSent are new.
+  const pathspecs = [...repoCache.ignoredPathspecs].slice(repoCache.ignoredSent);
+  repoCache.ignoredSent = repoCache.ignoredPathspecs.size;
   const checked = spawnSync(
     "git",
     [
@@ -26295,9 +26298,12 @@ function validateUnitSourceManifestBytes(
   const notInRepo: string[] = [];
   let projectOwnWrites = 0;
   const pathModeIndexes: GitPathModeIndexCache = new Map();
-  // Cache only this manifest read: later review, verdict, and finalize checks
-  // must observe fresh HEAD and ignore rules, even for the same manifest.
-  const sourceClaimValidation: GitSourceClaimValidationCache = new Map();
+  // Later review, verdict, and finalize checks must observe fresh HEAD and
+  // ignore rules, even for the same manifest. Only the reads of one snapshot or
+  // freshReviewReceipts call share git's answers: nothing they run changes
+  // either. What git could not give is asked again.
+  const sourceClaimValidation: GitSourceClaimValidationCache = options.claimLook ?? new Map();
+  for (const repo of sourceClaimValidation.values()) repo.headAndTreeLoaded &&= repo.head !== null && repo.treeModes !== null;
 
   for (const candidate of value.writes) {
     if (!isPlainObject(candidate) || typeof candidate.path !== "string") {
