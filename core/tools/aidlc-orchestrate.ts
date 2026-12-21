@@ -724,6 +724,7 @@ import {
   type MaybeMerged,
   writeProposedText,
   proposedTextHere,
+  proposalRevision,
   waitingChangeOntoNewerNote,
   newsNotTakenIn,
   refreshHomeClaims,
@@ -21245,11 +21246,12 @@ function amendQuestion(claim: UnitClaimView, entry: NonNullable<UnitClaimView["p
 // (the offer writes nothing), with its commands.
 function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number]): StepOffer {
   const amend = `${aidlcToolInvocation("unit")} amend ${shellArg(claim.unit)} --input ${shellArg(entry.input)} --answer`;
+  const reply = `--proposal ${proposalRevision(projectDir, claim, entry)} ${unitWordsArg("amend", claim.unit)}`;
   return {
     question: amendQuestion(claim, entry, proposedTextHere(projectDir, claim, entry.input)),
     choices: [
-      { label: "Approve it", command: `${amend} approve ${unitWordsArg("amend", claim.unit)}` },
-      { label: "Turn it down", command: `${amend} reject ${unitWordsArg("amend", claim.unit)}` },
+      { label: "Approve it", command: `${amend} approve ${reply}` },
+      { label: "Turn it down", command: `${amend} reject ${reply}` },
       { label: "Not now" },
     ],
   };
@@ -21356,7 +21358,7 @@ function waitingChangeAsk(projectDir: string, overview: UnitClaimOverview | null
         { label: "Turn it down", detail: "Your words go on the plan; their change is not taken in." },
       ],
       amend_command: `${aidlcToolInvocation("unit")} amend ${shellArg(proposal.claim.unit)} --input ${shellArg(proposal.entry.input)} ` +
-        `--answer <approve|reject> ${unitWordsArg("amend", proposal.claim.unit)}`,
+        `--answer <approve|reject> --proposal ${proposalRevision(projectDir, proposal.claim, proposal.entry)} ${unitWordsArg("amend", proposal.claim.unit)}`,
     };
     // Before the team commands every step at a team home carries, which a note of the step's own replaces.
     const onto = waitingChangeOntoNewerNote(projectDir, proposal.claim, proposal.entry.input);
