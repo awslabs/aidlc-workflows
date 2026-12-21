@@ -2957,6 +2957,15 @@ function compositionIsCurrent(
   if ((selection === null || selection.has(plugin.key)) && rulesNeedMerge(projectDir, plugin)) return false;
   const ownership = evidence.ownership.get(plugin.key);
   if (!ownership) return false;
+  // A sync that placed nothing (AI-DLC 2.12.0 could) left the right stamp over
+  // an empty record. Rules and contributions are never on it, so the record of
+  // a plugin with nothing else is rightly empty: only files that the plugin
+  // ships and the project has none of show the miss.
+  if (
+    ownership.files.length === 0 &&
+    COMPOSE_DIRS.some((dir) => dir !== "contributions" && dir !== "memory" && regularFiles(join(plugin.root, dir)).length > 0) &&
+    pluginPrimitiveTargets(plugin, projectDir, harnessDir).length === 0
+  ) return false;
   // A project composed before a plugin's commands were recorded records them.
   if (!sameCommands(stamp.commands, ownedCommands(plugin, new Set(ownership.files.map((file) => file.path)), harnessDir))) {
     return false;
