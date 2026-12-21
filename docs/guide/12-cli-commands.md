@@ -72,7 +72,7 @@ diagnostic and lifecycle routes.
 | `/aidlc unit gate <unit> ...` | Record the merge decision against the pinned OID and generation |
 | `/aidlc unit land <unit> ...` | Run the resumable git → state → audit landing transaction |
 | `/aidlc unit merge-status <unit>` | Read the local pinned-merge transaction journal |
-| `/aidlc unit status` | Read the current claimable, claimed, and dependency-blocked Unit sets |
+| `/aidlc unit status` | Read the current claimable, claimed, and dependency-blocked Unit sets; in a Unit's build, also the lead's answer to your proposed changes |
 | `/aidlc --doctor [--check-updates]` | Run a health check; the explicit flag refreshes update metadata |
 | `/aidlc --doctor --export` | Run a fresh health check, then write a small, redacted diagnostic report for sharing |
 | `/aidlc --stage <slug\|#>` | Jump to a specific stage |
@@ -1566,6 +1566,16 @@ journal, and refuses a successor claim.
 Read the current integration state and claim registry, then print the claimable,
 claimed, and waiting Unit sets as JSON. This is a claim-time/status surface and
 may contact the configured git remote.
+
+In a Unit's build, `build.unit` names the Unit and `build.proposals` lists its
+proposed changes to shared inputs. Each entry gives the `input` path, the
+`answer` (`waiting`, `approved` or `turned down`) and a `notice` that includes
+the lead's feedback on a rejection. An empty list means there are no proposals.
+If the current claim or decisions cannot be verified, `build.unread` explains
+why **instead of** returning a proposal list.
+
+Checking the answer refreshes local Git refs and the fetch cache. It does not
+advance the build, replace working inputs or consume the next step's notice.
 
 Team mode reads the integration branch from one line under `## Way of Working`,
 `- **Integration branch**: <name>` (or plain `Integration branch: <name>`), in
