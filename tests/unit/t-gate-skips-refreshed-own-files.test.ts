@@ -143,6 +143,8 @@ interface Day {
   // The team's own AGENTS.md and .gitignore before setup.
   agents?: string;
   gitignore?: string;
+  // More of the person's own files, there before setup.
+  own?: Record<string, string>;
   // Setup by a release that kept no fingerprints of its writes (2.11.4 and earlier).
   olderSetup?: boolean;
   // What the build does before the refresh, which comes while its approval waits.
@@ -167,6 +169,7 @@ function builtOverUpdate(trees: Tree | readonly Tree[], options: Day = {}): stri
   write(proj, { "README.md": README, "src/app.js": "export const greet = (name) => \"Hello \" + name;\n" });
   if (options.agents !== undefined) write(proj, { "AGENTS.md": options.agents });
   if (options.gitignore !== undefined) write(proj, { ".gitignore": options.gitignore });
+  if (options.own !== undefined) write(proj, options.own);
   const gitMode = options.git ?? "after";
   if (gitMode === "before") {
     git(proj, ["init", "-q"]);
@@ -431,6 +434,14 @@ describe("t-gate-skips-refreshed-own-files", () => {
     writeFileSync(join(proj, SETUP_WRITES), "{", "utf-8");
     write(proj, { "README.md": "# Replaced\n" });
     expect(openGate(proj)).toContain("To put README.md back, run `git checkout HEAD -- README.md`");
+  });
+
+  test("claude: a file of the person's named as a built-in object property is named beside the README", () => {
+    const proj = builtOverUpdate("claude", {
+      own: { constructor: "Notes on how it is built.\n" },
+      build: (dir) => write(dir, { "README.md": "# Replaced\n", constructor: "Replaced.\n" }),
+    });
+    expect(openGate(proj)).toContain("The build changed README.md and constructor, files you had before this work started.");
   });
 
   test("claude: a change the build made to the team's .gitignore and committed, then the refresh, is named", () => {

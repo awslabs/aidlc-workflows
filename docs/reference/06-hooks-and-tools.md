@@ -2940,7 +2940,7 @@ is, put back as the build found it. A park the agent made on its own takes none.
 A file AI-DLC's install or a
 refresh wrote is not the build's change: a file it writes whole while it holds
 what the install record says, and in a file it shares with the person
-(`.gitignore`, AGENTS.md) its marked part, when git holds the file as the build
+(`.gitignore`, `.gitattributes`, AGENTS.md) its marked part, when git holds the file as the build
 found it and the person's part around the marked part is as it was, or else
 when the fingerprints `aidlc config` keeps of its own writes link the two
 (`keepSetupWrites`, in `aidlc/.aidlc-engine/setup-writes.json`: each such file

@@ -495,7 +495,8 @@ export function keepSetupWrites(projectDir: string, writes: readonly SetupWrite[
 // found it as `start`: that is in the file's run, and the file now (`now`, its
 // listing entry) is the run's last.
 function onlySetupWroteSince(runs: SetupWrites, path: string, start: string, now: string | undefined): boolean {
-  const run = runs[path];
+  // A person's file can have the name of a built-in object property.
+  const run = Object.hasOwn(runs, path) ? runs[path] : undefined;
   const sha = now?.split(" ").at(-1);
   if (run === undefined || sha === undefined || run.at(-1) !== sha) return false;
   const current = currentFingerprintForm(start);
