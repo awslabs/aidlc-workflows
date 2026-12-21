@@ -80,6 +80,7 @@ import {
   loadAgents,
   loadScopeMapping,
   loadScopeMetadata,
+  planWithChanges,
   loadScopeMetadataAll,
   harnessDir,
   PHASES,
@@ -4115,6 +4116,25 @@ export function keptComposerPlans(
   const record = readComposerScores(projectDir);
   if (record?.plan === undefined || !requests.includes(record.request)) return null;
   return { ...shownAndUnseen(record.plan, record.earlier ?? [], seen), named: record.named === true };
+}
+
+/** The plan check's line (skippedNote) for the plan the record keeps last,
+ *  worked out again from that plan for Claude Code's plan question box
+ *  (composedPlanBoxInput), with the request it was composed for and when it was
+ *  kept. Its grid is its scope's with its kept changes, which customPlanBase
+ *  took as the difference from the proposal's grid, so the line is the one that
+ *  routed run printed (t190 holds the two to the same words). Null when the
+ *  record keeps no plan, the plan has no time, or the line would name nothing,
+ *  as for a matched plan, which keeps no changes. */
+export function keptPlanSkippedNote(projectDir: string): { request: string; at: string; note: string } | null {
+  const record = readComposerScores(projectDir);
+  const plan = record?.plan;
+  if (!record || plan?.at === undefined) return null;
+  const base = loadScopeGrid()[plan.scope]?.stages;
+  const planned = planWithChanges(plan.scope, plan.changes);
+  if (base === undefined || planned.errors.length > 0) return null;
+  const skipped = skippedInputs(planned.stages, base, plan.projectType);
+  return skipped.length > 0 ? { request: record.request, at: plan.at, note: skippedNote(skipped) } : null;
 }
 
 /** Creation named the approval of the plan the person saw for one of

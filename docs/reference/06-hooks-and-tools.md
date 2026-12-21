@@ -176,6 +176,30 @@ other harness the step carries these lines as before. The rule is
 `gateNoticesInBox`, `gateNoticeBoxInput` and `gateNoticeBoxShown` in
 `core/tools/aidlc-plan-approval-ask.ts`.
 
+**The plan question's box names the stages a custom plan skips (Claude Code).**
+When a custom plan skips a stage, the plan check's line for it (`skipped_note`,
+for example "This plan skips Functional Design, which NFR Requirements, NFR
+Design and Infrastructure Design use.") goes under the agent's question, after
+a blank line, in the first single-choice box the chat that asked for the plan
+opens after the composer's plan is kept and before the answer to the plan
+question (that chat's next message or box answer on record), on every Claude
+Code entry where the hooks run. The box is recognised by the plan the composer
+record keeps, the time it was kept, the chat that asked the plan question and
+that chat's messages on record, never by what the question or its choices say.
+A plan that matches a stock plan, another chat, a box asked after the answer to
+the plan question, the code plan question, a protected Construction question, a
+question the agent logged, a question with no room for the line in Claude
+Code's 2,000 characters, a box of several questions and every other harness
+leave the box as written, and a plan question asked as text has no box to fill.
+The compose step still tells the agent to say the line after the plan line, so
+a person can read it twice, and can read it before they answer even when the
+agent leaves it out. The plan question's box comes before a stage gate's, so a
+chat that asks for new work while its own work waits at a gate gets this line,
+not the gate's. The person's message record keeps the box as they saw it. The
+rule is `keptPlanSkippedNote` in `core/tools/aidlc-graph.ts` and
+`composedPlanBoxAsked` and `composedPlanBoxInput` in
+`core/tools/aidlc-plan-approval-ask.ts`.
+
 Before probing `next` in a shared engine session, the Stop hook preserves a
 current guard-recovery question while the person selects a remedy or supplies
 required follow-up feedback. This wait also applies in autonomous Construction
