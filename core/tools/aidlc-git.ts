@@ -300,7 +300,8 @@ export function recordChanged(dir: string): boolean | null {
 // (a folder is 040000), kept for the process: a commit's files never change,
 // and the checks of one step read the same Units' source claims at the same
 // commit many times over. gitSourceClaimHeadAndTree asks where HEAD is at every
-// read, so a moved HEAD is a new key. Kept only for a full commit id git
+// manifest read (once for the reads of one snapshot or freshReviewReceipts
+// call), so a moved HEAD is a new key. Kept only for a full commit id git
 // listed; a list git could not give is asked for again. Only the eight used
 // last are kept, to bound memory: readCommittedUnitSourceManifest lists each
 // reviewed commit in a throwaway checkout of its own, and such a list is never
