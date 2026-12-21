@@ -10260,7 +10260,7 @@ function handleIntentLifecycle(
     );
   }
   const uuid = relisted?.uuid ?? match.uuid;
-  const { stage, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
+  const { standing, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
     return withAuditLock(projectDir, () => {
       const row = readIntentRegistry(projectDir, space).find((entry) =>
         recordDirMatches(entry, dirName),
@@ -10292,7 +10292,7 @@ function handleIntentLifecycle(
         writeStateFile(projectDir, content, dirName, space);
         updateIntentStatus(projectDir, dirName, ARCHIVED_INTENT_STATUS, space);
         return {
-          stage: currentStage,
+          standing: workStanding(state),
           completed: priorStatus === "Completed",
           boltRefs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
           wasArchived: false,
@@ -10320,7 +10320,7 @@ function handleIntentLifecycle(
       }
       writeStateFile(projectDir, content, dirName, space);
       updateIntentStatus(projectDir, dirName, restoreCompleted ? "complete" : "in-flight", space);
-      return { stage: currentStage, completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
+      return { standing: workStanding(state), completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
     }, dirName, space);
   });
   // The plan's end of team work led here whose plan is shared, said after the line.
@@ -10334,18 +10334,27 @@ function handleIntentLifecycle(
     const lines = archiveEndLines(projectDir, work, existsSync(dependencyPath) ? readFileSync(dependencyPath, "utf-8") : "");
     return lines.map((line) => `${line}\n`).join("");
   };
+  // The work by the name the person knows, the command by the name that finds
+  // it, and the space only when it is not the default one.
+  const invocation = entrySkillInvocation();
+  const workSlug = relisted?.slug ?? match.slug;
+  const subject = `\`${intentDisplayLabel({ slug: workSlug, dirName })}\`${space === DEFAULT_SPACE ? "" : ` in space \`${space}\``}`;
+  const typed = typedName(intents, workSlug, dirName);
   if (verb === "unarchive") {
-    const back = completed
-      ? `it is complete again and back in the default ${entrySkillInvocation()} intent list.`
-      : `it is in-flight again at "${stage}". Switch to it with ${entrySkillInvocation()} intent ${dirName}.`;
-    const name = intentDisplayLabel({ slug: relisted?.slug ?? match.slug, dirName });
-    const where = relisted === null || wasArchived
-      ? `Unarchived intent → ${dirName} (space: ${space}); ${back}`
-      : completed
-        ? "It is finished, as that commit had it."
-        : `It is in progress at "${stage}", as that commit had it; switch to it with \`${entrySkillInvocation()} intent ${typedName(intents, relisted?.slug ?? match.slug, dirName)}\`.`;
+    // After a line that named the work, the next says "It", with the space at its end.
+    const spaceAtEnd = space === DEFAULT_SPACE ? "" : `, in space \`${space}\``;
+    const place = standing === "" ? "" : ` ${standing}`;
+    const switchTo = `Switch to it with \`${invocation} intent ${typed}\`.`;
+    const complete = `is complete again and back in the default \`${invocation} intent list\``;
+    const where = relisted === null
+      ? completed ? `${subject} ${complete}.` : `${subject} is back in progress${place}. ${switchTo}`
+      : wasArchived
+        ? completed ? `It ${complete}${spaceAtEnd}.` : `It is back in progress${place}${spaceAtEnd}. ${switchTo}`
+        : completed
+          ? "It is finished, as that commit had it."
+          : `It is back in progress${place}${spaceAtEnd}, as that commit had it. ${switchTo}`;
     process.stdout.write(
-      (relisted === null ? "" : `\`${name}\` is back in your list of work.\n`) +
+      (relisted === null ? "" : `${subject} is back in your list of work.\n`) +
         `${where}\n` +
         (reasonGiven ? "The --reason was not recorded: only intent archive records a reason.\n" : "") +
         endLines(),
@@ -10367,12 +10376,12 @@ function handleIntentLifecycle(
     clearSessionIntentUuid(projectDir, sid);
   }
   process.stdout.write(
-    `Archived intent → ${dirName} (space: ${space}). Its record and audit trail stay on disk; ${entrySkillInvocation()} intent list --all shows it and ${entrySkillInvocation()} intent unarchive ${dirName} brings it back.\n` +
+    `${subject} is archived. Its record and audit trail stay on disk; \`${invocation} intent list --all\` shows it and \`${invocation} intent unarchive ${typed}\` brings it back.\n` +
       (completed
-        ? `It was complete, so it now leaves the default ${entrySkillInvocation()} intent list; unarchive brings it back as complete.\n`
+        ? `It was complete, so it now leaves the default ${invocation} intent list; unarchive brings it back as complete.\n`
         : "") +
       (boltRefs.length > 0
-        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); ${entrySkillInvocation()} intent unarchive ${dirName} brings that work back.\n`
+        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); \`${invocation} intent unarchive ${typed}\` brings that work back.\n`
         : "") +
       endLines(),
   );

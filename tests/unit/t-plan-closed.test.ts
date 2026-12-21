@@ -290,13 +290,13 @@ describe("the plan's end, written at the lead's own steps", () => {
     const host = home.hosts["checkout-api"];
     const archived = ARCHIVE(home.dir);
     expect(archived.status, archived.out).toBe(0);
-    expect(lines(archived.out)[0]).toStartWith("Archived intent");
+    expect(lines(archived.out)[0]).toMatch(/^`[^`]+` is archived\./);
     expect(lines(archived.out).at(-1)).toBe(CLOSED_LINE);
     expect(planAt(host, home.id8).closed).toMatchObject({ at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
     expect(subject(host, home.id8)).toMatch(/^aidlc plan fixture \d+: closed$/);
     const back = UNARCHIVE(home.dir);
     expect(back.status, back.out).toBe(0);
-    expect(lines(back.out)[0]).toStartWith("Unarchived intent");
+    expect(lines(back.out)[0]).toMatch(/^`[^`]+` is back in progress/);
     expect(lines(back.out).at(-1)).toBe(OPEN_AGAIN_LINE);
     expect(planAt(host, home.id8).closed).toBeUndefined();
     expect(subject(host, home.id8)).toMatch(/^aidlc plan fixture \d+: open again$/);
