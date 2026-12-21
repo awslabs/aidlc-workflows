@@ -198,12 +198,11 @@ itself ships pre-built and is never re-scaffolded. A second `/aidlc` over an
 existing intent resumes it rather than re-initialising. To start over, set the
 work aside with `/aidlc intent archive <name>` and describe the new work with
 `/aidlc "<what to build>"`; the new work gets its own `<record>/`. Archiving
-keeps the old record and its audit trail on disk (the arrow in the first line
-is shown here as `->`):
+keeps the old record and its audit trail on disk:
 
 ```text
 $ aidlc engine intent archive tagged-notes --reason "starting over with a smaller first step"
-Archived intent -> 261013-tagged-notes (space: default). Its record and audit trail stay on disk; /aidlc intent list --all shows it and /aidlc intent unarchive 261013-tagged-notes brings it back.
+`tagged-notes` is archived. Its record and audit trail stay on disk; `/aidlc intent list --all` shows it and `/aidlc intent unarchive tagged-notes` brings it back.
 $ aidlc engine intent list --all
 Intents in space "default":
   261013-tagged-notes  [archived]
