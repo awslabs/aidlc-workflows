@@ -1974,13 +1974,114 @@ type OpeningStatus = {
   // once its stages are approved, before the Unit is landed.
   landed: Set<string>;
   skeleton: string;
+  // The stages the record leaves open for each Unit not done (unitsApprovedAt).
+  open?: RecordReading["open"];
 };
 
 function openingStatus(projectDir: string, baseOid: string): OpeningStatus {
-  return openingStatusFrom(
-    stateAtOid(projectDir, baseOid),
-    dependencyBodyAtOid(projectDir, baseOid),
-  );
+  const state = stateAtOid(projectDir, baseOid);
+  const dependencyBody = dependencyBodyAtOid(projectDir, baseOid);
+  return openingStatusFrom(state, dependencyBody, unitsApprovedAt(projectDir, baseOid, state, dependencyBody));
+}
+
+// Each Unit's row at a commit as the audit trail there has it (#4585). The
+// Unit Progress table is the engine's projection of that record, rewritten by
+// a later step: a Unit approved and committed before that step reads
+// unfinished in the table, though its gates are in the record and the status
+// (which derives the table from the record) has it done. So a row's stage
+// counts as done when the table has it [x], the Unit owes it nothing (its kind
+// writes nothing there, or it skipped it), or the record has its gate
+// approved: per stage for a Unit walked that way, and the one gate at its end
+// (which covers its stages) for one walked unit-end. A merged cell not [x]
+// counts when the record has the Unit merged, or for a Unit built on main
+// (owner - or main), whose merge follows its gates. `done` holds the Units the
+// record finishes; `open` says, for each other row, what the record leaves
+// open there, for the refusal.
+interface RecordReading {
+  done: Set<string>;
+  open: Map<string, { stages: string[] } | { gate: true } | { merged: true }>;
+}
+
+// One read of a commit's audit per process: the claim, the overview and the
+// landing each read the same integration commit.
+const AUDIT_ROWS_AT = new Map<string, AuditShardEvent[]>();
+function sortedAuditRowsAt(projectDir: string, oid: string): AuditShardEvent[] {
+  const key = `${projectDir}\u0000${oid}`;
+  let rows = AUDIT_ROWS_AT.get(key);
+  if (rows === undefined) {
+    const recordPrefix = relativeRecordDir(projectDir);
+    rows = recordPrefix ? sortAttemptEvents(auditRowsAt(projectDir, recordPrefix, oid)) : [];
+    AUDIT_ROWS_AT.set(key, rows);
+  }
+  return rows;
+}
+
+function unitsApprovedAt(projectDir: string, oid: string, state: string, dependencyBody: string): RecordReading {
+  const reading: RecordReading = { done: new Set(), open: new Map() };
+  const table = unitProgressTable(state);
+  const gateAt = table?.header.findIndex((cell) => cell.toLowerCase() === "gate") ?? -1;
+  if (!table || gateAt < 2) return reading;
+  const done = completedUnits(state);
+  const unfinished = table.rows.filter((cells) => !done.has(cells[0]));
+  if (unfinished.length === 0) return reading;
+  const rows = sortedAuditRowsAt(projectDir, oid);
+  const dag = parseBoltDag(dependencyBody);
+  const kinds = new Map(dag.ok ? dag.units.map((entry) => [entry.name, entry.kind ?? null]) : []);
+  const mergedAt = table.header.findIndex((cell) => cell.toLowerCase() === "merged");
+  const merged = mergedAt < 0 ? new Set<string>() : unitMergedReceipts(projectDir, rows);
+  const graph = new Map(loadGraph().map((stage) => [stage.slug, stage]));
+  const stages = table.header.slice(2, gateAt);
+  const skipped = new Map(stages.map((stage) => [stage, unitSkippedUnits(projectDir, stage, rows, state)]));
+  const rhythm = readUnitGateRhythm(state);
+  for (const cells of unfinished) {
+    const unit = cells[0];
+    const approved = (stage: string, scope: UnitClaimPayload["gate_rhythm"]): boolean =>
+      unitGateStatus(projectDir, stage, unit, scope, rows) === "approved";
+    // The rhythm the Unit's own gate rows were recorded under (the last that
+    // names one, as the derivation reads it), else the work's.
+    const scoped = auditBlockField(rows.findLast((row) =>
+      (row.event === "GATE_APPROVED" || row.event === "STAGE_AWAITING_APPROVAL") &&
+      auditBlockField(row.block, "Unit") === unit &&
+      ["unit-end", "per-stage"].includes(auditBlockField(row.block, "Gate Scope") ?? "")
+    )?.block ?? "", "Gate Scope");
+    const scope = scoped === "unit-end" || scoped === "per-stage" ? scoped : rhythm;
+    const owesNothing = (slug: string): boolean => {
+      const stage = graph.get(slug);
+      return (stage !== undefined && !teamUnitStageApplies(stage, kinds.get(unit) ?? null)) ||
+        skipped.get(slug)?.has(unit) === true;
+    };
+    const endApproved = scope === "unit-end" && stages.length > 0 && approved(stages[stages.length - 1], "unit-end");
+    const open = stages.filter((stage, at) =>
+      cells[2 + at] !== "[x]" && !endApproved && !owesNothing(stage) &&
+      !(scope === "per-stage" && approved(stage, "per-stage"))
+    );
+    const gateDone = cells[gateAt] === "[x]" || endApproved || (scope === "per-stage" && open.length === 0);
+    const mergedDone = mergedAt < 0 || cells[mergedAt] === "[x]" || merged.has(unit) ||
+      cells[1] === "-" || cells[1] === "main";
+    if (open.length > 0) reading.open.set(unit, { stages: open.map((stage) => graph.get(stage)?.name ?? stage) });
+    else if (!gateDone) reading.open.set(unit, { gate: true });
+    else if (!mergedDone) reading.open.set(unit, { merged: true });
+    else reading.done.add(unit);
+  }
+  return reading;
+}
+
+// What a Unit the claim waits on still needs on `where`, for its refusal: what
+// the record there leaves open, and the step that lets `claimed` pass. The
+// claim reads the integration branch's commit, so the step is to commit there
+// (push, for a remote).
+function notDoneOn(opening: OpeningStatus, dep: string, where: string, remote: boolean, claimed: string): string {
+  const open = opening.open?.get(dep);
+  const again = `claim ${claimed} again once ${dep}'s approvals are ${remote ? "pushed to" : "committed on"} ${where}`;
+  if (open !== undefined && "merged" in open) {
+    return `${dep} is not merged on ${where}; claim ${claimed} again once it lands there`;
+  }
+  const what = open !== undefined && "stages" in open
+    ? `${namesInProse(open.stages)} ${open.stages.length === 1 ? "is" : "are"} not approved for ${dep} on ${where}`
+    : open !== undefined
+    ? `${dep}'s gate is not approved on ${where}`
+    : `${dep} is not done on ${where}`;
+  return `${what}; ${again}`;
 }
 
 function localOpeningStatus(projectDir: string): OpeningStatus {
@@ -2005,11 +2106,11 @@ export function claimsOpenHere(projectDir: string): boolean {
 // board. The walking skeleton is the first DAG Unit, built on main; while it is
 // on, every Unit waits until its Unit Progress row is complete, the same
 // evidence a dependency is read from.
-export function openingStatusFrom(state: string, dependencyBody: string): OpeningStatus {
+export function openingStatusFrom(state: string, dependencyBody: string, record?: RecordReading): OpeningStatus {
   if (!isTeamUnitOwnership(state)) fail("Unit claims require Unit Ownership: team.");
   const parsed = parseBoltDag(dependencyBody);
   if (!parsed.ok) fail(`Cannot resolve Unit dependencies: ${parsed.reason}: ${parsed.detail}`);
-  const completed = completedUnits(state);
+  const completed = new Set([...completedUnits(state), ...(record?.done ?? [])]);
   const skeleton = parsed.batches[0][0];
   const skeletonBlocked = teamSkeletonOn(state) && !completed.has(skeleton);
   const blockers = new Map<string, string[]>();
@@ -2019,7 +2120,7 @@ export function openingStatusFrom(state: string, dependencyBody: string): Openin
     blockers.set(edge.name, [...new Set(waiting)]);
   }
   const landed = new Set([...completed].filter((unit) => unitRowMerged(state, unit)));
-  return { units: parsed.units.map((edge) => edge.name), blockers, completed, landed, skeleton };
+  return { units: parsed.units.map((edge) => edge.name), blockers, completed, landed, skeleton, open: record?.open ?? new Map() };
 }
 
 function allClaims(
@@ -3120,7 +3221,11 @@ function candidateEvidence(
   // A Unit lands after every Unit it depends on, read by the claim's own
   // opening rule. A revised plan can give a Unit already claimed a dependency
   // that has not landed yet (the walking skeleton is not one).
-  const notLanded = (openingStatusFrom(integrationState, dagBody).blockers.get(claim.unit) ?? [])
+  const notLanded = (openingStatusFrom(
+    integrationState,
+    dagBody,
+    unitsApprovedAt(projectDir, liveIntegrationOid, integrationState, dagBody),
+  ).blockers.get(claim.unit) ?? [])
     .filter((dep) => dep !== "walking-skeleton").sort();
   if (notLanded.length > 0) {
     const names = notLanded.map((dep) => `"${dep}"`).join(" and ");
@@ -5977,10 +6082,13 @@ function claimUnit(args: string[], projectDir?: string): void {
   const blockers = opening.blockers.get(unit) ?? [];
   if (blockers.length > 0) {
     const where = integration.remote ? `${integration.remote}/${integration.branch}` : integration.branch;
-    const named = blockers.map((dep) =>
+    // The skeleton named once, when it is also what the Unit waits on.
+    const held = blockers.includes("walking-skeleton");
+    const named = blockers.filter((dep) => !(held && dep === opening.skeleton)).map((dep) =>
       dep === "walking-skeleton"
-        ? `the walking skeleton, Unit "${opening.skeleton}", is not complete on ${where} yet`
-        : `${unit} waits on ${dep}`
+        ? `the walking skeleton, Unit "${opening.skeleton}", is not complete on ${where} yet` +
+          (unit === opening.skeleton ? "" : `: ${notDoneOn(opening, opening.skeleton, where, integration.remote !== null, unit)}`)
+        : `${unit} waits on ${dep}: ${notDoneOn(opening, dep, where, integration.remote !== null, unit)}`
     );
     fail(named.join("; "));
   }
