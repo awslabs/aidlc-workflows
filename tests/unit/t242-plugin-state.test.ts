@@ -1338,6 +1338,41 @@ if (${once === undefined ? "true" : `!(await Bun.file(${JSON.stringify(once)}).e
     ]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The installed aidlc program composes inside the sync's own process, so both
+  // tries share one module cache. Compose starts engine commands of its own,
+  // which only a real engine answers: one is built here.
+  test("on a native install, a sync that starts once more leaves the plugin composed and keeps the rule written meanwhile", async () => {
+    const release = join(REPO_ROOT, "dist-release", "claude");
+    const machine = temp("aidlc-plugin-engine-");
+    const engine = join(machine, process.platform === "win32" ? "aidlc.exe" : "aidlc");
+    const built = spawnSync(process.execPath, [
+      "build", "--compile", join(release, ".claude", "tools", "aidlc.ts"), "--outfile", engine,
+    ], { cwd: machine, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(built.status, `${built.stdout}${built.stderr}`).toBe(0);
+
+    const project = temp("aidlc-plugin-project-");
+    cpSync(release, project, { recursive: true });
+    const plugin = temp("aidlc-plugin-rule-edit-native-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    Object.assign(process.env, {
+      AIDLC_COMPILED_EXECUTABLE: engine,
+      AIDLC_INSTALL_ROOT: join(machine, "share"),
+      AIDLC_BIN_DIR: join(machine, "bin"),
+    });
+    const team = join(project, "aidlc", "spaces", "default", "memory", "team.md");
+    otherSessionDuringCompose(plugin, team, join(temp("aidlc-other-session-"), "written"));
+
+    const synced = await pluginOutput(["sync", "--project-dir", project]);
+    const stage = join(project, ".claude", "aidlc-common", "stages", "construction", "test-pro-integration.md");
+    expect(existsSync(stage), synced.printed).toBe(true);
+    expect(synced.printed).toContain("plugin sync complete: 1 plugin(s)");
+    expect(synced.code).toBe(0);
+    const rules = readFileSync(team, "utf-8");
+    expect(rules).toContain(OTHER_SESSION_RULE);
+    expect(rules).toContain(TEST_PRO_RULES);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a sync that meets a changed file again changes nothing, names the file and the command, and the next sync goes through", async () => {
     const project = installedProject();
     const plugin = temp("aidlc-plugin-rule-edits-");
