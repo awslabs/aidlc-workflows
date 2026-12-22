@@ -49,6 +49,7 @@
 // showReplyLinesWithThisCall); otherwise the
 // gate's box or the Stop hook shows it.
 
+import { readHookInput } from "../tools/aidlc-hook-input.ts";
 import { LONG_SUBPROCESS_TIMEOUT_MS } from "../tools/aidlc-runtime-budget.ts";
 import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
 import { existsSync, statSync } from "node:fs";
@@ -436,6 +437,6 @@ return 0;
 }
 
 if (import.meta.main) {
-  process.exit(await run(await Bun.stdin.text()));
+  process.exit(await run(await readHookInput()));
 }
 import { spawnSync } from "node:child_process";
