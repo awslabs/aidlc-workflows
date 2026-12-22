@@ -12,8 +12,8 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -1141,6 +1141,88 @@ describe("a change to a shared input", () => {
     expect(notices(next(alice))).toContain(
       'The lead turned down your change to the requirements: "partial refunds wait for phase two". I\'m carrying on with the approved one.',
     );
+  });
+
+  // A build edits its copy, sends it, and the lead turns it down: before alice's
+  // next look, her copy still holds the turned-down text.
+  const REJECTED = "# Requirements\n\nFR1 refunds, partial amounts too.\n";
+  const CARRYING_ON = 'The lead turned down your change to the requirements: "full refunds only". I\'m carrying on with the approved one.';
+  const PUT_BACK = "I put the approved requirements back in your copy.";
+  function turnedDownInPlace() {
+    const taken = refundsTakenInClone();
+    const copy = join(taken.record, ...REQUIREMENTS.split("/"));
+    const approved = readFileSync(copy, "utf-8");
+    writeFileSync(copy, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], taken.alice).status).toBe(0);
+    git(taken.home.dir, ["fetch", "-q", "origin"]);
+    next(taken.home.dir);
+    const down = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], taken.home.dir);
+    expect(down.status, down.out).toBe(0);
+    fetchRecords(taken.alice);
+    const shown = relative(taken.alice, copy).replaceAll("\\", "/");
+    return { ...taken, copy, approved, shown };
+  }
+
+  test("turned down with the copy still holding that text: the approved one is put back, once, with no new file", () => {
+    const { alice, copy, approved } = turnedDownInPlace();
+    const files = readdirSync(dirname(copy)).sort();
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said).toContain(`${PUT_BACK} Your turned-down text stays on your proposal's record.`);
+    expect(readFileSync(copy, "utf-8")).toBe(approved);
+    expect(readdirSync(dirname(copy)).sort()).toEqual(files);
+    // The same text put there after that is their own choice.
+    writeFileSync(copy, REJECTED);
+    const later = notices(next(alice)).join(" ");
+    expect(later).not.toContain(PUT_BACK);
+    expect(later).not.toContain("carrying on with the approved one");
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+  });
+
+  test("turned down after further edits to the copy: it stays as they left it, and the line says so", () => {
+    const { home, alice, record, copy, shown } = turnedDownInPlace();
+    const edit = `${REJECTED}FR2 in one currency.\n`;
+    writeFileSync(copy, edit);
+    expect(notices(next(alice))).toContain(
+      'The lead turned down your change to the requirements: "full refunds only". ' +
+        `Your copy at ${shown} has your own edits, so I left it as it is; it is not the approved one.`,
+    );
+    expect(readFileSync(copy, "utf-8")).toBe(edit);
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    expect(notices(next(home.dir))).toContain(
+      "alice pushed refunds with a local edit to the requirements after your turn-down. Check it before merging.",
+    );
+  });
+
+  // Windows keeps a read-only folder writable, so the write cannot be refused there.
+  test.skipIf(process.platform === "win32")("turned down where the copy cannot be written: it stays and the line says how to recover", () => {
+    const { alice, copy, shown } = turnedDownInPlace();
+    chmodSync(dirname(copy), 0o555);
+    try {
+      const said = notices(next(alice)).join(" ");
+      expect(said).toContain(`Your copy at ${shown} has the turned-down text, and I have not changed it.`);
+      expect(said).not.toContain("carrying on with the approved one");
+      expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    } finally {
+      chmodSync(dirname(copy), 0o755);
+    }
+  });
+
+  test("turned down text sent from a file: the untouched copy is left alone", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    const approved = readFileSync(copy, "utf-8");
+    const draft = join(alice, "draft-requirements.md");
+    writeFileSync(draft, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--file", draft, "--person-words", "partial amounts"], alice).status).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    expect(notices(next(alice))).toContain(CARRYING_ON);
+    expect(readFileSync(copy, "utf-8")).toBe(approved);
   });
 
   // The fork leg (P2): the lead's words ended in a full stop, and the line put

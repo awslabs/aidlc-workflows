@@ -1245,7 +1245,8 @@ A team whose Unit was
 already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
-words.
+words. If the team's copy still holds exactly the turned-down text, AI-DLC puts
+the approved version back; a copy edited since stays as they left it.
 
 The lead can also change a shared input themselves, with no team proposing it:
 at their project they say the change, or edit their copy and ask AI-DLC to send

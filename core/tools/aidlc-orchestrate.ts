@@ -21907,12 +21907,14 @@ function emitTeamUnitMajorRunStage(
     }
   }
   const signOffAsks = teamHome && leadSignOffOn(stateContent, projectDir);
-  // A team's result built on its own edit of a shared input, made on the
-  // version before the lead's change: said once.
+  // A team kept its own edit of a shared input: tell the lead once.
   for (const claim of teamHome && !isReadOnlyEngineProbe() ? overview?.claims.values() ?? [] : []) {
     for (const input of claim.status === "claimed" ? claim.payload.result?.kept_edits ?? [] : []) {
-      sayWithStepOnce(projectDir, `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
-        "made on the version before your change, and they kept it: what they built uses theirs.");
+      const rejected = claim.payload.proposals?.some((entry) => entry.input === input && entry.answer === "turned down");
+      sayWithStepOnce(projectDir, rejected
+        ? `${builderOf(claim)} pushed ${claim.unit} with a local edit to the ${inputName(input)} after your turn-down. Check it before merging.`
+        : `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
+          "made on the version before your change, and they kept it: what they built uses theirs.");
     }
     // What a team's build ran with otherwise than the plan, where the lead's sign-off is off (with it on, the sign-off
     // question says it): once in each chat until the Unit is merged. The step whose look first finds the merge still

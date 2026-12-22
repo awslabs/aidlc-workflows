@@ -16047,7 +16047,14 @@ function pushUnit(args: string[], projectDir?: string,
   // stages read.
   const outputs = unitOutputsHomeReads(unit, getField(state, "Scope") ?? "")
     .filter((rel) => existsSync(join(activeRecordDir(pd), ...rel.split("/"))));
-  const kept = inputsKeptOverNewer(recordDir(pd) ?? "");
+  const kept = inputsKeptOverNewer(buildRecord);
+  // A builder may deliberately keep editing after a rejection, or push before
+  // seeing it. Report a difference at push time, not just at the last look.
+  for (const { input, answer } of claim?.payload.proposals ?? []) {
+    if (answer !== "turned down" || kept.includes(input)) continue;
+    const copy = proposalCopy(buildRecord, input);
+    if (copy && textFingerprint(copy.bytes.toString("utf-8")) !== copy.taken) kept.push(input);
+  }
   const own = ownSettingsOf(pd, state, claim?.payload.base_oid ?? "");
   const result: UnitResult = {
     by: git(pd, ["config", "user.name"]).stdout.trim() || NO_GIT_NAME, repos: results, outputs,
@@ -17897,6 +17904,59 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
   return first < 0 ? null : planLastChange(pd, line[first])?.name ?? null;
 }
 
+function proposalCopy(record: string, input: string): { path: string; bytes: Buffer; taken: string } | null {
+  const taken = inputsTaken(record).get(input);
+  if (!taken) return null;
+  try {
+    const path = assertNoSymlinkInChainOrThrow(record, input);
+    return lstatSync(path).isFile() ? { path, bytes: readFileSync(path), taken } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Only the first look may restore the approved copy. Putting the same text
+// back later is the builder's choice, as is any edit since the proposal.
+function settleTurnedDown(
+  pd: string,
+  record: string,
+  view: UnitClaimView,
+  proposal: Proposal,
+): { tail?: string; notice?: string } {
+  const input = proposal.input;
+  const mark = `turned-down-${createHash("sha256").update(`${input}@${proposal.at}`).digest("hex")}.json`;
+  const first = engineAskMark(pd, mark) === null;
+  if (first) noteEngineAskMark(pd, mark);
+  const local = proposalCopy(record, input);
+  if (!local) return { tail: "I couldn't verify your copy. Check it against the approved one before continuing." };
+  const { path, bytes, taken } = local;
+  const copy = textFingerprint(bytes.toString("utf-8"));
+  if (copy === taken) return {};
+  const shown = relative(pd, path).split(sep).join("/");
+  const rejected = recordText(pd, view.oid, `proposals/${input}`);
+  if (rejected === null || textFingerprint(rejected) !== copy) {
+    return { tail: `Your copy at ${shown} has your own edits, so I left it as it is; it is not the approved one.` };
+  }
+  const name = inputName(input);
+  const unchanged = {
+    tail: `Your copy at ${shown} has the turned-down text, and I have not changed it. To use the approved one, ` +
+      `get the ${name} from the lead and save it over that file, keeping your own text elsewhere if you want it.`,
+  };
+  // Without a mark that holds, a later look could undo their own edit.
+  if (!first || engineAskMark(pd, mark) === null) return unchanged;
+  try {
+    const amendment = (view.payload.amendments ?? []).find((entry) => entry.input === input);
+    const approved = amendment === undefined ? copyChangedOn(pd, view, proposal) : amendmentText(pd, amendment);
+    if (approved === null || textFingerprint(approved) !== taken) return unchanged;
+    if (!readFileSync(path).equals(bytes)) return { tail: "Your copy changed, so I left your edits in place." };
+    const text = planFileText(approved);
+    writeFileAtomic(path, bytes.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text);
+    return { notice: `I put the approved ${name} back in your copy. Your turned-down text stays on your proposal's record.` };
+  } catch {
+    return unchanged;
+  }
+}
+
 // What the home said about this build's Unit, read from the claims git last
 // brought in, each said once: a turn-down in the home's words, the home's
 // answer to a proposal, a Unit it started early on that is now done or turned
@@ -18001,16 +18061,17 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
   if (down && turnDownOpen(projectDir, down, true)) {
     lines.push(turnedDownLine(unit, down));
   }
+  const turnedDown: Array<{ proposal: Proposal; said: string; note: { line: string; once: string } }> = [];
   for (const proposal of mine.payload.proposals ?? []) {
     const once = `${proposal.input}@${proposal.at}`;
     if (proposal.answer === "approved") lines.push({ line: `The lead approved your change to the ${inputName(proposal.input)}.`, once });
     if (proposal.answer === "turned down") {
       const quoted = quotedWhole(proposal.answer_words);
-      lines.push({
-        line: `The lead turned down your change to the ${inputName(proposal.input)}` +
-          `${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."} I'm carrying on with the approved one.`,
-        once,
-      });
+      const said = `The lead turned down your change to the ${inputName(proposal.input)}` +
+        `${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."}`;
+      const note = { line: said, once };
+      turnedDown.push({ proposal, said, note });
+      lines.push(note);
     }
   }
   // A Unit it started early on that is now done is offered as the move onto
@@ -18051,6 +18112,13 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       by: () => amendedBy(projectDir, build, amendment),
     }, doneNames);
     if (line !== null) lines.push(line);
+  }
+  // After the amendments: a newer approved text they brought is what stands.
+  for (const { proposal, said, note } of turnedDown) {
+    if (record === null || mine.generation !== build.attempt || !claimIsMine(projectDir, mine)) break;
+    const settled = settleTurnedDown(projectDir, record, mine, proposal);
+    note.line = `${said} ${settled.tail ?? "I'm carrying on with the approved one."}`;
+    if (settled.notice !== undefined) lines.push(settled.notice);
   }
   // One offer for everything that changed after the Unit was done, never one per file: each person who changed some,
   // in the order the changes came.
