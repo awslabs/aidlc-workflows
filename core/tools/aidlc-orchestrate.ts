@@ -1233,12 +1233,13 @@ function recordNoGitLineSaid(written: { kind?: unknown; change_notices?: unknown
 }
 
 // " (3 questions, 1 still blank)" for a questions file: its `[Answer]:` lines
-// outside the Consolidated Summary Confirmation, and how many hold none. It
-// never says the questions were answered: a filled line does not tell who
-// filled it. That the agent did, with nobody asked, is said when the record
-// shows it (nobodyWasAsked). "" when the file cannot be read (a symlink, a
-// FIFO, or more than the cap, as the other record reads refuse) or holds no
-// question.
+// outside the Consolidated Summary Confirmation, and how many hold none, or
+// "all answered" when none does: a bare number was read as questions still
+// open. That the agent answered them with nobody asked is said instead when the
+// record shows it (nobodyWasAsked). Where it does not, a filled line does not
+// tell who filled it, and "all answered" means that every answer is filled in.
+// "" when the file cannot be read (a symlink, a FIFO, or more than the cap, as
+// the other record reads refuse) or holds no question.
 const QUESTIONS_COUNT_MAX_BYTES = 1024 * 1024;
 function questionsCount(projectDir: string, node: GraphStage, path: string): string {
   const text = readBoundedRegularFile(path, QUESTIONS_COUNT_MAX_BYTES);
@@ -1258,7 +1259,7 @@ function questionsCount(projectDir: string, node: GraphStage, path: string): str
   const noun = total === 1 ? "question" : "questions";
   const said = blank > 0
     ? `, ${blank} still blank`
-    : nobodyWasAsked(projectDir, node, path) ? ", which I answered without asking you" : "";
+    : nobodyWasAsked(projectDir, node, path) ? ", which I answered without asking you" : ", all answered";
   return ` (${total} ${noun}${said})`;
 }
 

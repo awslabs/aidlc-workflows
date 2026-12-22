@@ -356,7 +356,7 @@ Structured bullet-point summary of what was produced:
   | Artifact | Contents |
   |----------|----------|
   | requirements.md | 6 FR groups (18 sub-requirements), 4 NFRs |
-  | requirements-analysis-questions.md | 5 questions |
+  | requirements-analysis-questions.md | 5 questions, all answered |
   ```
 - **First completion of a session** must include, with the levels the run-stage carries as `depth` and
   `test_strategy` (the workflow's, which the engine reads from the state; a line whose level the step does
