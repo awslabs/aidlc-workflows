@@ -136,9 +136,10 @@ printed. The rule is `planQuestionBoxInput` and `planQuestionBoxAsAsked` in
 
 **A stage gate's box shows what the stage produced and the gate's own lines
 (Claude Code).** On every Claude Code entry where the hooks run (the terminal,
-the Agent SDK), a single-choice box that offers Approve while exactly one stage
-awaits approval, and no plan change is in flight (the composer's own Approve,
-Edit the plan, Reject question gets no such line), shows, right under the agent's
+the Agent SDK), a single-choice box that offers the gate's own two choices,
+Approve and Request Changes, while exactly one stage awaits approval, and no plan
+change is in flight (the composer's own Approve, Edit the plan, Reject question,
+for new work or a plan change, gets no such line), shows, right under the agent's
 question after a blank line, the
 gate's line of what the stage produced ("<Stage> is ready for your review. It
 produced <files>, in <folder>/."), read from the files on disk when the box is
@@ -194,8 +195,8 @@ leave the box as written, and a plan question asked as text has no box to fill.
 The compose step still tells the agent to say the line after the plan line, so
 a person can read it twice, and can read it before they answer even when the
 agent leaves it out. The plan question's box comes before a stage gate's, so a
-chat that asks for new work while its own work waits at a gate gets this line,
-not the gate's. The person's message record keeps the box as they saw it. The
+chat that asks for new work while its own work waits at a gate gets this line or
+none, never the gate's. The person's message record keeps the box as they saw it. The
 rule is `keptPlanSkippedNote` in `core/tools/aidlc-graph.ts` and
 `composedPlanBoxAsked` and `composedPlanBoxInput` in
 `core/tools/aidlc-plan-approval-ask.ts`.
