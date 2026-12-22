@@ -75,7 +75,7 @@ active space's `memory/org.md` defaults.
 
 ### Step 2: Generate Clarifying Questions
 
-This stage plans the Bolt sequence — the order in which Units of Work are executed through Construction. 2.7 produces the dependency DAG (topology); this stage (2.9) chooses a path through it. Economic value cannot be derived from the DAG — that's a human value judgment.
+This stage records the preferred delivery sequence of Bolts. Construction follows the Unit dependency DAG from 2.7 and the selected iteration mode. Economic value cannot be derived from the DAG — that's a human value judgment.
 
 **Definitions for this stage:**
 - **Bolt** — per `stage-protocol.md` Glossary: the planned Construction delivery slice from this stage (2.9): one or more Units with a Definition of Done, a confidence hypothesis, and ownership. The engine does not consume `bolt-plan.md` for Unit grouping or walk order; runtime batches come from `unit-of-work-dependency.md`. A **Batch** is the group of Units that build concurrently (runtime; from that 2.7 artifact).
@@ -140,7 +140,7 @@ reader may open `team-allocation.md` without having read `bolt-plan.md`). "Bolt"
 initials all qualify. Gloss and move on; do not restructure the artifact around
 the explanation.
 
-- `bolt-plan.md` — the ordered sequence of Bolts. Each Bolt entry: included Unit(s) of Work, walking-skeleton marker if applicable, Definition of Done for that Bolt, confidence hypothesis ("what will shipping this Bolt prove?"), expected demo.
+- `bolt-plan.md` — the preferred delivery sequence of Bolts. Start with a Markdown table headed `| Bolt | Units |`. List one row per Bolt in planned order and use exact Unit names separated by commas. Include every Unit once. Below the table, record each Bolt’s walking-skeleton marker if applicable, Definition of Done, confidence hypothesis ("what will shipping this Bolt prove?"), and expected demo. Explain that Construction follows the Unit dependencies and selected iteration mode.
 - `team-allocation.md` — the planned Bolt-to-mob assignment. References teams from 1.5 when 1.5 ran (enterprise, feature). When 1.5 is SKIP (mvp, classic), plans aidlc-developer-agent (AI) for every Bolt. When team count > 1, this is the Program Board analog.
 - `risk-and-sequencing-rationale.md` — the why behind the Bolt ordering: WSJF-style scoring, risk-first argument, walking-skeleton-first argument, or value-first argument. References the heuristic used (Cohn, Reinertsen CD3, or SAFe WSJF).
 - `external-dependency-map.md` — gated items (external APIs, data availability windows, approval lead times, external-team hand-offs) mapped to the Bolts that consume them. Lightweight or empty when fully AI-contained.
