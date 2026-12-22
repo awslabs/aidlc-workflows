@@ -650,6 +650,7 @@ import {
   leadSignOffOn,
   ownSettingsLine,
   signOffAskName,
+  resultFiles,
   waitsForSignOffLine,
   switchSoloToTeams,
   belowRepoTop,
@@ -21293,7 +21294,7 @@ function planChangeOffer(change: PlanChange): StepOffer {
 }
 
 // The lead's sign-off of a team's result, when it is on, for the first Unit whose result waits for it and whose
-// question has not been answered: asked once, on the board as the result arrives and, past Unit stages the move kept,
+// question has not been answered: asked once for each result, on the board as it arrives and, past Unit stages the move kept,
 // at the step that records its merge (`mergedOnly`). Once is the engine's mark for the question and the person's
 // answer after it (engineAskAnswered). Asked, it is also the board's offer of it put in that chat, so the board
 // offers it in a later chat only. Not now leaves the Unit waiting, and its row says so. An unattended run has nobody
@@ -21310,7 +21311,7 @@ function leadSignOffAsk(
   for (const toSignOff of overview?.claims.values() ?? []) {
     const reading = signOffReading(toSignOff, signOffOn, results);
     if (reading === null || !reading.waits || (mergedOnly && !reading.merged)) continue;
-    const askName = signOffAskName(toSignOff.unit);
+    const askName = signOffAskName(toSignOff.unit, resultFiles(toSignOff.payload));
     const mark = engineAskMark(projectDir, askName);
     if (mark !== null && engineAskAnswered(projectDir, mark, "unit-signoff")) continue;
     noteEngineAskMark(projectDir, askName);

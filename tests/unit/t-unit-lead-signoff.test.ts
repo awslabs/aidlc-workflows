@@ -18,7 +18,7 @@ import { AIDLC_SRC, fixtureIntentId8, seededRecordDir, seededStateFile } from ".
 import { builtHere, oneRepoTeams } from "../harness/own-repo-teams.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import * as unitTool from "../../dist/claude/.claude/tools/aidlc-unit.ts";
-import { claimPayload, cleanupTeamBuild, cloneOf, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, stateOf, tempDir, UNIT, UTILITY } from "../harness/team-build.ts";
+import { claimPayload, cleanupTeamBuild, cloneOf, commitOnHost, ENV, git, hook, type makeHome, mergeOnHost, next, ORCH, personsChat, run, stateOf, takeIn, tempDir, UNIT, UTILITY } from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -340,6 +340,73 @@ describe("a Unit on the workspace's own repository", () => {
     says(home.dir, session, "carry on");
     const again = next(home.dir, lead);
     expect([again.ask_type, again.question], shown(again)).toEqual(["unit-signoff", SIGN_OFF]);
+  });
+
+  // A sign-off is of one result: a push that ends elsewhere is asked about again, whatever was said of the one before.
+  for (const between of ["push", "turned-down", "send-back", "review commit"] as const) {
+    test(`a changed result after sign-off waits for a new sign-off: ${between}`, () => {
+      const home = oneRepoTeams();
+      signOffOn(home);
+      const alice = refundsPushed(home);
+      const session = `t-unit-own-repo-signoff-result-${between.replace(" ", "-")}`;
+      const lead = personsChat(session);
+      says(home.dir, session, "/aidlc");
+      const ask = next(home.dir, lead);
+      expect([ask.ask_type, ask.question], shown(ask)).toEqual(["unit-signoff", SIGN_OFF_UNMERGED]);
+      const signed = signsOffLater(home.dir, session, "Sign it off");
+      expect(signed.status, signed.out).toBe(0);
+      if (between === "send-back") {
+        mergeOnHost(home.remote, "refunds", "merge");
+        expect(String(next(home.dir, lead).narration)).toContain("built by alice, done");
+      }
+      if (between === "turned-down" || between === "send-back") {
+        const words = `${between} refunds, the totals are wrong`;
+        says(home.dir, session, words);
+        const repo = between === "turned-down" ? ["--repo", "."] : [];
+        const r = run(UNIT, [between, "refunds", ...repo, "--person-words", words], home.dir, lead);
+        expect(r.status, r.out).toBe(0);
+      }
+      const fix = 'export const built = "refunds, again";\n';
+      if (between === "review commit") commitOnHost(home.remote, "refunds", { "src/refunds.ts": fix }, "review fix");
+      next(alice, { ...ENV, AIDLC_SESSION_OVERRIDE: `${session}-alice` });
+      if (between !== "review commit") {
+        writeFileSync(join(alice, "src", "refunds.ts"), fix);
+        expect(run(UNIT, ["push"], alice).status).toBe(0);
+      }
+      says(home.dir, session, "carry on");
+      const again = next(home.dir, lead);
+      expect([again.ask_type, again.question], shown(again)).toEqual(["unit-signoff", SIGN_OFF_UNMERGED]);
+      notNow(home.dir, session, again, "typed");
+      mergeOnHost(home.remote, "refunds", "merge");
+      says(home.dir, session, "carry on");
+      const board = next(home.dir, lead);
+      expect(String(board.narration), shown(board)).toContain(WAITS_ROW);
+      expect(String(board.narration)).toContain("reporting: waiting for refunds");
+      if (between === "push") {
+        const dep = cloneOf(home.remote, "bea");
+        const take = takeIn("analytics", ["reporting", "--plan", fixtureIntentId8(home.dir), "--from", home.remote], dep);
+        expect(take.status).not.toBe(0);
+        expect(take.out).toContain("reporting waits on refunds");
+      }
+      const accepted = signsOffLater(home.dir, session, "The revised totals look good");
+      expect(accepted.status, accepted.out).toBe(0);
+      expect(String(next(home.dir, lead).narration)).toContain("reporting, open");
+    });
+  }
+
+  test("a push that changes nothing keeps the sign-off", () => {
+    const home = oneRepoTeams();
+    signOffOn(home);
+    const alice = refundsPushed(home);
+    const session = "t-unit-own-repo-signoff-same-heads";
+    const lead = personsChat(session);
+    expect(signsOffLater(home.dir, session, "sign off refunds").status).toBe(0);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(home.remote, "refunds", "merge");
+    says(home.dir, session, "/aidlc");
+    const step = next(home.dir, lead);
+    expect(step.ask_type, shown(step)).not.toBe("unit-signoff");
+    expect(run(UTILITY, ["status"], home.dir, lead).out).toContain("- refunds, payments space: built by alice, done");
   });
 
   // Two results waiting: each asked once, in turn.

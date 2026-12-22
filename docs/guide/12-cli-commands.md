@@ -1173,8 +1173,16 @@ command yourself. The agent cannot switch it off on its own, and a run with nobo
 because off means results stop waiting for you. Turning it on is always allowed. While it is on, a taken Unit counts as done only once the
 lead signed its result off and every repo it changed merged. A Unit with no result at
 the lead's project that you count merged in your own words is done on that word: there
-is nothing to sign off. The lead's project asks
-once as a result arrives, and past the Unit stages a move kept, at the step that
+is nothing to sign off.
+
+Your sign-off covers the files the pushed result changed, in each repository. If
+a later push changes them, the lead is asked again, as also after a turn-down or
+send-back. Pushing the same changes again keeps the sign-off. An older sign-off
+that didn't record them needs confirmation for a pending result. A Unit already
+marked done stays done.
+
+The lead's project asks
+once as each result arrives, and past the Unit stages a move kept, at the step that
 records its merge while a stage is left (after the last one, the work's end says
 it waits); the answer counts, so after a "Not now" the question is not
 put again and the board offers the choice once in each later chat; the

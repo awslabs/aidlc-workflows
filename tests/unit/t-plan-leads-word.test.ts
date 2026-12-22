@@ -20,7 +20,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileS
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { checkTeamResults, planNotFollowedLine, planShareAgainOffer, sendLeadsApprovedChanges, skeletonCodeInMain, viewWithWord, type UnitClaimView, type UnitWord } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { checkTeamResults, planNotFollowedLine, planShareAgainOffer, sendLeadsApprovedChanges, skeletonCodeInMain, resultFiles, viewWithWord, type UnitClaimView, type UnitWord } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { AIDLC_SRC, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
 import {
   cleanupTeamBuild,
@@ -1068,7 +1068,7 @@ describe("which take and push a word is for", () => {
     payload: {
       version: 1, status: "claimed", owner: "payments", space: "default", intent_uuid: "u", intent_id8: "i", unit: "refunds",
       generation, nonce: "n", base_oid: "", integration_ref: "", claim_ref: "r", predecessor_oid: null, gate_rhythm: "per-stage",
-      result: { by: "alice", outputs: [], repos: Object.entries(heads).map(([repo, head]) => ({ repo, branch: "refunds", base: "b", heads: [head], paths: {} })) },
+      result: { by: "alice", outputs: [], repos: Object.entries(heads).map(([repo, head]) => ({ repo, branch: "refunds", base: "b", heads: [head], paths: { [`src/${repo}.ts`]: head } })) },
     },
   });
   const word: UnitWord = {
@@ -1078,16 +1078,31 @@ describe("which take and push a word is for", () => {
     signoff: { words: "ok", at: "t" },
   };
 
-  test("a word holds for its take and push; a new push clears the turn-down and the verdicts, never the sign-off", () => {
-    expect(viewWithWord(view(1, { billing: "h1" }), word).payload).toMatchObject({ turned_down: { words: "no" }, signoff: { words: "ok" } });
-    const pushedAgain = viewWithWord(view(1, { billing: "h2" }), word).payload;
+  test("a word holds for its take and push; a new push clears the turn-down, the verdicts and the sign-off", () => {
+    const files = resultFiles(view(1, { billing: "h1" }).payload);
+    const signed: UnitWord = { ...word, signoff: { words: "ok", at: "t", files } };
+    expect(viewWithWord(view(1, { billing: "h1" }), signed).payload).toMatchObject({ turned_down: { words: "no" }, signoff: { words: "ok" } });
+    const pushedAgain = viewWithWord(view(1, { billing: "h2" }), signed).payload;
     expect(pushedAgain.turned_down).toBeUndefined();
     expect(pushedAgain.verdicts).toBeUndefined();
-    expect(pushedAgain.signoff).toEqual({ words: "ok", at: "t" });
+    expect(pushedAgain.signoff).toBeUndefined();
+  });
+
+  test("a sign-off holds for the same changes in the same repos; one that names none holds only for a Unit already done", () => {
+    const both = view(1, { billing: "h1", web: "w1" });
+    const signed: UnitWord = { generation: 1, signoff: { words: "ok", at: "t", files: resultFiles(both.payload) } };
+    expect(viewWithWord(view(1, { web: "w1", billing: "h1" }), signed).payload.signoff).toBeDefined();
+    // A push that only moves the head.
+    both.payload.result!.repos[0].heads.push("notes");
+    expect(viewWithWord(both, signed).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), signed).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(1, { billing: "h1", web: "w1", api: "a1" }), signed).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), word).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), { ...word, done: true }).payload.signoff).toBeDefined();
   });
 
   test("a new take starts clean, a send-back from Build and Test hides the result, and an open-again reads as given back", () => {
-    expect(viewWithWord(view(2, { billing: "h1" }), word).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(2, { billing: "h1" }), { ...word, done: true }).payload.signoff).toBeUndefined();
     const sent = viewWithWord(view(1, { billing: "h1" }), { generation: 1, done: true, turned_down: { repo: "", heads: { billing: "h1" }, words: "fails", at: "t", from: "build-and-test" } });
     expect(sent.payload.result).toBeUndefined();
     expect(sent.payload.done).toBeUndefined();
