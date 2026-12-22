@@ -147,7 +147,7 @@ import {
   recordedQuestion,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
+import { APPROVAL_GATE_CHOICES, exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
 import { type PlanApprovalSetting, planApprovalMemoryLockRefusal, resolvePlanApprovalSetting } from "./aidlc-guard-switch.ts";
 import type {
@@ -1140,12 +1140,12 @@ export function writeNoGitLineSaid(projectDir: string): void {
   }
 }
 
-// The box asks the approval of a stage: it offers the gate's own "Approve" (the
-// stage protocol keeps that label in English), while exactly one stage awaits
-// approval and no plan change is in flight (the composer's own Approve, Edit
-// the plan, Reject question, composeGateOpen).
+// The box asks the approval of a stage: it offers the gate's own "Approve" and
+// "Request Changes" (the stage protocol keeps both labels in English; the
+// composer's plan question offers Approve, Edit the plan, Reject), while exactly
+// one stage awaits approval and no plan change is in flight (composeGateOpen).
 function asksOpenGate(projectDir: string, box: BoxQuestion, state: string): boolean {
-  return box.picker.options?.includes("Approve") === true &&
+  return APPROVAL_GATE_CHOICES.every((label) => box.picker.options?.includes(label)) &&
     parseCheckboxes(state).filter((line) => line.state === "awaiting-approval").length === 1 &&
     !composeGateOpen(projectDir);
 }
@@ -2163,15 +2163,16 @@ function planQuestionDue(projectDir: string): boolean {
 /**
  * The engine's Plan Approval question while it is the open step: whether every
  * plan it asks about has an answer, the choice on record when every plan has
- * the same one, whether the person is editing the files, and its question id
- * (null on a record from before ids). It reads none of the person's words: the
- * conductor reads their reply and records the choice. Null when it is not the
- * open step.
+ * the same one, whether the person is editing the files, its question id
+ * (null on a record from before ids), and the choices it offers, in the order
+ * shown. It reads none of the person's words: the conductor reads their reply
+ * and records the choice. Null when it is not the open step.
  */
 export function openPlanApprovalQuestion(
   projectDir: string,
 ): {
   answered: boolean; editing: boolean; recorded: PlanApprovalAnswerChoice | null; questionId: string | null;
+  choices: readonly string[];
 } | null {
   try {
     const open = currentPlanApprovalAsk(projectDir, "all");
@@ -2185,6 +2186,7 @@ export function openPlanApprovalQuestion(
       editing: record.mode === "editing",
       recorded: record.mode === "editing" ? "edit" : answered && only !== null && only !== "repair" ? only : null,
       questionId: record.questionId ?? null,
+      choices: record.choices,
     };
   } catch {
     return null;

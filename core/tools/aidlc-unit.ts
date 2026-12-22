@@ -18572,6 +18572,12 @@ export function waitingChangeOntoNewerNote(pd: string, view: UnitClaimView, inpu
     `${name} as it is here now and keeps every change approved since.`;
 }
 
+// Bind the answer to this take and the proposed edit, not to a second-resolution timestamp or an unrelated push.
+export function proposalRevision(pd: string, claim: UnitClaimView, proposal: Proposal): string {
+  const text = recordText(pd, claim.oid, `proposals/${proposal.input}`);
+  return textFingerprint(JSON.stringify([claim.unit, claim.generation, proposal.input, proposal.by, proposal.words, proposal.taken, text]));
+}
+
 // The text a team proposes for an input, written beside the home's record
 // (never committed) so its owner can read it before deciding: the path, or
 // null when the claim does not carry it.
@@ -18587,7 +18593,8 @@ export function writeProposedText(projectDir: string, claim: UnitClaimView, inpu
 // Where that text is when it is already written here, for a line that names it and writes nothing; else null.
 export function proposedTextHere(projectDir: string, claim: UnitClaimView, input: string): string | null {
   const path = proposedTextFile(projectDir, claim, input);
-  return path !== null && existsSync(path) ? relative(projectDir, path).split(sep).join("/") : null;
+  if (path === null || !existsSync(path) || readFileSync(path, "utf-8") !== recordText(projectDir, claim.oid, `proposals/${input}`)) return null;
+  return relative(projectDir, path).split(sep).join("/");
 }
 
 function proposedTextFile(projectDir: string, claim: UnitClaimView, input: string): string | null {
@@ -18867,7 +18874,10 @@ function approvedInputPathsHere(pd: string): string[] {
 // current, and every team building with it gets it on the plan, in one write
 // made before anything here changes.
 function amendInput(args: string[], projectDir?: string): void {
-  const { positional, flags } = parseArgs(args);
+  const { positional, flags, bareFlags, blankFlags } = parseArgs(args);
+  if (bareFlags.has("proposal") || blankFlags.has("proposal") || (flags.proposal !== undefined && !positional[0])) {
+    fail(`usage: ${unitUsage("amend")}`);
+  }
   const unit = positional[0];
   const answer = flags.answer;
   if (!unit && answer === undefined && flags.input) {
@@ -18886,6 +18896,9 @@ function amendInput(args: string[], projectDir?: string): void {
   const waiting = (live?.payload.proposals ?? []).filter((entry) => entry.answer === undefined);
   const named = inputsNamed(waiting.map((entry) => entry.input), flags.input);
   const proposal = named.length === 1 ? waiting.find((entry) => entry.input === named[0]) : undefined;
+  if (flags.proposal !== undefined && (live?.status !== "claimed" || !proposal || flags.proposal !== proposalRevision(pd, live, proposal))) {
+    fail(`The proposal for ${unit} changed or is no longer waiting. Nothing was decided. Open the current proposal and ask the lead before answering it.`);
+  }
   if (!live || proposal === undefined) {
     // Only a taken Unit's: one given back keeps its proposals, which nobody is asked about.
     const these = live?.status === "claimed" ? waiting : [];
@@ -18926,7 +18939,7 @@ function amendInput(args: string[], projectDir?: string): void {
           `and the current one (${relative(pd, path).split(sep).join("/")}); ${builderOf(live)} can send the change again on the current one. ` +
           `When the lead puts the two together (or asks you to), write that text to a file and approve it as written with ` +
           `\`${aidlcInvocation()} unit amend ${shellArg(unit)} --input ${shellArg(proposal.input)} --answer approve --file <that file> ` +
-          `${unitWordsArg("amend", unit)}\`.`,
+          `--proposal ${proposalRevision(pd, live, proposal)} ${unitWordsArg("amend", unit)}\`.`,
       );
     }
     const before = existsSync(path) ? readFileSync(path, "utf-8") : null;

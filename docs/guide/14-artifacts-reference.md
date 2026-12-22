@@ -329,6 +329,7 @@ settings, and machine-local derived state are ignored.
 | | `aidlc/.aidlc-engine/request-text/` (a request the agent wrote to a file for the engine to read; removed once the command goes ahead, left there when it did not) |
 | | `aidlc/.aidlc-engine/approved-check-commands` (a fingerprint of each check command you said yes to in this copy of the project; your yes counts for this copy only) |
 | | `aidlc/.aidlc-engine/source-files/` (AI-DLC's notes on the files in your project it has already read, so it does not spend time reading again a file that has not changed; safe to delete: AI-DLC reads every file again the next time it needs to and writes the folder again; a program that is running, such as a database or a search index, can change one of its files without changing the size or the date and time shown for that file, and AI-DLC may miss the change until they do change; to have AI-DLC leave such a file or folder out altogether, add it to the `exclude` list in `.aidlc-source-paths.json` at the top of the repo it is in, or of your project folder when the project is one repo) |
+| | `aidlc/.aidlc-engine/setup-writes.json` (what `aidlc config`, or on a copy install the session start, wrote to `.gitignore`, `.gitattributes` and AGENTS.md, so the build's approval does not count AI-DLC's own refresh as the build's change) |
 | | `.aidlc/worktree-meta.json`, `.aidlc/base-source-listing.tsv` (the metadata inside a side-by-side Unit's checkout; machine-local, and never carried by a Unit's landing) |
 
 ---

@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabulary.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
@@ -1388,7 +1387,8 @@ async function runComposer(
     const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
     Object.assign(process.env, env, { AIDLC_COMPILED_EXECUTABLE: executable });
     try {
-      const module = await import(`${pathToFileURL(composePath).href}?aidlc=${Date.now()}-${plugin.key}`) as {
+      // A plain path, not a file address: Bun drops the query of a file address, so a second compose would get the first one's module.
+      const module = await import(`${composePath}?aidlc=${Date.now()}-${plugin.key}`) as {
         compose?: () => void | Promise<void>;
       };
       if (typeof module.compose !== "function") {
@@ -2957,6 +2957,15 @@ function compositionIsCurrent(
   if ((selection === null || selection.has(plugin.key)) && rulesNeedMerge(projectDir, plugin)) return false;
   const ownership = evidence.ownership.get(plugin.key);
   if (!ownership) return false;
+  // A sync that placed nothing (AI-DLC 2.12.0 could) left the right stamp over
+  // an empty record. Rules and contributions are never on it, so the record of
+  // a plugin with nothing else is rightly empty: only files that the plugin
+  // ships and the project has none of show the miss.
+  if (
+    ownership.files.length === 0 &&
+    COMPOSE_DIRS.some((dir) => dir !== "contributions" && dir !== "memory" && regularFiles(join(plugin.root, dir)).length > 0) &&
+    pluginPrimitiveTargets(plugin, projectDir, harnessDir).length === 0
+  ) return false;
   // A project composed before a plugin's commands were recorded records them.
   if (!sameCommands(stamp.commands, ownedCommands(plugin, new Set(ownership.files.map((file) => file.path)), harnessDir))) {
     return false;
