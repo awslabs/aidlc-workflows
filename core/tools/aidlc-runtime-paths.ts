@@ -317,6 +317,9 @@ export interface HarnessLocation {
   distribution?: string;
   mutable?: boolean;
   projectDir?: string;
+  /** On a native install, read the project's own copy of this data, as the engine's commands do. Only for the hook that
+   *  runs the project's checks: a guard keeps to the install's copy, so editing the project's does not change its answer. */
+  projectData?: boolean;
 }
 
 export interface ProjectHarness {
@@ -1656,7 +1659,7 @@ export function resolveHarnessRoot(location: HarnessLocation = {}): string {
   const moduleRoot = moduleHarnessRoot(harnessDir);
   const packagedRoot = join(packagedDistributionRoot(harnessDir, distribution), harnessDir);
 
-  if (moduleRoot) return moduleRoot;
+  if (moduleRoot && !(location.projectData && isCompiledExecutable() && isAidlcHarnessRoot(projectRoot))) return moduleRoot;
   if (isAidlcHarnessRoot(projectRoot)) return projectRoot;
   if (existsSync(packagedRoot)) return packagedRoot;
   return packagedRoot;

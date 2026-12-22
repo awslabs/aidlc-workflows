@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import {
   announcePrune,
@@ -1338,6 +1338,41 @@ if (${once === undefined ? "true" : `!(await Bun.file(${JSON.stringify(once)}).e
     ]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The installed aidlc program composes inside the sync's own process, so both
+  // tries share one module cache. Compose starts engine commands of its own,
+  // which only a real engine answers: one is built here.
+  test("on a native install, a sync that starts once more leaves the plugin composed and keeps the rule written meanwhile", async () => {
+    const release = join(REPO_ROOT, "dist-release", "claude");
+    const machine = temp("aidlc-plugin-engine-");
+    const engine = join(machine, process.platform === "win32" ? "aidlc.exe" : "aidlc");
+    const built = spawnSync(process.execPath, [
+      "build", "--compile", join(release, ".claude", "tools", "aidlc.ts"), "--outfile", engine,
+    ], { cwd: machine, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(built.status, `${built.stdout}${built.stderr}`).toBe(0);
+
+    const project = temp("aidlc-plugin-project-");
+    cpSync(release, project, { recursive: true });
+    const plugin = temp("aidlc-plugin-rule-edit-native-");
+    cpSync(TEST_PRO, plugin, { recursive: true });
+    withClaudeFixture(plugin);
+    Object.assign(process.env, {
+      AIDLC_COMPILED_EXECUTABLE: engine,
+      AIDLC_INSTALL_ROOT: join(machine, "share"),
+      AIDLC_BIN_DIR: join(machine, "bin"),
+    });
+    const team = join(project, "aidlc", "spaces", "default", "memory", "team.md");
+    otherSessionDuringCompose(plugin, team, join(temp("aidlc-other-session-"), "written"));
+
+    const synced = await pluginOutput(["sync", "--project-dir", project]);
+    const stage = join(project, ".claude", "aidlc-common", "stages", "construction", "test-pro-integration.md");
+    expect(existsSync(stage), synced.printed).toBe(true);
+    expect(synced.printed).toContain("plugin sync complete: 1 plugin(s)");
+    expect(synced.code).toBe(0);
+    const rules = readFileSync(team, "utf-8");
+    expect(rules).toContain(OTHER_SESSION_RULE);
+    expect(rules).toContain(TEST_PRO_RULES);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a sync that meets a changed file again changes nothing, names the file and the command, and the next sync goes through", async () => {
     const project = installedProject();
     const plugin = temp("aidlc-plugin-rule-edits-");
@@ -1840,6 +1875,82 @@ if (${once === undefined ? "true" : `!(await Bun.file(${JSON.stringify(once)}).e
       expect.objectContaining({ key: "test-pro", state: "current" }),
     ]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // test-pro with only the named parts of it, and a compose hook that leaves
+  // `composed` behind each time it runs.
+  function testProWithOnly(parts: readonly string[], composed: string): string {
+    const root = temp("aidlc-plugin-parts-");
+    const every = ["agents", "contributions", "knowledge", "memory", "scopes", "sensors", "stages", "tools"];
+    for (const part of [...readdirSync(TEST_PRO).filter((entry) => !every.includes(entry)), ...parts]) {
+      mkdirSync(dirname(join(root, part)), { recursive: true });
+      cpSync(join(TEST_PRO, part), join(root, part), { recursive: true });
+    }
+    appendFileSync(join(root, "hooks", "compose.ts"), `\nawait Bun.write(${JSON.stringify(composed)}, "");\n`);
+    return root;
+  }
+
+  const OWN_FILES = ["agents", "knowledge", "scopes", "sensors", "stages", "tools"];
+  const pluginRecord = (project: string, name: string): string =>
+    join(project, ".claude", "tools", "data", `plugin-${name}-test-pro.json`);
+  const recordedFiles = (project: string): string[] =>
+    (JSON.parse(readFileSync(pluginRecord(project, "owned"), "utf-8")) as { files: Array<{ path: string }> })
+      .files.map((file) => file.path);
+  const emptyRecord = (project: string): void =>
+    writeFileSync(pluginRecord(project, "owned"), `${JSON.stringify({ schemaVersion: 1, name: "test-pro", files: [] })}\n`);
+
+  // The stamp names the installed version in all three, so only the files tell.
+  // The plugin has no contributions or rules, whose own checks would see it.
+  for (const [state, leave] of [
+    ["a first sync that placed none of its files", (synced: string): string => {
+      const project = installedProject();
+      cpSync(pluginRecord(synced, "compose"), pluginRecord(project, "compose"));
+      emptyRecord(project);
+      return project;
+    }],
+    ["an update that took its files out and placed none", (synced: string): string => {
+      for (const path of recordedFiles(synced)) rmSync(join(synced, path));
+      emptyRecord(synced);
+      return synced;
+    }],
+    ["its files gone and still on record", (synced: string): string => {
+      for (const path of recordedFiles(synced)) rmSync(join(synced, path));
+      return synced;
+    }],
+  ] as const) {
+    test(`sync puts a plugin's files back after ${state}`, async () => {
+      const composed = join(temp("aidlc-plugin-composed-"), "composed");
+      withClaudeFixture(testProWithOnly(OWN_FILES, composed));
+      const synced = installedProject();
+      await syncPlugins(synced, [], ".claude");
+      const files = recordedFiles(synced);
+      expect(files).toContain(".claude/sensors/aidlc-coverage-threshold.md");
+      const project = leave(synced);
+      expect(files.filter((path) => existsSync(join(project, path)))).toEqual([]);
+
+      await syncPlugins(project, [], ".claude");
+      expect(files.filter((path) => !existsSync(join(project, path)))).toEqual([]);
+      expect(recordedFiles(project)).toEqual(files);
+      rmSync(composed);
+      await syncPlugins(project, [], ".claude");
+      expect(existsSync(composed)).toBe(false);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
+
+  for (const [kind, part] of [
+    ["rules", "memory"],
+    ["contributions", "contributions/construction/nfr-requirements.md"],
+  ] as const) {
+    test(`a plugin of ${kind} alone has no files on record and composes once`, async () => {
+      const composed = join(temp("aidlc-plugin-composed-"), "composed");
+      withClaudeFixture(testProWithOnly([part], composed));
+      const project = installedProject();
+      expect((await syncPlugins(project, [], ".claude")).synced).toEqual(["test-pro"]);
+      expect(recordedFiles(project)).toEqual([]);
+      rmSync(composed);
+      expect((await syncPlugins(project, [], ".claude")).operations).toBe(0);
+      expect(existsSync(composed)).toBe(false);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
 
   test("sync refuses to replace a locally modified owned primitive", async () => {
     const project = installedProject();

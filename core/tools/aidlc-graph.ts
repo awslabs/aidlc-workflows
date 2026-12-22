@@ -1446,6 +1446,14 @@ export function loadGraph(): GraphStage[] {
   return _graph;
 }
 
+/** The project's own compiled graph, for the hook that runs its checks: the install's knows none that a plugin, the
+ *  team or a kept learning added. loadGraph() where the two are the same file or a test names one. */
+export function loadProjectGraph(projectDir: string): GraphStage[] {
+  const own = join(resolveHarnessPath(["tools", "data"], { projectDir, projectData: true }), "stage-graph.json");
+  if (process.env.AIDLC_STAGE_GRAPH || own === stageGraphPath()) return loadGraph();
+  return (JSON.parse(readFileSync(own, "utf-8")) as GraphStage[]).filter((stage) => stage.enabled !== false);
+}
+
 // A stage a plugin added after the work started has no row in the state file's
 // Stage Progress, so a transition onto it would write nothing and the stage
 // would never read as started or done. Its first transition writes the row

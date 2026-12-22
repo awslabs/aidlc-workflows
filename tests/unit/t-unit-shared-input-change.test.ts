@@ -519,6 +519,39 @@ describe("a change to a shared input", () => {
     expect(planText(t.home)).toBe(BOTH.trim());
   });
 
+  test("the question and deferred offer cannot decide a replacement proposal", () => {
+    const { home, alice, record } = proposed();
+    const ask = next(home.dir);
+    expect(ask.ask_type).toBe("unit-amend");
+    const revision = (command: unknown) => /--proposal (\S+)/.exec(String(command))?.[1];
+    const shown = revision(ask.amend_command);
+    appendAuditEntry("HUMAN_TURN", { "Person Reply": "not now" }, home.dir);
+    const board = next(home.dir);
+    const choices = (board.offers as Array<{ choices: Array<{ label: string; command?: string }> }>).flatMap((offer) => offer.choices);
+    const reject = revision(choices.find((choice) => choice.label === "Turn it down")?.command);
+    const before = planText(home);
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    const replacement = "# Requirements\n\nFR1 refunds only in one currency.\n";
+    writeFileSync(copy, replacement);
+    expect(run(UNIT, ["propose", "--input", REQUIREMENTS, "--person-words", "refunds need partial amounts"], alice).status).toBe(0);
+    const answer = (pick: string, token?: string) => run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", pick,
+      ...(token ? ["--proposal", token] : []), "--person-words", pick], home.dir);
+    const stale = answer("approve", shown);
+    expect(stale.status, stale.out).not.toBe(0);
+    expect(stale.out).toContain("Nothing was decided");
+    expect(shown).toBeString();
+    expect(reject).toBe(shown);
+    expect(answer("reject", reject).out).toContain("Nothing was decided");
+    expect(planText(home)).toBe(before);
+    expect(planWordAt(home, "refunds")?.answers).toBeUndefined();
+    fetchRecords(home.dir);
+    const current = revision(next(home.dir).amend_command);
+    expect(current).toBeString();
+    expect(current).not.toBe(shown);
+    expect(answer("approve", current).status).toBe(0);
+    expect(planText(home)).toBe(replacement.trim());
+  });
+
   test("the owner is asked once at the home, and their approval reaches every team building with it", () => {
     const { home, alice } = proposed();
     const bob = cloneOf(home.remote, "bob");

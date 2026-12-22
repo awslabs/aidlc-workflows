@@ -1088,10 +1088,16 @@ actual unit artifacts.
    stage-protocol.md section 3 question flow. MANDATORY ambiguity analysis:
    scan for vague language, contradictions, missing details. Create follow-up
    questions if ANY ambiguity found. Resolve all ambiguities before proceeding.
+   The consolidated summary waits for Step 4.
 
-4. **Get Plan Approval** -- Present the decomposition plan to the user via
-   AskUserQuestion: summarize the approach (unit boundary strategy, estimated
-   unit count, dependency structure). Options: Approve Plan / Revise Plan.
+4. **Get Plan Approval** -- Ask the plan approval as the last ordinary
+   question, the next `## Q<n>` in `units-generation-questions.md`, before the
+   Consolidated Summary Confirmation: summarize the approach (unit boundary
+   strategy, estimated unit count, dependency structure, kind per unit).
+   Options: Approve Plan / Revise Plan. With summary confirmation on, the
+   summary comes after the approval and covers it, so the person confirms once
+   and the stage's review accepts the questions file. A resumed stage asks a
+   missing plan approval before the summary too.
 
 **PART 2: Generation**
 

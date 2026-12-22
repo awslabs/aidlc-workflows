@@ -1360,15 +1360,22 @@ interface ClaimAuditRules {
 // rules, as in a Bolt worktree: never a `takes` that drops a row, which
 // startLocalRecordUnlocked would rewrite the committed shard down to. Each push
 // and each commit of the record carry in the rows since (foldBuildOwnLog).
+// The claimed checkout bringing its records into step (applyClaimRules,
+// startClaimLocalRecord) reads its claim's rules in a Bolt worktree too: a
+// claim typed in a session there finds the session's first rows in the shard
+// it now tracks, and only the claim's rules take them out.
 function claimOfLocalRecord(
   projectDir: string,
   shardPath: string,
+  applyClaimRules = false,
 ): { tracked: string; rules: ClaimAuditRules | null } | null {
   const tracked = trackedTwin(shardPath);
   if (tracked === null) return null;
-  if (insideBoltWorktree(projectDir)) return { tracked, rules: null };
+  const bolt = insideBoltWorktree(projectDir);
+  if (bolt && !applyClaimRules) return { tracked, rules: null };
   const stamp = readApplicableTeamUnitScopeStamp(projectDir);
   if (!stamp) {
+    if (bolt) return { tracked, rules: null };
     const build = unitBuildLog(dirname(dirname(dirname(shardPath))));
     if (build === null) return null;
     return { tracked, rules: build.kept ? null : COPY_EVERY_ROW };
@@ -1461,7 +1468,8 @@ function readShardText(projectDir: string, path: string): string | null {
 // tracked shard's rows it lacks. Then the tracked shard keeps its header and the
 // rows the claim's pin takes, so a claim taken again (the next generation)
 // leaves the last one's receipts behind; never rewritten when the claim's base
-// commit holds it, or in a Bolt worktree, and its bytes kept when nothing drops.
+// commit holds it, or in a Bolt worktree but at a claim made there, and its
+// bytes kept when nothing drops.
 // The caller holds the audit lock.
 function startLocalRecordUnlocked(
   projectDir: string,
@@ -1493,15 +1501,17 @@ function startLocalRecordUnlocked(
 }
 
 // The claim brings its checkout's local record and tracked shard into step
-// (finalizeClaimCheckout), so the rows written before it, and a last
-// generation's receipts, leave the tracked shard at once. Best-effort: the
-// first write starts a local record that is not there yet.
+// (finalizeClaimCheckout, and again at publish, audit fork and audit merge), so
+// the rows written before it, and a last generation's receipts, leave the
+// tracked shard at once, in a Bolt worktree as anywhere else (a session's start
+// and the human turn that asked for the claim, written there before it).
+// Best-effort: the first write starts a local record that is not there yet.
 export function startClaimLocalRecord(projectDir: string): void {
   try {
     if (!acquireAuditLock(projectDir)) return;
     try {
       const localPath = auditFilePath(projectDir);
-      const claim = claimOfLocalRecord(projectDir, localPath);
+      const claim = claimOfLocalRecord(projectDir, localPath, true);
       if (claim) startLocalRecordUnlocked(projectDir, localPath, claim);
     } finally {
       releaseAuditLock(projectDir);
