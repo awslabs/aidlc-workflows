@@ -151,7 +151,7 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
      cp your-project/.codex/before-aidlc/config.toml your-project/.codex/config.toml
    fi
    cp -R "$RUNTIME_ROOT/codex/.agents/." your-project/.agents/
-   # The copy replaces the rules of your organization in aidlc/spaces/default/memory/org.md: save that file first, or take it back from git after.
+   # The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
    cp -r "$RUNTIME_ROOT/codex/aidlc/"   your-project/aidlc/      # the workspace shell (spaces/default/memory) — a sibling of .codex/, not inside it
    ```
 
