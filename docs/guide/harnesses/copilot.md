@@ -110,6 +110,7 @@ recorded. Any other copied project follows
    ```bash
    mkdir -p your-project/.aidlc your-project/aidlc your-project/.github
    cp -R "$RUNTIME_ROOT/copilot/.aidlc/."  your-project/.aidlc/
+   # The copy replaces the rules of your organization in aidlc/spaces/default/memory/org.md: save that file first, or take it back from git after.
    cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/    # the workspace shell — a sibling of .aidlc/, not inside it
    cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/  # MERGE — everything is aidlc-prefixed, nothing of yours is overwritten
    ```

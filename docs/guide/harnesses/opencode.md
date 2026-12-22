@@ -111,6 +111,7 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
    ```bash
    cp -R "$RUNTIME_ROOT/opencode/.aidlc/."    your-project/.aidlc/
    cp -R "$RUNTIME_ROOT/opencode/.opencode/." your-project/.opencode/
+   # The copy replaces the rules of your organization in aidlc/spaces/default/memory/org.md: save that file first, or take it back from git after.
    cp -r "$RUNTIME_ROOT/opencode/aidlc/"     your-project/aidlc/      # the workspace shell — a sibling of .aidlc/, not inside it
    ```
 
