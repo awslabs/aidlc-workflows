@@ -156,6 +156,7 @@ import {
   exactOptionPick,
   formatReceivedReply,
   isNonAnswer,
+  offeredChoiceLabel,
   offeredProtectedChoices,
   optionsList,
   pickerOffersChoices,
@@ -167,6 +168,8 @@ import {
 export {
   formatReceivedReply,
   isNonAnswer,
+  offeredChoice,
+  offeredChoiceLabel,
   optionsList,
   stripRecommendedDecorator,
 } from "./aidlc-reply-reader.ts";
@@ -39378,26 +39381,6 @@ export function isAssumptionConfirmationDecision(block: string): boolean {
   const offered = optionsList(auditBlockField(block, "Options"))
     .map((option) => offeredChoiceLabel(option, ASSUMPTION_CONFIRMATION_CHOICES)?.choice);
   return ASSUMPTION_CONFIRMATION_CHOICES.every((choice) => offered.includes(choice));
-}
-// The offered choice the conductor's --details names: the label itself, in any
-// case, after an optional option prefix ("1." or "B)") and without the
-// "(Recommended)" decorator, optionally followed by what the person asked
-// (`rest`). This checks the conductor's input names an offered choice; it never
-// reads the person's meaning, which is the conductor's to read.
-export function offeredChoiceLabel(details: string, choices: readonly string[]): { choice: string; rest: string } | null {
-  const text = stripRecommendedDecorator(details.trim())
-    .replace(/^(?:(?:[A-Za-z]|\d+)[.)])\s*/, "")
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .trim();
-  for (const choice of choices) {
-    const head = text.slice(0, choice.length);
-    if (head.toLowerCase() !== choice.toLowerCase()) continue;
-    const tail = text.slice(choice.length);
-    if (tail === "" || /^[\s:;,.!-]/.test(tail)) {
-      return { choice, rest: tail.replace(/^[\s:;,.!-]+/, "").trim() };
-    }
-  }
-  return null;
 }
 /**
  * For a typed reply, true when the agent's recorded answer picks Add a note:
