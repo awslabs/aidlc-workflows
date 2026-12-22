@@ -5567,6 +5567,7 @@ function preserveClaudeProviderFields(
   const recordedHookTargets = Object.keys(priorEntries ?? {})
     .filter((key) => key.startsWith(AIDLC_HOOK_ENTRY_PREFIX))
     .map((key) => key.slice(AIDLC_HOOK_ENTRY_PREFIX.length));
+  const recordPredatesHookEntries = prior !== null && priorEntries?.hooksAidlc === undefined;
   const registeredLegacyTargets = new Set<string>();
   for (const groups of Object.values(isRecord(current.hooks) ? current.hooks : {})) {
     if (!Array.isArray(groups)) continue;
@@ -5574,7 +5575,9 @@ function preserveClaudeProviderFields(
       if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
       for (const item of group.hooks) {
         if (!isRecord(item) || typeof item.command !== "string") continue;
-        const target = legacyAidlcHookTarget(item.command);
+        const target = recordPredatesHookEntries
+          ? aidlcHookTarget(item.command, projectDir)
+          : legacyAidlcHookTarget(item.command);
         if (target !== null) registeredLegacyTargets.add(target);
       }
     }
