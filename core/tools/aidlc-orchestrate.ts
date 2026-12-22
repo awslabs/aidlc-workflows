@@ -988,6 +988,7 @@ import {
   QUESTION_ID_FIELD,
   gateQuestion,
   newQuestionId,
+  nobodyWasAsked,
   noteQuestionsFile,
   QUESTION_TEXT_FIELD,
   questionShows,
@@ -1120,11 +1121,11 @@ function commonFolder(paths: readonly string[]): string {
 
 // What the stage produced, said with its approval question so the person sees
 // it even when no summary came before: the stage's files that are on disk, each
-// named by its path from the folder they share (a questions file with how many
-// questions it holds and how many are answered), and that folder. A stage that
-// writes once per repo (Reverse Engineering in a workspace of sibling repos)
-// names the repos whose files are all there, or how many from MANY_REPOS, in
-// one line whatever their number; a single-folder stage names the bare file.
+// named by its path from the folder they share (a questions file with what
+// questionsCount says of it), and that folder. A stage that writes once per
+// repo (Reverse Engineering in a workspace of sibling repos) names the repos
+// whose files are all there, or how many from MANY_REPOS, in one line whatever
+// their number; a single-folder stage names the bare file.
 // "" when the folder cannot be named (a stage that repeats per Unit, with no
 // Unit named), and with `namedOnly` when none of its files is there.
 function producedLine(
@@ -1152,7 +1153,7 @@ function producedLine(
     .filter((path) => existsSync(join(projectDir, path)))
     .map((path) => {
       const name = path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path;
-      return name.endsWith("-questions.md") ? `${name}${questionsCount(join(projectDir, path))}` : name;
+      return name.endsWith("-questions.md") ? `${name}${questionsCount(projectDir, node, join(projectDir, path))}` : name;
     });
   if (names.length === 0) return namedOnly ? "" : `${node.name} is ready for your review. Its output goes in ${folder}/.`;
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -1165,7 +1166,7 @@ function producedLine(
 // the box. Only a line that names what was made: right above Approve, "Its
 // output goes in" reads as asking leave to write there. Null when not exactly
 // one stage of `state` awaits approval, or when that line is "". Reads the
-// state it is handed, never the file: loadStateFileIfPresent can write.
+// state it is handed: loadStateFileIfPresent can write.
 export function openGateProducedLine(projectDir: string, state: string): string | null {
   const open = parseCheckboxes(state).filter((row) => row.state === "awaiting-approval");
   const node = open.length === 1 ? nodeForSlug(open[0].slug) : undefined;
@@ -1231,29 +1232,34 @@ function recordNoGitLineSaid(written: { kind?: unknown; change_notices?: unknown
   writeNoGitLineSaid(projectDir);
 }
 
-// " (3 questions, 2 answered)" for a questions file: its `[Answer]:` lines
-// outside the Consolidated Summary Confirmation, and how many hold an answer.
-// "" when the file cannot be read (a symlink, a FIFO, or more than the cap, as
-// the other record reads refuse) or holds no question.
+// " (3 questions, 1 still blank)" for a questions file: its `[Answer]:` lines
+// outside the Consolidated Summary Confirmation, and how many hold none. It
+// never says the questions were answered: a filled line does not tell who
+// filled it. That the agent did, with nobody asked, is said when the record
+// shows it (nobodyWasAsked). "" when the file cannot be read (a symlink, a
+// FIFO, or more than the cap, as the other record reads refuse) or holds no
+// question.
 const QUESTIONS_COUNT_MAX_BYTES = 1024 * 1024;
-function questionsCount(path: string): string {
+function questionsCount(projectDir: string, node: GraphStage, path: string): string {
   const text = readBoundedRegularFile(path, QUESTIONS_COUNT_MAX_BYTES);
   if (text === null) return "";
   let total = 0;
-  let answered = 0;
+  let blank = 0;
   for (const section of text.replace(/\r\n/g, "\n").split(/^(?=## )/m)) {
     if (/^## [^\n]*summary confirmation/i.test(section)) continue;
     for (const line of section.split("\n")) {
       const match = /^\[Answer\]:[ \t]*(.*)$/.exec(line);
       if (match === null) continue;
       total++;
-      if (/[^\s_]/.test(match[1])) answered++;
+      if (!/[^\s_]/.test(match[1])) blank++;
     }
   }
   if (total === 0) return "";
   const noun = total === 1 ? "question" : "questions";
-  const done = answered === total ? "all answered" : answered === 0 ? "none answered" : `${answered} answered`;
-  return ` (${total} ${noun}, ${done})`;
+  const said = blank > 0
+    ? `, ${blank} still blank`
+    : nobodyWasAsked(projectDir, node, path) ? ", which I answered without asking you" : "";
+  return ` (${total} ${noun}${said})`;
 }
 
 // The record as the file holds it, for a note asked on every step, a status or

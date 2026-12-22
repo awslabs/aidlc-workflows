@@ -1252,7 +1252,7 @@ export const ALLOWED_UNREACHED: Record<string, Allowed> = {
   // A plain reply entryLine hands on (STRUCTURE_RESULT), read before `next` reads it.
   [`${ORCH}#planNamedReply`]: { use: "decides", why: "the exact plan token alone (nextArgsNameOnlyAPlan) as the reply while one plan question waits and, beside work in hand, is the engine's own question on top of it (openEngineQuestion) and, with no work selected, names no work listed to pick (unselectedRecords): that question's own command for that plan" },
   // The `[Answer]:` line read inline from a questions file's text, the person's when they answer in the file.
-  [`${ORCH}#questionsCount`]: { use: "decides", why: "the presence shape: how many of a stage's [Answer]: lines hold an answer, for the review line" },
+  [`${ORCH}#questionsCount`]: { use: "decides", why: "the presence shape: how many of a stage's [Answer]: lines hold none, for the review line" },
   [`${ORCH}#answeredQuestionsFile`]: { use: "decides", why: "the presence shape: whether a stage's questions file holds its questions (an [Answer]: tag, filled or blank)" },
   "core/tools/aidlc-sensor-claim-sources.ts#parseSourceUniverse": { use: "decides", why: "the claim-sources sensor: duplicate [Answer]: entries and which questions are filled (presence and shape); its Assumption Confirmation read is S2a's R31" },
   "core/tools/aidlc-sensor-claim-sources.ts#answerIsFilled": { use: "decides", why: "the presence shape: an [Answer]: line holds more than blanks or underscores", from: ["core/tools/aidlc-sensor-claim-sources.ts#parseSourceUniverse"] },

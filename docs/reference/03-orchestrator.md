@@ -1847,10 +1847,16 @@ Unit's next step, and after its last one `landing Unit <unit>`: Build and Test
 runs once every Unit lands. The
 conductor never infers the next stage. The same reply's `narration` says what
 the stage produced and where ("<Stage> is ready for your review. It produced
-requirements.md and requirements-analysis-questions.md (5 questions, all
-answered), in <folder>/."), from the files on disk, so the person sees it even
+requirements.md and requirements-analysis-questions.md (5 questions), in
+<folder>/."), from the files on disk, so the person sees it even
 when no summary comes before the question; the gate shown again by a later
-`next` carries the same line. On Claude Code the approval box itself also shows
+`next` carries the same line. Beside a questions file it gives the number of
+questions, and how many are still blank ("8 questions, 2 still blank"). It never
+says they were answered, since a filled `[Answer]:` line does not tell who
+filled it. When the record shows that the agent answered them and nobody was
+asked (`nobodyWasAsked` in `core/tools/aidlc-questions.ts`), the line says so
+("2 questions, which I answered without asking you"), until the person's next
+message; when any part of that is not on record, it gives the number alone. On Claude Code the approval box itself also shows
 it under the agent's question (06-hooks-and-tools.md, "A stage gate's box shows
 what the stage produced"), so it does not rest on the agent saying it first. Words typed at an open gate that ask what the
 stage found are answered from those files first, then the approval question is

@@ -421,7 +421,7 @@ Structured bullet-point summary of what was produced:
   | Artifact | Contents |
   |----------|----------|
   | requirements.md | 6 FR groups (18 sub-requirements), 4 NFRs |
-  | requirements-analysis-questions.md | 5 questions, all answered |
+  | requirements-analysis-questions.md | 5 questions |
   ```
 - For the FIRST completion message of a session (typically Requirements Analysis or Workspace Detection), include these lines with the levels the run-stage carries as `depth` and `test_strategy`, leaving out a line whose level it does not carry:
   "**Project depth**: [depth]: how much detail I write into each document.
