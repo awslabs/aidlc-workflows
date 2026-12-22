@@ -1,0 +1,2 @@
+- Tests run each flag's code with the flag on, with it off, and with LaunchDarkly unreachable.
+- Tests of code that calls a model through AgentControl run on the config's fallback, with no call to LaunchDarkly or the model provider.

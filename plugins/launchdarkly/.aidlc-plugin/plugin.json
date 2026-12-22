@@ -1,0 +1,20 @@
+{
+  "name": "launchdarkly",
+  "version": "0.1.0",
+  "description": "LaunchDarkly in the AI-DLC workflow: plan which changes ship behind feature flags and release them with Release Autopilot release plans and guarded rollouts, and manage LLM prompts and models as AgentControl configs, through the LaunchDarkly MCP server.",
+  "author": { "name": "Gabriel Costa" },
+  "dependencies": ["core@>=2.12.0"],
+  "aidlc": {
+    "rulesLevel": "team",
+    "contributes": {
+      "stages": "stages/",
+      "overlays": "contributions/",
+      "agents": "agents/",
+      "scopes": "scopes/",
+      "knowledge": "knowledge/",
+      "sensors": "sensors/",
+      "tools": "tools/",
+      "memory": "memory/"
+    }
+  }
+}
