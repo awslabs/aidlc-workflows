@@ -3146,8 +3146,8 @@ replaces the session's prior challenge and response; a successful answer appends
 the audit event before consuming both. An append failure leaves the same response
 retryable; stale, mismatched, and successfully consumed responses are refused.
 A reply that approves (the agent reads the person's reply and passes
-`--details "Approve"`; a bare number or another word is refused as naming no
-choice) emits the tool-owned
+`--details "Approve"`, or the option's number as shown; another word is refused
+as naming no choice) emits the tool-owned
 `VERIFICATION_COMMAND_RECORDED` receipt; one that asks for changes records only
 `QUESTION_ANSWERED` and means propose another command without setting state. A reply
 that picks neither is refused with the one follow-up to ask.

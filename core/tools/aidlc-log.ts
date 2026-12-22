@@ -1135,7 +1135,9 @@ function stageWaitsAtItsGate(flags: Record<string, string>, verb: "decision" | "
 function refusePlainSummaryConfirmation(flags: Record<string, string>, verb: "decision" | "answer"): void {
   if (flags.checkpoint !== undefined) return;
   // An answer names a summary choice by its label, with what to change after it.
-  const summaryRead = verb === "answer" ? offeredChoice(flags.details ?? "", SUMMARY_CONFIRMATION_CHOICES) : null;
+  // A number does not: with no checkpoint named it may be the pick of another
+  // question, the stage's own gate included.
+  const summaryRead = verb === "answer" ? offeredChoiceLabel(flags.details ?? "", SUMMARY_CONFIRMATION_CHOICES) : null;
   const summaryReply = summaryRead?.choice ?? null;
   const pd = resolveActiveProjectDir(projectDir, flags.stage);
   const stage = loadStageGraphAll().find((entry) => entry.slug === flags.stage);
