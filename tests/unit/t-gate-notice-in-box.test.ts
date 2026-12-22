@@ -19,8 +19,8 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { STAGE } from "../harness/aidlc-answers-corpus.ts";
-import { DISPATCHER, env, exec, next, ORCHESTRATE, reviewedStage, say, SESSION } from "../harness/aidlc-input-corpus.ts";
-import { cleanupTestProject, createOrchestrationTestProject, seededRecordDir } from "../harness/fixtures.ts";
+import { DISPATCHER, env, exec, next, ORCHESTRATE, reviewedStage, say, SESSION, unaskedStage } from "../harness/aidlc-input-corpus.ts";
+import { cleanupTestProject, createOrchestrationTestProject, FIXTURES_DIR, seededRecordDir } from "../harness/fixtures.ts";
 import { addPendingPersonLines, auditBlockField, composeGateOpen, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -616,5 +616,28 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
     expect(beforeBox(proj, gateBox())?.question).toContain(LANDED);
     expect(stopped(proj)).toBe(shownAtStop());
     expect(waits(proj)).toBe(false);
+  });
+});
+
+// With Continue automatically the person asked the agent to go on by itself, so the line does not tell them it did.
+describe("t-gate-notice-in-box: nobody asked at a Construction gate", () => {
+  test("the line says so when each checkpoint is reviewed, and gives the number alone with Continue automatically", async () => {
+    for (const mode of ["gated", "autonomous"]) {
+      const proj = createOrchestrationTestProject();
+      projects.push(proj);
+      const state = readFileSync(join(FIXTURES_DIR, "state-construction.md"), "utf-8")
+        .replace("- **Revision Count**: 0", `- **Revision Count**: 0\n- **Construction Autonomy Mode**: ${mode}`)
+        .replace("- [-] functional-design", "- [x] functional-design")
+        .replace("- [ ] ci-pipeline", "- [?] ci-pipeline")
+        .replace("- **Current Stage**: functional-design", "- **Current Stage**: ci-pipeline");
+      expect(state).toContain("- [?] ci-pipeline");
+      await unaskedStage(proj, {
+        state, stage: "ci-pipeline", phase: "construction",
+        files: { "ci-pipeline-questions.md": "# Questions\n\n## Q1. Which runner?\n\nA. One\nX. Other\n\n[Answer]: A\n" },
+      });
+      expect(beforeBox(proj, gateBox(), SDK)?.question).toContain(
+        `ci-pipeline-questions.md (1 question${mode === "gated" ? ", which I answered without asking you" : ""}), in `,
+      );
+    }
   });
 });

@@ -588,7 +588,7 @@ path and two of the three findings are left out):
 
 ```text
 Intent Capture & Framing is ready for your review. It produced intent-statement.md,
-stakeholder-map.md and intent-capture-questions.md (8 questions, all answered), in
+stakeholder-map.md and intent-capture-questions.md (8 questions), in
 aidlc/spaces/default/intents/261013-inventory-rest-api/ideation/intent-capture/.
 
 Stage: Intent Capture & Framing

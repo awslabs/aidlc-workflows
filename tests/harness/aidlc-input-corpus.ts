@@ -256,6 +256,45 @@ export async function reviewedStage(proj: string, findings: readonly string[] = 
   if (ready.status !== 0) throw new Error(`review verdict failed: ${ready.stdout}${ready.stderr}`);
 }
 
+export interface UnaskedStage {
+  /** The stage's files, by name, as the agent wrote them. */
+  files: Record<string, string>;
+  /** The state file, the stage and its phase; Requirements Analysis of a bugfix unless given. */
+  state?: string;
+  stage?: string;
+  phase?: string;
+  /** Rows on record before the stage starts, after the approval of the stage before it. */
+  before?: ReadonlyArray<[string, Record<string, string>]>;
+  /** More fields of the row that starts the stage. */
+  start?: Record<string, string>;
+  /** Rows on record once the files are written. */
+  since?: ReadonlyArray<[string, Record<string, string>]>;
+  /** False leaves out the rows of the agent's own writes. */
+  writesOnRecord?: boolean;
+  /** The host whose human-turn hook takes the person's Approve; Claude Code unless given. */
+  harness?: Harness;
+}
+/** A stage the agent worked through with nobody asked: the person's last message approved the stage before it, in this
+ * chat, and the agent then wrote the stage's files. Returns the stage's folder. */
+export async function unaskedStage(proj: string, given: UnaskedStage): Promise<string> {
+  const stage = given.stage ?? STAGE;
+  writeFileSync(seededStateFile(proj), given.state ?? midInception(), "utf-8");
+  const approved = await say(proj, "Approve", given.harness ?? "claude");
+  if (approved.status !== 0) throw new Error(`the person's Approve failed: ${approved.stdout}${approved.stderr}`);
+  appendAuditEntry("GATE_APPROVED", { Stage: "reverse-engineering", "User Input": "Approve" }, proj);
+  for (const [event, fields] of given.before ?? []) appendAuditEntry(event, fields, proj);
+  appendAuditEntry("STAGE_STARTED", { Stage: stage, ...given.start }, proj);
+  const dir = join(seededRecordDir(proj), given.phase ?? "inception", stage);
+  mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries(given.files)) {
+    writeFileSync(join(dir, name), text, "utf-8");
+    if (given.writesOnRecord === false) continue;
+    appendAuditEntry("ARTIFACT_CREATED", { Tool: "Write", File: join(dir, name).replaceAll("\\", "/"), Context: `${stage} > ${name}` }, proj);
+  }
+  for (const [event, fields] of given.since ?? []) appendAuditEntry(event, fields, proj);
+  return dir;
+}
+
 /** A project at one of the corpus states. `proj` already holds the shipped engine and the method tree. */
 export async function buildState(proj: string, state: State): Promise<void> {
   switch (state) {
