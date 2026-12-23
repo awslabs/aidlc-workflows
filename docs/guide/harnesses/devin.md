@@ -27,7 +27,7 @@ aidlc config --harness devin
 aidlc doctor
 ```
 
-A fresh project may fail the hook execution-evidence check until a real Devin SessionStart runs; follow the next section rather than creating a marker yourself.
+A fresh project warns that there is no hook execution evidence until Devin runs the hooks; follow the next section rather than creating a marker yourself.
 
 For source development, use the checkout containing the Devin changes and run `bun scripts/package.ts` before consuming `dist/devin/`. A fresh clone has no committed distribution to copy. The copy projection requires Bun; the native release projection uses the installed `aidlc` executable. Do not mix their hook commands or permission grants.
 
@@ -39,20 +39,14 @@ Apply the shipped ignore rules before running a workflow. Audit shards are delib
 
 ## Approve hooks
 
-Devin may prompt to approve project hooks on first run. Inspect the loaded
-hooks via `/hooks` — per the official
-[hooks reference](https://docs.devin.ai/cli/extensibility/hooks/overview),
-`/hooks` lists the currently loaded hooks and their source files — approve the
-AI-DLC hooks if prompted, then **fully restart Devin CLI** (`/clear` is not
-enough for this setup procedure). In **Devin Desktop** the `/hooks` command
-does not exist in the Devin Local session UI; use the **Open customizations**
-surface (new-tab menu or the session's context menu), which lists loaded
-rules, skills, hooks, MCP servers, and plugins. The SessionStart adapter records
-each successful run in `.devin/.aidlc-session-start.local.json` (gitignored,
-machine-local); `/aidlc --doctor` fails when that evidence is absent or
-invalid. A valid marker is historical execution evidence only — it does not
-verify current hook approval, that every hook/gate works, or that approval was
-not later revoked.
+Open the project in Devin Desktop and start a Devin Local chat, or run `devin`
+in the project folder. Accept the AI-DLC hooks if Devin asks. To list loaded
+hooks, use **Open customizations** in Devin Desktop (the new-tab menu or the
+session's context menu), or [`/hooks` in Devin CLI](https://docs.devin.ai/cli/extensibility/hooks/overview).
+Neither is an approval screen. If the hooks did not run, fully quit and reopen
+Devin (`/clear` is not enough), then run doctor again. Before the first hook
+run, missing SessionStart evidence is a warning, not a failure, unless a
+human turn or hook heartbeat is already on record.
 
 ## Optional MCP setup
 
@@ -208,7 +202,7 @@ and matching `.env*` writes. An unmatched operation follows Devin's effective
 permission mode and other configured rules; absence from the allow-list is not
 an unconditional denial.
 
-AI-DLC guard hooks implement workflow-specific checks for state transitions, review scope, frozen review artifacts, and approval before code generation. Enforcement depends on the adapter's supported tools, payloads, identity, and error paths; reviewer-specific read/search enforcement is attributed through the foreground reviewer window (accepted live; see the findings for the open follow-ups, including that the window opens only when the conductor's dispatch record is well-formed). These are not a general destructive-command security boundary or a replacement for Devin permission policies, organization controls, or OS sandboxing. Inspect project hooks via `/hooks`, approve them if prompted, and fully restart Devin CLI to collect execution evidence.
+AI-DLC guard hooks implement workflow-specific checks for state transitions, review scope, frozen review artifacts, and approval before code generation. Enforcement depends on the adapter's supported tools, payloads, identity, and error paths; reviewer-specific read/search enforcement is attributed through the foreground reviewer window (accepted live; see the findings for the open follow-ups, including that the window opens only when the conductor's dispatch record is well-formed). These are not a general destructive-command security boundary or a replacement for Devin permission policies, organization controls, or OS sandboxing. See [Approve hooks](#approve-hooks) for how to list loaded hooks and collect execution evidence.
 
 The allow-only shape and broad file-tool grants follow Claude Code;
 framework-scoped shell grants follow both Claude Code and Kiro CLI. This does
@@ -346,18 +340,19 @@ Run `/aidlc --doctor` after install. It checks the adapter and the four wiring
 files (`hooks.v1.json`, `config.json`, `mcp_config.json`, and `rules/aidlc.md`),
 checks the Devin CLI version, and verifies hook execution evidence: the
 SessionStart adapter writes `.devin/.aidlc-session-start.local.json` after a
-successful run, and doctor fails when that marker is absent or invalid —
-inspect `/hooks` (CLI only; in Devin Desktop use the session's **Open
-customizations** surface instead), approve the AI-DLC hooks if prompted,
-fully restart Devin CLI, then rerun doctor (if evidence is still missing,
-check `.devin/hooks.v1.json`, the hook runtime, and `.devin` write
-permissions). A
-valid marker is historical execution evidence only; it does not verify current
-hook approval. When the marker carries the Devin session id that produced it
+successful run. If the marker is absent and there is no human turn or hook
+heartbeat on record, doctor warns without failing this check: either you have
+not opened a Devin session here yet or the hooks did not run. Doctor fails
+this check if the marker is absent after a human turn or heartbeat, or if it
+is unreadable or invalid. Fix a failing `Devin hook dispatch` row first,
+then follow [Approve hooks](#approve-hooks) and rerun doctor. If evidence is
+still missing, check `.devin/hooks.v1.json`, the hook runtime, and write access
+to `.devin/`. A valid marker is historical execution evidence only; it does not
+verify current hook approval. When the marker carries the Devin session id that produced it
 (newer adapters record `sessionId` beside `lastRun`), doctor also compares it
 with the audit trail: if a newer human turn was recorded under a different
 session with no fresher marker, hooks may have stopped dispatching and doctor
-warns (non-failing) to fully restart Devin CLI and check the dispatch row.
+warns (non-failing) to check the dispatch row and fully quit and reopen Devin.
 A separate `Devin hook dispatch` row is a side-effect-free probe — it never
 runs a hook — that replays every core-hook command the adapter can emit in
 compiled mode through the dispatcher's grammar and the installed hook files,
@@ -365,7 +360,7 @@ so a broken adapter↔dispatcher contract (blocked guards, silently skipped
 advisory hooks) fails even before any SessionStart evidence exists; when it
 fails, refresh the install with `aidlc config` or upgrade AI-DLC. The marker path is ignored by the shipped `.gitignore`;
 existing installs must update the adapter and doctor together, merge the new
-ignore entry, and fully restart Devin CLI to generate evidence. The MCP check
+ignore entry, and fully quit and reopen Devin to generate evidence. The MCP check
 verifies registry presence, not live MCP availability; disabled servers do not
 fail it. `/aidlc --doctor` also reports the `Devin subagent model` row: the
 `model:` value each shipped profile carries (a profile with none warns — it

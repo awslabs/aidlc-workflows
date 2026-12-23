@@ -5440,6 +5440,7 @@ export async function collectDoctorReport(
   const doctorIntent = doctorSelection.intent ?? undefined;
   const auditAllShards = readAllAuditShards(projectDir, doctorIntent, doctorSelection.space);
   const auditShardEvents = readAuditShardEvents(projectDir, doctorIntent, doctorSelection.space);
+  const liveness = hookLiveness(projectDir, auditShardEvents);
 
   // 4. Harness wiring config present. Claude Code: settings.json (hooks +
   // permissions live there). Kiro CLI: agents/aidlc.json plus
@@ -5814,7 +5815,6 @@ export async function collectDoctorReport(
       });
     }
     // Hook execution evidence is historical: SessionStart writes a local marker.
-    // Missing or invalid evidence leaves hook approval/execution unverified.
     // A marker carrying a sessionId links the evidence to a Devin session:
     // when a newer HUMAN_TURN lands under a DIFFERENT session with no fresher
     // marker, hooks stopped dispatching between the two — warn instead of
@@ -5824,6 +5824,7 @@ export async function collectDoctorReport(
     // checks, so it keeps recording when SessionStart can no longer run.
     let lastHookRun: string | undefined;
     let markerSession: string | undefined;
+    let markerMissing = false;
     try {
       const marker = JSON.parse(readFileSync(
         join(projectDir, harness, ".aidlc-session-start.local.json"),
@@ -5838,7 +5839,9 @@ export async function collectDoctorReport(
           markerSession = marker.sessionId;
         }
       }
-    } catch {}
+    } catch (error) {
+      markerMissing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
     let staleEvidence: { session: string; timestamp: string } | null = null;
     if (lastHookRun && markerSession) {
       let turnTimestamp = "";
@@ -5859,6 +5862,9 @@ export async function collectDoctorReport(
       }
     }
     const devinVersionHint = `; check the "Devin CLI" version row (AI-DLC supports Devin CLI ${DEVIN_MIN_VERSION_STRING} or newer)`;
+    const devinDispatchHint = 'if the "Devin hook dispatch" row fails, fix that first';
+    const devinHookList = "to see whether AI-DLC's hooks are loaded, use Open customizations in Devin Desktop or /hooks in Devin CLI";
+    const devinRestart = "fully quit and reopen Devin (/clear is not enough) and accept AI-DLC's hooks if Devin asks";
     if (lastHookRun && staleEvidence === null) {
       results.push({
         pass: true,
@@ -5869,13 +5875,24 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `Devin hook execution evidence: SessionStart last ran ${lastHookRun} (session ${markerSession}), but session ${staleEvidence.session} recorded a human turn at ${staleEvidence.timestamp} with no SessionStart evidence; hooks may not be dispatching`,
-        fix: `fully restart Devin CLI (not /clear) and rerun /aidlc --doctor; if this persists, check the "Devin hook dispatch" row and .devin/hooks.v1.json, then refresh with ${aidlcInvocation()} config${devinVersionHint}`,
+        fix: `${devinDispatchHint}; ${devinRestart}, then rerun doctor; ${devinHookList}; if this persists, check .devin/hooks.v1.json, then refresh with ${aidlcInvocation()} config${devinVersionHint}`,
+      });
+    } else if (
+      markerMissing &&
+      !liveness.hasHookFiredContent &&
+      !auditShardEvents.some((event) => event.event === "HUMAN_TURN")
+    ) {
+      results.push({
+        pass: false,
+        severity: "warn",
+        label: "Devin hook execution evidence: no Devin session has run AI-DLC's hooks in this project yet",
+        fix: `${devinDispatchHint}; this is expected before your first Devin session here: open this folder in Devin Desktop and start a Devin Local chat, or run devin in this folder, then run doctor again. If you already did, ${devinRestart}; ${devinHookList}${devinVersionHint}`,
       });
     } else {
       results.push({
         pass: false,
-        label: "Devin hook execution evidence: no valid SessionStart marker; hook approval/execution is unverified",
-        fix: `inspect /hooks for the project's AI-DLC hooks and approve them if prompted, then fully restart Devin CLI (/clear is not enough) and rerun /aidlc --doctor; if evidence is still missing, check .devin/hooks.v1.json, the hook runtime, and .devin write permissions; if the "Devin hook dispatch" row fails, fix that first${devinVersionHint}`,
+        label: "Devin hook execution evidence: no valid SessionStart marker; SessionStart could not be verified",
+        fix: `${devinDispatchHint}; ${devinRestart}, then rerun doctor; ${devinHookList}; if evidence is still missing, check .devin/hooks.v1.json, the hook runtime, and .devin write permissions${devinVersionHint}`,
       });
     }
   } else {
@@ -6371,7 +6388,6 @@ export async function collectDoctorReport(
   //   (c) Readable .last files exist → compare the newest one to progress.
   // The comparison itself lives in aidlc-lib.ts (hookLiveness) because the Plan
   // Approval decision refuses on the same staleness.
-  const liveness = hookLiveness(projectDir, auditShardEvents);
   const heartbeatEntries = liveness.heartbeatEntries;
   const heartbeatDirExists = liveness.healthDirExists;
   const hasHookFiredContent = liveness.hasHookFiredContent;

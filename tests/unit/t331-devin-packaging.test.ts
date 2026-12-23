@@ -63,6 +63,7 @@ import {
   seededRecordDir,
 } from "../harness/fixtures.ts";
 import { trustedCommand } from "../../core/tools/aidlc-command.ts";
+import { hooksHealthDir } from "../../core/tools/aidlc-lib.ts";
 import {
   copyChannelDispatcherCommands,
   copyChannelToolScripts,
@@ -559,7 +560,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
   };
   const shimName = process.platform === "win32" ? "devin.cmd" : "devin";
 
-  test("9: doctor gates on Devin hook execution evidence (absent marker fails; adapter run passes; invalid marker fails)", () => {
+  test("9: doctor warns before the first Devin hook run, fails on missing evidence after a heartbeat or an invalid marker, and passes after SessionStart", () => {
     const root = mkdtempSync(join(tmpdir(), "t331-devin-doctor-"));
     try {
       const project = join(root, "project");
@@ -583,11 +584,11 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
         return { status: r.status, output: `${r.stdout}${r.stderr}` };
       };
       let { status, output } = runDoctor();
-      expect(status, output).toBe(1);
-      expect(output).toContain("Devin hook execution evidence: no valid SessionStart marker");
+      expect(status, output).toBe(0);
+      expect(output).toContain("warn  Devin hook execution evidence: no Devin session has run AI-DLC's hooks in this project yet");
       expect(output).toContain(`AI-DLC supports Devin CLI ${DEVIN_MIN_VERSION_STRING} or newer`);
-      expect(output).toContain("/hooks");
-      expect(output).toContain("fully restart Devin CLI");
+      expect(output).toContain("Open customizations in Devin Desktop");
+      expect(output).toContain("/hooks in Devin CLI");
       expect(existsSync(markerPath)).toBe(false);
       // Devin-specific rows.
       expect(output).toContain("aidlc-devin-adapter.ts present");
@@ -610,6 +611,21 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
       );
       // The Claude settings.json fallback must NOT appear.
       expect(output).not.toContain("settings.json present");
+
+      mkdirSync(markerPath);
+      ({ status, output } = runDoctor());
+      expect(status, output).toBe(1);
+      expect(output).toContain("fail  Devin hook execution evidence: no valid SessionStart marker");
+      rmSync(markerPath, { recursive: true });
+
+      const healthDir = hooksHealthDir(project);
+      mkdirSync(healthDir, { recursive: true });
+      writeFileSync(join(healthDir, "validate-state.last"), "2026-09-24T00:00:00.000Z\n");
+      ({ status, output } = runDoctor());
+      expect(status, output).toBe(1);
+      expect(output).toContain("Hooks last fired: validate-state");
+      expect(output).toContain("fail  Devin hook execution evidence: no valid SessionStart marker");
+      rmSync(healthDir, { recursive: true });
 
       const a = spawnSync(
         "bun",
@@ -665,11 +681,16 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
         writeFileSync(markerPath, bad, "utf-8");
         ({ status, output } = runDoctor());
         expect(status, `marker=${JSON.stringify(bad)}\n${output}`).toBe(1);
-        expect(output).toContain("Devin hook execution evidence: no valid SessionStart marker");
+        expect(output).toContain("fail  Devin hook execution evidence: no valid SessionStart marker");
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("Devin hook recovery points to the hook list on Desktop and CLI", () => {
+    expect(manifest.hookActivation?.recovery).toContain("Open customizations in Devin Desktop");
+    expect(manifest.hookActivation?.recovery).toContain("/hooks in Devin CLI");
   });
 
   test("9b: shipped devin trees carry no marker and ignore it via the shipped .gitignore", () => {
@@ -804,7 +825,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     }
   });
 
-  test("9f: doctor warns when a newer Devin session records turns with no fresh SessionStart evidence", () => {
+  test("9f: doctor warns on stale Devin SessionStart evidence and fails when only a human turn was recorded", () => {
     const root = mkdtempSync(join(tmpdir(), "t331-devin-stale-marker-"));
     try {
       const project = join(root, "project");
@@ -872,6 +893,8 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
       expect(output).not.toContain("current hook approval is not verified");
       // A warn row does not fail doctor on its own.
       expect(status, output).toBe(0);
+      expect(output).toContain("Open customizations in Devin Desktop");
+      expect(output).toContain("/hooks in Devin CLI");
 
       // (2) Same session records the turn → the marker still describes the
       // live session; the historical-evidence pass row returns.
@@ -909,6 +932,13 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
       );
       expect(output).toContain("current hook approval is not verified");
       expect(output).not.toContain("hooks may not be dispatching");
+
+      rmSync(markerPath);
+      rmSync(healthDir, { recursive: true });
+      ({ status, output } = runDoctor());
+      expect(status, output).toBe(1);
+      expect(output).not.toContain("Hooks last fired:");
+      expect(output).toContain("fail  Devin hook execution evidence: no valid SessionStart marker");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

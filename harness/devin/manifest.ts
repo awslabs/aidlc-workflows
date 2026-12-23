@@ -56,28 +56,28 @@ const REVIEW_ALLOWED_TOOLS =
 const manifest: HarnessManifest = {
   name: "devin",
   productName: "Devin CLI",
-  configNextStep: "start Devin CLI in this project, then run `/aidlc --doctor`",
-  // Devin CLI collects project hooks at session start and may prompt for
+  configNextStep: "open this folder in Devin Desktop and start a Devin Local chat, or run `devin` in this folder, then run `/aidlc --doctor`",
+  // Devin collects project hooks at session start and may prompt for
   // approval; only a full restart re-collects them — /clear is not enough.
   hookActivation: {
     recovery:
-      "In Devin CLI, type /hooks and approve this project's AI-DLC hooks if prompted, then fully restart Devin CLI (/clear is not enough) and run doctor again.",
+      "Fully quit and reopen Devin (/clear is not enough) and accept AI-DLC's hooks if Devin asks. To see whether they are loaded, use Open customizations in Devin Desktop or /hooks in Devin CLI. Then run doctor again.",
     // Devin reads AI-DLC's hook registrations from .devin/hooks.v1.json (the
     // whole file is the hooks object); a missing or unparsable file runs none
     // of them.
     registration: {
       file: ".devin/hooks.v1.json",
       missing:
-        ".devin/hooks.v1.json is missing from this project, so Devin CLI runs none of AI-DLC's hooks here. " +
-        "In a terminal in this folder, <repair>, then fully restart Devin CLI in this folder, " +
+        ".devin/hooks.v1.json is missing from this project, so Devin runs none of AI-DLC's hooks here. " +
+        "In a terminal in this folder, <repair>, then fully quit and reopen Devin in this folder, " +
         "and type <entry>.",
       invalid:
-        "Devin CLI cannot read this project's .devin/hooks.v1.json because it is not valid JSON, so it runs " +
-        "none of AI-DLC's hooks here. Correct the file, then fully restart Devin CLI in this folder, " +
+        "Devin cannot read this project's .devin/hooks.v1.json because it is not valid JSON, so it runs " +
+        "none of AI-DLC's hooks here. Correct the file, then fully quit and reopen Devin in this folder, " +
         "and type <entry>.",
       unwired:
-        ".devin/hooks.v1.json in this project does not register AI-DLC's hooks, so Devin CLI runs none of them " +
-        "here. In a terminal in this folder, <repair>, then fully restart Devin CLI in this folder, " +
+        ".devin/hooks.v1.json in this project does not register AI-DLC's hooks, so Devin runs none of them " +
+        "here. In a terminal in this folder, <repair>, then fully quit and reopen Devin in this folder, " +
         "and type <entry>.",
     },
   },

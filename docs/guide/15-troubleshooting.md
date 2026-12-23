@@ -63,14 +63,20 @@ The fixed Devin CLI version is not yet confirmed. Remove the workaround only aft
 
 ## Devin SessionStart evidence missing
 
-If `/aidlc --doctor` reports missing SessionStart evidence, check the Devin CLI
-version row. The standalone CLI support floor is **3000.10.21**. Upgrade an
-older CLI before retrying. In the CLI, inspect `/hooks` and approve the project
-hooks if prompted; in Desktop, use **Open customizations** in the Devin Local
-session. Fully restart the host and rerun doctor. If the warning persists, check
-the hook dispatch row, `.devin/hooks.v1.json`, and write access to `.devin/`.
-The version and evidence checks address different things: a supported version
-does not prove the hooks ran. See the [Devin setup guide](harnesses/devin.md).
+If `/aidlc --doctor` reports missing SessionStart evidence before a human turn or
+hook heartbeat is on record, the evidence row warns rather than fails. Open the
+folder in Devin Desktop and start a Devin Local chat, or run `devin` in that
+folder, then rerun doctor. Doctor fails the evidence row if a turn or heartbeat
+is already on record but the marker is missing, or if the marker is unreadable
+or invalid.
+
+If you already started a session, fix any failing `Devin hook dispatch` row
+first, then fully quit and reopen Devin and accept the AI-DLC hooks if Devin
+asks. To list loaded hooks, use **Open customizations** in Devin Desktop or
+`/hooks` in Devin CLI. If evidence is still missing, check `.devin/hooks.v1.json`,
+the hook runtime, and write access to `.devin/`. Check the version row as well:
+upgrade a standalone CLI older than **3000.10.21** before retrying, but a
+supported version does not prove the hooks ran. See the [Devin setup guide](harnesses/devin.md).
 
 ---
 

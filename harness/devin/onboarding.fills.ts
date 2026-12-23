@@ -25,7 +25,7 @@ Ask in the person's language; preserve meaning and Plan Approval labels. Follow 
 
     prereq_bullets_tail: `- **Settings:** Framework shell grants cover the \`aidlc.ts engine\` prefix, the dispatcher's listed read-only commands, and each approved \`.devin/tools/\` script, in both \`bun\` and \`bun run\` spellings. By default, compatibility imports from other tools are off except standard \`AGENTS.md\` and Windsurf (for rules on older builds). Hooks are not a general destructive-command security boundary.`,
 
-    hook_permissions_note: `Inspect \`/hooks\`, approve if prompted, then restart Devin CLI (not \`/clear\`). Doctor checks SessionStart, not current approval.`,
+    hook_permissions_note: `List hooks: **Open customizations** in Devin Desktop, \`/hooks\` in Devin CLI. Approve if asked. Doctor checks SessionStart, not approval.`,
 
     agents_note: `Load profiles with \`run_subagent\`. Shipped profiles use a Devin-native \`allowed-tools\` list without \`run_subagent\`, \`read_subagent\`, or \`skill\`; the parent conductor owns delegation. The list controls tool availability, not permissions.`,
 
