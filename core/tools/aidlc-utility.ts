@@ -616,6 +616,7 @@ import { forgetRecordQuestions } from "./aidlc-questions.ts";
 import { GUARD_POLICY_GLOSS, isSwitchableGuardFence, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
 import { validateStageFrontmatter } from "./aidlc-stage-schema.ts";
 import { isRuleStale } from "./aidlc-rule-schema.ts";
+import { alwaysOnInstructionChecks } from "./aidlc-instruction-size.ts";
 import {
   captureStageValidationBasis,
   codeArrivedStageLine,
@@ -4565,6 +4566,7 @@ export async function collectDoctorReport(
   const hooksLastFired = firingHooksLastFired(projectDir);
   results.push(...runtimeDoctorChecks(projectDir, harnessDir(), hooksLastFired ? { hooksLastFired } : {}));
   results.push(instructionFileDoctorCheck(projectDir, harnessDir()));
+  results.push(...alwaysOnInstructionChecks(projectDir));
   const syncService = syncServiceHolding(projectDir);
   if (syncService !== null) {
     results.push({ pass: false, severity: "warn", label: syncFolderLabel(syncService), fix: SYNC_FOLDER_STEP });
