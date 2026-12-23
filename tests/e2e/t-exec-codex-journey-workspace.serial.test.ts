@@ -54,6 +54,7 @@ import {
   cleanupWorkspaceJourney,
   REPO_ROOT,
   setupWorkspaceJourney,
+  withoutLastUpdated,
   type WorkspaceJourney,
 } from "../harness/fixtures.ts";
 
@@ -307,7 +308,10 @@ describe("t-exec-codex-journey-workspace (live codex-exec multi-repo·intent·sp
             space: "default", scope: "poc", project: "build a standalone metrics dashboard", stopAfterCreate: false,
           }));
         // A's workflow state untouched + B's creation did not bleed into A's shard.
-        expect(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")).toBe(stateABefore);
+        // The turn begins with A selected, so its plan step may write A's Last
+        // Updated again before B is there (withoutLastUpdated).
+        expect(withoutLastUpdated(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")))
+          .toBe(withoutLastUpdated(stateABefore));
         expect(workflowStartedCount(recordADir)).toBe(1);
 
         // --- Step 4: non-default space, no learnings leak --------------------
@@ -347,9 +351,12 @@ describe("t-exec-codex-journey-workspace (live codex-exec multi-repo·intent·sp
         const r5 = execCodex(root, home, `$aidlc space default`);
         expectCliSuccess(r5, /\bengine\s+space\s+(?:switch\s+)?["']?default\b/, () =>
           expectSpaceInclude(root, "default"));
-        expect(readFileSync(join(teamBRecordDir, "aidlc-state.md"), "utf-8")).toBe(teamBState);
+        // This turn began with teamB's work selected.
+        expect(withoutLastUpdated(readFileSync(join(teamBRecordDir, "aidlc-state.md"), "utf-8")))
+          .toBe(withoutLastUpdated(teamBState));
         // A's workflow state survived the round trip; no foreign creation bled in.
-        expect(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")).toBe(stateABefore);
+        expect(withoutLastUpdated(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")))
+          .toBe(withoutLastUpdated(stateABefore));
         expect(workflowStartedCount(recordADir)).toBe(1);
         expect(readIntentRegistry(root, "default")).toEqual(defaultBeforeTeamB);
       }, deadlineMs, captureFailure);
