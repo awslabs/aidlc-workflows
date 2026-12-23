@@ -3479,6 +3479,8 @@ function publishUnit(args: string[], projectDir?: string): void {
   if (!stamp) fail("Unit publication requires a scoped team checkout.");
   let commitFields: Record<string, unknown> = {};
   if (commitFirst) {
+    // Before the commit, so it takes in evidence the claim's shard lacked.
+    startClaimLocalRecord(pd);
     // A commit git refused leaves HEAD where it was, so the offer to publish
     // at this HEAD is due again.
     try {
