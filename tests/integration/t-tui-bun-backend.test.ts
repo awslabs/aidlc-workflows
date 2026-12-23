@@ -902,10 +902,12 @@ const lines = {
   panels: () => question("Side panels are here. We suggest them:", ["Use side panels", "Not today", "Keep one panel, don't ask again"]),
   chat: () => ["›  ask a question or describe a task ↵"],
 };
-const paint = () => process.stdout.write(esc+"[2J"+esc+"[H"+lines[screens[at]]().join("\\r\\n"));
-const next = () => { at++; leaving = false; paint(); };
-paint();
-setInterval(() => { picture++; if (["fullscreen", "panels"].includes(screens[at])) paint(); }, 100);
+// Only a new screen clears the old one. The picture's rows keep their width and are painted over, so that no read of
+// the screen falls on an empty one.
+const paint = clear => process.stdout.write((clear ? esc+"[2J" : "")+esc+"[H"+lines[screens[at]]().join("\\r\\n"));
+const next = () => { at++; leaving = false; paint(true); };
+paint(true);
+setInterval(() => { picture++; if (["fullscreen", "panels"].includes(screens[at])) paint(false); }, 100);
 process.stdin.on("data", bytes => {
   const key = { "\\r": "enter", [esc]: "esc" }[String(bytes)] ?? JSON.stringify(String(bytes));
   appendFileSync(${JSON.stringify(log)}, screens[at]+":"+key+"\\n");

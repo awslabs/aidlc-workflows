@@ -19,8 +19,8 @@ export function kiroCliAsksWorkspaceTrust(version: string | null = installedKiro
 
 /**
  * The session's credits in the last credits line on the screen, which Kiro CLI prints when a turn has ended:
- * "Credits: turn 0.12 credits session 0.34 credits", or from 3.13.0 at the latest
- * "turn 0.12 credits · session 0.34 credits · 5s".
+ * "Credits: turn 0.12 credits session 0.34 credits", or from 3.13.0 at the latest without "Credits:" and
+ * with a middle dot before "session".
  */
 export function kiroSessionCredits(screen: string): number | undefined {
   const all = [...screen.matchAll(/^\s*(?:Credits: )?turn [\d.]+ \S+ (?:\S )?session ([\d.]+)/gm)];
