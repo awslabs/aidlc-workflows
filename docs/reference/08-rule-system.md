@@ -96,6 +96,19 @@ stale_after: 2026-12-31
 
 Both fields are optional, and invalid values stop rule loading with an error that names the file. They are valid on org, team, project, and phase rule files, although the Tier-1 deterministic consumer is deliberately limited to suppressing team/project overlaps in `/aidlc --doctor`; lifecycle metadata does not remove any rule from the strict-additive runtime bundle.
 
+### Choosing a `stale_after` date
+
+AI-DLC sets no date for you: a rule file without `stale_after` never goes stale. If your team, or a plugin that reuses the field for its own documents, wants a common starting point, count from the day the text was last checked:
+
+| What the file holds | Suggested review after |
+|---|---|
+| Runbooks and other operational steps | 30 to 90 days |
+| Specs and designs | 90 days |
+| Decision records and organization rules | 180 days or more |
+| Anything else | 90 days |
+
+These are suggestions, not defaults AI-DLC applies. A passed date means "check this again", not "this is wrong", so a tool that reads the field should report it the way doctor does, without failing: a check that fails on a date breaks a pull request that never touched the file.
+
 ## Rule-drift detection
 
 `/aidlc --doctor` ships two advisory rows that observe rule/sensor state. Both are read-only, and what they find passes: neither finding changes the health-check exit code. A check that cannot run (a rule file fails to load or validate) reads `Rule drift: check failed` or `Paired sensor coverage: check failed` and fails, naming the error. Doctor is cold-safe: the `GUARDRAIL_LOADED` audit row the paired-coverage check emits is written only when an audit shard already exists. On a fresh shell with no intent yet, doctor prints the rows but emits nothing and creates no files. A third row, **Rules some stages can't see**, is a warning: it says when a rules file in `aidlc/spaces/default/memory/` is not reaching some stages (`ruleFilesNotHanded` in `aidlc-graph.ts`), and it does not change the exit code either.
