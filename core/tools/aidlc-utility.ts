@@ -55,6 +55,7 @@ import {
   appendAuditEntry,
   appendAuditEntryAtPathUnlocked,
   appendAuditEntryUnlocked,
+  auditForkedWorktree,
   maskSecretShapes,
   saySecretMaskedOnce,
 } from "./aidlc-audit.ts";
@@ -597,6 +598,7 @@ import {
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
 import {
   agentHostMark,
+  applicableTeamUnitScopeStamp,
   atATerminal,
   auditShardName,
   carriesAgentHostSign,
@@ -6737,6 +6739,20 @@ export async function collectDoctorReport(
       auditBlockField(row.block, "Bolt slug") === slug));
     return frontier.length === 1 && frontier[0].event !== "WORKTREE_CREATED";
   };
+  // A worktree a Unit was claimed in (aidlc-worktree create, then a claim
+  // there) is that Unit's checkout until the claim lands. No Bolt Refs name it
+  // and no merge or discard closes it, and its local record keeps rows no
+  // commit carries, so it is in use, never an orphan to discard (#4618). A
+  // Bolt forked from a claimed checkout carries a copy of the stamp, so the
+  // fork row tells it apart: it stays an orphan once its Bolt Refs are gone.
+  const claimedWorktree = (record: BoltDoctorRecord, slug: string, wtDir: string): boolean => {
+    if (boltSlugTerminated(record, slug)) return false;
+    try {
+      return applicableTeamUnitScopeStamp(wtDir) !== null && !auditForkedWorktree(wtDir);
+    } catch {
+      return false;
+    }
+  };
   let boltIntentSelectors: Map<string, { intent: string; space: string } | null> | undefined;
   const boltRecords = new Map<string, BoltDoctorRecord | null>();
   // Each namespace must consult its owner's record, never a same-named Unit in
@@ -6798,6 +6814,7 @@ export async function collectDoctorReport(
     let observed = 0;
     const activeForks: string[] = [];
     const preservedByAbort: string[] = [];
+    const claimedHere: string[] = [];
     const orphanActive: string[] = []; // dir present but no audit/Bolt Refs trail
     const cleanupOrphans: string[] = []; // dir present, merge succeeded, cleanup failed
 
@@ -6843,6 +6860,10 @@ export async function collectDoctorReport(
           }
           continue;
         }
+        if (claimedWorktree(record, slug, join(worktreesDir, entry))) {
+          claimedHere.push(name);
+          continue;
+        }
 
         // Cleanup-orphan: a WORKTREE_MERGED landed (or ERROR_LOGGED carries
         // [merge-succeeded:<sha>] on a post-merge cleanup failure) but the
@@ -6877,6 +6898,7 @@ export async function collectDoctorReport(
       const segments: string[] = [];
       if (activeForks.length > 0) segments.push(`${activeForks.length} active fork${activeForks.length === 1 ? "" : "s"}: ${activeForks.join(", ")}`);
       if (preservedByAbort.length > 0) segments.push(`${preservedByAbort.length} preserved-by-abort (awaiting resume): ${preservedByAbort.join(", ")}`);
+      if (claimedHere.length > 0) segments.push(`${claimedHere.length} holding a Unit claim: ${claimedHere.join(", ")}`);
       label = `Orphan worktrees: 0 (${segments.join(", ")})`;
     } else {
       const parts: string[] = [];
@@ -7009,6 +7031,7 @@ export async function collectDoctorReport(
         if (!existsSync(wtStatePath)) continue;
         observed.push(name);
         if (record.refs.includes(slug)) continue;
+        if (claimedWorktree(record, slug, wtDir)) continue;
         if (findAllEvents(record.audit, "WORKTREE_DISCARDED", slug).length > 0) continue;
         orphan.push(name);
       }

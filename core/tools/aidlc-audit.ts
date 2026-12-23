@@ -1351,10 +1351,14 @@ interface ClaimAuditRules {
 // tracked shard of the same name, the one publish ships and pin reads, takes a
 // copy of each row pin accepts. The claim's rules (claimAuditRules, aidlc-unit.ts)
 // say which those are. A Bolt worktree of the Unit (aidlc-worktree create leaves
-// its .aidlc/worktree-meta.json) has no rules: it keeps only its local record,
-// since audit-merge copies the delta's rows pin takes into the main checkout's
-// tracked shard, and a second copy in the worktree's own would meet that one
-// when the Bolt lands. A Unit's build with no claim stamp keeps its whole log
+// its .aidlc/worktree-meta.json, and audit-fork its AUDIT_FORKED row) has no
+// rules: it keeps only its local record, since audit-merge copies the delta's
+// rows pin takes into the main checkout's tracked shard, and a second copy in
+// the worktree's own would meet that one when the Bolt lands. A worktree
+// aidlc-worktree create made and the Unit was claimed in has no AUDIT_FORKED
+// row (forkedBoltRecord): nothing merges it back, its receipts reach main
+// through publish and pin, so it keeps its claim's rules as a clone does
+// (#4618). A Unit's build with no claim stamp keeps its whole log
 // the same way (auditFilePath): its tracked shard takes a copy of every row
 // until the build is pushed or finished (unitBuildLog), and from then on no
 // rules, as in a Bolt worktree: never a `takes` that drops a row, which
@@ -1371,14 +1375,16 @@ function claimOfLocalRecord(
 ): { tracked: string; rules: ClaimAuditRules | null } | null {
   const tracked = trackedTwin(shardPath);
   if (tracked === null) return null;
-  const bolt = insideBoltWorktree(projectDir);
-  if (bolt && !applyClaimRules) return { tracked, rules: null };
+  const bolt = boltWorktreeSlug(projectDir);
   const stamp = readApplicableTeamUnitScopeStamp(projectDir);
   if (!stamp) {
-    if (bolt) return { tracked, rules: null };
+    if (bolt !== undefined) return { tracked, rules: null };
     const build = unitBuildLog(dirname(dirname(dirname(shardPath))));
     if (build === null) return null;
     return { tracked, rules: build.kept ? null : COPY_EVERY_ROW };
+  }
+  if (bolt !== undefined && !applyClaimRules && forkedBoltRecord(projectDir, bolt, shardPath, tracked)) {
+    return { tracked, rules: null };
   }
   // Loaded only here: a checkout with no claim never pays for the Unit tool.
   const { claimAuditRules } = require("./aidlc-unit.ts") as {
@@ -1437,17 +1443,57 @@ function trackedTwin(shardPath: string): string | null {
   return join(dirname(dirname(dir)), "audit", basename(shardPath));
 }
 
-function insideBoltWorktree(projectDir: string): boolean {
+// In a worktree aidlc-worktree create made: the Bolt slug its metadata names, or
+// null when it names none. Undefined anywhere else.
+function boltWorktreeSlug(projectDir: string): string | null | undefined {
   const metaPath = join(projectDir, ".aidlc", "worktree-meta.json");
-  if (!existsSync(metaPath)) return false;
+  if (!existsSync(metaPath)) return undefined;
   try {
     const meta = JSON.parse(
       readRegularFileNoFollowOrThrow(metaPath, "worktree metadata").toString("utf-8"),
-    ) as { version?: unknown; intentRecord?: unknown };
-    return meta.version === 1 && typeof meta.intentRecord === "string";
+    ) as { version?: unknown; intentRecord?: unknown; boltSlug?: unknown };
+    if (meta.version !== 1 || typeof meta.intentRecord !== "string") return undefined;
+    return typeof meta.boltSlug === "string" ? meta.boltSlug : null;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+// Whether audit-fork forked this worktree's record, which audit-merge then
+// carries back: its local record, or the tracked shard beside it for a fork
+// made before local records, holds an AUDIT_FORKED row of the worktree's Bolt.
+// Metadata that names no Bolt reads as forked, as every worktree did before.
+// Read on each append there, so it stops at the first such row (a scoped
+// fork's record opens with it) and parses no block of a record without one.
+function forkedBoltRecord(projectDir: string, slug: string | null, shardPath: string, tracked: string): boolean {
+  if (slug === null) return true;
+  try {
+    return [shardPath, tracked].some((path) => {
+      const text = readShardText(projectDir, path);
+      return text?.includes("AUDIT_FORKED") === true &&
+        completeAuditBlocks(text).some((block) => parseAuditForkBlock(block, slug) !== null);
+    });
+  } catch {
+    // An unreadable record keeps the Bolt worktree's way: writes reach its local
+    // record alone, and the write itself meets what made it unreadable.
+    return true;
+  }
+}
+
+// Whether a worktree aidlc-worktree create made is a Bolt audit-fork forked,
+// not one a Unit was claimed in (doctor tells them apart by this, as the
+// writer does): a claimed checkout's stamp alone cannot, since a Bolt forked
+// from one carries a copy. False outside such a worktree.
+export function auditForkedWorktree(projectDir: string): boolean {
+  const slug = boltWorktreeSlug(projectDir);
+  if (slug === undefined) return false;
+  let local: string;
+  try {
+    local = auditFilePath(projectDir);
+  } catch {
+    return true;
+  }
+  return forkedBoltRecord(projectDir, slug, local, trackedTwin(local) ?? local);
 }
 
 function readShardText(projectDir: string, path: string): string | null {
