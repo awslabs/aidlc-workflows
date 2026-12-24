@@ -598,9 +598,11 @@ export interface SessionBinding {
   source?: SessionBindingSource;
 }
 
+export const SESSION_BINDING_SUFFIX = ".binding.json";
+
 function sessionBindingPath(projectDir: string, sessionId: string): string {
   const recordPath = sessionRecordPath(projectDir, sessionId);
-  return recordPath ? `${recordPath}.binding.json` : "";
+  return recordPath ? `${recordPath}${SESSION_BINDING_SUFFIX}` : "";
 }
 
 // A record directory a session can select and keep: one path segment on this

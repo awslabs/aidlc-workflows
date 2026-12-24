@@ -50,8 +50,8 @@ import {
   SAFE_PLUGIN_KEY,
 } from "./aidlc-plugin-rules.ts";
 import { recordedDigestMatches } from "./aidlc-review-manifest.ts";
-import { refreshActiveMemory } from "./aidlc-includes.ts";
-import { resolveInvokingSessionId } from "./aidlc-record-core.ts";
+import { ACTIVE_MEMORY_DIR, EARLIER_ACTIVE_MEMORY_DIR, refreshActiveMemory } from "./aidlc-includes.ts";
+import { resolveInvokingSessionId, SESSION_BINDING_SUFFIX, SESSIONS_DIR } from "./aidlc-record-core.ts";
 import {
   bunLaunchFlags,
   aidlcInvocation,
@@ -68,6 +68,7 @@ import {
   runtimeHarnessDir,
   runtimeHarnessName,
   runtimeProjectDir,
+  WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { HARNESS_PRODUCT_NAMES, isModelHarness } from "./aidlc-model-policy.ts";
 import {
@@ -1260,18 +1261,43 @@ function recordSkippedCommands(
   return lines;
 }
 
+// AI-DLC's own notes of the chats on this computer and its copy of the space's
+// rules, and where 2.11.5 and older kept the same two. The start hook of the
+// chat a sync starts with writes them while the sync walks and copies the
+// project. A note made after the copy would then read as a file another session
+// changed (each compose writes the chat's note into the copy), and one renamed
+// under the walk would stop it. So a sync neither walks, copies nor plans what
+// is in them; it writes the rules copy after its commit (refreshRulesCopy).
+const OWN_NOTES_DIRS: readonly string[] = [
+  `aidlc/${WORKSPACE_ENGINE_DIR}/${SESSIONS_DIR}`,
+  "aidlc/.aidlc-sessions",
+  ACTIVE_MEMORY_DIR,
+  EARLIER_ACTIVE_MEMORY_DIR,
+];
+
+const projectRel = (projectDir: string, path: string): string => relative(projectDir, path).split(sep).join("/");
+
+const insideOwnNotes = (rel: string): boolean => OWN_NOTES_DIRS.some((dir) => rel.startsWith(`${dir}/`));
+
+// The notes a compose reads, copied and never planned: which work a chat is on.
+const chatWorkNote = (rel: string): boolean =>
+  rel.startsWith(`${OWN_NOTES_DIRS[0]}/`) && rel.endsWith(SESSION_BINDING_SUFFIX);
+
+// `enter` keeps the walk out of a folder; the folder itself is still looked at.
 function firstLinkInside(
   directory: string,
   own: (name: string) => boolean = () => true,
+  enter: (path: string) => boolean = () => true,
 ): string | null {
   if (!existsSync(directory)) return null;
   for (const entry of readdirSync(directory).sort()) {
     if (!own(entry)) continue;
     const path = join(directory, entry);
-    const stat = lstatSync(path);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
     if (stat.isSymbolicLink()) return path;
-    if (stat.isDirectory()) {
-      const nested = firstLinkInside(path);
+    if (stat.isDirectory() && enter(path)) {
+      const nested = firstLinkInside(path, undefined, enter);
       if (nested !== null) return nested;
     }
   }
@@ -1281,7 +1307,7 @@ function firstLinkInside(
 // `own` keeps the check, at the folder's top, to the entries that are AI-DLC's.
 function refuseLinkedFolder(projectDir: string, folder: string, own?: (name: string) => boolean): void {
   refuseLinkOnTheWay(projectDir, folder);
-  const inside = firstLinkInside(folder, own);
+  const inside = firstLinkInside(folder, own, (path) => !OWN_NOTES_DIRS.includes(projectRel(projectDir, path)));
   if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
 }
 
@@ -1319,7 +1345,7 @@ export function copyProjectSurfaces(
   // worktrees apart too.
   const worktree = repositoryWorktrees(projectDir);
   const aidlcHas = (path: string): boolean => {
-    const rel = relative(projectDir, path).split(sep).join("/");
+    const rel = projectRel(projectDir, path);
     if (rel === "aidlc" || rel.startsWith("aidlc/")) return true;
     return !worktree(path);
   };
@@ -1331,7 +1357,12 @@ export function copyProjectSurfaces(
     if (existsSync(source)) {
       cpSync(source, join(stagedProject, entry), {
         recursive: true,
-        filter: (path) => !lstatSync(path).isSymbolicLink() && !personsCheckout(path, aidlcHas),
+        filter: (path) => {
+          const rel = projectRel(projectDir, path);
+          if (insideOwnNotes(rel) && !chatWorkNote(rel)) return false;
+          const stat = lstatSync(path, { throwIfNoEntry: false });
+          return stat !== undefined && !stat.isSymbolicLink() && !personsCheckout(path, aidlcHas);
+        },
       });
     }
   }
@@ -2860,7 +2891,8 @@ function allSurfaceFiles(projectDir: string, harnessDir: string): Map<string, st
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
     const root = join(projectDir, entry);
     for (const path of surfaceFiles(root)) {
-      files.set(relative(projectDir, path).split(sep).join("/"), path);
+      const rel = projectRel(projectDir, path);
+      if (!insideOwnNotes(rel)) files.set(rel, path);
     }
   }
   return files;
