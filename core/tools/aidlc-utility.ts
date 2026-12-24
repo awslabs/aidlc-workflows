@@ -1,4 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { sourceRegistryDoctorRow } from "./aidlc-source-registry-check.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import {
   answersEngineAsk,
@@ -6284,6 +6285,11 @@ export async function collectDoctorReport(
             "in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files.",
       });
     }
+  } else {
+    // With no work yet nothing walks the source, but a source registry that
+    // cannot be used would stop the first plan, so it is said now.
+    const registry = sourceRegistryDoctorRow(projectDir);
+    if (registry !== null) results.push(registry);
   }
 
   // 6d. A step out of date. When a write turned the step the agent was working

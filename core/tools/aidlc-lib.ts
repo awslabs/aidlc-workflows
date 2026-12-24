@@ -21366,7 +21366,7 @@ function manifestDependencyDirs(names: readonly string[]): ReadonlySet<string> {
   }
   return owned;
 }
-const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
+export const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
 
 // The size of the code a repository folder holds, by git's own count: the lines
 // of its tracked and not-ignored text files (binary files skipped), leaving out
@@ -22340,6 +22340,8 @@ export interface WorkspaceSourceFailure {
   /** Project-relative POSIX path of the offending entry, when one is known. */
   path?: string;
   detail: string;
+  /** The reason in AI-DLC's own words, with none of the workspace's text, for a refusal to carry. */
+  said?: string;
   /** The multi-repo member whose walk failed; absent for the roof or single repos. */
   repo?: string;
 }
@@ -22357,8 +22359,14 @@ function noteSourceFailure<T extends null | false>(
   code: WorkspaceSourceFailureCode,
   detail: string,
   path?: string,
+  said?: string,
 ): T {
-  lastSourceFailure = { code, detail, ...(path !== undefined ? { path } : {}) };
+  lastSourceFailure = {
+    code,
+    detail,
+    ...(path !== undefined ? { path } : {}),
+    ...(said !== undefined ? { said } : {}),
+  };
   return result;
 }
 
@@ -22378,12 +22386,21 @@ export function lastWorkspaceSourceFailure(): WorkspaceSourceFailure | null {
   return lastSourceFailure === null ? null : { ...lastSourceFailure };
 }
 
-/** ` (reason: <code> at <path>)` for the last failed walk, or "" when none is recorded. */
+/** ` (reason: <code>...)` for the last failed walk, or "" when none is recorded. */
 // The path is the workspace's own name, so the refusals that carry this
-// suffix leave it to the doctor, which names it on its source boundary row.
+// suffix leave it to the doctor, which names it on its source boundary row. A
+// source registry AI-DLC cannot use is said here in AI-DLC's own words, and the
+// doctor is named only when it has more to say: the entry, the parser's
+// message, or the repo.
 export function workspaceSourceFailureSuffix(): string {
   const failure = lastSourceFailure;
   if (failure === null) return "";
+  if (failure.said !== undefined) {
+    const more = failure.said === failure.detail && failure.repo === undefined
+      ? ""
+      : `; ${aidlcInvocation()} doctor gives the full reason`;
+    return ` (reason: ${failure.code}: ${failure.said}${more})`;
+  }
   const where = failure.path === undefined ? "" : `; ${aidlcInvocation()} doctor names the path`;
   return ` (reason: ${failure.code}${where})`;
 }
@@ -22458,7 +22475,7 @@ function sourceHarnessShellDirs(root: string): Set<string> | null {
   }
 }
 
-interface SourceFingerprintRegistry {
+export interface SourceFingerprintRegistry {
   /** Paths bound whatever their name or encoding. */
   paths: Set<string>;
   /** Paths outside the boundary with everything under them, unless a registered path names or lies under them. */
@@ -22480,7 +22497,7 @@ function sourceFingerprintRegistryPaths(
 // build output) that no shipped name covers, so a project is never left with
 // "delete it or override" when such a tree makes the boundary unbindable. Both
 // lists are optional.
-function sourceFingerprintRegistry(
+export function sourceFingerprintRegistry(
   root: string,
   carriesWorkspaceShell: boolean,
   suppliedHarnessShellDirs?: ReadonlySet<string>,
@@ -22516,12 +22533,8 @@ function sourceFingerprintRegistry(
       !registryLinkStat.isFile() ||
       registryLinkStat.size > 1024 * 1024
     ) {
-      return noteSourceFailure(
-        null,
-        "registered-sources-invalid",
-        `${SOURCE_FINGERPRINT_REGISTRY} must be a regular file of at most 1 MiB, not a symlink`,
-        SOURCE_FINGERPRINT_REGISTRY,
-      );
+      const said = `${SOURCE_FINGERPRINT_REGISTRY} must be a regular file of at most 1 MiB, not a symlink`;
+      return noteSourceFailure(null, "registered-sources-invalid", said, SOURCE_FINGERPRINT_REGISTRY, said);
     }
     const parsed = JSON.parse(readFileSync(registryPath, "utf-8")) as {
       version?: unknown;
@@ -22534,12 +22547,9 @@ function sourceFingerprintRegistry(
       Object.values(lists).some((list) =>
         !Array.isArray(list) || list.length > 10_000 || list.some((entry) => typeof entry !== "string"))
     ) {
-      return noteSourceFailure(
-        null,
-        "registered-sources-invalid",
-        `${SOURCE_FINGERPRINT_REGISTRY} must be {"version":1,"paths":[...],"exclude":[...]}, each list optional and at most 10000 strings`,
-        SOURCE_FINGERPRINT_REGISTRY,
-      );
+      const said =
+        `${SOURCE_FINGERPRINT_REGISTRY} must be {"version":1,"paths":[...],"exclude":[...]}, each list optional and at most 10000 strings`;
+      return noteSourceFailure(null, "registered-sources-invalid", said, SOURCE_FINGERPRINT_REGISTRY, said);
     }
     // A relative path inside the project, or null for anything else.
     const normalizedPath = (raw: unknown): string | null => {
@@ -22569,6 +22579,7 @@ function sourceFingerprintRegistry(
           "registered-sources-invalid",
           `excluded path ${JSON.stringify(String(raw))} must be a relative path inside the project without "." or ".." segments`,
           SOURCE_FINGERPRINT_REGISTRY,
+          `an entry of the "exclude" list in ${SOURCE_FINGERPRINT_REGISTRY} is not a relative path inside the project without "." or ".." segments`,
         );
       }
       excludes.add(path);
@@ -22582,6 +22593,7 @@ function sourceFingerprintRegistry(
           "registered-sources-invalid",
           `registered source path ${JSON.stringify(String(raw))} must be a relative path inside the project without "." or ".." segments`,
           SOURCE_FINGERPRINT_REGISTRY,
+          `an entry of the "paths" list in ${SOURCE_FINGERPRINT_REGISTRY} is not a relative path inside the project without "." or ".." segments`,
         );
       }
       const parts = path.split("/");
@@ -22614,6 +22626,7 @@ function sourceFingerprintRegistry(
       "registered-sources-invalid",
       `${SOURCE_FINGERPRINT_REGISTRY} could not be parsed: ${errorMessage(error)}`,
       SOURCE_FINGERPRINT_REGISTRY,
+      `${SOURCE_FINGERPRINT_REGISTRY} could not be read as a JSON object`,
     );
   }
 }
