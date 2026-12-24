@@ -725,6 +725,7 @@ import {
   writeProposedText,
   proposedTextHere,
   proposalRevision,
+  proposeAskName,
   waitingChangeOntoNewerNote,
   newsNotTakenIn,
   refreshHomeClaims,
@@ -7389,9 +7390,10 @@ function unitsReposAsk(projectDir: string, stateContent: string | null): AskDire
 
 // A line for the person said with the step this `next` emits, once per chat;
 // with `once`, once per chat for that key (an answer to one proposal), and a
-// text already on the step is not put on it twice.
-function sayWithStepOnce(projectDir: string, line: string, once?: string): void {
-  const heard = once === undefined ? line : `${once}\u0000${line}`;
+// text already on the step is not put on it twice. `as` is the text it is kept
+// heard by, for a line whose words follow what the project holds at that look.
+function sayWithStepOnce(projectDir: string, line: string, once?: string, as = line): void {
+  const heard = once === undefined ? as : `${once}\u0000${as}`;
   if (engineSessionId && personLineHeard(projectDir, engineSessionId, heard)) return;
   if (!settledNotices.includes(line)) settledNotices.push(line);
   if (engineSessionId && !isReadOnlyEngineProbe()) markPersonLinesHeard(projectDir, engineSessionId, [heard]);
@@ -11033,7 +11035,7 @@ function sayBuildNotes(pd: string, state: string | null): void {
     // Kept for the reply the person reads, where the chat can keep it; else with this step.
     else if (note.reply === true && keptForReply(pd, [note.line]).length === 0) continue;
     else if (note.look === true && !lookShownByTheHook(pd, note.line)) sayWithItsLook(note.line);
-    else if (note.look !== true) sayWithStepOnce(pd, note.line, note.once);
+    else if (note.look !== true) sayWithStepOnce(pd, note.line, note.once, note.as);
   }
 }
 
@@ -11596,7 +11598,7 @@ function unitProposeAsk(projectDir: string, stateContent: string): AskDirective 
   // A claim this build's take is not on takes no change from it (said once by buildClaimNotes).
   if (build === null || takeAside(projectDir, stateContent)) return null;
   for (const changed of changedInputs(projectDir, stateContent)) {
-    const askName = `unit-propose-${changed.path.replace(/[^A-Za-z0-9.-]+/g, "_")}-${changed.fingerprint.slice("sha256:".length, 19)}.json`;
+    const askName = proposeAskName(changed.path, changed.fingerprint);
     if (engineAskMark(projectDir, askName) !== null) continue;
     noteEngineAskMark(projectDir, askName);
     const repo = buildRecordRepo(projectDir, build);
@@ -21912,7 +21914,7 @@ function emitTeamUnitMajorRunStage(
     for (const input of claim.status === "claimed" ? claim.payload.result?.kept_edits ?? [] : []) {
       const rejected = claim.payload.proposals?.some((entry) => entry.input === input && entry.answer === "turned down");
       sayWithStepOnce(projectDir, rejected
-        ? `${builderOf(claim)} pushed ${claim.unit} with a local edit to the ${inputName(input)} after your turn-down. Check it before merging.`
+        ? `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, but their copy still has their own text: what they built uses theirs.`
         : `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
           "made on the version before your change, and they kept it: what they built uses theirs.");
     }
