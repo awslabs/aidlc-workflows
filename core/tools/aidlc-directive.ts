@@ -327,7 +327,8 @@ export interface RunStageDirective {
   // yet (a chat may have ended before the agent wrote or logged it), in order,
   // the stage's questions and answers on record, each in order and unpaired,
   // and what the agent does with it. Present only while the stage's questions
-  // file still has a blank answer.
+  // file still has a blank answer. A history too long for the step comes
+  // without its oldest entries, and the note says so (fitKeptReplies).
   kept_replies?: { questions: string[]; answers: string[]; replies: string[]; note: string };
   // What the person said when they stopped the work at this stage (the park
   // row keeps their words), and what the agent does with it. Present on the
