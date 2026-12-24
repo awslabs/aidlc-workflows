@@ -21319,9 +21319,6 @@ export function workspaceSourceExclusionPathspecs(
 // build output when a project keeps it in-tree) are the same kind of tree: the
 // first moved the fingerprint on every save, the other two made the boundary
 // unbindable (an unreadable lock, a tree past the walk's budget).
-// `.terraform` is what `terraform init` downloads beside a root module (provider
-// plugins and copies of remote modules); `init -upgrade` rewrites it, and the
-// committed `.terraform.lock.hcl` beside it stays source.
 const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
   ".cache",
   ".codegraph",
@@ -21333,9 +21330,12 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
   ".nuxt",
   ".pytest_cache",
   ".ruff_cache",
-  ".terraform",
   ".tox",
   ".venv",
+  // What `terraform init` downloads beside a root module (provider plugins and
+  // copies of remote modules); `init -upgrade` rewrites it, and the committed
+  // `.terraform.lock.hcl` beside it stays source.
+  ".terraform",
   ".vs",
   "DerivedData",
   "__pycache__",
