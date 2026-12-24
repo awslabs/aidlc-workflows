@@ -1193,6 +1193,63 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
     ].join("\n"));
   });
 
+  // A colspan cell read as one column moved every later value left, under the wrong heading (#4639). Each merged
+  // cell now takes its columns, its value in the first and the rest blank, as the Word and Excel readers store it.
+  test("a cell merged across columns or down rows keeps every value under its own heading", () => {
+    const p = scratchProject();
+    const tableOf = (name: string, rows: string) => added(p, name, page(`<table>${rows}</table>\n`)).text;
+    expect(tableOf("quarters.html",
+      "<thead><tr><th rowspan=2>Region</th><th colspan=2>2025</th><th colspan=\"2\">2026</th><th rowspan=2>Owner</th></tr>" +
+        "<tr><th>Q3</th><th>Q4</th><th>Q1</th><th>Q2</th></tr></thead>" +
+        "<tbody><tr><td>North</td><td>10</td><td>20</td><td>30</td><td>40</td><td>Ana</td></tr></tbody>")).toBe([
+      "| Region | 2025 |  | 2026 |  | Owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "|  | Q3 | Q4 | Q1 | Q2 |  |",
+      "| North | 10 | 20 | 30 | 40 | Ana |",
+    ].join("\n"));
+    expect(tableOf("body.html",
+      "<tr><th>A</th><th>B</th><th>C</th><th>D</th></tr>" +
+        "<tr><td colspan=2>ab</td><td>c</td><td>d</td></tr><tr><td>a</td><td colspan=2>bc</td><td>d</td></tr>" +
+        "<tr><td>a</td><td>b</td><td colspan=2>cd</td></tr><tr><td colspan=4>all</td></tr>" +
+        "<tr><td colspan=2 rowspan=2>block</td><td>c</td><td>d</td></tr><tr><td>c</td><td>d</td></tr>" +
+        "<tr><td>a<td colspan=2>bc<td>d</tr>")).toBe([
+      "| A | B | C | D |",
+      "| --- | --- | --- | --- |",
+      "| ab |  | c | d |",
+      "| a | bc |  | d |",
+      "| a | b | cd |  |",
+      "| all |  |  |  |",
+      "| block |  | c | d |",
+      "|  |  | c | d |",
+      "| a | bc |  | d |",
+    ].join("\n"));
+  });
+
+  test("a span that is not a whole number of one or more is one column; a huge one is capped; a nested one stays inside", () => {
+    const p = scratchProject();
+    const tableOf = (name: string, rows: string) => added(p, name, page(`<table>${rows}</table>\n`)).text ?? "";
+    const heads = "<tr><th>A</th><th>B</th></tr>";
+    for (const [i, span] of ["0", "-2", "abc", "", "1.9"].entries()) {
+      expect(tableOf(`odd-${i}.html`, `${heads}<tr><td colspan="${span}" rowspan="${span}">a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>`), span)
+        .toBe(["| A | B |", "| --- | --- |", "| a | b |", "| c | d |"].join("\n"));
+    }
+    expect(tableOf("digits.html", `${heads}<tr><td colspan="2x">ab</td></tr>`)).toBe(["| A | B |", "| --- | --- |", "| ab |  |"].join("\n"));
+    const huge = tableOf("huge.html", `${heads}<tr><td colspan=999999999>a</td><td>b</td></tr>`).split("\n");
+    expect(huge[2].split(" | ").length).toBe(1001);
+    expect(huge[2].endsWith("| b |")).toBe(true);
+    // Many wide merges in one row stop adding blanks at the cap: its 1000 cells and 999 blanks, not a million columns.
+    const wide = tableOf("wide.html", `<tr>${"<td colspan=1000>w</td>".repeat(1000)}</tr>${"<tr><td>x</td></tr>".repeat(300)}`).split("\n");
+    expect(wide[0].split(" | ").length).toBe(1999);
+    expect(wide[2].startsWith("| x |  |")).toBe(true);
+    // Two cells that claim one slot (a rowspan under a colspan): the later row still reads under its headings.
+    expect(tableOf("overlap.html",
+      "<tr><th>A</th><th>B</th><th>C</th></tr><tr><td>a</td><td rowspan=2>b</td><td>c</td></tr>" +
+        "<tr><td colspan=3>x</td></tr><tr><td>p</td><td>q</td><td>r</td></tr>"))
+      .toBe(["| A | B | C |", "| --- | --- | --- |", "| a | b | c |", "| x |  |  |", "| p | q | r |"].join("\n"));
+    expect(tableOf("nested.html", `${heads}<tr><td>x<table><tr><td colspan=3 rowspan=3>in</td></tr></table></td><td>b</td></tr><tr><td>c</td><td>d</td></tr>`))
+      .toBe(["| A | B |", "| --- | --- |", "| x / in | b |", "| c | d |"].join("\n"));
+  });
+
   test("a page with no text to read, an image or a page a script draws, is no_extractable_text", () => {
     const p = scratchProject();
     const image = added(p, "diagram.html", page('<p><img src="data:image/png;base64,iVBORw0KGgo=" alt="Diagram"></p>\n'));

@@ -101,7 +101,7 @@ import {
   writeFileAtomic,
 } from "./aidlc-lib.ts";
 import { appendAuditEntryAtPathUnlocked } from "./aidlc-audit.ts";
-import { ooxmlKind, readOfficeMain, table } from "./aidlc-ooxml.ts";
+import { ooxmlKind, readOfficeMain, spanOf, TABLE_SPAN_MAX, table } from "./aidlc-ooxml.ts";
 import {
   DOCUMENTKB_SCHEMA_VERSION,
   type DocumentIndex,
@@ -697,6 +697,9 @@ function htmlReferences(text: string, cache: Map<string, string>): string {
   });
 }
 
+/** HTML's own cap on `rowspan`. */
+const HTML_ROWSPAN_MAX = 65_534;
+
 /** An HTML page's text: block elements as lines, `pre` as written, tables as
  *  the Word reader writes them. */
 function htmlText(html: string): string {
@@ -709,6 +712,10 @@ function htmlText(html: string): string {
   let rows: string[][] = [];
   let row: string[] | null = null;
   let cell: string[] | null = null;
+  // The open cell's `colspan` and the rows below it its `rowspan` covers: the columns after its first are written
+  // blank, as Word writes a merged cell, up to TABLE_SPAN_MAX columns.
+  let across = 1;
+  let down = 0;
   // Rows still covered by a `rowspan`, by column: the markup leaves those cells out.
   let spans: number[] = [];
   const emit = (text: string): void => {
@@ -730,7 +737,14 @@ function htmlText(html: string): string {
     flush();
     if (cell === null) return;
     row ??= [];
+    const first = row.length;
     row.push(cell.join("\n"));
+    for (let i = 1; i < across && row.length < TABLE_SPAN_MAX; i++) {
+      // A slot an earlier rowspan also claims (two cells overlapping) is taken by this one, once.
+      if ((spans[row.length] ?? 0) > 0) spans[row.length]--;
+      row.push("");
+    }
+    if (down > 0) for (let col = first; col < row.length; col++) spans[col] = down;
     cell = null;
   };
   // An empty cell under a spanning one, as Word writes a merged cell.
@@ -808,8 +822,8 @@ function htmlText(html: string): string {
         if (depth !== 1) return flush();
         closeCell();
         spanned();
-        const span = Number(e.getAttribute("rowspan") ?? 1);
-        if (span > 1 && row !== null) spans[row.length] = span - 1;
+        across = spanOf(e.getAttribute("colspan"));
+        down = spanOf(e.getAttribute("rowspan"), HTML_ROWSPAN_MAX) - 1;
         cell = [];
         if (e.canHaveContent) e.onEndTag(closeCell);
       },

@@ -331,3 +331,104 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     expect(broken.stderr).toBe("it has no workbook part");
   });
 });
+
+// A merged cell is one w:tc in the markup: gridSpan says how many grid columns it covers, gridBefore how many a
+// row skips before its first cell. Read as one column each, they moved every later value left, under the wrong
+// heading, and the document was still `extracted` with no warning (#4639). Each now takes its columns, with the
+// value in the first and the rest blank, as the Excel reader stores a merged range.
+describe("t-knowledge-office-readers: a merged Word cell keeps every value under its own heading", () => {
+  const cellOf = (value: string, props = "") =>
+    `<w:tc>${props === "" ? "" : `<w:tcPr>${props}</w:tcPr>`}${value === "" ? "<w:p/>" : `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`}</w:tc>`;
+  const span = (n: string) => `<w:gridSpan w:val="${n}"/>`;
+  const rowOf = (cells: string, props = "") => `<w:tr>${props === "" ? "" : `<w:trPr>${props}</w:trPr>`}${cells}</w:tr>`;
+  const docOf = (body: string) =>
+    wordFile(`<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Before</w:t></w:r></w:p><w:tbl>${body}</w:tbl></w:body></w:document>`);
+  const lines = (buf: Buffer) => officeText(buf, "word").split("\n").filter((line) => line.startsWith("|"));
+
+  // The issue's table: two years merged over their quarters, and Region and Owner merged down over the quarter row.
+  const QUARTERS = docOf(
+    rowOf(cellOf("Region", '<w:vMerge w:val="restart"/>') + cellOf("2025", span("2")) + cellOf("2026", span("2")) +
+      cellOf("Owner", '<w:vMerge w:val="restart"/>')) +
+      rowOf(cellOf("", "<w:vMerge/>") + ["Q3", "Q4", "Q1", "Q2"].map((q) => cellOf(q)).join("") + cellOf("", "<w:vMerge/>")) +
+      rowOf(["North", "10", "20", "30", "40", "Ana"].map((v) => cellOf(v)).join("")),
+  );
+
+  test("columns merged in the header row, and cells merged down, as onboard and show store them", () => {
+    const proj = project();
+    put(proj, "quarters.docx", QUARTERS);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "quarters.docx").extraction.state).toBe("extracted");
+    expect(text(proj, "quarters.docx")).toBe([
+      "Before",
+      "| Region | 2025 |  | 2026 |  | Owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "|  | Q3 | Q4 | Q1 | Q2 |  |",
+      "| North | 10 | 20 | 30 | 40 | Ana |",
+    ].join("\n"));
+  });
+
+  test("a cell merged across columns in a body row, at its start, middle and end", () => {
+    const heads = rowOf(["A", "B", "C", "D"].map((v) => cellOf(v)).join(""));
+    expect(lines(docOf(heads + rowOf(cellOf("ab", span("2")) + cellOf("c") + cellOf("d")) +
+      rowOf(cellOf("a") + cellOf("bc", span("2")) + cellOf("d")) + rowOf(cellOf("a") + cellOf("b") + cellOf("cd", span("2"))) +
+      rowOf(cellOf("all", span("4")))))).toEqual([
+      "| A | B | C | D |",
+      "| --- | --- | --- | --- |",
+      "| ab |  | c | d |",
+      "| a | bc |  | d |",
+      "| a | b | cd |  |",
+      "| all |  |  |  |",
+    ]);
+  });
+
+  test("a row that starts past the first grid column (gridBefore) keeps its cells under their headings", () => {
+    expect(lines(docOf(rowOf(["A", "B", "C"].map((v) => cellOf(v)).join("")) +
+      rowOf(cellOf("b") + cellOf("c"), '<w:gridBefore w:val="1"/>') + rowOf(cellOf("c"), '<w:gridBefore w:val="2"/><w:gridAfter w:val="0"/>') +
+      rowOf(cellOf("a") + cellOf("b"), '<w:gridBefore w:val="0"/><w:gridAfter w:val="1"/>')))).toEqual([
+      "| A | B | C |",
+      "| --- | --- | --- |",
+      "|  | b | c |",
+      "|  |  | c |",
+      "| a | b |  |",
+    ]);
+  });
+
+  test("a span inside a nested table, or in a tracked change's old properties, does not widen the outer cell", () => {
+    const nested = `<w:tbl>${rowOf(cellOf("in", span("3")))}</w:tbl>`;
+    const outer = `<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p>${nested}</w:tc>`;
+    const changed = `<w:tcPrChange w:id="1"><w:tcPr>${span("3")}</w:tcPr></w:tcPrChange>`;
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("B")) + rowOf(outer + cellOf("b")) + rowOf(cellOf("a", changed) + cellOf("b")) +
+      rowOf(cellOf("ab", span("2") + changed) + cellOf("c"))))).toEqual([
+      "| A | B |  |",
+      "| --- | --- | --- |",
+      "| x / in | b |  |",
+      "| a | b |  |",
+      "| ab |  | c |",
+    ]);
+  });
+
+  test("a span that is not a whole number of one or more reads as one column; a huge one is capped", () => {
+    const heads = rowOf(cellOf("A") + cellOf("B"));
+    for (const val of ["0", "-2", "abc", ""]) {
+      expect(lines(docOf(heads + rowOf(cellOf("a", span(val)) + cellOf("b")))), val).toEqual(["| A | B |", "| --- | --- |", "| a | b |"]);
+    }
+    const huge = lines(docOf(heads + rowOf(cellOf("a", span("999999999")) + cellOf("b"))));
+    expect(huge[2].split(" | ").length).toBe(1001);
+    expect(huge[2].endsWith("| b |")).toBe(true);
+    // Many wide merges in one row stop adding blanks at the cap: its 100 cells and 999 blanks, not 100,000 columns.
+    const wide = lines(docOf(rowOf(cellOf("w", span("1000")).repeat(100)) + rowOf(cellOf("x")).repeat(200)));
+    expect(wide[0].split(" | ").length).toBe(1099);
+    expect(wide).toHaveLength(202);
+  });
+
+  test("a tracked change left open in one cell does not hide the spans of the cells after it", () => {
+    const open = '<w:tcPrChange w:id="1"><w:tcPr/>';
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("B") + cellOf("C")) + rowOf(cellOf("a", open) + cellOf("b") + cellOf("c")) +
+      rowOf(cellOf("ab", span("2")) + cellOf("c"))))).toEqual([
+      "| A | B | C |",
+      "| --- | --- | --- |",
+      "| a | b | c |",
+      "| ab |  | c |",
+    ]);
+  });
+});
