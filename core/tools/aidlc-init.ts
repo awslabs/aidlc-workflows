@@ -6793,6 +6793,29 @@ function mergeKiroMcpServers(
   return owned;
 }
 
+// What is left of a Kiro project's settings/mcp.json when the release does not
+// ship the file (a switch from Kiro CLI to Kiro): AI-DLC's servers nobody
+// changed go, and every server the person added or changed stays, as a refresh
+// keeps them. `entries` is AI-DLC's record of its servers there. Null when
+// nothing of the person's is left or the file cannot be read per server; the
+// whole file then goes, or stops on the ownership check, as any other.
+function kiroMcpWithoutOwnServers(path: string, entries: Record<string, string> | undefined, force: boolean): string | null {
+  if (entries === undefined || !regularFile(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  let current: unknown;
+  try {
+    current = JSON.parse(withoutBom(text));
+  } catch {
+    return null;
+  }
+  if (!isRecord(current) || !isRecord(current.mcpServers)) return null;
+  const servers = { ...current.mcpServers };
+  mergeJsonMapEntries(servers, {}, entries, {}, force);
+  if (Object.keys(servers).length === 0 && Object.keys(current).length === 1) return null;
+  const kept = { ...current, mcpServers: servers };
+  return canonical(kept) === canonical(current) ? text : jsonFileText(kept, text);
+}
+
 // The person's own Kiro MCP settings, read and never written. Under the test
 // runner only a KIRO_HOME the test names is read, never the host's ~/.kiro.
 function personalKiroMcpPath(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -10589,6 +10612,20 @@ function planManagedFiles(
     const target = join(projectDir, rel);
     if (!pathPresent(target)) continue;
     if (readProjectFiles && !copyEraOwnFile(descriptor, rel, target)) continue;
+    // Not recorded again: from here on the file is the project's, and a switch
+    // back merges AI-DLC's servers into it as into any other.
+    const keptMcp = rel === `${descriptor.harnessDir}/settings/mcp.json`
+      ? kiroMcpWithoutOwnServers(target, prior?.entries?.[rel], force)
+      : null;
+    if (keptMcp !== null) {
+      if (keptMcp === readFileSync(target, "utf-8")) {
+        actions.push({ path: rel, action: "preserve", detail: "project-owned" });
+        continue;
+      }
+      operations.push(writeOperation(rel, keptMcp, expected(target), statSync(target).mode & 0o777));
+      actions.push({ path: rel, action: "update", detail: "AI-DLC's MCP servers taken out, the project's kept" });
+      continue;
+    }
     // An agent file Kiro upgraded from the one AI-DLC wrote, untouched since,
     // goes with the rest; its backups stay (kiroBackupsKeptNote).
     const regular = regularFile(target);
