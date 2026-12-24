@@ -332,12 +332,19 @@ A plugin installed twice, an old `aidlc-<name>` copy beside its rebuilt one, is
 `aidlc engine plugin sync` composes every enabled installed plugin in a staged project,
 bases first (§8), regenerates graph and runner surfaces, writes composition and ownership records,
 diffs the staged project against the copy it started from, and submits one
-project transaction. Expected-state checks reject a file sync would write that
+project transaction. One sync is at work in a project at a time, and the refresh a
+chat's start makes after `aidlc update` waits its turn on the same lock. Expected-state checks reject a file sync would write that
 another session changed meanwhile (edits to other files are kept); sync then
 starts once more from a fresh copy, and if one changed again it changes nothing
 and names the file and the command to run again. A commit failure rolls back all
-bytes, modes, stamps, and ownership records. The staged copy holds no links: a link on
-the way to or inside AI-DLC's own folders, or on the way to a file sync would
+bytes, modes, stamps, and ownership records. What AI-DLC itself writes when a chat
+starts is neither copied nor written back: its records of the chats on this
+computer (`aidlc/.aidlc-engine/sessions/`; only which work each chat is on is
+copied), its copy of the rules (`aidlc/.aidlc-engine/active-memory/`), and the
+two folders where releases before 2.12 kept them (`aidlc/.aidlc-sessions/`,
+`aidlc/active-memory/`); sync looks for no link inside these four, only
+whether the folder itself is one. The staged copy holds no links: a link on
+the way to or inside AI-DLC's other folders, or on the way to a file sync would
 write, stops sync before anything changes and names the link, or the AI-DLC
 folder that holds it when the link sits deeper inside. A supported host
 hook with an injected current root uses the same implementation for only that

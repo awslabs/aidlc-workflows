@@ -124,6 +124,7 @@ import {
   fencesLoweredByPolicy,
   formatGuardPolicy,
   GUARD_POLICY_FIELD,
+  guardPolicyAcceptsChanges,
   guardPolicyAtLeast,
   type GuardPolicy,
   GUARDS_OFF_FIELD,
@@ -133,6 +134,7 @@ import {
   parseGuardPolicy,
   resolveGuardPolicy,
   scopeGuardPolicyDefault,
+  staleStageLine,
   type StageEntry,
   guardPolicyStateField,
   parseGuardPolicyStateLine,
@@ -321,6 +323,7 @@ import { loadGraph } from "./aidlc-graph.ts";
 import {
   approvedStageVersions,
   captureStageValidationBasis,
+  inspectStageValidity,
   latestCompletionBasesFromAudit,
   sharedInputAmendedFields,
   stageLabel,
@@ -333,7 +336,7 @@ import {
   testingContractCurrent,
 } from "./aidlc-testing-posture.ts";
 import { beforePerUnitBlock, frameworkMemorySeedDir, memoryDirFor } from "./aidlc-graph.ts";
-import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, shownSkipReason, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
+import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, shownSkipReason, spacesRoot, stateFilePath, worktreesDir } from "./aidlc-record-core.ts";
 import { withWorkPinned } from "./aidlc-locks.ts";
 import { approvalCoversOpenFindings, approvalOpenFindings } from "./aidlc-review-brief.ts";
 import {
@@ -3504,6 +3507,8 @@ function publishUnit(args: string[], projectDir?: string): void {
   if (!stamp) fail("Unit publication requires a scoped team checkout.");
   let commitFields: Record<string, unknown> = {};
   if (commitFirst) {
+    // Before the commit, so it takes in evidence the claim's shard lacked.
+    startClaimLocalRecord(pd);
     // A commit git refused leaves HEAD where it was, so the offer to publish
     // at this HEAD is due again.
     try {
@@ -4260,8 +4265,19 @@ function isCarriedReviewRecord(
     git(projectDir, ["check-ignore", "-q", "--no-index", "--", path]).ok;
 }
 
+// Whether a `git status` entry is AI-DLC's own: an untracked path in the folder
+// it makes its worktrees in. A worktree there is a checkout of its own, whose
+// work goes in through its own branch, so it is no change of this checkout's to
+// finish or to commit. The .gitignore part AI-DLC ships leaves the folder out on
+// purpose (Kiro IDE applies it to file reads). A path git tracks is never this:
+// a link to a worktree that was committed is still seen.
+function inOwnWorktreesFolder(projectDir: string, code: string, path: string): boolean {
+  return code === "??" && path.startsWith(`${relative(projectDir, worktreesDir(projectDir)).replaceAll("\\", "/")}/`);
+}
+
 // The paths `git status` lists as changed: tracked changes, and with
-// `untracked: "all"` every untracked file Git does not ignore.
+// `untracked: "all"` every untracked file Git does not ignore, less AI-DLC's own
+// worktrees (inOwnWorktreesFolder).
 function worktreeChanges(projectDir: string, untracked: "no" | "all", label: string): string[] {
   const status = git(projectDir, ["status", "--porcelain=v1", "-z", `--untracked-files=${untracked}`]);
   if (!status.ok) fail(`${label}: ${status.stderr.trim() || `exit ${status.code}`}`);
@@ -4271,6 +4287,7 @@ function worktreeChanges(projectDir: string, untracked: "no" | "all", label: str
     const record = records[i];
     if (record.length < 4) continue;
     const code = record.slice(0, 2);
+    if (inOwnWorktreesFolder(projectDir, code, record.slice(3))) continue;
     paths.push(record.slice(3));
     if (/[RC]/.test(code) && records[i + 1]) {
       paths.push(records[++i]);
@@ -6676,7 +6693,8 @@ function unitSourceClaims(projectDir: string, unit: string): SourceClaimModel[] 
 
 // What a commit of the work here takes: every change git shows, files git does
 // not track included and ignored files left out, except AI-DLC's own part of a
-// shared root file (publish leaves it uncommitted too). For a Unit's publish
+// shared root file (publish leaves it uncommitted too) and its own worktrees
+// (inOwnWorktreesFolder). For a Unit's publish
 // (`unit`), a new file outside aidlc/ is taken only when its source manifest
 // claims it or an `include` path names it; the rest is left out, so AI-DLC's
 // own install and an unignored node_modules stay out of the shared project. A
@@ -6696,6 +6714,7 @@ export function workToCommit(projectDir: string, work?: UnitWork): WorkToCommit 
     const record = records[i];
     if (record.length < 4) continue;
     const code = record.slice(0, 2);
+    if (inOwnWorktreesFolder(pd, code, record.slice(3))) continue;
     paths.push(record.slice(3));
     if (code === "??") untracked.push(record.slice(3));
     const kind = commitKind(code);
@@ -16072,7 +16091,14 @@ function pushUnit(args: string[], projectDir?: string,
   // stages read.
   const outputs = unitOutputsHomeReads(unit, getField(state, "Scope") ?? "")
     .filter((rel) => existsSync(join(activeRecordDir(pd), ...rel.split("/"))));
-  const kept = inputsKeptOverNewer(recordDir(pd) ?? "");
+  const kept = inputsKeptOverNewer(buildRecord);
+  // A builder may deliberately keep editing after a rejection, or push before
+  // seeing it. Report a difference at push time, not just at the last look.
+  for (const { input, answer } of claim?.payload.proposals ?? []) {
+    if (answer !== "turned down" || kept.includes(input)) continue;
+    const copy = proposalCopy(buildRecord, input);
+    if (copy && textFingerprint(copy.bytes.toString("utf-8")) !== copy.taken) kept.push(input);
+  }
   const own = ownSettingsOf(pd, state, claim?.payload.base_oid ?? "");
   const result: UnitResult = {
     by: git(pd, ["config", "user.name"]).stdout.trim() || NO_GIT_NAME, repos: results, outputs,
@@ -17922,22 +17948,131 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
   return first < 0 ? null : planLastChange(pd, line[first])?.name ?? null;
 }
 
+function proposalCopy(record: string, input: string): { path: string; bytes: Buffer; taken: string } | null {
+  const taken = inputsTaken(record).get(input);
+  if (!taken) return null;
+  try {
+    const path = assertNoSymlinkInChainOrThrow(record, input);
+    return lstatSync(path).isFile() ? { path, bytes: readFileSync(path), taken } : null;
+  } catch {
+    return null;
+  }
+}
+
+// The mark of the question whether to put a changed input's text on the record (unitProposeAsk), one per text. A send
+// notes it anew and the proposal takes its time from it, so a mark with the proposal's own time says that the change was
+// sent from this computer, and the first look after a turn-down takes it away. None here, or one of another time (a
+// second computer that could not read the record asks about that text too, whatever its clock says): that look is over,
+// or the change was sent from elsewhere, and the copy is not ours to write.
+export function proposeAskName(input: string, fingerprint: string): string {
+  return `unit-propose-${input.replace(/[^A-Za-z0-9.-]+/g, "_")}-${fingerprint.slice("sha256:".length, 19)}.json`;
+}
+
+// Whether a mark is gone now. One that cannot be taken away (a read-only folder, a file held open) never holds up what
+// the builder asked for: the caller goes on without it.
+function askMarkTakenAway(pd: string, mark: string): boolean {
+  try {
+    clearEngineAskMark(pd, mark);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Only the first look may restore the approved copy. Putting the same text
+// back later is the builder's choice, as is any edit since the proposal.
+function settleTurnedDown(
+  pd: string,
+  record: string,
+  view: UnitClaimView,
+  proposal: Proposal,
+): { tail?: string; notice?: string } {
+  const input = proposal.input;
+  const name = inputName(input);
+  const shown = relative(pd, join(record, ...input.split("/"))).split(sep).join("/");
+  const rejected = recordText(pd, view.oid, `proposals/${input}`);
+  const mark = rejected === null ? "" : proposeAskName(input, textFingerprint(rejected));
+  const asked = mark === "" ? undefined : engineAskMark(pd, mark)?.at;
+  // A mark still there after this look could undo their own edit at a later one, so then nothing is written.
+  const first = asked !== undefined && asked === proposal.at && askMarkTakenAway(pd, mark);
+  const local = proposalCopy(record, input);
+  if (!local) return { tail: `I can't open your copy. Please check it: ${shown}` };
+  const { path, bytes, taken } = local;
+  const copy = textFingerprint(bytes.toString("utf-8"));
+  if (copy === taken) return {};
+  const edited = { tail: `You've changed your copy since you asked, so I left it alone and I'm carrying on with it: ${shown}` };
+  if (rejected === null || textFingerprint(rejected) !== copy) return edited;
+  const unchanged = {
+    tail: "Your copy still has the text that was turned down, and I'm carrying on with it. " +
+      `To use the approved ${name}, ask the lead for ${name.endsWith("s") ? "them and save them" : "it and save it"} over ${shown}`,
+  };
+  if (!first) return unchanged;
+  try {
+    const amendment = (view.payload.amendments ?? []).find((entry) => entry.input === input);
+    const approved = amendment === undefined ? copyChangedOn(pd, view, proposal) : amendmentText(pd, amendment);
+    if (approved === null || textFingerprint(approved) !== taken) return unchanged;
+    if (!readFileSync(path).equals(bytes)) return edited;
+    const text = planFileText(approved);
+    writeFileAtomic(path, bytes.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text);
+    return { notice: `I put the approved ${name} back in your copy. Ask me if you want your text back.` };
+  } catch {
+    return unchanged;
+  }
+}
+
+// After the approved text went back into the copy: the first finished stage still made with the builder's own, by its own
+// receipt (inspectStageValidity, whatever the Guard Policy, so one that finished before their edit is not named), and
+// what they can do. Strict offers the redo of that stage already (staleStageLine): this line takes that one's place in
+// the chat, and where no chat is known that one alone is said.
+function madeWithTurnedDown(
+  pd: string,
+  stateContent: string,
+  unit: string,
+  input: string,
+  sessionId: string | undefined,
+): string | null {
+  try {
+    const artifact = artifactAt(input)?.artifact;
+    const behind = inspectStageValidity(pd, stateContent).issues
+      .find((issue) => issue.direct && issue.reasons.includes(`input:${artifact}`))?.stage;
+    if (behind === undefined) return null;
+    const stage = stageLabel(loadGraph().find((entry) => entry.slug === behind), behind) ?? behind;
+    const strict = !guardPolicyAcceptsChanges(pd, stateContent);
+    if (strict) {
+      if (sessionId === undefined) return null;
+      markPersonLinesHeard(pd, sessionId, [staleStageLine(stage)]);
+    }
+    if (getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed") return `What you pushed for ${unit} stays as it is, built with your change.`;
+    const name = inputName(input);
+    const approved = `the approved ${name.endsWith("s") ? "ones" : "one"}`;
+    return `${stage} was made with your change to the ${name}, and I've left it as it is. ` +
+      (strict ? `Do you want me to redo it with ${approved}?` : `Ask me if you want it redone with ${approved}.`);
+  } catch {
+    // The two lines before it stand without it.
+    return null;
+  }
+}
+
+const CARRYING_ON = "I'm carrying on with the approved one.";
+
 // What the home said about this build's Unit, read from the claims git last
 // brought in, each said once: a turn-down in the home's words, the home's
 // answer to a proposal, a Unit it started early on that is now done or turned
 // down, and an input the home amended (the copy here takes the new version,
 // and the stages that used it read as current, on every Guard Policy).
 // The home's answer to a proposal is kept heard by that proposal (`once`), so a
-// second answer to the same input is heard in a chat that heard the first. A
-// look that could not read the home says so with its own step (`look`), or on
-// Claude Code's interactive CLI under the call that looked, each time it misses,
-// whatever the chat heard before.
+// second answer to the same input is heard in a chat that heard the first; a
+// turn-down whose words follow the copy here is kept heard `as` one text, so a
+// later edit of the copy never tells it again. A look that could not read the
+// home says so with its own step (`look`), or on Claude Code's interactive CLI
+// under the call that looked, each time it misses, whatever the chat heard
+// before.
 export function buildClaimNotes(projectDir: string, stateContent: string, sessionId?: string):
-  Array<string | { line: string; once?: string; reply?: true; look?: true }> {
+  Array<string | { line: string; once?: string; as?: string; reply?: true; look?: true }> {
   const build = unitBuildOf(stateContent);
   if (build === null) return [];
   const space = buildHomeSpace(projectDir, build);
-  const lines: Array<string | { line: string; once?: string; reply?: true; look?: true }> = [];
+  const lines: Array<string | { line: string; once?: string; as?: string; reply?: true; look?: true }> = [];
   if (!isReadOnlyEngineProbe()) {
     let home: HomeWork | null = null;
     try {
@@ -18026,16 +18161,17 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
   if (down && turnDownOpen(projectDir, down, true)) {
     lines.push(turnedDownLine(unit, down));
   }
+  const turnedDown: Array<{ proposal: Proposal; said: string; note: { line: string; once: string; as: string } }> = [];
   for (const proposal of mine.payload.proposals ?? []) {
     const once = `${proposal.input}@${proposal.at}`;
     if (proposal.answer === "approved") lines.push({ line: `The lead approved your change to the ${inputName(proposal.input)}.`, once });
     if (proposal.answer === "turned down") {
       const quoted = quotedWhole(proposal.answer_words);
-      lines.push({
-        line: `The lead turned down your change to the ${inputName(proposal.input)}` +
-          `${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."} I'm carrying on with the approved one.`,
-        once,
-      });
+      const said = `The lead turned down your change to the ${inputName(proposal.input)}` +
+        `${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."}`;
+      const note = { line: said, once, as: `${said} ${CARRYING_ON}` };
+      turnedDown.push({ proposal, said, note });
+      lines.push(note);
     }
   }
   // A Unit it started early on that is now done is offered as the move onto
@@ -18076,6 +18212,18 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       by: () => amendedBy(projectDir, build, amendment),
     }, doneNames);
     if (line !== null) lines.push(line);
+  }
+  // After the amendments: a newer approved text they brought is what stands. A Unit already done is built: its copy
+  // stays as it was built with, and is settled at the first look after it is sent back.
+  for (const { proposal, said, note } of turnedDown) {
+    if (record === null || mine.payload.done === true || mine.generation !== build.attempt || !claimIsMine(projectDir, mine)) break;
+    const settled = settleTurnedDown(projectDir, record, mine, proposal);
+    note.line = `${said} ${settled.tail ?? CARRYING_ON}`;
+    // Each time their file is written it is said, a second time in one chat too.
+    if (settled.notice === undefined) continue;
+    lines.push({ line: settled.notice, once: note.once });
+    const made = madeWithTurnedDown(projectDir, stateContent, unit, proposal.input, sessionId);
+    if (made !== null) lines.push({ line: made, once: note.once });
   }
   // One offer for everything that changed after the Unit was done, never one per file: each person who changed some,
   // in the order the changes came.
@@ -18467,19 +18615,31 @@ function proposeChange(args: string[], projectDir?: string): void {
   }
   const live = recordCopied(pd, place, recordWork(home), build.unit);
   if (live?.status !== "claimed") fail(`Your take of ${build.unit} is not on its record in ${place.repo}, so there is nowhere to put the change.`);
+  const words = personWordsOf(pd, flags);
+  // Noted anew for this send, with or without the question: its turn-down is settled from it (settleTurnedDown).
+  const mark = proposeAskName(match.path, textFingerprint(text));
+  const asked = engineAskMark(pd, mark) !== null;
+  const anew = askMarkTakenAway(pd, mark);
+  if (anew) noteEngineAskMark(pd, mark);
   const proposal: Proposal = {
     input: match.path,
     by: git(pd, ["config", "user.name"]).stdout.trim() || "a teammate",
-    words: personWordsOf(pd, flags),
-    at: isoTimestamp(),
+    words,
+    at: (anew ? engineAskMark(pd, mark)?.at : undefined) ?? isoTimestamp(),
     ...proposalTaken(inputsTaken(record).get(match.path)),
   };
   const payload: UnitClaimPayload = {
     ...live.payload,
     proposals: [...(live.payload.proposals ?? []).filter((entry) => entry.input !== match.path), proposal],
   };
-  const commit = createRecordCommit(pd, live.oid, payload, `proposed a change to ${match.path}`, { proposals: { [match.path]: text } });
-  const sent = writeUnitRecord(pd, place, ref, commit, live.oid, { firstBranch: true });
+  let sent: ReturnType<typeof writeUnitRecord> | null = null;
+  try {
+    const commit = createRecordCommit(pd, live.oid, payload, `proposed a change to ${match.path}`, { proposals: { [match.path]: text } });
+    sent = writeUnitRecord(pd, place, ref, commit, live.oid, { firstBranch: true });
+  } finally {
+    // Not on the record: the question about this text still comes.
+    if (sent?.ok !== true && !asked) askMarkTakenAway(pd, mark);
+  }
   const carryingOn = `I'm carrying on with ${flags.file !== undefined ? `the approved ${name}` : "your version here"} until the lead decides.`;
   if (!sent.ok) {
     fail(`${place.repo} did not take the change: ${"refused" in sent ? sent.refused : "its record changed while I was writing it"}. Say when to try again.`);
