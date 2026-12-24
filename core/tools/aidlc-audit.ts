@@ -1458,12 +1458,19 @@ function boltWorktreeSlug(projectDir: string): string | null {
 }
 
 // Whether audit-merge will bring this worktree's rows to the checkout it was
-// forked from: its log then carries the AUDIT_FORKED row audit-merge reads. The
-// worktree's metadata and the claim stamp do not say so: a worktree the Unit is
-// claimed in has the same metadata, and a fork gets a copy of the stamp.
+// forked from: its log then opens with the AUDIT_FORKED row audit-merge reads,
+// since audit-fork writes a claimed Unit's fork as that row alone. A row further
+// down is this checkout's own fork of a Bolt of the same name (its code in a
+// repository of its own), so it says nothing of this one. The worktree's
+// metadata and the claim stamp do not say so either: a worktree the Unit is
+// claimed in has the same metadata, and a fork gets a copy of the stamp. A fork
+// made before local records existed still has its log in the tracked shard, also
+// while its local record is made and not filled yet.
 function forkedBoltWorktree(projectDir: string, localPath: string, slug: string): boolean {
-  const text = readShardText(projectDir, localPath);
-  return text !== null && latestAuditFork(text, slug) !== null;
+  const text = readShardText(projectDir, localPath) ||
+    readShardText(projectDir, trackedTwin(localPath) ?? localPath);
+  const first = text === null ? undefined : completeAuditBlocks(text)[0];
+  return first !== undefined && parseAuditForkBlock(first, slug) !== null;
 }
 
 function readShardText(projectDir: string, path: string): string | null {
