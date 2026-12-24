@@ -3882,7 +3882,9 @@ and says so ("The scope draft has been removed.", or `"draft_removed": true`
 with `--json`). The fingerprint
 covers every file git tracks under the analyzed paths, also one a `.gitignore`
 rule matches (committed with `git add -f`), and leaves out untracked ignored
-files. It is a `git write-tree` over a temporary index restricted to those paths,
+files. A knowledge base scanned before such tracked files counted is compared
+without them until its next scan. The fingerprint is a `git write-tree` over a
+temporary index restricted to those paths,
 with a temporary object store beside it: nothing is written into the
 repository's own `.git`, so it works where a harness sandbox keeps `.git`
 read-only, and it leaves no objects behind.

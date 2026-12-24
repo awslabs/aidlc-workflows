@@ -462,10 +462,6 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(AIDLC_SRC, "tools", "aidlc-source-file-record.ts"),
       join(proj, ".claude", "tools", "aidlc-source-file-record.ts"),
     );
-    copyFileSync(
-      join(AIDLC_SRC, "tools", "aidlc-scope-tracked-files.ts"),
-      join(proj, ".claude", "tools", "aidlc-scope-tracked-files.ts"),
-    );
     // aidlc-lib.ts reads a plugin command leading a line with this.
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-plugin-commands.ts"),
