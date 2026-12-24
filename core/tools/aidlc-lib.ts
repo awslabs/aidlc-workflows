@@ -34,6 +34,7 @@ export {
 import { KIRO_SESSION_DIR_RE, kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { openSourceFileRecord, type SourceFileShas } from "./aidlc-source-file-record.ts";
 export { stableFileSha256 } from "./aidlc-source-file-record.ts";
+import { gitIgnoredPaths, stageFilesByName, trackedIgnoredScope } from "./aidlc-scope-tracked-files.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, cpSync, type Dirent, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
@@ -4518,7 +4519,8 @@ export function gitAlternateEntry(path: string): string {
 // <paths>`. Hashes what is actually on disk (uncommitted edits included), so
 // rebases/squashes/amends that vaporise a recorded commit hash cannot break
 // the comparison, and reverting an edit restores the original fingerprint.
-// Ignored files stay excluded (git add semantics). Callers may exclude generated
+// Untracked ignored files stay excluded (git add semantics); a tracked file is
+// part of the scope even where an ignore rule matches it. Callers may exclude generated
 // paths that live inside an analyzed root, such as the codekb being fingerprinted;
 // exclusions outside every analyzed root are omitted before invoking git.
 // Returns null when repoDir is not a git work tree, git is unavailable, or any
@@ -4560,18 +4562,18 @@ export function codekbScopeFingerprint(
   // the real index tracks (--no-index).
   let ignoredExclusions = new Set<string>();
   if (candidateExclusions.length > 0) {
-    const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin", "-z"], {
-      cwd: repoDir,
-      input: candidateExclusions.map((path) => `${path}\0`).join(""),
-      encoding: "utf-8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (ignored.status !== 0 && ignored.status !== 1) return null;
-    ignoredExclusions = new Set(ignored.stdout.split("\0").filter(Boolean));
+    const ignored = gitIgnoredPaths(repoDir, candidateExclusions);
+    if (ignored === null) return null;
+    ignoredExclusions = ignored;
   }
   const exclusions = candidateExclusions
     .filter((path) => !ignoredExclusions.has(path))
     .map((exclusion) => `:(exclude,literal)${exclusion}`);
+  // The temporary index starts empty, so `add` takes a file the repository
+  // tracks for an ignored one when a rule matches it (committed with `add -f`),
+  // and fails when the scan names it. Those files are staged by name instead.
+  const tracked = trackedIgnoredScope(repoDir, survivingPaths, candidateExclusions);
+  if (tracked === null) return null;
   // .NET build outputs beside a project file are not source even where nothing
   // ignores them; a path the scan names itself is still read. They leave the
   // index after `add`, because naming an ignored path to `add` fails.
@@ -4618,9 +4620,13 @@ export function codekbScopeFingerprint(
     ].filter(Boolean).join(delimiter),
   };
   try {
-    // Not read: add can warn per path, past any spawn buffer.
-    const add = spawnSync("git", ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" });
-    if (add.status !== 0) return null;
+    // With no path left to name, `add` would take the whole repository.
+    if (tracked.toAdd.length > 0) {
+      // Not read: add can warn per path, past any spawn buffer.
+      const add = spawnSync("git", ["add", "-A", "--", ...tracked.toAdd.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" });
+      if (add.status !== 0) return null;
+    }
+    if (!stageFilesByName(repoDir, tracked.files, env)) return null;
     for (const batch of sourceSnapshotPathBatches(repoDir, outputs) ?? [null]) {
       if (batch === null) return null;
       const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });

@@ -251,6 +251,10 @@ function makeProject(): string {
     join(SRC_TOOLS, "aidlc-source-file-record.ts"),
     join(proj, ".claude", "tools", "aidlc-source-file-record.ts"),
   );
+  copyFileSync(
+    join(SRC_TOOLS, "aidlc-scope-tracked-files.ts"),
+    join(proj, ".claude", "tools", "aidlc-scope-tracked-files.ts"),
+  );
   // aidlc-lib.ts reads a plugin command leading a line with this.
   copyFileSync(
     join(SRC_TOOLS, "aidlc-plugin-commands.ts"),

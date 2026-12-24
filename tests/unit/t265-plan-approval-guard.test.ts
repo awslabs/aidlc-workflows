@@ -581,6 +581,7 @@ function scratchProject(): string {
     // The config sections the hook sorts while a plan waits, and what that imports.
     "aidlc-command.ts",
     "aidlc-source-file-record.ts",
+    "aidlc-scope-tracked-files.ts",
     // aidlc-lib.ts reads a plugin command leading a line with this.
     "aidlc-plugin-commands.ts",
     "aidlc-color.ts",
