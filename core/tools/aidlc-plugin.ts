@@ -15,6 +15,7 @@ import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabulary.ts";
+import { PLUGIN_SYNC_LOCK } from "./aidlc-locks.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
@@ -3316,12 +3317,9 @@ export function layerOrder(
 // Each sync copies the project, composes on the copy, and writes only what
 // composing changed there, each file checked against what the copy saw; a sync
 // that commits in between would make the next one meet changed files and start
-// again. One lock per project, held from the copy to the commit, keeps a sync
-// from planning against a project another sync is about to change.
-// The name sets this lock apart from the workspace and intent locks. It is
-// passed as both intent and space so the lock never reads the active space.
-const SYNC_LOCK_NAME = "plugin-sync";
-
+// again. One lock per project (PLUGIN_SYNC_LOCK), held from the copy to the
+// commit, keeps a sync from planning against a project that another sync, or
+// the refresh of the same start, is about to change.
 // The audit lock is per process and not re-entrant, so syncs started from one
 // process wait for each other here before they contend for it across processes.
 const SYNC_QUEUE = new Map<string, Promise<unknown>>();
@@ -3416,13 +3414,13 @@ async function syncPluginsExclusive(
   argv: string[],
   harnessDir: string,
 ): ReturnType<typeof syncPluginsLocked> {
-  if (!acquireAuditLock(projectDir, undefined, undefined, SYNC_LOCK_NAME, SYNC_LOCK_NAME)) {
+  if (!acquireAuditLock(projectDir, undefined, undefined, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK)) {
     throw new Error("plugin sync could not acquire the project plugin-sync lock");
   }
   try {
     return await syncPluginsLocked(projectDir, argv, harnessDir);
   } finally {
-    releaseAuditLock(projectDir, SYNC_LOCK_NAME, SYNC_LOCK_NAME);
+    releaseAuditLock(projectDir, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK);
   }
 }
 
