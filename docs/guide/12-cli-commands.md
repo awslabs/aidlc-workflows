@@ -1095,6 +1095,19 @@ Keep `--proposal` from the question or board offer. If the team replaces the
 proposal before you answer, neither approval nor rejection is recorded. Open
 the current proposal and decide on that version. A direct command without
 `--proposal` still answers the current pending change.
+
+When a change is turned down and the build's copy still holds exactly that text,
+the build's next step puts the approved version back and says so; the
+turned-down text stays on the proposal's record. This happens once, on the
+computer the change was sent from: the turn-down leaves a copy with further
+edits, the same text put there later, and the copy on another computer of the
+builder's as they are, and the step says the build carries on with them. When
+the approved version was put back and a stage was made with the turned-down text
+before the answer came, that step names the first such stage: it stays as it is,
+and the builder can ask to have it redone with the approved version. What was
+pushed or merged before the answer stays as it was built. If the builder pushes
+with their own text still in that input, the lead hears it once.
+
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
