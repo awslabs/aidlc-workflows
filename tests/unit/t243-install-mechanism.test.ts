@@ -2,6 +2,7 @@
 // covers: file:core/tools/aidlc-transaction.ts, file:scripts/package.ts, file:core/tools/aidlc-distribution.ts
 
 import {
+  NATIVE_COMPILE_TIMEOUT_MS,
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_PROCESS_CLEANUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -7725,6 +7726,47 @@ describe("t243 release lifecycle", () => {
       else process.env.AIDLC_INSTALL_ROOT = saved.root;
       if (saved.bin === undefined) delete process.env.AIDLC_BIN_DIR;
       else process.env.AIDLC_BIN_DIR = saved.bin;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // An older pinned release still looks for its registration by the spelling of
+  // the folder it is started in, so on Windows the launcher starts it with the
+  // drive letter `config --pin` registers. Elsewhere it hands on its own folder.
+  test("a pinned release starts in the launcher's folder: the drive letter upper-cased on Windows, no byte changed elsewhere", () => {
+    const machine = temp("aidlc-t243-pin-cwd-machine-");
+    // Off Windows a name may begin like a drive; it is no drive there.
+    const project = join(temp("aidlc-t243-pin-cwd-project-"), process.platform === "win32" ? "shop" : "c:shop");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const seen = join(machine, "started-in.txt");
+    const source = join(machine, "started-in.ts");
+    writeFileSync(source, 'require("node:fs").writeFileSync(process.env.AIDLC_T243_STARTED_IN, process.cwd());\n');
+    const binary = join(machine, INSTALLED_EXECUTABLE);
+    const built = spawnSync(BUN, ["build", "--compile", source, "--outfile", binary], {
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_COMPILE_TIMEOUT_MS),
+    });
+    expect(built.status, built.stdout + built.stderr).toBe(0);
+    const release = temp("aidlc-t243-pin-cwd-release-");
+    writeReleaseFixture({ root: release, repoRoot: REPO_ROOT, version: NEXT_VERSION, binaryFrom: binary, distributions: ["claude"] });
+    const env = {
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_T243_STARTED_IN: seen,
+      // The folder the launcher is started in names the project, as in a Kiro IDE hook.
+      AIDLC_PROJECT_DIR: "",
+      CLAUDE_PROJECT_DIR: "",
+      KIRO_PROJECT_DIR: "",
+    };
+    const pinned = run(INIT, ["config", "--pin", NEXT_VERSION, "--from", release, "--project-dir", project], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    const spellings = process.platform === "win32"
+      ? [project[0].toUpperCase() + project.slice(1), project[0].toLowerCase() + project.slice(1)]
+      : [project];
+    for (const folder of spellings) {
+      rmSync(seen, { force: true });
+      const started = run(DISPATCHER, ["engine", "status"], folder, env);
+      expect(started.status, started.stdout + started.stderr).toBe(0);
+      expect(readFileSync(seen, "utf-8"), folder).toBe(spellings[0]);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
