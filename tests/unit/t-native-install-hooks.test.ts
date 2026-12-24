@@ -13,11 +13,11 @@
 // closed to a tool call.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
-import { REPO_ROOT } from "../harness/fixtures.ts";
+import { cleanupTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
 import { writeReleaseFixture } from "../harness/release-fixture.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
@@ -261,7 +261,7 @@ beforeAll(() => {
 }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 afterAll(() => {
-  if (root) rmSync(root, { recursive: true, force: true });
+  cleanupTestProject(root);
 });
 
 describe.skipIf(SKIP_REASON !== null)("a native install runs every Claude Code hook through the shell Claude Code uses", () => {
