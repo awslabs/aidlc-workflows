@@ -91,7 +91,7 @@ describe("the lead's word goes on the plan", () => {
     expect(recordTip(home, "refunds")).toBe(record);
   });
 
-  test("a turn-down and a sign-off are written on the plan, and the team reads the turn-down at its next step", () => {
+  test("a sign-off is written on the plan, a turn-down after it takes its place, and the team reads the turn-down at its next step", () => {
     const { home, alice } = refundsPushed();
     const record = recordTip(home, "refunds");
     expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
@@ -99,11 +99,14 @@ describe("the lead's word goes on the plan", () => {
     expect(plan.settings["Lead Sign-off"]).toBe("on");
     const signed = run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir);
     expect(signed.status, signed.out).toBe(0);
+    expect(planWordAt(home, "refunds")).toMatchObject({ generation: 1, signoff: { words: "looks right" } });
     const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", "the totals are wrong"], home.dir);
     expect(down.status, down.out).toBe(0);
-    expect(planWordAt(home, "refunds")).toMatchObject({
-      generation: 1, signoff: { words: "looks right" }, turned_down: { repo: "billing", words: "the totals are wrong" },
-    });
+    expect(planWordAt(home, "refunds")).toMatchObject({ generation: 1, turned_down: { repo: "billing", words: "the totals are wrong" } });
+    expect(planWordAt(home, "refunds")!.signoff).toBeUndefined();
+    // The words of the sign-off stay in the plan's history.
+    const before = JSON.parse(git(Object.values(home.hosts)[0], ["show", `${planRefOf(home.id8)}^:plan.json`])) as { units: Array<{ name: string; word: unknown }> };
+    expect(before.units.find((entry) => entry.name === "refunds")!.word).toMatchObject({ signoff: { words: "looks right" } });
     expect(recordTip(home, "refunds")).toBe(record);
     expect(JSON.stringify(next(alice))).toContain('refunds was turned down in billing by the lead: \\"the totals are wrong\\".');
   });
@@ -371,6 +374,20 @@ describe("a merge the lead counts by word for a Unit whose record has no result"
       auditBlockField(row.block, "Question Type") === "unit-signoff")).toHaveLength(0);
   });
 
+  test("with the lead's sign-off on and two repositories, the same code pushed again keeps the sign-off, and other code in one of them waits for a new one", () => {
+    const { home, alice } = refundsPushed();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    expect(run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir).status).toBe(0);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    expect(next(home.dir).ask_type).toBeUndefined();
+    writeFileSync(join(alice, "billing", "lib", "refund.ts"), "export const refund = 2;\n");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const again = next(home.dir);
+    expect([again.ask_type, again.question]).toEqual(["unit-signoff",
+      "refunds came back from alice: checkout-api not merged yet, billing not merged yet (0 of 2 merged). refunds has changed since you signed it off, " +
+      "so I'm asking again. Sign it off?"]);
+  });
+
   // Beside it, unchanged: a Unit with a pushed result keeps the sign-off the lead asked for.
   test("with the lead's sign-off on and a pushed result, the word for every repository does not close the Unit, and the next step asks the sign-off", () => {
     const { home } = refundsPushed();
@@ -447,6 +464,28 @@ describe("a change on the plan this computer did not write", () => {
     expect(down.status, down.out).toBe(0);
     return { ...taken, laptop };
   }
+
+  // Signed off on the laptop and not kept here yet: the question here is its first, about a result nobody changed.
+  test("a sign-off made on the lead's other computer, left with Not now: the sign-off question here says nothing of a change to the result", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const laptop = leadsLaptop(home);
+    next(laptop);
+    expect(run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], laptop).status).toBe(0);
+    const chat = "t-plan-leads-word-signed-elsewhere";
+    says(home.dir, chat, "/aidlc");
+    let step = next(home.dir, personsChat(chat));
+    const asked = [String(step.ask_type)];
+    for (let left = 3; left > 0 && step.ask_type !== "unit-signoff"; left--) {
+      picks(home.dir, chat, step, "Not now");
+      step = next(home.dir, personsChat(chat));
+      asked.push(String(step.ask_type));
+    }
+    expect(asked, JSON.stringify(step).slice(0, 1500)).toEqual(["lead-plan-change", "unit-signoff"]);
+    expect(step.question).toBe("refunds came back from alice: checkout-api not merged yet, billing not merged yet (0 of 2 merged). Sign it off?");
+  });
 
   test("is asked about once at the lead's next step, and Keep it writes the lead's next word on top", () => {
     const { home } = changedOnTheLaptop();
@@ -1088,7 +1127,7 @@ describe("which take and push a word is for", () => {
     expect(pushedAgain.signoff).toBeUndefined();
   });
 
-  test("a sign-off holds for the same changes in the same repos; one that names none holds only for a Unit already done", () => {
+  test("a sign-off holds for the same changes in the same repos and for a Unit already done; one with no files, as an earlier release wrote it, holds for the take", () => {
     const both = view(1, { billing: "h1", web: "w1" });
     const signed: UnitWord = { generation: 1, signoff: { words: "ok", at: "t", files: resultFiles(both.payload) } };
     expect(viewWithWord(view(1, { web: "w1", billing: "h1" }), signed).payload.signoff).toBeDefined();
@@ -1097,8 +1136,9 @@ describe("which take and push a word is for", () => {
     expect(viewWithWord(both, signed).payload.signoff).toBeDefined();
     expect(viewWithWord(view(1, { billing: "h1" }), signed).payload.signoff).toBeUndefined();
     expect(viewWithWord(view(1, { billing: "h1", web: "w1", api: "a1" }), signed).payload.signoff).toBeUndefined();
-    expect(viewWithWord(view(1, { billing: "h1" }), word).payload.signoff).toBeUndefined();
-    expect(viewWithWord(view(1, { billing: "h1" }), { ...word, done: true }).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), { ...signed, done: true }).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), word).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h2" }), word).payload.signoff).toBeDefined();
   });
 
   test("a new take starts clean, a send-back from Build and Test hides the result, and an open-again reads as given back", () => {

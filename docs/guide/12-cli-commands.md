@@ -1188,14 +1188,14 @@ lead signed its result off and every repo it changed merged. A Unit with no resu
 the lead's project that you count merged in your own words is done on that word: there
 is nothing to sign off.
 
-Your sign-off covers the files the pushed result changed, in each repository. If
-a later push changes them, the lead is asked again, as also after a turn-down or
-send-back. Pushing the same changes again keeps the sign-off. An older sign-off
-that didn't record them needs confirmation for a pending result. A Unit already
-marked done stays done.
+Your sign-off covers the files AI-DLC recorded for the Unit, as the pushed result
+has them in each repository. If a later push changes one of them, the question
+comes once more, as it does for a new push after a turn-down or a send-back. A
+push that only adds AI-DLC's notes keeps your sign-off, and a Unit already marked
+done stays done. A sign-off you gave on an earlier release stays as it was.
 
 The lead's project asks
-once as each result arrives, and past the Unit stages a move kept, at the step that
+once as a result arrives, and past the Unit stages a move kept, at the step that
 records its merge while a stage is left (after the last one, the work's end says
 it waits); the answer counts, so after a "Not now" the question is not
 put again and the board offers the choice once in each later chat; the

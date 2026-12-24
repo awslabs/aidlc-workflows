@@ -650,7 +650,7 @@ import {
   leadSignOffOn,
   ownSettingsLine,
   signOffAskName,
-  resultFiles,
+  signedBeforeLine,
   waitsForSignOffLine,
   switchSoloToTeams,
   belowRepoTop,
@@ -21344,12 +21344,16 @@ function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable
 // A check as the take line names it: the setter's own name for it.
 const checkNamed = (fence: Parameters<typeof checksNamed>[0][number]): string => checksNamed([fence]);
 
-// The board's offer of a Unit's sign-off: the question once more in the board's words, with what the build ran with
-// otherwise than the plan (ownSettingsLine), and its command.
+// What the sign-off's question says before it asks: why it comes once more, where it does (signedBeforeLine), and what
+// the build ran with otherwise than the plan (ownSettingsLine).
+const beforeSignOff = (projectDir: string, claim: UnitClaimView): string =>
+  [signedBeforeLine(projectDir, claim), ownSettingsLine(projectDir, claim, "it", checkNamed)].filter(Boolean).map((line) => ` ${line}`).join("");
+
+// The board's offer of a Unit's sign-off: the question once more in the board's words, with what is said before it
+// (beforeSignOff), and its command.
 function signOffOffer(projectDir: string, claim: UnitClaimView): StepOffer {
-  const own = ownSettingsLine(projectDir, claim, "it", checkNamed);
   return {
-    question: `${claim.unit} came back from ${builderOf(claim)}.${own === "" ? "" : ` ${own}`} Sign it off?`,
+    question: `${claim.unit} came back from ${builderOf(claim)}.${beforeSignOff(projectDir, claim)} Sign it off?`,
     choices: [
       { label: "Sign it off", command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(claim.unit)} ${unitWordsArg("sign-off", claim.unit)}` },
       { label: "Not now" },
@@ -21371,7 +21375,7 @@ function planChangeOffer(change: PlanChange): StepOffer {
 }
 
 // The lead's sign-off of a team's result, when it is on, for the first Unit whose result waits for it and whose
-// question has not been answered: asked once for each result, on the board as it arrives and, past Unit stages the move kept,
+// question has not been answered: asked once, on the board as the result arrives and, past Unit stages the move kept,
 // at the step that records its merge (`mergedOnly`). Once is the engine's mark for the question and the person's
 // answer after it (engineAskAnswered). Asked, it is also the board's offer of it put in that chat, so the board
 // offers it in a later chat only. Not now leaves the Unit waiting, and its row says so. An unattended run has nobody
@@ -21388,21 +21392,19 @@ function leadSignOffAsk(
   for (const toSignOff of overview?.claims.values() ?? []) {
     const reading = signOffReading(toSignOff, signOffOn, results);
     if (reading === null || !reading.waits || (mergedOnly && !reading.merged)) continue;
-    const askName = signOffAskName(toSignOff.unit, resultFiles(toSignOff.payload));
+    const askName = signOffAskName(toSignOff.unit);
     const mark = engineAskMark(projectDir, askName);
     if (mark !== null && engineAskAnswered(projectDir, mark, "unit-signoff")) continue;
     noteEngineAskMark(projectDir, askName);
     offersOnce(projectDir, [signOffOffer(projectDir, toSignOff)]);
     // Joined as the board's row is where a repo is not read here.
     const unread = resultReposNotHere(projectDir, toSignOff.payload, reading.verdicts);
-    // What the build ran with otherwise than the plan, said where the lead judges the Unit.
-    const own = ownSettingsLine(projectDir, toSignOff, "it", checkNamed);
     return {
       kind: "ask",
       ask_type: "unit-signoff",
       response_route: "command",
       question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ` +
-        `${mergedOrNotHere(reading.verdicts, unread)}.${own === "" ? "" : ` ${own}`} Sign it off?`,
+        `${mergedOrNotHere(reading.verdicts, unread)}.${beforeSignOff(projectDir, toSignOff)} Sign it off?`,
       choices: [
         {
           label: "Sign it off",
