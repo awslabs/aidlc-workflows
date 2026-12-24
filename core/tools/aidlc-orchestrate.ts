@@ -2638,6 +2638,8 @@ function prepareEmission(directive: Directive): PreparedEmission {
     const id = askQuestionId(engineProjectDir, transported, askState ?? "");
     if (id !== null) transported.question_id = id;
   }
+  // Again for the lines said after transport, which can push a step that just fitted over the limit.
+  if (transported.kind === "run-stage") fitKeptReplies(transported);
   const result = validateDirective(transported);
   if (!result.valid) {
     console.error(
@@ -2652,7 +2654,7 @@ function prepareEmission(directive: Directive): PreparedEmission {
   // fits the agent's own step, so the limit would turn a step the agent was
   // handed into an error and refuse the Unit's start.
   if (serializedBytes > directiveMaxBytes() && !isRouteCheckProbe()) {
-    const message = oversizeDirectiveMessage(result.data, serializedBytes, directiveLimit());
+    const message = oversizeDirectiveMessage(result.data, serializedBytes, directiveLimit(), lastReplyTooLong(result.data));
     // A step that cannot be sent is answered with an error the person can act
     // on, which the host shows and the conductor stops on, rather than a failed
     // command that leaves the conductor retrying. Only an error that itself
@@ -3443,10 +3445,19 @@ const KEPT_REPLIES_NOTE =
   "file: write each answer they gave on its [Answer]: line, record with `log answer` only what `answers` does not " +
   "hold yet, then ask only what is still open. Never ask them again what they already answered.";
 
-// Whether a questions file in `dir` still has a blank answer.
-function hasBlankAnswer(dir: string): boolean {
-  return existsSync(dir) && readdirSync(dir).some((name) =>
+// Added to that note when some of it had to be left out (fitKeptReplies).
+const KEPT_REPLIES_LEFT_OUT_NOTE =
+  " Not all of it fits in this step, so the oldest are left out here; the answers already written are in the " +
+  "questions file, so read it before asking anything.";
+
+// The questions file in `dir` that still has a blank answer.
+function blankAnswerFile(dir: string): string | undefined {
+  return !existsSync(dir) ? undefined : readdirSync(dir).find((name) =>
     name.endsWith("-questions.md") && /\[Answer\]:[ \t]*_*[ \t]*$/m.test(readFileSync(join(dir, name), "utf-8")));
+}
+
+function hasBlankAnswer(dir: string): boolean {
+  return blankAnswerFile(dir) !== undefined;
 }
 
 function withKeptReplies(directive: Directive): Directive {
@@ -12529,18 +12540,36 @@ function directiveMaxBytes(): number {
 /**
  * What the person is told when a step cannot be sent within the limit: the
  * size, the limit (named as the host's only when a harness declares one), and
- * what to do about the kind of step it is.
+ * what to do about the kind of step it is. `answersFile` is the questions file
+ * to name when their one last reply is what does not fit (lastReplyTooLong).
  */
 export function oversizeDirectiveMessage(
   directive: { kind: string; stage?: string; ask_type?: string },
   bytes: number,
   limit: { bytes: number; host: string | null },
+  answersFile: string | null = null,
 ): string {
   const step = typeof directive.stage === "string" ? `its next step for "${directive.stage}"` : "its next step";
   const over = limit.host === null
     ? `over its ${limit.bytes}-byte limit for one instruction`
     : `and ${limit.host} shows at most ${limit.bytes} bytes of one command result`;
-  return `AI-DLC could not send ${step}: it is ${bytes} bytes, ${over}. ${oversizeAdvice(directive)}`;
+  const advice = answersFile === null
+    ? oversizeAdvice(directive)
+    : "Your last reply is too long for AI-DLC to pass on in one piece. Send it again as a few shorter messages, or " +
+      `fill in every empty [Answer]: line in ${answersFile}, then ask AI-DLC to continue.`;
+  return `AI-DLC could not send ${step}: it is ${bytes} bytes, ${over}. ${advice}`;
+}
+
+// The questions file with the blank answer, when a step carries one reply of
+// the person's and would fit without it; else null: something else is too long.
+function lastReplyTooLong(directive: Directive): string | null {
+  const projectDir = emissionProjectDir(directive);
+  if (directive.kind !== "run-stage" || directive.kept_replies?.replies.length !== 1 || !projectDir) return null;
+  const { kept_replies: _reply, conductor_persona: _sentAhead, ...without } = directive;
+  if (Buffer.byteLength(JSON.stringify(without), "utf-8") > directiveMaxBytes() - INLINE_RULES_MARGIN_BYTES) return null;
+  const dir = dirname(stageQuestionsFile(projectDir, directive.phase, directive.stage, directive.unit ?? null));
+  const file = blankAnswerFile(dir);
+  return file === undefined ? null : toPosix(relative(projectDir, join(dir, file)));
 }
 
 // What makes each kind of step long, and what the person can change about it.
@@ -14244,6 +14273,50 @@ function fitWave(directive: RunStageDirective): void {
   }
 }
 
+// How many of the stage's kept replies came after its last answer on record:
+// nothing else holds those yet. Read only for a step that is too long, and only
+// to order what goes first, so a count that is too high costs nothing.
+function repliesSinceLastAnswer(projectDir: string, stage: string, unit: string | undefined): number {
+  const rows = ownShardRows(projectDir).mine;
+  const answered = rows.findLastIndex((row) =>
+    row.event === "QUESTION_ANSWERED" && auditBlockField(row.block, "Stage") === stage &&
+    (unit === undefined || auditBlockField(row.block, "Unit") === unit));
+  return rows.slice(answered + 1).filter(isReplyTurn).reduce((count, row) => {
+    const id = auditBlockField(row.block, "Message Id");
+    const box = id === null ? [] : readMessage(projectDir, id)?.picker;
+    return count + (box ? box.filter(({ reply }) => reply !== null).length : 1);
+  }, 0);
+}
+
+// A long stage's kept replies, questions and answers can outgrow what one step
+// holds, and grow with every message: the stage could then never be resumed. A
+// step that fits goes out as it is. One that does not leaves out whole entries,
+// oldest first, until it fits: replies an answer on record came after, then the
+// questions and answers on record (the questions file has them), then the later
+// replies, never the newest. The note then sends the agent to the file.
+// Measured without the conductor persona, as fitWave is.
+function fitKeptReplies(directive: RunStageDirective): void {
+  const kept = directive.kept_replies;
+  const projectDir = emissionProjectDir(directive);
+  if (kept === undefined || !projectDir) return;
+  const { conductor_persona: _sentAhead, ...alone } = directive;
+  let bytes = Buffer.byteLength(JSON.stringify(alone), "utf-8");
+  if (bytes <= directiveMaxBytes()) return;
+  bytes += Buffer.byteLength(KEPT_REPLIES_LEFT_OUT_NOTE, "utf-8");
+  const limit = directiveMaxBytes() - INLINE_RULES_MARGIN_BYTES;
+  const [questions, answers, replies] = [[...kept.questions], [...kept.answers], [...kept.replies]];
+  const leaveOut = (list: string[], keep: number): void => {
+    while (list.length > keep && bytes > limit) bytes -= Buffer.byteLength(JSON.stringify(list.shift()), "utf-8") + 1;
+  };
+  const unit = directive.phase === "construction" ? directive.unit : undefined;
+  leaveOut(replies, Math.max(1, repliesSinceLastAnswer(projectDir, directive.stage, unit)));
+  leaveOut(questions, 0);
+  leaveOut(answers, 0);
+  leaveOut(replies, 1);
+  const note = kept.note.endsWith(KEPT_REPLIES_LEFT_OUT_NOTE) ? kept.note : kept.note + KEPT_REPLIES_LEFT_OUT_NOTE;
+  directive.kept_replies = { questions, answers, replies, note };
+}
+
 // The lead's persona rides in the run-stage itself, never on a rules part. When
 // the step would not fit with it even after its rules and the conductor persona
 // go ahead, the step lists the persona file to read instead, as it did before
@@ -14564,6 +14637,7 @@ function transportRunStage(
   if (directive.wave !== undefined && directive.ceremony.learnings === "on") {
     for (const entry of directive.wave.entries) bootstrapDirectiveMemory(entry.unit_memory_path, route.codekbCtx);
   }
+  fitKeptReplies(directive);
   const directiveHash = sha256(JSON.stringify(directive));
   const persona = personaSentAhead(directive);
   if (persona !== null) delete directive.conductor_persona;
@@ -14578,7 +14652,7 @@ function transportRunStage(
   // included, gets the same answer.
   const aloneBytes = Buffer.byteLength(JSON.stringify(directive), "utf-8");
   if (aloneBytes > directiveMaxBytes()) {
-    return errorDirective(oversizeDirectiveMessage(directive, aloneBytes, directiveLimit()));
+    return errorDirective(oversizeDirectiveMessage(directive, aloneBytes, directiveLimit(), lastReplyTooLong(directive)));
   }
   let requested = requestedSteeringContinuation;
   preparedTransportIdentity = { bundle, directiveSha256: directiveHash };
