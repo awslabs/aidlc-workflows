@@ -111,6 +111,25 @@ function zipOf(parts: ReadonlyArray<readonly [string, string | Buffer, boolean?]
   return Buffer.concat([...locals, directory, eocd]);
 }
 
+const OFFICE_DOCUMENT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+
+function relsTo(target: string, type = OFFICE_DOCUMENT): string {
+  return `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${type}" Target="${target}"/></Relationships>`;
+}
+
+// The parts of a Word file whose main part is `main`, named by _rels/.rels as `target`.
+function wordParts(main: string, target: string, type?: string): Array<readonly [string, string, boolean]> {
+  return [
+    ["[Content_Types].xml", `<Types><Override PartName="/${main}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`, true],
+    ["_rels/.rels", relsTo(target, type), true],
+    [main, "<w:document><w:body><w:p><w:r><w:t>Main part token KOALA-4640.</w:t></w:r></w:p></w:body></w:document>", true],
+  ];
+}
+
+function wordAt(main: string, target: string, type?: string): Buffer {
+  return zipOf(wordParts(main, target, type));
+}
+
 describe("t-knowledge-office-readers: the knowledge index reads Word and Excel files itself", () => {
   test("an Excel workbook is read: every sheet in order, shared strings, a formula's result, a multi-line cell", () => {
     const proj = project();
@@ -217,6 +236,70 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(detectMimeType("/x/a.docx", archive)).toBe("application/octet-stream");
   });
 
+  // Word on the web can save the main part as word/document2.xml (#4640). The package's _rels/.rels names it.
+  test("a Word document whose main part is word/document2.xml is recognised and read", () => {
+    const proj = project();
+    const buf = wordAt("word/document2.xml", "/word/document2.xml");
+    expect(detectMimeType("/x/web.docx", buf)).toBe(WORD_DOCX_MIME);
+    expect(officeText(buf, "word")).toBe("Main part token KOALA-4640.");
+    put(proj, "web.docx", buf);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "web.docx").extraction.state).toBe("extracted");
+    expect(text(proj, "web.docx")).toContain("KOALA-4640");
+  });
+
+  test("the main part is the one the relationships name, however the target is written", () => {
+    for (const target of ["word/document2.xml", "/word/document2.xml", "./word/document2.xml"]) {
+      expect(officeText(wordAt("word/document2.xml", target), "word"), target).toContain("KOALA-4640");
+    }
+    const strict = wordAt("word/document2.xml", "word/document2.xml", "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument");
+    expect(detectMimeType("/x/strict.docx", strict)).toBe(WORD_DOCX_MIME);
+    // A stale word/document.xml beside the main part is not what the document says.
+    const both = zipOf([...wordParts("word/document2.xml", "word/document2.xml"), ["word/document.xml", "<w:document><w:body><w:p><w:r><w:t>STALE</w:t></w:r></w:p></w:body></w:document>"]]);
+    expect(officeText(both, "word")).toBe("Main part token KOALA-4640.");
+    // Relationships that name no main part leave word/document.xml as the main part, as before.
+    const other = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", '<Relationships><Relationship Id="rId1" Type="x/core-properties" Target="docProps/core.xml"/></Relationships>'], ["word/document.xml", "<w:p><w:r><w:t>PLAIN</w:t></w:r></w:p>"]]);
+    expect(officeText(other, "word")).toBe("PLAIN");
+  });
+
+  test("a .docx whose named main part is missing, outside word/ or external is still not Word, and is refused", () => {
+    const missing = zipOf(wordParts("word/document2.xml", "word/document2.xml").filter(([name]) => name !== "word/document2.xml"));
+    const slides = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("ppt/presentation.xml")], ["ppt/presentation.xml", "<p:presentation/>"]]);
+    const external = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("word/document2.xml").replace("/>", ' TargetMode="External"/>')], ["word/document2.xml", "<w:p/>"]]);
+    const climbs = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("word/../evil.xml")], ["word/../evil.xml", "<w:p/>"]]);
+    for (const [name, buf] of [["missing", missing], ["slides", slides], ["external", external], ["climbs", climbs]] as const) {
+      expect(detectMimeType(`/x/${name}.docx`, buf), name).toBe("application/octet-stream");
+    }
+    const proj = project();
+    put(proj, "missing.docx", missing);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "missing.docx").extraction.state).toBe("extraction_failed");
+    expect(syncDocuments(proj, DEFAULT_SPACE, NOW).changes.some((change) => change.change === "retried")).toBe(false);
+  });
+
+  test("a document2.xml file refused before is read on the next sync, once", () => {
+    const proj = project();
+    put(proj, "web.docx", wordAt("word/document2.xml", "word/document2.xml"));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    // What the index held for it before: not an Office zip AI-DLC can open.
+    const index = readIndex(proj, DEFAULT_SPACE);
+    index.documents[0].extraction = {
+      state: "extraction_failed",
+      extractor: { name: "builtin-ooxml", version: "1" },
+      reason: "it is not a Word or Excel file AI-DLC can open (it may be password-protected or in an older format)",
+      detectedType: "application/octet-stream",
+      source_revision: index.documents[0].sha256,
+    };
+    delete index.documents[0].content;
+    delete index.documents[0].content_sha256;
+    writeIndex(proj, DEFAULT_SPACE, index);
+    const first = syncDocuments(proj, DEFAULT_SPACE, NOW).changes;
+    expect(first.filter((change) => change.change === "retried").map((change) => change.path)).toEqual(["documents/web.docx"]);
+    expect(row(proj, "web.docx").extraction.state).toBe("extracted");
+    expect(text(proj, "web.docx")).toContain("KOALA-4640");
+    expect(syncDocuments(proj, DEFAULT_SPACE, NOW).changes.some((change) => change.change === "retried")).toBe(false);
+  });
+
   test("a sheet written with a namespace prefix, cells with no reference, and inline strings are read", () => {
     const workbook = zipOf([
       ["[Content_Types].xml", "<Types/>"],
@@ -259,6 +342,8 @@ const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buff
   ["document.xml: mc:Fallback that never closes", "word", () => wordFile("<mc:Fallback>".repeat(K))],
   ["document.xml: one long dotted tag name that never reaches its >", "word", () => wordFile(`<w:p><a${".a".repeat(K)}`)],
   ["document.xml: one long dashed tag name that never reaches its >", "word", () => wordFile(`<w:p><a${"-a".repeat(K)}`)],
+  ["_rels/.rels: Relationship that never reaches its >", "word", () =>
+    zipOf([["_rels/.rels", "<Relationship".repeat(K), true], ["word/document.xml", "<w:p/>", true]])],
   ["workbook.xml.rels: Relationship that never reaches its >", "excel", () => excelFile({ rels: "<Relationship".repeat(K) })],
   ["workbook.xml: sheet that never reaches its >", "excel", () => excelFile({ workbook: "<sheet".repeat(K) })],
   ["sharedStrings.xml: si that never closes", "excel", () => excelFile({ shared: "<si>".repeat(K) })],

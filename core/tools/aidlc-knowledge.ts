@@ -326,14 +326,16 @@ const HTML_MIME = "text/html";
 const HTML_NAME = /\.html?$/i;
 
 /**
- * Whether `buf` is a zip whose central directory names both
- * `[Content_Types].xml` and `word/document.xml`. A .docx is an ordinary zip,
- * indistinguishable from a .xlsx or a .jar by magic alone, so the part NAMES
- * are the signal, read from the archive's directory and never from its data
- * (a text file that merely mentions the names, or a part whose contents
- * forge a header, is not Word). The walk is aidlc-ooxml.ts `listZip`, the one
- * the reader uses, so detection and reading agree; anything malformed is
- * "not Word", never an error.
+ * Whether `buf` is a zip whose central directory names `[Content_Types].xml`
+ * and a Word main part: the part in word/ its `_rels/.rels` names as the
+ * officeDocument (Word on the web may save word/document2.xml), or
+ * `word/document.xml`. A .docx is an ordinary zip, indistinguishable from a
+ * .xlsx or a .jar by magic alone, so the part NAMES are the signal, read from
+ * the archive's directory (a text file that merely mentions the names, or a
+ * part whose contents forge a header, is not Word); the relationships only
+ * choose among parts the directory lists. The walk is aidlc-ooxml.ts
+ * `ooxmlKind`, the one the reader uses, so detection and reading agree;
+ * anything malformed is "not Word", never an error.
  */
 export function hasWordOoxmlSignature(buf: Buffer): boolean {
   return ooxmlKind(buf) === "word";
@@ -624,6 +626,16 @@ function builtinReadsRow(row: DocumentRow, abs: string): boolean {
   if (rec.state === "unsupported_type" && documentExtractors()?.get(mime) === undefined &&
       (builtinKind(mime) !== null || (mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)))) {
     return true;
+  }
+  // An Office name refused as no Word or Excel file before AI-DLC found a Word file's main part by its
+  // relationships (word/document2.xml, #4640): read again once its bytes are one. A file that still is not stays refused.
+  if (rec.state === "extraction_failed" && rec.extractor?.name === BUILTIN_OOXML.name &&
+      mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)) {
+    try {
+      return builtinKind(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP))) !== null;
+    } catch {
+      return false;
+    }
   }
   const beforeHtml = rec.state === "extracted"
     ? rec.extractor?.name === BUILTIN_TEXT.name
