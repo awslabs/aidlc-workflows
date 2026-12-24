@@ -4,8 +4,8 @@
 // complete. How would you like to proceed?"), and "What did you find?" typed at
 // the gate got the same bare question back. The engine's gate line now names
 // what the stage produced, from the files on disk (a questions file with how
-// many questions it holds, how many are still blank, or that the agent answered
-// them with nobody asked), so the person sees it even when the
+// many questions it holds, and how many are still blank, that all are answered,
+// or that the agent answered them with nobody asked), so the person sees it even when the
 // agent skipped its summary; and the step for words typed at the gate tells the
 // agent to answer a question about the output first, then ask again.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -89,12 +89,12 @@ describe("t-gate-names-what-it-produced: the gate line names what the stage prod
     expect(produced(reply.narration)).toMatch(FOLDER);
   });
 
-  test("no question blank and no message on record: the number alone, and a file the stage did not write is left out", () => {
+  test("no question blank and no message on record reads as all answered, and a file the stage did not write is left out", () => {
     const proj = project({ [QUESTIONS]: `# Questions\n\n${question(1, "A")}${question(2, "B")}` });
     const reply = report(proj, ["--result", "awaiting-approval"]);
     expect(reply.narration).toStartWith(
       "Requirements Analysis is ready for your review. It produced requirements-analysis-questions.md " +
-        "(2 questions), in ",
+        "(2 questions, all answered), in ",
     );
   });
 
@@ -153,7 +153,7 @@ describe("t-gate-names-what-it-produced: the gate line names what the stage prod
     expect(again.gate_only).toBe(true);
     expect(again.narration).toStartWith(
       "Requirements Analysis is ready for your review. It produced requirements.md and " +
-        "requirements-analysis-questions.md (1 question), in ",
+        "requirements-analysis-questions.md (1 question, all answered), in ",
     );
     const words = next(proj, ["What did you find? I haven't seen a summary yet."]);
     expect(words.kind).toBe("print");
@@ -167,10 +167,12 @@ describe("t-gate-names-what-it-produced: the gate line names what the stage prod
   });
 });
 
-// What the line says of the questions file, from the file and the record: how many questions, how many are still blank,
-// and that the agent answered them with nobody asked, said only when the record shows every part of that.
+// What the line says of the questions file, from the file and the record: how many questions, how many are still blank or
+// that all are answered, and that the agent answered them with nobody asked, said only when the record shows every part of
+// that. Without it "all answered" means that every answer is filled in: a filled line does not tell who filled it.
 describe("t-gate-names-what-it-produced: what the gate line says of the stage's questions", () => {
   const UNASKED = "which I answered without asking you";
+  const FILLED = "all answered";
   const BOTH = `# Questions\n\n${question(1, "A")}${question(2, "B")}`;
   const REQUIREMENTS = "# Requirements\n\n## FR-1\nThe greeting names the person.\n";
 
@@ -234,7 +236,7 @@ describe("t-gate-names-what-it-produced: what the gate line says of the stage's 
 
   // They were told once. After any message of theirs an answer in the file may be theirs: "the first one should be B" can
   // reach it with no Request Changes on record.
-  test("the approval shown again says it until the person writes, then gives the number alone", async () => {
+  test("the approval shown again says it until the person writes, then reads as all answered", async () => {
     const { proj, dir } = await unasked();
     expect(gate(proj)).toContain(`(2 questions, ${UNASKED}), in `);
     expect(produced(next(proj, [], SESSION).narration)).toContain(`(2 questions, ${UNASKED}), in `);
@@ -242,16 +244,16 @@ describe("t-gate-names-what-it-produced: what the gate line says of the stage's 
     writeFileSync(join(dir, QUESTIONS), `# Questions\n\n${question(1, "B")}${question(2, "B")}`, "utf-8");
     const again = next(proj, [], SESSION);
     expect(again.gate_only, JSON.stringify(again)).toBe(true);
-    expect(produced(again.narration)).toContain(`${QUESTIONS} (2 questions), in `);
+    expect(produced(again.narration)).toContain(`${QUESTIONS} (2 questions, ${FILLED}), in `);
   });
 
-  test("once the person asked for a change at the gate, the line gives the number alone", async () => {
+  test("once the person asked for a change at the gate, the line reads as all answered", async () => {
     const { proj } = await unasked();
     expect(gate(proj)).toContain(`(2 questions, ${UNASKED}), in `);
     expect((await say(proj, "The first one should be B", "claude")).status).toBe(0);
     report(proj, ["--result", "rejected", "--user-input", "Request Changes", "--reason", "The first one should be B"], SESSION);
     const revised = report(proj, ["--result", "revised"], SESSION);
-    expect(produced(revised.narration), JSON.stringify(revised)).toContain(`${QUESTIONS} (2 questions), in `);
+    expect(produced(revised.narration), JSON.stringify(revised)).toContain(`${QUESTIONS} (2 questions, ${FILLED}), in `);
   });
 
   // One start covers every Unit of such a stage.
@@ -270,15 +272,15 @@ describe("t-gate-names-what-it-produced: what the gate line says of the stage's 
   });
 
   // A part of the record that cannot be read may hold what someone said.
-  test("the number alone when a part of the record cannot be read", async () => {
+  test("all answered when a part of the record cannot be read", async () => {
     const { proj } = await unasked();
     mkdirSync(join(seededRecordDir(proj), "audit", "another-clone.md"));
-    expect(gate(proj)).toContain(`${QUESTIONS} (2 questions), in `);
+    expect(gate(proj)).toContain(`${QUESTIONS} (2 questions, ${FILLED}), in `);
   });
 
-  // Anything the record cannot show, or shows otherwise, leaves the number alone.
+  // Anything the record cannot show, or shows otherwise, leaves only what the file shows.
   const TURN: Record<string, string> = { Origin: "person", Source: "typed", "Message Id": "0a1b2c3d" };
-  const ALONE: Array<[string, Partial<UnaskedStage>]> = [
+  const FILE_ONLY: Array<[string, Partial<UnaskedStage>]> = [
     ["a message of the person's in another chat came since", { since: [["HUMAN_TURN", { Session: SECOND_SESSION, ...TURN }]] }],
     ["a question of the stage and its answer are on record with no message", { since: [
       ["DECISION_RECORDED", { Stage: STAGE, Decision: "Q1", Options: "One,Two" }],
@@ -297,23 +299,23 @@ describe("t-gate-names-what-it-produced: what the gate line says of the stage's 
       ["QUESTION_ANSWERED", { Stage: "reverse-engineering", Details: "Use your recommendations" }],
     ] }],
   ];
-  for (const [when, given] of ALONE) {
-    test(`the number alone when ${when}`, async () => {
+  for (const [when, given] of FILE_ONLY) {
+    test(`all answered when ${when}`, async () => {
       const { proj } = await unasked(given);
-      expect(gate(proj)).toContain(`${QUESTIONS} (2 questions), in `);
+      expect(gate(proj)).toContain(`${QUESTIONS} (2 questions, ${FILLED}), in `);
     });
   }
 
-  test("questions the person answered, in one message or beside one the agent filled in, give the number alone", async () => {
+  test("questions the person answered, in one message or beside one the agent filled in, read as all answered", async () => {
     const answeredBoth = await unasked({ files: { [QUESTIONS]: `# Questions\n\n${question(1, "")}${question(2, "")}` } });
     await askAndAnswer(answeredBoth.proj, "Q1, Q2", "Q1: 1, Q2: 2", "Q1: A; Q2: B");
     writeFileSync(join(answeredBoth.dir, QUESTIONS), BOTH, "utf-8");
-    expect(gate(answeredBoth.proj)).toContain(`${QUESTIONS} (2 questions), in `);
+    expect(gate(answeredBoth.proj)).toContain(`${QUESTIONS} (2 questions, ${FILLED}), in `);
 
     const answeredOne = await unasked({ files: { [QUESTIONS]: `# Questions\n\n${question(1, "")}` } });
     await askAndAnswer(answeredOne.proj, "Q1", "Q1: 1", "Q1: A");
     writeFileSync(join(answeredOne.dir, QUESTIONS), BOTH, "utf-8");
-    expect(gate(answeredOne.proj)).toContain(`${QUESTIONS} (2 questions), in `);
+    expect(gate(answeredOne.proj)).toContain(`${QUESTIONS} (2 questions, ${FILLED}), in `);
   });
 
   test("a blank question is counted, also with nobody asked, a blank of underscores and Windows line endings", async () => {

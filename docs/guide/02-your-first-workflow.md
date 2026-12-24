@@ -203,7 +203,7 @@ Then you see what the stage produced, what the review found, and the approval qu
 
 ```text
 Intent Capture & Framing is ready for your review. It produced intent-statement.md,
-stakeholder-map.md and intent-capture-questions.md (8 questions), in
+stakeholder-map.md and intent-capture-questions.md (8 questions, all answered), in
 aidlc/spaces/default/intents/261013-inventory-rest-api/ideation/intent-capture/.
 
 Stage: Intent Capture & Framing

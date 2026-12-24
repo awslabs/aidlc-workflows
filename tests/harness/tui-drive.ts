@@ -139,7 +139,7 @@ import {
   submittedToPersonTurnSession,
   typedIntoPersonTurnSession,
 } from "./person-turns.ts";
-import { defaultChoice, LAUNCHING_SESSION_MARKERS, preseedClaudeOnboarding, stateFilePathFor } from "./sdk-drive.ts";
+import { defaultChoice, LAUNCHING_SESSION_MARKERS, numberedLists, preseedClaudeOnboarding, stateFilePathFor } from "./sdk-drive.ts";
 
 export { preseedClaudeOnboarding };
 import { createBunBackend } from "./tui-bun-backend.ts";
@@ -865,6 +865,85 @@ export async function remindKiroV3OfferLater(
   throw new Error(`Kiro's V3 offer never settled on Remind me later; refusing Enter\n---- last pane ----\n${screen}`);
 }
 
+const KIRO_FULLSCREEN_TITLE_RE = /^\s*Fullscreen is here\. We suggest it:\s*$/;
+const KIRO_FULLSCREEN_OPTIONS = ["Use fullscreen", "Skip for now", "Keep inline, don't ask again"];
+
+/**
+ * The lines of Kiro CLI's full screen question (3.14.0, at the first start in a home), from its title to its
+ * key hint, or null. The hint is part of it: Kiro's trust question says "esc to exit", so Esc is safe only
+ * where the screen says it skips.
+ */
+export function kiroFullscreenQuestion(screen: string): string | null {
+  // An agent's reply quoting it sits above the input footer. The question's own picture shows a shorter
+  // "ask a question", so only the whole footer line says that the chat is there.
+  if (/ask a question or describe a task/.test(screen)) return null;
+  const lines = screen.split(/\r?\n/);
+  const title = lines.findIndex((line) => KIRO_FULLSCREEN_TITLE_RE.test(line));
+  const hint = lines.findIndex((line, index) => index > title && /^\s*esc to skip\b/.test(line));
+  if (title < 0 || hint < 0) return null;
+  const question = lines.slice(title, hint + 1);
+  const options = question.flatMap((line) => {
+    const match = /^\s*([❯>]\s*)?(Use fullscreen|Skip for now|Keep inline, don't ask again)\s*$/.exec(line);
+    return match ? [{ selected: !!match[1], label: match[2] }] : [];
+  });
+  if (
+    options.map((option) => option.label).join("\0") !== KIRO_FULLSCREEN_OPTIONS.join("\0") ||
+    options.filter((option) => option.selected).length !== 1
+  ) return null;
+  return question.join("\n");
+}
+
+/**
+ * Skip Kiro CLI's full screen question with Esc: Kiro notes the skip in its own
+ * fullscreen_intro_state.json and leaves cli.json as it was, so no fixture gate applies. Enter is never
+ * sent: it takes "Use fullscreen", which writes cli.json. The picture under the question never stops
+ * moving, so only the question's own lines have to hold still. One Esc, no second key: the next one could
+ * reach the chat. The question counts as gone only once it stays off the screen, since a read in the
+ * middle of a repaint can miss it.
+ */
+export async function skipKiroFullscreenQuestion(
+  backend: Pick<Backend, "capture" | "send">,
+  session: string,
+  screen: string,
+  timing: FixtureMenuTiming = {},
+): Promise<boolean> {
+  if (kiroFullscreenQuestion(screen) === null) return false;
+  const now = timing.now ?? Date.now;
+  const pause = timing.sleep ?? sleep;
+  const deadline = now() + remainingOperationTimeoutMs(LIVE_STARTUP_TIMEOUT_MS, { deadlineMs: timing.deadlineMs, phase: "Kiro full screen question" })!;
+  let previous = "";
+  let stableSince = now();
+  while (now() < deadline) {
+    screen = await backend.capture(session, false, "physical");
+    const question = kiroFullscreenQuestion(screen);
+    if (question === null) return false;
+    if (question !== previous) stableSince = now();
+    previous = question;
+    if (now() - stableSince < DEFAULT_STABLE_MS) {
+      await pause(POLL_INTERVAL_MS);
+      continue;
+    }
+    const asked = screen;
+    await backend.send(session, "Escape", false, true);
+    let goneSince: number | null = null;
+    while (now() < deadline) {
+      await pause(POLL_INTERVAL_MS);
+      screen = await backend.capture(session, false, "physical");
+      if (kiroFullscreenQuestion(screen) !== null) {
+        goneSince = null;
+        continue;
+      }
+      goneSince ??= now();
+      if (now() - goneSince >= DEFAULT_STABLE_MS) {
+        writeTuiTrace(session, "kiro_fullscreen_question_skipped", { keys: ["Escape"], screen: asked });
+        return true;
+      }
+    }
+    throw new Error(`Kiro's full screen question did not go away after Esc; refusing a second key\n---- last pane ----\n${screen}`);
+  }
+  throw new Error(`Kiro's full screen question never held still; refusing Esc\n---- last pane ----\n${screen}`);
+}
+
 type TuiPatternView = TuiTextLayout | "auto";
 
 function patternView(a: Args): TuiPatternView {
@@ -928,7 +1007,8 @@ async function cmdWait(backend: Backend, a: Args): Promise<void> {
     const screen = views.physical;
     if (
       await declineOwnedModelUpgrade(backend, session, screen, deadline) ||
-      await remindKiroV3OfferLater(backend, session, screen, { deadlineMs: deadline })
+      await remindKiroV3OfferLater(backend, session, screen, { deadlineMs: deadline }) ||
+      await skipKiroFullscreenQuestion(backend, session, screen, { deadlineMs: deadline })
     ) {
       prev = "";
       stableSince = 0;
@@ -1730,15 +1810,21 @@ export function gridShowsIdlePrompt(grid: string): boolean {
     CLAUDE_EMPTY_INPUT_RE.test(grid) && CLAUDE_IDLE_FOOTER_RE.test(grid);
 }
 
+/** A row that starts with its question's own name: "Q3. Which days?". */
+const QUESTION_NAME_RE = /^\s*(?:[\u23fa\u25cf]\s+)?(\p{L}+ ?\d+)[.:)]\s/u;
+
 /**
- * A question the agent's newest message asks as a numbered list, as Claude
- * Code's skill asks one with more choices than its question box takes, on an
- * idle prompt: a "?" on a row above one run of rows numbered from 1, and no
- * other numbered row in that message. The reply is the number of the choice
- * the person takes on a menu. Null for anything else, such as a summary with no
- * question above its list, a batch whose numbers start again at 1, a diff's
- * line numbers, a menu, or a screen still at work. A wrapped choice is read as
- * its first row, as a menu's option is.
+ * What the agent's newest message asks as numbered lists, as Claude Code's
+ * skill asks a question with more choices than its question box takes, on an
+ * idle prompt: one list numbered from 1 with a "?" on a row above it, or
+ * several, each from 1 and each with its own "?" above it. The pick in each
+ * list is the choice the person takes on a menu. The reply is its number; for
+ * several lists it is one line that names each question. A question's name is
+ * on the last row above its list that starts with one, so a wrapped question
+ * keeps its name. Names and numbers are joined as the message's own example
+ * reply joins them, when it shows one. Null for anything else, such as a
+ * summary with no question above its list, a diff's line numbers, a menu, or a
+ * screen still at work.
  */
 export function numberedQuestion(grid: string): { choices: string[]; choice: string; reply: string } | null {
   if (!gridShowsIdlePrompt(grid)) return null;
@@ -1746,15 +1832,35 @@ export function numberedQuestion(grid: string): { choices: string[]; choice: str
   // that starts the newest message.
   const rows = liveStatusRows(unglueRules(grid)).split("\n");
   const message = rows.slice(0, rows.findLastIndex((row) => CLAUDE_EMPTY_INPUT_RE.test(row)));
-  const numbered = message.flatMap((row, at) => {
-    const option = /^\s*(\d+)\.\s+(\S.*?)\s*$/.exec(row);
-    return option ? [{ at, num: Number(option[1]), label: option[2].replace(/\s+/g, " ") }] : [];
+  const lists = numberedLists(message);
+  if (!lists || lists.length === 0) return null;
+  const several = lists.length > 1;
+  const questions = lists.map(({ above, choices }) => {
+    const named = several ? above.findLastIndex((row) => QUESTION_NAME_RE.test(row)) : -1;
+    const choice = defaultChoice(choices)!;
+    return {
+      name: QUESTION_NAME_RE.exec(above[named] ?? "")?.[1],
+      asks: above.slice(Math.max(named, 0)).some((row) => row.includes("?")),
+      choice,
+      number: choices.indexOf(choice) + 1,
+    };
   });
-  if (numbered.length < 2 || numbered.some((option, at) => option.num !== at + 1)) return null;
-  if (!message.slice(0, numbered[0].at).some((row) => row.includes("?"))) return null;
-  const choices = numbered.map((option) => option.label);
-  const choice = defaultChoice(choices)!;
-  return { choices, choice, reply: String(choices.indexOf(choice) + 1) };
+  if (!questions.every((question) => question.asks)) return null;
+  return {
+    choices: lists.flatMap((list) => list.choices),
+    choice: questions.map((question) => question.choice).join("; "),
+    reply: several ? repliesByName(questions, message.join(" ")) : String(questions[0].number),
+  };
+}
+
+/** One reply to several questions: "Q2: 1; Q5: 2", or with the marks of the message's own example ("Q1: 2, Q2: 1"). */
+function repliesByName(questions: { name?: string; number: number }[], message: string): string {
+  const names = questions.map((question) => question.name);
+  const ownNames = names.every((name) => name !== undefined) && new Set(names).size === names.length;
+  const anyName = ownNames ? names[0]!.replace(/\d+$/, "\\d+") : undefined;
+  const example = anyName ? new RegExp(`${anyName}(\\W+)\\d+(?:\\s*,\\s*\\d+)*(\\W+)${anyName}\\W+\\d`, "u").exec(message) : null;
+  const [is, next] = example ? example.slice(1).map((mark) => mark.replace(/\s+/g, " ")) : [": ", "; "];
+  return questions.map(({ name, number }, at) => `${ownNames ? name : `question ${at + 1}`}${is}${number}`).join(next);
 }
 
 /** A human answers each question the agent asks as a numbered list; so does the gate, up to this many. */

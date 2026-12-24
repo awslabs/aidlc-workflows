@@ -30,6 +30,7 @@ import {
   failure,
   globalOptions,
   readTerminalLine,
+  replacedByHookGroup,
   success,
   usage,
   valueAfter,
@@ -3239,7 +3240,7 @@ function setupMapRows(
 function renderSetupMap(rows: readonly SetupMapRow[]): SetupWalkSection[] {
   const needed = rows.filter((row) => row.needs);
   process.stdout.write(
-    `\n  Setup check - ${needed.length} of ${rows.length} sections need you.\n\n`,
+    `\n  Setup check - ${needed.length} of ${rows.length} sections ${needed.length === 1 ? "needs" : "need"} you.\n\n`,
   );
   for (const row of rows) {
     const state = row.needs ? "[needs]" : "[ok]";
@@ -3418,7 +3419,7 @@ async function runSetupWalk(
     // Every flagged section is an answer only the person gives, which --yes
     // never chooses: under --yes the map and what is left, and no question.
     answer = !yes && promptYesDefault(
-      `\n  Fix the ${flagged.length} sections that need you now?`,
+      `\n  Fix the ${flagged.length} ${flagged.length === 1 ? "section that needs" : "sections that need"} you now?`,
       true,
     );
   } catch (error) {
@@ -5596,6 +5597,10 @@ function preserveClaudeProviderFields(
     ...recordedHookTargets,
     ...attributableLegacyTargets,
   ]);
+  // A row an earlier release shipped for a check that one row of this release runs.
+  const ownsRow = (target: string, event: string, matcher: unknown) =>
+    ownedHookTargets.has(target) ||
+    Object.keys(incomingHookHashes).some((shipped) => replacedByHookGroup(shipped, target, event, matcher));
   if (prior === null) {
     for (const target of attributableLegacyTargets) {
       if (Object.hasOwn(incomingHookHashes, target)) continue;
@@ -5607,9 +5612,12 @@ function preserveClaudeProviderFields(
   }
   // Start with the shipped object's key order so a pristine refresh is byte-identical.
   if (canonical(current.hooks) !== canonical(staged.hooks)) {
+    // Only a record's one hash for all hooks, from before 2.11.0, counts the
+    // replaced rows. Beside a later record they were left there by the refresh
+    // that wrote it, so they are no change of the person's to report.
     const currentOwnedHooks = aidlcHookRegistrations(
       current.hooks,
-      ownedHookTargets,
+      priorEntries?.hooks !== undefined && priorEntries.hooksAidlc === undefined ? ownsRow : ownedHookTargets,
       projectDir,
     );
     const currentOwnedHash = sha256Bytes(canonical(currentOwnedHooks));
@@ -5635,7 +5643,7 @@ function preserveClaudeProviderFields(
         if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
         const items = group.hooks.filter((item: unknown) =>
           !isRecord(item) || typeof item.command !== "string" ||
-          !ownedHookTargets.has(aidlcHookTarget(item.command, projectDir) ?? "")
+          !ownsRow(aidlcHookTarget(item.command, projectDir) ?? "", event, group.matcher)
         );
         return items.length > 0 ? [{ ...group, hooks: items }] : [];
       });

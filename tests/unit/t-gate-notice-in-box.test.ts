@@ -764,7 +764,7 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
 
 // With Continue automatically the person asked the agent to go on by itself, so the line does not tell them it did.
 describe("t-gate-notice-in-box: nobody asked at a Construction gate", () => {
-  test("the line says so when each checkpoint is reviewed, and gives the number alone with Continue automatically", async () => {
+  test("the line says so when each checkpoint is reviewed, and reads as all answered with Continue automatically", async () => {
     for (const mode of ["gated", "autonomous"]) {
       const proj = createOrchestrationTestProject();
       projects.push(proj);
@@ -779,7 +779,7 @@ describe("t-gate-notice-in-box: nobody asked at a Construction gate", () => {
         files: { "ci-pipeline-questions.md": "# Questions\n\n## Q1. Which runner?\n\nA. One\nX. Other\n\n[Answer]: A\n" },
       });
       expect(beforeBox(proj, gateBox(), SDK)?.question).toContain(
-        `ci-pipeline-questions.md (1 question${mode === "gated" ? ", which I answered without asking you" : ""}), in `,
+        `ci-pipeline-questions.md (1 question, ${mode === "gated" ? "which I answered without asking you" : "all answered"}), in `,
       );
     }
   });

@@ -43,6 +43,18 @@
           "cases": [
             {
               "classname": "native Bun terminal driver commands",
+              "name": "Kiro's full screen question after the trust question is skipped with one Esc, and the trust question gets none"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "Kiro's full screen question is skipped with one Esc before the wait matches"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "a Kiro that asks nothing at its start gets no key"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
               "name": "a delayed old-generation kill fallback cannot stop or overwrite a replacement's stop"
             },
             {
@@ -52,6 +64,10 @@
             {
               "classname": "native Bun terminal driver commands",
               "name": "a question asked as a numbered list at an idle prompt is answered once by its default choice's number, and a numbered summary is not"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "a start question the drive does not know gets no key and ends the wait with its screen"
             },
             {
               "classname": "native Bun terminal driver commands",
@@ -443,6 +459,14 @@
             {
               "classname": "Kiro CLI's V3 offer at launch",
               "name": "the offer is answered Remind me later and never Enter on another option"
+            },
+            {
+              "classname": "Kiro CLI's full screen question at the first start",
+              "name": "it is skipped with one Esc while its picture moves, and never gets another key"
+            },
+            {
+              "classname": "Kiro CLI's full screen question at the first start",
+              "name": "the question is its title, its three choices and its Esc hint, and nothing else is"
             }
           ]
         },
@@ -918,6 +942,18 @@
           "cases": [
             {
               "classname": "native Bun terminal driver commands",
+              "name": "Kiro's full screen question after the trust question is skipped with one Esc, and the trust question gets none"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "Kiro's full screen question is skipped with one Esc before the wait matches"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "a Kiro that asks nothing at its start gets no key"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
               "name": "a delayed old-generation kill fallback cannot stop or overwrite a replacement's stop"
             },
             {
@@ -927,6 +963,10 @@
             {
               "classname": "native Bun terminal driver commands",
               "name": "a question asked as a numbered list at an idle prompt is answered once by its default choice's number, and a numbered summary is not"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "a start question the drive does not know gets no key and ends the wait with its screen"
             },
             {
               "classname": "native Bun terminal driver commands",
@@ -1294,6 +1334,14 @@
             {
               "classname": "Kiro CLI's V3 offer at launch",
               "name": "the offer is answered Remind me later and never Enter on another option"
+            },
+            {
+              "classname": "Kiro CLI's full screen question at the first start",
+              "name": "it is skipped with one Esc while its picture moves, and never gets another key"
+            },
+            {
+              "classname": "Kiro CLI's full screen question at the first start",
+              "name": "the question is its title, its three choices and its Esc hint, and nothing else is"
             }
           ]
         },
@@ -1798,6 +1846,18 @@
           "cases": [
             {
               "classname": "native Bun terminal driver commands",
+              "name": "Kiro's full screen question after the trust question is skipped with one Esc, and the trust question gets none"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "Kiro's full screen question is skipped with one Esc before the wait matches"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "a Kiro that asks nothing at its start gets no key"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
               "name": "a delayed old-generation kill fallback cannot stop or overwrite a replacement's stop"
             },
             {
@@ -1807,6 +1867,10 @@
             {
               "classname": "native Bun terminal driver commands",
               "name": "a question asked as a numbered list at an idle prompt is answered once by its default choice's number, and a numbered summary is not"
+            },
+            {
+              "classname": "native Bun terminal driver commands",
+              "name": "a start question the drive does not know gets no key and ends the wait with its screen"
             },
             {
               "classname": "native Bun terminal driver commands",
@@ -2202,6 +2266,14 @@
             {
               "classname": "Kiro CLI's V3 offer at launch",
               "name": "the offer is answered Remind me later and never Enter on another option"
+            },
+            {
+              "classname": "Kiro CLI's full screen question at the first start",
+              "name": "it is skipped with one Esc while its picture moves, and never gets another key"
+            },
+            {
+              "classname": "Kiro CLI's full screen question at the first start",
+              "name": "the question is its title, its three choices and its Esc hint, and nothing else is"
             }
           ]
         },

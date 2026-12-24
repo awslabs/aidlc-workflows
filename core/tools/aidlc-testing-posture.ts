@@ -2868,13 +2868,20 @@ export function codeGenerationResumeNarration(
   const grouped = stepHeadings(resume.steps) !== null;
   const item = grouped ? "task" : "step";
   if (resume.from === "unmarked") {
-    return `Picking up ${whose}: the plan marks none of its ${total} ${item}s done, checking what is built.`;
+    // A grouped plan always has more tasks than headings (`stepHeadings`), so
+    // a total of one is always a step.
+    return total === 1
+      ? `Picking up ${whose}: the plan does not mark its only step done, checking what is built.`
+      : `Picking up ${whose}: the plan marks none of its ${total} ${item}s done, checking what is built.`;
   }
   if (resume.next === null) {
-    return `Picking up ${whose}: all ${total} ${item}s ${written ? "wrote their files, checking them" : "are done, checking their files"}.`;
+    return total === 1
+      ? `Picking up ${whose}: the only step ${written ? "wrote its files, checking them" : "is done, checking its files"}.`
+      : `Picking up ${whose}: all ${total} ${item}s ${written ? "wrote their files, checking them" : "are done, checking their files"}.`;
   }
   const where = grouped ? `, in ${resume.steps[resume.next - 1].heading}` : "";
-  const done = `${grouped ? "tasks " : ""}${stepRanges(resume.ticked)} ${written ? "wrote their files" : "done"}`;
+  const one = resume.ticked.length === 1;
+  const done = `${grouped ? (one ? "task " : "tasks ") : ""}${stepRanges(resume.ticked)} ${written ? `wrote ${one ? "its" : "their"} files` : "done"}`;
   return `Picking up ${whose} at ${item} ${resume.next} of ${total}${where} (${done}).`;
 }
 
@@ -2888,7 +2895,7 @@ export function codeGenerationStartNarration(projectDir: string, unit: string | 
     if (steps.length === 0) return null;
     const headings = stepHeadings(steps);
     const count = headings !== null
-      ? `the ${steps.length} tasks in ${headings.length} plan steps`
+      ? `the ${steps.length} tasks in ${headings.length} plan ${headings.length === 1 ? "step" : "steps"}`
       : `${steps.length} plan ${steps.length === 1 ? "step" : "steps"}`;
     return `Generating ${unit === null ? "code" : `${unit}'s code`} for ${count}. ` +
       "This may take several minutes depending on project complexity. I'll show a summary when complete.";

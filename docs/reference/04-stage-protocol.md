@@ -356,7 +356,7 @@ Structured bullet-point summary of what was produced:
   | Artifact | Contents |
   |----------|----------|
   | requirements.md | 6 FR groups (18 sub-requirements), 4 NFRs |
-  | requirements-analysis-questions.md | 5 questions |
+  | requirements-analysis-questions.md | 5 questions, all answered |
   ```
 - **First completion of a session** must include, with the levels the run-stage carries as `depth` and
   `test_strategy` (the workflow's, which the engine reads from the state; a line whose level the step does
@@ -508,7 +508,9 @@ short follow-up.
   stage started that no decision has used yet, in order, beside the stage's
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
-  ask them again
+  ask them again. When a long history does not fit the step, the oldest of it
+  is left out, never the newest reply, and the note sends the agent to the
+  questions file for the answers already written
 - A stage resumed where the work was parked carries `parked_reply` on its
   `run-stage`: what the person said when they stopped the work there (the
   `WORKFLOW_PARKED` row keeps their words), with one note. Read it before

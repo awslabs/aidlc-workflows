@@ -5538,6 +5538,56 @@ describe("t294 config diagnostics CLI", () => {
     );
   }, 60_000);
 
+  test("Claude refresh replaces native hook rows a record from before per-hook entries wrote, retired ones included", () => {
+    const project = install("claude");
+    const env = runtimeEnv();
+    const settingsPath = join(project, ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+    const members = ["state-transition-guard", "reviewer-scope", "review-freeze", "plan-approval-guard"];
+    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
+      (group: { hooks: Array<{ command: string }> }) =>
+        !group.hooks.some((hook) => hook.command === "aidlc engine hook guard-tool-call"),
+    );
+    settings.hooks.PreToolUse.push(
+      {
+        matcher: "Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash",
+        hooks: members.slice(0, 3).map((name) => ({ type: "command", command: `aidlc engine hook ${name}` })),
+      },
+      {
+        matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent",
+        hooks: [{ type: "command", command: "aidlc engine hook plan-approval-guard" }],
+      },
+    );
+    const manifestPath = join(project, ".claude", "tools", "data", "aidlc-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+    const entries = manifest.entries[".claude/settings.json"];
+    for (const key of Object.keys(entries)) {
+      if (key === "hooksAidlc" || key.startsWith("hooksAidlc:")) delete entries[key];
+    }
+    entries.hooks = sha256Bytes(canonical(settings.hooks));
+    const projectGroup = { matcher: "Bash", hooks: [{ type: "command", command: "echo team-hook" }] };
+    settings.hooks.PreToolUse.push(projectGroup);
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    for (let refresh = 0; refresh < 2; refresh++) {
+      const refreshed = run([
+        "config", "--project-dir", project,
+        "--from", join(DIST_RELEASE, "claude"), "--harness", "claude", "--yes",
+      ], project, env);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(refreshed.stdout).not.toContain(
+        "restored the AI-DLC hook registrations in .claude/settings.json",
+      );
+      const after = JSON.parse(readFileSync(settingsPath, "utf-8"));
+      const commands = (after.hooks.PreToolUse as Array<{ hooks: Array<{ command: string }> }>)
+        .flatMap((group) => group.hooks.map((hook) => hook.command));
+      expect(commands.filter((command) => command === "aidlc engine hook guard-tool-call")).toHaveLength(1);
+      for (const name of members) expect(commands).not.toContain(`aidlc engine hook ${name}`);
+      expect(after.hooks.PreToolUse).toContainEqual(projectGroup);
+    }
+  }, 60_000);
+
   test("Claude refresh retires attributable manifestless hooks and preserves project hooks", () => {
     const project = install("claude");
     const env = runtimeEnv();
