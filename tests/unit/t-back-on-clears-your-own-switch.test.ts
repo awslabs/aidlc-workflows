@@ -489,6 +489,107 @@ describe("t-back-on-clears-your-own-switch: the agent's config flags clear does 
     const orchestrate = readFileSync(join(REPO_ROOT, "core", "tools", "aidlc-orchestrate.ts"), "utf-8");
     expect(orchestrate).not.toContain("run config flags --clear-bypass AIDLC_DISABLE_<NAME> --yes when the person asks");
   });
+
+  // A clear that reaches the team's file words each switch as the setter does,
+  // but no setting of the piece of work changes with it, so a setting the work
+  // itself keeps off must not be called back on.
+  const SENSORS = "AIDLC_DISABLE_SENSORS";
+  const LEARNINGS = "AIDLC_DISABLE_LEARNINGS";
+  const SUMMARY = "AIDLC_DISABLE_SUMMARY_CONFIRMATION";
+  const SENSORS_SHARED = "The project's shared settings in aidlc.settings.json keep sensors off for everyone on this project. " +
+    "Changing that file changes it.";
+  const LOCAL_CLEARED = "aidlc.settings.local.json had kept";
+  const OFF_FOR_WORK = "off for this piece of work:";
+  const editState = (proj: string, edit: (state: string) => string): void => {
+    const path = seededStateFile(proj);
+    writeFileSync(path, edit(readFileSync(path, "utf-8")));
+  };
+  const asBugfix = (state: string): string => state.replace("**Scope**: feature", "**Scope**: bugfix");
+  const withLine = (line: string) => (state: string): string => `${state.trimEnd()}\n${line}\n`;
+  // Sensors off in the team's committed file, `name` in the person's own, on a
+  // piece of work whose state is `edit` of the fixture's.
+  const withSensorsShared = (name: string, edit: (state: string) => string) => {
+    const w = teamClone();
+    editState(w.proj, edit);
+    w.off(SENSORS, "project");
+    w.commit();
+    w.off(name, "local");
+    return w;
+  };
+  // Both cleared by one command from the chat; the second line is `name`'s.
+  const clearBoth = (w: ReturnType<typeof teamClone>, name: string): string => {
+    const [sensors, line, ...rest] = w.clear(SENSORS, "--clear-bypass", name).split("\n");
+    expect(sensors).toBe(SENSORS_SHARED);
+    expect(rest).toEqual([]);
+    expect(w.recorded("local")).toEqual([]);
+    expect(w.recorded("project")).toEqual([SENSORS]);
+    expect(w.changed()).toBe("");
+    return line;
+  };
+  const get = (w: ReturnType<typeof teamClone>, key: string): string => w.run(["engine", "config", "get", key]);
+
+  test("cleared with a team switch, learnings the scope keeps off are not called back on", () => {
+    const w = withSensorsShared(LEARNINGS, asBugfix);
+    expect(clearBoth(w, LEARNINGS)).toBe(
+      `The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix. ` +
+        "Do you want them on for this piece of work too?",
+    );
+    expect(get(w, "learnings")).toStartWith("off");
+  });
+
+  test("cleared with a team switch, summary confirmation the scope keeps off is not called back on", () => {
+    const w = withSensorsShared(SUMMARY, asBugfix);
+    expect(clearBoth(w, SUMMARY)).toBe(
+      "The summary confirmation (it reads your words back to you before the work goes on) switch is cleared for this " +
+        `project, but it stays ${OFF_FOR_WORK} scope bugfix. Do you want it on for this piece of work too?`,
+    );
+    expect(get(w, "summary-confirmation")).toStartWith("off");
+  });
+
+  test("cleared with a team switch, a check the Guard Policy keeps off is not called back on", () => {
+    const freeze = "AIDLC_DISABLE_REVIEW_FREEZE_HOOK";
+    const w = withSensorsShared(freeze, (state) =>
+      state.replace(/^- \*\*Change Control\*\*:.*$/m, "- **Guard Policy**: off (set by you)"));
+    expect(clearBoth(w, freeze)).toBe(
+      "The review freeze check (it stops edits to work you already approved) switch is cleared for this project, " +
+        `but it stays ${OFF_FOR_WORK} guard policy off (set by you). Do you want it on for this piece of work too?`,
+    );
+    expect(get(w, "guard.review-freeze")).toStartWith("off");
+  });
+
+  test("cleared with a team switch, learnings the work keeps on are back on", () => {
+    const w = withSensorsShared(LEARNINGS, (state) => withLine("- **Learnings**: on (set by you)")(asBugfix(state)));
+    expect(clearBoth(w, LEARNINGS)).toBe(
+      `Learnings are back on: ${LOCAL_CLEARED} them off for this project, and that entry is cleared.`,
+    );
+    expect(get(w, "learnings")).toStartWith("on");
+  });
+
+  test("cleared with a team switch, plan approval a strict memory lock keeps on is back on", () => {
+    const w = withSensorsShared(SWITCH, withLine("- **Plan Approval**: off (set by you)"));
+    writeFileSync(
+      join(w.proj, "aidlc", "spaces", "default", "memory", "project.md"),
+      "# Project\n\n## Guard Policy\n\nMode: strict\n",
+    );
+    expect(clearBoth(w, SWITCH)).toBe(
+      "The plan approval check (it shows you the plan before any code is written) is back on: " +
+        `${LOCAL_CLEARED} it off for this project, and that entry is cleared.`,
+    );
+    expect(get(w, "plan-approval")).toStartWith("on");
+  });
+
+  // The setter words its line before it saves the new value, so asking the
+  // work there would read the old one.
+  test("learnings turned on for a bugfix by the setter are back on", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "local");
+    expect(w.backOn("learnings", "turn learnings back on")).toBe(
+      `Learnings are back on: ${LOCAL_CLEARED} them off for this project, and that entry is cleared.`,
+    );
+    expect(w.recorded("local")).toEqual([]);
+    expect(get(w, "learnings")).toStartWith("on");
+  });
 });
 
 // Turning a check off from a chat: the person reads the line in their own
