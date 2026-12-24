@@ -16,11 +16,11 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { worktreePath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { AIDLC_SRC, fixtureIntentId8, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
-import { UNIT, cleanupTempDirs, clone, git, makeSeed, prepareCandidate, runMergeTool } from "../harness/team-unit-merge.ts";
+import { UNIT, approveMerge, cleanupTempDirs, clone, git, makeSeed, prepareCandidate, runMergeTool } from "../harness/team-unit-merge.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTempDirs);
@@ -165,5 +165,62 @@ describe("t-team-claim-engine-worktree-receipts: a Unit claimed in an engine wor
     git(main, ["remote", "remove", "origin"]);
     engineWorktree(main);
     expect(doctor(main)).toMatch(/fail\s+Orphan worktrees: 1 drift/);
+  });
+
+  // The claim is over, though the worktree's own copy still reads as held: it
+  // learns of the landing from a pull, and of a release from nobody.
+  test("doctor reports a claimed worktree as left behind once its Unit has landed, before the worktree pulled it", () => {
+    const { seed: main } = makeSeed();
+    git(main, ["remote", "remove", "origin"]);
+    const checkout = engineWorktree(main);
+    prepareCandidate("", "alpha", "engine-wt", { checkout, throughEngine: true });
+    expect(doctor(main)).toContain("1 holding a Unit claim");
+    approveMerge(main, "alpha");
+    expect(doctor(main)).toContain("1 holding a Unit claim");
+    const land = runMergeTool(UNIT, ["land", "alpha", "--target", "main"], main);
+    expect(land.status, land.out).toBe(0);
+    const report = doctor(main);
+    expect(report).toMatch(/fail\s+Orphan worktrees: 1 drift/);
+    expect(report).not.toContain("holding a Unit claim");
+  });
+
+  test("doctor reports a claimed worktree as left behind once the lead released the claim", () => {
+    const { seed: main } = makeSeed();
+    git(main, ["remote", "remove", "origin"]);
+    const checkout = engineWorktree(main);
+    expect(runMergeTool(UNIT, ["claim", "alpha", "--team", "Team A"], checkout).status).toBe(0);
+    const released = runMergeTool(UNIT, ["release", "alpha"], main);
+    expect(released.status, released.out).toBe(0);
+    const report = doctor(main);
+    expect(report).toMatch(/fail\s+Orphan worktrees: 1 drift/);
+    expect(report).not.toContain("holding a Unit claim");
+  });
+
+  test("doctor, with a remote: a Unit claimed again in another worktree leaves the first behind and the second in use", () => {
+    const { seed: main } = makeSeed();
+    const first = engineWorktree(main);
+    expect(runMergeTool(UNIT, ["claim", "alpha", "--team", "Team A"], first).status).toBe(0);
+    expect(doctor(main)).toContain(`Orphan worktrees: 0 (1 holding a Unit claim: ${basename(first)})`);
+    expect(runMergeTool(UNIT, ["release", "alpha"], main).status).toBe(0);
+    const made = runMergeTool(WORKTREE, ["create", "--slug", "alpha-again", "--base", "main"], main);
+    expect(made.status, made.out).toBe(0);
+    const again = runMergeTool(UNIT, ["claim", "alpha", "--team", "Team B"], JSON.parse(made.stdout).worktree_path as string);
+    expect(again.status, again.out).toBe(0);
+    expect(doctor(main)).toMatch(new RegExp(`fail\\s+Orphan worktrees: 1 drift - ${basename(first)}$`, "m"));
+  });
+
+  test("doctor counts a claimed worktree whose own log cannot be read as in use, and offers no discard for it", () => {
+    const { seed: main } = makeSeed();
+    git(main, ["remote", "remove", "origin"]);
+    const checkout = engineWorktree(main);
+    const claim = runMergeTool(UNIT, ["claim", "alpha", "--team", "Team A"], checkout);
+    expect(claim.status, claim.out).toBe(0);
+    // A folder where the log belongs: it is there and no reader can read it.
+    const log = join(seededRecordDir(checkout), ".aidlc-engine", "audit", JSON.parse(claim.stdout).audit_shard as string);
+    rmSync(log, { force: true });
+    mkdirSync(log, { recursive: true });
+    const report = doctor(main);
+    expect(report).toContain(`Orphan worktrees: 0 (1 holding a Unit claim: ${basename(checkout)})`);
+    expect(report).not.toMatch(/fail\s+Orphan state files/);
   });
 });
