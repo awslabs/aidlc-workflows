@@ -236,6 +236,7 @@ export function docxText(parts: Map<string, string>): string {
     }
     if (name === "t") inText = closing !== "/" && selfClosing !== "/";
     else if (name === "tab" && closing !== "/") para += "\t";
+    else if (name === "noBreakHyphen" && closing !== "/") para += "-";
     else if ((name === "br" || name === "cr") && closing !== "/") para += "\n";
     else if (name === "p" && closing === "/") {
       if (depth > 0) cellParas.push(para);

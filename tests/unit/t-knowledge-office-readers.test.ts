@@ -137,6 +137,11 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(t).toContain("| AMT_CENTS | amount | table token DINGO-8842 |");
   });
 
+  test("a Word nonbreaking hyphen is read as a plain hyphen", () => {
+    const document = "<w:document><w:body><w:p><w:r><w:t>Retention: 10</w:t><w:noBreakHyphen/><w:t>20 days</w:t></w:r></w:p></w:body></w:document>";
+    expect(officeText(wordFile(document), "word")).toBe("Retention: 10-20 days");
+  });
+
   test("a workbook written as a streamed zip (data descriptors) is recognised and read", () => {
     const buf = fixture("mapping-streamed.xlsx");
     expect(buf.readUInt16LE(6) & 0x0008).toBe(0x0008);
