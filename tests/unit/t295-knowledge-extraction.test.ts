@@ -1250,6 +1250,35 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
       .toBe(["| A | B |", "| --- | --- |", "| x / in | b |", "| c | d |"].join("\n"));
   });
 
+  // `colspan="100%"` is a common way to write "the whole width", and a browser reads it as 100 columns.
+  test("the blanks a merge leaves at the end of a row do not widen the table", () => {
+    const p = scratchProject();
+    const tableOf = (name: string, rows: string) => added(p, name, page(`<table>${rows}</table>\n`)).text ?? "";
+    const heads = "<tr><th>A</th><th>B</th><th>C</th></tr>";
+    const body = "<tr><td>1</td><td>2</td><td>3</td></tr>";
+    const full = '<tr><td colspan="100%">full</td></tr>';
+    const [H, B, F, RULE] = ["| A | B | C |", "| 1 | 2 | 3 |", "| full |  |  |", "| --- | --- | --- |"];
+    expect(tableOf("first.html", full + heads + body)).toBe([F, RULE, H, B].join("\n"));
+    expect(tableOf("middle.html", heads + full + body)).toBe([H, RULE, F, B].join("\n"));
+    expect(tableOf("last.html", heads + body + full)).toBe([H, RULE, B, F].join("\n"));
+    // Merged down as well: the rows it covers are no wider for it, and the row after them is whole again.
+    expect(tableOf("down.html", `${heads}<tr><td colspan="100%" rowspan="2">full</td></tr><tr></tr>${body}`))
+      .toBe([H, RULE, F, "|  |  |  |", B].join("\n"));
+    // Merged to the end in the header, its columns stay where a row below fills them, and only there.
+    expect(tableOf("header.html", `<tr><th>A</th><th colspan=2>BC</th></tr>${body}`)).toBe(["| A | BC |  |", RULE, B].join("\n"));
+    expect(tableOf("both.html", "<tr><th>A</th><th colspan=2>BC</th></tr><tr><td>1</td><td colspan=2>23</td></tr>"))
+      .toBe(["| A | BC |", "| --- | --- |", "| 1 | 23 |"].join("\n"));
+    // A cell after the merge is filled, so the row stays as wide as that; a real empty last cell keeps its column.
+    expect(tableOf("after.html", `${heads}<tr><td colspan=4>ab</td><td>e</td></tr>`))
+      .toBe(["| A | B | C |  |  |", "| --- | --- | --- | --- | --- |", "| ab |  |  |  | e |"].join("\n"));
+    expect(tableOf("empty.html", `<tr><th>A</th><th></th></tr>${full}`)).toBe(["| A |  |", "| --- | --- |", "| full |  |"].join("\n"));
+    // A long list with such a row is read to its end, as without it.
+    const rows = Array.from({ length: 800 }, (_, i) => `<tr><td>${i}</td><td>item ${i}</td><td>open</td></tr>`).join("");
+    const long = added(p, "long.html", page(`<table>${heads}${rows}${full}</table>\n`));
+    expect(long.row.extraction.truncated).toBe(false);
+    expect(long.text?.endsWith("| 799 | item 799 | open |\n| full |  |  |")).toBe(true);
+  });
+
   test("a page with no text to read, an image or a page a script draws, is no_extractable_text", () => {
     const p = scratchProject();
     const image = added(p, "diagram.html", page('<p><img src="data:image/png;base64,iVBORw0KGgo=" alt="Diagram"></p>\n'));

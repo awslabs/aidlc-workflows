@@ -242,7 +242,9 @@ export function docxText(parts: Map<string, string>): string {
   // A merged cell is one w:tc: its gridSpan is how many grid columns it covers, and a row's gridBefore how many it
   // skips before its first cell. The cells they cover are written blank, so each later value stays under its
   // heading. A tracked change's tcPrChange or trPrChange holds the properties from before it, never read.
+  // Blanks after a row's last cell are left out: they fill in where another row has a cell, and never widen the table.
   let span = 1;
+  let filled = 0;
   let changes = 0;
   for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
     const [, closing, name, attrs, selfClosing, text] = m;
@@ -269,15 +271,16 @@ export function docxText(parts: Map<string, string>): string {
     } else if (name === "tr" && depth === 1) {
       if (closing !== "/") {
         row = [];
+        filled = 0;
         changes = 0;
-      } else rows.push(row);
+      } else rows.push(row.slice(0, filled));
     } else if (name === "tc" && depth === 1) {
       if (closing !== "/") {
         cellParas = [];
         span = 1;
         changes = 0;
       } else {
-        row.push(cellParas.join("\n"));
+        filled = row.push(cellParas.join("\n"));
         for (let i = 1; i < span && row.length < TABLE_SPAN_MAX; i++) row.push("");
       }
     } else if (name === "tcPrChange" || name === "trPrChange") {

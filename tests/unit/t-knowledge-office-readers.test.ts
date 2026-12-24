@@ -421,6 +421,26 @@ describe("t-knowledge-office-readers: a merged Word cell keeps every value under
     expect(wide).toHaveLength(202);
   });
 
+  test("the blanks a merge leaves at the end of a row do not widen the table", () => {
+    const heads = rowOf(["A", "B", "C"].map((v) => cellOf(v)).join(""));
+    const body = rowOf(["1", "2", "3"].map((v) => cellOf(v)).join(""));
+    const full = rowOf(cellOf("full", span("100")));
+    const [H, B, F, RULE] = ["| A | B | C |", "| 1 | 2 | 3 |", "| full |  |  |", "| --- | --- | --- |"];
+    expect(lines(docOf(full + heads + body))).toEqual([F, RULE, H, B]);
+    expect(lines(docOf(heads + full + body))).toEqual([H, RULE, F, B]);
+    expect(lines(docOf(heads + body + full))).toEqual([H, RULE, B, F]);
+    // Merged to the end in the header, its columns stay where a row below fills them, and only there.
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("BC", span("2"))) + body))).toEqual(["| A | BC |  |", RULE, B]);
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("BC", span("2"))) + rowOf(cellOf("1") + cellOf("23", span("2")))))).toEqual([
+      "| A | BC |", "| --- | --- |", "| 1 | 23 |",
+    ]);
+    // A cell after the merge is filled, so the row stays as wide as that; a real empty last cell keeps its column.
+    expect(lines(docOf(heads + rowOf(cellOf("ab", span("4")) + cellOf("e"))))).toEqual([
+      "| A | B | C |  |  |", "| --- | --- | --- | --- | --- |", "| ab |  |  |  | e |",
+    ]);
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("")) + full))).toEqual(["| A |  |", "| --- | --- |", "| full |  |"]);
+  });
+
   test("a tracked change left open in one cell does not hide the spans of the cells after it", () => {
     const open = '<w:tcPrChange w:id="1"><w:tcPr/>';
     expect(lines(docOf(rowOf(cellOf("A") + cellOf("B") + cellOf("C")) + rowOf(cellOf("a", open) + cellOf("b") + cellOf("c")) +

@@ -716,6 +716,9 @@ function htmlText(html: string): string {
   // blank, as Word writes a merged cell, up to TABLE_SPAN_MAX columns.
   let across = 1;
   let down = 0;
+  // The open row's columns up to its last cell. The blanks after it are left out: `colspan="100%"` is a common way to
+  // write "the whole width", and must not make every row of the table 100 columns wide.
+  let filled = 0;
   // Rows still covered by a `rowspan`, by column: the markup leaves those cells out.
   let spans: number[] = [];
   const emit = (text: string): void => {
@@ -738,7 +741,7 @@ function htmlText(html: string): string {
     if (cell === null) return;
     row ??= [];
     const first = row.length;
-    row.push(cell.join("\n"));
+    filled = row.push(cell.join("\n"));
     for (let i = 1; i < across && row.length < TABLE_SPAN_MAX; i++) {
       // A slot an earlier rowspan also claims (two cells overlapping) is taken by this one, once.
       if ((spans[row.length] ?? 0) > 0) spans[row.length]--;
@@ -757,8 +760,9 @@ function htmlText(html: string): string {
   const closeRow = (): void => {
     closeCell();
     spanned();
-    if (row !== null) rows.push(row);
+    if (row !== null) rows.push(row.slice(0, filled));
     row = null;
+    filled = 0;
   };
   new HTMLRewriter()
     // canHaveContent is false for a void or self-closing element (an SVG
