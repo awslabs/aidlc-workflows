@@ -333,7 +333,7 @@ import {
   testingContractCurrent,
 } from "./aidlc-testing-posture.ts";
 import { beforePerUnitBlock, frameworkMemorySeedDir, memoryDirFor } from "./aidlc-graph.ts";
-import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, shownSkipReason, spacesRoot, stateFilePath } from "./aidlc-record-core.ts";
+import { LEAD_HERE_FIELD, leadHereByWord, planMadeElsewhere, shownSkipReason, spacesRoot, stateFilePath, worktreesDir } from "./aidlc-record-core.ts";
 import { withWorkPinned } from "./aidlc-locks.ts";
 import { approvalCoversOpenFindings, approvalOpenFindings } from "./aidlc-review-brief.ts";
 import {
@@ -4235,8 +4235,19 @@ function isCarriedReviewRecord(
     git(projectDir, ["check-ignore", "-q", "--no-index", "--", path]).ok;
 }
 
+// Whether a `git status` entry is AI-DLC's own: an untracked path in the folder
+// it makes its worktrees in. A worktree there is a checkout of its own, whose
+// work goes in through its own branch, so it is no change of this checkout's to
+// finish or to commit. The .gitignore part AI-DLC ships leaves the folder out on
+// purpose (Kiro IDE applies it to file reads). A path git tracks is never this:
+// a link to a worktree that was committed is still seen.
+function inOwnWorktreesFolder(projectDir: string, code: string, path: string): boolean {
+  return code === "??" && path.startsWith(`${relative(projectDir, worktreesDir(projectDir)).replaceAll("\\", "/")}/`);
+}
+
 // The paths `git status` lists as changed: tracked changes, and with
-// `untracked: "all"` every untracked file Git does not ignore.
+// `untracked: "all"` every untracked file Git does not ignore, less AI-DLC's own
+// worktrees (inOwnWorktreesFolder).
 function worktreeChanges(projectDir: string, untracked: "no" | "all", label: string): string[] {
   const status = git(projectDir, ["status", "--porcelain=v1", "-z", `--untracked-files=${untracked}`]);
   if (!status.ok) fail(`${label}: ${status.stderr.trim() || `exit ${status.code}`}`);
@@ -4246,6 +4257,7 @@ function worktreeChanges(projectDir: string, untracked: "no" | "all", label: str
     const record = records[i];
     if (record.length < 4) continue;
     const code = record.slice(0, 2);
+    if (inOwnWorktreesFolder(projectDir, code, record.slice(3))) continue;
     paths.push(record.slice(3));
     if (/[RC]/.test(code) && records[i + 1]) {
       paths.push(records[++i]);
@@ -6651,7 +6663,8 @@ function unitSourceClaims(projectDir: string, unit: string): SourceClaimModel[] 
 
 // What a commit of the work here takes: every change git shows, files git does
 // not track included and ignored files left out, except AI-DLC's own part of a
-// shared root file (publish leaves it uncommitted too). For a Unit's publish
+// shared root file (publish leaves it uncommitted too) and its own worktrees
+// (inOwnWorktreesFolder). For a Unit's publish
 // (`unit`), a new file outside aidlc/ is taken only when its source manifest
 // claims it or an `include` path names it; the rest is left out, so AI-DLC's
 // own install and an unignored node_modules stay out of the shared project. A
@@ -6671,6 +6684,7 @@ export function workToCommit(projectDir: string, work?: UnitWork): WorkToCommit 
     const record = records[i];
     if (record.length < 4) continue;
     const code = record.slice(0, 2);
+    if (inOwnWorktreesFolder(pd, code, record.slice(3))) continue;
     paths.push(record.slice(3));
     if (code === "??") untracked.push(record.slice(3));
     const kind = commitKind(code);
