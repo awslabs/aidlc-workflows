@@ -1190,7 +1190,8 @@ makes the step `ask_type: unit-propose` once per its text. That question's mark
 and gives the proposal its time, and the first look after the turn-down takes it
 away and, when the copy is exactly the turned-down text, writes the approved one
 back (`settleTurnedDown`). With no mark there, or one of another time (another
-computer of the builder's), the copy is never written. An amendment goes to
+computer of the builder's), the copy is never written; the same
+text there after that look is the team's own edit, so an amendment is put beside it. An amendment goes to
 the Units whose stages read the input (`teamUnitStageApplies` by Unit kind). `buildClaimNotes` says each note on a
 build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
