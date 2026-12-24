@@ -1,4 +1,4 @@
-// covers: function:workspaceSourceState
+// covers: function:workspaceSourceState, function:shapeSourceSnapshotIndex
 //
 // Composer installs a PHP project's dependencies into `vendor/` beside its
 // `composer.json`. The source-boundary walk read and hashed every file there,
@@ -16,10 +16,11 @@
 // with no manifest beside it IN, and pin the registration escape back IN.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceSourceState } from "../../core/tools/aidlc-lib.ts";
+import { shapeSourceSnapshotIndex, workspaceSourceState } from "../../core/tools/aidlc-lib.ts";
 import { cleanupTestProject, createTestProject } from "../harness/fixtures.ts";
 
 const created: string[] = [];
@@ -35,7 +36,8 @@ const MANIFEST_ROWS: ReadonlyArray<readonly [manifest: string, dir: string]> = [
   ["mix.exs", "deps"],
   ["mix.exs", "_build"],
   ["pubspec.yaml", ".dart_tool"],
-  ["pubspec.yaml", ".fvm"],
+  ["fvm_config.json", "flutter_sdk"],
+  ["fvm_config.json", "versions"],
   ["bower.json", "bower_components"],
   ["Gemfile", ".bundle"],
   ["stack.yaml", ".stack-work"],
@@ -83,7 +85,7 @@ describe("t-vendor-outside-source-boundary: the directory a package manager fill
     expect(fingerprint(project)).toBe(before);
   });
 
-  test("fvm's .fvm/flutter_sdk link to the shared Flutter SDK is outside, while the app's Dart source stays bound (#4213)", () => {
+  test("fvm's .fvm/flutter_sdk link to the shared Flutter SDK is outside, while its fvm_config.json and the app's Dart source stay bound (#4213)", () => {
     const project = sourceProject();
     writeFileSync(join(project, "pubspec.yaml"), "name: app\n");
     mkdirSync(join(project, "lib"), { recursive: true });
@@ -92,18 +94,43 @@ describe("t-vendor-outside-source-boundary: the directory a package manager fill
     try {
       mkdirSync(join(sdk, "packages", "flutter", "lib"), { recursive: true });
       writeFileSync(join(sdk, "packages", "flutter", "lib", "widgets.dart"), "// 3.50.0\n");
-      const before = fingerprint(project);
       mkdirSync(join(project, ".fvm"), { recursive: true });
-      symlinkSync(sdk, join(project, ".fvm", "flutter_sdk"), "dir");
       writeFileSync(join(project, ".fvm", "fvm_config.json"), '{"flutterSdkVersion":"3.50.0"}\n');
+      const before = fingerprint(project);
+      symlinkSync(sdk, join(project, ".fvm", "flutter_sdk"), "dir");
       expect(fingerprint(project)).toBe(before);
       writeFileSync(join(sdk, "packages", "flutter", "lib", "widgets.dart"), "// 3.50.1\n");
       expect(fingerprint(project)).toBe(before);
+      writeFileSync(join(project, ".fvm", "fvm_config.json"), '{"flutterSdkVersion":"3.50.1"}\n');
+      const switched = fingerprint(project);
+      expect(switched).not.toBe(before);
       writeFileSync(join(project, "lib", "main.dart"), "void main() { print(1); }\n");
-      expect(fingerprint(project)).not.toBe(before);
+      expect(fingerprint(project)).not.toBe(switched);
     } finally {
       rmSync(sdk, { recursive: true, force: true });
     }
+  });
+
+  test("a Unit's commit takes a change to a committed .fvm/fvm_config.json and leaves the flutter_sdk link out", () => {
+    const project = sourceProject();
+    const git = (args: string[], env: NodeJS.ProcessEnv = process.env): string => {
+      const run = spawnSync("git", ["-C", project, ...args], { encoding: "utf-8", env });
+      expect(run.status, run.stderr).toBe(0);
+      return run.stdout;
+    };
+    mkdirSync(join(project, ".fvm"), { recursive: true });
+    writeFileSync(join(project, ".fvm", "fvm_config.json"), '{"flutterSdkVersion":"3.50.0"}\n');
+    git(["init", "-q"]);
+    git(["add", "-A"]);
+    git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base"]);
+    writeFileSync(join(project, ".fvm", "fvm_config.json"), '{"flutterSdkVersion":"3.50.1"}\n');
+    symlinkSync(sourceProject(), join(project, ".fvm", "flutter_sdk"), "dir");
+    const index = join(project, ".git", "unit-index");
+    const env = { ...process.env, GIT_INDEX_FILE: index };
+    git(["read-tree", "HEAD"], env);
+    git(["add", "-A"], env);
+    expect(shapeSourceSnapshotIndex(project, index, true)).not.toBeNull();
+    expect(git(["diff", "--cached", "--name-only", "HEAD"], env).trim()).toBe(".fvm/fvm_config.json");
   });
 
   test("a sub-project's vendor/ beside its own composer.json is outside too, while its source stays bound", () => {

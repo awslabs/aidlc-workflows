@@ -651,15 +651,19 @@ symlinks, unregistered `bin/`, `obj/`, and `out/` directories or symlinks
 beside a `.csproj`, `.fsproj`, or `.vbproj` file (the .NET build outputs), and
 the unregistered directory or symlink a package manager fills beside its
 manifest (`vendor/` beside a `composer.json` or `go.mod`, `Pods/` beside a
-`Podfile`, `deps/` and `_build/` beside `mix.exs`, `.dart_tool/` and fvm's
-`.fvm/` beside `pubspec.yaml`, `bower_components/` beside `bower.json`, `.bundle/` beside a
+`Podfile`, `deps/` and `_build/` beside `mix.exs`, `flutter_sdk` and `versions/`
+beside fvm's `.fvm/fvm_config.json`, which itself stays bound, `.dart_tool/` beside
+`pubspec.yaml`, `bower_components/` beside `bower.json`, `.bundle/` beside a
 `Gemfile`, `.stack-work/` beside `stack.yaml`) remain outside the source
 boundary. Elsewhere those names stay bound, because Node and Rails `bin/`
 scripts, hexagonal `adapter/out/` packages, and the submodules C projects keep
 under `vendor/` are real source. Bundler's `vendor/bundle` is not excluded:
 Rails keeps real source in `vendor/assets`, so `vendor/` beside a `Gemfile`
 stays bound. Evidence recorded before .NET outputs left the boundary still
-matches until the source or those outputs change.
+matches until the source or those outputs change. fvm 3.0.0 to 3.0.6 writes no
+`fvm_config.json`, so its link is still followed there, and an `exclude` entry
+for `.fvm` (below) leaves it out; the small `release` and `version` files newer
+fvm writes in `.fvm/` stay bound.
 
 Real source beneath a conditional generated-output directory, including binary
 or extensionless source, can be declared in root `.aidlc-source-paths.json`,

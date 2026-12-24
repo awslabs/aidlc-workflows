@@ -21573,15 +21573,15 @@ function holdsDotnetProject(names: readonly string[]): boolean {
 // manifest; a registered path under it is bound again. One row per manifest:
 // its file name, then the directories it owns in the same directory. Bundler's
 // vendor/bundle is not a row: it sits two levels below its Gemfile, and Rails
-// keeps real source in vendor/assets. fvm keeps .fvm/ beside a Flutter app's
-// pubspec.yaml: its flutter_sdk link points into the shared SDK cache outside
-// the workspace, a tree past the walk's source-only budget (#4213).
+// keeps real source in vendor/assets.
 const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["composer.json", new Set(["vendor"])],
   ["go.mod", new Set(["vendor"])],
   ["Podfile", new Set(["Pods"])],
   ["mix.exs", new Set(["deps", "_build"])],
-  ["pubspec.yaml", new Set([".dart_tool", ".fvm"])],
+  ["pubspec.yaml", new Set([".dart_tool"])],
+  // In .fvm/: links to fvm's shared Flutter SDK, too large to walk.
+  ["fvm_config.json", new Set(["flutter_sdk", "versions"])],
   ["bower.json", new Set(["bower_components"])],
   ["Gemfile", new Set([".bundle"])],
   ["stack.yaml", new Set([".stack-work"])],
