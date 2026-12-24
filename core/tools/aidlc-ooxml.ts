@@ -73,7 +73,27 @@ export function listZip(buf: Buffer, entriesMax = OOXML_ENTRIES_MAX): ZipEntry[]
   return entries;
 }
 
-/** Word, Excel, or neither, from the archive's part names alone. */
+const PACKAGE_RELS = "_rels/.rels";
+const PACKAGE_RELS_MAX = 1024 * 1024;
+
+/** A Word file's main part: the part in word/ that the package's relationships name as its officeDocument (Word
+ *  on the web may save it as word/document2.xml), else word/document.xml. Null when the archive has neither. */
+function wordMainPart(buf: Buffer, names: Set<string>): string | null {
+  let rels = "";
+  try {
+    rels = readParts(buf, (name) => name === PACKAGE_RELS, { entryMax: PACKAGE_RELS_MAX }).get(PACKAGE_RELS) ?? "";
+  } catch (e) {
+    if (!(e instanceof OoxmlError)) throw e;
+  }
+  for (const m of rels.matchAll(/<(?:[\w.-]+:)?Relationship\b([^<>]*)>/g)) {
+    if (!(attr(m[1], "Type") ?? "").endsWith("/officeDocument") || attr(m[1], "TargetMode") === "External") continue;
+    const target = (attr(m[1], "Target") ?? "").replace(/^\.?\//, "");
+    if (/^word\/[^/]+\.xml$/.test(target) && names.has(target)) return target;
+  }
+  return names.has("word/document.xml") ? "word/document.xml" : null;
+}
+
+/** Word, Excel, or neither, from the archive's part names and its package relationships. */
 export function ooxmlKind(buf: Buffer): "word" | "excel" | null {
   let names: Set<string>;
   try {
@@ -82,7 +102,7 @@ export function ooxmlKind(buf: Buffer): "word" | "excel" | null {
     return null;
   }
   if (!names.has("[Content_Types].xml")) return null;
-  if (names.has("word/document.xml")) return "word";
+  if (wordMainPart(buf, names) !== null) return "word";
   if (names.has("xl/workbook.xml")) return "excel";
   return null;
 }
@@ -217,9 +237,9 @@ export function table(rows: string[][]): string[] {
   return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)];
 }
 
-/** A Word document's text: paragraphs as lines, tables as Markdown tables. */
-export function docxText(parts: Map<string, string>): string {
-  const xml = parts.get("word/document.xml");
+/** A Word document's text, from its main part: paragraphs as lines, tables as Markdown tables. */
+export function docxText(parts: Map<string, string>, main = "word/document.xml"): string {
+  const xml = parts.get(main);
   if (xml === undefined) throw new OoxmlError("it has no document part");
   const out: string[] = [];
   let para = "";
@@ -328,7 +348,11 @@ export function xlsxText(parts: Map<string, string>): string {
 
 /** The text of a Word or Excel file. Throws an OoxmlError, in the person's terms, for one it cannot read. */
 export function officeText(buf: Buffer, kind: "word" | "excel"): string {
-  if (kind === "word") return docxText(readParts(buf, (name) => name === "word/document.xml"));
+  if (kind === "word") {
+    const main = wordMainPart(buf, new Set(listZip(buf).map((entry) => entry.name)));
+    if (main === null) throw new OoxmlError("it has no document part");
+    return docxText(readParts(buf, (name) => name === main), main);
+  }
   // The workbook and its relationships first, then exactly the parts they name: a sheet may live anywhere.
   const head = readParts(buf, (name) => name === "xl/workbook.xml" || name === "xl/_rels/workbook.xml.rels");
   const used = [...head.values()].reduce((total, text) => total + Buffer.byteLength(text), 0);
