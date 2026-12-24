@@ -1350,22 +1350,20 @@ interface ClaimAuditRules {
 // `<record>/.aidlc-engine/audit/<claim shard>` (auditFilePath), and the claim's
 // tracked shard of the same name, the one publish ships and pin reads, takes a
 // copy of each row pin accepts. The claim's rules (claimAuditRules, aidlc-unit.ts)
-// say which those are. A Bolt worktree of the Unit (aidlc-worktree create leaves
-// its .aidlc/worktree-meta.json, and audit-fork its AUDIT_FORKED row) has no
-// rules: it keeps only its local record, since audit-merge copies the delta's
-// rows pin takes into the main checkout's tracked shard, and a second copy in
-// the worktree's own would meet that one when the Bolt lands. A worktree
-// aidlc-worktree create made and the Unit was claimed in has no AUDIT_FORKED
-// row (forkedBoltRecord): nothing merges it back, its receipts reach main
-// through publish and pin, so it keeps its claim's rules as a clone does
-// (#4618). A Unit's build with no claim stamp keeps its whole log
+// say which those are. A Bolt worktree forked from the claimed checkout
+// (forkedBoltWorktree) has no rules: it keeps only its local record,
+// since audit-merge copies the delta's rows pin takes into the main checkout's
+// tracked shard, and a second copy in the worktree's own would meet that one
+// when the Bolt lands. A worktree the Unit is claimed in is no such fork: its
+// rows reach main through publish alone, so it has its claim's rules.
+// A Unit's build with no claim stamp keeps its whole log
 // the same way (auditFilePath): its tracked shard takes a copy of every row
 // until the build is pushed or finished (unitBuildLog), and from then on no
 // rules, as in a Bolt worktree: never a `takes` that drops a row, which
 // startLocalRecordUnlocked would rewrite the committed shard down to. Each push
 // and each commit of the record carry in the rows since (foldBuildOwnLog).
 // The claimed checkout bringing its records into step (applyClaimRules,
-// startClaimLocalRecord) reads its claim's rules in a Bolt worktree too: a
+// startClaimLocalRecord) reads its claim's rules in any worktree: a
 // claim typed in a session there finds the session's first rows in the shard
 // it now tracks, and only the claim's rules take them out.
 function claimOfLocalRecord(
@@ -1375,16 +1373,16 @@ function claimOfLocalRecord(
 ): { tracked: string; rules: ClaimAuditRules | null } | null {
   const tracked = trackedTwin(shardPath);
   if (tracked === null) return null;
-  const bolt = boltWorktreeSlug(projectDir);
+  const boltSlug = boltWorktreeSlug(projectDir);
   const stamp = readApplicableTeamUnitScopeStamp(projectDir);
+  if (stamp && boltSlug !== null && !applyClaimRules && forkedBoltWorktree(projectDir, shardPath, boltSlug)) {
+    return { tracked, rules: null };
+  }
   if (!stamp) {
-    if (bolt !== undefined) return { tracked, rules: null };
+    if (boltSlug !== null) return { tracked, rules: null };
     const build = unitBuildLog(dirname(dirname(dirname(shardPath))));
     if (build === null) return null;
     return { tracked, rules: build.kept ? null : COPY_EVERY_ROW };
-  }
-  if (bolt !== undefined && !applyClaimRules && forkedBoltRecord(projectDir, bolt, shardPath, tracked)) {
-    return { tracked, rules: null };
   }
   // Loaded only here: a checkout with no claim never pays for the Unit tool.
   const { claimAuditRules } = require("./aidlc-unit.ts") as {
@@ -1443,57 +1441,36 @@ function trackedTwin(shardPath: string): string | null {
   return join(dirname(dirname(dir)), "audit", basename(shardPath));
 }
 
-// In a worktree aidlc-worktree create made: the Bolt slug its metadata names, or
-// null when it names none. Undefined anywhere else.
-function boltWorktreeSlug(projectDir: string): string | null | undefined {
+// The slug `aidlc-worktree create` made this worktree for, or null outside one.
+function boltWorktreeSlug(projectDir: string): string | null {
   const metaPath = join(projectDir, ".aidlc", "worktree-meta.json");
-  if (!existsSync(metaPath)) return undefined;
+  if (!existsSync(metaPath)) return null;
   try {
     const meta = JSON.parse(
       readRegularFileNoFollowOrThrow(metaPath, "worktree metadata").toString("utf-8"),
     ) as { version?: unknown; intentRecord?: unknown; boltSlug?: unknown };
-    if (meta.version !== 1 || typeof meta.intentRecord !== "string") return undefined;
-    return typeof meta.boltSlug === "string" ? meta.boltSlug : null;
+    return meta.version === 1 && typeof meta.intentRecord === "string" && typeof meta.boltSlug === "string"
+      ? meta.boltSlug
+      : null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
-// Whether audit-fork forked this worktree's record, which audit-merge then
-// carries back: its local record, or the tracked shard beside it for a fork
-// made before local records, holds an AUDIT_FORKED row of the worktree's Bolt.
-// Metadata that names no Bolt reads as forked, as every worktree did before.
-// Read on each append there, so it stops at the first such row (a scoped
-// fork's record opens with it) and parses no block of a record without one.
-function forkedBoltRecord(projectDir: string, slug: string | null, shardPath: string, tracked: string): boolean {
-  if (slug === null) return true;
-  try {
-    return [shardPath, tracked].some((path) => {
-      const text = readShardText(projectDir, path);
-      return text?.includes("AUDIT_FORKED") === true &&
-        completeAuditBlocks(text).some((block) => parseAuditForkBlock(block, slug) !== null);
-    });
-  } catch {
-    // An unreadable record keeps the Bolt worktree's way: writes reach its local
-    // record alone, and the write itself meets what made it unreadable.
-    return true;
-  }
-}
-
-// Whether a worktree aidlc-worktree create made is a Bolt audit-fork forked,
-// not one a Unit was claimed in (doctor tells them apart by this, as the
-// writer does): a claimed checkout's stamp alone cannot, since a Bolt forked
-// from one carries a copy. False outside such a worktree.
-export function auditForkedWorktree(projectDir: string): boolean {
-  const slug = boltWorktreeSlug(projectDir);
-  if (slug === undefined) return false;
-  let local: string;
-  try {
-    local = auditFilePath(projectDir);
-  } catch {
-    return true;
-  }
-  return forkedBoltRecord(projectDir, slug, local, trackedTwin(local) ?? local);
+// Whether audit-merge will bring this worktree's rows to the checkout it was
+// forked from: its log then opens with the AUDIT_FORKED row audit-merge reads,
+// since audit-fork writes a claimed Unit's fork as that row alone. A row further
+// down is this checkout's own fork of a Bolt of the same name (its code in a
+// repository of its own), so it says nothing of this one. The worktree's
+// metadata and the claim stamp do not say so either: a worktree the Unit is
+// claimed in has the same metadata, and a fork gets a copy of the stamp. A fork
+// made before local records existed still has its log in the tracked shard, also
+// while its local record is made and not filled yet.
+function forkedBoltWorktree(projectDir: string, localPath: string, slug: string): boolean {
+  const text = readShardText(projectDir, localPath) ||
+    readShardText(projectDir, trackedTwin(localPath) ?? localPath);
+  const first = text === null ? undefined : completeAuditBlocks(text)[0];
+  return first !== undefined && parseAuditForkBlock(first, slug) !== null;
 }
 
 function readShardText(projectDir: string, path: string): string | null {
@@ -1546,11 +1523,37 @@ function startLocalRecordUnlocked(
   writeBufferAtomic(claim.tracked, Buffer.from(trimmed, "utf-8"));
 }
 
+// In a worktree the Unit is claimed in, a tracked shard that lacks rows pin takes
+// is written again from the local record, which holds every row by now
+// (startLocalRecordUnlocked): an earlier AI-DLC kept them there alone, and
+// publishing again then ships the approvals already given. Written whole, so a
+// Unit half built before the update keeps its rows in order. Never where the
+// claim's base commit holds the shard. The caller holds the audit lock.
+function carryClaimEvidenceUnlocked(
+  projectDir: string,
+  localPath: string,
+  claim: { tracked: string; rules: ClaimAuditRules | null },
+): void {
+  const { tracked, rules } = claim;
+  const slug = boltWorktreeSlug(projectDir);
+  if (rules === null || slug === null || forkedBoltWorktree(projectDir, localPath, slug)) return;
+  if (rules.baseHolds(relative(projectDir, tracked).replaceAll("\\", "/"))) return;
+  const own = readShardText(projectDir, localPath);
+  if (own === null) return;
+  const held = new Set(auditShardBlocks(readShardText(projectDir, tracked) ?? "").map(unheaded));
+  const evidence = auditShardBlocks(own).map(unheaded).filter((block) => rules.takes(block));
+  if (evidence.every((block) => held.has(block))) return;
+  // The append makes the folder and refuses a path outside the project.
+  if (!existsSync(tracked)) writeAuditBlockAtPath(projectDir, tracked, "");
+  writeBufferAtomic(tracked, Buffer.from(AUDIT_SHARD_HEADER + evidence.map((block) => `${block}\n---\n`).join(""), "utf-8"));
+}
+
 // The claim brings its checkout's local record and tracked shard into step
 // (finalizeClaimCheckout, and again at publish, audit fork and audit merge), so
 // the rows written before it, and a last generation's receipts, leave the
 // tracked shard at once, in a Bolt worktree as anywhere else (a session's start
-// and the human turn that asked for the claim, written there before it).
+// and the human turn that asked for the claim, written there before it), and
+// evidence the tracked shard lacks joins it (carryClaimEvidenceUnlocked).
 // Best-effort: the first write starts a local record that is not there yet.
 export function startClaimLocalRecord(projectDir: string): void {
   try {
@@ -1558,7 +1561,10 @@ export function startClaimLocalRecord(projectDir: string): void {
     try {
       const localPath = auditFilePath(projectDir);
       const claim = claimOfLocalRecord(projectDir, localPath, true);
-      if (claim) startLocalRecordUnlocked(projectDir, localPath, claim);
+      if (claim) {
+        startLocalRecordUnlocked(projectDir, localPath, claim);
+        carryClaimEvidenceUnlocked(projectDir, localPath, claim);
+      }
     } finally {
       releaseAuditLock(projectDir);
     }
