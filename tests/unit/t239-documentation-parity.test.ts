@@ -251,7 +251,7 @@ describe("documentation parity derives current behavior from authored implementa
   });
 
   test("event count and user-guide taxonomy match VALID_EVENT_TYPES", () => {
-    expect(eventTypes.length).toBe(134);
+    expect(eventTypes.length).toBe(145);
 
     const guide = read("docs", "guide", "10-state-and-audit.md");
     const guideTaxonomy = sliceBetween(
@@ -1465,6 +1465,38 @@ describe("documentation parity derives current behavior from authored implementa
       .split(/\r?\n/)
       .find((line) => line.startsWith("- aidlc-compliance-agent operates"));
     expect(compliance?.includes("collaborators"), "05-agent-system.md: the compliance agent needs collaborators").toBe(true);
+  });
+
+  test("every agent page that lists support stages says they need collaborators", () => {
+    const shipsOn = scopeNames.filter(
+      (scope) => frontmatterScalar(read("core", "scopes", `aidlc-${scope}.md`), "collaborators") === "on",
+    );
+    const supporters = new Set<string>();
+    for (const file of filesBelow(at("core", "aidlc-common", "stages"), ".md")) {
+      const { support_agents } = parseStageFrontmatter(readFileSync(file, "utf8")) as { support_agents?: unknown };
+      for (const agent of Array.isArray(support_agents) ? support_agents : []) {
+        if (typeof agent === "string" && agent.startsWith("aidlc-")) supporters.add(agent);
+      }
+    }
+    expect(supporters.size, "stages that declare support agents").toBeGreaterThan(0);
+    const pages = [
+      { folder: ["docs", "guide", "agents"], heading: "## Stages Supported" },
+      { folder: ["docs", "reference", "agents"], heading: "### Support Stages" },
+    ];
+    for (const agent of supporters) {
+      for (const { folder, heading } of pages) {
+        const page = [...folder, `${agent.replace(/^aidlc-/, "")}.md`];
+        const text = read(...page);
+        const start = text.indexOf(`\n${heading}\n`);
+        expect(start, `${page.join("/")} has a ${heading} section`).toBeGreaterThan(-1);
+        const intro = normalized(text.slice(start + heading.length + 2, text.indexOf("\n|", start)));
+        expect(intro.includes("only when collaborators are on"), `${page.join("/")}: support stages need collaborators`).toBe(
+          true,
+        );
+        const clause = intro.match(/shipped on only for ([^;)]+)/)?.[1];
+        expect(nameList(clause ?? ""), `${page.join("/")}: shipped on only for`).toEqual(shipsOn);
+      }
+    }
   });
 
   test("the pages that name the scopes running no Operation stage name every one", () => {

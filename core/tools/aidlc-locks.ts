@@ -57,11 +57,37 @@ export function workspaceRoot(projectDir: string): string {
   return join(projectDir, "aidlc");
 }
 
+// One piece of work a step acts on by name while the chat is on another (the
+// plan's end write for a lead's work on disk): while `work` runs, every reading
+// of the work here in this process (activeSpace, activeIntent and
+// resolveWorkflowSelection, each through pinnedWork) is that one, so its state,
+// record, marks and plan copy are its own; null reads as no scope. A scope
+// inside another restores the outer one when it ends. No cursor, binding or
+// file changes, and an explicit --space or --intent, or a delegated worktree's
+// own record, still wins.
+let workPinned: { space: string; intent: string } | null = null;
+
+export function pinnedWork(): { space: string; intent: string } | null {
+  return workPinned;
+}
+
+export function withWorkPinned<T>(work: { space: string; intent: string } | null, run: () => T): T {
+  const was = workPinned;
+  workPinned = work;
+  try {
+    return run();
+  } finally {
+    workPinned = was;
+  }
+}
+
 // The active space for this project. Reads the `aidlc/active-space` cursor; a
 // missing cursor, or one that does not name a space this project has, is
 // "default". NEVER throws: the default space is always valid even when
 // nothing is on disk yet (the resolver tolerates an absent space dir).
 export function activeSpace(projectDir: string): string {
+  const pinned = pinnedWork();
+  if (pinned !== null) return pinned.space;
   const ptr = join(workspaceRoot(projectDir), ACTIVE_SPACE_POINTER);
   try {
     return knownActiveSpace(workspaceRoot(projectDir), readFileSync(ptr, "utf-8"));
@@ -255,7 +281,10 @@ export const ACTIVE_DIRECTIVE_LOCK = "active-directive.lock";
 // both producers already fail safe on a non-zero engine exit: the Stop hook
 // allows the stop and records a drop, and the route check (readEngineUnitDirective)
 // surfaces the error from `unit start`, or lets the start-receipt guard stand
-// aside, instead of corrupting authority.
+// aside, instead of corrupting authority. One move is not a write and does not
+// come here: ensureWorkspaceEngineFolder (aidlc-runtime-paths.ts) relocates an
+// earlier release's engine files byte for byte in an observer too, so the
+// observer reads the same approval and open question as the next step.
 export class EngineModeViolationError extends Error {
   constructor(readonly primitive: string) {
     super(
@@ -279,8 +308,7 @@ export function engineDirFor(recordRoot: string): string {
 
 // The env marker that identifies the Stop hook's OWN read-only `next` probe.
 // Set by aidlc-continue-workflow.ts on its spawn; read by aidlc-orchestrate.ts
-// to suppress the engine touch. Without this the carve-out can never fire (see
-// above).
+// to suppress the engine touch, so a probe moves no mark a later turn end reads.
 export const STOP_HOOK_PROBE_ENV = "AIDLC_STOP_HOOK_PROBE";
 
 // The env marker that identifies the route check (readEngineUnitDirective in
@@ -294,6 +322,12 @@ export const ROUTE_CHECK_ENV = "AIDLC_ROUTE_CHECK";
 // it to the chat only when it fits the hook's reply, so a line on it is not
 // yet heard.
 export const HOOK_PRE_DISPATCH_ENV = "AIDLC_HOOK_PRE_DISPATCH";
+
+// The env marker on a jump `next` runs and whose landing step it hands itself
+// (the move back to a stage the work owes): the jump prints its line for that
+// step instead of keeping it for the chat, so a step the agent leaves (a skip
+// asked for with the yes) takes the line with it.
+export const JUMP_LINE_TO_CALLER_ENV = "AIDLC_JUMP_LINE_TO_CALLER";
 
 // --- Engine observer mode -----------------------------------------------------
 //
@@ -1583,6 +1617,16 @@ function acquireOwnerStampedLock(
   return acquireOwnerStampedLockFor(lockDir, maxRetries, retryMs, reapLiveOwnerAfterStale).receipt;
 }
 
+// What a command a person or agent waits on says while one of its lock waits
+// goes on. It sets this once for its whole process, so every wait it meets
+// says so, however deep in the command; hooks never set it.
+let lockWaitNotice: (() => void) | null = null;
+const LOCK_WAIT_NOTICE_MS = 2000;
+
+export function sayWhileWaitingForLocks(notice: (() => void) | null): void {
+  lockWaitNotice = notice;
+}
+
 interface OwnerStampedLockAcquisition {
   receipt: OwnerStampedLockReceipt | null;
   // The rounds that ran out the budget were stopped by a dead owner's folder
@@ -1614,7 +1658,11 @@ function acquireOwnerStampedLockFor(
   // hundredfold. Never less than half a second, as the release, so a small
   // explicit count still gets its rounds. `heldSince` is when the rounds
   // started meeting a held folder.
-  const deadline = process.hrtime.bigint() + BigInt(Math.ceil(Math.max(500, maxRetries * retryMs))) * 1_000_000n;
+  const started = process.hrtime.bigint();
+  const deadline = started + BigInt(Math.ceil(Math.max(500, maxRetries * retryMs))) * 1_000_000n;
+  const notice = lockWaitNotice;
+  const noticeAt = started + BigInt(LOCK_WAIT_NOTICE_MS) * 1_000_000n;
+  let noticed = false;
   let heldSince: bigint | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const failures = HELD_FOLDER_RENAME_FAILURES;
@@ -1628,6 +1676,12 @@ function acquireOwnerStampedLockFor(
     const now = process.hrtime.bigint();
     heldSince = HELD_FOLDER_RENAME_FAILURES > failures ? heldSince ?? now : null;
     if (attempt >= maxRetries || now >= deadline || heldTooLong(heldSince, now)) break;
+    // Not for a round stopped by a folder a program holds: waiting does not
+    // free that folder.
+    if (notice && !noticed && heldSince === null && now >= noticeAt) {
+      noticed = true;
+      notice();
+    }
     Bun.sleepSync(retryMs);
   }
   return { receipt: null, folderHeld: heldSince !== null };

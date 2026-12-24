@@ -1,6 +1,6 @@
 # Rules and the Learning Loop
 
-Rules are persistent, prose instructions that shape how agents work on your project. The learning loop is how those rules get written: you correct an agent during a workflow, confirm the correction at the stage's approval gate, and the framework saves it so the same correction is never needed twice.
+Rules are persistent, prose instructions that shape how agents work on your project. The learning loop is how those rules get written: you correct an agent during a workflow, the agent asks once, before the stage's approval question, whether to keep a correction that would hold next time (or keeps it with no question when you already said to), and the framework saves what you keep so the same correction is never needed twice.
 
 This chapter is the user-facing tour. It covers where rules live, how the five layers stack, how the learning loop captures a correction, and how Sensors give you a deterministic second opinion alongside the rules. For the schema-level mechanics, the chapter cross-links to the Developer Reference at each step.
 
@@ -12,7 +12,7 @@ Rules live as Markdown files in the active space memory layer at `aidlc/spaces/<
 
 ```
 aidlc/spaces/<active-space>/memory/
-├── org.md                 # framework + organization-wide defaults
+├── org.md                 # your organization's defaults
 ├── team.md                # your team's affirmed practices
 ├── project.md             # this project's specialization
 └── phases/
@@ -22,7 +22,7 @@ aidlc/spaces/<active-space>/memory/
     └── operation.md
 ```
 
-There is no `scope:` field inside the files — scope comes from the filename. `org.md` carries framework defaults (trunk-based development, testing posture, walking-skeleton policy). `team.md` holds what your team has affirmed. `project.md` holds anything specific to this one project. The four `phases/<phase>.md` files carry rules that apply to every stage in a given phase — for example, the inception phase rule requires every architecture decision to document at least two alternatives.
+There is no `scope:` field inside the files: scope comes from the filename. `org.md` carries your organization's defaults; the file AI-DLC starts you with suggests trunk-based development, tests written after the code, and a walking skeleton for the kinds of work that call for one. `team.md` holds what your team has affirmed. `project.md` holds anything specific to this one project. The four `phases/<phase>.md` files carry rules that apply to every stage in a given phase: for example, the inception phase rule requires every architecture decision to document at least two alternatives.
 
 Each file is plain prose under topical headings (`## Way of Working`, `## Testing Posture`, `## Deployment`, `## Code Style`, and so on). You read them, you can edit them by hand, and the framework writes to them through the learning loop.
 
@@ -50,7 +50,7 @@ The chain **selection** is resolved **once**, when the framework compiles your s
 
 The learning loop is the mechanism that turns a one-time correction into a durable rule. Most stage runs add nothing, and that is healthy. The loop comes in only when you corrected the agent in a stage, or asked it to keep something for next time.
 
-When learnings are on, the loop has three moments you see: you correct the agent (or ask it to keep something), it asks once whether to keep that correction for next time, and the framework writes what you keep. With nothing corrected you are asked nothing: the stage goes from its summary straight to its approval question. When learnings are off, none of this runs and no diary is kept.
+When learnings are on, the loop has three moments you see: you correct the agent, it asks once whether to keep that correction for next time (when you asked it outright to keep something, it keeps it with no question), and the framework writes what you keep. With nothing corrected you are asked nothing: the stage goes from its summary straight to its approval question. When learnings are off, none of this runs and no diary is kept.
 
 ### The memory.md diary
 
@@ -160,11 +160,11 @@ The cost was paid once (one question, one file write), and it pays back on every
 
 ## Sensors: the deterministic second opinion
 
-Rules are prose the agent reads. Sensors are deterministic checks that run automatically when an agent writes a stage's output. Where a rule says "user stories follow Given/When/Then format," a sensor can verify, byte-for-byte, that the required headings are actually present in the file. Rules feed the agent forward into a stage; sensors feed back what the agent actually produced.
+Rules are prose the agent reads. Sensors are deterministic checks that run automatically when an agent writes a stage's output or when the stage reaches its approval gate. Where a rule says "user stories follow Given/When/Then format," a sensor can verify, byte-for-byte, that the required headings are actually present in the file. Rules feed the agent forward into a stage; sensors feed back what the agent actually produced.
 
 ### How sensors fire
 
-When an agent writes or edits an output file during a stage, a PostToolUse hook checks which sensors apply to that stage and runs each matching one. Matching is by file shape: a code-quality sensor declares it analyses `**/*.{ts,js}`, so it only fires on TypeScript and JavaScript writes; a document-shape sensor that fires on any stage output omits the filter. Gate-fired sensors, the first three in the table below, run instead when the stage reaches its approval gate, once for each of the stage's declared output files their filter accepts. Their advisory checks also run once before that, when the stage's documents are written and handed on to their review (or to the gate, when the stage has no review): the agent gets what they found first and fixes its own slips, so the review and the gate see the tidied documents. When the gate is one the tool approves on its own under Construction autonomy, only blocking sensors run there: advisory findings would have no one to read them. You don't invoke sensors by hand during a workflow; they ride along on the stage's writes and its gate.
+When an agent writes or edits an output file during a stage, a PostToolUse hook checks which sensors apply to that stage and runs each matching one. Matching is by file shape: a code-quality sensor declares it analyses `**/*.{ts,js}`, so it only fires on TypeScript and JavaScript writes, and a write-fired sensor with no filter never fires on a write. Gate-fired sensors, the first four in the table below, run instead when the stage reaches its approval gate, on the stage's existing declared output files their filter accepts (with no filter, every one): `traceability` and `required-sections` once for each such file, `upstream-coverage` and `claim-sources` once for each folder that holds one, and at Reverse Engineering, whose files repeat in every repository's code knowledge base folder, `required-sections` and `upstream-coverage` once for the whole stage. Their advisory checks also run once before that, when the stage's documents are written and handed on to their review (or to the gate, when the stage has no review): the agent gets what they found first and fixes its own slips, so the review and the gate see the tidied documents. When the gate is one the tool approves on its own under Construction autonomy, only blocking sensors run there: advisory findings would have no one to read them. You don't invoke sensors by hand during a workflow; they ride along on the stage's writes and its gate.
 
 The six sensors that ship are **advisory**. A failing one produces an audit row and a detail file pointing at exactly what's missing, but it does not block the stage's approval gate or stop your workflow. When the gate opens, the agent tells you which checks still report findings on the stage's outputs, and in one line which checks could not run (their script crashed or could not start, so they checked nothing), so you decide with that in view. With Sensors switched off, nothing is said about checks.
 
@@ -196,7 +196,7 @@ Six sensors ship with the framework:
 | `claim-sources` | Intent Capture record-dir outputs | Every claim has a visible source tag; registered description, workflow scope, and memory text match authoritative inputs; retained assumptions exactly match explicit confirmation |
 | `required-sections` | Any record-dir markdown output, plus reverse-engineering's `codekb/` files | The output contains the `##` headings of its template, when your team has written one in `memory/templates/` or a plugin ships one there; with no template nothing is required |
 | `upstream-coverage` | Any record-dir markdown output, plus reverse-engineering's `codekb/` files | The stage's deliverables (evaluated as a set) reference each upstream artifact the stage declares it requires (`required: true`) or marks `cited: true`, by slug, wikilink, or the producing stage's directory path |
-| `traceability` | `traceability.json` stage artifacts | Stable upstream IDs are declared and covered, statuses and targets are valid, and deterministic downstream targets exist |
+| `traceability` | `traceability.json` stage artifacts and Refined Mockups' `interaction-spec.md` | Stable upstream IDs are declared and covered, statuses and targets are valid, and deterministic downstream targets exist; on `interaction-spec.md`, that each `UX` ID names a story `stories.md` has, or is app-wide |
 | `linter` | `.ts` / `.js` code outputs | Wraps your configured linter (ESLint by default) |
 | `type-check` | `.ts` / `.tsx` code outputs | Wraps your configured type-checker (`tsc` by default) |
 

@@ -221,7 +221,7 @@ export function latestHumanTurnWords(proj: string): string | null {
 /** Every engine command a text names in backticks, in the tree's own spelling. */
 export function namedCommands(text: string): string[] {
   const found: string[] = [];
-  for (const match of text.matchAll(/`((?:bun (?:--config=\S+ --no-env-file )?\.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
+  for (const match of text.matchAll(/`((?:bun (?:"?--config=\S+ --no-env-file )?\.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
     const command = match[1].trim();
     if (!found.includes(command)) found.push(command);
   }
@@ -972,19 +972,19 @@ export function copilotAdapter(proj: string, target: string, payload: Record<str
 }
 
 // The terminal a command runs in: Git's bash on Windows, as VS Code users there run it, and /bin/sh elsewhere.
-function terminal(proj: string, command: string) {
+function terminal(proj: string, command: string, env: NodeJS.ProcessEnv = process.env) {
   const sh = process.platform === "win32"
     ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe")
     : "/bin/sh";
   const run = spawnSync(sh, [process.platform === "win32" ? "-lc" : "-c", command], {
     cwd: proj, encoding: "utf-8",
-    env: { ...process.env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
+    env: { ...env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
   });
   return { stdout: run.stdout ?? "", stderr: run.stderr ?? "", code: run.status ?? -1 };
 }
 
-/** One command through Copilot's adapter: the guard's refusal, or what the terminal printed after the settle. */
-export function copilotRuns(proj: string, command: string): { refused: string | null; stdout: string } {
+// The adapter's claim of one command: its refusal, or the command the terminal runs.
+function copilotClaim(proj: string, command: string): { id: string; refused: string | null; rewritten: string } {
   const id = `recovery-jump-${++copilotToolUse}`;
   const pre = copilotAdapter(proj, "guard-tool-call", {
     hook_event_name: "PreToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command },
@@ -994,20 +994,52 @@ export function copilotRuns(proj: string, command: string): { refused: string | 
     hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
   };
   if (decided.hookSpecificOutput?.permissionDecision === "deny") {
-    return { refused: decided.hookSpecificOutput.permissionDecisionReason ?? "", stdout: "" };
+    return { id, refused: decided.hookSpecificOutput.permissionDecisionReason ?? "", rewritten: command };
   }
-  const rewritten = decided.modifiedArgs?.command ?? command;
-  const ran = terminal(proj, rewritten);
-  expect(ran.code, `${rewritten}\n${ran.stderr}`).toBe(0);
+  return { id, refused: null, rewritten: decided.modifiedArgs?.command ?? command };
+}
+
+// The adapter's settle of a claimed command, with the terminal's own result.
+function copilotSettle(proj: string, id: string, rewritten: string, ran: { stdout: string; code: number }): void {
   copilotAdapter(proj, "post-tool", {
     hook_event_name: "PostToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command: rewritten },
-    tool_result: { result_type: "success", text_result_for_llm: `${ran.stdout.trim()}\n<shellId: t completed with exit code 0>` },
+    tool_result: {
+      result_type: ran.code === 0 ? "success" : "failure",
+      text_result_for_llm: `${ran.stdout.trim()}\n<shellId: t completed with exit code ${ran.code}>`,
+    },
   });
+}
+
+/** One command through Copilot's adapter: the guard's refusal, or what the terminal printed after the settle. */
+export function copilotRuns(proj: string, command: string): { refused: string | null; stdout: string } {
+  const claim = copilotClaim(proj, command);
+  if (claim.refused !== null) return { refused: claim.refused, stdout: "" };
+  const ran = terminal(proj, claim.rewritten);
+  expect(ran.code, `${claim.rewritten}\n${ran.stderr}`).toBe(0);
+  copilotSettle(proj, claim.id, claim.rewritten, ran);
   return { refused: null, stdout: ran.stdout };
 }
 
+/**
+ * One command through Copilot's adapter with the terminal's exit code kept, for
+ * a command whose refusal by the engine is the point: the guard's refusal, or
+ * what the terminal printed and returned, settled with that result. `env` is
+ * the terminal's (the person's own settings for that command).
+ */
+export function copilotCommand(
+  proj: string,
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { refused: string | null; code: number; stdout: string; stderr: string } {
+  const claim = copilotClaim(proj, command);
+  if (claim.refused !== null) return { refused: claim.refused, code: 2, stdout: "", stderr: claim.refused };
+  const ran = terminal(proj, claim.rewritten, env);
+  copilotSettle(proj, claim.id, claim.rewritten, ran);
+  return { refused: null, ...ran };
+}
+
 export function copilotStep(proj: string, args: string): Step {
-  const ran = copilotRuns(proj, withCopyLaunchOptions(`bun .aidlc/tools/aidlc-orchestrate.ts ${args}`));
+  const ran = copilotRuns(proj, withCopyLaunchOptions(`bun .aidlc/tools/aidlc-orchestrate.ts ${args}`, "copilot"));
   expect(ran.refused).toBeNull();
   return JSON.parse(ran.stdout.trim()) as Step;
 }

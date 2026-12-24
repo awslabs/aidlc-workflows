@@ -5,10 +5,11 @@
 // A team Unit claimed with the unit-end rhythm is approved once, at its last
 // stage, and that one Approve decides every stage of the Unit's walk. The gate's
 // brief shows every gated stage's open findings, the step that opens the gate
-// says the one line that Approve accepts them as risk and how to decide one
-// differently, and the approval records dispositions for exactly the findings
-// the brief showed: the person is never recorded accepting a finding the gate
-// did not show. A gate with no open findings reads as before, and a per-stage
+// says the one line that a plain Approve leaves them open and how to decide
+// each, and the approval records dispositions for exactly the findings the
+// brief showed: the person is never recorded deciding a finding the gate did
+// not show, nor accepting one they did not name. A point they name that the gate cannot take goes back to the
+// agent, and its corrected report records their Approve. A gate with no open findings reads as before, and a per-stage
 // team gate is unchanged. An earlier stage whose review did not finish (its
 // reviewer stopped twice) is named in the brief, and the line names that stage.
 //
@@ -382,11 +383,11 @@ function gateReport(proj: string, result: string, extra: string[] = []): Directi
   return runReport(proj, ["--stage", "code-generation", "--unit", "alpha", "--result", result, ...extra]);
 }
 
-// The gate opened: the lines its step says that tell what Approve accepts.
-function acceptsLinesAtGate(proj: string): string[] {
+// The gate opened: the lines its step says that tell what a plain Approve leaves open.
+function openPointsLinesAtGate(proj: string): string[] {
   const opened = gateReport(proj, "awaiting-approval");
   expect(opened.kind, JSON.stringify(opened)).toBe("print");
-  return ((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("Approve accepts"));
+  return ((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left"));
 }
 
 describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its Approve decides", () => {
@@ -394,10 +395,10 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     const proj = seedProject("unit-end");
     const gate = walkToGate(proj, { "nfr-design": NFR_DESIGN_FINDINGS });
     expect(gate).toMatchObject({ stage: "code-generation", unit_gate: "unit-end" });
-    expect(acceptsLinesAtGate(proj)).toEqual([
-      "Approve accepts the open review findings R-01 (operability-design.md and testability-design.md do not exist) " +
-        "and R-02 (The traceability file uses ids the requirements do not define) as risk; you can also approve and " +
-        "ask for one to be fixed, or reject one as not applying, saying why.",
+    expect(openPointsLinesAtGate(proj)).toEqual([
+      "The review left 2 points open: R-01 (critical: operability-design.md and testability-design.md do not exist) " +
+        "and R-02 (major: The traceability file uses ids the requirements do not define). " +
+        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Design, Code Generation");
@@ -405,36 +406,48 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(shown).toContain("construction/alpha/nfr-design/");
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
-    expect(shown).not.toContain("Approve accepts");
-    expect(shown).toContain("- **Approve** - continue.");
+    expect(shown).not.toContain("The review left");
+    expect(shown).not.toContain("**Decision options:**");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
 
     expect(gateReport(proj, "approved", ["--user-input", "Approve"]).kind).toBe("done");
-    // Exactly the findings the brief showed, each accepted as risk.
+    // Exactly the findings the brief showed, each left open by the plain Approve.
     const record = recorded(proj);
     expect(record.map(folderOf)).toEqual(shownOpen(shown));
     expect(record).toHaveLength(2);
     for (const entry of record) {
       expect(entry).toContain("/construction/alpha/nfr-design/");
-      expect(entry).toEndWith(" Accepted risk");
+      expect(entry).toEndWith(" Left open");
     }
   });
 
-  test("findings open on two stages are named with their stage, and a fix asked for one leaves the other accepted", () => {
+  // A review that found nothing asks nothing of the person: the gate shows the
+  // reviews with findings under their files, and no empty table for the rest.
+  test("beside an earlier stage's open findings, Code Generation's clean review shows no table and no plan", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": NFR_DESIGN_FINDINGS });
+    const shown = brief(proj, "code-generation");
+    expect(shown).toContain(`**Review artifact:** \`${recordedArtifact(proj, "nfr-design")}\``);
+    expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
+    expect(shown).not.toContain(recordedArtifact(proj, "code-generation"));
+    expect(shown).not.toContain("| - | - | - | No findings |");
+  });
+
+  test("findings open on two stages are named with their stage, and a fix asked for one leaves the other open", () => {
     const proj = seedProject("unit-end");
     walkToGate(proj, {
       "nfr-requirements": [{ id: "R-01", severity: "Minor", finding: "Name the latency budget's owner", action: "Add an owner" }],
       "nfr-design": [NFR_DESIGN_FINDINGS[0]],
     });
-    expect(acceptsLinesAtGate(proj)).toEqual([
-      "Approve accepts the open review findings NFR Requirements R-01 (Name the latency budget's owner) and " +
-        "NFR Design R-01 (operability-design.md and testability-design.md do not exist) as risk; you can also " +
-        "approve and ask for one to be fixed, or reject one as not applying, saying why.",
+    expect(openPointsLinesAtGate(proj)).toEqual([
+      "The review left 2 points open: NFR Requirements R-01 (Name the latency budget's owner) and " +
+        "NFR Design R-01 (critical: operability-design.md and testability-design.md do not exist). " +
+        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Requirements, NFR Design, Code Generation");
-    expect(shown).not.toContain("Approve accepts");
+    expect(shown).not.toContain("The review left");
     expect(shownOpen(shown)).toHaveLength(2);
     const nfrDesign = recordedArtifact(proj, "nfr-design");
     expect(gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", `${nfrDesign}#R-01`]).kind)
@@ -443,8 +456,41 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(record.map(folderOf)).toEqual(shownOpen(shown));
     expect(record).toEqual([
       expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Fix requested$/),
-      expect.stringMatching(/\/nfr-requirements\/[^#]+#R-01 Accepted risk$/),
+      expect.stringMatching(/\/nfr-requirements\/[^#]+#R-01 Left open$/),
     ]);
+  });
+
+  test("a fix that names no point of the Unit's gate goes back to the agent, and the corrected report records it", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": [NFR_DESIGN_FINDINGS[0]] });
+    expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
+    const refused = gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", "R-09"]);
+    expect(refused.kind, JSON.stringify(refused)).toBe("print");
+    expect(String(refused.message)).toStartWith("Cannot ask a fix for R-09: it is not a current review finding for this gate.");
+    expect(String(refused.message)).toEndWith(
+      " Nothing was approved: run this report again with that flag corrected, or without it, to record their approval.",
+    );
+    expect(readAuditShardEvents(proj).some((row) =>
+      row.event === "GATE_APPROVED" && auditBlockField(row.block, "Unit") === "alpha"
+    )).toBe(false);
+    const nfrDesign = recordedArtifact(proj, "nfr-design");
+    expect(gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", `${nfrDesign}#R-01`]).kind)
+      .toBe("done");
+    expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Fix requested$/)]);
+  });
+
+  // When the agent, handed the refusal, runs next instead of reporting again,
+  // the Unit's gate comes back to be shown.
+  test("after a refused approval at the Unit's gate, a next in its place shows the gate again, and the corrected report still records it", () => {
+    const proj = seedProject("unit-end");
+    walkToGate(proj, { "nfr-design": [NFR_DESIGN_FINDINGS[0]] });
+    expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
+    gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", "R-09"]);
+    expect(runNext(proj)).toMatchObject({ kind: "run-stage", stage: "code-generation", unit: "alpha", gate: true, gate_only: true });
+    const nfrDesign = recordedArtifact(proj, "nfr-design");
+    expect(gateReport(proj, "approved", ["--user-input", "Approve", "--fix-finding", `${nfrDesign}#R-01`]).kind)
+      .toBe("done");
+    expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Fix requested$/)]);
   });
 
   test("a Request Changes that rejects an earlier stage's finding records it rejected", () => {
@@ -476,7 +522,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Design, Code Generation");
     expect(shown).toMatch(/^\| R-01 \| Critical \| [^|]+ \| Changed after review \|$/m);
-    expect(shown).not.toContain("Approve accepts the open review finding");
+    expect(shown).not.toContain("The review left");
     expect(shown).toContain("- **Approve** - continue with the work as changed after review.");
     expect(gateReport(proj, "approved", ["--user-input", "Approve"]).kind).toBe("done");
     expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-design\/[^#]+#R-01 Changed after review$/)]);
@@ -486,21 +532,14 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     const proj = seedProject("unit-end");
     walkToGate(proj, {});
     expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
-    const plan = `${relative(proj, stageDir(proj, "code-generation")).replaceAll("\\", "/")}/code-generation-plan.md`;
     expect(brief(proj, "code-generation")).toBe(
       [
         "**Stage:** Code Generation",
         "**Review outcome:** No blocking concerns were found.",
         "",
-        `**Review artifact:** \`${plan}\``,
-        "",
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
         "| - | - | - | No findings |",
-        "",
-        "**Decision options:**",
-        "- **Approve** - continue; no findings are open.",
-        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
         "",
       ].join("\n"),
     );
@@ -508,7 +547,10 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(recorded(proj)).toEqual([]);
   });
 
-  test("an earlier stage whose review did not finish is named at the gate and in the line after Approve", () => {
+  // The row that says the review did not finish is no point an approval
+  // records, so the brief asks nothing about it: the gate's own question lists
+  // the choices.
+  test("an earlier stage whose review did not finish is named at the gate and in the line after Approve, and Approve names no point by it", () => {
     const proj = seedProject("unit-end");
     walkToGate(proj, { "nfr-design": "stopped" });
     expect(gateReport(proj, "awaiting-approval").kind).toBe("print");
@@ -517,9 +559,10 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(shown).toContain("**Review outcome:** Concerns remain for your decision.");
     expect(shown).toMatch(/construction\/alpha\/nfr-design\/[^`]+`\n\n\| ID \| Severity \| Where \| Status \|\n\|---\|---\|---\|---\|\n\| R-01 \| Major \|/);
     expect(shown).toContain("> R-01 Finding: The review did not finish, so there is no review result to rely on.");
-    expect(shown).toContain("- **Approve** - continue with the open findings accepted.");
+    expect(shown).not.toContain("**Decision options:**");
+    expect(shown).not.toContain("which ones I should fix");
     expect(shown).not.toContain("No blocking concerns were found.");
-    expect(shown).not.toContain("Approve accepts the open review finding");
+    expect(shown).not.toContain("The review left");
     const approved = gateReport(proj, "approved", ["--user-input", "Approve"]);
     expect(approved.kind).toBe("done");
     expect(JSON.stringify(approved)).toContain("Approved. The NFR Design review for alpha did not finish.");
@@ -528,21 +571,21 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(auditBlockField(row.block, "Review")).toBe("not finished");
   });
 
-  test("beside an unfinished review the accepts line names its stage and Approve records only the real finding", () => {
+  test("beside an unfinished review the gate's line names its stage and Approve records only the real finding", () => {
     const proj = seedProject("unit-end");
     walkToGate(proj, {
       "nfr-requirements": [{ id: "R-01", severity: "Minor", finding: "Name the latency budget's owner", action: "Add an owner" }],
       "nfr-design": "stopped",
     });
-    expect(acceptsLinesAtGate(proj)).toEqual([
-      "Approve accepts the open review finding NFR Requirements R-01 (Name the latency budget's owner) as risk; you " +
-        "can also approve and ask for it to be fixed, or reject it as not applying, saying why.",
+    expect(openPointsLinesAtGate(proj)).toEqual([
+      "The review left one point open: NFR Requirements R-01 (Name the latency budget's owner). " +
+        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Requirements, NFR Design, Code Generation");
-    expect(shown).not.toContain("Approve accepts");
+    expect(shown).not.toContain("The review left");
     expect(gateReport(proj, "approved", ["--user-input", "Approve"]).kind).toBe("done");
-    expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-requirements\/[^#]+#R-01 Accepted risk$/)]);
+    expect(recorded(proj)).toEqual([expect.stringMatching(/\/nfr-requirements\/[^#]+#R-01 Left open$/)]);
   });
 
   test("two reviews that did not finish are both named, and the reviewer's reason stays with its own stage", () => {
@@ -583,8 +626,8 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
       .toBe("print");
     const shown = brief(proj, "functional-design");
     expect(shown).toStartWith("**Stage:** Functional Design\n**Review outcome:** Concerns remain for your decision.\n");
-    expect(shown).toContain("- **Approve** - continue with the open findings accepted.");
-    expect(shown).not.toContain("Approve accepts the open review finding");
+    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).not.toContain("The review left");
   });
 });
 
@@ -694,7 +737,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     expect(shown).toContain("construction/alpha/nfr-design/");
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
-    expect(shown).toContain("- **Approve** - continue with the open findings accepted.");
+    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
     // An earlier stage's own brief, while the checkpoint is open, reads as before.
@@ -707,7 +750,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     expect(record).toHaveLength(2);
     for (const entry of record) {
       expect(entry).toContain("/construction/alpha/nfr-design/");
-      expect(entry).toEndWith(" Accepted risk");
+      expect(entry).toEndWith(" Left open");
     }
   });
 
@@ -753,7 +796,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
   const ownReviewOnly = (shown: string) => {
     expect(shown).toStartWith("**Stage:** Code Generation\n**Review outcome:** Ready, with 1 minor point to weigh.\n");
     expect(shown).not.toContain("nfr-design");
-    expect(shown).toContain("- **Approve** - continue with the open findings accepted.");
+    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
   };
   const walkedAs = (proj: string, fields: Record<string, string>) => {
     let state = readFileSync(seededStateFile(proj), "utf-8");
@@ -799,21 +842,14 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
   test("with no open findings the checkpoint's brief reads as before and records none", () => {
     const proj = seedSoloProject();
     const shown = soloCheckpointBrief(proj, {});
-    const plan = `${relative(proj, stageDir(proj, "code-generation")).replaceAll("\\", "/")}/code-generation-plan.md`;
     expect(shown).toBe(
       [
         "**Stage:** Code Generation",
         "**Review outcome:** No blocking concerns were found.",
         "",
-        `**Review artifact:** \`${plan}\``,
-        "",
         "| ID | Severity | Where | Status |",
         "|---|---|---|---|",
         "| - | - | - | No findings |",
-        "",
-        "**Decision options:**",
-        "- **Approve** - continue; no findings are open.",
-        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
         "",
       ].join("\n"),
     );

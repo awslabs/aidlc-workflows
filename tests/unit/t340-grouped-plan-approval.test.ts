@@ -687,7 +687,7 @@ describe("t340 initial worktree approval preflight", () => {
     const pd = fixture({ dirty: true, legacy });
     const before = git(pd, ["worktree", "list", "--porcelain"]);
     const head = git(pd, ["rev-parse", "HEAD"]);
-    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("Commit the already-approved parent source before prepare");
+    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("some changes in your project aren't committed, and each Unit starts from your last commit");
     expect(git(pd, ["worktree", "list", "--porcelain"])).toBe(before);
     expect(git(pd, ["rev-parse", "HEAD"])).toBe(head);
     expect(readFileSync(join(pd, "src", "alpha.ts"), "utf-8")).toContain("= 2");
@@ -712,7 +712,7 @@ describe("t340 initial worktree approval preflight", () => {
     const before = git(pd, ["worktree", "list", "--porcelain"]);
     const head = git(pd, ["rev-parse", "HEAD"]);
     expect(git(pd, ["status", "--porcelain", "--", "config"])).toBe("M config/shared.json");
-    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("Commit the already-approved parent source before prepare");
+    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("some changes in your project aren't committed, and each Unit starts from your last commit");
     expect(git(pd, ["worktree", "list", "--porcelain"])).toBe(before);
     expect(git(pd, ["rev-parse", "HEAD"])).toBe(head);
   });

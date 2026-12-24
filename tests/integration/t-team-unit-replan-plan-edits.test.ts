@@ -454,7 +454,10 @@ describe("t-team-unit-replan-plan-edits: shapes of a plan change", () => {
       const guard = { AIDLC_SKIP_ARTIFACT_GUARD: "0" };
       const reopened = runMergeTool(ORCH, ["next", "--stage", "units-generation"], seed, false, guard);
       expect(reopened.status, reopened.out).toBe(0);
-      expect(JSON.parse(reopened.stdout)).toMatchObject({ kind: "load-steering", stage: "units-generation" });
+      // Units Generation's step, its rules first when they do not fit beside it.
+      const step = JSON.parse(reopened.stdout) as { kind: string; stage?: string };
+      expect(["load-steering", "run-stage"]).toContain(step.kind);
+      expect(step.stage).toBe("units-generation");
       writeUnitPlan(seed, [...BASE, U("gamma", "alpha")]);
       reviewReady(seed, "units-generation");
       const awaiting = runMergeTool(ORCH, ["report", "--stage", "units-generation", "--result", "awaiting-approval"], seed, false, guard);

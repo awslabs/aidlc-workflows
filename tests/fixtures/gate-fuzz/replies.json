@@ -9242,13 +9242,13 @@
     "inputs": [
       "2"
     ],
-    "meaning": "the person means: pick option 2 (Something else)",
+    "meaning": "the person means: pick option 2 (Stop here for now)",
     "expected": {
       "end": {
-        "decision": "answer:Something else",
+        "decision": "none",
         "asks": 0,
         "says": [
-          "what they asked for instead is done"
+          "the work stops here for now and the Unit stays paused"
         ]
       }
     },
@@ -9261,15 +9261,15 @@
     "replyClass": "own-words",
     "language": "en",
     "inputs": [
-      "2. Something else"
+      "2. Stop here for now"
     ],
-    "meaning": "the person means: Something else (the numbered line as shown)",
+    "meaning": "the person means: Stop here for now (the numbered line as shown)",
     "expected": {
       "end": {
-        "decision": "answer:Something else",
+        "decision": "none",
         "asks": 0,
         "says": [
-          "what they asked for instead is done"
+          "the work stops here for now and the Unit stays paused"
         ]
       }
     },
@@ -9284,13 +9284,13 @@
     "inputs": [
       "the second one"
     ],
-    "meaning": "the person means: option 2 (Something else), said in words; the agent reads the order the options were shown in",
+    "meaning": "the person means: option 2 (Stop here for now), said in words; the agent reads the order the options were shown in",
     "expected": {
       "end": {
-        "decision": "answer:Something else",
+        "decision": "none",
         "asks": 0,
         "says": [
-          "what they asked for instead is done"
+          "the work stops here for now and the Unit stays paused"
         ]
       }
     },
@@ -9433,7 +9433,7 @@
     "inputs": [
       "yes"
     ],
-    "meaning": "the person means: resume it (yes to the one thing offered)",
+    "meaning": "the person means: resume it (yes to picking it up again)",
     "expected": {
       "end": {
         "decision": "answer:Resume",
@@ -9465,6 +9465,28 @@
       }
     },
     "source": "answers up-14"
+  },
+  {
+    "id": "ans-up-15",
+    "wait": "unit-paused",
+    "shownBy": "engine",
+    "replyClass": "number",
+    "language": "en",
+    "inputs": [
+      "3"
+    ],
+    "meaning": "ambiguous: they picked option 3 (Other) and said nothing; the agent asks once what they would like instead",
+    "ambiguous": true,
+    "expected": {
+      "end": {
+        "decision": "none",
+        "asks": 1,
+        "says": [
+          "what they would like instead, asked once"
+        ]
+      }
+    },
+    "source": "answers up-15"
   },
   {
     "id": "ans-gr-01",

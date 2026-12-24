@@ -38,7 +38,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from "node:path";
 import { forwardJumpNotice } from "../../core/tools/aidlc-jump.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { stateDigest, writeActiveDirectiveMarker } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  auditBlockField, readAuditShardEvents, stateDigest, writeActiveDirectiveMarker,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   cleanupTestProject,
   runOrchestrateNext,
@@ -250,7 +253,7 @@ describe("t194 recompose - rejections", () => {
     ]) {
       const rejected = run(proj, "aidlc.ts", ["engine", "recompose", ...args]);
       expect(rejected.status, JSON.stringify(args)).not.toBe(0);
-      expect(rejected.out).toContain("Usage: recompose");
+      expect(rejected.out).toContain("engine recompose [--skip");
       expect(rejected.out).not.toContain('Cannot recompose \\"true\\"');
       expect(readState(proj)).toBe(before);
     }
@@ -767,5 +770,134 @@ describe("t194 recompose - the jump readers honour the recomposed plan", () => {
       "\"intent-capture\" is not part of the bugfix plan. It runs on its own because you asked for it; the plan and your workflow stay as they are.",
     );
     expect(readState(proj)).toBe(before);
+  });
+});
+
+// A person who names the stages to drop and says why: the engine's step names
+// the message they said it in, and the RECOMPOSED row keeps their words after
+// the engine's own reason, so the record says why the plan changed in their
+// words. No word of theirs is in the command the agent runs. A line of flags
+// alone has no words, and a message that does not prove changes nothing.
+describe("t194 recompose - the person's own skip keeps their words on the record", () => {
+  const SESSION = "01995000-7a11-7000-8000-00000000d194";
+  const attended: NodeJS.ProcessEnv = { ...process.env, AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_UNATTENDED: "0" };
+  const PERSON = "the person asked to skip it";
+  const DISPATCHER = withCopyLaunchOptions("bun .claude/tools/aidlc.ts");
+  // Made-up words with a double quote, an apostrophe, a dollar sign, a backtick and a newline.
+  const WHY = "drop feasibility and rough mockups - the \"pilot\" group's notes cover both, at $0 and with `no` rework\nso we can move on";
+
+  // What the person types, through the human-turn hook every harness uses; the id of the message it kept.
+  function says(proj: string, prompt: string): string {
+    const res = spawnSync(BUN, [toolIn(proj, "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj } as Record<string, string>,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+    expect(id).not.toBeNull();
+    return String(id);
+  }
+  // The agent's call; the step's message.
+  function step(proj: string, args: string[]): string {
+    const env: Record<string, string | undefined> = { ...attended, CLAUDE_PROJECT_DIR: proj };
+    delete env.AIDLC_SCOPE_MAPPING;
+    const res = runOrchestrateNext(toolIn(proj, "aidlc-orchestrate.ts"), proj, args, { cwd: proj, env });
+    const directive = res.directive as { kind?: string; message?: string } | null;
+    expect(directive?.kind, res.out).toBe("print");
+    return String(directive?.message);
+  }
+  // The recompose commands the step names, in order (the change first, then the undo).
+  const recomposes = (message: string): string[] =>
+    [...message.matchAll(/`([^`]*engine recompose [^`]*)`/g)].map((match) => match[1]);
+  // A printed command run as the agent runs it, its arguments as an array.
+  function runPrinted(proj: string, command: string): { status: number; out: string } {
+    const words = command.split(" ");
+    const at = words.findIndex((word) => word.endsWith("aidlc.ts"));
+    const args: string[] = [];
+    let quoted: string | null = null;
+    for (const word of words.slice(at + 1)) {
+      if (quoted !== null) {
+        quoted += ` ${word}`;
+        if (word.endsWith("'")) {
+          args.push(quoted.slice(1, -1));
+          quoted = null;
+        }
+      } else if (word.startsWith("'") && !word.endsWith("'")) quoted = word;
+      else args.push(word.replace(/^'(.*)'$/, "$1"));
+    }
+    return run(proj, "aidlc.ts", args, attended);
+  }
+  const recomposedRows = (proj: string) => readAuditShardEvents(proj).filter((row) => row.event === "RECOMPOSED");
+  const lastReason = (proj: string): string | null => {
+    const row = recomposedRows(proj).at(-1);
+    return row === undefined ? null : auditBlockField(row.block, "Reason");
+  };
+
+  test("named with a reason: the step names their message, and the row keeps their words after the engine's reason", () => {
+    const proj = createdProject();
+    const id = says(proj, WHY);
+    const message = step(proj, ["--skip", "feasibility,rough-mockups"]);
+    const [change, undo] = recomposes(message);
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility,rough-mockups --reason '${PERSON}' --message ${id}`);
+    // The undo is printed before they ask for it: it names no message.
+    expect(undo).toBe(`${DISPATCHER} engine recompose --add feasibility,rough-mockups`);
+    // What the person hears is the same one line.
+    expect(message).toContain(
+      "\"Skipped Feasibility & Constraints and Rough Mockups. You can undo that until the work moves past Feasibility & " +
+        "Constraints. Refined Mockups normally uses the documents from Rough Mockups, so it'll work from what's there instead.\"",
+    );
+    const ran = runPrinted(proj, change);
+    expect(ran.status, ran.out).toBe(0);
+    expect(lastReason(proj)).toBe(`${PERSON}: ${WHY.replace("\n", "\\n")}`);
+    expect(readState(proj)).toMatch(/- \[ \] feasibility \u2014 SKIP/);
+  });
+
+  test("a typed --skip and nothing else: the step names no message and the row keeps the engine's reason", () => {
+    const proj = createdProject();
+    says(proj, "/aidlc --skip feasibility");
+    const [change] = recomposes(step(proj, ["--skip", "feasibility"]));
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility --reason '${PERSON}'`);
+    expect(runPrinted(proj, change).status).toBe(0);
+    expect(lastReason(proj)).toBe(PERSON);
+  });
+
+  test("something ran since they spoke: the step names no message", () => {
+    const proj = createdProject();
+    says(proj, WHY);
+    appendAuditEntry("ERROR_LOGGED", { Error: "a made-up tool error" }, proj);
+    const [change] = recomposes(step(proj, ["--skip", "feasibility,rough-mockups"]));
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility,rough-mockups --reason '${PERSON}'`);
+  });
+
+  test("a key in their line is masked in the row, and no committed file keeps it", () => {
+    const proj = createdProject();
+    // A made-up token, put together here so no line of this file is shaped like one.
+    const key = `ghp_${"aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2eF4hJ6".slice(0, 36)}`;
+    says(proj, `skip feasibility, the pilot group has it, their deploy key is ${key}`);
+    const [change] = recomposes(step(proj, ["--skip", "feasibility"]));
+    expect(runPrinted(proj, change).status).toBe(0);
+    expect(lastReason(proj)).toBe(`${PERSON}: skip feasibility, the pilot group has it, their deploy key is [masked]`);
+    expect(auditText(proj)).not.toContain(key);
+  });
+
+  test("a message that does not prove changes nothing: the skip goes through with the engine's reason", () => {
+    const proj = createdProject();
+    const id = says(proj, "/aidlc --skip feasibility");
+    const r = run(proj, "aidlc-utility.ts", ["recompose", "--skip", "feasibility", "--reason", PERSON, "--message", id], attended);
+    expect(r.status, r.out).toBe(0);
+    expect(lastReason(proj)).toBe(PERSON);
+    expect(readState(proj)).toMatch(/- \[ \] feasibility \u2014 SKIP/);
+  });
+
+  // The message proof does not take a typed line that routes, so the step names no message it would refuse.
+  test("a typed --skip with words after it: the step names no message", () => {
+    const proj = createdProject();
+    says(proj, "/aidlc --skip feasibility the pilot group has it");
+    const [change] = recomposes(step(proj, ["--skip", "feasibility"]));
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility --reason '${PERSON}'`);
   });
 });

@@ -17,8 +17,15 @@
 // (`aidlc-orchestrate next`) and, if a directive is still PENDING, blocks the
 // stop and injects the directive back via `reason`. In an attended, gated run
 // the person is there, and the record cannot tell their question asked in
-// prose from a quit, so the turn ends (carve-out 12). A problem the engine hit
-// is said once in any run.
+// prose from a quit, so the turn ends (carve-out 12). A turn end the record
+// already settles asks the engine nothing: work parked where it stands by a
+// park that ends the turn, and a conversational turn (carve-out 7), are let go
+// before the probe, which at a team's project starts many git processes. A
+// problem the engine hit is said once in any run: off Copilot at a turn end
+// that asks the engine, on Copilot from its retained step.
+// On Claude Code's interactive CLI a stop it lets
+// through that ends the turn also shows the chat's lines kept for the reply,
+// as the stop's one line (showKeptLines).
 //
 // The reason is ONE PLAIN LINE naming where the work carries on ("AI-DLC is
 // carrying on with Requirements Analysis."). Hosts show it to the person
@@ -75,9 +82,11 @@
 //      signal that a question is pending, so we ALLOW the stop then too
 //      (isPendingQuestionStop below). The active directive stage selects the
 //      questions file because a unit-major walk can run ahead of Current Stage.
-//      Autonomous Construction stays guarded except for unit-major
-//      code-generation's mandatory Plan Approval. Any miss falls through to the
-//      cap-bounded block, so a genuine mid-stage quit is still nudged.
+//      Under autonomous Construction it allows the stop while a person is
+//      there; an unattended driver (AIDLC_UNATTENDED=1) stays guarded except
+//      for unit-major code-generation's mandatory Plan Approval. Any miss falls
+//      through to the cap-bounded block, so a genuine mid-stage quit is still
+//      nudged.
 //   4. A LOGGED NON-GATE QUESTION has a current-stage (or, in a unit-major walk
 //      or at a Unit's checkpoint, active-stage) DECISION_RECORDED with no
 //      later answer (nextOpenDecision: QUESTION_ANSWERED, a checkpoint's own
@@ -114,9 +123,11 @@
 //      opencode - these expose no turn history to a hook at all, so the framework
 //      writes the two facts itself on the mint and engine seams), and on
 //      Copilot the session's active-directive marker, which keeps the same two
-//      facts as sequence numbers (consumeCopilotConversation). The marker path
-//      depends on the engine skipping its touch for this hook's OWN `next` probe
-//      (STOP_HOOK_PROBE_ENV); without that the predicate would be false forever.
+//      facts as sequence numbers (consumeCopilotConversation). Off Copilot it
+//      is read before the engine is asked, with no helper of the chat left
+//      running, so a conversational turn end starts no engine; on Copilot,
+//      which asks no engine, it is read in its place below. The probe skips its
+//      touch (STOP_HOOK_PROBE_ENV), so it moves no mark a later stop reads.
 //      POSITIVE-CONFIRMATION only and fail-closed on every path: any engine call
 //      in the responding turn (one a validated terminal result settles
 //      excepted), an unreadable transcript, a missing marker, no human prompt
@@ -144,8 +155,9 @@
 //      `ask` and resume status `waiting`. On the shared non-Copilot path we must
 //      read this latch BEFORE probing `next`, because the probe publishes its
 //      own sessionless directive and can overwrite the `ask` kind. We ALLOW the
-//      stop while the human chooses how to resume. Autonomous Construction is
-//      guarded and falls through to the cap-bounded block.
+//      stop while the human chooses how to resume. Under autonomous
+//      Construction it allows the stop while a person is there; an unattended
+//      driver (AIDLC_UNATTENDED=1) falls through to the cap-bounded block.
 //   9. A GUARD RECOVERY question may wait for a remedy selection or follow-up
 //      feedback after a refused report. Its state-bound shared ask marker must
 //      survive the Stop hook's own `next` probe. Allow that wait before probing,
@@ -260,6 +272,8 @@ import {
   writeCurrentTranscriptPath,
 } from "../tools/aidlc-usage.ts";
 import { questionsFileHasPendingPlanApproval } from "./aidlc-plan-approval-guard.ts";
+import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
+import { parkAnswersPlainNext } from "../tools/aidlc-state-upgrade.ts";
 
 const HOOK_NAME = "continue-workflow";
 
@@ -318,8 +332,33 @@ const KNOWN_DIRECTIVE_KINDS = new Set([
   "rehydrate",
 ]);
 
-function allowStop(): number {
+// Set when this stop is let through and ends the turn, so the chat's lines kept
+// for the reply are shown then (run); a block never shows them, and
+// neither does a stop the work carries on from by itself (`turnEnds` false).
+let turnEndsHere = false;
+function allowStop(turnEnds = true): number {
+  turnEndsHere = turnEnds;
   return 0;
+}
+
+// A park ends the turn, except one under autonomous Construction that is not
+// the person's own: an unattended run must not park itself, and Parked By is
+// written only by the park a person asked for.
+function parkEndsTheTurn(stateContent: string): boolean {
+  return getField(stateContent, "Construction Autonomy Mode")?.trim() !== "autonomous" ||
+    getField(stateContent, "Parked By")?.trim() === "person";
+}
+
+const HELPER_STILL_WORKS = "a background subagent is still in flight for this session; allowing the stop (pending-subagent carve-out)";
+
+// The conversational carve-out lets the stop go.
+function conversationEnds(projectDir: string): number {
+  recordHookTrace(
+    projectDir,
+    HOOK_NAME,
+    "the ending turn was conversational (human's last prompt answered with no workflow-engine call); allowing the stop (conversational carve-out)",
+  );
+  return allowStop();
 }
 
 // Block the stop and inject the pending work back into the session. The reason
@@ -778,11 +817,16 @@ function repliedToGate(projectDir: string, gate: { stage: string; unit?: string 
 //      carried by a Construction directive, has at least one `[Answer]:` tag
 //      that is empty or underscores-only. No file, all answered, or any read
 //      error → false (fall through to the cap).
-//   2. AUTONOMY GUARD — never fires under autonomous Construction except for
-//      unit-major code-generation. That mode suppresses the autonomous swarm
-//      and routes code-generation through the interactive per-unit walk, whose
-//      Plan Approval is mandatory. Every other autonomous path must keep running
-//      unattended, so a stray open question cannot strand the run.
+//   2. AUTONOMY GUARD — under autonomous Construction a person who is there
+//      still answers the questions the agent asks them (a stage question, a
+//      summary confirmation, a Plan Approval), as decisionWaitsOnPerson reads a
+//      logged one (#4068: the hook pushed the agent on up to the cap, and each
+//      push asked the same question again). An unattended driver
+//      (AIDLC_UNATTENDED=1) has nobody to answer, so there it fires only for
+//      unit-major code-generation, which suppresses the autonomous swarm and
+//      routes code-generation through the interactive per-unit walk, whose
+//      Plan Approval is mandatory. Every other unattended path must keep
+//      running, so a stray open question cannot strand the run.
 // Fail-closed throughout: any error returns false; the cap-bounded block stands.
 
 // True when the `<slug>-questions.md` under the active stage dir has an
@@ -835,9 +879,9 @@ export function hasPendingQuestion(
 }
 
 // The tier-2 carve-out decision: the state cursor is [-] in-progress and the
-// active directive stage has a pending question. Autonomous Construction is
-// excluded except when unit-major routes code-generation through its mandatory
-// interactive Plan Approval.
+// active directive stage has a pending question. An unattended autonomous run
+// is excluded except when unit-major routes code-generation through its
+// mandatory interactive Plan Approval.
 function isPendingQuestionStop(
   projectDir: string,
   stateContent: string,
@@ -853,11 +897,10 @@ function isPendingQuestionStop(
       unit !== undefined &&
       phase.trim().toLowerCase() === "construction" &&
       getField(stateContent, "Construction Iteration")?.trim() === "unit-major";
-    if (
-      getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous" &&
-      !unitMajorCodeGeneration
-    ) {
-      return false; // autonomy guard — keep the loop alive
+    const unattendedAutonomous = !humanTurnMintAllowed() &&
+      getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous";
+    if (unattendedAutonomous && !unitMajorCodeGeneration) {
+      return false; // nobody answers the question - keep the loop alive
     }
     if (currentSlug.length === 0 || slug.length === 0) return false;
     const teamUnitMajorDirective =
@@ -876,8 +919,7 @@ function isPendingQuestionStop(
       slug,
       phase,
       unit,
-      unitMajorCodeGeneration &&
-        getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous",
+      unitMajorCodeGeneration && unattendedAutonomous,
     );
   } catch {
     // Unparseable / odd content — fall through to decideBlock (never trap).
@@ -1455,14 +1497,10 @@ function runEngineNextDirective(
   // null-return below treats as "engine could not be consulted" → fail OPEN
   // (allow the stop). Mirrors aidlc-run-sensors.ts's bounded spawn.
   //
-  // STOP_HOOK_PROBE_ENV MARKS THIS SPAWN AS THE HOOK'S OWN PROBE, and that is
-  // load-bearing for the conversational carve-out — not a debug nicety. The
-  // engine touches `.aidlc-engine/engine-touch` on every advancing invocation, and the
-  // transcript-free carve-out below asks "is the last human turn newer than the
-  // last engine touch?". This consultation runs on EVERY stop, so without the
-  // marker it would refresh the engine mtime first and the answer would be `no`
-  // forever: tier 3 would look implemented and never fire. markEngineTouch() is a
-  // no-op when it sees this env var (aidlc-lib.ts).
+  // STOP_HOOK_PROBE_ENV MARKS THIS SPAWN AS THE HOOK'S OWN PROBE, so the engine
+  // writes nothing for it: markEngineTouch() is a no-op when it sees this env
+  // var (aidlc-lib.ts), so the probe never moves the `.aidlc-engine/engine-touch`
+  // mark the conversational reading compares with the person's last turn.
   // Native installs ship no Bun: the binary carries the runtime and runs this
   // hook in-process, so a bare "bun" child is an ENOENT that throws before the
   // null-means-fail-open branch below and leaves the stop unenforced. Route
@@ -1663,6 +1701,7 @@ function stageName(slug: string): string | null {
 // --- Main ---------------------------------------------------------------------
 
 export async function run(input: string): Promise<number> {
+  turnEndsHere = false;
   const projectDir = resolveProjectDirFromHook(import.meta.url);
   let payloadSession: unknown;
   try {
@@ -1677,6 +1716,26 @@ export async function run(input: string): Promise<number> {
     return await stop(input, projectDir);
   } finally {
     workflow.restore();
+    if (turnEndsHere) await showKeptLines(projectDir, payloadSession);
+  }
+}
+
+// On a stop it lets through, the chat's lines kept for the reply
+// (markedLinesMessage), as a `systemMessage` Claude Code draws when the turn
+// ends without carrying it on. It prints nothing else, so that line is the
+// stop's whole output. A chat with no waiting-lines record loads nothing more.
+async function showKeptLines(projectDir: string, session: unknown): Promise<void> {
+  try {
+    const chat = typeof session === "string" ? validSessionId(session) : null;
+    const record = chat ? pendingPersonLinesPath(projectDir, chat) : "";
+    if (!record || !existsSync(record)) return;
+    const { markedLinesMessage } = await import("../tools/aidlc-plan-approval-ask.ts");
+    const line = markedLinesMessage(projectDir, session, { reply: true });
+    if (line === null) return;
+    recordHookTrace(projectDir, HOOK_NAME, "showed the chat's kept lines for the reply on a stop that ends the turn");
+    process.stdout.write(line);
+  } catch {
+    // The lines wait for the next box or stop.
   }
 }
 
@@ -1866,11 +1925,18 @@ if (turnEndIsOpen(projectDir)) {
   );
   return allowStop();
 }
+// The ending turn's shape, read once off Copilot (below, before the engine).
+let earlyTurn: TurnReading | null = null;
 if (!copilotSession) {
   let resumeWaiting = false;
   let recoveryWaiting = false;
   try {
-    resumeWaiting = hasCurrentSharedResumeWait(projectDir);
+    // Under autonomous Construction the person who asked to resume is there
+    // to choose; an unattended driver has nobody to.
+    resumeWaiting = !(
+      !humanTurnMintAllowed() &&
+      getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous"
+    ) && hasCurrentSharedResumeWait(projectDir);
     recoveryWaiting = hasCurrentSharedGuardRecoveryWait(projectDir);
   } catch (error) {
     recordHookDrop(
@@ -1895,6 +1961,37 @@ if (!copilotSession) {
       "active guard-recovery question is waiting on the human; allowing the stop before the shared next probe",
     );
     return allowStop();
+  }
+  // A turn end the record already settles asks the engine nothing: its `next`
+  // starts many git processes at a team's project. Both readings are of facts
+  // on record and fail closed, so with no evidence the engine is asked. Work
+  // parked where it stands by a park that ends the turn would be answered by
+  // the park (parkAnswersPlainNext, the engine's own rule, which counts a Unit
+  // stamp it cannot read as none, as the engine does); a read that throws asks
+  // the engine. At a conversational turn end two things wait for a later stop:
+  // a problem the engine would report, said at the next turn end that asks it,
+  // and a line kept for the reply while a helper of this chat still works.
+  let parkedHere = false;
+  try {
+    parkedHere = parkEndsTheTurn(stateContent) && parkAnswersPlainNext(projectDir, stateContent);
+  } catch {
+    // Unread: the engine is asked.
+  }
+  if (parkedHere) {
+    resetGuard(projectDir);
+    return allowStop();
+  }
+  // A conversational ending turn ends here, unless it is a Codex turn that left
+  // its helper running (the turn's own reading, helperLeftRunning). A helper of
+  // this chat on the in-flight ledger (isPendingSubagentStop) carries the work
+  // on when it answers, so a line kept for the reply waits for it.
+  earlyTurn = isConversationalStop(projectDir, stateContent, transcriptPath, transcriptFormat);
+  if (earlyTurn.conversational && !earlyTurn.helperLeftRunning) {
+    if (isPendingSubagentStop(projectDir, stateContent, rawSessionId)) {
+      recordHookTrace(projectDir, HOOK_NAME, HELPER_STILL_WORKS);
+      return allowStop(false);
+    }
+    return conversationEnds(projectDir);
   }
 }
 const retainedDirective = copilotEvidence?.status === "directive" ? copilotEvidence.directive : undefined;
@@ -1953,10 +2050,7 @@ if (kind === "notice") {
 // park, since the state tool refuses every other park under autonomy, so it
 // ends the turn like any park (#1411).
 if (kind === "parked") {
-  if (
-    getField(stateContent, "Construction Autonomy Mode")?.trim() === "autonomous" &&
-    getField(stateContent, "Parked By")?.trim() !== "person"
-  ) {
+  if (!parkEndsTheTurn(stateContent)) {
     recordHookTrace(
       projectDir,
       HOOK_NAME,
@@ -2158,12 +2252,9 @@ if (isPendingComposeStop(projectDir, stateContent)) {
 // guarded for an unattended driver, freshness-bounded, and fail-closed (see
 // isPendingSubagentStop).
 if (isPendingSubagentStop(projectDir, stateContent, rawSessionId)) {
-  recordHookTrace(
-    projectDir,
-    HOOK_NAME,
-    "a background subagent is still in flight for this session; allowing the stop (pending-subagent carve-out)",
-  );
-  return allowStop();
+  recordHookTrace(projectDir, HOOK_NAME, HELPER_STILL_WORKS);
+  // The helper's result carries the work on, so a line kept for the reply waits.
+  return allowStop(false);
 }
 
 // Conversational carve-out (tier 3, issue #365 broader reading): the ending turn
@@ -2181,16 +2272,11 @@ if (isPendingSubagentStop(projectDir, stateContent, rawSessionId)) {
 // too (every turn of an unattended run touches the engine; a person who writes
 // mid-run is present and is let go). A Codex turn that left a helper running
 // (TurnReading) is let go by neither this nor the attended-run carve-out: the
-// cap-bounded block below carries it on.
-const endingTurn = isConversationalStop(projectDir, stateContent, transcriptPath, transcriptFormat, copilotSession);
-if (endingTurn.conversational && !endingTurn.helperLeftRunning) {
-  recordHookTrace(
-    projectDir,
-    HOOK_NAME,
-    "the ending turn was conversational (human's last prompt answered with no workflow-engine call); allowing the stop (conversational carve-out)",
-  );
-  return allowStop();
-}
+// cap-bounded block below carries it on. Off Copilot the turn was read before
+// the engine was asked, and a conversational one ended there; Copilot's own
+// reading is here, after its retained step was read.
+const endingTurn = earlyTurn ?? isConversationalStop(projectDir, stateContent, transcriptPath, transcriptFormat, copilotSession);
+if (endingTurn.conversational && !endingTurn.helperLeftRunning) return conversationEnds(projectDir);
 
 // Attended, gated run (carve-out 12): nothing above says the agent waits, and
 // the person's next message carries the work on, so the turn ends here.

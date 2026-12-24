@@ -24,8 +24,8 @@ Guard Policy defaults to strict: changed inputs reopen approval and no fences ar
 ## Why every stage
 
 Enterprise work carries compliance, security-review, and sign-off
-obligations that the skipped-stage scopes (`mvp`, `poc`, `bugfix`) are
-willing to trade away for speed. Here the cost of an undocumented decision
+obligations that scopes such as `mvp`, `poc` and `bugfix`, which skip
+stages, are willing to trade away for speed. Here the cost of an undocumented decision
 is higher than the cost of running the stage, so the scope keeps the whole
 spine: market-research and team-formation up front, the full design pass,
 and the operation stages (observability, incident-response,
@@ -33,7 +33,10 @@ performance-validation) on the back end.
 
 ## Membership
 
-`enterprise` is the only scope that marks every one of the 33 stages
-EXECUTE. It is the reference column for the EXECUTE/SKIP grid — every other
+`enterprise` marks all 33 core stages EXECUTE, as `feature` does; the two
+differ in their defaults for depth (Comprehensive here, Standard there),
+Guard Policy (strict here, off there) and collaborators (on here, off
+there), not in which of those stages run. It is the
+reference column for the EXECUTE/SKIP grid — every other
 scope is a subset of this one. There are no keyword triggers; the scope is
 chosen deliberately, not inferred from a description.

@@ -273,7 +273,7 @@ Verifies the orchestrator's structural correctness without invoking the LLM. If 
 - Scope-stage mapping, graph consistency, stage I/O contract chains, protocol compliance (integration)
 - Stage output-to-step validation: all declared outputs referenced in instruction steps (integration, deterministic via the `aidlc-validate.ts` CLI tool)
 - Scope runs: every shipped scope driven from the person's first request to done (integration, `tests/integration/t-scope-run-*`; see below)
-- Scope-host runs: one classic journey on every harness tree (Claude, Codex, Copilot CLI, Kiro CLI, Kiro IDE, Cursor, opencode), through each tree's own hooks (integration, `tests/integration/t-scope-host-*`; see below)
+- Scope-host runs: one classic journey on every harness tree (Claude, Codex, Copilot CLI, Kiro CLI, Kiro IDE, Cursor, opencode), through each tree's own hooks, and the teams journey with a team on every tree (integration, `tests/integration/t-scope-host-*`; see below)
 - Guard matrix: what the person meets when files change under approved work, per Guard Policy, review cap and plan approval (integration, `tests/integration/t-guard-matrix-*`; see below)
 
 **Run:** `bun tests/run-tests.ts --no-llm`. The default profile includes the
@@ -360,10 +360,38 @@ check, plus two audit shards, two chats, each Unit's checkpoint asked once,
 no detour the person should not meet (such as being told to resume work they
 just picked up), and no state-transition guard standing aside for one of the
 stand-in's own steps (classic runs with its guards off, so a step a helper may
-not take shows only there). CI runs them as their
+not take shows only there).
+
+`t-scope-host-team-journey.test.ts` is one piece of work built by teams, with a
+team on every tree: the home is the lead's clone on Claude Code, and each team
+works in its own clone with its own tree laid in, through that tree's hooks. Each
+team is offered its Unit at `/aidlc`, takes it, builds it with the stand-in
+(Functional Design and Code Generation, each gate and the code plan approved by
+the person), and pushes it; its repos merge by squash, merge commit or rebase
+(`mergeOnHost`, `tests/harness/team-build.ts`), and one team keeps its repos
+outside the workspace in its own `repos.local.json`. The home sees every merge
+with no fetch by the lead, records each Unit done, opens the Unit that waited
+and runs Build and Test. `tests/integration/t-unit-teams-scenarios.test.ts` runs
+the RFC's scenarios at the engine level, each team on another tree (the
+repos side by side, the monorepo beside and inside the workspace, a team's own
+workspace repo, solo then a second person, and what goes wrong), in the ordinary integration tier. CI runs the scope-host files as their
 own integration job (`scope-hosts`): Linux on pull requests and in the merge
 queue, and Linux, macOS and Windows in the nightly Full Suite (its `scope_runs`
 job) and in a `full_verification` Full Suite.
+The team step helpers (`next` and `personsNext` in `tests/harness/team-build.ts`,
+and the stand-in's `next` in `tests/harness/scope-run.ts`) take a step whose look
+at the team's repositories did not come back (a line `tests/harness/look-again.ts`
+lists, giving no reason or the time limit as its reason) once more after the
+person's bare `/aidlc`, as a person on a slow machine would, and say so in one
+line of the test's output that starts `look-again:`. An unattended run is taken as
+it is, and so is a step that asks the person a question, which they answer, but for
+four kinds the engine asks again at the next step, which are taken once more: the
+take offer, the pick of a work to carry on that a fresh clone asks in its place,
+the sign-off and the amend question. Every other question, the push question and
+the plan change among them, is taken as it is. A case that keeps a repository
+unreachable, broken or slow on purpose, reads an offer or a question the engine
+puts once, or counts the looks opts out with `{ lookAgain: false }` as the options
+of `next` or `personsNext`, or `lookAgain: false` in the stand-in's options.
 
 ### Guard matrix
 
@@ -639,7 +667,7 @@ Menu detection always consumes physical rows. Bun derives these from snapshot ce
 
 `wait --pattern` and `startup --ready-pattern` default to `--view auto`: physical text is tried first, with logical text from the same frame as fallback. This preserves literal patterns spanning a genuine soft wrap while supporting row-anchored UI patterns. Use `--view physical` or `--view logical` to select one interpretation. Bun obtains both from one snapshot; tmux captures both in a single synchronous command list. Menu actions always inspect the physical view, regardless of pattern-view selection. Stability is measured on the matched view without restarting the overall deadline.
 
-Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
+Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, unless the agent's last message asked a question as a numbered list: it then types the number of the choice it would take on a menu, once for each list and for at most five, though not with `--stop-at-approval-gate` or before `--reject-first-gate` has sent its gate back; and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
 
 `resize`, `paste`, and `capture --json` require the Bun backend. ANSI capture
 is also available with tmux. `--json` and `--ansi` are mutually exclusive.

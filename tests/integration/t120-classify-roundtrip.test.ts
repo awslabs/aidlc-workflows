@@ -40,8 +40,8 @@
 //          - invalid stance value      → error `Unknown --skeleton-stance "<v>"`
 //          - no state file             -> error `No active intent workflow
 //            state found ...`
-//          - off the skeleton-gate stage → error `... is not the skeleton-gate
-//            stage for scope "<scope>" ...`
+//          - building started, off the first Construction stage -> error
+//            `Nothing was changed: building has started on this work, ...`
 //          - valid + parked on skeleton stage → spawns aidlc-state.ts
 //            set-skeleton-stance, then emits a `print` (re-run next)
 //
@@ -67,9 +67,9 @@
 //     -> test "backward-compat ..."
 //   .sh negative 1 (2): invalid stance → error + names the rejected value
 //     -> test "negative: invalid stance ..." (kind === "error" AND message names "bogus")
-//   .sh negative 2 (2): stance off the skeleton-gate stage → error + explains
-//     -> test "negative: off the skeleton-gate stage ..." (kind === "error" AND
-//        message carries the verbatim `is not the skeleton-gate stage for scope`)
+//   .sh negative 2 (2): stance once building started, off the first Construction stage -> error + explains
+//     -> test "negative: a stance once building has started ..." (kind === "error" AND
+//        message is the verbatim `Nothing was changed: building has started on this work, ...`)
 //   .sh negative 3 (2): stance with no state file → error + verbatim no-state wording
 //     -> test "negative: no state file ..." (kind === "error" AND `No workflow state found`)
 //
@@ -272,16 +272,16 @@ describe("t120 walking-skeleton classify round-trip (migrated from t120-classify
       ]),
     );
     expect(d.kind).toBe("error");
-    expect(d.message).toContain('Unknown --skeleton-stance "bogus"');
+    expect(d.message).toBe('Unknown --skeleton-stance "bogus". Accepted: on, off, scope-dependent.');
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // ===========================================================================
-  // Negative path 2: stance reported off the skeleton-gate stage → error (2).
+  // Negative path 2: stance reported once building started, off the first Construction stage -> error (2).
   // With Current Stage advanced to nfr-design (NOT the skeleton stage), the
   // conductor mis-fired — the engine surfaces it rather than writing the field at
   // the wrong moment (handleSkeletonStanceReport).
   // ===========================================================================
-  test("negative: stance off the skeleton-gate stage (nfr-design) → error explaining it is not the skeleton-gate stage", () => {
+  test("negative: a stance once building has started (nfr-design) -> error saying nothing was changed and why", () => {
     const p = projWithState("state-construction.md");
     const state = readFileSync(statePath(p), "utf-8");
     writeFileSync(
@@ -302,7 +302,10 @@ describe("t120 walking-skeleton classify round-trip (migrated from t120-classify
       ]),
     );
     expect(d.kind).toBe("error");
-    expect(d.message).toContain("is not the skeleton-gate stage for scope");
+    expect(d.message).toBe(
+      "Nothing was changed: building has started on this work, and what was built and approved so far was planned " +
+        "with this choice about a thin end-to-end slice first, so it stays as it is. You can carry on from where you are.",
+    );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // ===========================================================================

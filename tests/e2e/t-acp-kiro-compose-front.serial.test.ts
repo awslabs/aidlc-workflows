@@ -66,7 +66,7 @@ function remainingWorkMs(): number {
 // turn 2 carries the write + creation. Both draw on the remaining case time.
 
 const TASK =
-  "harden the deployment pipeline and add observability for our existing service - no new features, compose a custom plan for exactly this";
+  "build a new small text-message service, with no app or web pages, that warns the fruit growers in our valley of frost each evening; we are a team of three. First research whether growers would pay for it and check that the weather data we need exists at a price we can pay, then build it with tests, deploy it, add monitoring and an on-call runbook, load-test it so every warning goes out within five minutes, and plan how we tune it from the first month of real use";
 const INTENT_CREATE_TOOL_TITLE =
   /\baidlc(?:\.ts)?\s+engine\s+intent\s+create(?:\s|$)/;
 

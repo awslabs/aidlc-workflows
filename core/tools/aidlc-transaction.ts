@@ -38,25 +38,17 @@ import {
   withAuditLock,
 } from "./aidlc-lib.ts";
 
-export type TransactionOperation =
-  | { kind: "write"; path: string; data: string; mode?: number; expected?: string | "absent" }
-  | {
-      kind: "copy";
-      path: string;
-      source: string;
-      sourceHash: string;
-      mode?: number;
-      expected?: string | "absent";
-    }
-  | {
-      kind: "tree";
-      path: string;
-      source: string;
-      sourceHash: string;
-      expected?: string | "absent";
-    }
-  | { kind: "remove"; path: string; expected?: string }
-  | { kind: "symlink"; path: string; target: string; expected?: string | "absent" };
+export type TransactionOperation = {
+  path: string;
+  expected?: string;
+  expectedMode?: number;
+} & (
+  | { kind: "write"; data: string; mode?: number }
+  | { kind: "copy"; source: string; sourceHash: string; mode?: number }
+  | { kind: "tree"; source: string; sourceHash: string }
+  | { kind: "remove" }
+  | { kind: "symlink"; target: string }
+);
 
 export type TransactionPlan = {
   schemaVersion: 1;
@@ -292,9 +284,7 @@ function verifyPlan(plan: TransactionPlan, root: string): void {
     if (lstatSync(existing).dev !== rootDevice) {
       throw new Error(`${rel}: transaction destination crosses a filesystem boundary`);
     }
-    if (operation.expected && transactionState(target) !== operation.expected) {
-      throw new Error(`${rel}: source changed after planning`);
-    }
+    verifyExpectedState(operation, target, rel);
     if (operation.kind === "copy" || operation.kind === "tree") {
       if (!isAbsolute(operation.source)) throw new Error(`${rel}: copy source must be absolute`);
       const sourceStat = lstatSync(operation.source);
@@ -327,10 +317,10 @@ function verifyExpectedState(
   rel: string,
 ): void {
   if (
-    operation.expected !== undefined &&
-    transactionState(target) !== operation.expected
+    (operation.expected !== undefined && transactionState(target) !== operation.expected) ||
+    (operation.expectedMode !== undefined && (lstatSync(target).mode & 0o777) !== operation.expectedMode)
   ) {
-    throw new Error(`${rel}: source changed after planning`);
+    throw new TransactionTargetChangedError(rel);
   }
 }
 
@@ -570,6 +560,17 @@ export class TransactionBusyError extends TransactionLockStateError {
       "wait for it to finish, then run this command again.",
       cause,
     );
+  }
+}
+
+// A file the plan was made against changed before the plan was applied. A
+// commit that meets it rolls back first, so when it reaches a caller nothing of
+// the plan is applied; plugin sync and plugin select start again once on
+// exactly this class. Unlike the filesystem errors above it keeps the name
+// "Error", so a caller that prints the name or the stack shows a plain Error.
+export class TransactionTargetChangedError extends Error {
+  constructor(readonly path: string) {
+    super(`${path}: source changed after planning`);
   }
 }
 

@@ -49,6 +49,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  addTeamRules,
   AIDLC_SRC,
   cleanupTestProject,
   createOrchestrationTestProject,
@@ -652,11 +653,13 @@ describe("an isolated Code Generation run, the workflow at another stage: the re
       const nexts = namedCommands(verdict.said).filter((command) => / next\b/.test(command));
       named.push(`${shape.name} ${verdict.code} ${nexts.map((command) => respell(command, ".claude")).join(" | ")}`);
     }
-    expect(named).toEqual(SHAPES.map((shape) => `${shape.name} 2 ${ISOLATED_NEXT}`));
+    expect(named).toEqual(SHAPES.map((shape) => `${shape.name} 2 ${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next", shape.name)} --stage code-generation --single --scope poc`));
   });
 
   test("the rules still arriving: the refusal and the brief name it when the earlier parts are gone", () => {
     const proj = isolated("relaxed");
+    // A few rules of the team's own, so the rules come in parts.
+    addTeamRules(proj);
     const part = JSON.parse(runInstalled(proj, `${SOURCE_NEXT} --stage code-generation --single`)) as Emitted;
     expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", stage: "code-generation" });
     const fallback = `If you do not have the earlier parts, run \`${ISOLATED_NEXT}\` instead.`;
@@ -671,8 +674,10 @@ describe("an isolated Code Generation run, the workflow at another stage: the re
     expect(brief.stderr).toContain(fallback);
   });
 
-  test("plan approval off and the build cannot be recorded: the line names it, and it brings back the build", () => {
+  test("plan approval off and the build cannot be recorded, its rules in parts: the line names it, and it brings back the build", () => {
     const proj = isolated("relaxed", "off");
+    // A few rules of the team's own: the build is handed over by the continue that ends its rules parts.
+    addTeamRules(proj);
     next(proj, SINGLE);
     writePlan(proj);
     const state = readFileSync(seededStateFile(proj), "utf-8");

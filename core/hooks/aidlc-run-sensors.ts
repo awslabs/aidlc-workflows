@@ -20,7 +20,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { type GraphStage, loadGraph } from "../tools/aidlc-graph.ts";
+import { type GraphStage, loadProjectGraph } from "../tools/aidlc-graph.ts";
 import { aidlcEngineCommand } from "../tools/aidlc-runtime-paths.ts";
 import { EXTENDED_SUBPROCESS_TIMEOUT_MS } from "../tools/aidlc-runtime-budget.ts";
 import { sensorMatchesPath } from "../tools/aidlc-sensor-record.ts";
@@ -182,13 +182,13 @@ const marker = readActiveDirectiveMarker(projectDir, stateContent);
 const markedStage = marker?.stage;
 let activeStage = markedStage ?? currentStage;
 
-// Step 10 — Stage-graph read (C4). loadGraph() returns GraphStage[]
-// which carries `sensors_applicable: SensorResolution[]`; goes through
+// Step 10 - Stage-graph read (C4), the project's own, as the gate reads it.
+// loadProjectGraph() returns GraphStage[] which carries `sensors_applicable: SensorResolution[]`; goes through
 // the AIDLC_STAGE_GRAPH env-var seam (load t94 fixtures via that seam,
 // not hand-rolled JSON.parse).
 let stageNode: GraphStage | undefined;
 try {
-  const graph = loadGraph();
+  const graph = loadProjectGraph(projectDir);
   stageNode = graph.find((s) => s.slug === activeStage);
   // A schema-valid marker can still name a stage absent from a stale or
   // plugin-filtered graph. Treat it as unusable and preserve the

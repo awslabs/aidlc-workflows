@@ -27,9 +27,11 @@
 //            `.codex/scopes/` keeps its stock files.
 //
 // The task is the one the sibling compose-front journeys use (t192, t-tui,
-// t-acp-kiro): no stock grid fits it and it asks for a custom plan, so a stock
-// match is a live failure signal. A task a stock scope fits lets the composer
-// match it, which is correct and leaves no Plan line to assert.
+// t-acp-kiro; t192 says how its words were chosen). Read as written, the
+// stages its words settle keep every stock grid at least five stages away. The
+// composer matches a stock scope when its plan is within two stages of that
+// scope's grid at a compatible depth, so a match takes at least three of those
+// stages read the other way, and a matched plan has no Plan line to assert.
 //
 // Under workspace-write codex carves the project-root `.codex/` out of the
 // writable root (same read-only-by-design treatment as `.git/`). Approve does
@@ -43,7 +45,7 @@
 // (AIDLC_CODEX_BIN or PATH). Bedrock uses the AWS default credential chain;
 // AIDLC_CODEX_AWS_PROFILE selects a named profile when needed.
 
-import { liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs, NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
+import { deterministicCaseTimeoutMs, liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs, NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -59,7 +61,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getField } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { getField, listIntentDirs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codexBedrockConfig, codexHeadlessArgs, codexWindowsSandboxConfig } from "../harness/exec-drive.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { codexExecDiagnostic, codexExecTimeout, codexPersonTurn, recordCodexExec, withCodexFixture } from "../harness/codex-test-lifecycle.ts";
@@ -87,7 +89,7 @@ const STOCK_SCOPES = new Set([
 ]);
 
 const TASK =
-  "harden the deployment pipeline and add observability for our existing service - no new features, compose a custom plan for exactly this";
+  "build a new small text-message service, with no app or web pages, that warns the fruit growers in our valley of frost each evening; we are a team of three. First research whether growers would pay for it and check that the weather data we need exists at a price we can pay, then build it with tests, deploy it, add monitoring and an on-call runbook, load-test it so every warning goes out within five minutes, and plan how we tune it from the first month of real use";
 
 const CODEX_DIST = join(REPO_ROOT, "dist", "codex");
 const CODEX_BIN = process.env.AIDLC_CODEX_BIN ?? "codex";
@@ -206,14 +208,12 @@ function codexTurn(
   return { ...result, ...(result.rc === 0 ? turnEvidence(result.stdout) : { agentMessages: [] }) };
 }
 
+// A piece of work is a folder holding its state file, as AI-DLC counts one. The
+// other folders under intents/ are AI-DLC's own: the dot-folders of hook
+// plumbing, and audit/, the space's record of rows written before any work
+// existed and of team documents.
 function intentRecords(proj: string): string[] {
-  const dir = join(proj, "aidlc", "spaces", "default", "intents");
-  if (!existsSync(dir)) return [];
-  // Dot-dirs are hook plumbing (the Stop hook's .aidlc-engine/hooks-health
-  // heartbeat lands here on every turn), not intent records.
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-    .map((e) => e.name);
+  return listIntentDirs(proj, "default");
 }
 
 function scopeFiles(proj: string): string[] {
@@ -223,6 +223,43 @@ function scopeFiles(proj: string): string[] {
     .filter((f) => f.startsWith("aidlc-") && f.endsWith(".md"))
     .map((f) => f.slice("aidlc-".length, -".md".length));
 }
+
+// Offline: the shipped Codex tools only, no codex binary and no model. An agent
+// can record a scope before it creates the work; with no work to go to, the row
+// lands in the space's own audit record under intents/.
+describe("t-exec-codex-compose-front - what the journey counts as a piece of work", () => {
+  test.skipIf(!existsSync(CODEX_DIST))(
+    "a scope recorded before the work is created leaves AI-DLC's own record, not a second piece of work",
+    async () => {
+      const { proj, root } = setupCodexProject();
+      await withCodexFixture(root, () => rmSync(root, { recursive: true, force: true }), () => {
+        const engine = (...args: string[]) => {
+          const r = spawnSync(
+            process.execPath,
+            ["--config=.codex/tools/aidlc-bunfig.toml", "--no-env-file", ".codex/tools/aidlc.ts", "engine", ...args],
+            {
+              cwd: proj,
+              encoding: "utf-8",
+              // The dispatcher takes a project variable before its working
+              // directory; pinned so an inherited one cannot take the writes.
+              env: { ...process.env, AIDLC_PROJECT_DIR: proj },
+              timeout: remainingOperationTimeoutMs(NATIVE_FIXTURE_SETUP_TIMEOUT_MS),
+            },
+          );
+          expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+        };
+        engine("scope", "detect", "--scope", "classic", "--input", TASK);
+        engine("intent", "create", "--scope", "classic", "--arguments", TASK, "--label", "frost-warning");
+        const registry = JSON.parse(
+          readFileSync(join(proj, "aidlc", "spaces", "default", "intents", "intents.json"), "utf-8"),
+        ) as Array<{ dirName: string }>;
+        expect(registry).toHaveLength(1);
+        expect(intentRecords(proj)).toEqual([registry[0].dirName]);
+      });
+    },
+    deterministicCaseTimeoutMs(),
+  );
+});
 
 describe("t-exec-codex-compose-front - interactive compose over exec + exec resume", () => {
   test.skipIf(SKIP_REASON !== null)(

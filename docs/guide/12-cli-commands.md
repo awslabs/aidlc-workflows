@@ -36,7 +36,8 @@ diagnostic and lifecycle routes.
 | `/aidlc team-board [--snapshot] [--space <name>] [--intent <name>]` | Read-only Team Construction board (Unit progress, claims, merge readiness) |
 | `/aidlc intent [name]` | List intents in the active space (`--all` includes archived), or switch to an existing intent |
 | `/aidlc intent archive <name>` | Retire an in-flight or completed intent without deleting its record; `unarchive <name>` brings it back |
-| `/aidlc intent add-repo <name> [--url <address>]` | Add a sibling repo to the active piece of work at any stage, cloning it first when it is not here yet; `remove-repo <name>` takes one out |
+| `/aidlc intent delete <name>` | Delete archived work: its files and its place in your list go, and it says whether git can bring it back |
+| `/aidlc intent add-repo <name> [--path <folder>] [--url <address>]` | Add a repo to the active piece of work at any stage, from where `repos.json` puts it or the folder you name, cloning it first when it is not here yet; `remove-repo <name>` takes one out (the last one only when the work goes back to the workspace folder: a git submodule of the project at any stage, any other repo before Construction) |
 | `/aidlc intent set-repos <name,...>` | Set exactly which sibling repos the active piece of work covers; `--all` keeps every recorded repo |
 | `/aidlc intent add-checkout <path>` | Have the review cover code kept in a worktree in the harness folder or outside the project; `remove-checkout <path>` takes it out |
 | `/aidlc space [name]` | List spaces, or switch to an existing space |
@@ -47,9 +48,25 @@ diagnostic and lifecycle routes.
 | `/aidlc --config [section]` | Configure project policy conversationally, then land exact deterministic config flags |
 | `/aidlc --claim <unit> [--team <label>] [--rhythm <per-stage\|unit-end>]` | Atomically claim an open team-owned Unit and bind this checkout to that attempt |
 | `/aidlc --release <unit>` | Release a live Unit claim from unscoped main by publishing a tombstone |
+| `/aidlc unit assign --here <unit>` | At the lead's project, build a Unit here: its claim is taken for the lead's project, like any take |
+| `/aidlc unit take <unit> --plan <work id> --from <address>` | Take a Unit of the lead's plan, shared in the code repository at that address, as your team's own piece of work, or carry its build on |
+| `/aidlc unit push [--later] [--remote <repo>=<name>] [--branch <name>] [--commit-message-file <file>] [--finish-merge] [--merge-main [--put-aside]] [--undo-merge] [--replace] [--to-fork]` | In a Unit's build, commit and push exactly its files on its branch in each repo, and send the result back to the lead's project |
+| `/aidlc unit send-back <unit>` | At the lead's project, send a taken Unit back from Build and Test in the failure's words |
+| `/aidlc unit propose --input <file>` | In a Unit's build, send the lead a change to an input the Unit was approved with |
+| `/aidlc unit rebase` | In a Unit's build started early, move it onto the branch the Unit it waited on merged into |
+| `/aidlc unit amend <unit> --input <file> --answer <approve\|reject>` | At the lead's project, answer a builder's proposed change, in your own words |
+| `/aidlc unit amend --input <file> [--file <text>]` | At the lead's project, change a shared input yourself and send it to every team building with it; your own words approve it, and a text the agent wrote since your last message waits for your yes, with its length against the one on the plan |
+| `/aidlc unit lead-sign-off on\|off` | At the lead's project, make each taken Unit's result wait for your sign-off, or not (off by default) |
+| `/aidlc unit plan-change keep\|take-out --tip <commit>` | At the lead's project, answer the question about a change on the shared plan that was not made here: keep it, or put the plan back as you last had it at your next write to it |
+| `/aidlc unit lead-here [--off]` | In a checkout that did not make the plan (the lead on another machine), record the lead's own word that they lead the work there, so the lead's questions are put there; `--off` takes that word back |
+| `/aidlc unit sign-off <unit>` | At the lead's project, sign a Unit's result off, in your own words |
+| `/aidlc unit turned-down <unit> --repo <repo>` | At the lead's project, send one repo of a team's Unit back to the team, with your words |
+| `/aidlc unit merged <unit> --repo <repo> [--pull-request <n>]` | At the lead's project, count one repo of a team's Unit as merged where the board does not see it, in your words; with `--pull-request <n>`, name that pull request as the Unit's build there |
 | `/aidlc unit adopt <unit>` | Adopt the checked-out live claim branch in a fresh clone |
 | `/aidlc unit participate` | Mark this clone for the guided Unit-claim picker |
-| `/aidlc unit share` | Commit the work here and push the integration branch so the teams can take Units, or see a landed one |
+| `/aidlc unit catch-up` | At the lead's project, before Build and Test, bring each repo here that lacks a merged Unit up to date with its remote, a fast-forward only |
+| `/aidlc unit share [--plan [--repo <name or address>] [--carry-words] [--stands <unit>=here\|plan[,...]] [--visible \| --off-branch [--tip <plan commit>]] [--main]] [--branch \| --back] [--commit-message-file <file>]` | Commit the work here and push the integration branch so its Units can be taken, or a landed one seen; `--plan` commits AI-DLC's record only, and at work whose Units are each built in the workspace of whoever takes it puts the plan in one code repository instead (the work's first, or the one `--repo` names; once it is shared, `--repo` moves it there) and commits nothing here; `--visible` puts the plan there on a branch people can open, `--off-branch` takes it off that branch again; `--main`, where the plan lives in this repository and no Unit's code is built here, then also commits AI-DLC's record and pushes the integration branch; `--branch` pushes the share's commit on a branch of its own for a pull request; `--back` switches back to the integration branch once that commit is in it |
+| `/aidlc unit commit-record [--update [--leave <path>]...] [--commit-message-file <file>]` | Commit AI-DLC's record in `aidlc/` (and a `repos.json` still at the project root) on this branch, nothing else, and push nothing; with `--update`, AI-DLC's own files an update changed instead |
 | `/aidlc unit publish <unit> [--commit [--include <path>]...]` | CAS-publish the scoped checkout's clean committed candidate onto its claim ref; `--commit` commits the Unit's own work first, and `--include` puts in a new file or folder it left out |
 | `/aidlc unit pin <unit>` | Pin and validate one completed candidate OID from unscoped main |
 | `/aidlc unit gate <unit> ...` | Record the merge decision against the pinned OID and generation |
@@ -214,12 +231,12 @@ engine through a file instead of the command line (on Kiro IDE the agent also
 sends a request holding a double quote, a typographic one such as `“` or `’`,
 one of `&`, `|`, `<`, `>`, `^`, or a trailing backslash this way, since Windows
 PowerShell or cmd.exe can change them): the agent writes it to
-`aidlc/.aidlc-request-text/request.txt` and runs `aidlc engine orchestrate next
---request-file aidlc/.aidlc-request-text/request.txt` with any other flags. On
+`aidlc/.aidlc-engine/request-text/request.txt` and runs `aidlc engine orchestrate next
+--request-file aidlc/.aidlc-engine/request-text/request.txt` with any other flags. On
 Kiro (Kiro IDE and Kiro CLI on its v3 engine) the agent sends a request this way
 on every shell when it holds `$`, a backtick, `>`, `<`, `&`, `@(`, `@{` or a line
 break, since Kiro asks you to approve an AI-DLC command holding one of them. The
-engine reads only a plain file directly inside `aidlc/.aidlc-request-text/`,
+engine reads only a plain file directly inside `aidlc/.aidlc-engine/request-text/`,
 through no link, up to 128 KiB, uses its words exactly as written, and removes
 the file once the command goes ahead.
 
@@ -312,17 +329,33 @@ engine runs for you — not `/aidlc` flags you type. During Construction, each g
 operation (worktree, swarm, Bolt) targets one repo; the conductor passes
 `--repo <name>` to anchor it, required only when an intent spans more than one
 repo. An intent with no recorded repos is the single-repo default (git runs in the
-workspace/project dir). Team-owned Units currently require that single-repo
-default: work with recorded sibling repos is not asked who builds its Units, and
-the first Construction step says in one line that this session builds them;
-`set-unit-ownership team` refuses with the same line before changing state. See
+workspace/project dir). Work with recorded sibling repos is asked who builds its
+Units, as other work is, when the workspace is the top of a git repository:
+**Several teams or people** records where the lead's project is, and whoever takes a
+Unit builds it as work of its own ([Teams across repos](workshop-mode.md#teams-across-repos)).
+When the workspace is not a git repository, it is not asked: the first
+Construction step says in one line that this session builds the Units and to
+put the workspace in git first, and `set-unit-ownership team` refuses with the
+same line before changing state. A workspace in a folder inside a bigger
+repository is not asked either: its line says where it sits and to start the
+work in a workspace of its own beside that repository, with `repos.json` giving
+its path, and `set-unit-ownership team` refuses with that line. See
 [Artifacts Reference](14-artifacts-reference.md).
 
 ---
 
-### `/aidlc park` - Park the workflow
+### `/aidlc park` - Park the workflow<a id="aidlc-park-park-the-workflow"></a>
 
 Stop cleanly at the current inter-stage boundary so the workflow can be picked up in a later session, or by someone else after the `aidlc/` tree is committed and pulled.
+
+Parking is also how you do something in the project without AI-DLC for a while, such as a bug fix that is not part of this work: park, then ask the agent for it in the chat as you normally would. While the work is parked, AI-DLC does nothing more on it and stays out of your way: you and the agent can change your own files in the project. The parked work stays saved as it was. When you are done, tell the agent to carry on, or type `/aidlc --resume`, also in a new chat, and the work picks up where you left it.
+
+Two cases work differently:
+
+- If your team has locked Guard Policy to strict and you park at Code Generation, only a document of your own (Markdown or plain text) can change until the code plan is written; after that the files the plan names wait for the build, and any other file of yours can change. The lock holds until your team changes the file that holds it.
+- If you build a team's Unit in your own checkout of it, parking there changes nothing at Code Generation: only a document of yours can change until that Unit's code plan is written, and then the files it names are stopped until it is approved.
+
+If you lead a team's work, a Unit that is merged while your work is parked is marked done on the team's plan only once you bring the work back. Meanwhile your teammates are already offered the Units that were waiting for it, as soon as their own copy of each repository shows the merge; if you turned on the lead's sign-off (`/aidlc unit lead-sign-off on`), those Units wait until you are back and have signed it off.
 
 **Syntax:**
 
@@ -330,7 +363,7 @@ Stop cleanly at the current inter-stage boundary so the workflow can be picked u
 /aidlc park
 ```
 
-**Behavior:** The engine routes the verb to `aidlc engine orchestrate park --person-asked` (the engine's own park, covered by the engine commands AI-DLC pre-approves, so the agent runs it without a permission prompt), which emits `WORKFLOW_PARKED`, records the park marker in the state file, and reports the stage it parked at. No stage is advanced and nothing is marked complete. Parking is refused when no workflow is active or the workflow is already Completed. In a Unit-scoped team checkout (a Construction worktree carrying a Unit scope stamp) the same command parks that Unit locally instead: it writes a checkout-local Unit park marker, leaves the shared workflow state untouched, and emits a `parked` directive through the routed command; the next `/aidlc` in that checkout reports the Unit as parked there. Resume with `/aidlc --resume`, which clears whichever marker applies and continues. The verb is sole-token: `park` inside a longer sentence is treated as a description of work, so ask the conductor to park in prose or type the bare verb.
+**Behavior:** The engine routes the verb to `aidlc engine orchestrate park --person-asked` (the engine's own park, covered by the engine commands AI-DLC pre-approves, so the agent runs it without a permission prompt), which emits `WORKFLOW_PARKED`, records the park marker in the state file, and reports the stage it parked at. No stage is advanced and nothing is marked complete. Parking is refused when no workflow is active or the workflow is already Completed. In a Unit-scoped team checkout (a Construction worktree carrying a Unit scope stamp) the same command parks that Unit locally instead: it writes a checkout-local Unit park marker, leaves the shared workflow state untouched, and emits a `parked` directive through the routed command; the next `/aidlc` in that checkout reports the Unit as parked there. Resume with `/aidlc --resume`, which clears whichever marker applies and continues. Under "Continue automatically", a stop you ask for parks as yours, also when you ask for it in the message that turned "Continue automatically" on ("Continue automatically from here, but stop after this unit"), and the work resumes on "Continue automatically". The verb is sole-token: `park` inside a longer sentence is treated as a description of work, so ask the conductor to park in prose or type the bare verb.
 
 The per-user cursor `aidlc/spaces/<space>/intents/active-intent` is gitignored, so a teammate who pulls a parked workflow selects it with `/aidlc intent <name>` before `/aidlc --resume`.
 
@@ -383,8 +416,14 @@ new work when none is left) instead of resuming retired stages.
 A completed intent archives too, which is how you hide finished work from the
 default listing. An intent with Bolt worktrees archives as well: the output
 names the worktrees, and they stay on disk untouched until you bring the intent
-back. Archiving is refused only for a team-owned intent with claimed Units,
-because those Units are still being worked in other checkouts.
+back. Archiving is refused only for a team-owned intent on the workspace's own
+repository with claimed Units, because those Units are still being worked in
+other checkouts. Team work led here whose plan is shared archives with Units
+under way: its plan says closed (`Written on the plan: <work> is closed.`), the
+output names each Unit under way and who has it as this computer last read
+them, and no notice is sent. `unarchive` opens the plan again (`Written on the
+plan: <work> is open again.`). A write the plan's repository does not take goes
+at your next step in that workspace, whichever work you are on.
 
 `/aidlc intent unarchive <name>` reverses it: the row and `Status` return to
 what they were (`in-flight` and `Running` at the stage it stopped on, or
@@ -393,6 +432,45 @@ recorded. Only `archive` records a reason; a `--reason` given to `unarchive` is
 not recorded, and the output says so. It does not move the cursor; switch to
 the revived intent with `/aidlc intent <name>` when you want to continue it.
 
+
+### `/aidlc intent delete <name>`: take archived work out of your project
+
+- Only work you have set aside can be deleted. Set finished work, or work in
+  progress, aside first (`/aidlc intent archive <name>`), then delete it.
+- Work in another space: switch to that space first (`/aidlc space <name>`).
+- Its files and its place in your list go, with the code its Bolts were
+  building. A restored copy of that code stays. Documents you added for that
+  work alone stay in your project.
+- If the work's folder in your project is only a link to another folder, its
+  place in your list goes and the link is removed; that other folder and
+  everything in it are not touched.
+- If one of the folders AI-DLC keeps your work in (`aidlc`, `spaces`, the
+  space's folder or `intents`) is itself a link, nothing is deleted, and you are
+  told where to find the link so you can replace it with a real folder.
+- It asks one question first when deleting it would lose work you could still
+  save in git, when git has none of it or cannot be checked, when a Bolt holds
+  code no branch of yours has, when the team's plan cannot be marked closed, or
+  when your build of a team's Unit still has the Unit taken. Typing `--yes`
+  after the name skips the question.
+- When deleting it would lose work for good, only you can say yes: choose
+  "Delete it" when you are asked, send `/aidlc intent delete <name> --yes` as
+  your own chat message, or run `aidlc engine intent delete <name> --yes` in a
+  terminal outside your AI tool. For such work a `--yes` the agent adds, or one
+  run where your AI tool can run commands too (any terminal inside VS Code,
+  Cursor or Kiro, a shell line in its chat, or a shell that carries one of its
+  settings), deletes nothing: you are asked, or told what works.
+- It tells you which commit still has it and what that commit lacks. To bring
+  it back, git brings back the folder and `/aidlc intent unarchive <name>` puts
+  it back in your list.
+- Team work goes from your copy only, until you commit and push. When your
+  build of a team's Unit still has the Unit taken, deleting it hands the Unit
+  back to the team.
+- If it stops part way, delete it again.
+- `delete` is a reserved name: no new piece of work or space can be named that.
+- The deletion is written in the space's own audit as `INTENT_DELETED`, which
+  is how unarchive puts it back. With no work open, the delete question is
+  noted there too each time it is shown, so that file can be there before
+  anything is deleted.
 
 ### `/aidlc intent add-repo <name>`: add a sibling repo to work already under way
 
@@ -410,11 +488,13 @@ under `## Mandated` in its space memory.
 
 When the repo is not in the workspace yet, it is cloned first, beside the other
 repos, with the same code `aidlc system workspace-sync` uses and your own git
-setup (your credential helpers and `insteadOf` rules apply as at your own shell). The
-address is the one you give with `--url`, else the repo's `repos.json` entry.
-A repo that `repos.json` lists by name alone is cloned from github.com under the
-list's org, so a team on GitHub can add a line with the repo's name and then add
-it by name. The agent never passes `--url` on its own, so a name it found in a
+setup (your credential helpers and `insteadOf` rules apply as at your own shell).
+The one thing it never uses is git's `ext` transport, which runs a command
+written in the address, whatever your git setup allows. The
+address is the one you give with `--url`, else the `url` of the repo's
+`repos.json` entry. A repo that `repos.json` lists by name alone, with no `url`,
+is not cloned: the line says to add its `url` there or give it with `--url`.
+The agent never passes `--url` on its own, so a name it found in a
 code search is cloned only when `repos.json` lists it. The clone runs in a
 staging folder and is moved into place under
 the workspace lock; then the `repos.json` entry is written (your comments and
@@ -423,22 +503,51 @@ refreshed, and only then is the change recorded. The line names the address,
 with the user part of an address such as `https://user:token@host/...` shown
 as `***`; `repos.json`, which your team commits, gets the address without its
 credentials. With no `repos.json`, a
-hosted `--url` (a host, an owner and a name) creates one that names the owner as
-its `org`, and the line says so: commit it to share the list. A local path, or
+hosted `--url` (a host, an owner and a name) creates one that lists the repo,
+and the line says so; the next step offers once to commit it with AI-DLC's
+record (`unit commit-record`). A local path, or
 an address of another shape, adds the repo without creating the file. When the
 clone fails, nothing is recorded or changed, and the line gives git's reason
-and the `git clone` command to run by hand. A repo no `repos.json` lists, added
+and the `git clone` command to run by hand, the address and the folder in
+double quotes where every shell reads them alike, and otherwise quoted for this
+computer's shell;
+for an `ext` address, which git refused, it gives no command. A repo no
+`repos.json` lists, added
 without `--url`, is not cloned: the line asks for its address.
+
+When the repo is already cloned somewhere else, beside the workspace say, and
+you tell the agent where ("the code is in ../billing"), it passes that folder
+with `--path`. The folder must be a Git checkout before anything is written;
+then `repos.json` lists the repo with that path (a new file when there is none,
+your comments and layout kept otherwise, with the managed `.gitignore` block and
+`aidlc.code-workspace` refreshed), and the repo is recorded. A path written on
+Windows (`..\billing`) reads the same on every platform. The line says what
+`repos.json` now lists, and, for a path on this machine only, that on a computer
+that has it elsewhere its path there goes in `aidlc/repos.local.json`. A repo
+`repos.json` already puts somewhere else is refused with where it is, and how to
+change it.
 
 The name must be a single folder name, and a folder already there must be a Git
 checkout (a real `.git` entry): a folder merely shaped like a repository is
-refused, as is a name with separators. The command serves work that already
-records repos; work that records none treats the workspace folder itself as its
-repo (`workspace reclassify` records its first repos). Removing the last
-recorded repo is refused for the same reason, unless it is a git submodule of
-the project (listed in its `.gitmodules`, the project folder a Git checkout
-itself): the work then records none and works on the workspace folder again.
-Removing a repo from work that records none changes nothing.
+refused, as is a name with separators.
+
+Work that records no repos works on the workspace folder itself. Until
+Construction has started, its first repo is recorded together with the workspace
+folder itself, so the work covers both. `repos.json` lists the new repo and the
+workspace, the workspace as `"."` under the name its code knowledge already has
+(its folder's name) and with its origin's address, and the line says so once:
+"Added billing (at ../billing) to this piece of work's repos. The work still
+covers shop, the workspace folder itself, and repos.json lists both." While
+nothing is built, removing that repo again takes the work back to the workspace
+folder. Once Construction has
+started, the Units' files are already recorded against the workspace folder, so
+the work records no repos from there: the line names
+`/aidlc intent add-checkout <folder>` instead, which has the review and its
+checks cover the other folder as well, and the agent runs it for you. Removing
+the last recorded repo is refused otherwise, unless it is a git submodule of the
+project (listed in its `.gitmodules`, the project folder a Git checkout itself):
+the work then records none and works on the workspace folder again, at any
+stage. Removing a repo from work that records none changes nothing.
 
 There is no cut-off: after Units Generation is approved the repo is still added
 (or removed), and what that means for the approved Units follows the work's
@@ -502,7 +611,7 @@ takes it out again.
 
 Bare `/aidlc space` lists spaces; add `--json` for structured output.
 `/aidlc space <name>` switches the per-user active-space cursor and writes that
-space's method files into `aidlc/active-memory/`, the git-ignored copy
+space's method files into `aidlc/.aidlc-engine/active-memory/`, the git-ignored copy
 the harness-native method include reads. No tracked file changes. It never
 creates a space or advances an intent. As for intents, a word that is neither a
 verb nor a space's exact name goes to the agent with the verbs and the space
@@ -593,7 +702,10 @@ conclusion from one.
 
 Each extractor probe has a five-minute backstop; extraction has fifteen minutes
 per document. A configured extractor's `timeoutMs` overrides the extraction
-budget. An extraction timeout records `extraction_failed`; it does not establish
+budget. AI-DLC's own Word, Excel and PDF readers run as their own process under
+that budget, so a file one of them is slow on does not hold `onboard` or `sync`:
+it is recorded and the run goes on to the next document. An extraction timeout
+records `extraction_failed`; it does not establish
 that the document was read successfully. These time budgets do not change the
 byte, page, or output caps above.
 
@@ -644,7 +756,7 @@ Display current workflow progress without modifying anything.
 /aidlc --status
 ```
 
-**Behavior:** Reads the active intent's `aidlc-state.md` and displays: the scope (or, for a plan composed for this piece of work, its `Plan:` line instead), whether the work is a new project or existing code (`Project Type: existing code (you said so)`), and for existing code when Reverse Engineering last scanned it, also when it ran on its own (`, scanned 2026-10-03 23:17 UTC`), the depth with where it came from (`Depth: Standard (from scope feature)`, or `set for this piece of work`; for a plan composed for this piece of work, a setting that came with the stock scope it runs on reads `(from the approved plan)`, on the depth, Guard Policy and setting lines alike) and the test strategy when it differs, current phase, current stage, how many of the plan's stages are done, counted as the plan offer counted them, without setup (a stage you skipped is counted out and named, `Completion: 4/4 stages (100%), skipped: Deployment Pipeline`, and when the work ended on that stage the status says `Completed (Deployment Pipeline skipped)`; paused work says so and how to pick it up, `Paused at Deployment Pipeline (you stopped it); pick it back up with /aidlc --resume`), the reviewers setting with where it came from (`Reviewers: advisory (from scope bugfix)`, or `off (set for this piece of work)` once you turned them off for this work), the intent's Guard Policy value with where it came from (`Guard Policy: strict (from project.md)`, `off (from scope classic)`, `strict (set by you)`, or `strict (not set)` for an older intent without the field), a `Checks off:` line only when you or an environment switch turned a check off, naming each with why (`Checks off: state-transition (set by you)`; the checks a lower Guard Policy turns off go with the Guard Policy line), the stage progress list, and, when other work in this space is still open, an `Also open:` line naming it, and you can ask to switch to it (`Also open: 261003-lunch-poll (ask to switch to it)`). An invalid Guard Policy field is shown as unavailable with the validation error and the repair command. It also inspects completed-stage validation receipts: when a finished stage's inputs changed since it was approved, it says so in the line the next step uses and asks whether to redo it (`Something Practices Discovery used changed after it finished. I'm carrying on with it as it is. Do you want me to redo Practices Discovery with the change?`, or `Practices Discovery ran before the code was here. I'm carrying on with it as it is. Do you want me to redo Practices Discovery with the code?` once the work became existing code, or, when only its own documents were edited, `requirements.md changed after Requirements Analysis finished. I'm carrying on with it as it is. Do you want me to redo Requirements Analysis with your change instead?`), and names any later stage it affects (`Also affected: ...`). A finished stage that AI-DLC itself now does differently, with nothing of yours changed, is named on its own line and is not behind (`AI-DLC now does Functional Design differently from when yours ran; your work stands, and /aidlc --stage functional-design goes back to it (the stages after it reopen too).`). The check is advisory and does not change routing; receipts it cannot read, and completions without one, are not shown. When the current stage is awaiting approval, status says since when, in plain time (`waiting since 2026-10-04 12:24 UTC, about 2 minutes`). If no workflow is active, reports that no workflow is in progress; when work is here but none is selected in this conversation (a teammate's clone, for example), it names each piece of work and where it stands (finished, or the stage it is at) and says how to carry on with one or start new work.
+**Behavior:** Reads the active intent's `aidlc-state.md` and displays: the scope (or, for a plan composed for this piece of work, its `Plan:` line instead), whether the work is a new project or existing code (`Project Type: existing code (you said so)`), and for existing code when Reverse Engineering last scanned it, also when it ran on its own (`, scanned 2026-10-03 23:17 UTC`), the depth with where it came from (`Depth: Standard (from scope feature)`, or `set for this piece of work`; for a plan composed for this piece of work, a setting that came with the stock scope it runs on reads `(from the approved plan)`, on the depth, Guard Policy and setting lines alike) and the test strategy when it differs, current phase, current stage, how many of the plan's stages are done, counted as the plan offer counted them, without setup (a stage you skipped is counted out and named, `Completion: 4/4 stages (100%), skipped: Deployment Pipeline`, and when the work ended on that stage the status says `Completed (Deployment Pipeline skipped)`; paused work says so and how to pick it up, `Paused at Deployment Pipeline (you stopped it); pick it back up with /aidlc --resume`), the reviewers setting with where it came from (`Reviewers: advisory (from scope bugfix)`, or `off (set for this piece of work)` once you turned them off for this work), the intent's Guard Policy value with where it came from (`Guard Policy: strict (from project.md)`, `off (from scope classic)`, `strict (set by you)`, or `strict (not set)` for an older intent without the field), a `Checks off:` line only when you or an environment switch turned a check off, naming each with why (`Checks off: state-transition (set by you)`; the checks a lower Guard Policy turns off go with the Guard Policy line), the stage progress list, and, when other work in this space is still open, an `Also open:` line naming it, and you can ask to switch to it (`Also open: 261003-lunch-poll (ask to switch to it)`); in team work it names only work that is yours to switch to: a teammate's build a pull brought is left out, and so is the lead's plan in a teammate's clone. A build of your own made on another computer under another git name and email is left out too; you can still name it to switch to it. In teams' work by git, a `Checked in: yes, aidlc/ is in main on origin` line shows once your record is in the branch the work merges into, as this clone last fetched it (by a merge, a squash or a rebase), `Checked in: pushed on <branch>, not in main yet` while it is pushed only on a branch of its own (a pull request not merged yet; main reads as the branch the work merges into), `Checked in: no, git ignores aidlc/ here` where git ignores `aidlc/` and none of it is committed, and nothing when it is not pushed or git cannot tell; when a squash or rebase merge left your own copy of that branch ahead and behind it with all of your work in it, a line under it says so and names the command that brings it level (`Your main: origin/main already has your work, merged as commits of its own, so yours is 1 ahead and 1 behind. aidlc unit share --back brings it level; nothing of yours is lost.`), and the next look offers once to do it for you, and nothing when a reset would lose or refuse something of yours; at the lead's project in teams' work across repos, once Build and Test has run, a `Not committed:` line names what git shows changed and not committed in your clones of the work's repos (`Not committed: The changes here in web are not committed or pushed, so main there does not have them: the 1 changed file here (changed: src/app.ts).`) and a `Not pushed:` line the commits there not pushed yet (`Not pushed: In web, 1 commit here is not pushed, so main there does not have it.`), each only while git shows it, and Build and Test's gate says the same once in a chat; and in a Unit's build, a `Yours:` line names your own other finished builds of the same lead's plan with where each stands, in the words `From others` uses (`Yours: u5-checkout-field (merged)`; `(pushed)` when a repo of it is not in this workspace or cannot be reached just now), with no line for your first build, at the lead's project or in work without teams. An invalid Guard Policy field is shown as unavailable with the validation error and the repair command. It also inspects completed-stage validation receipts: when a finished stage's inputs changed since it was approved, it says so in the line the next step uses and asks whether to redo it (`Something Practices Discovery used changed after it finished. I'm carrying on with it as it is. Do you want me to redo Practices Discovery with the change?`, or `Practices Discovery ran before the code was here. I'm carrying on with it as it is. Do you want me to redo Practices Discovery with the code?` once the work became existing code, or, when only its own documents were edited, `requirements.md changed after Requirements Analysis finished. I'm carrying on with it as it is. Do you want me to redo Requirements Analysis with your change instead?`), and names any later stage it affects (`Also affected: ...`). A finished stage that AI-DLC itself now does differently, with nothing of yours changed, is named on its own line and is not behind (`AI-DLC now does Functional Design differently from when yours ran; your work stands, and /aidlc --stage functional-design goes back to it (the stages after it reopen too).`). The check is advisory and does not change routing; receipts it cannot read, and completions without one, are not shown. When the current stage is awaiting approval, status says since when, in plain time (`waiting since 2026-10-04 12:24 UTC, about 2 minutes`). If no workflow is active, reports that no workflow is in progress; when work is here but none is selected in this conversation (a teammate's clone, for example), it names each piece of work and where it stands (finished, or the stage it is at) and says how to carry on with one or start new work.
 
 Status also shows separate **Sensors**, **Learnings**, and **Summary Confirmation**
 rows with each effective value and its source, for example `Sensors: on (from
@@ -692,13 +804,425 @@ command AI-DLC runs for the claim carries the label in a file it writes
 (`--request-file`), so no shell on the way changes it: `O'Brien` or `Ops & QA`
 is recorded as given in PowerShell, Git Bash and cmd.exe. `--rhythm` optionally pins
 this claim to `per-stage` or `unit-end`; when omitted, the workflow's affirmed
-Unit gate rhythm is used. Claims are refused until dependencies and any required
+Unit gate rhythm is used. Where each Unit is approved after every stage, `unit-end`
+means fewer approvals, so a Unit is taken that way only when you ask for it: say
+so in the chat, type the claim there yourself, or run it at your own terminal. The
+agent cannot choose it on its own, and a run with nobody there never does.
+Claims are refused until dependencies and any required
 walking skeleton are complete, and a checkout with a live claim routes only its
 stamped Unit. While main is back at Units Generation changing the Unit plan, a
 claim still goes ahead, and its result says once that if the approved plan
 changes that Unit's own entry, pin asks for a rebase onto main. A step you
 skipped on main for every Unit before this claim stays skipped for the claimed
 Unit: its walk goes on past it, and the merge question says it was skipped.
+
+### `/aidlc unit assign --here` - Build a Unit at the lead's project
+
+At the lead's project, once teams are chosen and `Home Location` is recorded,
+every Unit is open for anyone to take, and the lead's project builds the walking
+skeleton (when on) and a Unit only when you say so. The agent runs this from
+your own words ("build reporting here"); you can also run it yourself:
+
+```
+/aidlc unit assign --here reporting
+```
+
+It is a take like any other: the Unit's claim is written at the lead's project's
+remote (in the lead's project's own repository when it has none) with a
+compare-and-swap, held for the lead's own work by your git `user.name`, so no
+teammate takes it meanwhile, and the lead's walk builds it. A Unit someone took
+first stays theirs, and the command says who builds it. When the claim cannot be
+written, the Unit is built here all the same and the line says, with git's
+words, that someone else could still take it meanwhile. `unit release <unit>` there opens it again. The
+agent writes the words it came from to the request file the command names
+(`--request-file aidlc/.aidlc-engine/request-text/unit-assign.txt`), and they go into
+the `UNITS_ASSIGNED` audit row when a turn of yours stands behind them.
+
+In a checkout that does not lead the work (a teammate's clone of the lead's workspace), the same words are the take
+of that Unit, as a teammate takes one from the Units offer, one Unit at a time: the first one named is taken, and the
+line says where the others stand.
+
+A Unit someone else built and merged, named here (the lead's Build and Test
+asked to fix it at the lead's project), is taken back as a new attempt and built
+here on top of what they merged, and the line says so ("<unit> is built here
+now, on top of what <who> merged."). Its merge no longer counts: the stages
+before the earliest one reopened for it keep the work that merged, and the
+reopened stages (Code Generation, with its plan, review and approval) and the
+ones after are built here. A Unit someone is still building stays theirs.
+
+### `/aidlc unit take <unit> --plan <work id> --from <address>` - Take a Unit as your team's own work
+
+In a team member's workspace, take one Unit of the lead's plan (the work
+`--plan` names, shared in the code repository at the address `--from` names)
+and start its build as a piece of work of its own in the space you are working in (your
+team's space, or the default space), or in the space `--space <name>` names
+when you ask for one: a space not here yet is made as `/aidlc space-create`
+makes it, with its name rule, and you are switched to it. AI-DLC offers it when
+you run `/aidlc` with no work of your own selected; you can also run it
+yourself:
+
+```
+/aidlc unit take refunds --plan 3f9c2a1b --from git@example.com:shop/checkout-api.git
+/aidlc unit take refunds --plan 3f9c2a1b --from git@example.com:shop/checkout-api.git --space payments
+```
+
+The plan is read where the lead shared it: its ref (`refs/aidlc/plans/<work
+id>`) in that code repository is fetched once, by the address and with your
+own sign-in, into a copy in your workspace's own repository. Nothing is added
+to a code clone, no remote is added and no setting changes. The build records
+the plan's repository as its `Home Location` and the plan's commit, and each
+later step reads the plan from there. An address that starts with `-` is
+refused before any git call. Git's `ext` transport runs a command written in
+the address, so AI-DLC never uses it for the address you give, or one the plan,
+a record or your build names, whatever your git setup allows. A remote of
+yours, by its name, works as you set it up. A plan that names an address with a
+quote mark in it is not read: ask whoever shared it to share it again, and their
+AI-DLC says what to change. `--home <record>` (with `--home-space <space>`)
+takes a Unit of solo work whose record is in this clone, for a second person
+building it one Unit at a time; for work whose Units are taken from a plan it is refused with the
+way to the plan.
+
+The take is the Unit's claim where the plan is shared, with a compare-and-swap
+like any claim: its
+owner is the space the build goes in and `taken_by` your git `user.name`; the
+lead's project's own take of a Unit also records `"lead_builds": true`. The
+first take wins; a Unit someone took, or the lead's project builds, is refused
+with who builds it and where. The take says its way back once: `/aidlc unit
+release <unit>` in the Unit's build gives it back, open again, and sets the
+build aside with the engine's archive, nothing deleted; you stay in your space.
+It also says who last changed the plan and when, and names any check the plan
+has off that you normally have on, unless you turned it off yourself for your
+next work.
+A Unit that
+waits on another is refused until that Unit is done at the lead's project. The build
+records the lead's repos. The build copies what the lead approved at its pushed commit,
+records `UNIT_TAKEN_IN`, and is selected for this chat. Its `WORKFLOW_STARTED` row records the person's own
+words of the take when the agent hands them (`--request-file` or `--person-words`), and otherwise
+`Taken from the lead's plan: <unit>`. Taking a Unit whose
+build is already in this workspace carries that build on, and says whose build it
+is when someone else took it. The take's record goes to the repository the plan
+names for the Unit, by its address, from this workspace's own repository. A
+repository that takes no push from here: the take goes on, says git's reason
+once, and is recorded there when a push next goes through, and an early start
+waits for it, with git's reason and the way on, which is push access
+from the lead. Before any Unit is taken, a lead's project out of
+reach at its recorded address while this clone's own remote holds the lead's
+plan records the take at that remote, said once.
+`--early` starts a Unit that waits on others once each of them has pushed: its
+branch starts at their pushed heads in each repo, and the line says it may
+still change before it merges.
+
+### `/aidlc unit push` - Send a Unit's build back to the lead's project
+
+In a Unit's build, once its stages are approved. AI-DLC offers it at the end of
+the build; you can also run it yourself, for example after a review fix:
+
+```
+/aidlc unit push
+/aidlc unit push --later
+/aidlc unit push --remote billing=team
+/aidlc unit push --branch feature/refunds
+/aidlc unit push --commit-message-file aidlc/.aidlc-engine/request-text/unit-push-message-<record>.txt
+/aidlc unit push --finish-merge
+/aidlc unit push --merge-main
+/aidlc unit push --merge-main --put-aside
+/aidlc unit push --undo-merge
+/aidlc unit push --replace
+/aidlc unit push --to-fork
+```
+
+The commit message: with `--commit-message-file`, the Unit's commit takes the
+message in that file whole (a ticket key, a `Signed-off-by:` line), through
+git's own cleanup; the file sits directly in `aidlc/.aidlc-engine/request-text/`
+and is spent once the push is done. Without it, the message is `<unit>: <work>`,
+as before. The push question shows the message it will carry, which the agent
+drafts first in the style the repos' own commits follow; your own words replace
+it whole. When your hook or your host refuses the message, the line says so in
+their words and offers once to take the message to use; the retry puts it on the
+commit AI-DLC made there and could not push (an amend), never on a commit of
+yours or one a remote holds, and a message their hook will not take on such an
+amend leaves that commit as it was.
+
+In each repo the Unit's Code Generation recorded writing to (its
+`source-manifest.json`), it switches to a branch named after the Unit (new
+ones start from the fetched integration branch when your working tree allows,
+else from where you are, and the line names your unpushed commits that come
+along), commits exactly those files with `git commit` (your identity, signing,
+pre-commit and commit-msg hooks; in a file you had changed too, only the Unit's
+change; a Unit file you committed yourself and haven't pushed goes on the branch
+as you committed it, and your commit stays where it is), and once every repo is
+committed runs `git push -u <remote> <unit>`:
+no force, no `--no-verify`. The remote is the one git would push to
+(`branch.<unit>.pushRemote`, `remote.pushDefault`, the branch's remote, then
+`origin` or the one remote); `--remote <repo>=<name>[,...]` names it instead,
+and with several and none set the push offer lists each. Your other
+uncommitted work comes along uncommitted and is never committed; the line says
+where you are and the way back. What your host prints about your branch after
+the push, with a link in it, such as GitHub's link to create a pull request or
+GitLab's to create or view a merge request, comes with the line, as the host
+printed it. A refused push is said once, in the host's or
+hook's own words, and nothing retries. The result (each repo's branch, base,
+every head pushed, each changed file's blob and patch-id, and the Unit outputs
+the lead's project's later stages read) goes onto the Unit's claim at the lead's project, and
+`UNIT_PUSHED` is recorded; until the lead's project takes it (`Unit Push: unsent`), the
+next step offers to send it again. Not now to that offer says the Unit's record has no result
+until it is sent, and nothing offers it again; `unit push` sends it when you ask. A refusal by a rule of the lead's host (git's
+`[remote rejected]`) is said once, in the host's words, with what to ask its owner for,
+and that chat is not offered the send again; while the take itself is not recorded
+there, the offer waits until a look records it, and the build's end says once per chat
+that the lead's project has not taken the result yet. A repo the Unit changed that the lead's plan
+did not list is added to the build's repos first (`intent add-repo`), said once.
+A merge, rebase, cherry-pick or revert left under way in a repo is never
+committed over: the push says so with git's way to finish it or put it aside.
+A merge on the Unit's own branch with nothing left to resolve (a redo that
+merged the newer integration branch, say) is offered instead: **Finish the
+merge and push** runs `--finish-merge`, which concludes it with your own
+`git commit --no-edit` and then pushes.
+`--later` pushes nothing and only records that you said not now.
+
+When the push had to start the Unit's branch in a code repository from where
+you were, and main (the branch the Unit merges into, your team's Integration
+branch where one is set) changed one of the Unit's own files, the next step
+offers once to bring main in. On yes, `--merge-main` fetches main, merges it into
+the Unit's branch with your own git (your hooks, signing and identity; git's own
+merge message, or yours when you give one) and pushes the branch again; nothing
+is rewritten or forced. A clash is left for you to resolve, and `--merge-main`
+then finishes and pushes it, as a plain push does once it is resolved (with git's
+own merge message, or yours when you give one); `--undo-merge` takes the waiting merge back out. A
+change of yours in a file main changes, or a file of yours where main adds one,
+stops it before anything is merged, with the way on. On the workspace's own
+repository, a file of AI-DLC's record (a rules file, `repos.json`) that has a
+change here not committed and that main changes too stops it the same way, with
+an offer: on yes, `--merge-main --put-aside` keeps that change in git, puts the
+file back to its committed copy, brings main in, and puts the change back on top
+of main's at every end of the step (merged, a clash waiting, a merge undone, a
+push refused), still uncommitted; the finish of a clash never takes it into the
+merge commit. Where it does not go back cleanly, a file people and workers read
+(rules, knowledge, stage documents) holds both with git's marks. `repos.json` is put together where both sides only add different
+repositories; where one repository is listed differently, the line names it and
+asks which to keep; otherwise it stays as main has it, the change kept in git
+for now (not for good: git may drop it after a while) under the id the line
+names. A file a tool reads (any JSON file, a state file, the audit), or a file
+git cannot merge as text, is tried first without touching anything; where its
+change would not go back, the step does not start, and the line offers to show
+both so the two can be settled.
+
+When the Unit's branch on the remote still holds the build pushed before and
+this build is not on top of it (a redo from the newer main after a turn-down,
+a build moved onto what merged), the push asks whether to replace that branch
+or push a new one, `<branch>-2`. A pull request open from the branch stays the
+same one after a replace; the new branch needs a pull request of its own.
+`--replace` reads each repository's branch on its remote first and pushes with
+`--force-with-lease` on what this build's last push left there (on the
+workspace's own repository, with AI-DLC's record commit on top; or a clean merge
+of main the offer above made), so a commit anyone else put there, in any
+repository, replaces nothing anywhere. The branch a repository merges into is
+never replaced. The push line names the commit the branch was at before.
+When the branch on the remote is ahead of yours instead (your host's Update
+branch merged main into its pull request, or a suggestion was committed there),
+the push first brings those commits into your branch with your own git (a
+fast-forward, never a stash, a merge commit or a force) and then pushes on top
+of them, so nothing is replaced. Where they cannot come in that way (they
+change a file the Unit changes too, or a change of yours is in the way), it
+stops before anything is pushed, names the commit and the file, and offers to
+bring them in: `--merge-main` then merges your branch on the remote into yours
+with your own git (a clash is left for you to resolve, `--merge-main` again
+finishes it, `--undo-merge` takes it back out) and pushes as usual, so the pull
+request stays the same one. The other way is a new branch, without those
+commits. The replace stays for a build rewritten here (a redo, a rebase).
+
+When the repository a Unit's record goes to takes no push from you, and your
+clone of it has one remote that is not at the plan's address (your fork), the
+step after the take offers once to push a branch for the Unit there early, for
+a pull request of your own, with one empty commit on it (its message drafted
+for you; yours replaces it). On yes, `--to-fork` fetches the plan's main with
+your own git, makes the Unit's branch from it without tracking the plan's
+remote, makes the empty commit only where the branch has nothing of its own,
+and pushes it to the fork with its upstream there, so the Unit's own push later
+goes there too. Opening the pull request stays with you. A refused push takes
+the empty commit back. Not now (`--to-fork --later`) pushes nothing and removes
+the draft. If the remote for your fork is set to push to the plan's repository
+(its push address, or a `pushInsteadOf` rule in your git settings, points
+there), a push meant for your fork would reach the plan's repository. So there
+is no offer, and `--to-fork` stops before it makes a branch or a commit: it
+names that remote and gives the git command that shows where the remote
+pushes, so you can set it to push to your fork only. A later replace of that
+branch (after a rebase onto the plan's main,
+say) is leased on what the early push left there; that is known on this
+computer only, so from another computer of yours the push offers a new branch.
+You can ask for the early push in your own words too; `--to-fork --remote
+<repo>=<name>` names the remote that is your fork where your clone has several
+(never the one at the plan's address). Where that repository is not cloned here
+yet, the take's clone offer also offers to clone your fork by the address you
+give, with plain git, so the team's `repos.json` never takes a fork's address.
+When the Unit's own push is refused and the host names no rule of its own, the
+line offers to push to your fork instead: give its address (added to your clone
+as one remote on your word) or the name of a remote you have for it.
+
+The branch is named after the Unit unless you name it: when your team's
+branches follow a rule of their own (a pre-push hook, or the host, wants
+`feature/...`), say the name and the agent passes it with `--branch <name>`.
+From then on the Unit's branch goes by that name: in a repo where it was made
+under the Unit's name and not pushed yet, it is renamed, as `git branch -m`
+would; every later push, the push offer and the result the lead's project reads use it.
+`/aidlc unit <verb> --help` prints that verb's usage and changes nothing.
+
+### `/aidlc unit propose` and `/aidlc unit amend` - Change a shared input
+
+In a Unit's build, `propose --input <file> [--file <changed text>]` sends the
+lead your change to one of the files the Unit was approved with (your edited
+copy, or the text in `--file`), with your words in the request file its command
+names (`--request-file`); the build carries on, and
+offers it once when your copy changed. At the lead's project, the owner of the shared
+plan is asked once, with the path of the team's version (after a "Not now" it
+is not put again, and the board offers the choice once in each later chat), and
+the agent runs
+`amend <unit> --input <file> --answer <approve|reject> --proposal <revision> --request-file <file>`
+(`--input` the change's file as its record path, or a file name only one change
+waiting on that Unit ends with; otherwise nothing is recorded, and the refusal
+names each change that waits with its path)
+with their reply written to that file: their own words after the question was
+shown, not empty and not the agent's. The record keeps their reply as they typed
+it, from the message it came in (the agent names another with `--message <id>`).
+Keep `--proposal` from the question or board offer. If the team replaces the
+proposal before you answer, neither approval nor rejection is recorded. Open
+the current proposal and decide on that version. A direct command without
+`--proposal` still answers the current pending change.
+A change made on an older copy is put onto
+the text approved since; where the two do not fit together, nothing changes and
+both are shown, and the text the lead puts together from them is approved as
+written with `--file <that text>`. The lead can change a shared input themselves, with no team
+proposing it: they say the change or edit their copy, their own words approve it, and the agent
+runs `amend --input <file> [--file <their text>]`; it goes on the plan as an approved change does,
+and each team building with it hears it once. When the plan and every team already have that text,
+nothing is sent. An approved change is written into the lead's project's
+record with `SHARED_INPUT_AMENDED` for each stage there that used it, and goes
+onto the claim of every Unit whose stages read it; a team it did not reach is
+named.
+
+### `/aidlc unit send-back` - Send a taken Unit back from Build and Test
+
+At the lead's project, when Build and Test finds a Unit someone took wanting,
+`send-back <unit> --request-file <file>` sends it back to whoever built it in the
+failure's own words (written to the file first): its result and its done come
+off its claim, the board shows it back with whoever built it, who hears it once
+with the words, and the lead's project records it again once it merges again
+(`UNIT_SENT_BACK`, which keeps the lead's own words to send it back and the
+message they came in, beside the failure). Nothing of it is rebuilt at the
+lead's project. To fix it at the lead's project instead, the agent takes it
+back (`unit assign --here <unit>`) and reopens its Code Generation there.
+
+### `/aidlc unit catch-up` - Bring this checkout up to date before Build and Test
+
+At the lead's project, once every Unit is merged on its remote, Build and Test
+asks once when this checkout does not have them yet. `catch-up` moves each such
+repo's branch (the one the Units merged into, when it is checked out) forward
+to its remote's copy: it tries the move first in a copy of the index, then
+fast-forwards, never over a file git ignores. Where a squash or rebase merge
+left the branch ahead and behind with all of its work in the remote's copy, it
+brings it level with `git reset --keep` instead and names the commit it was at;
+it never stashes, merges or forces. A move git
+refuses (a file of yours in the way) changes nothing and says so in git's
+words; Build and Test then runs on what is here.
+
+### `/aidlc unit rebase` - Move an early build onto what merged
+
+In a Unit's build that started early on another Unit's pushed branch, once
+that Unit is done at the lead's project the build asks once whether to move onto the
+branch it merged into, unless the build's own Unit is done there too. `rebase` does it in each repo the build started early
+in: it fetches that branch and moves only the build's own commits onto it, with
+your own git (a plain rebase where the repo merged the other Unit with its
+commits kept, a rebase from the head the build started on after a squash or a
+host's rebase; a build with no commits of its own yet moves and keeps your
+uncommitted work). Nothing is pushed; for a build you had pushed, its next push
+asks whether to replace the branch it went on or to push a new one (`--replace`). The line says where you are now and the way back to your
+branch. A conflict is undone at once: the line gives git's words and says the
+build is where it was in that repo (only when git cannot undo it does the line
+name `git rebase --abort`). A rebase, merge, cherry-pick or revert of yours
+already under way there is never touched: the line says how to finish it or put
+it aside, and the move is offered again once it is done, as it is when your own
+changes kept git from making it.
+
+### `/aidlc unit lead-here` - Lead the work from another checkout
+
+In a checkout that did not make the work's plan (a fresh clone on another machine), the lead's own questions (a sign-off,
+an answer to a builder's proposed change) are not put: the step shows the board and the Units to take, as a
+teammate's clone does. A worktree you make of the checkout that made the plan, on the same computer (`git worktree
+add`, or a tool's own per-session worktree), counts as that checkout: it gets the lead's view with nothing said, and
+`unit lead-here --off` there takes that back for that worktree only. When you say you lead this work, whether or not
+you ask to carry it on there, the agent runs `unit lead-here` with your words and shows the lead's view in the same
+turn; it records `LEAD_HERE_SET` in that checkout's own audit, and from then on the lead's questions are put there.
+When you say you do not lead this work there, the agent runs
+`unit lead-here --off` with your words: it records the same row with `Lead Here: off`, and from then on that checkout
+gets a teammate's view again, whatever the lead's work did there in between. Nothing is written on the plan either way:
+anything the checkout wrote to the plan while it was the lead's stays, for the lead's own look to ask about.
+
+In a checkout that does not lead the work, the lead's own words write nothing: a sign-off, a repo turned down, a merge
+counted in your words, a pull request named as a build, an answer on a builder's proposed change, the sign-off setting,
+the approval setting for the Units, a Unit freed, a send-back from Build and Test, the plan's share, its move to another
+repository, and taking it off its branch. You are asked once, in that clone for that piece of work, whether you lead the work from there. Yes records it,
+shows where the work stands, then does what you asked, and from then on the lead's questions come there; no
+leaves it with the lead (`unit lead-here --off`), and a later one of the lead's words there says so, with the way on if
+you do lead it after all. A practice kept there stays there and is not written on the plan.
+
+### `/aidlc unit lead-sign-off` and `/aidlc unit sign-off <unit>` - The lead's sign-off
+
+`lead-sign-off on|off` records `Lead Sign-off` in the work's state at the lead's project;
+it is off by default. Once it is on, it goes off only when you ask: say so in the chat, or type the
+command yourself. The agent cannot switch it off on its own, and a run with nobody there never does,
+because off means results stop waiting for you. Turning it on is always allowed. While it is on, a taken Unit counts as done only once the
+lead signed its result off and every repo it changed merged. A Unit with no result at
+the lead's project that you count merged in your own words is done on that word: there
+is nothing to sign off. The lead's project asks
+once as a result arrives, and past the Unit stages a move kept, at the step that
+records its merge while a stage is left (after the last one, the work's end says
+it waits); the answer counts, so after a "Not now" the question is not
+put again and the board offers the choice once in each later chat; the
+agent runs `sign-off <unit> --request-file <file>` with their reply written to
+that file, under the same rules as any answer of theirs (their own words, after
+the question was shown, not the agent's). The record keeps their reply as they
+typed it, from the message it came in (the agent names another with
+`--message <id>`).
+
+### `/aidlc unit turned-down <unit> --repo <repo>` - Send a repo back
+
+At the lead's project, when a team's pull request in one repo is turned down. The agent
+runs it with your words in the request file its command names
+(`--request-file aidlc/.aidlc-engine/request-text/unit-turned-down.txt`). Your words go onto
+the Unit's claim, beside your words as you typed them in the message you said
+them in (the agent names another with `--message <id>`), and the team hears them
+once at its next step; its build asks
+once whether to take the Unit back to Code Generation so it can be changed and
+pushed again. A repo that already merged stays merged.
+
+### `/aidlc unit merged <unit> --repo <repo>` - Count a repo merged
+
+At the lead's project, when a repo merged a team's Unit in a way the board does not see (the
+change made again by hand, or merged through another branch). The agent runs it
+with your words in the request file its command names
+(`--request-file aidlc/.aidlc-engine/request-text/unit-merged.txt`). Your words, as you
+typed them in the message you said them in (the agent names another with
+`--message <id>`), go onto the Unit's claim, and the Unit's
+done record keeps them ("by your word"). Once every repo the Unit changed is merged, by the board's
+check or by your word, it is recorded at once:
+"<unit> is recorded as merged here." A repo still not merged records
+nothing, and the line says which.
+In work built in the workspace's own repository, a Unit whose builder pushed its code in a
+repository of its own, so that no result reached its record, is recorded as merged on your
+word for the repository you name.
+In a team's own build it names the way on instead: the lead's project checks the merge itself.
+
+With `--pull-request <n>`, your words name pull request `<n>` in that repo as the Unit's
+build (a partner team that can only push to its fork, say). The number goes on the plan,
+and the Unit counts as merged once git shows that pull request's last head merged in the
+repo (`refs/pull/<n>/head` on GitHub, `refs/merge-requests/<n>/head` on GitLab); AI-DLC
+reads no other pull request. The board then reads "its build is pull request 7 in
+reports". Naming another number for the same repo replaces it; where the Unit was already
+counted merged through the earlier one (or by your word), that merge is taken back and the
+Unit counts once the new one merges. `/aidlc unit release <unit>` takes the naming off and
+opens the Unit for a person or a team to take again; a merge counted through it, or by your word alone,
+is taken back the same way. Each take-back is one change on the plan and one
+`UNIT_MERGE_TAKEN_BACK` row in the audit; a Unit taken meanwhile stays taken.
 
 ### `/aidlc unit adopt <unit>` — Adopt a teammate's live claim
 
@@ -736,6 +1260,13 @@ After a Unit has been released and re-claimed, a later release must include
 `--expect-nonce` from `aidlc-unit.ts status`; this binds the command to the
 successor attempt and prevents a lost-output retry from tombstoning it.
 
+In a Unit's build (a team's take of the lead's Unit), `unit release <unit>` is
+the way back from the take: the lead's project's claim is released, open again,
+and the build is archived with its record and audit kept. At the lead's project,
+`unit release <unit>` opens a Unit someone took, or one the lead built here,
+again. In a checkout that does not lead the work, `unit release <unit>` of a Unit you took there is the way back from
+your take, and for any other Unit it is one of the lead's words (see `unit lead-here` above).
+
 ### `/aidlc unit participate` — Enable the guided picker
 
 Write the gitignored participant marker for this clone. A subsequent bare
@@ -748,7 +1279,7 @@ checkout without the marker receives the terminal fan-out notice instead.
 /aidlc unit participate
 ```
 
-### `/aidlc unit share` - Share main with the teams
+### `/aidlc unit share` - Share main
 
 Run from a checkout of team work that holds no Unit claim, on the integration
 branch:
@@ -758,16 +1289,146 @@ branch:
 ```
 
 It commits what git shows changed here (files git does not track included,
-ignored files and AI-DLC's own part of `.gitignore`, `AGENTS.md` and
-`opencode.json` left out), then pushes the integration branch to the remote
-with a plain push, never forced, so the teams can take Units from the plan or
-see a Unit that landed. Once it has pushed, it names what it committed: how
+ignored files and AI-DLC's own part of `.gitignore`, `.gitattributes`, `AGENTS.md`
+and `opencode.json` left out), then pushes the integration branch to the remote
+with a plain push, never forced, so Units can be taken from the plan, and a
+Unit that landed is seen. Once it has pushed, it names what it committed: how
 many files and, by name as changed, new or deleted, up to ten outside
-`aidlc/`, with how many more. After it, this checkout shows the board instead of
-building Units. A push the remote refuses keeps the commit and says why; pull
-the branch, then share again. `/aidlc` offers this step itself when it is due:
+`aidlc/`, with how many more. With `Home Location` recorded (the plan shared
+as a ref of its own), it commits only AI-DLC's record, with the code of a Unit
+built here, never your other changes, and names no files; with no Unit's code
+built here and the plan not shared yet, it says the plan was not shared by it and offers to share it. After it, this checkout shows the board instead of
+building Units. A push the remote refuses keeps the commit and says why. When it
+takes no direct push to the branch (a host's rule), it says so in the host's
+words and exits 0 with `"shared": false`, and the next step offers once to put
+the plan on its own branch (when the plan is already shared with the teams, the
+line says so and the offer puts AI-DLC's notes on the work on their own branch
+instead; with `Home Location` recorded, no Unit's code built here and the plan
+not shared yet, the next step asks whether to share the plan, and the offer for
+those notes comes once it is shared). Otherwise, pull the branch, then share
+again.
+`--branch` puts the share's own commit on a branch of its own,
+`aidlc-plan-<work>` (`-2`, `-3` when taken), pushes it with its upstream and
+passes on the host's link to open the pull request; only then does the checkout
+go onto it and the integration branch go back where it was. A branch the host
+refuses too changes nothing. `--back`, once that commit is in the integration
+branch, brings that branch level with the remote's (fast-forward only) and
+switches to it; when git refuses, it says git's reason and the checkout stays where it is. A checkout on another branch
+commits the plan (aidlc/) there and pushes nothing, says it is not on the
+branch: push it on a branch and get it merged your usual way, and exits 0 with
+`"shared": false`; `/aidlc` asks once there whether to commit the plan, and its
+yes runs this. On the plan's own
+branch it pushes that branch, so its pull request has the newer plan. `/aidlc` offers this step itself when it is due:
 before a Unit would start on the lead's checkout, and after a land the remote
-does not have yet.
+does not have yet. Its commit takes the message in the file
+`--commit-message-file` names, whole (`Share the plan`, or
+`Record the <unit> landing` after a land, without one); each offer that ends in
+it shows the message the agent drafted for it in the repo's own style, and your
+own words replace it. The file goes once the share is done; a push that did not
+go keeps it, so the same command runs again as written.
+
+At work whose Units are each built in the workspace of whoever takes it (`Home
+Location` recorded), `unit share --plan` shares the plan as a git ref of its
+own, `refs/aidlc/plans/<work id>`, in one code repository everyone who takes a Unit can read:
+the first of the work's repositories with an address, or the one `--repo <name
+or address>` names. The ref holds `plan.json` (the Units, the repositories each
+is built in, the stages and settings), the inputs your stages wrote, each with
+when you approved it (a file you changed after approving it goes as changed,
+with no time), and your team's practices and project rules. It is pushed with your own git as a commit on the
+ref's tip, never forced, and nothing is committed or pushed in the workspace:
+no branch is made, and no code clone gains a remote or a setting. It says where
+the plan is and the address anyone taking a Unit needs; run again with nothing new, it writes
+nothing. A repository that cannot be reached, refuses the push or has no address
+here is said in git's or the host's words, and nothing is written. When what is
+at the ref is not a plan this AI-DLC can read, the share writes the plan over it
+as a new commit on top, carrying the decisions on each Unit from the newest plan
+of this work in that ref's history, else from this computer's copy, and says
+when there were none to carry. A plan written by a newer AI-DLC is never written
+over. Once the plan is shared, `--repo` naming another repository moves it
+there: one commit on the plan's own history, with only where it lives and its
+version changed, then a note on the old repository's ref saying where it went,
+which a team reading the plan there follows; the plan's earlier versions stay
+readable in both repositories. When the old repository does not take the note,
+the plan stays in the new one. AI-DLC says that the old one holds no note of
+where the plan went, so that you give everyone who takes a Unit the new address. In three cases
+the copy just written is taken back instead and the plan stays where it was: the
+old repository could not be reached for the note, its plan kept changing
+meanwhile, or the old plan was written with a commit message of your own (a rule
+on messages is likely there). In that last case, give the commit message for the
+note and ask for the move again. Your other computers follow the note at their next look or share; one that holds words of yours the plan there
+lacks lists them, and `--carry-words` writes them on the plan as you gave them. Where the plan there has the
+opposite decision on a Unit, or another turn-down of it, the line asks which stands, or offers this computer's in
+its place; `--stands <unit>=here` writes this computer's word there and `--stands <unit>=plan` keeps the plan's,
+and where the line asked which stands, that Unit's other words go on with either answer. Nothing of the answer is remembered: `--carry-words` works it out
+again whenever you ask, and a second move by this computer into the same repository asks again. With a walking
+skeleton's code built in the workspace's own repository, the share also commits
+that code and AI-DLC's record and pushes them as above (`--branch` for a pull
+request). Its JSON output carries `plan: { repo, address, commit }`.
+
+On your own words for a branch people can open, `unit share --plan --visible`
+puts the plan on the branch `aidlc/plans/<work id>-<label>` in that repository
+instead of the ref (a plan already shared as the ref goes there with its
+history, and the ref is deleted). It is not for merging: a job that runs on
+every branch there (a check, a clean-up) can leave it alone by the pattern
+`aidlc/**`. Where a host refuses the plan's ref by a rule, the share offers the
+branch beside the way in for your own commit message. Once the plan is on its
+branch, every share, word and move goes on that branch; `unit share --plan
+--off-branch` puts it back in the ref there as it is, with its history, and
+deletes the branch, and after the plan is closed you are asked once whether to
+take the branch down.
+
+On your own words for the plan on main too, `unit share --plan --main` shares the
+plan as above, then commits AI-DLC's record (nothing else of yours) and pushes
+the integration branch, as `unit share` without `--plan` does: one step, where
+the plan lives in the workspace's own repository and no Unit's code is built
+here. A plan that lives in another repository has no such step. On a branch of
+your own it commits there and pushes nothing; where the branch takes no direct
+push, it says so once, and the next step on your word is `unit share --branch`.
+
+### `/aidlc unit commit-record` - Commit AI-DLC's record on this branch
+
+```bash
+/aidlc unit commit-record [--update [--leave <path>]...] [--commit-message-file <file>]
+```
+
+Commits everything in `aidlc/` that git does not ignore, and a `repos.json` at
+the project root that git does not ignore, on the branch this checkout is on,
+and pushes nothing. A file you staged outside `aidlc/` stays staged and out of
+the commit; a file staged under `aidlc/` goes in as it is in your working tree.
+Your own git hooks and signing run, and a hook that refuses the commit is said
+in git's words. It names the commit and how many files went in, or says there
+is nothing new to commit (exit 0). It commits nothing and exits 1 outside a git
+repository, while a rebase, merge, cherry-pick or revert of yours is under way
+(with how to finish it or put it aside), on no branch, and in a Unit's build in
+a clone of a workspace that holds the lead's work too, where `aidlc/` holds the
+lead's record. In a Unit's build in your team's own workspace it commits that
+build's own record: its own folder, and its space's own folders while git has
+none of that space yet, never another work's folder. `/aidlc` offers it once when
+the repo list changed and is not committed yet.
+
+With `--update` it commits AI-DLC's own files an update changed instead, in a
+Unit's build too: each one that still holds exactly what AI-DLC wrote, as its
+install record (`<harness folder>/tools/data/aidlc-manifest.json`) says, with
+nothing of yours changed in it since your last commit (a file it shares with
+you, such as `AGENTS.md` or `.gitignore`, only when your own part is as last
+committed), a file the update removed, and the move of a `repos.json` git
+tracks at the project root into `aidlc/`, made by this commit; nothing else of
+`aidlc/`. A settings file AI-DLC merges with your own settings, and that move,
+go in only when the offer after the update drafted the commit's message; a
+commit that does not go through leaves the list at the root. `--leave <path>`, once for each settings file
+that held changes of yours before the update (the offer writes the whole command),
+leaves that file out; a path that starts with `-` or is not inside the project is
+refused before git is asked anything. Without a message file the commit says
+`Update AI-DLC to <version>`. Every file of AI-DLC's it leaves
+is in its output.
+
+The commit takes the message in the file `--commit-message-file` names (a
+file directly in `aidlc/.aidlc-engine/request-text/`), whole, and `Update
+AI-DLC's record` without one. Each offer that ends in this commit shows the
+message the agent drafted for it in the repo's own style, and your own words
+replace it. A hook of yours that refuses the commit is said in git's words,
+with the way on: tell AI-DLC the message to use, and it commits with it. The
+file goes once the commit is made.
 
 ### `/aidlc unit publish <unit>` — Publish a completed candidate
 
@@ -791,8 +1452,8 @@ after a publish to publish again with them:
 
 The command requires a clean tracked worktree and CAS-updates the live claim ref
 to a candidate commit that preserves both claim and implementation history.
-AI-DLC's own part of `.gitignore`, `AGENTS.md` and `opencode.json` (written when a
-session starts in a fresh clone) does not count, here or at landing; it stays
+AI-DLC's own part of `.gitignore`, `.gitattributes`, `AGENTS.md` and `opencode.json`
+(written when a session starts in a fresh clone) does not count, here or at landing; it stays
 uncommitted, and any other change still stops both.
 A change to a record outside the Unit's `construction/<unit>/` folder (an Inception
 artifact such as `contract-summary.md`, say) is still published, but pin will refuse
@@ -848,7 +1509,7 @@ main.
 Accepted decisions are `approve` and `reject`. The command records the
 person's answer when a typed human turn follows the pin (pin's output names this
 command for each answer). The person's words may come in a file instead of
-`--user-input`: `--request-file aidlc/.aidlc-request-text/<name>.txt`, which
+`--user-input`: `--request-file aidlc/.aidlc-engine/request-text/<name>.txt`, which
 AI-DLC writes when it prints the command for you (after pin, the agent writes
 your reply to the file pin's commands name), so no shell reads them on the way;
 the file goes once the decision is recorded. A pinned Unit lands with a
@@ -926,6 +1587,27 @@ are asked only when one sentence names two branches. A named branch that git
 cannot use, or that is not on the remote, is reported with the file it came
 from instead of being replaced by another layer's choice.
 
+Where the work's code is in repos of its own, each repo's Units start from, and
+are merged back into, the branch on that repo's line,
+`- **Integration branch (<repo>)**: <branch>`, read the same way (`project.md`,
+then `team.md`, then `org.md`). A repo with no line uses its default branch, as
+the lead's clone last saw it. Practices Discovery writes a line only for a repo
+whose branch is not its default; to add or change one, tell AI-DLC the branch or
+edit the line
+(`aidlc engine state practices-branch --file team.md --repo <repo> --branch <name>`
+does the same). The share question names each repo's branch and the plan
+carries it, so every teammate starts from that branch whatever their own
+clone's default is.
+
+Beside it, `- **Changes reach main**: by pull request` (or `by merge request`)
+or `- **Changes reach main**: by direct push` says how changes reach the branch
+on the Integration branch line, whatever that is called. It is read the same
+way, `project.md` first, and puts the matching share choice first, marked
+Recommended. With the line in no file it is by pull request, as AI-DLC's
+`org.md` says; Way of Working words with no line are no line, never read; a
+line with another value marks neither choice. Practices Discovery writes it
+into `team.md` only when your answer says how your changes reach the branch.
+
 ```
 /aidlc unit status
 ```
@@ -962,9 +1644,9 @@ stage-graph integrity are in place. Clean and warnings-only reports exit 0; a
 failed check exits 1. The full report writes to stdout in all cases so the
 orchestrator surfaces it either way. Core doctor checks change no file of yours.
 They do bring AI-DLC's own copy of the active space's memory up to date
-(`aidlc/active-memory/`, and on Kiro IDE its steering copies), as every session
+(`aidlc/.aidlc-engine/active-memory/`, and on Kiro IDE its steering copies), as every session
 start does, so the command is safe to run before the first intent is created;
-once an intent exists it also records a `HEALTH_CHECKED` audit row. Plugin checks execute installed plugin code: plugin authors are required by convention to keep those scripts read-only, but the runtime cannot enforce that property.
+once an intent exists it also adds a `HEALTH_CHECKED` row to the audit log of the work you are on. When that work is finished (Completed or Archived) doctor adds nothing to it, unless you are running one of its stages on its own (`/aidlc --stage <slug> --single`). Plugin checks execute installed plugin code: plugin authors are required by convention to keep those scripts read-only, but the runtime cannot enforce that property.
 
 When a workflow has issues, `--doctor` also lists the structured findings in its Project section, one `warn [<id>] <summary>` row with a `fix:` line each (e.g. `runtime-graph-missing`), for a missing runtime graph, cold hooks, and similar "it will not advance" causes. The live report and `--export` share one analysis, so the findings are identical either way.
 
@@ -980,6 +1662,7 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 |-------|-------------------|
 | Prerequisites | Self-contained binary, or `bun` on PATH for a copy install |
 | Installed runtime | Active machine version and installed harness distributions, when using the binary channel |
+| Git start time | Starts git three times (`git --version`, which reads nothing of your project), measures each start and shows the fastest under `--verbose`. At 100 ms or more, or when git has not answered in 5 seconds, it is a warning with the time and the git it started: AI-DLC starts git many times while it works, so its steps take longer on such a machine. Run doctor again when the machine is quiet; if it still warns, show the row to whoever looks after the machine. On Windows, when it warns at 100 ms or more and the folder `git --exec-path` names holds a different `git.exe` (not a copy of the first), doctor times that one too and names it when it starts at least a tenth faster. Advisory - never fails |
 | Project stamp | Project distribution/version compared with the engine that serves the project: the release `.aidlc-version` pins, or else the running release |
 | Hook presence | Every framework hook wired by `settings.json` exists in `.claude/hooks/`; a wired-but-missing hook fails loudly. AI-DLC's status line is checked from your own `.claude/settings.local.json` when you turned it on; it only shows progress, so an `aidlc-statusline.ts` nobody wired is never reported as enforcement that is off. Sourcing the expected roster from `settings.json` means adding a hook there auto-checks it |
 | Hooks enabled (Claude Code) | `disableAllHooks: true` is not the resolved value across Claude Code's settings layers (enterprise managed file plus alphabetical `managed-settings.d/` fragments → `.claude/settings.local.json` → `.claude/settings.json` → `~/.claude/settings.json`, highest-precedence definition wins). A resolved `true` silently skips every present hook, so it fails loudly and names the layer |
@@ -987,7 +1670,7 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 | Kiro hooks switched off | On the Kiro harness: every AI-DLC hook file in `.kiro/hooks/` (`aidlc-*.json`) that carries `"enabled": false`, which Kiro IDE writes when you switch a hook off under Agent Hooks (a committed file can carry it too). The guard hook (`aidlc-guard-tool-call`), the reply recorder (`aidlc-record-human-turn`) and the older guard files a project may still hold fail, each naming what is no longer protected; any other AI-DLC hook switched off is one warning. The fix is to turn the hook back on under Agent Hooks in Kiro IDE, or in Kiro CLI to change `"enabled": false` to `true` in the hook's file, then quit Kiro and start `kiro-cli --v3` again in the folder |
 | Kiro ignore sources | On the Kiro harness with the Markdown conductor (`.kiro/agents/aidlc-aidlc.md`, used by Kiro IDE and Kiro CLI v3): evaluates git's global excludes file (in a git repo), `~/.kiro/settings/kiroignore`, the project `.gitignore`, and `.kiroignore` independently against the reads the engine sends the agent to make through `fs_read`: for every stage `harness.json` selects in the compiled graph, the stage file and the persona and knowledge the conductor holds inline (the engine's own roster at Standard and Minimal depth, within the directive's 8 KiB `inline_context_paths` cap), plus `stage-protocol.md` and its `stage-protocol-<name>.md` modules and the files beside each skill's `SKILL.md`. Contributor-only protocol files such as `stage-definition.md` are not loaded, so they are not counted. Plugins count however they were composed. `SKILL.md` files, the conductor agent (`agents/aidlc-aidlc.md`), `aidlc-common/conductor.md`, and `tools/`, `sensors/`, `hooks/`, `scopes/`, and `steering/` are loaded by Kiro itself or the engine, not through `fs_read`, and are not counted. A rule that hides only some of them is reported with a count and the framework folders it touches. Global-source rules that hide `.kiro/` fail, naming the source and line, because Kiro's `fs_read` guard (Kiro IDE and Kiro CLI v3) then denies every stage, agent, and protocol read. Workspace-source matches warn, because doctor cannot tell which Kiro runs: in Kiro IDE they apply only when `kiroAgent.agentIgnoreFiles` names the file (the default includes `.gitignore`; `[]` disables workspace sources), and doctor cannot read that IDE setting; Kiro CLI v3 applies `.kiroignore` (so a match there denies those reads) and not `.gitignore`, and the warning says which. A source doctor cannot evaluate (for example, `git` is not on PATH, which in a git repository also hides a custom `core.excludesFile`, or git refuses a repository that exists on disk) warns as `not evaluated` rather than passing. Rows name sources by fixed names such as `~/.config/git/ignore` and `.gitignore`, never by path, rule text, or git error text. A `!.kiro/` in another file does not undo a deny |
 | Workspace shell | `.claude/` + `aidlc/spaces/default/memory/` are present (the shipped shell) |
-| Active space method copy | `aidlc/active-memory/` (the git-ignored copy every harness include reads) holds the active space's `memory/` files; the check writes it first, as every session start does, so a difference left is a file that cannot be written there (warn) |
+| Active space method copy | `aidlc/.aidlc-engine/active-memory/` (the git-ignored copy every harness include reads) holds the active space's `memory/` files; the check writes it first, as every session start does, so a difference left is a file that cannot be written there (warn) |
 | VS Code agent request cap | Copilot only: `.vscode/settings.json` sets `chat.agent.maxRequests` to 100 or more. Unset (VS Code's default of 50), lower, not a number (a number in quotes included), or unreadable warns, because VS Code then stops a long stage to ask "Continue to iterate?" and the chat waits until someone answers. The fix names the line to write in the file |
 | Submodules | If a `.gitmodules` is present, reports how many submodule paths are declared and how many are uninitialized, naming `git submodule update --init --recursive` when any are (advisory - never fails) |
 | Env scope | `AWS_AIDLC_DEFAULT_SCOPE` (if set) names a valid scope |
@@ -995,12 +1678,12 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 | Hook heartbeats | `.aidlc-engine/hooks-health/` contains timestamps from hook executions (for a record with none of its own, the beat of the turn that created it, written just before the record existed, counts for its first five minutes). No heartbeat is advisory only before workflow progress; once work advances it fails, and a newest heartbeat more than five minutes behind the newest stage/gate event fails as stopped, with the harness's own step to get its hooks running (on Claude Code, `"disableAllHooks": false` in `.claude/settings.local.json`, or the organization policy; when `.claude/settings.json` is missing, not valid JSON or registers none of AI-DLC's hooks, that file's repair instead). Heartbeats stay in the clone whose hooks wrote them, while audit records travel in git, so when only other clones' audit records show the progress (a teammate's work you pulled) it is a warning instead, `This workflow was run in another clone (<machine>); this clone has no hook record for it yet`, with nothing to fix in this clone |
 | Claude managed hook policy | On the Claude harness only, uses the existing managed-settings resolver (`AIDLC_MANAGED_SETTINGS_PATH`, current and legacy Windows paths, macOS, Linux/WSL) plus alphabetical `managed-settings.d/` fragments and fails when effective `allowManagedHooksOnly` is `true` |
 | Your replies are not being recorded | When stage/gate events exist but the audit has no `HUMAN_TURN`, warns that the person's replies are not being recorded (so the next approval will be refused), with the harness's own hook step as the fix |
-| Hook drops | Surfaces any `.aidlc-engine/hooks-health/<hook>.drops` telemetry - each records a failure a hook swallowed to avoid breaking your tool call - with the drop count, last timestamp, and most frequent reasons per hook, and the remediation (inspect, then delete the file). A hook whose latest failure is under 24 hours old is a warning shown without `--verbose` (`Hook failures, the latest within the last day`), counting every failure; it clears a day later or when the file is deleted. Each reason is shown only up to its first colon, the hook's own summary, with secrets redacted; the detail after it stays in the file. Older failures, and `[advisory]` lines from the plugin compose hook, are a passing advisory row. A hook's normal decisions (the Stop hook letting a turn end because you have to answer first) go to `<hook>.trace` instead and are never counted. Only a `[degraded]` drop (a half-applied plugin compose) fails |
+| Hook drops | Surfaces any `.aidlc-engine/hooks-health/<hook>.drops` telemetry - each records a failure a hook swallowed to avoid breaking your tool call - with the drop count, last timestamp, and most frequent reasons per hook, and the remediation (inspect, then delete the file). A hook whose latest failure is under 24 hours old is a warning shown without `--verbose` (`Hook failures, the latest within the last day`), counting every failure; it clears a day later or when the file is deleted. Each reason is shown only up to its first colon, the hook's own summary, with secrets redacted; the detail after it stays in the file. Older failures, and `[advisory]` lines from the plugin compose hook, are a passing advisory row. A hook's normal decisions (the Stop hook letting a turn end because you have to answer first) go to `<hook>.trace` instead and are never counted. On GitHub Copilot, the times AI-DLC worked out a step and could not pass it to the agent (for example because working out the step took longer than GitHub Copilot will wait, or because the chat moved on first) are counted apart, in their own row (`Steps not passed to the agent`). It says how many times in the last day (and in all, when that is more), when the latest was, what can cause it, and what to do; it is a warning while the latest is under a day old and a passing row after that. Only a `[degraded]` drop (a half-applied plugin compose) fails |
 | Workspace source boundary binds | Only when workflow state exists: runs the same workspace source walk Plan Approval binds a plan to. Passes with the first 12 hex characters of the fingerprint; fails naming the reason code and path (for example `budget-entries at .`, `dangling-symlink at linked/src`, `excluded-path at node_modules/pkg`), says what the plan question does under the settings in force, and gives the repair text: add the offending path to the exclude list in `.aidlc-source-paths.json`, declare real source under an excluded directory in its paths list, or remove the broken symlink, then run `next`. Under Guard Policy strict with plan approval on it says Plan Approval decisions are refused and adds the last resort, only on your own word: ask the assistant in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files. Otherwise it says the plan question is asked as usual (with plan approval off, the plan is built as written) and the build starts without a check of the project's files |
 | Current step out of date | Only while it lasts: the step the assistant was working from went out of date (the chat was compacted, or the workflow state changed after the step was issued). Says when and why, and, when known, which state lines changed and which AI-DLC command wrote them; the fix is `next` as its own command, which hands the current step out again and keeps an approval that still matches (warning - never fails) |
 | State drift | the active intent's `aidlc-state.md` matches the last `WORKFLOW_COMPLETED` in the audit |
 | Pending approval | When the current stage has waited at an organic approval gate for more than 24 hours, identifies it as waiting for a human rather than stuck and points to `/aidlc --status` (advisory - never fails) |
-| Background subagents | Reports fresh and stale session-scoped entries in `aidlc/.aidlc-sessions/subagent-inflight.json`. Fresh entries are advisory; stale or malformed entries fail with the exact removal step, run at your own terminal. Silent when absent |
+| Background subagents | Reports fresh and stale session-scoped entries in `aidlc/.aidlc-engine/sessions/subagent-inflight.json`. Fresh entries are advisory; stale or malformed entries fail with the exact removal step, run at your own terminal. Silent when absent |
 | Set-aside Bolt attempts | Informational list of saved attempts: slug, stamp, age in days, mode (`snapshot`, `branch-tip`, or `legacy` for saved heads; `evidence-only` when only reviewed source refs remain), restored checkout ownership, and typed restore/purge operations with optional safe display commands or rendering errors (purge only for evidence-only entries). These entries are neither warnings nor failures |
 | Cycle detection | `stage-graph.json` has no cycles |
 | Orphan stage files | Every slug in the graph has a matching `<phase>/<slug>.md` on disk |
@@ -1016,13 +1699,14 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 | Duplicate producers | Every consumed artifact has a single producer; multiple producers are reported with their stage slugs and resolved first by graph load order (advisory - never fails) |
 | Keyword overlap | A hint more than one plan has is a warning, naming the plans (the plan proposal lists it under each) |
 | Rule drift | Surfaces live team/project headings that overlap populated org policy for contradiction review, and reports lifecycle-stale overlaps in a separate stale-suppressed row (advisory — never fails) |
+| Rules some stages can't see | Warns when a rules file in `aidlc/spaces/default/memory/` (such as `team.md` or `project.md`) is not reaching some of AI-DLC's stages, so the work in those stages does not follow it, and gives the command that puts it right (a warning, never counted as a problem) |
 | Paired sensor coverage | Confirms every rule that names a paired Sensor resolves to a Sensor some stage actually fires (advisory — never fails) |
-| Workspace records | Reports uncommitted changes under `aidlc/` so shared records are not left only in one checkout, leaving out `aidlc/.aidlc-request-text/`, the forwarding latch earlier Kiro CLI (V2) releases wrote as `aidlc/.aidlc-forwarding-latch`, and an audit log whose only change is the entries doctor writes about its own runs (when those are all there is, the row passes and says so); while git tracks or shows a request file or the latch, or holds a removed one its ignore rules do not cover, it gives no commit command, since `git add aidlc/` would take your request in; while a Setup git does not track row stands, it gives no command either, since `git add aidlc/` alone would leave that setup out (advisory - never fails) |
+| Workspace records | Reports uncommitted changes under `aidlc/` so shared records are not left only in one checkout, leaving out `aidlc/.aidlc-engine/request-text/`, the forwarding latch earlier Kiro CLI (V2) releases wrote as `aidlc/.aidlc-forwarding-latch`, and this clone's own audit log when its only change is the entries each look and each doctor run add after what is committed, none a decision of yours (when those are all there is, the row passes and says so); while git tracks or shows a request file or the latch, or holds a removed one its ignore rules do not cover, it gives no commit command, since `git add aidlc/` would take your request in; while a Setup git does not track row stands, it gives no command either, since `git add aidlc/` alone would leave that setup out (advisory - never fails) |
 | Setup git does not track | One row for each installed harness while git neither holds nor ignores its install record and lists files AI-DLC wrote for it: the line `aidlc config` says once when it first sets that harness up, naming the folders and files to commit so teammates who use that tool get the same setup. Silent while a request file or the forwarding latch keeps the records row from giving a command (advisory - never fails) |
-| Request folder | Only when git can see files in `aidlc/.aidlc-request-text/`: they hold your own requests, so it names the steps, never running them: add the line `aidlc/.aidlc-request-text/` to the project folder's `.gitignore` when the folder is not ignored yet (and check no later rule of yours un-ignores it), and, in the project folder, `git rm --cached -r -f -- aidlc/.aidlc-request-text/` (the files stay) when git tracks them, then commit and push the removal and the `.gitignore` change (a refresh may have left it uncommitted) so teammates' clones drop it too; a removal not committed yet keeps the row (advisory - never fails) |
+| Request folder | Only when git can see files in `aidlc/.aidlc-engine/request-text/`: they hold your own requests, so it names the steps, never running them: add the line `aidlc/.aidlc-engine/request-text/` to the project folder's `.gitignore` when the folder is not ignored yet (and check no later rule of yours un-ignores it), and, in the project folder, `git rm --cached -r -f -- aidlc/.aidlc-engine/request-text/` (the files stay) when git tracks them, then commit and push the removal and the `.gitignore` change (a refresh may have left it uncommitted) so teammates' clones drop it too; a removal not committed yet keeps the row (advisory - never fails) |
 | Forwarding latch | Only when git can see `aidlc/.aidlc-forwarding-latch`, a file earlier Kiro CLI (V2) releases left: it holds the words of a request of yours (the first call the hook named for it), and a `git add aidlc/` before the `.gitignore` part listed it took it in (the hook no longer writes it): the same steps as the request folder, for that one file: the ignore line `aidlc/.aidlc-forwarding-latch` when it is not ignored yet, `git rm --cached -f -- aidlc/.aidlc-forwarding-latch` (the file stays) when git tracks it, then commit and push (advisory - never fails) |
 | Declared workspace repos | When `repos.json` exists, compares its declared set with the sibling repos runtime discovery sees on disk (advisory - never fails) |
-| Workspace gitignore | When `repos.json` exists, checks that the managed `.gitignore` block matches the declared repo set (advisory - never fails) |
+| Workspace gitignore | When `repos.json` exists, checks that the managed `.gitignore` block matches the one `aidlc system workspace-sync` would write now for the repos `repos.json` lists (advisory - never fails) |
 
 **Example output:**
 
@@ -1072,10 +1756,10 @@ doctor's exit code.
 `--output <dir>` overrides the output location; the default is
 `aidlc/diagnostics/` under the project.
 
-**What it produces:** a timestamped `.tar.gz` when a system `tar` is available,
-otherwise the report directory is retained with instructions to compress it
-yourself before sharing (no new package dependency, no bespoke archive writer).
-The report contains:
+**What it produces:** a timestamped `.tar.gz`, written by AI-DLC itself, so
+it needs no system `tar` and its entries carry no user or group name; if the
+archive cannot be written, the report directory is retained with instructions
+to compress it yourself before sharing. The report contains:
 
 | File | Contents |
 |------|----------|
@@ -1091,8 +1775,9 @@ then runs **deterministic** condition→remedy rules (no LLM) for the
 common "it will not advance" causes: state/audit drift, and a missing runtime
 graph / cold or frozen hook heartbeats. A stage waiting at its approval gate is
 shown in the timeline's Gate column and is no warning.
-Findings come from the same shared `DoctorFinding` model the
-live `--doctor` uses, so the command and the report can never diverge. A remedy
+Findings come from the same run and the same shared `DoctorFinding` model the
+live `--doctor` uses. The report's text is redacted as described under Safety,
+and it names no folder of a stale project pin registration. A remedy
 that names a recovery bypass (for example an `AIDLC_DISABLE_*` env var or an
 "archive your workspace" instruction) is always flagged as not safe to automate.
 
@@ -1106,7 +1791,9 @@ workflow starts while workflow-authority readers remain intent-scoped. `list` an
 runtime-graph files, artifact/contribution/question/memory bodies, environment
 variables, or command output. Every emitted string is redacted: your home dir
 becomes `~`, the project root becomes `<project>`, intent ids and Unit names are
-hashed, and secret-like values are scrubbed. Inputs whose real path escapes the project root
+hashed, and secret-like values are scrubbed. The project pin registry row gives
+only how many stale registrations there are, not those other projects' folders.
+Inputs whose real path escapes the project root
 are refused (a symlinked leaf or parent is not followed out of the tree),
 per-file and total size are capped (truncations are recorded in the manifest),
 and files are created owner-only where the platform supports it.
@@ -1333,9 +2020,9 @@ override instead: the scope's cap applies again and follows later scope
 changes. No override raises a class above the stage's declaration or adds a
 reviewer a stage does not declare.
 Without an override, classic runs one advisory pass per reviewer-bearing stage
-in the gated flow, with the findings presented at the approval gate. Explicit
-autonomous construction is exempt: it retains its single pre-merge reviewer,
-including under classic. Neither the scope cap nor the ceremony switches disable that review.
+in the gated flow, with the findings presented at the approval gate. Reviews of
+Units a swarm builds are exempt: they keep the stage's own class, including
+under classic. Neither the scope cap nor the ceremony switches disable those reviews.
 Updates the `Review Override` field in `aidlc-state.md` and logs a
 `REVIEW_CLASS_CHANGED` audit event. It can be supplied when a workflow is
 created or alongside `--scope`; a same-as-current scope applies the review
@@ -1412,15 +2099,16 @@ that the message is yours, came through this chat, and has not been used up by
 a decision after it (the one approval or answer that same message gave leaves
 it standing); the setting then reads `set by you`, and a setting turned off
 keeps your whole message on its audit row as `Person Reply`. A message that
-does not check out is refused,
-and the refusal says why. Without `--message`, the setting reads `set by you`
-only when you typed it on your own line or ran the command at your own
-terminal, and `set by a command` otherwise (it is applied either way); a
-lowering (a check off, plan approval or summary confirmation off, Guard Policy
-`relaxed` or `off`) is refused instead. `--person-words '<words>'` and
-`--person-words-file <file>` are still taken but prove nothing: the engine
-keeps those words as the agent's own text (`Conductor Summary`), and the
-setting reads `set by a command`.
+does not check out is refused, and the refusal says why, unless you typed that
+setting yourself (on your own line in the chat, or at your own terminal): then
+the setting goes ahead as it does without `--message`. Without `--message`, the
+setting reads `set by you` only when you typed it on your own line or ran the
+command at your own terminal, and `set by a command` otherwise (it is applied
+either way); a lowering (a check off, plan approval or summary confirmation off,
+Guard Policy `relaxed` or `off`) is refused instead. `--person-words '<words>'`
+and `--person-words-file <file>` are still taken but prove nothing: the engine
+keeps those words as the agent's own text (`Conductor Summary`), and the setting
+reads `set by a command`.
 
 ```bash
 aidlc engine config set guard-policy relaxed --sensors off --intent login-fix --space platform
@@ -1536,6 +2224,9 @@ starts next: `Guard Policy relaxed for the piece of work you start now (set by y
 Where other work is there to pick up, it goes to whichever work the chat picks
 up or starts next (`... for the work you pick up or start next (set by you).`);
 a later `strict` takes back a check typed off before it.
+A Unit the chat takes from a lead's plan is built with that setting too, even
+where the plan says otherwise; you are told when you take it, and it goes to the
+lead with the Unit.
 Typed with a request, it goes with that request
 (`Guard Policy relaxed for the work you are asking for (set by you).`): new work
 takes it at creation, and continuing open work applies it there; the message
@@ -1565,7 +2256,7 @@ assignment.
 The session-start hook keeps its `presence-bypass-<session>` stamp in the Plan
 Approval runtime directory for an attended harness launched with
 `AIDLC_SKIP_HUMAN_PRESENCE_GUARD=1`.
-Model tools cannot invoke hooks or write `aidlc/.aidlc-sessions/` or any
+Model tools cannot invoke hooks or write `aidlc/.aidlc-engine/sessions/` or any
 `.aidlc-plan-approval/` or `<record>/.aidlc-engine/gate-words/` directory, as enforced by the
 [state-transition guard](../reference/06-hooks-and-tools.md#pretooluse-aidlc-state-transition-guardts).
 Memory-held strict refuses first and overrides both the policy word and any
@@ -1844,8 +2535,8 @@ their chat (`/aidlc --learnings off <request>`, or before any work exists),
 which records `set by you`. The saved override is committed with the intent
 and survives sessions. An environment kill switch takes precedence without
 overwriting that saved choice. Turning a ceremony off does not uninstall or
-remove hooks, remove required stage gates, or disable the single pre-merge
-reviewer used when you explicitly choose autonomous construction.
+remove hooks, remove required stage gates, or disable the reviews of Units a swarm
+builds.
 
 Turning summary confirmation off removes the person's `Looks correct`
 checkpoint, so it follows the fence rule: the person types
@@ -1901,7 +2592,7 @@ is set where you run `config flags --bypass`, the command says so for each check
 but sensors, learnings and usage tracking, instead of saying the check is off.
 Recording or clearing a switch changes only that settings file (and AI-DLC's
 gitignored note of how it was set,
-`aidlc/.aidlc-sessions/recorded-switches.json`) and refreshes no harness files,
+`aidlc/.aidlc-engine/sessions/recorded-switches.json`) and refreshes no harness files,
 so it also works while a workflow is running: the next check reads it, with no
 restart. AI-DLC's managed `.gitignore` block already lists
 `aidlc.settings.local.json`; on an install from before that, the first `--local`
@@ -1942,12 +2633,11 @@ and an offer to turn it back on, for example:
 
 Right after you turn a check off yourself, that line states the way back instead
 of asking about what you just decided: "You can turn it back on any time." When
-a wider place would change something, it then offers that place, once: "Do you
-want it off for the whole project instead?" after this piece of work, "Do you
-want it off for this whole machine instead?" after this project. Asking for a
-check that is already off there says so, with the same offer. This machine, a
-check with no project switch, and the Guard Policy have nowhere wider to go, so
-nothing is asked, and nothing is asked of a command you run at your own
+a wider place would change something after this piece of work, it then offers
+that place, once: "Do you want it off for the whole project instead?" Asking for
+a check that is already off there says so, with the same offer. Nothing is asked
+after this project or this machine, for a check with no project switch, or for
+the Guard Policy, and nothing is asked of a command you run at your own
 terminal. Nothing is asked after a switch for this piece of work either while
 you keep its summary confirmation and its learnings step off yourself, which is
 how the agent records "do not ask me anything"; turn either back on and the
@@ -2179,7 +2869,7 @@ up to 64 KiB, and removes the file once read. `log decision` takes the question 
 same way with `--decision-file`, and its choices, one a line, with `--options-file`
 (a choice holding a comma can also go as its own `--option '<choice>'`), and `learnings surface` a correction with
 `--correction-file`. A file the agent wrote for `next --request-file` works for an
-answer too: `log answer --request-file aidlc/.aidlc-request-text/request.txt` reads
+answer too: `log answer --request-file aidlc/.aidlc-engine/request-text/request.txt` reads
 it as `next` does and removes it once the answer is taken, so a refused answer
 keeps it; it is not passed beside `--details` or `--details-file`.
 
@@ -2200,6 +2890,16 @@ none of its words. The id is
 engine-to-agent text and is never shown to the person.
 See [Hooks and Tools](../reference/06-hooks-and-tools.md#read-only-audit-commands) for pairing rules, ordering, and filters.
 
+At the summary confirmation, the Plan Approval question and the Construction
+policy and verification command questions, `--details` also takes the option's
+number in the order it was shown, so a reply in any language names its choice:
+the number alone (`--details "1"`, `"1."` or `"(1)"`), the number with that same
+option's English label (`--details "2. Request changes"`), or the number, a colon
+and what the person asked to change (`--details '2: rename the handler'`). No
+other words after the number are read: for "1. Está correto" the agent passes
+`--details "1"`. A number the question did not offer, or one followed by another
+option's label (`--details "2. Looks correct"`), names no choice and is refused.
+
 ### `aidlc engine log install` - a system install the person asked for
 
 ```bash
@@ -2216,6 +2916,22 @@ prompt on this work, carries their words, and no later decision has spent it),
 reads none of its words, and records the packages as `SYSTEM_INSTALL_REQUESTED`.
 The install of those packages then runs, its `SYSTEM_INSTALL_ALLOWED` row naming
 that message and their words, until the next decision of theirs.
+
+### `aidlc engine log change` - a change to a built Unit the person asked for
+
+```bash
+aidlc engine log change --message <id>
+```
+
+Once a Unit's Code Generation is approved, its code changes only when the person
+asks. When they asked in the same message that approved it ("Approve, and move
+the page files into shop-web"), the approval has already used that message: the
+approval's return and the refusal of the change name this command with their
+messages. The agent names the one that asked; the engine proves it as it proves
+any request, reads none of its words, and records it as `UNIT_CHANGE_REQUESTED`
+with the Unit. The change then runs, its `ASKED_CHANGE_ALLOWED` row naming that
+message and their words, until the next decision of theirs. Where no Unit is
+built and approved here, it records nothing and says so.
 
 ### `aidlc engine bolt set-autonomy` - change Construction approvals
 
@@ -2241,7 +2957,9 @@ Autonomy controls ordinary completion approvals. Every Unit still needs Plan
 Approval while plan approval is on (with it off, each Unit's plan is built after
 one line and recorded as skipped), and verification command selection and skeleton checkpoint approval
 always need the human. Pre-generation summary confirmation needs the human only when
-`directive.ceremony.summary_confirmation === "on"`. Failures halt. Existing
+`directive.ceremony.summary_confirmation === "on"`. The failures Construction
+stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure))
+halt. Existing
 workflows without `Construction Checkpoints` retain their legacy first-stage
 and late stage approvals; team-owned Unit gates retain their own policy.
 
@@ -2353,6 +3071,10 @@ only with explicit authorization, then retry with current approval evidence.
 If the application source or plan changed, re-present any required Plan Approval.
 The requirement concerns application source, not a blanket commit of unrelated
 framework records or other files.
+Git on Windows doesn't allow some file names (CON, AUX, NUL, COM1 and a few
+others, with any extension), so it can't check out a file named that way. If
+your code has one, AI-DLC can't build your Units at the same time on Windows: it
+tells you which file and offers to build them one after another.
 
 The same preflight names nested repositories whose source files would become
 empty folders in a Unit worktree because their gitlinks have no `.gitmodules`
@@ -2428,11 +3150,23 @@ replaces the session's prior challenge and response; a successful answer appends
 the audit event before consuming both. An append failure leaves the same response
 retryable; stale, mismatched, and successfully consumed responses are refused.
 A reply that approves (the agent reads the person's reply and passes
-`--details "Approve"`; a bare number or another word is refused as naming no
-choice) emits the tool-owned
+`--details "Approve"`, or the option's number as shown; another word is refused
+as naming no choice) emits the tool-owned
 `VERIFICATION_COMMAND_RECORDED` receipt; one that asks for changes records only
 `QUESTION_ANSWERED` and means propose another command without setting state. A reply
-that picks neither is refused with the one follow-up to ask. The receipt
+that picks neither is refused with the one follow-up to ask.
+
+One case differs from the command asked about: the person says yes and names
+another command in the same reply (for example "yes, but use npm run test:ci
+instead"). They are not asked a second time: AI-DLC uses the command they named
+and keeps their reply with it. This holds when their reply contains the command
+exactly, letter for letter and as whole words (`npm run test` is not found inside
+`npm run test:ci`), so nothing they did not type runs on their computer.
+If it does not (for example "yes, but use the CI script instead"), they are asked
+about the new command once. The agent writes the named command to
+`verification-command.txt` and passes `--details "Approve"`.
+
+The receipt
 carries the stage, checkpoint, session, SHA-256 of that canonical command, the
 complete canonical command as `Command Label` (never truncated), and the human's
 exact choice.
@@ -2506,7 +3240,8 @@ the blocking gate checks of the checkpoint's stages on the Unit's own outputs; a
 failing one refuses with the Unit named for the check's Fix or Override question,
 and the person's Override is retried with `--override-blocking-sensors --user-input
 "Override blocking sensors"` ([blocking checks at a Unit's checkpoint](../reference/07-sensor-system.md#default_severity)). Approval requires a current
-verified proof. Show "Verified with `<full command>` (exit 0)" in the human
+verified proof, or the person's "approve it as it is" over a check that ran and did not pass
+(`--over-failed-check`, above). Show "Verified with `<full command>` (exit 0)" in the human
 approval question, copying the complete `verification_command` from the current
 tool output into a code span without abbreviation. This display label is the full
 canonical command, not a prefix. Only after `verify` reports `verified: true` and
@@ -2551,11 +3286,15 @@ aidlc engine bolt checkpoint --action approve --unit "<unit>" --kind <unit|skele
 aidlc engine bolt checkpoint --action reject --unit "<unit>" --kind <unit|skeleton> --user-input 'Request Changes' --reason '<human feedback>'
 ```
 
-When the person, as they decide, asks for a review finding to be fixed or
-rejects one, add `--fix-finding "<review-artifact>#R-NN"` to approve, or
-`--reject-finding '<review-artifact>#R-NN=<their reason>'` to reject
-(`--reopen-finding` for one the reviewer marked fixed that they say is not),
-once per finding, as at a stage's gate.
+When the person, as they approve, says what they want for a review finding,
+pass one flag for each of those findings on approve, as at a stage's gate:
+`--fix-finding "<review-artifact>#R-NN"` for one to fix, `--accept-finding
+"<review-artifact>#R-NN"` for one they accept, `--reject-finding
+'<review-artifact>#R-NN=<their reason>'` for one they say does not apply, and
+`--reopen-finding '<review-artifact>#R-NN=<their reason>'` for one the reviewer
+marked fixed that they say is not. A finding they do not mention is left open.
+On reject (Request Changes), `--reject-finding` and `--reopen-finding` are
+passed the same way.
 
 When the person answered while another engine question was on screen (where
 their words belong, a new-work offer), their reply is not kept for the checkpoint;
@@ -2719,8 +3458,9 @@ aidlc engine bolt swarm-checkpoint --action approve --batch <N> --units "<Units>
 aidlc engine bolt swarm-checkpoint --action reject --batch <N> --units "<Units>" --user-input 'Request Changes' --reason '<human feedback>'
 ```
 
-The finding flags (`--fix-finding`, `--reject-finding`, `--reopen-finding`) work
-as at a Unit checkpoint; a batch's rejection records them on each Unit's row.
+The finding flags (`--fix-finding`, `--accept-finding`, `--reject-finding`,
+`--reopen-finding`) work as at a Unit checkpoint; a batch's rejection records
+them on each Unit's row.
 
 The action consumes the response; a changed checkpoint needs a new question and
 answer. As for a Unit checkpoint, `--message <id>` records a reply the person
@@ -2747,7 +3487,17 @@ claimed files or outputs changed after it was checked, a strict Guard Policy
 makes it unready with `changed_after_check: true`, and `ask` then offers the
 person Request Changes only; under relaxed or off the change is kept, recorded
 once as `CHANGE_ACCEPTED` (`swarm-batch`), and `ask` / `approve` return its line
-in `notices`. Resolve `errors`
+in `notices`, except a Unit's line whose every file a landing of the batch made
+on this clone settled by hand: that landing's own line named them, so only the
+row is written. The row of a landing that settled more than 20 files by hand
+names 20 and then how many more, so the lines about its files are returned.
+Under strict, what the person's own git (a pre-commit hook, a
+filter) did to a Unit's files as they landed is not such a change: the landing
+told the person once, and the batch stays ready. The same holds for a fix staged
+for a landing their hook refused, and for a file their hook changed and left
+uncommitted. A change made to those files after the landing still makes the
+batch unready, and so does a file settled by hand when the landing clashed, or
+one git merged from both sides. Resolve `errors`
 rather than rebuilding the whole batch or inventing a pass. Re-run `next` after
 approval or rejection; a batch approval is not whole-stage
 approval. Later completion-only stage directives settle bookkeeping without
@@ -2814,7 +3564,7 @@ the committed approved baseline for recreation. The replacement can keep the
 same approval while other batch members continue or have already landed.
 Missing directories and unrelated old discard records do not authorize this
 recovery.
-Per-Unit approval remains mandatory however the question is presented.
+While [plan approval](13-customization.md#plan-approval) is on, each Unit's plan gets its own approval record, however the question is presented.
 See [Construction Execution](../reference/03-orchestrator.md#construction-execution).
 
 ### `aidlc engine worktree restore` — recover files from a set-aside attempt<a id="aidlc-engine-worktree-restore-recover-files-from-a-set-aside-attempt"></a>
@@ -3141,18 +3891,34 @@ it, and reverting an edit restores the original fingerprint.
 
 ### `aidlc engine workspace reclassify` - new project or existing code
 
-`aidlc engine workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun]` is the command behind a mid-workflow `/aidlc --project-type` and the answers to the "this folder now has code" question. It scans the folder again and records the type as the person's in one locked write, audited first as `WORKSPACE_RECLASSIFIED`. The step `next` prints names `--message <id>` for the agent to fill with the id of the person's message that said the type, with the ids and times of the messages it can name; the engine proves that message as it does for `config set`, and the audit row records it as `Message Id`, with its words as `Person Reply`. No words file is written. It never moves the workflow itself: when it puts Reverse Engineering back behind the current stage, the next `next` names the redo jump that runs it. On finished or archived work it records the type and leaves the plan as it is. Its reply is a `done` directive that continues the workflow (with `--then-rerun`, used when the same request asked for more, a `print` that runs the same `next` again). What you hear is said with the next step the agent speaks from: the new type and what was found, any stage that ran before the code was there and how to redo it, and, when the type changes, how to undo it. That the code gets documented next is said by the redo jump when it runs ("Once you approve the code's documentation, we're back at Practices Discovery."), so a skip of Reverse Engineering asked for in the same breath never hears it.
+`aidlc engine workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun]` is the command behind a mid-workflow `/aidlc --project-type` and the answers to the "this folder now has code" question. It scans the folder again and records the type as the person's in one locked write, audited first as `WORKSPACE_RECLASSIFIED`. The step `next` prints names `--message <id>` for the agent to fill with the id of the person's message that said the type, with the ids and times of the messages it can name; the engine proves that message as it does for `config set`, and the audit row records it as `Message Id`, with its words as `Person Reply`. No words file is written. It never moves the workflow itself: when it puts Reverse Engineering back behind the current stage, the next `next` makes the redo jump that runs it and returns Reverse Engineering's first step. On finished or archived work it records the type and leaves the plan as it is. Its reply is a `done` directive that continues the workflow (with `--then-rerun`, used when the same request asked for more, a `print` that runs the same `next` again). What you hear is said with the next step the agent speaks from: the new type and what was found, any stage that ran before the code was there and how to redo it, and, when the type changes, how to undo it. That the code gets documented next is said by the redo jump when it runs ("Once you approve the code's documentation, we're back at Practices Discovery."), with Reverse Engineering's own step, so a skip of Reverse Engineering asked for in the same breath does not hear it from the stage after.
 
 ### `aidlc-workspace-sync` - clone and reconcile the declared repo set<a id="aidlc-workspace-sync-clone-and-reconcile-the-declared-repo-set"></a>
 
 This is a **direct tool invocation**, not an `/aidlc workspace-sync` command. It
-reconciles a multi-repo workspace against the optional `repos.json` manifest at
-the workspace root (see
+reconciles a multi-repo workspace against the optional repo list,
+`aidlc/repos.json` (or a `repos.json` at the workspace root that a release before
+2.12 wrote; see
 [Declaring the repo set](03-spaces-and-intents.md#declaring-the-repo-set-optional-manifest)):
 
 ```bash
 aidlc system workspace-sync [--force]
+aidlc system workspace-sync --write-manifest
 ```
+
+`--write-manifest` writes the repo list (in `aidlc/` when the workspace has that
+folder) from the repos found here (each child
+repo, or the workspace itself as `"path": "."` when it is the one code repo),
+with the address each one's `origin` points to, read and never changed; it
+writes nothing when `repos.json` already exists, except the one
+`intent add-repo` made for the workspace folder itself (`"path": "."`), unchanged
+since, which gains the repos found here; it leaves a user or token in an origin
+address out. AI-DLC offers to run it once per clone, at a stage
+boundary (when Units are built one at a time, a Unit's first step of a stage
+is one), the first time the work records repos or teams are chosen; one
+person's work on one repo is never offered it. A `repos.json` that
+`intent add-repo` made for the workspace folder itself does not stop the offer,
+which then asks to add the repos found here to it.
 
 If your shell has no `aidlc` command (a copied project, or a teammate's clone
 of one), run `bun .claude/tools/aidlc-workspace-sync.ts` instead, with your
@@ -3168,18 +3934,28 @@ are replaced successfully remain under the ignored
 `.aidlc-workspace-sync-recovery-*` directory for inspection; a staging
 `.aidlc-workspace-sync-txn-*` folder left by a run that was cut off is ignored
 too and can be deleted. The tool clones
-repos declared in `repos.json` but missing on disk, rewrites the managed block
-in the workspace `.gitignore` to one `/{name}/` line per repo (plus its two
-own folder patterns), and writes an
-`aidlc.code-workspace` VSCode multi-root file listing the root plus each child
-repo. In a Copilot project that file also carries VS Code's agent request cap,
+repos declared in `repos.json` but missing on disk into the folder each one's
+`path` gives, and names that folder as it clones (yours from `aidlc/repos.local.json` when you set one; a clone into a
+path outside the workspace is staged beside that folder, so another drive works,
+and a `.aidlc-workspace-sync-clone-<repo>-*` staging folder there that could not be
+removed, or that a cut-off run left, is named once in one line and left for you to
+delete),
+rewrites the managed block in the workspace `.gitignore` to one `/{path}/` line
+per repo whose checkout sits inside the workspace (never the workspace itself,
+plus its two own folder patterns), and writes an `aidlc.code-workspace` VSCode
+multi-root file listing the root plus each repo's folder. A repo with no `url`
+to clone it from is left as it is, with one line on how to add its `url` (exit
+`2`; an `org` in `repos.json` is read and ignored), and a line of `repos.local.json` that is not read is said
+once. A repo that `repos.json` puts inside a folder whose name starts with a dot, or at a place that is not on
+this computer, is not cloned either, with one line saying why (exit `2`). In a Copilot project that file also carries VS Code's agent request cap,
 `"settings": { "chat.agent.maxRequests": 200 }`, added once to a file with no
 settings yet; the keys and values already in its settings are kept (the file
 is rewritten, so comments in it are not). A declared
 `branch` is checked out for a new clone. Repos already on disk
 are never re-cloned or switched; a mismatch there remains an advisory.
 
-An orphan checkout (on disk but not in `repos.json`) blocks the run and is
+An orphan checkout (a child folder with its own `.git` that `repos.json` neither
+names nor places by `path`) blocks the run and is
 removed from the active sibling set only when you pass `--force` and the tool
 can prove it has no local-only state. That proof overrides configurable status
 defaults, includes untracked and ignored files and directories (including empty
@@ -3258,7 +4034,7 @@ composed in the project:
 
 ```text
 $ aidlc engine plugin sync
-aidlc engine plugin: Nothing synced: this tool keeps no list of your plugins, so name each one's folder: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
+Kiro CLI doesn't tell AI-DLC which plugins you have, so nothing was updated. Run this once for each plugin, with the folder that plugin is in: `aidlc engine plugin sync --plugin-root <test-pro's folder>`.
 ```
 
 Where another harness comes first in the project (a `.claude` folder beside
@@ -3300,7 +4076,7 @@ and `--json` for one result object.
 
 ### `aidlc-utility recompose` - in-flight plan flips
 
-`aidlc engine recompose [--skip <slug,...>] [--add <slug,...>] [--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] [--message <id>] [--reason <text>]` flips PENDING, ahead-of-cursor stages' plan suffixes on the live state file. Both flags accept comma-separated lists and can be repeated; all occurrences accumulate, with duplicate slugs counted once. Supply at least one flip and omit a flag when its list is empty. A bare flag, blank value, empty CSV element, unknown flag or extra positional argument is a usage error, and no flips are applied. The settings flags carry settings approved together with the flips: they are applied in the same state write, with their `CEREMONY_SET` or `REVIEW_CLASS_CHANGED` rows after `RECOMPOSED`, so one approval never leaves the plan half-changed. With `--message <id>` naming the person's message that approved them, the settings read `set by you` once the engine proves that message, as for `config set`. A setting on its own goes through `config set`. `--reason <text>` records why the plan changed on the `RECOMPOSED` row; the engine passes it when a jump puts a skipped stage back on the plan. On finished work (`Status: Completed`) it changes nothing: the refusal names the plans that run the stages asked for after the last one, and switching to one (`/aidlc --scope <plan>`) reopens the work there.
+`aidlc engine recompose [--skip <slug,...>] [--add <slug,...>] [--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] [--message <id>] [--reason <text>]` flips PENDING, ahead-of-cursor stages' plan suffixes on the live state file. Both flags accept comma-separated lists and can be repeated; all occurrences accumulate, with duplicate slugs counted once. Supply at least one flip and omit a flag when its list is empty. A bare flag, blank value, empty CSV element, unknown flag or extra positional argument is a usage error, and no flips are applied. The settings flags carry settings approved together with the flips: they are applied in the same state write, with their `CEREMONY_SET` or `REVIEW_CLASS_CHANGED` rows after `RECOMPOSED`, so one approval never leaves the plan half-changed. With `--message <id>` naming the person's message that approved them, the settings read `set by you` once the engine proves that message, as for `config set`. A setting on its own goes through `config set`. With no setting, `--message <id>` names the message the person asked for their skip in: when `--reason` is the engine's own reason for that skip, the `RECOMPOSED` row's Reason keeps their words after it, and a message that does not prove leaves the Reason as given. `--reason <text>` records why the plan changed on the `RECOMPOSED` row; the engine passes it when a jump puts a skipped stage back on the plan. On finished work (`Status: Completed`) it changes nothing: the refusal names the plans that run the stages asked for after the last one, and switching to one (`/aidlc --scope <plan>`) reopens the work there.
 
 ```bash
 # Equivalent ways to skip both stages after approval:
@@ -3352,7 +4128,7 @@ A name is lowercase letters, digits, and single hyphens, starting with a letter,
 
 `next --scope <scope> --skip <slug,...> --add <slug,...> -- "<description>"` creates a workflow on `<scope>` with stages dropped or added for this piece of work only; the conductor passes them for a custom composed plan, and you can type them too. Typed with a request that names no plan, they are yours on the plan question: Go ahead creates the proposed plan with them, and so does another plan you pick from its list (a stage a plan already leaves out or runs is left off for that plan), and Tailor a plan hands them to the composer, so the plan it shows has them. Each slug must name a stage; an initialization stage, a stage on both lists, or a change the scope already makes (`--skip` of a stage it skips) is refused before anything is created. The work's state records `Plan: <name>` (`--plan-name <name>`, which the conductor passes with the composer's suggested name; lowercase letters, digits and hyphens; `tailored plan` without it), and no scope file is written. With `--save-as <name>`, which the conductor passes for **Approve and save as scope**, the creation also saves the plan as a scope with that name, the save [`scope save`](#aidlc-engine-scope-save-keep-a-plan-as-a-scope) does; a name that is taken or cannot name a scope is refused before anything is created. On a running workflow, `/aidlc --skip <slug,...>` and `/aidlc --add <slug,...>` change its remaining stages at once through `recompose`, with no approval question (you named the stages), and say in one line what changed and the way back. A scope or setting typed in the same command is applied first. A stage you name that has already started (in progress, being revised after you asked for changes, or waiting at its own approval question) is skipped where it stands, whatever kind of stage it is, and the work goes on, or ends when it was the last stage on the plan (the way back is to run it on its own, `/aidlc --stage <slug> --single`); an approval typed in the same message at an open gate is recorded too, so both happen once (at a question that named several stages, "skip Functional Design and approve the rest" approves the ones you did not skip, together). While Construction runs one Unit at a time, the step a Unit is on is skipped for that Unit only or for every Unit from here, as your words say (a skip that names no Unit is for every Unit from here); for one Unit the way back is `/aidlc --stage <slug> --unit <unit>`, and a Unit whose code step you skipped has no checkpoint. A team's main checkout that works every Unit itself reads a skip the same way. A later step of the Unit walk, or a stage after it such as Build and Test, comes off the plan for every Unit. A stage you add that the work has just passed over ("Approve, and add User Stories next" recorded as the approval first), while nothing after it has started, is put back and runs next, as when the add comes first. A flip the plan cannot take is refused with what you can do instead.
 
-After a skip, the undo that one line names holds until the work moves past the earliest stage the change named (a stage it added: until that stage starts), or, with nothing after it on the plan, until the work is finished, and the line says which. While Construction runs one Unit at a time, a step of the Unit walk taken off the plan for every Unit holds until the first stage after the walk starts, since the work stays on the walk until every Unit is through; Reverse Engineering the work still owes holds until the first Construction stage starts. After that, a skipped stage runs on its own with `/aidlc --stage <slug> --single`. A skip typed at the open gate of the stage just before it names only that way, since approving that gate, which the same reply usually does, moves the work past it at once.
+After a skip, the undo that one line names holds until the work moves past the earliest stage the change named (a stage it added: until that stage starts), or, with nothing after it on the plan, until the work is finished, and the line says which. When that line also names later stages, it names the skipped stage or stages whose documents they normally use, and says they will work from what is there instead. While Construction runs one Unit at a time, a step of the Unit walk taken off the plan for every Unit holds until the first stage after the walk starts, since the work stays on the walk until every Unit is through; Reverse Engineering the work still owes holds until the first Construction stage starts. After that, a skipped stage runs on its own with `/aidlc --stage <slug> --single`. A skip typed at the open gate of the stage just before it names only that way, since approving that gate, which the same reply usually does, moves the work past it at once.
 
 `--depth` and `--test-strategy` take exactly `minimal`, `standard`, or `comprehensive`; `next` refuses any other value before it names a command.
 
@@ -3370,11 +4146,11 @@ bun .claude/tools/aidlc-graph.ts ars --iae 0.30 --csu 0.80 --ve 0.40 --r 0.20 --
 
 `bun .claude/tools/aidlc-graph.ts validate-grid [--proposal <path>] [--strict] [--project-type <t>] [--keywords <csv>] [--guard-policy <strict|relaxed|off>] [--report] [--matched <stock-scope> | --custom]` validates an arbitrary `{"<stage>": "EXECUTE"|"SKIP"}` JSON grid. Without `--proposal` it reads the composer's proposal file, the `proposalPath` that `detect --json` prints. The proposal must name every compiled stage exactly once; missing stages, unknown stages, and invalid actions are errors. Lenient mode mirrors `validate-scope` (an off-path required producer is advisory); `--strict` hard-rejects it (the recompose posture). `--keywords` checks each granted keyword against the keywords existing scopes already have: a shared one is an advisory naming the other plan (`The hint "bug" is also bugfix's; the plan proposal lists it under both.`), and the grid still validates (the composer runs this before the gate when keywords are granted, and `scope save --keywords` saves the hint and prints the same line). `--guard-policy` (or a `guardPolicy` member beside `stages`; the retired `--change-control` flag and `changeControl` member still resolve) checks the composer's proposed Guard Policy value: anything but `strict`, `relaxed`, or `off` is an error, a `relaxed` or `off` proposal under a memory layer's `Mode: strict` is refused naming that file, and the accepted value is echoed as both `guard_policy` and `change_control`. A `scopeSettings` member beside `stages` checks the composer's six scope settings: it must name exactly `sensors`, `learnings`, `summary_confirmation`, `plan_approval`, and `collaborators` (each `on` or `off`) and `review_cap` (`adversarial`, `advisory`, or `none`); an unknown key, a missing key, or any other word is an error. The accepted values are echoed as `scope_settings`, and `summary.off` lists what they switch off. `--matched <stock-scope>` or `--custom` names the composer's route for a front/report proposal: either one requires `scopeSettings` and a Guard Policy. Neither route writes a scope file. `--matched` rejects a grid that differs from that stock scope and a Guard Policy below its default (a stricter value is one creation applies); any other setting may differ, except that plan approval cannot be off where the scope the plan runs on has it on (only the person turns it off, in their own words at the gate), and a passing run echoes `routing`, `matched_scope`, and `creation_settings`, the typed changes applied to this piece of work at creation (for example `{"learnings": "off", "review": "adversarial"}`). `--custom` picks the stock scope the plan runs on, the nearest one whose Guard Policy default is the proposal's or lower (any one for `strict`) and that adds nothing the gate does not show (no walking skeleton, and no test strategy other than the plan's depth); with `--project-type greenfield` it prefers one meant for new work over a scope marked `existing_code: true` (`bugfix`, `refactor`, and `security-patch` ship marked) whenever one qualifies, and a passing run echoes `routing`, `base_scope`, `plan_changes` (the `skip` and `add` stage lists that turn that scope's grid into the plan), `creation_settings` against that scope, and `creation_depth` when the proposal's `depth` member differs from that scope's; it requires that `depth` member (`minimal`, `standard`, or `comprehensive`) and rejects a Guard Policy that no stock scope defaults to or below, and a plan that skips an initialization stage. During a front compose, a passing `--matched` or `--custom` run keeps that plan for the request the compose step opened, with its `creation_depth`, its `creation_settings` and a Guard Policy above that scope's default, so approving a custom plan creates the stages, depth and settings the gate showed. Every run without `--matched` also echoes `custom_start`, the `guard_policy` and `scope_settings` a custom plan starts from: the `classic` scope's, whichever stock scope the plan runs on (omitted when `classic` is not an enabled scope). Every run also echoes `matched_start`, the `depth`, `guard_policy` and `scope_settings` of the stock scope a matched plan carries (the one `--matched` names, else the nearest), so the composer takes them from the validator instead of a scope file. Any `on` ceremony that a kill switch (`AIDLC_DISABLE_*`, set or recorded) forces off on this machine gets an advisory too, since the scope stores `on` but the ceremony will not run. The result also carries `nearest_stock`: every graph/plugin-authored stock scope ranked by grid distance from the proposal (`{scope, diff, differs}` ascending, composer-authored scopes excluded), so the composer's matched-vs-custom verdict is the validator's number rather than an LLM recount. `--report` is the composer's run for a code-findings report: `nearest_stock` then ranks only `bugfix` and `security-patch`, `--custom` picks its base from those two, and `--matched` with any other scope is an error, so a report never lands on a lighter scope (such as `express`, with no reviewers or plan approval) whose grid happens to sit nearer. When the person names the scope for the report themselves, the composer runs without `--report`, so their choice stands.
 
-The `summary` counts the stages and approval gates the plan runs; its `shown` count, the stages after Initialization, is the number every line the person reads uses. With `--project-type greenfield` it leaves out Reverse Engineering, which creation skips on a new project, so the counts the plan offer shows are the ones creation prints. A passing `--custom` run adds `skipped_inputs` when the plan drops a stage the stock scope it runs on runs (the stages creation records as skipped; Reverse Engineering is left out on a new project, where creation skips it) or its own changes leave a stage it keeps without a required input that scope does not leave out: each skipped stage by name with the stages it keeps that use what it makes, none when no kept stage does (`[{"stage": "Units Generation", "used_by": ["Contract Design", "Functional Design", "Code Generation"]}, {"stage": "Deployment Execution", "used_by": []}]`), which the plan offer says once, in one line. A stock scope's own unmade inputs stay advisories only.
+The `summary` counts the stages and approval gates the plan runs; its `shown` count, the stages after Initialization, is the number every line the person reads uses. With `--project-type greenfield` it leaves out Reverse Engineering, which creation skips on a new project, so the counts the plan offer shows are the ones creation prints. A passing `--custom` run adds `skipped_inputs` when the plan drops a stage the stock scope it runs on runs (the stages creation records as skipped; Reverse Engineering is left out on a new project, where creation skips it) or its own changes leave a stage it keeps without a required input that scope does not leave out: each skipped stage by name with the stages it keeps that use what it makes, none when no kept stage does (`[{"stage": "Units Generation", "used_by": ["Contract Design", "Functional Design", "Code Generation"]}, {"stage": "Deployment Execution", "used_by": []}]`), and `skipped_note`, the one line the plan offer says for them (`This plan skips Units Generation, which Contract Design, Functional Design and Code Generation use, and Deployment Execution.`). A stock scope's own unmade inputs stay advisories only. A passing `--matched` or `--custom` run also adds `depth` (for example `"comprehensive"`) to the `summary`: the plan's depth, its own or, when it names none, that of the stock scope it runs on. Unless the person set a depth themselves, the work is created at that depth and the plan offer names it on its plan line.
 
 ### `aidlc-sensor` — inspect and fire Sensors
 
-Sensors are deterministic checks that run after every `Write` or `Edit` to a stage output (see [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) and reference [Sensor System](../reference/07-sensor-system.md)). The PostToolUse hook fires them for you; this tool lets you list, describe, and manually fire one.
+Sensors are deterministic checks that run after a matching `Write` or `Edit` to a stage output, or at the stage's approval gate (see [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) and reference [Sensor System](../reference/07-sensor-system.md)). The PostToolUse hook and the approval gate fire them for you; this tool lets you list, describe, and manually fire one.
 
 With the Sensors ceremony `off`, automatic hook dispatch and blocking-sensor
 gate checks are skipped. The hook stays installed, and an explicit `fire`

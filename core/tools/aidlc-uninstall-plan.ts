@@ -302,7 +302,13 @@ export const INSTALL_ROOT_ANSWERS = [
   "kiro-ide-terminal-dropped", "kiro-ide-terminal-warned", "kiro-ide-terminal-shell",
 ] as const;
 
-export function buildUninstallPlan(purge: boolean): UninstallPlan {
+// `keepUnverifiedVersions`: uninstall goes through on a version whose ownership
+// inventory cannot be verified, keeping and listing that version as it does one
+// with no manifest; prune still stops on it.
+export function buildUninstallPlan(
+  purge: boolean,
+  options: { keepUnverifiedVersions?: boolean } = {},
+): UninstallPlan {
   assertSafeUninstallRoot();
   const root = resolve(installRoot());
   const command = resolve(commandPath());
@@ -440,8 +446,16 @@ export function buildUninstallPlan(purge: boolean): UninstallPlan {
           preserved.add(version);
           continue;
         }
-        const full = readInventory(manifest, "installedFiles", name, version);
-        const inventory = full ?? readInventory(manifest, "installedRuntime", name, version);
+        let full: ReturnType<typeof readInventory>;
+        let inventory: ReturnType<typeof readInventory>;
+        try {
+          full = readInventory(manifest, "installedFiles", name, version);
+          inventory = full ?? readInventory(manifest, "installedRuntime", name, version);
+        } catch (error) {
+          if (!options.keepUnverifiedVersions) throw error;
+          preserved.add(version);
+          continue;
+        }
         if (!inventory) {
           preserved.add(version);
           continue;

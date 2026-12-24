@@ -409,7 +409,7 @@ methodology knowledge. A plugin may also ship house rules (Method/rules, below).
   (agent-v1 JSON, naming each MCP server it uses as `@<server>` in `tools`),
   and a trust entry for it in `toolsSettings.subagent.trustedAgents` of
   `.kiro/agents/aidlc.json`; on V3 and Kiro IDE it needs neither.
-  On Kiro CLI, a natively dispatched plugin roster worker's hand-authored agent-v1 JSON must also include `file://aidlc/active-memory/**/*.md` (the engine's copy of the active space's memory, the same path on every install) in its `resources` array, resolving to at least one existing Markdown file, because plugin workers receive the same active-stage rules as core workers.
+  On Kiro CLI, a natively dispatched plugin roster worker's hand-authored agent-v1 JSON must also include `file://aidlc/.aidlc-engine/active-memory/**/*.md` (the engine's copy of the active space's memory, the same path on every install) in its `resources` array, resolving to at least one existing Markdown file, because plugin workers receive the same active-stage rules as core workers.
 - **Sensors.** Ship the manifest `sensors/aidlc-<id>.md` **and** its script under
   `tools/` (both — a manifest alone is discoverable but its script must live in
   `tools/` to run). The `aidlc-<id>.md` name at the top of `sensors/` is a hard
@@ -534,7 +534,11 @@ your stage prose names it the same way, `{{INVOKE}} test-pro-report`, which
 becomes the right form for each install.
 AI-DLC starts the script with its own runtime, the way doctor starts a doctor
 check: Bun on a copy install, the `aidlc` binary on a native one, with no shell
-in between, so it works in PowerShell, cmd, and POSIX shells alike. The script
+in between, so it works in PowerShell, cmd, and POSIX shells alike. On both
+installs AI-DLC does not load the project's `.env` files or read its
+`bunfig.toml` when it starts your script; if your script needs a value from a
+`.env` file, have it read that file itself (the project's folder is in
+`AIDLC_PROJECT_DIR`). The script
 gets every argument after the name, stdin, stdout, stderr, and its exit code
 passes through. `AIDLC_PROJECT_DIR`, `AIDLC_HARNESS_DIR`, and
 `AIDLC_PLUGIN_NAME` are set. On a native install an `aidlc` command the script

@@ -23,6 +23,8 @@
 
 ### Support Stages
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Name | What This Agent Contributes |
 |-------|------|-----------------------------|
 | scope-definition | Scope Definition and Prioritization | Validates scope against delivery feasibility and available capacity |

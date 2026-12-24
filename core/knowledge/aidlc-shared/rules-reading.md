@@ -102,8 +102,8 @@ first non-empty, non-conflicting section:
 1. **`aidlc/spaces/<active-space>/memory/project.md`** — project-specific
    specialisation.
 2. **`aidlc/spaces/<active-space>/memory/team.md`** — team-affirmed practices.
-3. **`aidlc/spaces/<active-space>/memory/org.md`** — framework defaults written
-   in team voice.
+3. **`aidlc/spaces/<active-space>/memory/org.md`** — your organization's
+   defaults (AI-DLC ships a starting file).
 4. **Hardcoded defaults** — used only when all three layers are empty
    (greenfield first run before practices-discovery has run, or when the
    project SKIPs practices-discovery).
@@ -120,11 +120,6 @@ Hardcoded defaults are:
 | Testing Posture | test-after ordering when no methodology is affirmed; the test-strategy axis governs volume |
 | Deployment | trunk-based with on-merge staging deploy; production gate is human-approved |
 | Code Style | defer to project linter/formatter configuration |
-
-When the fallback chain has to descend to layer 4, emit
-`PRACTICES_SECTION_EMPTY` (advisory-only) so doctor and downstream
-observability can flag projects running on framework defaults vs affirmed
-team practices.
 
 ---
 
@@ -168,7 +163,5 @@ If `team.md` `## Way of Working` had read "We use GitFlow with
 `--base develop` instead — same fallback chain, populated layer wins.
 
 If all three layers were empty (a project that SKIPped practices-discovery),
-the agent would emit `PRACTICES_SECTION_EMPTY` and apply the hardcoded
-default — `{base: "main", strategy: "squash"}`. Doctor surfaces this so
-the team can run practices-discovery later if they want their own
-practices captured.
+the agent would use the hardcoded default — `{base: "main", strategy:
+"squash"}`.

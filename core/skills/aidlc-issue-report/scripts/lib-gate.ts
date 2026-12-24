@@ -436,8 +436,8 @@ const FLAG_VALUE = new RegExp(String.raw`(?<![\w-])--?([A-Za-z][\w-]*)(?:\s+|=)$
 const CODE_VALUE = new RegExp(String.raw`(?<![\w.-])([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][A-Z0-9]{3,})\s+${VALUE}`, "g");
 
 // Where each credential stands in `masked`, labels masked one for one (it may span lines: a value can follow its name
-// on the next one).
-function credentialSpans(masked: string): [number, number][] {
+// on the next one). `joined`: the visible text, its lines joined into one.
+function credentialSpans(masked: string, joined = false): [number, number][] {
   const out: [number, number][] = [];
   const span = (m: RegExpMatchArray, extra = 0) => out.push([m.index ?? 0, (m.index ?? 0) + m[0].length + extra]);
   // A value loses the Markdown and the sentence signs after it, never its own (`pw='!!!'` is a value).
@@ -469,17 +469,48 @@ function credentialSpans(masked: string): [number, number][] {
   for (const m of masked.matchAll(/(?<![\w-])-D([\w.-]+)=([^\s"'`,;]+)/g)) {
     if (secretName(m[1].split(".").at(-1) ?? "") && !isMask(value(m[2]))) span(m);
   }
+  // A registry login takes -p without -u (`docker login -p secret`, `helm registry login -p secret`): a -p after the
+  // word `login` with nothing in between that ends a command (`;`, `&`, `|`, a backtick, a sentence sign before a
+  // space or the line end), carried over a line that ends in `\`. Only as written, line by line: the visible text is
+  // one line, where `login` in a sentence would reach every -p of the report.
+  const commandEnds = (s: string) => /[;&|`]|[.!?,:](?:\s|$)/.test(s);
+  const loginCommand = (before: string) => {
+    const at = joined ? undefined : [...before.matchAll(/(?<!\S)login(?=\s)/g)].at(-1)?.index;
+    return at !== undefined && !commandEnds(before.slice(at));
+  };
   // Commands that take a user and a password: `curl -u admin:secret`, `mysql -u admin -pSecret`, `docker login -u bob
-  // -p secret`, `sshpass -p secret`, `redis-cli -a secret`. A port (`ssh -p 22`) is a number.
+  // -p secret`, `sshpass -p secret`, `redis-cli -a secret`. On such a line a number after -p is a credential too
+  // (`mysql -p12345`): the cover holds no command line of its own, so a port written there (`psql -p 5432`) is
+  // refused as well rather than guessed at.
   for (const m of masked.matchAll(/(?<![\w-])(?:-u|--user)\s*[^\s:]+:([^\s"'`]+)/g)) if (!isMask(value(m[1]))) span(m);
   let offset = 0;
+  let continued = false;
   for (const line of masked.split(/(?=\n)/)) {
     const userGiven = /(?<![\w-])(?:-u|--user)\s*\S|\b(?:mysql|mariadb|mysqldump|psql|sshpass)\b/.test(line);
-    const pass = userGiven ? [...line.matchAll(/(?<![\w-])-p(?:\s+["'`]?([^\s"'`]+)|([^\s"'`]+))/g)] : [];
-    for (const m of pass) {
-      const v = value(m[1] ?? m[2] ?? "");
-      if (v && !isMask(v) && !/^\d{1,5}$/.test(v) && !v.startsWith("-")) out.push([offset + (m.index ?? 0), offset + (m.index ?? 0) + m[0].length]);
+    // A value is spaced, attached, or attached in quotes closed right after it (`-p'secret'`).
+    for (const m of line.matchAll(/(?<![\w-])-p(?:\s+(["'`]?)([^\s"'`]+)|([^\s"'`]+)|'([^'\s]+)'|"([^"\s]+)")/g)) {
+      const before = line.slice(0, m.index);
+      if (!userGiven && !(continued && !commandEnds(before)) && !loginCommand(before)) continue;
+      const quoted = m[4] ?? m[5];
+      const after = line.slice((m.index ?? 0) + m[0].length);
+      // A spaced label out of quotes keeps the sentence signs that end its word out (`-p <redacted>.`); signs alone in
+      // quotes are no value.
+      const v =
+        quoted !== undefined
+          ? quoted.replace(/^[*_]+$/, "")
+          : m[3] !== undefined
+            ? value(m[3])
+            : m[1] || !/^(?:\s|$)/.test(after)
+              ? value(m[2])
+              : value(m[2]).replace(/(?<=\uE000)[.,:;!?]+$/, "");
+      // A shell joins a letter or digit right after a closing quote into the same word (`-p'<redacted>'tail`).
+      const close = quoted !== undefined ? "" : m[1] && after.startsWith(m[1]) ? m[1] : undefined;
+      const joinedOn = close !== undefined && /^[A-Za-z0-9]/.test(after.slice(close.length));
+      // Only a spaced value out of quotes that starts with `-` is the next option (`mysql -u root -p -h db`).
+      if (joinedOn || (v && !isMask(v) && (m[1] !== "" || !v.startsWith("-")))) out.push([offset + (m.index ?? 0), offset + (m.index ?? 0) + m[0].length]);
     }
+    const open = line.replace(/\\[ \t]*\r?$/, "");
+    continued = open !== line && ((continued && !commandEnds(open)) || loginCommand(open));
     for (const m of line.matchAll(/\bredis-cli\b[^\n]*?(?<![\w-])-a\s+["'`]?([^\s"'`]+)/g)) if (!isMask(value(m[1]))) out.push([offset + (m.index ?? 0), offset + (m.index ?? 0) + m[0].length]);
     offset += line.length;
   }
@@ -594,7 +625,7 @@ export function textHits(ctx: GateContext, raw: string): GateHit[] {
   for (const n of namesIn(ctx, raw)) hits.push({ line: n.line, reason: `a name in the redaction map (write ${n.label})` });
   // The same on the visible text, with AI-DLC's message text left out.
   const shown = visible(masked);
-  for (const [at] of credentialSpans(shown.text)) hits.push({ line: shown.lineOf(at), reason: "a credential" });
+  for (const [at] of credentialSpans(shown.text, true)) hits.push({ line: shown.lineOf(at), reason: "a credential" });
   // AI-DLC's own secret rules, when the install has them, find what the shapes above do not.
   for (const s of findSecrets(maskFixed(text, fixed))) hits.push({ line: s.line, reason: "a secret, by AI-DLC's own rules" });
   return dedupe(hits);

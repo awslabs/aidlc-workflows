@@ -45,6 +45,7 @@ import {
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
+  auditBlockField,
   codekbRepoName,
   codekbStoreIsCurrent,
   codekbScopeFingerprint,
@@ -52,6 +53,7 @@ import {
   latestPipelineLinkArtifactMtime,
   pipelineLinkEvidence,
   readAllAuditShards,
+  readAuditShardEvents,
   singleStageAttemptIsOpen,
   supportAgentsAtOpenGate,
   toPosix,
@@ -651,6 +653,65 @@ describe("t315 pipeline link receipts", () => {
       expect(readFileSync(seededStateFile(proj), "utf8")).toContain("- **Revision Count**: 1");
     },
   );
+
+  // A question box's pick of Request Changes alone at a pipeline stage's gate
+  // is not yet a change request: the step asks what should change and ends the
+  // turn, and the rejection is then recorded with the pick and their words.
+  test("a question box pick of Request Changes alone at a pipeline gate is not recorded yet; the words they then type are", () => {
+    const proj = pipelineProject();
+    writeAllCodekbArtifacts(proj);
+    expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    expect(report(proj, ["--stage", RE_STAGE, "--result", "awaiting-approval"]).directive?.kind).toBe("print");
+    const session = "t315-change-words";
+    const env: NodeJS.ProcessEnv = {
+      ...childEnv(), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0",
+    };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const run = (args: string[], input?: string) => {
+      const result = spawnSync(BUN, args, {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env,
+        ...(input === undefined ? {} : { input }),
+      });
+      return { rc: result.status ?? -1, stdout: result.stdout ?? "", out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+    };
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = run([join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"],
+        JSON.stringify({ session_id: session, ...payload }));
+      expect(turn.rc, turn.out).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Reverse Engineering is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const r = run([ORCH, "report", "--stage", RE_STAGE, "--result", "rejected", "--user-input", "Request Changes",
+        "--project-dir", proj]);
+      return JSON.parse(r.stdout.trim()) as { kind?: string; message?: string; ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((row) => row.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
+    says(feedback);
+    const recorded = reject();
+    expect(recorded.kind, JSON.stringify(recorded)).toBe("print");
+    expect(recorded.message).toContain("dispatch every missing link");
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(rejections()).toHaveLength(1);
+    expect(auditBlockField(rejections()[0].block, "Feedback")).toBe(`Request Changes\\n${feedback}`);
+  });
 
   test("developer handoffs reject symlinks when minting and verifying receipts", () => {
     const proj = pipelineProject();

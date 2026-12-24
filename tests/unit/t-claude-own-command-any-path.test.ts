@@ -145,6 +145,8 @@ describe("AI-DLC's own command with this project's path spelled out: no prompt",
     ["an exact shipped command", (p) => `bun ${launchAt(p)} --version`, !windows],
     ["a tool script by a drive letter", (p) => publish(p), windows],
     ["absolute, a workspace check", (p) => `bun ${launchAt(p)} engine workspace codekb-scope-diff --mint --paths ./`, !windows],
+    ["the team board, bare", (p) => `bun ${launchAt(p)} team-board`, true],
+    ["the team board with its words", (p) => `bun ${launchAt(p)} team-board --snapshot`, true],
     ["absolute and quoted", (p) => `bun "--config=${p}/.claude/tools/${COPY_LAUNCH_CONFIG}" --no-env-file "${p}/.claude/tools/aidlc.ts" engine now`, !windows],
     ["a drive letter with forward slashes", (p) => `bun ${launchAt(p)} engine workspace codekb-scope-diff --mint --paths ./`, windows],
     ["a drive letter with back slashes, quoted", (p) => `bun "--config=${p}\\.claude\\tools\\${COPY_LAUNCH_CONFIG}" --no-env-file "${p}\\.claude\\tools\\aidlc.ts" engine now`, windows],
@@ -268,6 +270,15 @@ describe("the team's and the person's own rules about AI-DLC keep the host's pro
       });
       expect(decide(project, command(project)).decision).toBeNull();
       expect(decide(project, recordRead(project)).decision).toBeNull();
+    });
+  });
+
+  test("an ask rule of the person's for the team board", () => {
+    withProjects((project) => {
+      editSettings(join(project, ".claude", "settings.json"), (permissions) => {
+        permissions.ask = ["Bash(aidlc team-board *)"];
+      });
+      expect(decide(project, `bun ${launchAt(project)} team-board`).decision).toBeNull();
     });
   });
 

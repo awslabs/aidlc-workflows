@@ -38,7 +38,7 @@ const UNITS = ["alpha", "beta"];
 const ID = ["-c", "user.name=AI-DLC Tests", "-c", "user.email=tests@example.com"];
 const ENV = "API_KEY=not-a-real-secret\n";
 const REASKED = "Parent source has changed since Plan Approval";
-const NOT_COMMITTED = "Approved parent source is not committed";
+const NOT_COMMITTED = "some changes in your project aren't committed";
 
 const IGNORES = ".env\n*.log\nshared\n";
 

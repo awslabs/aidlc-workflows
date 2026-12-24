@@ -133,11 +133,11 @@ describe("t151 neutral and native onboarding", () => {
         for (const section of NEUTRAL_SECTIONS) expect(root, harness.name).toContain(section);
         for (const section of HARNESS_SECTIONS) expect(setup, harness.name).toContain(section);
         expect(setup, harness.name).toContain(
-          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`)} engine runtime summary --json`,
+          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`, harness.name)} engine runtime summary --json`,
         );
         expect(setup, harness.name).not.toContain(`${fills.invoke} engine`);
         expect(setup, harness.name).toContain(
-          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`)} engine knowledge <verb>`,
+          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`, harness.name)} engine knowledge <verb>`,
         );
         expect(setup, harness.name).toContain(`\`${fills.invoke} --stage <slug> --single\``);
         if (harness.manifest.onboarding?.harnessDst) {
@@ -148,6 +148,36 @@ describe("t151 neutral and native onboarding", () => {
           expect(setup.endsWith("\n## Shared AI-DLC onboarding\n\n" + NEUTRAL), harness.name).toBe(true);
         }
       }
+    }
+  });
+
+  test("the opencode onboarding names the command that refreshes each harness tree, not the framework's packaging", () => {
+    const opencode = HARNESS_MATRIX.find((harness) => harness.name === "opencode");
+    expect(opencode).toBeDefined();
+    for (const native of [false, true]) {
+      const path = opencode?.harnessOnboardingDist ?? "";
+      const setup = readFileSync(native ? releasePath(path) : path, "utf-8");
+      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts");
+      const bullet = setup.split("\n").find((line) => line.includes("workspace tree is harness-neutral")) ?? "";
+      expect(bullet).not.toContain("packaging");
+      expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`opencode\` and the other harness's name)`);
+      expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
+      expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
+    }
+  });
+
+  test("the Copilot onboarding names the command that refreshes each harness tree, not the framework's packaging", () => {
+    const copilot = HARNESS_MATRIX.find((harness) => harness.name === "copilot");
+    expect(copilot).toBeDefined();
+    for (const native of [false, true]) {
+      const path = copilot?.harnessOnboardingDist ?? "";
+      const setup = readFileSync(native ? releasePath(path) : path, "utf-8");
+      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts", "copilot");
+      const bullet = setup.split("\n").find((line) => line.includes("workspace tree is harness-neutral")) ?? "";
+      expect(bullet).not.toContain("packaging");
+      expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`claude\`, \`copilot\`)`);
+      expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
+      expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
     }
   });
 
@@ -163,6 +193,24 @@ describe("t151 neutral and native onboarding", () => {
       expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`claude\`, \`kiro\`)`);
       expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
       expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
+    }
+  });
+
+  test("the Cursor onboarding names the command that refreshes each harness tree, not the framework's packaging", () => {
+    const cursor = HARNESS_MATRIX.find((harness) => harness.name === "cursor");
+    expect(cursor).toBeDefined();
+    for (const native of [false, true]) {
+      const path = cursor?.harnessOnboardingDist ?? "";
+      const setup = readFileSync(native ? releasePath(path) : path, "utf-8");
+      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .cursor/tools/aidlc.ts");
+      const bullet = setup.split("\n").find((line) => line.includes("workspace tree is harness-neutral")) ?? "";
+      expect(bullet).not.toContain("packaging");
+      expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`cursor\` and the other harness's name)`);
+      expect(bullet).toContain("which a copied install may need to run with `--download` or `--from`");
+      expect(bullet).toContain(`\`${invoke} doctor\` names the commands`);
+      expect(bullet).toContain(
+        "; that refresh is for trees `config` set up, as a project set up with Cursor's copy installer (`install.ts`) is single-harness).",
+      );
     }
   });
 

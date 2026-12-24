@@ -16,7 +16,7 @@ In human software teams, a mob of 3-5 people covers an entire feature from requi
 
 - **Fewer agents means fewer handoffs.** Every agent boundary is a potential information loss point. When the same aidlc-architect-agent leads both Domain Design and Functional Design, it retains context naturally instead of requiring an explicit handoff artifact.
 
-- **Support roles enable collaboration without proliferation.** Rather than creating a "security-reviewer-agent" and a "compliance-reviewer-agent" and a "cost-reviewer-agent," the aidlc-devsecops-agent and aidlc-compliance-agent participate as support agents in stages led by others. HOW they participate is the stage's `mode` — its communication topology: on an `inline` stage the conductor adopts each support agent as a persona in its own context; on `subagent` (hub-and-spoke) and `mob` (mesh) stages each support agent is dispatched as a real, independent collaborator that writes its own contribution file for the lead to integrate (everyone writes, the lead owns the final artifacts; user-stories ships as the mob showcase), and on `pipeline` (chain) stages the links advance the artifacts directly in sequence and each return is recorded as ordered completion evidence (reverse-engineering is the shipped chain). On every topology the conductor performs every delegation — agents never invoke each other.
+- **Support roles enable collaboration without proliferation.** Rather than creating a "security-reviewer-agent" and a "compliance-reviewer-agent" and a "cost-reviewer-agent," the aidlc-devsecops-agent and aidlc-compliance-agent participate as support agents in stages led by others. A stage's support agents take part only when collaborators are on; every shipped scope but `enterprise` turns them off, so each stage runs with its lead agent alone. The `collaborators` row in [Scopes](../harness-engineering/04-scopes.md) says how a scope, `/aidlc --collaborators on|off` and the kill switch change that. HOW they participate is the stage's `mode` — its communication topology: on an `inline` stage the conductor adopts each support agent as a persona in its own context; on `subagent` (hub-and-spoke) and `mob` (mesh) stages each support agent is dispatched as a real, independent collaborator that writes its own contribution file for the lead to integrate (everyone writes, the lead owns the final artifacts; user-stories ships as the mob showcase), and on `pipeline` (chain) stages the links advance the artifacts directly in sequence and each return is recorded as ordered completion evidence (reverse-engineering is the shipped chain). On every topology the conductor performs every delegation — agents never invoke each other.
 
 - **Knowledge loading is per-agent.** Each agent loads methodology knowledge from `.claude/knowledge/<agent-name>/` and team knowledge from the space-level `aidlc/spaces/<space>/knowledge/<agent-name>/` (if the team created it). Fewer agents means fewer knowledge directories to manage and fewer opportunities for contradictory guidance.
 
@@ -142,7 +142,7 @@ The aidlc-aws-platform-agent designs infrastructure, provisions environments, an
 
 **Domain:** Regulatory scanning, data classification, risk assessment
 
-The aidlc-compliance-agent operates purely in an advisory capacity — it has no lead stages. It feeds regulatory constraints into stages led by other agents, particularly the aidlc-architect-agent and aidlc-devsecops-agent.
+The aidlc-compliance-agent operates purely in an advisory capacity — it has no lead stages. It feeds regulatory constraints into stages led by other agents, particularly the aidlc-architect-agent and aidlc-aws-platform-agent.
 
 - **Leads:** None (support only)
 - **Supports:** feasibility, nfr-requirements, infrastructure-design, environment-provisioning
@@ -287,7 +287,9 @@ with the full findings list as of that review for people at
 artifact, and refuses a verdict whose artifacts changed. How the verdict is handled depends on the stage's review class:
 
 - **Advisory** (the human-gated ideation/inception prose stages): one normal-flow
-  review pass, whatever the verdict. The engine's findings list is shown at the
+  review pass, whatever the verdict; with Guard Policy off or relaxed the agent
+  first fixes its own slips the review found and has them checked once. The
+  engine's findings list is shown at the
   approval gate as decision support: you triage it, and a
   Request Changes at the gate is how a finding becomes a revision. If a later
   output write invalidates the terminal receipt, one bounded recovery request
@@ -324,8 +326,8 @@ at the gate until the next review replaces them.
 
 The scope can cap the class (`bugfix`, `poc`, `classic`, and `workshop` cap
 every stage to advisory; `express` caps reviews to none) and
-`/aidlc --review <class>` caps it per run. Explicit autonomy keeps the single
-pre-merge review, exempt from scope caps and per-run overrides. Either way the reviewer never blocks —
+`/aidlc --review <class>` caps it per run. Reviews of Units a swarm builds
+keep the stage's own class; neither cap applies there. Either way the reviewer never blocks —
 the human always has final say.
 
 (IMPORTANT: use plain agent names in backticks as shown — do NOT make them markdown links; per-agent reviewer doc pages do not exist yet.)

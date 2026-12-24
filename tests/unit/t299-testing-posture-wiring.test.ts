@@ -993,10 +993,14 @@ describe("t299 (5) authored consumers use the same contract", () => {
     expect(practices).toContain("- **Ordering**:");
   });
 
-  test("org defaults state the additive scope/strategy combination", () => {
+  // The additive scope and strategy combination is the Testing Contract's
+  // (combineTestObligations' combination_rule, pinned above); org.md states the
+  // default methodology and no second copy of the floors.
+  test("org defaults state the default methodology and leave the scope floors to the Testing Contract", () => {
     const org = read(ORG_REL);
     expect(org).toContain("- **Methodology**: test-after");
-    expect(org).toContain("Scope floors are additive");
+    expect(org).not.toContain("Scope floors are additive");
+    expect(org).not.toContain("add an 80% line-coverage");
     expect(org).not.toContain("testing-strategy stage");
   });
 

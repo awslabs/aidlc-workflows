@@ -32,4 +32,4 @@ Not every task requires every stage. Scopes (see the compiled scope grid or run 
 
 ## Self-Learning Guardrails
 
-When a human corrects agent behavior, the correction becomes a permanent guardrail so the mistake never repeats. Guardrails are classified as organization-level (all projects) or project-level (this repo only).
+When the learning step runs and the person has corrected the agent in a way that would hold next time, the agent asks once whether to keep it, or keeps it with no question when they already said to. A kept practice goes to this project's rules (`project.md`) or the team's (`team.md`); a kept verification check becomes a project sensor bound to the stage.

@@ -1,4 +1,4 @@
-// covers: file:tools/aidlc-ooxml.ts, function:officeText, function:listZip, function:readParts, function:extractDocument, function:shouldRetryExtraction, function:detectMimeType
+// covers: file:tools/aidlc-ooxml.ts, function:officeText, function:readOfficeMain, function:listZip, function:readParts, function:extractDocument, function:shouldRetryExtraction, function:detectMimeType
 //
 // A person who adds a Word spec or an Excel mapping to the knowledge base used
 // to get `unsupported_type` and no text: no stage could use it, and the
@@ -15,14 +15,16 @@
 // data descriptor (bit 3), as Java, Apache POI and Go write zips.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
+import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { cleanupTestProject, createTestProject, DEFAULT_SPACE, FIXTURES_DIR, resetAidlcEnv } from "../harness/fixtures.ts";
 import {
   detectMimeType,
   documentsDir,
+  EXTRACT_OUTPUT_CHAR_CAP,
   onboard,
   readIndex,
   showDocument,
@@ -36,6 +38,7 @@ import { listZip, officeText, OoxmlError, readParts } from "../../core/tools/aid
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 const DOCS = join(FIXTURES_DIR, "documents");
+const DIST = join(import.meta.dir, "../../dist/claude/.claude/tools");
 const NOW = "2026-11-05T00:00:00.000Z";
 const made: string[] = [];
 afterEach(() => {
@@ -221,5 +224,110 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(t).toContain("## Mapping & rules");
     expect(t).toContain("| Field | Rule |");
     expect(t).toContain("| TRUE |  | 42 |");
+  });
+});
+
+// A lazy pattern searched to the end of the part from every opening tag that never closes, so these parts took
+// seconds to minutes in process with no time limit (#4298), and a 64 MB part far longer. Each one finishes in
+// milliseconds now. The time bound is generous: the old reader took over 25 seconds on the fastest of them.
+const K = 200_000;
+const WORKBOOK = '<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>';
+const RELS = '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>';
+const sheetOf = (rows: string) => `<worksheet><sheetData>${rows}</sheetData></worksheet>`;
+
+function wordFile(document: string): Buffer {
+  return zipOf([["[Content_Types].xml", "<Types/>"], ["word/document.xml", document, true]]);
+}
+
+function excelFile(parts: { workbook?: string; rels?: string; shared?: string; sheet?: string }): Buffer {
+  return zipOf([
+    ["[Content_Types].xml", "<Types/>"],
+    ["xl/workbook.xml", parts.workbook ?? WORKBOOK, true],
+    ["xl/_rels/workbook.xml.rels", parts.rels ?? RELS, true],
+    ...(parts.shared === undefined ? [] : [["xl/sharedStrings.xml", parts.shared, true] as const]),
+    ["xl/worksheets/sheet1.xml", parts.sheet ?? sheetOf('<row><c t="s"><v>0</v></c></row>'), true],
+  ]);
+}
+
+const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buffer]> = [
+  ["document.xml: tags that never reach their >", "word", () => wordFile(`<w:p>${"<a".repeat(K)}`)],
+  ["document.xml: mc:Fallback that never closes", "word", () => wordFile("<mc:Fallback>".repeat(K))],
+  ["document.xml: one long dotted tag name that never reaches its >", "word", () => wordFile(`<w:p><a${".a".repeat(K)}`)],
+  ["document.xml: one long dashed tag name that never reaches its >", "word", () => wordFile(`<w:p><a${"-a".repeat(K)}`)],
+  ["workbook.xml.rels: Relationship that never reaches its >", "excel", () => excelFile({ rels: "<Relationship".repeat(K) })],
+  ["workbook.xml: sheet that never reaches its >", "excel", () => excelFile({ workbook: "<sheet".repeat(K) })],
+  ["sharedStrings.xml: si that never closes", "excel", () => excelFile({ shared: "<si>".repeat(K) })],
+  ["sharedStrings.xml: si that never reaches its >", "excel", () => excelFile({ shared: "<si".repeat(K) })],
+  ["sharedStrings.xml: rPh that never closes", "excel", () => excelFile({ shared: `<si>${"<rPh>".repeat(K)}</si>` })],
+  ["sharedStrings.xml: t that never closes", "excel", () => excelFile({ shared: `<si>${"<t>".repeat(K)}</si>` })],
+  ["sharedStrings.xml: t that never reaches its >", "excel", () => excelFile({ shared: `<si>${"<t ".repeat(K)}</si>` })],
+  ["sheet: row that never closes", "excel", () => excelFile({ sheet: sheetOf("<row>".repeat(K)) })],
+  ["sheet: row that never reaches its >", "excel", () => excelFile({ sheet: sheetOf("<row".repeat(K)) })],
+  ["sheet: c that never closes", "excel", () => excelFile({ sheet: sheetOf(`<row>${"<c>".repeat(K)}</row>`) })],
+  ["sheet: c that never reaches its >", "excel", () => excelFile({ sheet: sheetOf(`<row>${"<c".repeat(K)}</row>`) })],
+  ["sheet: v that never closes", "excel", () => excelFile({ sheet: sheetOf(`<row><c r="A1">${"<v>".repeat(K)}</c></row>`) })],
+  ["sheet: a cell holding a long run of spaces", "excel", () =>
+    excelFile({ sheet: sheetOf(`<row><c t="inlineStr"><is><t>a${" ".repeat(K * 4)}b</t></is></c></row>`) })],
+];
+
+describe("t-knowledge-office-readers: a file the reader is slow on cannot hold onboard or sync", () => {
+  for (const [name, kind, make] of PATHOLOGICAL) {
+    test(`${name}: read in linear time`, () => {
+      const buf = make();
+      const started = performance.now();
+      officeText(buf, kind);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    });
+  }
+
+  test("a large shared-string table is read whole, and fast", () => {
+    const n = 200_000;
+    const shared = Array.from({ length: n }, (_, i) => `<si><t>s${i}</t></si>`).join("");
+    const cells = [0, 1, n - 1].map((i) => `<c t="s"><v>${i}</v></c>`).join("");
+    const started = performance.now();
+    const t = officeText(excelFile({ shared, sheet: sheetOf(`<row>${cells}</row>`) }), "excel");
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(t).toContain(`| s0 | s1 | s${n - 1} |`);
+  });
+
+  test("onboard reads Word and Excel files in a child process: pathological parts are indexed and the batch goes on", () => {
+    const proj = project();
+    put(proj, "tags.docx", wordFile(`<w:p><w:r><w:t>WALLABY-4298</w:t></w:r></w:p>${"<a".repeat(K)}`));
+    put(proj, "rels.xlsx", excelFile({ rels: `${RELS}${"<Relationship".repeat(K)}`, shared: "<si><t>BILBY-4298</t></si>" }));
+    put(proj, "rules.md", "# Rules\n");
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "1" });
+    expect(text(proj, "tags.docx")).toContain("WALLABY-4298");
+    expect(text(proj, "rels.xlsx")).toContain("BILBY-4298");
+    expect(row(proj, "rules.md").extraction.state).toBe("extracted");
+  });
+
+  test("the child's text is cut at the output cap and recorded as truncated, as the in-process reader cut it", () => {
+    const proj = project();
+    const para = `<w:p><w:r><w:t>${"x".repeat(1000)}</w:t></w:r></w:p>`;
+    put(proj, "long.docx", wordFile(para.repeat(Math.ceil(EXTRACT_OUTPUT_CHAR_CAP / 1000) + 10)));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    const r = row(proj, "long.docx");
+    expect(r.extraction.state).toBe("extracted");
+    expect(r.extraction.truncated).toBe(true);
+    expect(r.extraction.chars).toBe(EXTRACT_OUTPUT_CHAR_CAP);
+    expect(text(proj, "long.docx").length).toBe(EXTRACT_OUTPUT_CHAR_CAP);
+  });
+
+  test("the reader answers through the engine's own command, as a compiled binary runs it", () => {
+    const proj = project();
+    const read = (kind: string, input: Buffer) =>
+      spawnSync(process.execPath, [join(DIST, "aidlc.ts"), "engine", "knowledge", "read-office", "--kind", kind, "--char-cap", "20"], {
+        cwd: proj,
+        input,
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+    const word = read("word", fixture("spec.docx"));
+    expect(word.status, word.stderr).toBe(0);
+    expect(word.stdout.length).toBe(21);
+    const broken = read("excel", wordFile("<w:document/>"));
+    expect(broken.status).toBe(2);
+    expect(broken.stderr).toBe("it has no workbook part");
   });
 });

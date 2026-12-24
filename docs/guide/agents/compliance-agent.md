@@ -4,13 +4,15 @@
 
 The aidlc-compliance-agent is your GRC (Governance, Risk, and Compliance) analyst. It ensures that every stage of the lifecycle accounts for applicable regulatory obligations and organizational compliance policies. It scans for regulatory requirements early, maps them to technical controls, maintains the RAID log for compliance risks, and validates that designs meet audit expectations.
 
-The aidlc-compliance-agent operates exclusively in a support role — it does not lead any stages. Instead, it contributes compliance expertise across four stages spanning Ideation, Construction, and Operation.
+The aidlc-compliance-agent operates exclusively in a support role — it does not lead any stages. Instead, when collaborators are on, it contributes compliance expertise across four stages spanning Ideation, Construction, and Operation; with collaborators off it takes no part in the work.
 
 ## Stages Led
 
 The aidlc-compliance-agent does not lead any stages.
 
 ## Stages Supported
+
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
 
 | Stage | Phase | Contribution |
 |-------|-------|-------------|

@@ -43,7 +43,7 @@ afterEach(cleanupTempDirs);
 const COPILOT_TREE = join(REPO_ROOT, "dist", "copilot", ".aidlc");
 const SESSION = "c1a1c0de-0000-4000-8000-000000003286";
 // `next` as the copy tree prints it, which the agent runs as printed.
-const NEXT = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next");
+const NEXT = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next", "copilot");
 const DONE = 'Unit "alpha" is complete and approved in this checkout.';
 // The done step's first word: the offer to publish the Unit, naming it.
 const OFFER = { kind: "ask", ask_type: "team-handover", handovers: ["publish"], unit: "alpha" };

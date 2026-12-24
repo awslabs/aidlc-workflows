@@ -54,6 +54,13 @@
 // those exact bytes. Missing, conflicting, unknown, stale, and
 // post-approval-modified evidence blocks instead of guessing.
 //
+// Where nothing is built at Code Generation, what the person asks for runs on
+// their turn, with a row naming their message and words: a Unit's build whose
+// Code Generation is approved, and the lead's project while its Units wait on
+// the teams (the wait `next` recorded with the board, leadWaitsOnTeams). The
+// agent's own change there waits for their word, refused in one sentence of
+// theirs that names no step.
+//
 // Fail-open outside code-generation: a missing state file, no code-generation
 // stage (active directive or Current Stage) and no explicit plan dispatch,
 // malformed stdin, a read-only tool, or a non-developer subagent target allows
@@ -94,6 +101,7 @@ import {
   acquireAuditLock,
   type ActiveDirectiveMarker,
   assertNoSymlinkInChainOrThrow,
+  type AuditShardEvent,
   auditBlockField,
   auditFilePath,
   beforeDelimiter,
@@ -101,8 +109,9 @@ import {
   composerProposalPath,
   docsRoot,
   ENGINE_TEXT_DIRS,
-  REQUEST_TEXT_DIR,
+  REQUEST_TEXT_DIRS,
   errorMessage,
+  fenceSwitchSentence,
   getField,
   GUARD_RECOVERY_ASK_TYPE,
   loadScopeMapping,
@@ -110,6 +119,7 @@ import {
   nextLineFlags,
   normalizeStageName,
   parseCheckboxes,
+  parseLiteralShellInvocation,
   parseStateStageSuffixes,
   PLAN_APPROVAL_ASK_TYPE,
   guardStandAsideSpeaks,
@@ -121,14 +131,17 @@ import {
   writeHookStatusFile,
   isClaudeCodeHookInput,
   isoTimestamp,
+  isTeamUnitOwnership,
   CEREMONY_ENV,
   mainCheckoutChangeAllowed,
   mainCheckoutChangeRefusal,
   mainCheckoutPathKey,
+  memoryStrictHoldsGuardPolicy,
   personAskedSinceGate,
   plansNamePath,
   readActiveDirectiveMarker,
   readApplicableTeamUnitScopeStamp,
+  readAuditShardEvents,
   readIssuedDirectiveMarker,
   spacesRoot,
   unitMajorConstructionStageSlugs,
@@ -146,6 +159,7 @@ import {
   selectedRecordIsFinished,
   stateDigest,
   stateFilePath,
+  stateFilePathForSelection,
   owedJumpBack,
   worktreesDir,
   writeGuardAgentContext,
@@ -158,6 +172,7 @@ import {
   takeActiveDirectiveReleaseHeld,
   recordGuardBlockedRow,
   unitCompletedReceipts,
+  validateLiveUnitScope,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
 import {
@@ -165,9 +180,17 @@ import {
   LOCK_FOLDER_HELD_SAID_KEY,
   lockFolderHeldGoesOnStep,
 } from "../tools/aidlc-lock-line.ts";
-import { mainCheckoutChangeStep, personTurnStands } from "../tools/aidlc-message-store.ts";
+import {
+  mainCheckoutChangeStep,
+  personTurnStands,
+  proveMessage,
+  recordStandingTurnRow,
+  requestMessageStep,
+  standingPersonTurn,
+} from "../tools/aidlc-message-store.ts";
+import { insideProject, mappedRepoTarget } from "../tools/aidlc-workspace-repos.ts";
 import type { planApprovalAskState } from "../tools/aidlc-plan-approval-ask.ts";
-import { aidlcToolInvocation, bunLaunchOptionWords, quoteCommandArgument, runtimeHarnessName, singleOrSyncUploadLinked } from "../tools/aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchOptionWords, quoteCommandArgument, runtimeHarnessName, singleOrSyncUploadLinked } from "../tools/aidlc-runtime-paths.ts";
 import { claimedCheckoutReopens } from "../tools/aidlc-unit-landing.ts";
 import { RECORDABLE_PROJECT_BYPASSES } from "../tools/aidlc-settings.ts";
 import {
@@ -183,6 +206,7 @@ import {
   codeGenerationStepOnRecord,
   type CodeGenerationTarget,
   evaluateCodeGenerationApproval,
+  parkedByThePerson,
   parkedWhereItStands,
   planReviewAppendix,
   briefHandedAtStart,
@@ -334,6 +358,85 @@ const ENGINE_QUESTION_OPEN =
 const FINISHED_WORK_WAITS_FOR_THE_PERSON =
   "Not run: this work is finished, and this runs once the person asks for it in this chat. Tell them what it does " +
   "and let them decide.";
+// A Unit's build whose Code Generation is approved: the build stays open
+// until its push or Not now, so its stage still reads Code Generation, with
+// nothing left to approve (unitBuildPastCodeGeneration).
+const UNIT_BUILT_ASKED = "the Unit is built and approved, and its code changes only at the person's word";
+// Some hosts show the refusal to the person as written: where no message of
+// theirs can be named, only their sentence, since the step is theirs.
+const UNIT_BUILT_SENTENCE = "Your Unit is built and approved: its code changes only when you ask for a change.";
+// Where a message of theirs can stand behind a change, the step that names it
+// (`log change`), set where the build is read.
+let unitBuiltSaid: string | null = null;
+const UNIT_CHANGE_OTHERWISE = "tell the person what you would change. It is made once they say so.";
+// An AI-DLC command whose spelling the shell reading refused, in such a build.
+const UNIT_BUILT_ENGINE_SPELLING = "Run AI-DLC's command exactly as the step gives it, as a command of its own (no " +
+  "`cd` before it, no pipe or second command after it).";
+// The lead's project at Code Generation while its Units wait on the teams: the
+// board is the step there, so `next` cannot be the way on (leadWaitsOnTeams).
+const TEAMS_WAIT_ASKED = "the lead's project waits on its Units, and its files change only at the person's word";
+// The wait in the person's own words for the refusal (leadWaitSentence), set where the wait is read.
+let teamsWaitSaid: string | null = null;
+
+// A Unit's build past its approved Code Generation (unitPastCodeGeneration,
+// which `log change` reads too): the build's Unit, or null.
+async function unitBuildPastCodeGeneration(state: string | null): Promise<string | null> {
+  try {
+    const { unitPastCodeGeneration } = await import("../tools/aidlc-unit-teams.ts");
+    return unitPastCodeGeneration(state);
+  } catch {
+    return null;
+  }
+}
+
+// The change the agent named the person's message for (`log change --message
+// <id>`): the newest UNIT_CHANGE_REQUESTED row for this Unit while its message
+// still stands as a request's does (proveMessage), so the next decision of
+// theirs ends it, as for a system install. Ids only; never on an unattended
+// run; a row that cannot be read names nothing.
+function requestedUnitChange(projectDir: string, unit: string): AuditShardEvent | null {
+  if (process.env.AIDLC_UNATTENDED === "1") return null;
+  try {
+    return readAuditShardEvents(projectDir).findLast((row) => {
+      if (row.event !== "UNIT_CHANGE_REQUESTED" || auditBlockField(row.block, "Unit") !== unit) return false;
+      const id = auditBlockField(row.block, "Message Id");
+      return id !== null && "message" in proveMessage(projectDir, id, "request", { request: true });
+    }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// The lead's project waits on the teams on this state, as its last board
+// recorded it: the wait for the row and the refusal's sentence, or null. Loaded
+// only where no current step names Code Generation.
+async function leadWaitsHere(projectDir: string, state: string | null): Promise<{ field: string; sentence: string } | null> {
+  if (state === null) return null;
+  try {
+    const { leadWaitsOnTeams, leadWaitSentence, waitingField } = await import("../tools/aidlc-unit-teams.ts");
+    const waiting = leadWaitsOnTeams(projectDir, state);
+    if (waiting === null) return null;
+    // Loaded only at the wait: whether anyone can take a Unit yet. It changes
+    // the sentence, never the wait, so a failed read keeps the sentence for
+    // Units open to take.
+    let planNotShared = false;
+    try {
+      planNotShared = (await import("../tools/aidlc-unit.ts")).planNotSharedHere(projectDir);
+    } catch {
+      // The wait is said as it is for Units open to take.
+    }
+    return { field: waitingField(waiting), sentence: leadWaitSentence(waiting, planNotShared) };
+  } catch {
+    return null;
+  }
+}
+
+// The person's turn behind what they asked for where nothing is built: their
+// latest turn with no decision after it (the system install's rule), never on
+// an unattended run.
+function personsAskStands(projectDir: string): AuditShardEvent | null {
+  return process.env.AIDLC_UNATTENDED === "1" ? null : standingPersonTurn(projectDir, "plain", { requests: true });
+}
 // Under strict every landing of the stage checks the main checkout against the
 // stage's start (assertAggregateSourceBeforeMerge), so nothing else changes it
 // while a parallel batch is out but the files the person asked to change
@@ -760,6 +863,9 @@ function authorityRemedy(
   wayOn: EngineInvocation | null = null,
 ): string {
   if (reason === ENGINE_QUESTION_OPEN) return engineQuestionOpenReason();
+  if (reason === UNIT_BUILT_ASKED) return unitBuiltSaid ?? UNIT_BUILT_SENTENCE;
+  if (reason === UNIT_BUILT_ENGINE_SPELLING) return UNIT_BUILT_ENGINE_SPELLING;
+  if (reason === TEAMS_WAIT_ASKED) return teamsWaitSaid ?? reason;
   if (reason === PLAN_APPROVAL_ASK_OPEN) {
     // The question is still open, so only an approval of these exact files is
     // the person's approval; any other answer they gave is carried out by `next`.
@@ -807,7 +913,10 @@ function authorityBlockReason(
   if (reason === SWARM_MAIN_CHECKOUT_HELD) {
     return `${authorityRemedy(reason, standing)} ${heldWayOn ?? SWARM_MAIN_CHECKOUT_LATER}`;
   }
-  if (reason === ENGINE_QUESTION_OPEN || reason === PLAN_APPROVAL_ASK_OPEN) {
+  if (
+    reason === ENGINE_QUESTION_OPEN || reason === PLAN_APPROVAL_ASK_OPEN || reason === UNIT_BUILT_ASKED ||
+    reason === UNIT_BUILT_ENGINE_SPELLING || reason === TEAMS_WAIT_ASKED
+  ) {
     return authorityRemedy(reason, standing, asked, editingReply);
   }
   return (
@@ -990,26 +1099,37 @@ function isTrustedRecordTarget(
 
 // A write the person asks for while the plan waits, beside the build: a file
 // in the project, outside AI-DLC's own folders and reached through no symlink,
-// that the waiting plans do not name. A named folder covers what is under it,
-// and a bare file name covers that name anywhere. When the plans name no path,
-// only a document (Markdown or plain text) is beside the build.
+// that the waiting plans do not name. The project is the workspace and every
+// repo the person mapped elsewhere (insideProject's rule); a mapped repo's file
+// is spelled as the plans name it, `<repo>/<path>`, and its links are read from
+// that repo's folder. A named folder covers what is under it, and a bare file
+// name covers that name anywhere. When the plans name no path, only a document
+// (Markdown or plain text) is beside the build.
 const DOCUMENT_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".rst", ".adoc"]);
 
 function isPlanWaitSideWrite(projectDir: string, target: string, planPaths: string[] | null): boolean {
+  let spelled: string;
   try {
     const projectLexical = resolve(projectDir);
     const targetAbs = resolve(target);
-    if (targetAbs === projectLexical || !isWithinDir(targetAbs, projectLexical)) return false;
-    if (
-      isWithinDir(targetAbs, resolve(dirname(spacesRoot(projectDir)))) ||
-      isWithinDir(targetAbs, resolve(projectLexical, harnessDir()))
-    ) return false;
-    assertNoSymlinkInChainOrThrow(realpathSync(projectLexical), relative(projectLexical, targetAbs));
+    const mapped = mappedRepoTarget(projectDir, targetAbs);
+    if (mapped !== null) {
+      assertNoSymlinkInChainOrThrow(realpathSync(mapped.root), relative(mapped.root, targetAbs));
+      spelled = mapped.spelled;
+    } else {
+      if (targetAbs === projectLexical || !isWithinDir(targetAbs, projectLexical)) return false;
+      if (
+        isWithinDir(targetAbs, resolve(dirname(spacesRoot(projectDir)))) ||
+        isWithinDir(targetAbs, resolve(projectLexical, harnessDir()))
+      ) return false;
+      assertNoSymlinkInChainOrThrow(realpathSync(projectLexical), relative(projectLexical, targetAbs));
+      spelled = relative(projectLexical, targetAbs).split(sep).join("/");
+    }
   } catch {
     return false;
   }
   if (planPaths === null || planPaths.length === 0) return DOCUMENT_EXTENSIONS.has(extname(target).toLowerCase());
-  return !plansNamePath(relative(resolve(projectDir), resolve(target)).split(sep).join("/"), planPaths);
+  return !plansNamePath(spelled, planPaths);
 }
 
 // A path into the project spelled another way than the project is (a Windows
@@ -1026,41 +1146,12 @@ function inProjectSpelling(projectDir: string, target: string): string {
   }
 }
 
-// A real path with any Windows 8.3 short name expanded: Bun's realpathSync
-// keeps the short name, realpathSync.native expands it. Where native cannot
-// answer (some volumes, such as a RAM disk), the realpathSync answer stands;
-// no test can make native fail.
-function expandedRealPath(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return realpathSync(path);
-  }
-}
-
-// A write outside the project is never the plan's business: the path as
-// written lies outside the project, and so does the real path of its deepest
-// existing ancestor, so a link from outside into the project counts as inside
-// (a dangling link resolves to nothing and counts as inside too).
+// A write outside the project is never the plan's business. The project is
+// the workspace and every repo the person mapped elsewhere (insideProject owns
+// that rule), so a build writing into a mapped repo waits for its plan as a
+// write into a repo inside the workspace does.
 function isOutsideProject(projectDir: string, target: string): boolean {
-  try {
-    const projectLexical = resolve(projectDir);
-    const projectReal = expandedRealPath(projectLexical);
-    const targetAbs = resolve(target);
-    if (isWithinDir(targetAbs, projectLexical) || isWithinDir(targetAbs, projectReal)) return false;
-    const suffix: string[] = [];
-    let cursor = targetAbs;
-    while (lstatSync(cursor, { throwIfNoEntry: false }) === undefined) {
-      const parent = dirname(cursor);
-      if (parent === cursor) return false;
-      suffix.unshift(basename(cursor));
-      cursor = parent;
-    }
-    const real = join(expandedRealPath(cursor), ...suffix);
-    return !isWithinDir(real, projectLexical) && !isWithinDir(real, projectReal);
-  } catch {
-    return false;
-  }
+  return !insideProject(projectDir, target);
 }
 
 // Whether the target's build is finished and `next` hands over its finish
@@ -1264,14 +1355,16 @@ function isEngineTextTarget(projectDir: string, target: string): boolean {
   }
 }
 
-// The project folder where the agent writes a person's request for `next
-// --request-file` (REQUEST_TEXT_DIR): a plain file directly inside it, the only
-// place the engine reads it, reached through no link. Writing it changes
+// A project folder where the agent writes a person's request for `next
+// --request-file` (REQUEST_TEXT_DIRS: this release's, or the one a chat that
+// loaded an earlier release's text names): a plain file directly inside it, the
+// only place the engine reads it, reached through no link. Writing it changes
 // nothing and builds nothing; the engine reads the file and removes it.
 function isRequestTextTarget(projectDir: string, target: string): boolean {
   try {
-    const folder = join(projectDir, REQUEST_TEXT_DIR);
-    if (normalizeDriveLetter(dirname(resolve(target))) !== normalizeDriveLetter(resolve(folder))) return false;
+    const folder = REQUEST_TEXT_DIRS.map((dir) => join(projectDir, dir))
+      .find((candidate) => normalizeDriveLetter(dirname(resolve(target))) === normalizeDriveLetter(resolve(candidate)));
+    if (folder === undefined) return false;
     if (!isTrustedRecordTarget(projectDir, target, folder)) return false;
     const existing = lstatSync(resolve(target), { throwIfNoEntry: false });
     return existing === undefined || (existing.isFile() && singleOrSyncUploadLinked(resolve(target), existing));
@@ -1766,6 +1859,18 @@ function installedEngineArgs(
   return route ? ["engine", route, ...toolArgs] : null;
 }
 
+// The team's own checkout works `unit` itself: team work, and no Unit claim of
+// its own keeps it to another Unit (validateLiveUnitScope owns where a Unit's
+// work runs).
+function teamCheckoutWorksUnit(projectDir: string, state: string, unit: string): boolean {
+  if (!isTeamUnitOwnership(state)) return false;
+  try {
+    return validateLiveUnitScope(projectDir, unit) === null;
+  } catch {
+    return false;
+  }
+}
+
 function isSelectedGuardRestartContinuation(
   projectDir: string,
   cwd: string,
@@ -1775,8 +1880,11 @@ function isSelectedGuardRestartContinuation(
 ): boolean {
   const continuation = parseGuardRestartContinuationCommand(command, { harnessDir: harnessDir() });
   // The source spelling names a script: it must be the installed tool itself,
-  // and a copy launch's config file the install's own.
-  const words = command.split(" ");
+  // and a copy launch's config file the install's own. The words as a shell
+  // reads them, so Copilot's tree's config argument in double quotes is the
+  // same word; a line that reader gives up on (an unquoted backslash, as an
+  // agent on Windows may type) is read as it always was.
+  const words = parseLiteralShellInvocation(command)?.argv ?? command.split(" ");
   const options = bunLaunchOptionWords(words, 1);
   const script = words[1 + options] ?? "";
   if (
@@ -1814,8 +1922,16 @@ function isSelectedGuardRestartContinuation(
   const current = getField(state, "Current Stage");
   const targetIndex = graph.findIndex((stage) => stage.slug === target);
   const currentIndex = graph.findIndex((stage) => stage.slug === current);
+  const block = continuation.direction === "reopen" ? unitMajorConstructionStageSlugs(continuation.scope, state, true) : [];
+  const claimed = continuation.direction === "reopen" ? readApplicableTeamUnitScopeStamp(projectDir, state)?.unit : undefined;
+  // The team's own checkout keeps Current Stage on the first of a Unit's stages
+  // while its walk takes the Unit through them, so a reopen of a later one is
+  // that Unit's own step there, not a move ahead.
+  const worksUnit = continuation.direction === "reopen" && claimed === undefined &&
+    typeof marker.unit === "string" && teamCheckoutWorksUnit(projectDir, state, marker.unit);
   if (
-    targetIndex < 0 || currentIndex < 0 || targetIndex > currentIndex ||
+    targetIndex < 0 || currentIndex < 0 ||
+    (targetIndex > currentIndex && !(worksUnit && block.includes(current ?? ""))) ||
     graph[targetIndex].phase === "initialization"
   ) return false;
   const checkboxes = parseCheckboxes(state);
@@ -1825,16 +1941,16 @@ function isSelectedGuardRestartContinuation(
     (parseStateStageSuffixes(state).get(target) ?? scope.stages[target]) !== "EXECUTE"
   ) return false;
 
-  // A checkout scoped to a team Unit restarts the Unit's step with the Unit's
-  // own reopen, the one jump it makes: for the Unit the question was about,
-  // which is this checkout's, over the stage and every later per-Unit stage.
+  // A checkout scoped to a team Unit, and the team's own checkout that works
+  // that Unit itself, restart the Unit's step with the Unit's own reopen, the
+  // one jump either makes for it: for the Unit the question was about, over the
+  // stage and every later per-Unit stage.
   if (continuation.direction === "reopen") {
-    const block = unitMajorConstructionStageSlugs(continuation.scope, state, true);
-    const claimed = readApplicableTeamUnitScopeStamp(projectDir, state)?.unit;
+    const unit = claimed ?? (worksUnit ? marker.unit : undefined);
     return marker.unit !== undefined &&
       continuation.unit === marker.unit &&
-      claimed !== undefined &&
-      claimedCheckoutReopens(claimed, block, target, marker.unit) &&
+      unit !== undefined &&
+      claimedCheckoutReopens(unit, block, target, marker.unit) &&
       continuation.stages?.join(",") === block.slice(block.indexOf(target)).join(",");
   }
 
@@ -1874,13 +1990,15 @@ const NO_ENGINE_CONTEXT: EngineCommandContext = { jumpAdmitted: () => false };
 // `jump reopen` it prints for a unit-major walk: one Unit's (with `--unit`,
 // that Unit's only), every reached Unit's after `--every-unit`, and the
 // person's change (`--via change`) only after `--change`. A picked restart's own `next` is not (its claim carries the
-// pick, and the settle keeps the question only for its exact print); a
+// pick, and the settle keeps the question only for its exact `jump execute`
+// print), but for the one Unit's own reopen of that stage its print named; a
 // `next --stage` carrying anything else, a stage that is no identifier, and a
 // step with no settled claim (a compaction, a status sync) fall to the wait.
 // At its Code Generation recovery question, a restart the question offers runs
 // only as the person's pick of it (isSelectedGuardRestartContinuation), bound
-// to the state it was picked at (its `jump execute`, or in a checkout that
-// claimed a Unit that Unit's own `jump reopen`); the solo walk's Unit reopen
+// to the state it was picked at (its `jump execute`, or on team work, in a
+// checkout that claimed a Unit or the team's own checkout that works it, that
+// Unit's own `jump reopen`); the solo walk's Unit reopen
 // it offers (reopen-unit-step) has no pick path, so it stays refused while this
 // question is the published step, picked or not; and right after they
 // picked one of its choices exactly (the hook's record on the current step)
@@ -1904,12 +2022,16 @@ function lastStepAdmitsPersonsMoves(projectDir: string, jump: JumpCommand, finis
       const attempt = current?.active_attempt;
       // The same exception's other case: the jump a settled print named as its
       // own step (noteNamedJump), run as named on the state it was named on, is
-      // the agent carrying that print out.
+      // the agent carrying that print out. After a claim that carried the
+      // person's picked restart (GitHub Copilot's), only one Unit's own reopen
+      // of the stage its `next --stage` named: that print is their pick.
       if (
         attempt?.status === "settled" && current?.kind === "print" &&
         attempt.named_jump_sha256 === jumpClaimSha256(jump.args) &&
         attempt.named_jump_state_sha256 === stateDigest(state) &&
-        attempt.guard_recovery_selection_sha256 === undefined
+        (attempt.guard_recovery_selection_sha256 === undefined ||
+          (jump.verb === "reopen" && jump.via !== "change" && jump.target !== undefined &&
+            jump.units?.split(",").length === 1 && attempt.command_sha256 === nextStageClaimSha256(jump.target)))
       ) return true;
       const target = jump.target;
       // The `next --stage` forms that print this reopen: for one Unit, plain
@@ -1955,7 +2077,9 @@ function lastStepAdmitsPersonsMoves(projectDir: string, jump: JumpCommand, finis
 // On finished work (`finished`, read as the human-turn hook reads it) their
 // words are kept beside the record, and personTurnStands reads them there: a
 // redo of Code Generation after work finished at it, which `next --stage`
-// leaves to this door, is theirs once they asked.
+// leaves to this door, is theirs once they asked. Their word from other work
+// counts here too (broughtHere): "go back to it" said in the chat of a team's
+// finished build, whose take then moved the chat onto the build it named.
 function jumpIsPersonsMove(
   projectDir: string,
   cwd: string,
@@ -1966,7 +2090,7 @@ function jumpIsPersonsMove(
   finished: boolean,
 ): boolean | EngineInvocation {
   if (typeof command === "string" && isSelectedGuardRestartContinuation(projectDir, cwd, command, state, marker)) return true;
-  if (!personTurnStands(projectDir, "plain", { requests: true })) return false;
+  if (!personTurnStands(projectDir, "plain", { requests: true, broughtHere: true })) return false;
   const last = lastStepAdmitsPersonsMoves(projectDir, jump, finished);
   return typeof last === "boolean" || runtimeHarnessName(projectDir) === "copilot" ? last : false;
 }
@@ -2447,9 +2571,10 @@ async function mutationIntent(
 // with what each file was just before, so the pick can say what changed and
 // how to undo it; otherwise, while the work this chat takes part in is before
 // Code Generation at a stage that writes only AI-DLC's records, kept with that
-// work for its next approval to say (aidlc-before-pick.ts). It reads the
-// targets this guard reads and refuses nothing; a failure keeps nothing, and
-// the write goes unnamed.
+// work for its next approval to say (aidlc-before-pick.ts), unless the person
+// paused that work themselves: what it writes for them then is theirs. It reads
+// the targets this guard reads and refuses nothing; a failure keeps nothing,
+// and the write goes unnamed.
 async function keepWriteBeforePick(
   parsed: ClaudeCodeHookInput,
   workflow: ReturnType<typeof enterHookWorkflow>,
@@ -2465,6 +2590,9 @@ async function keepWriteBeforePick(
       ? { intent: selection.intent, space: selection.space, stage: workBeforeCodeGeneration(projectDir, selection) }
       : null;
     if (question === null && !work?.stage) return;
+    if (question === null && parkedByThePerson(readFileSync(stateFilePathForSelection(projectDir, selection), "utf-8"))) {
+      return;
+    }
     const cwd = typeof parsed.cwd === "string" ? parsed.cwd : projectDir;
     const { targets } = await mutationIntent(
       projectDir, toolName, parsed.tool_input, cwd, parsed.aidlc_shell === "powershell",
@@ -2597,6 +2725,8 @@ async function evaluate(
 ): Promise<number> {
   judgedStep = null;
   judgedNext = null;
+  teamsWaitSaid = null;
+  unitBuiltSaid = null;
   // Runtime integrity is not a fence and cannot be disabled with this hook.
   if (refuseRuntimeIntegrityViolation(parsed)) return 2;
   // Kept whatever this guard then decides, in a chat that joined no work too:
@@ -2859,6 +2989,12 @@ async function evaluate(
   // The step a held jump's wait lets it through after (jumpIsPersonsMove), for
   // the refusal to name in place of `next`.
   let jumpWayOn: EngineInvocation | null = null;
+  // A write on the person's own park held by the team's locked strict: where
+  // its refusal would send the agent to `next` (no build step on record), it
+  // names the lock instead, never the `next` that would undo their park; a
+  // refusal naming the person's own step or an error keeps its words.
+  let lockedPark = false;
+  let noBuildStep = false;
   try {
     const statePath = stateFilePath(projectDir);
     if (!existsSync(statePath)) return 0; // no workflow - fail open
@@ -3019,20 +3155,86 @@ async function evaluate(
         judgedStep = { projectDir, marker: activeDirective };
       }
     }
-    // Work parked where it stands is not being built: as while its plan waits,
-    // only the build waits for the resume (the developer, the files its plans
-    // name, AI-DLC's own commands the admission holds), and what else the
-    // person asks for in the project runs, under every Guard Policy.
-    if (
-      !guardedDispatch && knownMutationTool && parkedWhereItStands(state) &&
-      besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))
-    ) return 0;
+    // Work parked where it stands is not being built: only the build waits for
+    // the resume (the developer and AI-DLC's own commands the admission holds),
+    // under every Guard Policy. A park the person asked for is theirs, so what
+    // else they ask for runs, the files its plans name included, as at a stage
+    // that is not Code Generation; a line naming AI-DLC that the guard cannot
+    // read keeps its verdict, as on finished work. A strict Guard Policy the
+    // team locked in memory outranks that request (Prior judgement): their park
+    // then lets through what any park does. Any other park holds the files its
+    // plans name too, as while its plan waits.
+    if (!guardedDispatch && knownMutationTool && parkedWhereItStands(state)) {
+      if (parkedByThePerson(state) && !mutation.engineRefused && !mutation.hidesEngine) {
+        if (!memoryStrictHoldsGuardPolicy(projectDir, state)) return 0;
+        lockedPark = true;
+      }
+      if (besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))) return 0;
+    }
     rulesArriving = codeGenerationRulesArrivingReason(activeDirective, projectDir);
-    if (
+    // A pass on the person's turn leaves its row: the call, and their message and words.
+    const askedChange = (turn: AuditShardEvent, why: Record<string, string>): void => {
+      const command = toolName === "Bash" ? oneLine(String(toolInput.command ?? "")).trim() : "";
+      const target = guardedDispatch
+        ? `dispatch of ${subagentType}`
+        : toolName === "Bash"
+          ? command.length > 160 ? `${command.slice(0, 160)}...` : command
+          : mutation.targets.map((candidate) => relative(resolve(projectDir), resolve(candidate)).split(sep).join("/")).join(", ");
+      const session = validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined);
+      recordStandingTurnRow(projectDir, HOOK_NAME, "ASKED_CHANGE_ALLOWED", turn, {
+        Stage: GUARDED_STAGE, Tool: toolName, Target: target, ...why, ...(session ? { Session: session } : {}),
+      });
+    };
+    const builtUnit = await unitBuildPastCodeGeneration(state);
+    if (builtUnit !== null) {
+      // A Unit's build ends at Code Generation, so once that stage is approved
+      // it is past it: open only for its push, or finished (finished work's
+      // own rule above, walkEnded, holds it then). Open, what the person asks
+      // for runs (a change, a commit, their redo), their turn standing behind
+      // it with no decision since, or the message the agent named as asking
+      // for a change (the reply that approved the code, which that approval
+      // spends: the system install's rule). The agent's own change waits for
+      // their word; the refusal names that step with the messages that can
+      // stand behind it, or none.
+      const turn = mutation.engineRefused ? null : personsAskStands(projectDir) ?? requestedUnitChange(projectDir, builtUnit);
+      if (turn !== null) {
+        askedChange(turn, { Unit: builtUnit });
+        return 0;
+      }
+      rulesArriving = null;
+      // Nothing stands behind a change on an unattended run, so no step is named there.
+      if (!mutation.engineRefused && process.env.AIDLC_UNATTENDED !== "1") {
+        const step = requestMessageStep(projectDir, UNIT_CHANGE_OTHERWISE, "any",
+          `\`${aidlcDispatcherInvocation("log change")}\``, "make the change");
+        unitBuiltSaid = step === UNIT_CHANGE_OTHERWISE
+          ? null
+          : `${UNIT_BUILT_ASKED[0].toUpperCase()}${UNIT_BUILT_ASKED.slice(1)}. ${step}`;
+      }
+      authorityFailure = mutation.engineRefused ? UNIT_BUILT_ENGINE_SPELLING : UNIT_BUILT_ASKED;
+      verdict = { block: true, mentioned: [] };
+    } else if (
       activeDirective?.version !== 2 ||
       directiveStage !== GUARDED_STAGE
     ) {
-      authorityFailure = NO_CURRENT_DIRECTIVE;
+      // The lead's project waiting on the teams builds nothing here, and its
+      // step is the board, so `next` is no way on: what the person asks for
+      // runs on their turn, and the agent's own change waits for their word.
+      // A developer handoff is a build, and AI-DLC's own command in a spelling
+      // the reading refused or hid keeps the refusal whose `next` is right for it.
+      const wait = mutation.engineRefused || mutation.hidesEngine ? null : await leadWaitsHere(projectDir, state);
+      if (wait !== null) {
+        const turn = guardedDispatch ? null : personsAskStands(projectDir);
+        if (turn !== null) {
+          askedChange(turn, { Waiting: wait.field });
+          return 0;
+        }
+        rulesArriving = null;
+        teamsWaitSaid = wait.sentence;
+        authorityFailure = TEAMS_WAIT_ASKED;
+      } else {
+        authorityFailure = NO_CURRENT_DIRECTIVE;
+        noBuildStep = true;
+      }
       verdict = { block: true, mentioned: [] };
     } else if (rulesArriving !== null) {
       // The plan may be approved, but the run-stage that says how to build has
@@ -3177,6 +3379,7 @@ async function evaluate(
         };
       } else if (activeDirective.kind !== "run-stage" && setAside === null) {
         authorityFailure = staleOr(activeDirective, NO_CURRENT_DIRECTIVE);
+        noBuildStep = true;
         standing = planStanding(projectDir, activeDirective);
         verdict = { block: true, mentioned: [] };
       } else {
@@ -3233,6 +3436,7 @@ async function evaluate(
   } catch (e) {
     recordHookDrop(projectDir, HOOK_NAME, errorMessage(e));
     authorityFailure = `its plan's approval could not be checked: ${errorMessage(e).replace(/\.+$/, "")}`;
+    noBuildStep = false;
     verdict = { block: true, mentioned: [] };
   }
   // No refusal names a switch. `guard.plan-approval off` is plan approval off
@@ -3346,8 +3550,9 @@ async function evaluate(
       // supplies a missing directive, target, or approval. Those refusals say
       // what they say with the fence on, so each names the step that ends it.
       if (authorityFailure && !swarmBatchOut) {
-        // The plan question is open: the same words as with the fence on.
-        const waiting = authorityFailure === PLAN_APPROVAL_ASK_OPEN;
+        // The plan or push question is open: the same words as with the fence on.
+        const waiting = authorityFailure === PLAN_APPROVAL_ASK_OPEN || authorityFailure === UNIT_BUILT_ASKED ||
+          authorityFailure === UNIT_BUILT_ENGINE_SPELLING || authorityFailure === TEAMS_WAIT_ASKED;
         return refuseExecutionIneligible(
           authorityRemedy(authorityFailure, standing, asked, editingReply, jumpWayOn), !waiting, !waiting,
           planRefusalReason(),
@@ -3423,7 +3628,7 @@ async function evaluate(
     }
   }
 
-  process.stderr.write(`${refusalProse(null)}\n`);
+  process.stderr.write(`${lockedPark && noBuildStep ? fenceSwitchSentence(projectDir, "plan-approval", state) : refusalProse(null)}\n`);
   recordGuardBlockedRow(projectDir, {
     eventType: "PLAN_APPROVAL_BLOCKED",
     hook: HOOK_NAME,

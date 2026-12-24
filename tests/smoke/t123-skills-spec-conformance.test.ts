@@ -174,7 +174,7 @@ describe("t123 (smoke) skills-spec conformance — every shipped skill set", () 
         "utf-8",
       );
       expect(runner).toContain(
-        withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc-orchestrate.ts next`),
+        withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc-orchestrate.ts next`, harness.name),
       );
       expect(runner).not.toContain("\naidlc engine orchestrate next");
       expect(runner).not.toContain("{{HARNESS_DIR}}");

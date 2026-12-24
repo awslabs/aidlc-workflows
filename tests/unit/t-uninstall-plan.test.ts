@@ -367,6 +367,20 @@ describe("uninstall file ownership plans", () => {
     });
   });
 
+  test("for uninstall, keeps and lists a version whose inventory cannot be verified, and removes nothing of it", () => {
+    withInstall((fixture) => {
+      const path = join(fixture.version, "installed-files.json");
+      for (const inventory of [`${readFileSync(path, "utf-8")}\n`, null]) {
+        if (inventory === null) rmSync(path);
+        else put(path, inventory);
+        const result = readOnly(fixture, () => buildUninstallPlan(true, { keepUnverifiedVersions: true }));
+        expect(result.preserved).toContain(fixture.version);
+        expect(result.files.some((file) => file.path.startsWith(`${fixture.version}${sep}`))).toBe(false);
+        expect(result.files.some((file) => file.path === fixture.command)).toBe(true);
+      }
+    });
+  });
+
   test("preserves a version whose manifest cannot be read as an object", () => {
     withInstall((fixture) => {
       for (const manifest of ["{ not json\n", "null\n", "[]\n"]) {

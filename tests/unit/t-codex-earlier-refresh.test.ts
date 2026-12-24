@@ -81,10 +81,11 @@ describe("an empty AIDLC_RULES_DIR is none", () => {
     const project = mkdtempSync(join(tmpdir(), "t-codex-earlier-refresh-"));
     projects.push(project);
     const node = { rules_in_context: [{ path: "aidlc/spaces/default/memory/team.md" }] } as Parameters<typeof rulesContentEntries>[0];
+    // The last entry is team.md's: AI-DLC's own rules come first, from the install.
     process.env.AIDLC_RULES_DIR = "";
-    expect(rulesContentEntries(node, project, "teamb")[0].abs).toBe(join(project, "aidlc", "spaces", "teamb", "memory", "team.md"));
+    expect(rulesContentEntries(node, project, "teamb").at(-1)?.abs).toBe(join(project, "aidlc", "spaces", "teamb", "memory", "team.md"));
     // The value 2.11.0 shipped names one space, whichever is active.
     process.env.AIDLC_RULES_DIR = "aidlc/spaces/default/memory";
-    expect(rulesContentEntries(node, project, "teamb")[0].abs).toBe(join(project, "aidlc", "spaces", "default", "memory", "team.md"));
+    expect(rulesContentEntries(node, project, "teamb").at(-1)?.abs).toBe(join(project, "aidlc", "spaces", "default", "memory", "team.md"));
   });
 });

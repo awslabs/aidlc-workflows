@@ -101,7 +101,7 @@ import {
   writeFileAtomic,
 } from "./aidlc-lib.ts";
 import { appendAuditEntryAtPathUnlocked } from "./aidlc-audit.ts";
-import { officeText, ooxmlKind, OoxmlError, table } from "./aidlc-ooxml.ts";
+import { ooxmlKind, readOfficeMain, table } from "./aidlc-ooxml.ts";
 import {
   DOCUMENTKB_SCHEMA_VERSION,
   type DocumentIndex,
@@ -828,32 +828,71 @@ function htmlText(html: string): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function builtinText(buf: Buffer, kind: BuiltinKind): string {
-  return kind === "html" ? htmlText(htmlSource(buf)) : officeText(buf, kind);
-}
-
 const BUILTIN_NAMES: Readonly<Record<BuiltinKind, string>> = { word: "a Word", excel: "an Excel", html: "an HTML" };
 const BUILTIN_MIMES: Readonly<Record<BuiltinKind, string>> = { word: WORD_DOCX_MIME, excel: XLSX_MIME, html: HTML_MIME };
+
+/** Whether an extractor's run ended at its timeout. */
+function extractionTimedOut(r: SpawnSyncReturns<string>): boolean {
+  return (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || r.signal === "SIGTERM";
+}
+
+/** AI-DLC's Word and Excel reader as a child of this engine, as the built-in PDF reader runs: its `engine knowledge
+ *  read-office` in a compiled binary, the reader's own file under Bun. The file goes on stdin. */
+function builtinOfficeCommand(kind: "word" | "excel"): readonly string[] {
+  const exe = compiledExecutable();
+  const args = ["--kind", kind, "--char-cap", String(EXTRACT_OUTPUT_CHAR_CAP)];
+  return exe !== null
+    ? [exe, "engine", "knowledge", "read-office", ...args]
+    : [process.execPath, ...bunLaunchFlags(), fileURLToPath(new URL("./aidlc-ooxml.ts", import.meta.url)), ...args];
+}
+
+/** The file's text, or why it has none. A Word or Excel file is read in a child process under the extraction
+ *  timeout, as a PDF is: the reader's time grows with what the file holds, and a file the reader is slow on must
+ *  not hold onboard or sync. */
+function builtinText(buf: Buffer, kind: BuiltinKind): { text: string } | { reason: string } {
+  const cannot = `AI-DLC could not read it as ${BUILTIN_NAMES[kind]} file`;
+  if (kind === "html") {
+    try {
+      return { text: htmlText(htmlSource(buf)) };
+    } catch {
+      return { reason: cannot };
+    }
+  }
+  const command = builtinOfficeCommand(kind);
+  const r = spawnSync(command[0], command.slice(1), {
+    input: buf,
+    encoding: "utf-8",
+    timeout: EXTRACT_TIMEOUT_MS,
+    maxBuffer: EXTRACT_OUTPUT_CHAR_CAP * 4,
+  });
+  if (r.error !== undefined || extractionTimedOut(r)) {
+    return {
+      reason: extractionTimedOut(r)
+        ? `extraction exceeded the ${EXTRACT_TIMEOUT_MS}ms timeout`
+        : `extractor failed to run: ${errorMessage(r.error)}`,
+    };
+  }
+  if (r.status === 0) return { text: r.stdout ?? "" };
+  const detail = (r.stderr ?? "").trim();
+  return { reason: r.status === 2 && detail.length > 0 ? `${cannot}: ${detail}` : cannot };
+}
 
 function extractBuiltin(absPath: string, kind: BuiltinKind, sourceRevision: string): ExtractionOutcome {
   const buf = readRegularFileNoFollowOrThrow(absPath, "document");
   const extractor = kind === "html" ? BUILTIN_HTML : BUILTIN_OOXML;
-  let full: string;
-  try {
-    full = builtinText(buf, kind);
-  } catch (e) {
+  const read = builtinText(buf, kind);
+  if ("reason" in read) {
     return {
       record: {
         state: "extraction_failed",
         extractor: { ...extractor },
-        reason: e instanceof OoxmlError
-          ? `AI-DLC could not read it as ${BUILTIN_NAMES[kind]} file: ${e.message}`
-          : `AI-DLC could not read it as ${BUILTIN_NAMES[kind]} file`,
+        reason: read.reason,
         detectedType: BUILTIN_MIMES[kind],
         source_revision: sourceRevision,
       },
     };
   }
+  const full = read.text;
   if (full.trim().length === 0) {
     return { record: { state: "no_extractable_text", extractor: { ...extractor }, source_revision: sourceRevision } };
   }
@@ -905,8 +944,9 @@ export function extractDocument(
     };
   }
 
-  // Word, Excel and HTML are read in-process unless the harness configured its
-  // own extractor for the MIME (the team's choice wins).
+  // Word, Excel and HTML are read by AI-DLC itself (Word and Excel in a child
+  // process under the extraction timeout) unless the harness configured its own
+  // extractor for the MIME (the team's choice wins).
   const kind = builtinKind(mime);
   if (kind !== null && documentExtractors()?.get(mime) === undefined) {
     return extractBuiltin(absPath, kind, sourceRevision);
@@ -972,8 +1012,7 @@ export function extractDocument(
   });
 
   if (r.error !== undefined) {
-    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ||
-      r.signal === "SIGTERM";
+    const timedOut = extractionTimedOut(r);
     return {
       record: {
         state: "extraction_failed",
@@ -5342,6 +5381,10 @@ export function main(argv: string[]): void {
       case "read-pdf":
         // The built-in PDF reader as the child extractDocument runs in a compiled binary; not a command for people.
         process.exitCode = readPdfMain(args.slice(1));
+        break;
+      case "read-office":
+        // The built-in Word and Excel reader, likewise.
+        process.exitCode = readOfficeMain(args.slice(1));
         break;
       case "help":
       case undefined:

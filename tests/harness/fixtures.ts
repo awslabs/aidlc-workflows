@@ -25,6 +25,7 @@ import {
   remainingOperationTimeoutMs,
 } from "./test-budget.ts";
 import {
+  appendFileSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -41,6 +42,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as AidlcLib from "../../core/tools/aidlc-lib.ts";
+import { extractMarkdownSection } from "../../core/tools/aidlc-markdown.ts";
 import { seedCustomHarness } from "./custom-harness.ts";
 import type { ShippedHarnessName } from "./harness-matrix.ts";
 
@@ -64,7 +66,7 @@ export const DEFAULT_INTENT_UUID = "00000000-0000-7000-8000-000000000001";
 const DEFAULT_RECORD_ID8 = DEFAULT_INTENT_UUID.replace(/-/g, "").slice(-16);
 export const DEFAULT_RECORD_DIR = `fixture-${DEFAULT_RECORD_ID8}`;
 // A FIXED per-clone audit-shard token seeded into every fixture project's
-// gitignored aidlc/.aidlc-clone-id. Pinning it makes the audit shard a spawned
+// gitignored aidlc/.aidlc-engine/clone-id. Pinning it makes the audit shard a spawned
 // tool resolves (auditShardName = `<host>-<clone>.md`) DETERMINISTIC, so a test
 // that pre-seeds a shard header or reads back a specific shard agrees with the
 // subprocess. On a real project the token is minted + gitignored per clone; a
@@ -76,6 +78,53 @@ export const FIXTURE_CLONE_ID = "fixturecloneid01";
 // aidlc/spaces/default/memory)) finds the rule layers.
 export const AIDLC_MEMORY_SRC = join(REPO_ROOT, "dist", "claude", "aidlc");
 export const FIXTURES_DIR = join(REPO_ROOT, "tests", "fixtures");
+
+// AI-DLC's own rules for every agent: one section of the stage protocol, which
+// a step hands first and the engine's copy of org.md starts with.
+export const AGENT_RULES_HEADING = "## Rules every agent follows";
+export const STAGE_PROTOCOL_SRC = join(REPO_ROOT, "core", "aidlc-common", "protocols", "stage-protocol.md");
+
+/** The section as a step hands it: its heading, then its body, LF endings. */
+export function agentRulesText(protocol: string = readFileSync(STAGE_PROTOCOL_SRC, "utf-8")): string {
+  const body = extractMarkdownSection(protocol, AGENT_RULES_HEADING).replace(/\r\n/g, "\n").trimEnd();
+  if (body.trim() === "") throw new Error("the stage protocol has no Rules every agent follows section");
+  return `${AGENT_RULES_HEADING}\n${body}\n`;
+}
+
+/** The label the section is handed under, for a harness folder. */
+export function agentRulesLabel(harnessDir: string): string {
+  return `${harnessDir}/aidlc-common/protocols/stage-protocol.md#rules-every-agent-follows`;
+}
+
+/** The engine's copy of a memory file of `space`: its first line, then for
+ *  org.md the section and a blank line, then `text` (the file without the
+ *  copy of the section it may carry). */
+export function memoryCopyText(space: string, rel: string, text: string): string {
+  return rel === "org.md"
+    ? `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/org.md: first its own rules for its agents, ` +
+        `then that file. Edit that file for your own rules; this copy is replaced. -->\n${agentRulesText()}\n${text}`
+    : `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/${rel}. Edit that file; this copy is replaced. -->\n${text}`;
+}
+
+/** What AI-DLC writes after the authored org.md in a new project's: the note
+ *  and the copy of the section it carries for an older AI-DLC. */
+export function carriedAgentRulesText(): string {
+  const authored = readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8");
+  const shipped = readFileSync(join(AIDLC_MEMORY_SRC, "spaces", "default", "memory", "org.md"), "utf-8");
+  if (!shipped.startsWith(authored)) throw new Error("the shipped org.md does not start with the authored one");
+  const tail = shipped.slice(authored.length);
+  if (!tail.includes(agentRulesText())) throw new Error("the shipped org.md carries no copy of the section");
+  return tail;
+}
+
+/** A few rules of the team's own, about 8 KB in the space's project.md, for the
+ *  cases written for a step whose rules come in parts ahead of it: with them
+ *  the steps those cases drive no longer fit their rules beside them. A step
+ *  smaller than theirs may still take its rules in one message. */
+export function addTeamRules(proj: string, space = DEFAULT_SPACE): void {
+  const line = "- Keep every exported function documented with its failure modes and its callers.\n";
+  appendFileSync(join(proj, "aidlc", "spaces", space, "memory", "project.md"), `\n## Team practices\n\n${line.repeat(100)}`);
+}
 
 export const RETRYABLE_RM_CODES = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
 
@@ -434,11 +483,14 @@ export function seedWorkspaceShell(proj: string, space = DEFAULT_SPACE): void {
   mkdirSync(seededRecordDir(proj, space), { recursive: true });
   // Pin the per-clone audit-shard token so a spawned tool's shard is
   // deterministic (see FIXTURE_CLONE_ID / seededAuditShard).
-  writeFileSync(join(proj, "aidlc", ".aidlc-clone-id"), `${FIXTURE_CLONE_ID}\n`, "utf-8");
+  // The engine folder as the engine makes it: its .gitignore first.
+  for (const sub of ["sessions", "units"]) mkdirSync(join(proj, "aidlc", ".aidlc-engine", sub), { recursive: true });
+  writeFileSync(join(proj, "aidlc", ".aidlc-engine", ".gitignore"), "*\n", "utf-8");
+  writeFileSync(join(proj, "aidlc", ".aidlc-engine", "clone-id"), `${FIXTURE_CLONE_ID}\n`, "utf-8");
   // A fixture has no git, so its first gate would say the no-git line: this
   // project has already heard it (t-no-git-said-once removes the record).
-  mkdirSync(join(proj, "aidlc", ".aidlc-sessions"), { recursive: true });
-  writeFileSync(join(proj, "aidlc", ".aidlc-sessions", "no-git-said"), "2026-01-01T00:00:00Z\n", "utf-8");
+  mkdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
+  writeFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "no-git-said"), "2026-01-01T00:00:00Z\n", "utf-8");
   // The cursors (per-user, gitignored on a real project) + the canonical registry.
   writeFileSync(join(proj, "aidlc", "active-space"), `${space}\n`, "utf-8");
   writeFileSync(join(intentsDir, "active-intent"), `${DEFAULT_RECORD_DIR}\n`, "utf-8");
@@ -931,7 +983,9 @@ export function setupWorkspaceJourney(harness: JourneyHarness = "claude"): Works
   // Pin the per-clone audit-shard token (gitignored on a real project) so any
   // shard a spawned tool writes is deterministic — same posture as the per-intent
   // fixtures (FIXTURE_CLONE_ID / seededAuditShard).
-  writeFileSync(join(root, "aidlc", ".aidlc-clone-id"), `${FIXTURE_CLONE_ID}\n`, "utf-8");
+  for (const sub of ["sessions", "units"]) mkdirSync(join(root, "aidlc", ".aidlc-engine", sub), { recursive: true });
+  writeFileSync(join(root, "aidlc", ".aidlc-engine", ".gitignore"), "*\n", "utf-8");
+  writeFileSync(join(root, "aidlc", ".aidlc-engine", "clone-id"), `${FIXTURE_CLONE_ID}\n`, "utf-8");
 
   // 2. Two git-init'd sibling repos as immediate children of the root, each with a
   //    tiny source file so a reverse-engineering scan has real content and the

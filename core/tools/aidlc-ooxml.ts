@@ -1,6 +1,7 @@
 // aidlc-ooxml.ts - the text of a Word (.docx) or Excel (.xlsx) file for the
 // knowledge index, read with Bun's built-ins only. Both are zip archives of
-// XML. Bytes in, text out, no I/O.
+// XML. Bytes in, text out, no I/O, except `readOfficeMain`, the reader as the
+// child process the knowledge index runs under its extraction timeout.
 //
 // Every size, offset and count the file states is the author's to choose, so
 // each is checked against the buffer before it is used, and the reader fails
@@ -8,6 +9,7 @@
 // listing used, for detection and for reading: its sizes are real even in a
 // streamed zip (bit 3, as Java, Apache POI and Go write them), where a local
 // header carries zeros.
+import { readFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 
 export const OOXML_ENTRIES_MAX = 4096;
@@ -150,13 +152,61 @@ function attr(attrs: string, name: string): string | undefined {
   return m ? decode(m[1]) : undefined;
 }
 
-// mc:AlternateContent carries the same content twice (Choice, then Fallback): only the Choice is read.
-function dropFallbacks(xml: string): string {
-  return xml.replace(/<(?:[\w.-]+:)?Fallback\b[\s\S]*?<\/(?:[\w.-]+:)?Fallback>/g, "");
+// A lazy `<x>([\s\S]*?)</x>` searches to the end of the part from every
+// opening tag whose closing tag never comes: quadratic in a part the file
+// controls. `elements` looks for the closing tag once, since one missing after
+// an opening tag is missing after every later one too. Tag patterns stop at `<`
+// as well as `>` for the same reason; well-formed XML has no `<` inside a tag,
+// so a real part reads as it did. The Word tokenizer takes a tag's name whole:
+// a `\b` there let a long dotted or dashed name end at every `.` or `-`.
+
+/** What matchAll over `open`, a lazy `([\s\S]*?)` and `close` finds, in one pass: each match of `open` with the
+ *  text up to the first `close` after it. An opening tag `bodyless` accepts (a self-closing one) has no body.
+ *  Both patterns are global, and their lastIndex is this scan's. */
+function* elements(
+  xml: string,
+  open: RegExp,
+  close: RegExp,
+  bodyless: (tag: RegExpExecArray) => boolean = () => false,
+): Generator<{ tag: RegExpExecArray; body?: string; end: number }> {
+  let closes = true;
+  for (let tag = open.exec(xml); tag !== null; tag = open.exec(xml)) {
+    if (bodyless(tag)) {
+      yield { tag, end: open.lastIndex };
+      continue;
+    }
+    if (!closes) continue;
+    close.lastIndex = open.lastIndex;
+    const shut = close.exec(xml);
+    if (shut === null) {
+      closes = false;
+      continue;
+    }
+    yield { tag, body: xml.slice(open.lastIndex, shut.index), end: close.lastIndex };
+    open.lastIndex = close.lastIndex;
+  }
 }
 
+/** The part with every `open` ... `close` element taken out, as `replace` with a lazy body would leave it. */
+function without(xml: string, open: RegExp, close: RegExp): string {
+  let out = "";
+  let at = 0;
+  for (const { tag, end } of elements(xml, open, close)) {
+    out += xml.slice(at, tag.index);
+    at = end;
+  }
+  return out + xml.slice(at);
+}
+
+// mc:AlternateContent carries the same content twice (Choice, then Fallback): only the Choice is read.
+function dropFallbacks(xml: string): string {
+  return without(xml, /<(?:[\w.-]+:)?Fallback\b/g, /<\/(?:[\w.-]+:)?Fallback>/g);
+}
+
+// Each whitespace run that holds a line break becomes " / ", whole, as `\s*\n\s*` replaced it; that pattern was
+// quadratic on a long run of spaces.
 function cell(text: string): string {
-  return text.replace(/\s*\n\s*/g, " / ").replace(/\|/g, "\\|").trim();
+  return text.replace(/\s+/g, (run) => run.includes("\n") ? " / " : run).replace(/\|/g, "\\|").trim();
 }
 
 /** Rows as a Markdown table, the first row its header: the HTML reader's tables read as a Word file's do. */
@@ -178,7 +228,7 @@ export function docxText(parts: Map<string, string>): string {
   let rows: string[][] = [];
   let row: string[] = [];
   let cellParas: string[] = [];
-  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)\b[^>]*?(\/?)>|([^<]+)/g)) {
+  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])[^<>]*?(\/?)>|([^<]+)/g)) {
     const [, closing, name, selfClosing, text] = m;
     if (text !== undefined) {
       if (inText) para += decode(text);
@@ -220,9 +270,9 @@ function columnIndex(ref: string): number | null {
 }
 
 function runsText(xml: string): string {
-  return [...xml.replace(/<(?:[\w.-]+:)?rPh\b[\s\S]*?<\/(?:[\w.-]+:)?rPh>/g, "")
-    .matchAll(/<(?:[\w.-]+:)?t(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w.-]+:)?t>/g)]
-    .map((t) => decode(t[1])).join("");
+  const runs = without(xml, /<(?:[\w.-]+:)?rPh\b/g, /<\/(?:[\w.-]+:)?rPh>/g);
+  return [...elements(runs, /<(?:[\w.-]+:)?t(?:\s[^<>]*)?>/g, /<\/(?:[\w.-]+:)?t>/g)]
+    .map((t) => decode(t.body ?? "")).join("");
 }
 
 /** An Excel workbook's text: each sheet, in workbook order, as a "## <name>" section and a Markdown table. */
@@ -230,30 +280,33 @@ export function xlsxText(parts: Map<string, string>): string {
   const workbook = parts.get("xl/workbook.xml");
   if (workbook === undefined) throw new OoxmlError("it has no workbook part");
   const rels = new Map<string, string>();
-  for (const m of (parts.get("xl/_rels/workbook.xml.rels") ?? "").matchAll(/<(?:[\w.-]+:)?Relationship\b([^>]*)>/g)) {
+  for (const m of (parts.get("xl/_rels/workbook.xml.rels") ?? "").matchAll(/<(?:[\w.-]+:)?Relationship\b([^<>]*)>/g)) {
     const id = attr(m[1], "Id");
     const target = attr(m[1], "Target");
     if (id !== undefined && target !== undefined) {
       rels.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`);
     }
   }
-  const shared = [...(parts.get("xl/sharedStrings.xml") ?? "").matchAll(/<(?:[\w.-]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?si>/g)]
-    .map((si) => runsText(si[1]));
+  const shared = [...elements(parts.get("xl/sharedStrings.xml") ?? "", /<(?:[\w.-]+:)?si\b[^<>]*>/g, /<\/(?:[\w.-]+:)?si>/g)]
+    .map((si) => runsText(si.body ?? ""));
   const out: string[] = [];
-  for (const m of workbook.matchAll(/<(?:[\w.-]+:)?sheet\b([^>]*?)\/?>/g)) {
+  for (const m of workbook.matchAll(/<(?:[\w.-]+:)?sheet\b([^<>]*?)\/?>/g)) {
     const name = attr(m[1], "name") ?? "Sheet";
     const path = rels.get(attr(m[1], "id") ?? "");
     const xml = path === undefined ? undefined : parts.get(path);
     if (xml === undefined) continue;
     const rows: string[][] = [];
-    for (const r of xml.matchAll(/<(?:[\w.-]+:)?row\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?row>)/g)) {
+    const rowTags = /<(?:[\w.-]+:)?row\b[^<>]*?(\/?)>/g;
+    for (const r of elements(xml, rowTags, /<\/(?:[\w.-]+:)?row>/g, (tag) => tag[1] === "/")) {
       const cells: string[] = [];
       let next = 0;
-      for (const c of (r[1] ?? "").matchAll(/<(?:[\w.-]+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?c>)/g)) {
-        const at = columnIndex(attr(c[1], "r") ?? "") ?? next;
-        const body = c[2] ?? "";
-        const type = attr(c[1], "t");
-        const v = /<(?:[\w.-]+:)?v>([\s\S]*?)<\/(?:[\w.-]+:)?v>/.exec(body)?.[1];
+      const cellTags = /<(?:[\w.-]+:)?c\b([^<>]*?)(\/?)>/g;
+      for (const c of elements(r.body ?? "", cellTags, /<\/(?:[\w.-]+:)?c>/g, (tag) => tag[2] === "/")) {
+        const attrs = c.tag[1];
+        const at = columnIndex(attr(attrs, "r") ?? "") ?? next;
+        const body = c.body ?? "";
+        const type = attr(attrs, "t");
+        const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;
         const value = type === "s" && v !== undefined
           ? (shared[Number(v)] ?? "")
           : type === "inlineStr"
@@ -288,3 +341,26 @@ export function officeText(buf: Buffer, kind: "word" | "excel"): string {
   });
   return xlsxText(new Map([...head, ...rest]));
 }
+
+/** The reader as its own process: the file's bytes on stdin, `--kind word|excel`, its text on stdout, cut one
+ *  character past `--char-cap` so the caller can tell it was cut. A file it cannot open exits 2 with the reason on
+ *  stderr, in the person's terms; any other failure exits 1 and says nothing. */
+export function readOfficeMain(argv: string[]): number {
+  const at = argv.indexOf("--kind");
+  const kind = at >= 0 ? argv[at + 1] : undefined;
+  if (kind !== "word" && kind !== "excel") return 1;
+  const capAt = argv.indexOf("--char-cap");
+  const cap = capAt >= 0 ? Number(argv[capAt + 1]) : Number.NaN;
+  let text: string;
+  try {
+    text = officeText(readFileSync(0), kind);
+  } catch (e) {
+    if (!(e instanceof OoxmlError)) return 1;
+    process.stderr.write(e.message);
+    return 2;
+  }
+  process.stdout.write(Number.isInteger(cap) && cap >= 0 ? text.slice(0, cap + 1) : text);
+  return 0;
+}
+
+if (import.meta.main) process.exitCode = readOfficeMain(process.argv.slice(2));

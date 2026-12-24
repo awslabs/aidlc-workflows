@@ -5,9 +5,9 @@
 //     Way of Working says so, and the testing posture reads team over org),
 //     so no shipped header or reading guide calls a narrower rule that differs
 //     from a broader one rejected;
-//   - org.md's per-scope test floors name the same scopes as the Testing
-//     Contract (combineTestObligations): classic, the default scope, adds no
-//     floor in either;
+//   - org.md lists no per-scope test floors (the Testing Contract,
+//     combineTestObligations, is their one owner), and the one minimum its
+//     note names is the one the contract gives;
 //   - the Inception phase rule asks no trace to an Ideation document, which
 //     the default scope never writes;
 //   - the empty team and project templates still read as holding no rule, in
@@ -74,13 +74,12 @@ describe("t-rule-layers-say-what-the-engine-does", () => {
         expect(text).not.toContain("must not contradict broader policy");
         expect(text).not.toContain("admission error, not an override");
       }
-      const floorLine = flat(org).match(/- ((?:`[a-z-]+`, )*`[a-z-]+`) add an 80% line-coverage floor/);
-      expect(floorLine).not.toBeNull();
-      const named = [...(floorLine?.[1] ?? "").matchAll(/`([a-z-]+)`/g)].map((m) => m[1]).sort();
+      expect(flat(org)).not.toMatch(/add an 80% line-coverage floor/);
+      expect(flat(org)).toContain("such as 80% line coverage for a feature");
       const withFloor = SCOPES.filter((scope) =>
         combineTestObligations(scope, "standard").scope_floor.some((line) => line.includes("80% line-coverage")),
-      ).sort();
-      expect(named).toEqual(withFloor);
+      );
+      expect(withFloor).toContain("feature");
       expect(read(join(memory, "phases", "inception.md"))).not.toContain("trace back to an ideation artifact");
     },
   );

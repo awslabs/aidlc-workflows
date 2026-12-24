@@ -218,7 +218,7 @@ function receiptSha256(receipt: string): string {
 
 // The `continue` a copy tree prints, with the copy launch's two Bun options.
 function continueCommand(harness: Harness, receipt: string): string {
-  return withCopyLaunchOptions(`bun ${harness.dir}/tools/aidlc-orchestrate.ts continue ${receipt}`);
+  return withCopyLaunchOptions(`bun ${harness.dir}/tools/aidlc-orchestrate.ts continue ${receipt}`, harness.name);
 }
 
 // A `continue` the engine could not honour: answered as a bare `next`, which in

@@ -3,8 +3,10 @@
 // A check the person turns off from the chat is turned off first, and the line
 // the switch prints then carries the one question about a wider place, when
 // there is one that would change something: this whole project after this
-// piece of work, this whole machine after this project. The agent relays that
-// line. Before, the agent asked the wider-place question itself, from the
+// piece of work. After this project nothing more is asked: the person who named
+// the project had already said where, and this machine reaches every project on
+// it, so it is set only when they ask for it. The agent relays that line.
+// Before, the agent asked the wider-place question itself, from the
 // onboarding table, and on a live macOS run it asked before the check was off
 // (t-journey-check-off-on): a question in front of the person's own request.
 //
@@ -123,21 +125,30 @@ describe("t-switch-offers-wider-place: the switch's own line carries the one wid
     expect(lastLine(out)).toEndWith(PROJECT_OFFER);
   });
 
-  test("this project: the line, then the whole machine offered", () => {
+  test("this project: the line ends with the way back, and nothing more is asked", () => {
     const { run, said } = workspace();
     const m1 = said("turn the review freeze check off for this project");
     const out = run(["config", "flags", "--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--local", "--yes", "--message", m1]);
     expect(out).toContain("is off for this project since");
-    expect(lastLine(out)).toEndWith(MACHINE_OFFER);
+    expect(lastLine(out)).toEndWith("You can turn it back on any time.");
+    expect(out).not.toContain(MACHINE_OFFER);
+    expect(out).not.toContain("?");
+    // The project's shared settings file is this project too.
+    const shared = workspace();
+    const m2 = shared.said("turn the review freeze check off for everyone on this project");
+    const sharedOut = shared.run(["config", "flags", "--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--project", "--yes", "--message", m2]);
+    expect(sharedOut).toContain("is off for this project since");
+    expect(sharedOut).not.toContain("?");
   });
 
-  test("this project, already off there: said, and the whole machine offered", () => {
+  test("this project, already off there: said, and nothing more is asked", () => {
     const { run, said } = workspace();
     const m1 = said("turn the review freeze check off for this project");
     run(["config", "flags", "--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--local", "--yes", "--message", m1]);
     const out = run(["config", "flags", "--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--local", "--yes", "--message", m1]);
-    expect(out).toContain("already off for this project");
-    expect(lastLine(out)).toEndWith(MACHINE_OFFER);
+    expect(out).toContain("already off for this project.");
+    expect(out).not.toContain(MACHINE_OFFER);
+    expect(out).not.toContain("?");
   });
 
   // The variable decides over the files, and only 1 turns the check off, so the
@@ -222,8 +233,8 @@ describe("t-switch-offers-wider-place: the switch's own line carries the one wid
   // "Do not ask me anything" beside questions left to the agent is recorded as
   // the summary confirmation and the learnings step off for this piece of work,
   // on their message (stage-protocol.md). While both stay off as theirs the
-  // work's switch lines ask them nothing; the project's own switches still offer
-  // the machine, and either one back on brings the work's offer back. The
+  // work's switch lines ask them nothing; the project's own switches offer
+  // nothing wider either way, and either one back on brings the work's offer back. The
   // runner keeps one machine install for the whole file, where earlier cases
   // leave the review freeze check off, so this case uses other checks.
   test("asked not to be asked: with the summary confirmation and the learnings step off as theirs, nothing more is offered for the piece of work", () => {
@@ -238,7 +249,8 @@ describe("t-switch-offers-wider-place: the switch's own line carries the one wid
     expect(fence).not.toContain("?");
     const m3 = said("turn the reviewer read scope check off for this project");
     const project = run(["config", "flags", "--bypass", "AIDLC_DISABLE_REVIEWER_SCOPE_HOOK", "--local", "--yes", "--message", m3]);
-    expect(lastLine(project)).toEndWith(MACHINE_OFFER);
+    expect(project).toContain("is off for this project since");
+    expect(project).not.toContain("?");
     const m4 = said("ask me what to keep for next time again");
     run(["engine", "config", "set", "learnings", "on", "--message", m4]);
     const m5 = said("stop asking me to approve the code plan");

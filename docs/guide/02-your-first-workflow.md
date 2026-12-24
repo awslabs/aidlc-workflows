@@ -219,13 +219,10 @@ Review outcome: Concerns remain for your decision.
 > R-03 Required action: Human should confirm at the gate that a single integration-adoption
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
-Decision options:
-- Approve - continue.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
-
-Approve accepts the open review findings R-01 (...), R-02 (...) and R-03 (The table carries a
-single, binary success metric ("at least one real...) as risk; you can also approve and ask for
-one to be fixed, or reject one as not applying, saying why.
+The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
+binary success metric ("at least one real...). If you just approve, I'll move on and leave them
+as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
+I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -241,13 +238,15 @@ build changes cannot be put back.
 Each finding has an ID, a severity, where it is, and what would resolve it. The
 engine owns the stable finding list. Later checks report only what changed,
 while your decisions remain exactly as you made them. Choose **Approve** to
-continue with every open finding accepted as risk (the line just above the
-question names them), or **Request Changes** to return to the listed artifacts. To decide
-one differently, say so in your own words: approving and asking for R-03 to
-be fixed records that you asked for the fix, so the next check looks at it
-again; rejecting R-03 as not applying records it that way, with your reason,
-and brings the same gate back with the review as it stands, since nothing else
-changed. When rejecting an open finding as inapplicable, give its ID and reason. If
+move on with the open points still open, or **Request Changes** to have the work
+changed first. When you approve you can also type, in your own words, what you
+want for any of them: "approve, fix R-03" (it is recorded as a fix you asked for
+and stays open; the agent is asked to make the change after your approval, and
+it is looked at again only if this stage is reviewed again, so choose **Request
+Changes** when you want to see the change before you move on), "approve, I'm fine
+with R-01" (it is settled as something you chose to live with), or "approve, R-02
+doesn't apply, we dropped that client" (it is settled as not applying, with your
+reason). A point you don't mention stays open: nothing is decided for you. If
 a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a
@@ -292,7 +291,10 @@ During Delivery Planning, the conductor proposes a real project check, such as
 completed Unit?** with the actual command and **Approve** / **Request Changes**.
 Your approval is recorded before the intent's `Construction Verification Command`
 is set. That same command is reused at every Unit/batch checkpoint; changing it
-requires another recorded human approval. If a greenfield project has no runnable
+requires another recorded human approval. In another copy of the project (a
+teammate's, yours on another computer, or another checkout of it), AI-DLC shows
+you the command and asks once before running it there, because it would run on
+that computer; you can approve it or propose another. If a greenfield project has no runnable
 check yet, you may defer selection; the first checkpoint asks before running any
 verification (on Kiro IDE and Kiro CLI v3, a side-by-side build asks once its plans
 are approved, before its workers start). The conductor never invents or auto-approves a command.
@@ -324,8 +326,8 @@ back, run `git checkout HEAD -- README.md`.", or that there is no committed
 copy to put back. Built Unit by Unit, each Unit's approval names what that
 Unit changed and puts it back as that Unit found it. AI-DLC's own files, as its
 setup or a later `aidlc config` wrote them, are not among them, and neither is AI-DLC's marked part of a file
-it shares with you, such as AGENTS.md or `.gitignore`, when git holds your copy
-of it: your part of that file still is. After a `git pull`, the files a
+it shares with you, such as AGENTS.md or `.gitignore`, committed or not: your
+part of that file still is. After a `git pull`, the files a
 teammate's commit brought, as your branch's remote branch holds them, are not
 among them either (in a submodule, once `git submodule update` checks out the
 commit that branch records for it), and neither is a change the build made once
@@ -337,7 +339,8 @@ Skeleton-off offers this choice at Construction entry instead. Your answer is
 recorded as `Construction Autonomy Mode` and respected on resume; explicit
 on-demand requests can change it later. **Continue automatically** skips routine
 completion questions, while Plan Approval, enabled summary confirmation,
-verification command selection, and failures still require your attention.
+verification command selection, and the failures Construction stops on
+([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still require your attention.
 Summary confirmation applies only when
 `directive.ceremony.summary_confirmation === "on"`. **Review each checkpoint**
 waits for your approval at each completed Unit.

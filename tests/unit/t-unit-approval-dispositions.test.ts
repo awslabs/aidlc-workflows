@@ -3,15 +3,16 @@
 // function:rejectedFindingDispositionField
 //
 // #2208 part 2: what the record says about a Unit's open review findings when
-// Construction approves it. The Unit's own approval records them: Accepted risk
-// when the person approved the Unit, Approved autonomously when nobody did (no
-// decision, so the finding stays open for the next review). The stage's own
-// row the engine writes after every Unit is approved records none of them, and
-// a stage approval nobody gave records Approved autonomously. No question,
-// step or refusal changes; a finding the person accepted at a Unit's
-// checkpoint is not put to them again when the Unit is asked about again.
-// A finding the person names as they decide the Unit (a fix asked for, a
-// rejection, a reopening) is recorded on its row as at a stage's gate.
+// Construction approves it. The Unit's own approval records them: Left open
+// when the person approved the Unit without naming them, Approved autonomously
+// when nobody did (neither is a decision, so the finding stays open for the
+// next review). The stage's own row the engine writes after every Unit is
+// approved records none of them, and a stage approval nobody gave records
+// Approved autonomously. No question, step or refusal changes for the person;
+// a finding the person accepted at a Unit's checkpoint is not put to them
+// again when the Unit is asked about again. A finding the person names as they
+// decide the Unit (a fix asked for, an acceptance, a rejection, a reopening) is
+// recorded on its row as at a stage's gate, on its approval or its rejection.
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -180,14 +181,14 @@ function askUnit(p: string, unit: string, autonomous: boolean): string {
 
 // The Unit's checkpoint, as the conductor runs it: the person's Approve, or the
 // approval Construction records on its own when the person let it run.
-function approveUnit(p: string, unit: string, autonomous: boolean) {
+function approveUnit(p: string, unit: string, autonomous: boolean, named: string[] = []) {
   const session = askUnit(p, unit, autonomous);
   if (autonomous) {
     expect(checkpointed(p, unit, ["--action", "approve"]).approved).toBe(true);
     return;
   }
-  human(p, "Approve", session);
-  expect(checkpointed(p, unit, ["--action", "approve", "--session", session, "--user-input", "Approve"]).approved).toBe(true);
+  human(p, named.length > 0 ? "Approve, and I'm fine with R-01 as it is" : "Approve", session);
+  expect(checkpointed(p, unit, ["--action", "approve", "--session", session, "--user-input", "Approve", ...named]).approved).toBe(true);
 }
 
 // The Unit's reviewed document of a stage, which its findings are recorded against.
@@ -233,7 +234,7 @@ function reviewThroughLog(
 // A Unit built as a run records it: each stage's outputs, its review through
 // the logger, then its completion. Alpha's Functional Design review leaves one
 // Major finding open, R-01.
-function buildUnit(p: string, unit: string, stages = STAGES) {
+function buildUnit(p: string, unit: string, stages = STAGES, open: Record<string, string> = {}) {
   for (const slug of stages) {
     const stage = findStageBySlug(slug)!;
     const output = join(seededRecordDir(p), "construction", unit, slug);
@@ -246,7 +247,9 @@ function buildUnit(p: string, unit: string, stages = STAGES) {
         stage: slug, unit, version: 1, writes: [{ path: `src/${unit}.ts` }],
       }));
     }
-    reviewThroughLog(p, slug, unit, 1, unit === "alpha" && slug === "functional-design" ? { open: "rule 3" } : {});
+    reviewThroughLog(p, slug, unit, 1, unit === "alpha" && slug === "functional-design"
+      ? { open: "rule 3" }
+      : open[slug] !== undefined ? { open: open[slug] } : {});
     const floor = latestMainWorkflowStageRunFloorForProject(p, slug, true, unit);
     appendAuditEntry("UNIT_COMPLETED", { Stage: slug, Unit: unit, "Run floor": floor }, p);
   }
@@ -291,8 +294,9 @@ function alphaFinding(p: string) {
 }
 
 describe("t-unit-approval-dispositions: a Unit's findings on its own approval", () => {
-  // The person saw alpha's open finding at alpha's checkpoint and approved it.
-  test("the person approves each Unit: its row records Accepted risk, the stage's own row records none", () => {
+  // The person saw alpha's open finding at alpha's checkpoint and approved the
+  // Unit without saying what to do with it: it stays open, decided by nobody.
+  test("the person approves each Unit: its row records Left open, the stage's own row records none", () => {
     const p = fixture();
     for (const unit of ["alpha", "beta"]) {
       buildUnit(p, unit);
@@ -301,13 +305,13 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     }
     expect(next(p).stage).not.toBe("functional-design");
     const finding = { artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01" };
-    expect(unitApprovals(p, "alpha").map(recorded)).toEqual([[{ ...finding, status: "Accepted risk" }]]);
+    expect(unitApprovals(p, "alpha").map(recorded)).toEqual([[{ ...finding, status: "Left open" }]]);
     expect(unitApprovals(p, "beta").map(recorded)).toEqual([[]]);
     const stageRows = stageApprovals(p, "functional-design");
     expect(stageRows).toHaveLength(1);
     expect(auditBlockField(stageRows[0].block, "User Input")).toBeNull();
     expect(recorded(stageRows[0])).toEqual([]);
-    expect(alphaFinding(p)).toEqual([{ id: "R-01", status: "Accepted risk" }]);
+    expect(alphaFinding(p)).toEqual([{ id: "R-01", status: "New" }]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // Nobody saw it: Construction ran on its own. The finding stays open, so the
@@ -387,7 +391,7 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
   test("Guard Policy strict, the person: asked about a Unit again after its re-check, a finding they accepted is not asked again", () => {
     const p = fixture({ policy: "strict" });
     buildUnit(p, "alpha");
-    approveUnit(p, "alpha", false);
+    approveUnit(p, "alpha", false, ["--accept-finding", "R-01"]);
     editDocument(p, "functional-design", "alpha");
     expect(next(p).construction_checkpoint?.rereview?.stage).toBe("functional-design");
     reviewThroughLog(p, "functional-design", "alpha", 2, { still: true });
@@ -396,15 +400,15 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(brief.status, brief.out).toBe(0);
     expect(brief.stdout).toContain("**Review outcome:** No open findings remain.");
     expect(brief.stdout).toContain("| R-01 | Major | functional-spec.md > rule 3 | Accepted risk |");
-    expect(brief.stdout).toContain("- **Approve** - continue; no findings are open.");
+    expect(brief.stdout).not.toContain("**Decision options:**");
     approveUnit(p, "alpha", false);
     expect(next(p)).toMatchObject({ stage: "functional-design", unit: "beta" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // Stage by stage, the stage's own approval covers every Unit: the person's
-  // records Accepted risk, and one nobody gave records Approved autonomously.
+  // records Left open, and one nobody gave records Approved autonomously.
   test.each([
-    { autonomous: false, status: "Accepted risk" },
+    { autonomous: false, status: "Left open" },
     { autonomous: true, status: "Approved autonomously" },
   ])("stage by stage, autonomous $autonomous: the stage's approval records $status", ({ autonomous, status }) => {
     const p = fixture({ iteration: "stage-major", autonomous });
@@ -423,7 +427,7 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(recorded(rows[0])).toEqual([{
       artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01", status,
     }]);
-    expect(alphaFinding(p)).toEqual([{ id: "R-01", status: autonomous ? "New" : "Accepted risk" }]);
+    expect(alphaFinding(p)).toEqual([{ id: "R-01", status: "New" }]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // "Approve, but make sure R-01 gets fixed": a fix asked for is no decision,
@@ -441,6 +445,70 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
       artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01", status: "Fix requested",
     }]]);
     expect(alphaFinding(p)).toEqual([{ id: "R-01", status: "New" }]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // "Approve, I'm fine with R-01", or "R-01 does not apply": what the person said
+  // about the point is recorded on the Unit's approval, as at a stage's gate.
+  test.each([
+    { flag: "--accept-finding", value: "R-01", said: "Approve, I'm fine with R-01 as it is", status: "Accepted risk" },
+    {
+      flag: "--reject-finding", value: "R-01=rule 3 is out of scope", said: "Approve, R-01 does not apply, rule 3 is out of scope",
+      status: "Rejected: rule 3 is out of scope",
+    },
+  ])("the person approves a Unit with $flag: its row records $status", ({ flag, value, said, status }) => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const session = askUnit(p, "alpha", false);
+    human(p, said, session);
+    expect(checkpointed(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve", flag, value,
+    ]).approved).toBe(true);
+    expect(unitApprovals(p, "alpha").map(recorded)).toEqual([[{
+      artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01", status,
+    }]]);
+    expect(alphaFinding(p)).toEqual([{ id: "R-01", status }]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Asked about alpha again after its re-check marked R-01 fixed, the person
+  // approves and says it is not: the reopening is recorded on the approval.
+  test("the person approves a Unit and says a point the reviewer marked fixed is not: its row records Reopened", () => {
+    const p = fixture({ policy: "strict" });
+    buildUnit(p, "alpha");
+    approveUnit(p, "alpha", false);
+    editDocument(p, "functional-design", "alpha");
+    expect(next(p).construction_checkpoint?.rereview?.stage).toBe("functional-design");
+    reviewThroughLog(p, "functional-design", "alpha", 2, { fixed: true });
+    expect(next(p).construction_checkpoint).toMatchObject({ unit: "alpha", ready: true, human_required: true });
+    const session = askUnit(p, "alpha", false);
+    human(p, "Approve, but R-01 isn't fixed, rule 3 still has no test", session);
+    expect(checkpointed(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve",
+      "--reopen-finding", "functional-spec#R-01=rule 3 still has no test",
+    ]).approved).toBe(true);
+    expect(recorded(unitApprovals(p, "alpha").at(-1)!)).toEqual([{
+      artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01", status: "Reopened: rule 3 still has no test",
+    }]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The checkpoint's step says no line, so its brief's Approve choice says what
+  // a plain Approve leaves open and how to decide each point.
+  test("the brief at a Unit's checkpoint says what a plain Approve leaves open, and the work changed after its review apart", () => {
+    const p = fixture();
+    buildUnit(p, "alpha", STAGES, { "nfr-requirements": "latency" });
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    askUnit(p, "alpha", false);
+    const brief = () => {
+      const shown = tool(p, "review-brief", ["review", "--stage", "code-generation", "--why", "first", "--unit", "alpha"]);
+      expect(shown.status, shown.out).toBe(0);
+      return shown.stdout;
+    };
+    expect(brief()).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    editDocument(p, "nfr-requirements", "alpha");
+    askUnit(p, "alpha", false);
+    const changed = brief();
+    expect(changed).toContain("- **Approve** - move on with the work as it is now, including what was changed after the review (the review has not seen those changes); the other open points stay as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(changed).not.toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // The agent named a finding the Unit does not have: the shared refusal
@@ -470,8 +538,26 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     }]]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // A misspelled finding flag would otherwise be dropped and the approval
-  // recorded as Accepted risk, the opposite of what the person said.
+  // An approval has no revision feedback to leave, so the refusal of a
+  // reopening for a point the reviewer did not mark fixed does not point at one.
+  test("a reopening asked as the Unit is approved, for a point not marked fixed, is refused without pointing at a change request", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const session = askUnit(p, "alpha", false);
+    human(p, "Approve, but R-01 isn't fixed, rule 3 still has no test", session);
+    const refused = checkpoint(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve",
+      "--reopen-finding", "functional-spec#R-01=rule 3 still has no test",
+    ]);
+    expect(refused.status, refused.out).toBe(1);
+    expect(refused.out).toContain("only a Resolved (reviewer) finding can be reopened. Choose a resolved reviewer finding.");
+    expect(refused.out).not.toContain("leave ordinary revision feedback");
+    expect(unitApprovals(p, "alpha")).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A misspelled finding flag would otherwise be dropped and the point
+  // recorded as left open, not what the person said.
   test("a misspelled finding flag is refused with no row, and the retry approves with no new question", () => {
     const p = fixture();
     buildUnit(p, "alpha");
@@ -505,6 +591,26 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(refused.out).toContain("Cannot record --fix-finding: Construction is approving this gate on its own");
     expect(unitApprovals(p, "alpha")).toEqual([]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // No person decided anything when Construction approves on its own, so an
+  // acceptance or a rejection is refused to the agent, as a fix asked for is.
+  test.each(["--accept-finding R-01", "--reject-finding R-01=out of scope"])(
+    "Construction approving a Unit on its own refuses %s, which no person decided",
+    (named) => {
+      const p = fixture({ autonomous: true });
+      buildUnit(p, "alpha");
+      expect(next(p).construction_checkpoint).toMatchObject({ unit: "alpha", human_required: false });
+      askUnit(p, "alpha", true);
+      const [flag, value] = [named.slice(0, named.indexOf(" ")), named.slice(named.indexOf(" ") + 1)];
+      const refused = checkpoint(p, "alpha", ["--action", "approve", flag, value]);
+      expect(refused.status, refused.out).toBe(1);
+      expect(refused.out).toContain(
+        `Cannot record ${flag}: Construction is approving this gate on its own, so no person decided this finding.`,
+      );
+      expect(unitApprovals(p, "alpha")).toEqual([]);
+    },
+    NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
+  );
 
   // "Request Changes: R-01 does not apply": the rejection is a decision, kept
   // on the Unit's row, so R-01 is not put to the person again.

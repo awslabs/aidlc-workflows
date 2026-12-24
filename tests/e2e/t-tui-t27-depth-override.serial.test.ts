@@ -78,7 +78,7 @@
 // POSIX tmux backends. The driver subprocess remains the source of the `tui`
 // mechanism evidence.
 
-import { liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, remainingOperationTimeoutMs, remainingCleanupTimeoutMs, fileCleanupReserveMs, NATIVE_TERMINAL_CLEANUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS } from "../harness/test-budget.ts";
+import { liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, LIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs, remainingCleanupTimeoutMs, fileCleanupReserveMs, NATIVE_TERMINAL_CLEANUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -484,7 +484,23 @@ describe("t-tui-t27 depth override (config-change lands + renders)", () => {
           const at = seen.findIndex((call) => isCanonicalDepthRefusalCall(call, proj));
           return at >= 0 && seen.slice(at + 1).some((call) => call.name === "AskUserQuestion");
         };
-        expect(await waitForDisk(() => turnEnded() || recorded() || pickerAfterRefusal(), remainingWorkMs())).toBe(true);
+        // Each of the three comes within seconds of their line, so the wait is
+        // bounded by the suite's live startup budget, not the whole case: a turn
+        // that shows none of them fails in minutes and says what the agent did.
+        if (!await waitForDisk(() => turnEnded() || recorded() || pickerAfterRefusal(), LIVE_STARTUP_TIMEOUT_MS)) {
+          const turn = nativeTurn(sessionId);
+          const made = turn === undefined ? [] : nativeToolCalls(turn.raw).map((call, at) =>
+            `${at + 1}. ${call.name}${call.name === "Bash" ? `: ${String(call.input.command)}` : ""}` +
+              (isCanonicalDepthRefusalCall(call, proj) ? "  (the call that took the word to next)" : ""));
+          throw new Error(
+            `Within ${LIVE_STARTUP_TIMEOUT_MS / 60_000} minutes of /aidlc --depth extreme the turn did not end, no depth ` +
+              "was recorded, and no picker came after the call that took the word to next.\n" +
+              (turn === undefined
+                ? "No transcript of this chat was found.\n"
+                : `---- the agent's calls ----\n${made.length > 0 ? made.join("\n") : "(none)"}\n`) +
+              `---- last pane ----\n${drive(["capture", "--session", session]).stdout}\n-------------------`,
+          );
+        }
         const inferred = recorded();
         const picker = !inferred && pickerAfterRefusal();
         if (!inferred && !picker) {

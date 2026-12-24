@@ -22,6 +22,8 @@ It also leads the synthesis step of stage 2.1 (Reverse Engineering), where it re
 
 ## Stages Supported
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Phase | Contribution |
 |-------|-------|-------------|
 | 1.1 Intent Capture | Ideation | Provides technical context |

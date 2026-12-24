@@ -21,6 +21,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { aidlcRootIntegrations } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { type HostName, hostFor, NativeScopeHost, OpencodeScopeHost } from "./scope-hosts.ts";
 import { AgentStandIn, auditEvents, clip, type Directive, field, PersonScript, type ScopeHost } from "./scope-run.ts";
 
@@ -186,7 +187,10 @@ export function untrackedRoots(proj: string): string[] {
 /**
  * What changed of the person's since their last commit: a file they committed
  * that changed outside AI-DLC's marked parts, or a new top-level path that is
- * neither `aidlc/` nor one the release's setup made.
+ * neither `aidlc/`, nor one the setup made before the work began, nor a file
+ * the release they updated to sets up with a part AI-DLC marks as its own (a
+ * managed-block root integration in its projection descriptor, such as
+ * .gitattributes) holding nothing outside that part.
  */
 export function personChanges(proj: string, setup: string[]): string[] {
   const changes: string[] = [];
@@ -201,8 +205,16 @@ export function personChanges(proj: string, setup: string[]): string[] {
     const before = git(proj, "show", `HEAD:${path}`);
     if (JSON.stringify(outsideMarkedParts(now)) !== JSON.stringify(outsideMarkedParts(before))) changes.push(`${path} changed outside AI-DLC's marked part`);
   }
+  // Only a managed block has a marked part to show a new file holds nothing of
+  // the person's, so a new root of any other policy, such as .mcp.json, still
+  // appears.
+  const shared = new Set(aidlcRootIntegrations(proj).filter((item) => item.policy === "managed-block").map((item) => item.path));
   for (const root of untrackedRoots(proj)) {
-    if (root !== "aidlc" && !setup.includes(root)) changes.push(`${root} appeared`);
+    if (root === "aidlc" || setup.includes(root)) continue;
+    if (!shared.has(root)) changes.push(`${root} appeared`);
+    else if (outsideMarkedParts(readFileSync(join(proj, root), "utf-8")).length > 0) {
+      changes.push(`${root} appeared with lines outside AI-DLC's marked part`);
+    }
   }
   return changes;
 }

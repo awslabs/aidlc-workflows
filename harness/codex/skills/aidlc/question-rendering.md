@@ -213,7 +213,7 @@ Rules (both tracks):
   pending work receive this ask on every harness, including after scope
   confirmation; only no-pending selection uses `intent-pick`.
   A `"command"` route runs `resume_command` only when the human chooses to
-  resume, then re-runs `next`; otherwise it waits for their direction. `"claim"`
+  resume, then re-runs `next`. `"claim"`
   follows the Unit claim flow. `"execute-remedy"` offers only executable guard
   remedies and follows the human-selected command or action, never an invented
   report. Empty remedies remain terminal. A redo, jump, or start-fresh request

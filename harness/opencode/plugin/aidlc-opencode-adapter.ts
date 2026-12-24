@@ -440,7 +440,7 @@ const UNKNOWN_SHELL =
 
 // A request `next` takes from a file instead of the command line, so no shell
 // reads the person's words on the way.
-const REQUEST_FILE = "aidlc/.aidlc-request-text/request.txt";
+const REQUEST_FILE = "aidlc/.aidlc-engine/request-text/request.txt";
 const REQUEST_FILE_STEP =
   "Write the person's request, exactly as they typed it, with your file tool to " +
   `${REQUEST_FILE} in this project, and run the same command with --request-file ${REQUEST_FILE} ` +
@@ -1308,6 +1308,8 @@ export type V2PluginContext = {
   event: {
     subscribe(options?: { signal?: AbortSignal }): AsyncIterable<{ type: string; data?: Record<string, unknown> }>;
   };
+  /** The host's own version, which tells 2.0 to 2.2 from 2.3 and later. */
+  app?: { version?: string };
 };
 
 /** Unit-test seams for the V2 entry point (production passes none). */
@@ -1322,6 +1324,9 @@ const V2_TOOL_NAMES: Record<string, string> = {
 function toV1Tool(tool: string): string {
   return V2_TOOL_NAMES[tool] ?? tool;
 }
+
+/** A session's busy period ending, however it ended. */
+const SESSION_ENDS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 
 /** The text a V2 tool result carries, as V1's string `output`. */
 function v2ToolOutput(result: unknown): string {
@@ -1397,6 +1402,42 @@ async function setupV2(
     if (queue && at >= 0) queue.splice(at, 1);
     if (queue && queue.length === 0) pendingShells.delete(command);
   };
+  // On 2.3 and later a subagent call answers "running" at once and its helper
+  // works on in a session of its own, which the conductor would take as done.
+  // The call is held until that session ends, so the conductor goes on with the
+  // helper's work done and the finish is recorded with what the helper left, as
+  // on opencode 1 and in 2.0 to 2.2, where the call returns when the helper
+  // ends. There a running answer is a background run somebody chose (the
+  // model's `background: true`, or the person moving the work), so it is not
+  // held; nor is a helper that is not AI-DLC's. The person's Esc ends a held
+  // call: the host interrupts it.
+  const holdsHelpers = !/^v?2\.[0-2](\.|$)/.test(ctx.app?.version ?? "");
+  // Sessions seen ending since they were last sent work, and the held calls
+  // waiting for each.
+  const endedSessions = new Set<string>();
+  const heldCalls = new Map<string, Array<(ended: boolean) => void>>();
+  let unloaded = false;
+  const sessionEnded = (sessionID: string): void => {
+    endedSessions.add(sessionID);
+    for (const release of heldCalls.get(sessionID) ?? []) release(true);
+    heldCalls.delete(sessionID);
+  };
+  const runningHelper = (input: Record<string, unknown>, result: unknown): string | null => {
+    const agent = input.agent ?? input.subagent_type;
+    if (!holdsHelpers || unloaded || typeof agent !== "string") return null;
+    if (!agent.startsWith("aidlc-") || !agent.endsWith("-agent")) return null;
+    const r = result as { metadata?: unknown; output?: unknown } | undefined;
+    for (const answer of [r?.metadata, r?.output]) {
+      const { status, sessionID } = (answer ?? {}) as { status?: unknown; sessionID?: unknown };
+      if (status === "running" && typeof sessionID === "string" && sessionID !== "") return sessionID;
+    }
+    return null;
+  };
+  /** True once the helper's session has ended; false when the plugin unloads first. */
+  const helperEnd = (sessionID: string): Promise<boolean> => {
+    if (endedSessions.has(sessionID)) return Promise.resolve(true);
+    return new Promise((resolve) => heldCalls.set(sessionID, [...(heldCalls.get(sessionID) ?? []), resolve]));
+  };
   const hooks: V1Hooks = await createV1Adapter({
     client,
     directory: ctx.location.directory,
@@ -1423,6 +1464,9 @@ async function setupV2(
     agent?: string;
     input: Record<string, unknown>;
   }) => {
+    // A follow-up to a helper starts a new round of its work: its last end is not this one.
+    const followUp = event.input?.sessionID;
+    if (event.tool === "subagent" && typeof followUp === "string") endedSessions.delete(followUp);
     const output = { args: event.input ?? {} };
     await hooks["tool.execute.before"](
       { tool: toV1Tool(event.tool), sessionID: event.sessionID, callID: event.id, agent: event.agent },
@@ -1452,6 +1496,9 @@ async function setupV2(
     }
     // A failed write changed nothing to audit; a failed subagent still ended.
     if (event.status !== "completed" && tool !== "task") return;
+    const helper = tool === "task" && event.status === "completed" ? runningHelper(event.input ?? {}, event.result) : null;
+    // Unloaded before the helper was seen ending: its finish is not known, so none is recorded.
+    if (helper !== null && !(await helperEnd(helper))) return;
     await hooks["tool.execute.after"](
       { tool, sessionID: event.sessionID, callID: event.id, args: event.input ?? {} },
       { output: v2ToolOutput(event.result) },
@@ -1479,6 +1526,7 @@ async function setupV2(
         const data = ev.data ?? {};
         const sessionID = typeof data.sessionID === "string" ? data.sessionID : "";
         if (!sessionID) continue;
+        if (SESSION_ENDS.has(ev.type)) sessionEnded(sessionID);
         if (ev.type === "session.created") {
           parents.set(sessionID, typeof data.parentID === "string" ? data.parentID : null);
         } else if (ev.type === "session.execution.succeeded") {
@@ -1493,6 +1541,11 @@ async function setupV2(
       }
     } catch {
       /* the stream ends when the plugin unloads */
+    } finally {
+      // No helper end can be seen now: held calls go, and later ones are not held.
+      unloaded = true;
+      for (const releases of heldCalls.values()) for (const release of releases) release(false);
+      heldCalls.clear();
     }
   })();
   return () => controller.abort();

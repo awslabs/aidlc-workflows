@@ -488,3 +488,42 @@ test("the readers' own notes pass the report's rules", () => {
   expect(notes.length).toBeGreaterThan(3);
   for (const n of notes) expect([n, reasons(n)]).toEqual([n, []]);
 });
+
+test("a number after -p is a credential on a line the check reads for -p values", () => {
+  for (const t of ["mysql -u admin -p12345", "mysqldump -u root -p9876 db", "sshpass -p 1234 ssh x", "docker login -u bob -p 1234", "mongosh -u admin -p 1234"]) {
+    expect([t, reasons(t)]).toEqual([t, ["a credential"]]);
+  }
+  for (const t of ["ssh -p 22 host", "ps -p 1234"]) expect([t, reasons(t)]).toEqual([t, []]);
+});
+
+test("a -p value after login in the same command is a credential, and login in a sentence reads no -p", () => {
+  for (const t of [
+    "docker login -p hunter2", "docker login -p 1234", "podman login -p Pa55word", "helm registry login -p hunter2",
+    "docker --config x login -p hunter2", "`docker login -p hunter2`", "docker login localhost:5000 -p hunter2",
+  ]) {
+    expect([t, reasons(t)]).toEqual([t, ["a credential"]]);
+  }
+  expect(textHits(ctx(), "docker login registry \\\n  -p S3cret").map((h) => `${h.line}: ${h.reason}`)).toEqual(["2: a credential"]);
+  for (const t of [
+    "The login page failed.\nThen docker run -p 8080:80 app", "The login page failed. Then docker run -p 8080:80 app",
+    "docker login && docker run -p 8080:80 app", "ssh -p 22 host to login", "docker login \\\n\nmkdir -p out",
+    "Run `docker login`, then `docker run -p 8080:80 app`", "Failed to login: ssh -p 2222 host", "If login fails, run ssh -p 2222 host",
+    "ssh login-node -p 2222", "docker login \\\n  registry && mkdir -p out",
+  ]) {
+    expect([t, reasons(t)]).toEqual([t, []]);
+  }
+});
+
+test("a -p value in quotes is a credential with what is joined after the quote, and one starting with - too; a quote that ends a command is not a value", () => {
+  for (const t of ["mysql -u root -p'hunter2'", 'mysql -u root -p"hunter2"', "sshpass -p'hunter2' ssh x", "mysql -u root -p'-x'", `mysql -u root -p'ab"cd'`, `mysql -u root -p"ab'cd"`, "docker login -p '-secret'", 'mysql -u root -p "-secret"', "docker login -p-secret", "mysql -u root -p'<redacted>'hunter2", 'docker login -p "<redacted>"Hunter2x', "mysql -u root -p'****'tail"]) {
+    expect([t, reasons(t)]).toEqual([t, ["a credential"]]);
+  }
+  for (const t of ["Run 'mysql -u root -p', then type it", 'Run "mysql -u root -p", then type it', "mysql -u root -p''", "mysql -u root -p'<redacted>'", "mysql -u root -p'****'", "mysql -u root -p -h db", "mysql -u root -p'<redacted>'.", 'docker login -p "<redacted>", then', "`mysql -u root -p'<redacted>'`", 'Run "mysql -u root -p \'<redacted>\'" to connect.', '{"command": "mysql -u root -p \'<redacted>\'", "exit": 1}', "mysql -u root -p '<redacted>'| sort", "mysql -u root -p'<redacted>'&&echo ok", '{"command":"mysql -u root -p \'<redacted>\'","exit":1}', "Run \u201cmysql -u root -p '<redacted>'\u201d to connect."]) {
+    expect([t, reasons(t)]).toEqual([t, []]);
+  }
+});
+
+test("a label after a spaced -p stays a label before a sentence sign", () => {
+  for (const t of ["mysql -u root -p <redacted>.", "docker login -u bob -p <redacted>,", "mysql -u root -p <redacted>!"]) expect([t, reasons(t)]).toEqual([t, []]);
+  for (const t of ["mysql -u root -p <redacted>x", "mysql -u root -p and", "mysql -u root -p '<redacted>!'", "mysql -u root -p <redacted>.'hunter2'"]) expect([t, reasons(t)]).toEqual([t, ["a credential"]]);
+});

@@ -984,6 +984,117 @@ describe("t37 aidlc-utility doctor — graph-level checks", () => {
     expect(r.out).toContain("run-sensors x2 (last unparseable line)");
     expect(r.out).not.toContain("(last sensor dispatch failed: ENOSP)");
   });
+
+  // The words a step that was worked out and not handed to the agent leaves in
+  // the active-directive record, as every release since they were added writes
+  // them. Written here as the record holds them, so a record from an older
+  // release reads the same.
+  const OVERTAKEN_NEXT = "tracked fresh next attempt was superseded before publication";
+  const OVERTAKEN_CONTINUE = "tracked continue attempt was superseded before publication";
+  const RESUME_WAITS = "fresh next arrived while the resume question waits";
+  const CAN_CAUSE =
+    "can happen when working out a step takes longer than GitHub Copilot will wait, so GitHub Copilot stops waiting before the step is ready, " +
+    "or when the chat moves on first (for example you send a new message, or GitHub Copilot compacts a long chat).";
+  const CONTINUE = "type continue in the chat you are working in, and let it answer before you send anything else.";
+  const GIT_WARNING =
+    "look in this report for a Git start time warning: if there is one, this machine is slow to start git, which makes steps take longer, and that warning says what to do.";
+  const STEP_TIME = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC";
+
+  test("18m: a step not passed to the agent is a warning of its own: how many times, when last, what can cause it and what to do", () => {
+    const p = track(createTestProject());
+    for (let i = 0; i < 19; i++) recordHookDrop(p, "active-directive", OVERTAKEN_NEXT);
+    const file = join(hooksHealthDir(p), "active-directive.drops");
+    const r = doctorDefault(p);
+    expect(r.out).toMatch(new RegExp(`\\n {2}warn {2}Steps not passed to the agent: 19 times in the last day, the latest at ${STEP_TIME}\\n`));
+    expect(r.out).toContain(
+      "fix: Each time, AI-DLC had worked out the next step, but by the time it was ready it could not be passed on any more, so it was set aside. " +
+        `That ${CAN_CAUSE} If the work carried on afterwards, there is nothing to do. If it stopped, ${CONTINUE} ` +
+        `If it happens again after that, ${GIT_WARNING} ` +
+        `This warning goes away by itself a day after the latest one, or sooner if you delete ${file}.`,
+    );
+    // The steps are not reported as a hook's failures, nor in the engine's words.
+    expect(r.out).not.toContain("Hook failures, the latest within the last day");
+    expect(r.out).not.toContain("superseded before publication");
+    const clean = track(createTestProject());
+    expect(r.status).toBe(doctorDefault(clean).status);
+    const json = spawnSync(BUN, [UTIL, "doctor", "--json", "--project-dir", p], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...process.env },
+    });
+    const checks = (JSON.parse((json.stdout ?? "").trim().split("\n").at(-1) ?? "{}").data?.checks ?? []) as Array<
+      { pass: boolean; severity?: string; label: string }
+    >;
+    const steps = checks.filter((check) => check.label.startsWith("Steps not passed to the agent:"));
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ pass: false, severity: "warn" });
+  });
+
+  test("18n: error lines under the same name stay in the Hook failures row, counted without the steps", () => {
+    const p = track(createTestProject());
+    recordHookDrop(p, "active-directive", OVERTAKEN_NEXT);
+    recordHookDrop(p, "active-directive", "Active-directive coordination is busy");
+    recordHookDrop(p, "active-directive", OVERTAKEN_CONTINUE);
+    recordHookDrop(p, "active-directive", "ENOENT: no such file or directory, open '/made/up/state.md'");
+    recordHookDrop(p, "active-directive", OVERTAKEN_NEXT);
+    recordHookDrop(p, "active-directive", RESUME_WAITS);
+    const r = doctorDefault(p);
+    expect(r.out).toMatch(new RegExp(`Steps not passed to the agent: 4 times in the last day, the latest at ${STEP_TIME}\\n`));
+    expect(r.out).toContain(
+      "fix: Each time, AI-DLC had worked out the next step and did not pass it on. Of the 4 in all: " +
+        "3 times it could not be passed on any more by the time it was ready; " +
+        "1 time an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet. " +
+        `The first ${CAN_CAUSE} ` +
+        "If the earlier chat is still open and still asking, answer it there first (if you cannot find it, type /aidlc --resume in the chat you are working in). " +
+        `Then, if the work has stopped, ${CONTINUE} If steps still cannot be passed on after that, ${GIT_WARNING} ` +
+        "This warning goes away by itself a day after the latest one.\n",
+    );
+    // The shared file is not to be deleted from the steps row: the Hook failures
+    // row still sends the person to read its other lines.
+    expect(r.out).toMatch(
+      /Hook failures, the latest within the last day: active-directive x2 \(last \d{4}-\d{2}-\d{2}T[\d:]+Z\), top reasons: 1x "ENOENT", 1x "Active-directive coordination is busy"/,
+    );
+  });
+
+  test("18o: times older than a day are a passing row only --verbose shows", () => {
+    const p = track(createTestProject());
+    const healthDir = hooksHealthDir(p);
+    mkdirSync(healthDir, { recursive: true });
+    writeFileSync(
+      join(healthDir, "active-directive.drops"),
+      `2020-01-01T10:00:00Z\t${OVERTAKEN_NEXT}\n2020-01-01T11:00:05Z\t${OVERTAKEN_CONTINUE}\n`,
+      "utf-8",
+    );
+    expect(doctorDefault(p).out).not.toContain("Steps not passed to the agent");
+    const r = doctor(p);
+    expect(r.out).toContain(
+      "  ok    Steps not passed to the agent: none in the last day (2 times earlier, the latest at 2020-01-01 11:00 UTC; nothing to do)\n",
+    );
+    expect(r.out).not.toContain("Hook drops recorded (advisory)");
+  });
+
+  test("18p: an earlier chat's pick-up question is read and said, and a reason no release writes stays a hook failure", () => {
+    const p = track(createTestProject());
+    recordHookDrop(p, "active-directive", RESUME_WAITS);
+    recordHookDrop(p, "active-directive", "fresh next did not commit its directive");
+    const r = doctorDefault(p);
+    expect(r.out).toMatch(new RegExp(`Steps not passed to the agent: 1 time in the last day, the latest at ${STEP_TIME}\\n`));
+    expect(r.out).toContain(
+      "fix: Each time, AI-DLC had worked out the next step, but an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet, so the step was held back. " +
+        "If that chat is still open and still asking, answer it there. If you cannot find it, type /aidlc --resume in the chat you are working in. " +
+        "This warning goes away by itself a day after the latest one.\n",
+    );
+    expect(r.out).toContain('top reasons: 1x "fresh next did not commit its directive"');
+  });
+
+  test("18q: the reasons a step was not passed on are the words the record always had", async () => {
+    const { STEP_NOT_PASSED_REASONS } = await import("../../dist/claude/.claude/tools/aidlc-utility.ts");
+    expect(STEP_NOT_PASSED_REASONS).toEqual({
+      overtakenNext: OVERTAKEN_NEXT,
+      overtakenContinue: OVERTAKEN_CONTINUE,
+      resumeWaits: RESUME_WAITS,
+    });
+  });
 });
 
 // ============================================================

@@ -762,7 +762,7 @@ describe("t278 engine-emitted wave contract", () => {
         { name: "alpha", kind: "service" },
         { name: "beta", kind: "service" },
       ],
-      [["alpha", "beta"]],
+      [["beta", "alpha"]],
     );
     seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
     writeDependencyArtifact(proj, [
@@ -774,11 +774,12 @@ describe("t278 engine-emitted wave contract", () => {
     expect(result.directive.wave?.batch_index).toBe(0);
     expect(result.directive.wave?.entries.map((entry) => entry.unit)).toEqual([
       "alpha",
+      "beta",
     ]);
     expect(result.stderr).not.toContain("bolt_dag");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("dependent batches wait for fresh terminal receipts, including NOT-READY at cap", () => {
+  test("designs across implementation batches share a wave and each needs its own terminal receipt", () => {
     const proj = project();
     seedBoltDag(
       proj,
@@ -789,6 +790,7 @@ describe("t278 engine-emitted wave contract", () => {
     cover(proj, "alpha", "functional-design", REQUIRED_FD);
 
     const alphaReview = next(proj).directive;
+    expect(alphaReview.wave?.entries.map(entry => entry.unit)).toEqual(["alpha", "beta"]);
     expect(alphaReview.unit).toBe("alpha");
     expect(alphaReview.gate).toBe(false);
     expect(alphaReview.wave?.entries[0]).toMatchObject({
@@ -807,7 +809,7 @@ describe("t278 engine-emitted wave contract", () => {
     completeWave(proj, "alpha");
     const betaBuild = next(proj).directive;
     expect(betaBuild.unit).toBe("beta");
-    expect(betaBuild.wave?.batch_index).toBe(1);
+    expect(betaBuild.wave?.batch_index).toBe(0);
     expect(betaBuild.wave?.entries[0].build_required).toBe(true);
 
     cover(proj, "beta", "functional-design", REQUIRED_FD);
@@ -1359,7 +1361,7 @@ describe("t278 engine-emitted wave contract", () => {
     expect(restarted.out).not.toContain('"recovery"');
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("fully settled siblings are omitted from a repeated same-batch wave", () => {
+  test("fully settled siblings are omitted when a design wave resumes", () => {
     const proj = project();
     seedBoltDag(proj, ["alpha", "beta"]);
     seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
@@ -1372,7 +1374,7 @@ describe("t278 engine-emitted wave contract", () => {
     expect(wave?.entries.map((entry) => entry.unit)).toEqual(["beta"]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("large independent batches emit deterministic same-batch prefixes below the transport cap", () => {
+  test("large design waves emit deterministic prefixes below the transport cap", () => {
     const proj = project();
     const installedTemplate = join(
       proj,
@@ -1535,7 +1537,7 @@ describe("t278 engine-emitted wave contract", () => {
         stage: "functional-design",
         unit,
       });
-      expect(routed.wave?.entries.map((entry) => entry.unit)).toEqual([unit]);
+      expect(routed.wave?.entries.map((entry) => entry.unit)).toEqual(priorCompletion ? ["beta"] : ["alpha", "beta"]);
 
       for (const [action, extra] of [
         ["start", []],

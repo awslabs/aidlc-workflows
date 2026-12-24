@@ -330,6 +330,33 @@ describe("parseWorkspaceCommand", () => {
     });
   });
 
+  test("intent delete parses as a lifecycle command that forwards verbatim", () => {
+    const plain = parseWorkspaceCommand(["intent", "delete", "260903-old-spike"]);
+    expect(plain).toEqual({
+      kind: "delete",
+      noun: "intent",
+      name: "260903-old-spike",
+      rest: [],
+    });
+    expect(workspaceCommandUtilityArgv(plain)).toEqual(["intent", "delete", "260903-old-spike"]);
+    // No name is the usage error, never a switch to a record named "delete".
+    expect(parseWorkspaceCommand(["intent", "delete"])).toMatchObject({
+      kind: "error",
+      noun: "intent",
+      code: "missing-name",
+      verb: "delete",
+    });
+    // The yes rides along verbatim, and is never taken for the name.
+    const withYes = parseWorkspaceCommand(["intent", "delete", "260903-old-spike", "--yes"]);
+    expect(withYes).toEqual({ kind: "delete", noun: "intent", name: "260903-old-spike", rest: ["--yes"] });
+    expect(workspaceCommandUtilityArgv(withYes)).toEqual(["intent", "delete", "260903-old-spike", "--yes"]);
+    expect(parseWorkspaceCommand(["intent", "delete", "--yes"])).toMatchObject({
+      kind: "error",
+      code: "missing-name",
+      verb: "delete",
+    });
+  });
+
   test("intent archive / unarchive parse as lifecycle commands that forward verbatim (issue #980)", () => {
     expect(parseWorkspaceCommand(["intent", "archive", "260903-old-spike"])).toEqual({
       kind: "archive",
@@ -431,6 +458,7 @@ describe("parseWorkspaceCommand", () => {
       "create",
       "archive",
       "unarchive",
+      "delete",
       "add-repo",
       "remove-repo",
       "set-repos",
@@ -626,7 +654,7 @@ describe("utility handlers and reservation chokepoints", () => {
   // whole, to read what the person meant (a mistyped verb or name, or something
   // the noun cannot do) and run that command, or ask them once.
   const INTENT_VERB_LIST =
-    "list, switch <name>, create, archive <name>, unarchive <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>";
+    "list, switch <name>, create, archive <name>, unarchive <name>, delete <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>";
   const SPACE_VERB_LIST = "list, switch <name>, create <name>";
   function activeIntentCursor(projectDir: string): string {
     const path = join(projectDir, "aidlc", "spaces", "default", "intents", "active-intent");

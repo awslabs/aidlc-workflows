@@ -35,7 +35,7 @@ import { REPO_ROOT } from "../harness/fixtures.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
 const POSIX = process.platform !== "win32";
-const COPY = withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts");
+const COPY = withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts", "copilot");
 const ENGINE = `${COPY} engine`;
 const CHANNELS = [
   { name: "copy", root: join(REPO_ROOT, "dist", "copilot"), invocation: COPY },
@@ -125,8 +125,9 @@ describe("t-copilot-engine-launcher: AI-DLC's routine commands run without a dia
     for (const [typed, launched, prints] of [
       [`${ENGINE} orchestrate help`, `${LAUNCHER_PATH} orchestrate help`, "Usage: /aidlc"],
       [`${ENGINE} runtime summary`, `${LAUNCHER_PATH} runtime summary`, ""],
-      [withCopyLaunchOptions("bun .aidlc/tools/aidlc-runtime.ts summary"), `${LAUNCHER_PATH} runtime summary`, ""],
-      // The spelling an older copy install printed, still AI-DLC's own.
+      [withCopyLaunchOptions("bun .aidlc/tools/aidlc-runtime.ts summary", "copilot"), `${LAUNCHER_PATH} runtime summary`, ""],
+      // The spellings an older copy install printed, still AI-DLC's own.
+      [withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts engine orchestrate help"), `${LAUNCHER_PATH} orchestrate help`, "Usage: /aidlc"],
       ["bun .aidlc/tools/aidlc.ts engine orchestrate help", `${LAUNCHER_PATH} orchestrate help`, "Usage: /aidlc"],
       ["bun .aidlc/tools/aidlc-runtime.ts summary", `${LAUNCHER_PATH} runtime summary`, ""],
     ]) {
@@ -176,6 +177,26 @@ describe("t-copilot-engine-launcher: AI-DLC's routine commands run without a dia
     expect(vouchers(dir)).toEqual([]);
   });
 
+  // An agent in a Windows terminal may type the launch with backslashes, inside
+  // the config argument's double quotes too: Copilot's adapter reads that as it
+  // reads today's bare spelling with backslashes, and the quoted spelling with
+  // forward slashes as today's bare one.
+  test("2: in a Windows terminal, the quoted launch reads as today's bare one, with backslashes or without", () => {
+    const dir = project();
+    const bareBackslashes = "bun --config=.aidlc\\tools\\aidlc-bunfig.toml --no-env-file .aidlc\\tools\\";
+    const quotedBackslashes = 'bun "--config=.aidlc\\tools\\aidlc-bunfig.toml" --no-env-file .aidlc\\tools\\';
+    for (const shell of ["powershell", "cmd"]) {
+      for (const rest of ["aidlc.ts engine orchestrate help", "aidlc.ts engine runtime summary", "aidlc-runtime.ts summary"]) {
+        expect(preToolUse(dir, `${quotedBackslashes}${rest}`, { shell }), `${shell}: ${rest}`)
+          .toEqual(preToolUse(dir, `${bareBackslashes}${rest}`, { shell }));
+        const forward = `bun .aidlc/tools/${rest}`;
+        expect(preToolUse(dir, withCopyLaunchOptions(forward, "copilot"), { shell }), `${shell}: ${forward}`)
+          .toEqual(preToolUse(dir, withCopyLaunchOptions(forward), { shell }));
+      }
+    }
+    expect(vouchers(dir)).toEqual([]);
+  });
+
   test.skipIf(!POSIX)("3: the launcher typed alone is read as AI-DLC's command and vouched", () => {
     const dir = project();
     const out = preToolUse(dir, `${LAUNCHER_PATH} orchestrate help`);
@@ -194,7 +215,7 @@ describe("t-copilot-engine-launcher: AI-DLC's routine commands run without a dia
       [`./${LAUNCHER_PATH} orchestrate help`, typedFirst],
       [`${dir}/${LAUNCHER_PATH} orchestrate help`, typedFirst],
       [`sh ${LAUNCHER_PATH} orchestrate help`, typedFirst],
-      [".aidlc/bin/aidlc-utility status", `\`.aidlc/bin/aidlc-utility\` does not exist, so this did not run. Run \`${withCopyLaunchOptions("bun .aidlc/tools/aidlc-utility.ts status")}\` instead.`],
+      [".aidlc/bin/aidlc-utility status", `\`.aidlc/bin/aidlc-utility\` does not exist, so this did not run. Run \`${withCopyLaunchOptions("bun .aidlc/tools/aidlc-utility.ts status", "copilot")}\` instead.`],
       [`${LAUNCHER_PATH} review-brief --stage code-generation`, `\`${ENGINE} review-brief --stage code-generation\` is not an AI-DLC command, so this did not run. Run \`${ENGINE} --help\` for the list.`],
     ];
     if (POSIX) for (const [typed, reason] of cases) expect(refusal(preToolUse(dir, typed)), typed).toBe(reason);

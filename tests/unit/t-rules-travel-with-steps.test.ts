@@ -280,7 +280,7 @@ describe("t-rules-travel-with-steps: the notes and their checks", () => {
     // The agent's own recovery work is not a question for the person.
     const own = add({ kind: "ask", ask_type: "guard-recovery", question: "q", agent_work: true }, "bun x.ts");
     expect(own.question_note).toBeUndefined();
-    expect(add({ kind: "ask", ask_type: "unit-paused", question: "q" }, "bun x.ts").question_note).toBe(questionNote("bun x.ts", true));
+    expect(add({ kind: "ask", ask_type: "unit-paused", question: "q" }, "bun x.ts").question_note).toBe(questionNote("bun x.ts"));
     expect(add({ kind: "ask", ask_type: "scope-confirm", question: "q" }, "bun x.ts").question_note).toBe(planOfferQuestionNote("bun x.ts"));
     // AIDA #2094 F1: with no skill the plan question's answer had no recording
     // step, so "looks good, build it" got the same question again.

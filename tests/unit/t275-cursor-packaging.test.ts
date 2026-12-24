@@ -56,6 +56,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { addRootBlocks } from "../../core/tools/aidlc-includes.ts";
 import { copyChannelDispatcherCommands, copyChannelToolScripts, machineReachingTools, resolveAction } from "../../core/tools/aidlc.ts";
 import { RECORDABLE_PROJECT_BYPASSES } from "../../core/tools/aidlc-settings.ts";
 import { CONFIG_SECTIONS } from "../../core/tools/aidlc-command.ts";
@@ -155,7 +156,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
     expect(standing).toMatch(/^alwaysApply: true$/m);
     // The rules read the engine's git-ignored copy of the active space's memory.
     for (const f of ["org.md", "team.md", "project.md"]) {
-      expect(standing).toContain(`aidlc/active-memory/${f}`);
+      expect(standing).toContain(`aidlc/.aidlc-engine/active-memory/${f}`);
     }
     expect(standing).not.toContain("memory/phases/");
 
@@ -167,7 +168,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       expect(rule, phase).toMatch(/^description: .+ phase practices$/mi);
       expect(rule, phase).toMatch(/^alwaysApply: false$/m);
       expect(rule, phase).toContain(
-        `aidlc/active-memory/phases/${phase}.md`,
+        `aidlc/.aidlc-engine/active-memory/phases/${phase}.md`,
       );
       expect(rule, phase).not.toContain("memory/org.md");
     }
@@ -313,7 +314,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       "bun .cursor/tools/aidlc-log.ts answers --stage x",
       // Turning a recorded check back on, in the one form the skills name.
       ...RECORDABLE_PROJECT_BYPASSES.map((name) => `bun .cursor/tools/aidlc.ts config flags --clear-bypass ${name} --yes`),
-    ].map(withCopyLaunchOptions)) {
+    ].map((command) => withCopyLaunchOptions(command))) {
       expect(cursorShellEffect(cli, command), command).toBe("allow");
     }
     // The verbs and the scripts behind them fall to Cursor's own prompt.
@@ -352,7 +353,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       // A file whose name only starts with a tool script's.
       "bun .cursor/tools/aidlc-log.tsx answers --stage x",
       "bun .cursor/tools/aidlc-log.ts.bak answers --stage x",
-    ].map(withCopyLaunchOptions).concat([
+    ].map((command) => withCopyLaunchOptions(command)).concat([
       // A launch without the copy install's two options, or with another
       // config file, would load a bunfig.toml the allow entry cannot see.
       "bun .cursor/tools/aidlc.ts engine orchestrate next",
@@ -550,6 +551,11 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       expect(readFileSync(join(project, ".gitignore"), "utf-8")).toContain(
         "aidlc/active-space",
       );
+      // The installer keeps AGENTS.md and .gitignore under its own markers and writes no .gitattributes; the
+      // first session adds AI-DLC's part of that one.
+      expect(existsSync(join(project, ".gitattributes"))).toBe(false);
+      expect(addRootBlocks(project)).toEqual([".gitattributes"]);
+      expect(readFileSync(join(project, ".gitattributes"), "utf-8")).toStartWith("# BEGIN AI-DLC:gitattributes\n");
 
       const before = readFileSync(join(cursorDir, "hooks.json"), "utf-8");
       const rerun = spawnSync("bun", [join(CURSOR_ROOT, "install.ts"), project], {
@@ -784,9 +790,9 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       // space's files (the switch wrote it), so the installer rewrites nothing.
       expect(
         readFileSync(join(project, ".cursor", "rules", "aidlc.mdc"), "utf-8"),
-      ).toContain("aidlc/active-memory/org.md");
-      expect(readFileSync(join(project, "aidlc", "active-memory", "org.md"), "utf-8"))
-        .toStartWith("<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md.");
+      ).toContain("aidlc/.aidlc-engine/active-memory/org.md");
+      expect(readFileSync(join(project, "aidlc", ".aidlc-engine", "active-memory", "org.md"), "utf-8"))
+        .toStartWith("<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md: ");
       expect(
         readFileSync(join(project, ".cursor", "rules", "aidlc-onboarding.mdc"), "utf-8"),
       ).toContain("aidlc/spaces/<space>/memory/");
@@ -796,7 +802,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
           "utf-8",
         );
         expect(installedRule, phase).toContain(
-          `aidlc/active-memory/phases/${phase}.md`,
+          `aidlc/.aidlc-engine/active-memory/phases/${phase}.md`,
         );
         expect(installedRule, phase).not.toContain("aidlc/spaces/");
       }
@@ -1005,7 +1011,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       expect(reinstall.status, reinstall.stderr).toBe(0);
       for (const file of [phaseRule, agent]) {
         const restored = readFileSync(file, "utf-8");
-        expect(restored, file).toContain("aidlc/active-memory/");
+        expect(restored, file).toContain("aidlc/.aidlc-engine/active-memory/");
         expect(restored, file).not.toContain("aidlc/spaces/default/memory/");
         expect(restored, file).not.toContain("aidlc/spaces/team-b/memory/");
       }
@@ -1342,7 +1348,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       expect(config.status, config.stdout + config.stderr).toBe(0);
       expect(readFileSync(join(project, "install.ts"), "utf-8")).toBe(own);
       expect(readdirSync(project).sort()).toEqual(
-        [".cursor", ".git", ".gitignore", "AGENTS.md", "aidlc", "install.ts", "package.json"],
+        [".cursor", ".git", ".gitattributes", ".gitignore", "AGENTS.md", "aidlc", "install.ts", "package.json"],
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

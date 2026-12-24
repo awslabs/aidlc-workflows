@@ -52,7 +52,7 @@ Ships with the framework. Contains shared principles and per-agent methodology r
 .claude/knowledge/
 +-- aidlc-shared/                       # Methodology loaded by every agent, plus format references
 |   +-- ai-dlc-principles.md        # Core methodology principles
-|   +-- audit-format.md             # 134-event audit taxonomy
+|   +-- audit-format.md             # 145-event audit taxonomy
 |   +-- brownfield.md               # Brownfield safeguards and reverse-engineering guidance
 |   +-- knowledge-readme-template.md # Optional README template a team can copy into Tier 2
 |   +-- memory-template.md          # The per-stage diary template
@@ -245,6 +245,25 @@ Add to `aidlc/spaces/<space>/knowledge/<agent-name>/`:
 | `knowledge/aidlc-delivery-agent/` | Sprint templates, capacity models, estimation guidelines |
 | `knowledge/aidlc-pipeline-deploy-agent/` | CI/CD patterns, deployment checklists, rollback procedures |
 
+### Design system and brand
+
+Refined Mockups (2.5) designs the experience from what you give it, and the
+approved decisions then travel through Construction. Put each kind of material
+where it is read:
+
+| Material | Where | Who reads it |
+|---|---|---|
+| Rules you want followed everywhere, such as "UI only from @company/ui; primary colour is navy" | a rule in `memory/team.md` | every agent, Code Generation's worker included |
+| A design-system guide and its tokens, as Markdown | `knowledge/aidlc-shared/` (every agent) or `knowledge/aidlc-design-agent/` (the design agent) | agents told to read them |
+| Brand PDFs, design-tool exports, screenshots | `/aidlc knowledge onboard <path>` | every Inception stage, through its documents card; Refined Mockups cites each one it uses |
+| The UI the code already has (brownfield) | nothing to do: Reverse Engineering records it | Refined Mockups, as what the code uses, not what you approved |
+
+Refined Mockups shows what your documents already answer as one question for
+you to confirm, asks you only what the sources leave open, such as which layout
+fits what you meant, and, when there are screens to show, writes
+`mockups-preview.html` so you can click through each screen in its states
+before you approve.
+
 ### Where the directories come from
 
 The team creates them. On your first `/aidlc` the engine creates the empty space-level `aidlc/spaces/<space>/knowledge/` directory, and nothing inside it. There is no scaffold command, no seeded per-agent subdirectories, and no guidance READMEs. The `aidlc-shared/` and per-agent subdirectories are a convention the agent personas look for; create the ones you have content for. Match the agent slug exactly (`aidlc-architect-agent/`, not `architect/`): a typo'd directory name is silently ignored.
@@ -333,7 +352,7 @@ The approval question stays open while you ask. If your file is missing, check t
 <record>/audit/        # per-clone shards; glob and merge by timestamp
 ```
 
-Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agent** field is the one whose knowledge directory holds your file: that tells you the right persona activated and its `aidlc/spaces/<space>/knowledge/<agent>-agent/` directory was in scope. The audit trail records which agent ran, not the individual files it read; use Option 1 to confirm a specific file was loaded.
+Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agent** field is the one whose knowledge directory holds your file: that tells you the right persona activated and its `aidlc/spaces/<space>/knowledge/<agent>-agent/` directory was in scope. That field check applies only to the lead's folder, and the audit trail does not list individual knowledge-file reads, so use Option 1 at an approval gate to ask about a specific file.
 
 **Option 3 — Run a fast workflow to smoke-test.** For a lightweight end-to-end check, use a small scope that exercises the target agent:
 
@@ -341,7 +360,7 @@ Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agen
 /aidlc-mvp Prototype a new inventory API
 ```
 
-The aidlc-architect-agent leads Feasibility, the second stage of the mvp plan, and Domain Design later in it; any Tier 2 file it loaded will influence its output visibly (in our example, its design should reference API Gateway with a Lambda authorizer). A plan without a stage the agent leads never loads its folder: `poc`, for example, runs no architect stage.
+The aidlc-architect-agent leads Feasibility, the second stage of the mvp plan, and Domain Design later in it; any Tier 2 file it loaded will influence its output visibly (in our example, its design should reference API Gateway with a Lambda authorizer). In the default `poc` plan, the architect leads no stage, and its knowledge folder comes into scope when Intent Capture runs with collaborators on. Intent Capture starts as soon as the work is created, so turn them on with the description (`/aidlc --scope poc --collaborators on "..."`).
 
 ---
 

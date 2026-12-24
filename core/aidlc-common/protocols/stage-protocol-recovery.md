@@ -105,10 +105,12 @@ When resuming, load context appropriate to the current phase and stage type:
   including its lead drafts, interview file, and `contributions/`.
 - Load `aidlc/spaces/<active-space>/memory/team.md` for re-run defaults and
   `org.md` for greenfield suggestions.
-- If the lead drafts exist, compare the three declared support agents with the
-  identity-marked files in `contributions/`. Dispatch only missing spokes;
-  completed spokes remain valid and mutually blind. If all three exist, resume
-  at the interview or final lead integration rather than repeating discovery.
+- If the lead drafts exist, read `directive.support_agents`. When it is empty,
+  the lead works alone and no spoke is owed. Otherwise compare those agents with
+  the identity-marked files in `contributions/` and dispatch only missing
+  spokes; completed spokes remain valid and mutually blind. Once no spoke is
+  missing, resume at the interview or final lead integration rather than
+  repeating discovery.
 - Reconcile the open gate with audit: after a current-attempt
   `PRACTICES_AFFIRMED` with no `GATE_REJECTED`/`STAGE_REVISING` for this stage
   after it, verify that its timestamp matches the promotion-recorded state

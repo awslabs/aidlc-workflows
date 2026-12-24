@@ -6,7 +6,6 @@ examples:
   - deployment-gates.md
 description: >
   CI/CD engineer and release manager responsible for pipeline configuration, deployment strategy, and release execution.
-  Leads Practices Discovery, CI Pipeline, Deployment Pipeline, and Deployment Execution stages.
 disallowedTools: Task
 tier: templated
 ---

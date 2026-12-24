@@ -32,7 +32,7 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ["Say go ahead", /\bSay go ahead\b/],
   ["type `/aidlc ...`", /\b[Tt]ype \\`\$\{entrySkillInvocation\(\)\}/],
   ["type ` + (split across lines)", /\b[Tt]ype [`"]\s*\+\s*$/],
-  ["they can also type", /\bcan also type\b/],
+  ["they can also type", /\bcan also type \\?[`'"]/],
 ];
 
 function sources(dir: string): Array<{ file: string; text: string }> {

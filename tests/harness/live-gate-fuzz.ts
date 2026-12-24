@@ -35,8 +35,8 @@ import { buildState, type State } from "./aidlc-input-corpus.ts";
 import { turnEvidence } from "./codex-turn-evidence.ts";
 import { cleanupTestProject, REPO_ROOT, seedAidlcMemory, seedWorkspaceShell } from "./fixtures.ts";
 import {
-  codexJsonTurn, copilotToolResults, copilotTurn, opencodeRunCommand, opencodeToolResults, setupCopilotProject, setupCursorProject,
-  setupOpencodeProject, trustCopilotFolder,
+  codexJsonTurn, copilotToolResults, copilotTurn, opencodeEnv, opencodeRunCommand, opencodeToolResults, setupCopilotProject,
+  setupCursorProject, setupOpencodeProject, trustCopilotFolder,
 } from "./exec-drive.ts";
 import { AcpSession, driveKiroAcp } from "./kiro-acp-drive.ts";
 import { homeDigest, judgeVerdict, liveProject, PERSON_READS_RULE } from "./live-corpus.ts";
@@ -504,7 +504,7 @@ export async function exchange(tool: LiveTool, rig: LiveRig, lines: string[], le
         result.turns.push({ line, ...turn });
       } else if (tool === "opencode") {
         const { argv, input } = opencodeRunCommand(line, session);
-        const r = spawnTool([process.env.AIDLC_OPENCODE_BIN ?? "opencode", ...argv], rig.proj, rig.env, input);
+        const r = spawnTool([process.env.AIDLC_OPENCODE_BIN ?? "opencode", ...argv], rig.proj, opencodeEnv(rig.env), input);
         const parsed = opencodeToolResults(r.stdout);
         session ??= parsed.sessionId;
         if (died(r.rc, opencodeText(r.stdout), r.out)) break;

@@ -66,6 +66,9 @@
 //          Recommended default on each tab/menu (Enter per tab; Enter again on
 //          the Submit screen), terminating on an ON-DISK signal — never on the
 //          screen (§3, D-TUI-3).
+//          A question the agent asks as a numbered list in its own text, once
+//          its turn is over, gets the number of that same default, typed once
+//          per list.
 //            --reject-first-gate           On the FIRST approval gate (a single-
 //                                          select menu containing "Request
 //                                          Changes"), select that option instead of
@@ -1727,6 +1730,36 @@ export function gridShowsIdlePrompt(grid: string): boolean {
     CLAUDE_EMPTY_INPUT_RE.test(grid) && CLAUDE_IDLE_FOOTER_RE.test(grid);
 }
 
+/**
+ * A question the agent's newest message asks as a numbered list, as Claude
+ * Code's skill asks one with more choices than its question box takes, on an
+ * idle prompt: a "?" on a row above one run of rows numbered from 1, and no
+ * other numbered row in that message. The reply is the number of the choice
+ * the person takes on a menu. Null for anything else, such as a summary with no
+ * question above its list, a batch whose numbers start again at 1, a diff's
+ * line numbers, a menu, or a screen still at work. A wrapped choice is read as
+ * its first row, as a menu's option is.
+ */
+export function numberedQuestion(grid: string): { choices: string[]; choice: string; reply: string } | null {
+  if (!gridShowsIdlePrompt(grid)) return null;
+  // Unglued first: a Windows repaint can glue a rule cell into the marker row
+  // that starts the newest message.
+  const rows = liveStatusRows(unglueRules(grid)).split("\n");
+  const message = rows.slice(0, rows.findLastIndex((row) => CLAUDE_EMPTY_INPUT_RE.test(row)));
+  const numbered = message.flatMap((row, at) => {
+    const option = /^\s*(\d+)\.\s+(\S.*?)\s*$/.exec(row);
+    return option ? [{ at, num: Number(option[1]), label: option[2].replace(/\s+/g, " ") }] : [];
+  });
+  if (numbered.length < 2 || numbered.some((option, at) => option.num !== at + 1)) return null;
+  if (!message.slice(0, numbered[0].at).some((row) => row.includes("?"))) return null;
+  const choices = numbered.map((option) => option.label);
+  const choice = defaultChoice(choices)!;
+  return { choices, choice, reply: String(choices.indexOf(choice) + 1) };
+}
+
+/** A human answers each question the agent asks as a numbered list; so does the gate, up to this many. */
+const MAX_NUMBERED_QUESTION_ANSWERS = 5;
+
 /** How long an idle prompt must stay unchanged before a turn counts as ended. */
 export const TURN_IDLE_SETTLE_MS = 30_000;
 
@@ -2218,6 +2251,8 @@ async function cmdAnswerGate(backend: Backend, a: Args): Promise<void> {
   const tracePollMs = answerGateTracePollMs();
   let answered = 0;
   let apiErrorResumes = 0;
+  // The choices of every list answered, so the same list is never answered twice.
+  const listsAnswered = new Set<string>();
   let lastPollTraceAt = 0;
   writeTuiTrace(session, "answer_gate_start", {
     projectDir,
@@ -2319,6 +2354,34 @@ async function cmdAnswerGate(backend: Backend, a: Args): Promise<void> {
           process.stdout.write(
             `answer-gate: resumed after a provider error (${apiErrorResumes}/${MAX_API_ERROR_RESUMES})\n`,
           );
+          turn.begin();
+          await sleep(POLL_INTERVAL_MS);
+          continue;
+        }
+        // Under the approval switches the first approval is the test's own
+        // step, so no list is answered before it.
+        const question = stopAtApprovalGate || rejectFirstGate ? null : numberedQuestion(grid);
+        const choices = question?.choices.join("\n");
+        if (
+          question && choices !== undefined && !listsAnswered.has(choices) &&
+          listsAnswered.size < MAX_NUMBERED_QUESTION_ANSWERS
+        ) {
+          listsAnswered.add(choices);
+          await backend.send(session, question.reply, true, true);
+          await sleep(300);
+          await backend.send(session, "Enter", false, true);
+          writeTuiTrace(session, "answer_gate_action", {
+            answered,
+            action: "numbered_question_default",
+            choice: question.choice,
+            reply: question.reply,
+            screen: grid,
+          });
+          process.stdout.write(
+            `answer-gate: answered a question asked as a numbered list with ${question.reply} ` +
+              `(${listsAnswered.size}/${MAX_NUMBERED_QUESTION_ANSWERS})\n`,
+          );
+          answered++;
           turn.begin();
           await sleep(POLL_INTERVAL_MS);
           continue;

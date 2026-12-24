@@ -35,7 +35,7 @@
 // aidlc-settings.ts, aidlc-install-paths.ts, aidlc-distribution.ts,
 // aidlc-channel.ts, aidlc-version.ts,
 // aidlc-artifact-vocabulary.ts, aidlc-runtime-paths.ts, aidlc-guard-fences.ts,
-// aidlc-guard-operation.ts, aidlc-reply-reader.ts,
+// aidlc-guard-operation.ts, aidlc-reply-reader.ts, aidlc-answer-mode.ts,
 // aidlc-audit.ts),
 // data/stage-graph.json, and the hook copied in, plus a minimal
 // aidlc-state.md ("- **Scope**: feature"). The COPY (not symlink) matters:
@@ -144,6 +144,10 @@ function makeProject(): string {
     join(proj, ".claude", "tools", "aidlc-lib.ts"),
   );
   copyFileSync(
+    join(SRC_TOOLS, "aidlc-workspace-manifest.ts"),
+    join(proj, ".claude", "tools", "aidlc-workspace-manifest.ts"),
+  );
+  copyFileSync(
     join(SRC_TOOLS, "aidlc-settings.ts"),
     join(proj, ".claude", "tools", "aidlc-settings.ts"),
   );
@@ -243,6 +247,10 @@ function makeProject(): string {
     join(SRC_TOOLS, "aidlc-command.ts"),
     join(proj, ".claude", "tools", "aidlc-command.ts"),
   );
+  copyFileSync(
+    join(SRC_TOOLS, "aidlc-source-file-record.ts"),
+    join(proj, ".claude", "tools", "aidlc-source-file-record.ts"),
+  );
   // aidlc-lib.ts reads a plugin command leading a line with this.
   copyFileSync(
     join(SRC_TOOLS, "aidlc-plugin-commands.ts"),
@@ -267,6 +275,10 @@ function makeProject(): string {
   copyFileSync(
     join(SRC_TOOLS, "aidlc-reply-reader.ts"),
     join(proj, ".claude", "tools", "aidlc-reply-reader.ts"),
+  );
+  copyFileSync(
+    join(SRC_TOOLS, "aidlc-answer-mode.ts"),
+    join(proj, ".claude", "tools", "aidlc-answer-mode.ts"),
   );
   copyFileSync(
     join(SRC_TOOLS, "aidlc-audit.ts"),

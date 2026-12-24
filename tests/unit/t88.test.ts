@@ -296,9 +296,9 @@ describe("type guard — non-string raw throws", () => {
 // ============================================================
 // The Unit a diary line was written for
 // ------------------------------------------------------------
-// A Unit's iteration of a stage tags its line `[unit <name>]` right after the
-// timestamp, so a Unit's checkpoint offers that Unit's notes only. An untagged
-// line names no Unit.
+// A stage diary kept from before Unit diaries moved tags a Unit's line
+// `[unit <name>]` right after the timestamp, so a Unit's checkpoint counts that
+// Unit's lines and the untagged ones. An untagged line names no Unit.
 
 describe("parseMemoryEntries: the Unit tag", () => {
   const dash = "\u2014"; // the diary line's separator, an em dash

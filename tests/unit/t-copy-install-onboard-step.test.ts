@@ -140,7 +140,7 @@ describe("knowledge onboard on a copy install", () => {
       const original = readFileSync(join(proj, "orig", "requirements.md"), "utf-8");
       expect(readFileSync(join(proj, DOCUMENTS, "requirements.md"), "utf-8")).toBe(original);
       expect(indexedPaths(proj)).toEqual(["documents/requirements.md"]);
-      expect(step).toBe(withCopyLaunchOptions(`bun ${TOOLS_DIR[harness]}/tools/aidlc.ts engine knowledge onboard orig/requirements.md`));
+      expect(step).toBe(withCopyLaunchOptions(`bun ${TOOLS_DIR[harness]}/tools/aidlc.ts engine knowledge onboard orig/requirements.md`, harness));
     });
   }
 

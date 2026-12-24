@@ -15,9 +15,12 @@
 //
 // Claude Code gets no rewrite: in auto mode its review covers the Agent call
 // the model wrote and it refuses a call a hook changed after that review. The
-// same bundle goes to the agent as it starts instead (SubagentStart). The
-// project rules a Claude agent loads (.claude/rules/aidlc.md) are the copy read
-// when the session started, so a rule changed since reaches it only this way.
+// same bundle goes to the agent as it starts instead (SubagentStart). A Claude
+// agent also holds the project rules (.claude/rules/aidlc.md and the memory
+// copy it imports) as its chat last loaded them, and Claude Code saves a start
+// context over 10,000 characters to a file the agent may never open. So where
+// the bundle would not fit, the files the chat's load still holds are named
+// instead of repeated (rulesHeldAsLoaded) and the rest goes whole.
 // On Claude it also runs at PostToolUse, only to confirm a background launch
 // the PreToolUse input did not announce (see isBackgroundDispatch).
 //
@@ -36,6 +39,7 @@ import {
   enterHookWorkflow,
   agentsDir,
   authorityFor,
+  frontmatterBlock,
   getField,
   isAidlcAgentFile,
   markSubagentInflight,
@@ -54,7 +58,7 @@ import {
   type RuleContent,
   resolvedRuleBundle,
 } from "../tools/aidlc-steering.ts";
-import { includeHoldsRules } from "../tools/aidlc-rules-held.ts";
+import { includeHoldsRules, rulesHeldAsLoaded } from "../tools/aidlc-rules-held.ts";
 import { runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
 import {
   BRIEF_NOT_HANDED,
@@ -150,11 +154,18 @@ function promptStage(prompt: string, fallback: string | null): GraphStage | null
   return null;
 }
 
-function bundleBlock(stage: string, content: RuleContent[]): string {
+// Names the files an agent already holds, in place of their text; like the
+// framing sentence, it says what they are, never how they reached the agent.
+const HELD_LINE = "These files are this stage's rules too; their text is already in your project instructions: ";
+
+// `held`: files of `content` the agent already holds, named in one line in
+// place of their text. The digest stays the whole stage bundle's.
+function bundleBlock(stage: string, content: RuleContent[], held: string[] = []): string {
   const digest = createHash("sha256")
     .update(JSON.stringify(content), "utf-8")
     .digest("hex");
   const body = content
+    .filter(({ path }) => !held.includes(path))
     .map(({ path, text }) => `\n### ${path}\n${text}`)
     .join("");
   return (
@@ -165,6 +176,7 @@ function bundleBlock(stage: string, content: RuleContent[]): string {
     // the rules ARE rather than which component resolved them. A recipient that
     // quotes its context back into chat then quotes nothing about the machinery.
     "These are the required rules for this stage. Apply the content verbatim; later prose summaries do not replace it.\n" +
+    (held.length > 0 ? `${HELD_LINE}${held.join(", ")}.\n` : "") +
     body +
     `\n<!-- AIDLC_DISPATCH_RULES_END sha256:${digest} -->`
   );
@@ -474,38 +486,84 @@ function recordStageRulesBlocked(parsed: HookInput, projectDir: string, reason: 
   }
 }
 
-// Claude Code shows a hook's context inline up to 10,000 characters; over
-// that it shows the agent the first 2,000 and the file it saved the whole text
-// to, and does not ask the agent to read it. So the way to the rest comes first;
-// a developer's head (briefPointer) follows it, inside those 2,000 characters
-// but for the tail of its files rule.
+// Claude Code shows a hook's context whole up to 10,000 characters; over that
+// it saves the text to a file, shows the agent the first 2,000 and the path,
+// and does not ask the agent to read it (its hooks page). Judged on UTF-8
+// bytes, never fewer than the characters it counts.
+const CLAUDE_INLINE_MAX_BYTES = 10_000;
+
+// Only a start context still over that size opens with it: there the file is
+// the only copy of what the agent does not already hold. A developer's head
+// (briefPointer) follows it, inside those 2,000 characters but for the tail of
+// its files rule.
 const START_LEAD =
   "If this text was saved to a file instead of shown here in full, read that whole file before you start: " +
   "it holds the required rules for this stage.";
+
+function fitsInline(text: string): boolean {
+  return Buffer.byteLength(text, "utf-8") <= CLAUDE_INLINE_MAX_BYTES;
+}
+
+// An agent whose definition sets `omitClaudeMd: true` starts without the
+// project instructions (Claude Code's subagents page), so it holds none of the
+// memory its chat loaded. Any spelling of the key that is not plainly false
+// counts as set, and so does an agent file that cannot be read: such an agent
+// gets the rules' text, never only their names.
+function startsWithoutProjectInstructions(agent: string): boolean {
+  try {
+    const text = readFileSync(join(agentsDir(), `${agent}.md`), "utf-8").replace(/^\uFEFF/, "");
+    const key = /^\s*omitClaudeMd\s*:(.*)$/m.exec(frontmatterBlock(text) ?? "");
+    return key !== null && !/^["']?false["']?\s*(?:#.*)?$/i.test(key[1].trim());
+  } catch {
+    return true;
+  }
+}
+
+// The bundle of the stage on record for an agent's start, after `before` (a
+// developer's head): whole when that fits inline; otherwise without the files
+// the agent's chat loaded and still holds, which it names. "" for no bundle.
+function startBundle(projectDir: string, parsed: HookInput, agent: string, before: string): string {
+  const node = promptStage("", stageOnRecord(projectDir));
+  if (!node) return "";
+  const space = resolveWorkflowSelection(projectDir).space;
+  const bundle = resolvedRuleBundle(node, projectDir, space);
+  if (bundle.error || bundle.content.length === 0) return "";
+  const whole = bundleBlock(node.slug, bundle.content);
+  // Judged on the text as it would be printed (a bundle alone loses its leading blank lines).
+  if (fitsInline(before ? before + whole : whole.replace(/^\n+/, "")) || startsWithoutProjectInstructions(agent)) {
+    return whole;
+  }
+  const held = rulesHeldAsLoaded(projectDir, parsed.session_id, space, bundle.content.map((entry) => entry.path));
+  return bundleBlock(node.slug, bundle.content, held);
+}
 
 // Claude Code starting an agent: the bundle for the stage on record, read now,
 // as its context, and a developer's brief before it. Nothing is recorded (the
 // dispatch was, at PreToolUse), and nothing can be refused here: an unreadable
 // rule already refused the dispatch.
 function deliverAtStart(parsed: HookInput, projectDir: string): number {
-  if (!isAidlcAgent(parsed.agent_type)) return 0;
-  // A one-target Code Generation developer: after the lead, where its plan is
-  // (briefPointer), then an interrupted build's progress, then the rules. The
-  // head is made first: the plan reaches the developer even when its stage's
-  // rules cannot be read here (the dispatch already passed the rules check).
-  const target = parsed.agent_type === DEVELOPER_AGENT ? handedBriefTarget(projectDir, null) : null;
+  const agent = parsed.agent_type;
+  if (!isAidlcAgent(agent)) return 0;
+  // A one-target Code Generation developer: where its plan is (briefPointer),
+  // then an interrupted build's progress, then the rules. The head is made
+  // first: the plan reaches the developer even when its stage's rules cannot
+  // be read here (the dispatch already passed the rules check).
+  const target = agent === DEVELOPER_AGENT ? handedBriefTarget(projectDir, null) : null;
   const pointer = target === null ? null : briefPointer(projectDir, target);
   const head = target === null ? "" : pointer === null ? `${BRIEF_NOT_HANDED}\n` : pointer.head;
-  let delivered: { prompt: string; changed: boolean };
-  try {
-    delivered = augmentText("", projectDir, stageOnRecord(projectDir));
-  } catch (error) {
-    if (!head) throw error;
-    delivered = { prompt: "", changed: false };
-  }
   const context = (withBrief: boolean): string | null => {
-    if (withBrief && head) return `${START_LEAD}\n\n${head}${pointer?.progress ?? ""}${delivered.prompt}`;
-    return delivered.changed ? START_LEAD + delivered.prompt : null;
+    const before = withBrief && head ? `${head}${pointer?.progress ?? ""}` : "";
+    let rules: string;
+    try {
+      rules = startBundle(projectDir, parsed, agent, before);
+    } catch (error) {
+      if (!head) throw error;
+      rules = "";
+    }
+    if (!before && !rules) return null;
+    const text = before ? `${before}${rules}` : rules.replace(/^\n+/, "");
+    if (fitsInline(text)) return text;
+    return before ? `${START_LEAD}\n\n${text}` : `${START_LEAD}${rules}`;
   };
   for (const withBrief of [true, false]) {
     const text = context(withBrief);

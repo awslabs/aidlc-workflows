@@ -290,3 +290,19 @@ describe("intent-capture boundary question", () => {
     expect(stage).not.toContain("does that scope match");
   });
 });
+
+// Step 4 has one owner for content nobody confirmed, rule 6: the claim-sources
+// check refuses [assumption] anywhere else in a deliverable.
+describe("intent-capture grounding contract", () => {
+  const stage = readFileSync(join(import.meta.dir, "../../core/aidlc-common/stages/ideation/intent-capture.md"), "utf8");
+
+  test("Step 4 names the [assumption] tag only where rule 6 keeps unconfirmed content under Assumptions & Open Questions", () => {
+    const start = stage.indexOf("### Step 4");
+    const end = stage.indexOf("### Step 5");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const step4 = stage.slice(start, end).replace(/\s+/g, " ");
+    expect(step4.split("[assumption]").length - 1).toBe(1);
+    expect(step4).toContain("put it only under `## Assumptions & Open Questions` and tag each entry `[assumption]`.");
+  });
+});

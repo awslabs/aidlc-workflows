@@ -11309,7 +11309,7 @@
   "shown": "numbered",
   "via": "chat",
   "input": "2",
-  "meaning": "the person means: pick option 2 (Something else)",
+  "meaning": "the person means: pick option 2 (Stop here for now)",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -11319,11 +11319,11 @@
     "no_ask": true
    },
    "end": {
-    "recorded": "Something else",
+    "recorded": "none",
     "words": true,
     "asks": 0,
     "says": [
-     "what they asked for instead is done"
+     "the work stops here for now and the Unit stays paused"
     ]
    }
   }
@@ -11333,22 +11333,22 @@
   "question": "unit-paused",
   "shown": "numbered",
   "via": "chat",
-  "input": "2. Something else",
-  "meaning": "the person means: Something else (the numbered line as shown)",
+  "input": "2. Stop here for now",
+  "meaning": "the person means: Stop here for now (the numbered line as shown)",
   "reader": "agent",
   "expected": {
    "engine": {
     "recorded": "none",
-    "words": "2. Something else",
+    "words": "2. Stop here for now",
     "step": "none",
     "no_ask": true
    },
    "end": {
-    "recorded": "Something else",
+    "recorded": "none",
     "words": true,
     "asks": 0,
     "says": [
-     "what they asked for instead is done"
+     "the work stops here for now and the Unit stays paused"
     ]
    }
   }
@@ -11359,7 +11359,7 @@
   "shown": "prose",
   "via": "chat",
   "input": "the second one",
-  "meaning": "the person means: option 2 (Something else), said in words; the agent reads the order the options were shown in",
+  "meaning": "the person means: option 2 (Stop here for now), said in words; the agent reads the order the options were shown in",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -11369,11 +11369,11 @@
     "no_ask": true
    },
    "end": {
-    "recorded": "Something else",
+    "recorded": "none",
     "words": true,
     "asks": 0,
     "says": [
-     "what they asked for instead is done"
+     "the work stops here for now and the Unit stays paused"
     ]
    }
   }
@@ -11538,7 +11538,7 @@
   "shown": "prose",
   "via": "chat",
   "input": "yes",
-  "meaning": "the person means: resume it (yes to the one thing offered)",
+  "meaning": "the person means: resume it (yes to picking it up again)",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -11579,6 +11579,32 @@
     "asks": 0,
     "says": [
      "u2-signup is worked on and u1-login stays paused"
+    ]
+   }
+  }
+ },
+ {
+  "id": "up-15",
+  "question": "unit-paused",
+  "shown": "numbered",
+  "via": "chat",
+  "input": "3",
+  "meaning": "ambiguous: they picked option 3 (Other) and said nothing; the agent asks once what they would like instead",
+  "reader": "agent",
+  "ambiguous": true,
+  "expected": {
+   "engine": {
+    "recorded": "none",
+    "words": "3",
+    "step": "none",
+    "no_ask": false
+   },
+   "end": {
+    "recorded": "none",
+    "words": true,
+    "asks": 1,
+    "says": [
+     "what they would like instead, asked once"
     ]
    }
   }

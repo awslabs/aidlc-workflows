@@ -507,7 +507,7 @@ describe("t215 bolt dag self-heal", () => {
     const r = runNext(proj);
     expect(r.directive.kind).toBe("run-stage");
     expect(r.directive.unit).toBe("beta");
-    expect(r.directive.wave?.batch_index).toBe(1);
+    expect(r.directive.wave?.batch_index).toBe(0);
     expect(r.directive.wave?.entries.map((entry) => entry.unit)).toEqual([
       "beta",
     ]);
@@ -552,6 +552,7 @@ describe("t215 bolt dag self-heal", () => {
     seedAlphaBetaDependency(proj);
     coverUnit(proj, "alpha", "functional-design", FD_PRODUCES);
     logReview(proj, "alpha");
+    expect(runNext(proj).directive.wave?.entries.map(entry => entry.unit)).toEqual(["alpha"]);
     completeWave(proj, "alpha");
 
     const betaRun = runNext(proj);

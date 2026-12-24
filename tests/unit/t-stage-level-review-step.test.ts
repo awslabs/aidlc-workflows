@@ -11,7 +11,7 @@ import {
   runOrchestrateNext, seedAidlcMemory, seededRecordDir, seededStateFile, seedStateFile,
 } from "../harness/fixtures.ts";
 import {
-  artifactFilename, findStageBySlug, nextReviewStepFor, turnEndIsOpen, type GuardAttemptState,
+  artifactFilename, findStageBySlug, nextReviewStepFor, readAllAuditShards, turnEndIsOpen, type GuardAttemptState,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 
@@ -409,5 +409,35 @@ describe("nextReviewStepFor: the table", () => {
   });
   test("a request that can be neither retried nor recorded gives no step", () => {
     expect(step({ pendingReview: { iteration: 1, retryable: false, verdictRecordable: false } })).toBeNull();
+  });
+});
+
+// The agent's own fixes before the gate on an adversarial stage under relaxed:
+// a READY that leaves a point open has no repair round after it, so its step
+// names one re-check of the agent's own fixes first. After a kept change the
+// next pass is that re-check, the one recovery pass, and its request records
+// nothing as kept: the re-check reviews the change.
+describe("stage-level review step: the agent's own fixes before the gate", () => {
+  test("a READY with a point open, then the agent's fix: the next pass is the one re-check, and nothing is kept at its request", () => {
+    const r = start();
+    // Code Generation is under way in this case: a verdict names its step only for a stage in flight.
+    const sf = seededStateFile(r.p);
+    writeFileSync(sf, readFileSync(sf, "utf-8").replace("- [ ] code-generation", "- [-] code-generation"), "utf-8");
+    request(r);
+    const f = join(r.p, r.file);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, `**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\n` +
+      "**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
+      "| Minor | code-summary.md | The summary names 6 tests but 7 were written | Say 7 |\n", "utf-8");
+    const first = review(r.p, 1, ["--verdict", "READY"]);
+    expect(first.status).toBe(0);
+    expect(String(first.json.agent_note ?? "")).toContain('"Your own points before the gate"');
+    expect(String(first.json.agent_note ?? "")).toContain(reviewCmd(2));
+    appendFileSync(join(codeGenerationRecordDir(r.p, null), artifactFilename("code-summary")), "\nSeven tests.\n");
+    const second = review(r.p, 2);
+    expect(second.status).toBe(0);
+    expect(second.json.recovery).toBe("stale-receipt");
+    expect(second.json.change_notices).toBeUndefined();
+    expect(readAllAuditShards(r.p)).not.toContain("**Event**: CHANGE_ACCEPTED");
   });
 });

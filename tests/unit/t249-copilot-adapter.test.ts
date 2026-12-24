@@ -5,7 +5,8 @@
 //
 // WHAT. Each case pipes a fixture from tests/fixtures/copilot-hook-payloads/
 // (field-verbatim captures off Copilot CLI 1.0.74, plus a task launch off 1.0.74
-// and 1.0.96 and a question box off 1.0.103, sanitized for publication) into
+// and 1.0.96, a question box off 1.0.103 and a shell command's completion
+// notice off 1.0.128, sanitized for publication) into
 // the generated Copilot adapter inside a scratch project carrying an active
 // workflow state, then asserts the observable core-hook effect:
 //   continue-workflow → block fields at top level for CLI and under
@@ -57,6 +58,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -69,6 +71,7 @@ import {
   auditBlockField,
   auditLockDir,
   engineDir,
+  humanRepliedSinceGate,
   humanTurnMarkerPath,
   humanTurnState,
   markSubagentInflight,
@@ -76,6 +79,7 @@ import {
   personsGateReply,
   readAuditShardEvents,
   readSessionIntentUuid,
+  resolveSessionIdFromAncestry,
   subagentInflightMarkerPath,
   stateDigest,
   releaseAuditLock,
@@ -92,6 +96,7 @@ import {
   resolveTestingPosture,
 } from "../../core/tools/aidlc-testing-posture.ts";
 import {
+  addTeamRules,
   DEFAULT_RECORD_DIR,
   DEFAULT_SPACE,
   intentsDirOf,
@@ -266,7 +271,8 @@ function scratchProject(withState: boolean): string {
       seededStateFile(dir),
       readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-brownfield-feature.md"), "utf-8"),
     );
-    writeFileSync(join(dir, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
     const auditDir = seededAuditDir(dir);
     mkdirSync(auditDir, { recursive: true });
     writeFileSync(join(auditDir, pinnedShardName()), "# AI-DLC Audit Log\n");
@@ -707,7 +713,7 @@ function keptWords(dir: string): string {
 
 // The text of every message record the human-turn hook kept.
 function messageRecordTexts(dir: string): string[] {
-  const messages = join(dir, "aidlc", ".aidlc-sessions", "messages");
+  const messages = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages");
   return existsSync(messages)
     ? readdirSync(messages).map((name) => String((JSON.parse(readFileSync(join(messages, name), "utf-8")) as { text?: unknown }).text))
     : [];
@@ -715,7 +721,7 @@ function messageRecordTexts(dir: string): string[] {
 
 // The record of the last Stop note the adapter sent to a chat.
 function stopNotePath(dir: string, session: string): string {
-  return join(dir, "aidlc", ".aidlc-sessions", `${session}.copilot-stop-note`);
+  return join(dir, "aidlc", ".aidlc-engine", "sessions", `${session}.copilot-stop-note`);
 }
 
 // A Stop that blocks in this chat; its reason is what Copilot sends back. The
@@ -1020,7 +1026,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     const updated = output.hookSpecificOutput?.updatedInput ?? {};
     const prompt = String(updated.prompt ?? "");
     expect(prompt).toContain("AIDLC_DISPATCH_RULES_BEGIN");
-    expect(prompt).toContain("first-class");
+    expect(prompt).toContain("trunk-based development");
     expect(prompt).toContain("Given/When/Then");
     expect(prompt.match(/AIDLC_DISPATCH_RULES_BEGIN/g)?.length).toBe(1);
     expect(updated.agent).toBe("aidlc-product-agent");
@@ -1080,7 +1086,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     };
     expect(output.hookSpecificOutput?.permissionDecision).toBe("deny");
     expect(output.hookSpecificOutput?.permissionDecisionReason).toContain(
-      "Cannot load required stage rule",
+      "AI-DLC can't go on with",
     );
   });
 
@@ -1851,6 +1857,65 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     runAdapter(dir, "session-start", { hook_event_name: "SessionStart", session_id: chatA, cwd: dir, source: "resume" });
     const left = JSON.parse(readFileSync(ledgerPath(dir), "utf-8")) as Array<{ hostSessionId: string; name: string }>;
     expect(left.map((entry) => [entry.hostSessionId, entry.name])).toEqual([[chatB, "aidlc-product-agent"]]);
+  });
+
+  // The chats of one VS Code window share its processes, and an AI-DLC command
+  // finds its chat by the nearest of them on record (this test process stands
+  // for the window). A shell call of a chat names that chat there before the
+  // command runs; a CLI helper's own call and a per-call id name nobody.
+  const FIRST_CHAT = "af25255d-230f-496a-8443-25ae723908c0";
+  const SECOND_CHAT = "44444444-5555-4666-8777-888888888888";
+  const chatStarts = (dir: string, chat: string): void => {
+    expect(runAdapter(dir, "session-start", { ...withCwd(FIXTURES.sessionStart, dir), session_id: chat }).code).toBe(0);
+  };
+  const vscodeShellCall = (dir: string, chat: string) => ({
+    hook_event_name: "PreToolUse", session_id: chat, cwd: dir,
+    tool_name: "run_in_terminal", tool_input: { command: "echo two-chats", explanation: "probe", goal: "probe", mode: "sync" },
+  });
+  const cliShellCall = (dir: string, chat: string) => ({ ...withCwd(FIXTURES.preToolUse_bash, dir), session_id: chat });
+  // Each record of whose window process is whose, with its last write and its bytes.
+  function windowRecords(dir: string): Record<string, string> {
+    const pids = join(dir, "aidlc", ".aidlc-engine", "sessions", "pids");
+    if (!existsSync(pids)) return {};
+    return Object.fromEntries(readdirSync(pids).sort().map((name) => {
+      const path = join(pids, name);
+      return [name, `${statSync(path).mtimeMs} ${readFileSync(path, "utf-8")}`];
+    }));
+  }
+
+  test("20h: in a window with two chats, a shell call of the first names it to the command it runs, in VS Code's shape and the CLI's", () => {
+    for (const call of [vscodeShellCall, cliShellCall]) {
+      const dir = scratchProject(true);
+      chatStarts(dir, FIRST_CHAT);
+      chatStarts(dir, SECOND_CHAT);
+      expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
+      expect(runAdapter(dir, "guard-tool-call", call(dir, FIRST_CHAT)).code).toBe(0);
+      expect(resolveSessionIdFromAncestry(dir)).toBe(FIRST_CHAT);
+    }
+  });
+
+  test("20i: a CLI helper's own shell call, or one under a per-call id, leaves the window's chat as it was", () => {
+    const dir = scratchProject(true);
+    chatStarts(dir, SECOND_CHAT);
+    expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
+    for (const call of [
+      { ...cliShellCall(dir, "55555555-6666-4777-8888-999999999999"), agent_id: "fc992767-91f3-4b68-8b8e-502f9dba4f2f", agent_type: "aidlc-quality-agent" },
+      cliShellCall(dir, "toolu_01DUzXgT2Dz2YwiVg1pWgJ1d"),
+    ]) {
+      expect(runAdapter(dir, "guard-tool-call", call).code).toBe(0);
+      expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
+    }
+  });
+
+  test("20j: with one chat in the window, its shell calls leave the window's records as they were", () => {
+    const dir = scratchProject(true);
+    chatStarts(dir, SECOND_CHAT);
+    const before = windowRecords(dir);
+    expect(Object.keys(before).length).toBeGreaterThan(0);
+    expect(runAdapter(dir, "guard-tool-call", vscodeShellCall(dir, SECOND_CHAT)).code).toBe(0);
+    expect(runAdapter(dir, "guard-tool-call", cliShellCall(dir, SECOND_CHAT)).code).toBe(0);
+    expect(windowRecords(dir)).toEqual(before);
+    expect(resolveSessionIdFromAncestry(dir)).toBe(SECOND_CHAT);
   });
 
   test("15: fresh-session source 'new' maps to startup (SESSION_STARTED lands)", () => {
@@ -3469,6 +3534,140 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
+  // Once the agent's own wait (its initial_wait) is over, Copilot CLI hands a
+  // shell call back while the command still runs, with this result and no step
+  // in it (1.0.128, captured live); the engine answers when the command ends,
+  // and the agent reads that answer from the finished command.
+  const handedBack = (dir: string, session: string, command: string, attempt: string | undefined) => ({
+    ...FIXTURES.postToolUse_bash_still_running, cwd: dir, session_id: session, tool_use_id: attempt,
+    tool_input: { ...(FIXTURES.postToolUse_bash_still_running.tool_input as Record<string, unknown>), command },
+  });
+  const attendedStop = (dir: string, session: string) =>
+    runAdapter(dir, "continue-workflow", { ...FIXTURES.stop, cwd: dir, session_id: session }, { AIDLC_UNATTENDED: "0" });
+  const markerBytes = (dir: string) => readFileSync(join(seededRecordDir(dir), ".aidlc-engine/active-directive.json"), "utf-8");
+  const slowClaim = (dir: string, session: string, args: string[], attempt: string, form: CommandForm = "direct") =>
+    rewrittenCommand(runAdapter(dir, "guard-tool-call", commandPayload(dir, session, commandSpec(dir, form, args).text, attempt)));
+
+  test("22f: a next whose shell call comes back before the engine answers still hands its step over, once", () => {
+    const dir = orchestrationProject();
+    inflateRules(dir);
+    const session = "slow-step-owner";
+    const command = slowClaim(dir, session, ["next"], "slow-next");
+    const claimed = markerBytes(dir);
+    expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-next")).code).toBe(0);
+    expect(markerBytes(dir)).toBe(claimed);
+    // The agent ends its turn to wait, as Copilot tells it to.
+    expect(attendedStop(dir, session).stdout).toBe("");
+    expect(markerBytes(dir)).toBe(claimed);
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    const step = JSON.parse(executed.stdout) as Record<string, unknown>;
+    expect(step).toMatchObject({ kind: "load-steering", part: 1 });
+    expect(marker(dir)).toMatchObject({ delivery: "issued", active_attempt: { id: "slow-next", status: "pending" } });
+    // Copilot's notice says the command ended; the agent reads the answer and goes on with its receipt.
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    expect(attendedStop(dir, session).stdout).toBe("");
+    const continued = runLifecycle(dir, session, "direct", ["continue", String(step.receipt)], "slow-next-continue");
+    expect(continued.directive).toMatchObject({ kind: "load-steering", part: 2 });
+    expect(marker(dir)).toMatchObject({ delivery: "delivered", active_attempt: { id: "slow-next-continue", status: "settled" } });
+    expect(dropLines(dir)).toEqual([]);
+  });
+
+  test("22g: three slow next calls in a row each hand over the step", () => {
+    const dir = orchestrationProject();
+    const session = "slow-rounds-owner";
+    for (const round of [1, 2, 3]) {
+      const command = slowClaim(dir, session, ["next"], `slow-round-${round}`);
+      expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, `slow-round-${round}`)).code).toBe(0);
+      const executed = runShell(dir, command);
+      expect(executed.status, executed.stderr).toBe(0);
+      expect(JSON.parse(executed.stdout), `round ${round}`).toMatchObject({ kind: "load-steering", stage: "requirements-analysis" });
+    }
+    expect(dropLines(dir)).toEqual([]);
+  });
+
+  test("22h: a continue whose receipt no longer fits, handed back first, gets the current step", () => {
+    const dir = orchestrationProject();
+    inflateRules(dir);
+    const session = "slow-continue-owner";
+    const first = runLifecycle(dir, session, "direct", ["next"], "slow-continue-seed");
+    const spent = String(first.directive.receipt);
+    expect(runLifecycle(dir, session, "source", ["continue", spent], "slow-continue-advance").directive).toMatchObject({ part: 2 });
+    const command = slowClaim(dir, session, ["continue", spent], "slow-continue-again");
+    expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-continue-again")).code).toBe(0);
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(executed.stdout).not.toContain(SUPERSEDED_CONTINUE);
+    expect(["load-steering", "run-stage"]).toContain(String((JSON.parse(executed.stdout) as Record<string, unknown>).kind));
+  });
+
+  test("22i: a step worked out before the person spoke is not handed out after it; another chat's message changes nothing", () => {
+    for (const handBack of [false, true]) {
+      const dir = orchestrationProject();
+      const session = `spoke-owner-${handBack}`;
+      const command = slowClaim(dir, session, ["next"], `spoke-${handBack}`);
+      if (handBack) runAdapter(dir, "post-tool", handedBack(dir, session, command, `spoke-${handBack}`));
+      expect(typedPrompt(dir, session, "Actually, add a goodbye command too.").code).toBe(0);
+      const executed = runShell(dir, command);
+      expect(executed.status, executed.stderr).toBe(0);
+      expect(JSON.parse(executed.stdout), `handed back: ${handBack}`).toMatchObject({ kind: "error" });
+      expect(executed.stdout).toContain("stale or superseded");
+    }
+    const dir = orchestrationProject();
+    const session = "spoke-elsewhere-owner";
+    const command = slowClaim(dir, session, ["next"], "spoke-elsewhere");
+    runAdapter(dir, "post-tool", handedBack(dir, session, command, "spoke-elsewhere"));
+    expect(typedPrompt(dir, "another-chat", "What is this project about?").code).toBe(0);
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(JSON.parse(executed.stdout)).toMatchObject({ kind: "load-steering" });
+  });
+
+  test("22j: with the shell call handed back first, a newer step, a compaction, or a second copy of the same continue still wins", () => {
+    {
+      const dir = orchestrationProject();
+      const session = "slow-newer-owner";
+      const older = slowClaim(dir, session, ["next"], "slow-older");
+      runAdapter(dir, "post-tool", handedBack(dir, session, older, "slow-older"));
+      const newer = slowClaim(dir, session, ["next"], "slow-newer");
+      expect(runShell(dir, older).stdout).toContain("stale or superseded");
+      expect(JSON.parse(runShell(dir, newer).stdout)).toMatchObject({ kind: "load-steering" });
+    }
+    {
+      const dir = orchestrationProject();
+      const session = "slow-compacted-owner";
+      const command = slowClaim(dir, session, ["next"], "slow-compacted");
+      runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-compacted"));
+      runAdapter(dir, "validate-state", { cwd: dir, session_id: session });
+      expect(runShell(dir, command).stdout).toContain("stale or superseded");
+    }
+    {
+      const dir = orchestrationProject();
+      inflateRules(dir);
+      const session = "slow-shared-owner";
+      const token = String(runLifecycle(dir, session, "direct", ["next"], "slow-shared-seed").directive.receipt);
+      const first = noIdClaim(dir, session, commandSpec(dir, "direct", ["continue", token]));
+      const second = noIdClaim(dir, session, commandSpec(dir, "source", ["continue", token]), "vscode");
+      runAdapter(dir, "post-tool", handedBack(dir, session, first.updated, undefined));
+      const runs = [runShell(dir, first.updated), runShell(dir, second.updated)];
+      const kinds = runs.map((run) => String((JSON.parse(run.stdout) as Record<string, unknown>).kind));
+      expect(kinds.filter((kind) => kind === "load-steering")).toHaveLength(1);
+      expect(runs.find((run) => run.stdout.includes(SUPERSEDED_CONTINUE))).toBeDefined();
+    }
+  });
+
+  test("22k: a shell call handed back after the engine answered still marks the step unseen", () => {
+    const dir = orchestrationProject();
+    const session = "slow-late-owner";
+    const command = slowClaim(dir, session, ["next"], "slow-late");
+    const executed = runShell(dir, command);
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(runAdapter(dir, "post-tool", handedBack(dir, session, command, "slow-late")).code).toBe(0);
+    expect(marker(dir)).toMatchObject({
+      delivery: "superseded", needs_rehydrate: true, active_attempt: { id: "slow-late", status: "failed" },
+    });
+  });
+
   test("23: explicit Resume continues directly and does not arm a resume marker", () => {
     const dir = orchestrationProject();
     const resumed = runLifecycle(dir, "resume-direct-owner", "direct", ["next", "--resume"], "resume-direct");
@@ -4257,10 +4456,12 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
 
   // A long Construction chat compacts its context, or the person pauses the
   // work and comes back. Neither is a new decision: the plan they approved is
-  // built, and they are not asked about it again (#1411).
+  // built, and they are not asked about it again (#1411). In 29 to 32 a few
+  // rules of the team's own bring the build after its rules parts.
   for (const when of ["right after the approval", "while the plan is being built"]) {
     test(`29: an approved plan still builds after the chat compacts ${when}`, () => {
       const dir = orchestrationProject();
+      addTeamRules(dir);
       const { posture, recorded, answer } = planWritten(dir);
       const session = "copilot-plan-compacted";
       approvePlan(dir, session, recorded);
@@ -4288,6 +4489,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
 
   test("30: an approved plan still builds after the work is parked and resumed", () => {
     const dir = orchestrationProject();
+    addTeamRules(dir);
     const { posture, recorded, answer } = planWritten(dir);
     const session = "copilot-plan-parked";
     approvePlan(dir, session, recorded);
@@ -4318,6 +4520,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
   // shown for approval before anything more is built.
   test("32: 'review the plan first' after parking shows the plan again before more is built", () => {
     const dir = orchestrationProject();
+    addTeamRules(dir);
     const { recorded, answer } = planWritten(dir);
     const session = "copilot-plan-parked-review";
     approvePlan(dir, session, recorded);
@@ -4357,6 +4560,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
   // answer is still theirs to give, and it counts.
   test("31: an approval typed after the chat compacts is recorded", () => {
     const dir = orchestrationProject();
+    addTeamRules(dir);
     const { recorded, answer } = planWritten(dir);
     const session = "copilot-plan-compacted-before-reply";
     const ask = runLifecycle(dir, session, "direct", ["next"], "compact-before-reply-ask");
@@ -4888,7 +5092,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     const chat = String(FIXTURES.preToolUse_task.session_id);
     const agent = "aidlc-architecture-reviewer-agent";
     const messageTexts = (): string[] => {
-      const messages = join(dir, "aidlc", ".aidlc-sessions", "messages");
+      const messages = join(dir, "aidlc", ".aidlc-engine", "sessions", "messages");
       return existsSync(messages)
         ? readdirSync(messages).map((name) => String((JSON.parse(readFileSync(join(messages, name), "utf-8")) as { text?: unknown }).text))
         : [];
@@ -5051,6 +5255,162 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
     expect(auditRows(dir, "HOST_TURN")).toHaveLength(1);
   });
 
+  // When a shell call the agent made runs past its wait, Copilot CLI hands it
+  // back still running and, once it ends, starts a turn with its own notice
+  // (1.0.128, captured live; the notices of one chat differ only in the
+  // command's description and its shell id).
+  const shellNotices = (dir: string, session: string): Record<string, unknown>[] =>
+    ([["Start AI-DLC workflow", 0], ["Propose express plan", 1], ["Confirm express plan", 2], ["Continue workflow", 4],
+      ["Continue current workflow", 5], ["Run fresh workflow next", 6]] as const)
+      .map(([description, shell]) => ({
+        ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session,
+        prompt: `<system_notification>\nShell command "${description}" (shellId: ${shell}) has completed successfully.\n</system_notification>`,
+      }));
+
+  test("35l: Copilot CLI's notice that a command it handed back has finished is not the person's turn", () => {
+    const dir = orchestrationProject();
+    const session = "ed5ea5b5-0000-4000-8000-000000000294";
+    runLifecycle(dir, session, "direct", ["next"], "notice-next");
+    const before = marker(dir);
+    const notices = [{ ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }, ...shellNotices(dir, session)];
+    for (const [index, notice] of notices.entries()) {
+      expect(runAdapter(dir, "record-human-turn", notice).code).toBe(0);
+      expect(auditRows(dir, "HOST_TURN")).toHaveLength(index + 1);
+    }
+    // The same notice with Windows line ends is Copilot's too.
+    const crlf = String(FIXTURES.userPromptSubmit_shellNotification.prompt).replace(/\n/g, "\r\n");
+    expect(typedPrompt(dir, session, crlf).code).toBe(0);
+    expect(auditRows(dir, "HOST_TURN")).toHaveLength(notices.length + 1);
+    expect(humanTurnCount(dir)).toBe(0);
+    expect(messageRecordTexts(dir)).toEqual([]);
+    expect(keptWords(dir)).toBe("");
+    // The Stop hook reads human_sequence as the person speaking: it stays, and
+    // so does the step the engine issued before the notices.
+    const after = marker(dir);
+    expect(after.revision).toBe(before.revision);
+    expect(after.human_sequence).toBe(before.human_sequence);
+    const host = auditRows(dir, "HOST_TURN")[0];
+    expect(auditBlockField(host.block, "Reason")).toBe("copilot system notification");
+    expect(auditBlockField(host.block, "Source")).toBe("template");
+    expect(auditBlockField(host.block, "Session")).toBe(session);
+  });
+
+  test("35m: a gate shown before Copilot CLI's notice still waits for the person's own reply", () => {
+    const dir = rulesProject();
+    const session = "ed5ea5b5-0000-4000-8000-000000000295";
+    const stage = "requirements-analysis";
+    appendInteractionEvent(dir, "STAGE_AWAITING_APPROVAL", stage);
+    for (const notice of shellNotices(dir, session)) expect(runAdapter(dir, "record-human-turn", notice).code).toBe(0);
+    expect(humanRepliedSinceGate(dir)).toBe(false);
+    expect(personsGateReply(dir, session, stage).words).toBeNull();
+
+    expect(typedPrompt(dir, session, "Approve").code).toBe(0);
+    expect(humanRepliedSinceGate(dir)).toBe(true);
+    expect(personsGateReply(dir, session, stage).words).toBe("Approve");
+  });
+
+  test("35q: an approval after only Copilot CLI's notice is refused until the person replies", () => {
+    const dir = rulesProject();
+    const session = "ed5ea5b5-0000-4000-8000-000000000298";
+    // A gate with no reviewer, so presence is the only check in play.
+    writeFileSync(
+      seededStateFile(dir),
+      readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-mid-ideation.md"), "utf-8"),
+    );
+    const stage = "feasibility";
+    const state = (args: string[]) => {
+      const r = spawnSync("bun", [join(dir, ".aidlc", "tools", "aidlc-state.ts"), ...args, "--project-dir", dir], {
+        cwd: dir,
+        encoding: "utf-8",
+        env: {
+          ...process.env,
+          AIDLC_SKIP_ARTIFACT_GUARD: "1",
+          AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+          AIDLC_SKIP_HUMAN_PRESENCE_GUARD: undefined,
+          AIDLC_UNATTENDED: undefined,
+          AIDLC_PROJECT_DIR: undefined,
+          CLAUDE_PROJECT_DIR: undefined,
+        } as NodeJS.ProcessEnv,
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+    };
+    const opened = state(["gate-start", stage]);
+    expect(opened.code, opened.out).toBe(0);
+    // A slow command's notice arrives after the gate, then the agent reports an
+    // approval nobody typed.
+    for (const notice of shellNotices(dir, session)) expect(runAdapter(dir, "record-human-turn", notice).code).toBe(0);
+    const refused = state(["approve", stage, "--user-input", "Approve"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain("no new human reply has been received");
+    expect(readAuditShardEvents(dir).some((entry) => entry.event === "GATE_APPROVED")).toBe(false);
+
+    // The person types their choice; the same approval now records.
+    typedPrompt(dir, session, "Approve");
+    const approved = state(["approve", stage, "--user-input", "Approve"]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(readAuditShardEvents(dir).filter((entry) => entry.event === "GATE_APPROVED")).toHaveLength(1);
+  });
+
+  test("35r: before any work exists Copilot CLI's notice is no message of the person's", () => {
+    const dir = scratchProject(false);
+    const session = "ed5ea5b5-0000-4000-8000-000000000299";
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    expect(messageRecordTexts(dir)).toEqual([]);
+    expect(typedPrompt(dir, session, "Build a small greeter").code).toBe(0);
+    expect(messageRecordTexts(dir)).toEqual(["Build a small greeter"]);
+  });
+
+  test("35s: after Copilot CLI's notice a run nobody attends carries on at the turn end; an attended one ends it", () => {
+    const notice = (dir: string, session: string) =>
+      runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session });
+    const unattended = scratchProject(true);
+    const lone = "ed5ea5b5-0000-4000-8000-00000000029a";
+    expect(notice(unattended, lone).code).toBe(0);
+    // The notice is no chat of the person's, so the loop's own rule decides.
+    blockedStop(unattended, lone);
+
+    const attended = scratchProject(true);
+    const present = "ed5ea5b5-0000-4000-8000-00000000029b";
+    expect(notice(attended, present).code).toBe(0);
+    const stop = runAdapter(attended, "continue-workflow", { ...FIXTURES.stop, cwd: attended, session_id: present }, { AIDLC_UNATTENDED: "0" });
+    expect(stop.code, stop.stderr).toBe(0);
+    expect(stop.stdout).toBe("");
+  });
+
+  test("35p: Copilot CLI's notice between a Stop block and its echo leaves the echo the host's", () => {
+    const dir = scratchProject(true);
+    const session = "ed5ea5b5-0000-4000-8000-00000000029c";
+    const note = blockedStop(dir, session);
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    expect(typedPrompt(dir, session, note).code).toBe(0);
+    expect(humanTurnCount(dir)).toBe(0);
+    expect(auditRows(dir, "HOST_TURN").map((row) => auditBlockField(row.block, "Source"))).toEqual(["template", "record"]);
+  });
+
+  test("35n: what the person types right after Copilot CLI's notice is theirs, whole", () => {
+    const dir = scratchProject(true);
+    const session = "ed5ea5b5-0000-4000-8000-000000000296";
+    expect(runAdapter(dir, "record-human-turn", { ...FIXTURES.userPromptSubmit_shellNotification, cwd: dir, session_id: session }).code).toBe(0);
+    const sequence = humanSequence(dir);
+    expect(typedPrompt(dir, session, "Looks good, carry on.").code).toBe(0);
+    expect(humanTurnCount(dir)).toBe(1);
+    expect(messageRecordTexts(dir)).toEqual(["Looks good, carry on."]);
+    expect(auditRows(dir, "HOST_TURN")).toHaveLength(1);
+    expect(humanSequence(dir)).not.toBe(sequence);
+  });
+
+  test("35o: a message that holds Copilot CLI's notice among the person's own words is theirs", () => {
+    const dir = scratchProject(true);
+    const session = "ed5ea5b5-0000-4000-8000-000000000297";
+    const notice = String(FIXTURES.userPromptSubmit_shellNotification.prompt);
+    const texts = [`What does this mean?\n${notice}`, `${notice}\nIs that the build finishing?`];
+    for (const text of texts) expect(typedPrompt(dir, session, text).code).toBe(0);
+    expect(humanTurnCount(dir)).toBe(2);
+    expect(messageRecordTexts(dir).sort()).toEqual([...texts].sort());
+    expect(auditRows(dir, "HOST_TURN")).toHaveLength(0);
+  });
+
   // #1411: VS Code asks "Run command? Allow / Skip" before every shell call no
   // hook allowed, so each AI-DLC step waited on a click. In VS Code, AI-DLC's
   // own simple commands carry the allow; on the Copilot CLI they get no
@@ -5148,7 +5508,7 @@ describe("t249 Copilot hook adapter (live-captured payload fixtures)", () => {
       expect(routed.status, routed.stderr).toBe(0);
       const message = String((JSON.parse(routed.stdout.trim()) as { message?: unknown }).message);
       const command = message.match(/^Run `([^`]+)`/)?.[1] ?? "";
-      expect(command, flag).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts "));
+      expect(command, flag).toStartWith(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts ", "copilot"));
       return command;
     });
     const dispatcherForms = forms.filter((form): form is "source" | "compiled" => form !== "direct");
@@ -5559,7 +5919,7 @@ describe("the subagent's id belongs to the chat, and a per-call id is no chat", 
   const SUBAGENT_CALL = "toolu_sub_0001";
   function helperOf(dir: string, id: string): string | null {
     try {
-      return readFileSync(join(dir, "aidlc", ".aidlc-sessions", `${id}.helper-of`), "utf-8").trim();
+      return readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", `${id}.helper-of`), "utf-8").trim();
     } catch {
       return null;
     }
@@ -5567,7 +5927,7 @@ describe("the subagent's id belongs to the chat, and a per-call id is no chat", 
   function heartbeat(dir: string): string | null {
     try {
       return (JSON.parse(
-        readFileSync(join(dir, "aidlc", ".aidlc-sessions", "copilot-heartbeat.json"), "utf-8"),
+        readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", "copilot-heartbeat.json"), "utf-8"),
       ) as { session_id?: string }).session_id ?? null;
     } catch {
       return null;
@@ -6005,5 +6365,30 @@ describe("t249 a jump the person asks for starts its step in the claimed next", 
     const active = marker(dir);
     expect(active).toMatchObject({ kind: "run-stage", stage: "intent-capture", delivery: "delivered", needs_rehydrate: false });
     expect((active.active_attempt as Record<string, unknown>).status).toBe("settled");
+  });
+
+  // The person said the folder is existing code as the work reached Code
+  // Generation: Reverse Engineering is back on the plan and has not run. The
+  // claimed bare `next` makes the redo itself, with nothing for the agent to
+  // run, and the claim carries over to the state the redo wrote.
+  test("at Code Generation, a bare next makes the redo Reverse Engineering is owed, and the adapter delivers its step", () => {
+    const dir = orchestrationProject();
+    const session = "owed-redo-owner";
+    const file = seededStateFile(dir);
+    writeFileSync(file, readFileSync(file, "utf-8")
+      .replace(/^- \[x\] reverse-engineering \u2014 EXECUTE$/m, "- [ ] reverse-engineering \u2014 EXECUTE")
+      .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: code-generation"));
+    let routed = runLifecycle(dir, session, "direct", ["next"], `${session}-next`);
+    expect(String(routed.directive.message ?? ""), JSON.stringify(routed.directive)).not.toContain("aidlc-jump");
+    expect(readFileSync(file, "utf-8")).toContain("- **Current Stage**: reverse-engineering");
+    const claimed = marker(dir);
+    expect(claimed).toMatchObject({ stage: "reverse-engineering", delivery: "delivered", needs_rehydrate: false });
+    expect(claimed.active_attempt).toMatchObject({ id: `${session}-next`, status: "settled" });
+    for (let part = 0; routed.directive.kind === "load-steering"; part++) {
+      routed = runLifecycle(dir, session, "direct", ["continue", String(routed.directive.receipt)], `${session}-next-${part}`);
+      if (part > 20) throw new Error("steering did not converge");
+    }
+    expect(routed.directive).toMatchObject({ kind: "run-stage", stage: "reverse-engineering" });
+    expect((marker(dir).active_attempt as Record<string, unknown>).status).toBe("settled");
   });
 });

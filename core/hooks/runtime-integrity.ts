@@ -25,13 +25,15 @@ import {
   writeTargets,
 } from "./review-freeze-command.ts";
 
-// Session records, Plan Approval records, and the words the human-turn hook
-// keeps for a stage gate (`<record>/.aidlc-engine/gate-words/`, the Feedback a
-// Request Changes records as the person's own). Only the hooks and the engine
-// write them; the rest of `.aidlc-engine/` stays writable. Case-insensitive, like
+// Session records (`aidlc/.aidlc-engine/sessions/`, and `aidlc/.aidlc-sessions/`
+// where an earlier release kept them), Plan Approval records, and the words the
+// human-turn hook keeps for a stage gate (`<record>/.aidlc-engine/gate-words/`,
+// the Feedback a Request Changes records as the person's own). Only the hooks
+// and the engine write them; the rest of `.aidlc-engine/` stays writable, the
+// request files the agent writes for `next --request-file` included. Case-insensitive, like
 // AUDIT_TRAIL_PATH, because Windows resolves any casing to the same record.
-const RUNTIME_RECORD_PATH = /(?:^|[\\/])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+gate-words)(?:[\\/]|$)/i;
-const RUNTIME_RECORD_MENTION = /(?:^|[\\/'"`\s])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+gate-words)(?=[\\/'"`\s]|$)/i;
+const RUNTIME_RECORD_PATH = /(?:^|[\\/])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+(?:gate-words|sessions))(?:[\\/]|$)/i;
+const RUNTIME_RECORD_MENTION = /(?:^|[\\/'"`\s])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+(?:gate-words|sessions))(?=[\\/'"`\s]|$)/i;
 // The audit trail: per-intent shards under `aidlc/spaces/<space>/intents/<record>/audit/`,
 // a claimed team Unit's local record under `<record>/.aidlc-engine/audit/`, and the
 // bare space shard directory `aidlc/spaces/<space>/intents/audit/` (see
@@ -838,22 +840,74 @@ function protectedHeredoc(body: string, header: string, herePosition: number, st
     : protectedContent(body, cwd, depth + 1, kind === "python"));
 }
 
+// `$$` is the shell's process id, so only an unescaped `$` left over from those pairs opens `${`.
+function parameterBraceAt(command: string, index: number, escaped: number): boolean {
+  let dollars = 0;
+  while (command[index - 1 - dollars] === "$" && escaped !== index - 1 - dollars) dollars++;
+  return dollars % 2 === 1;
+}
+
+// `[[` is a reserved word only where a command starts; `echo [[` is a plain word.
+function conditionalCommandAt(command: string, index: number): boolean {
+  let end = index;
+  while (end > 0 && (command[end - 1] === " " || command[end - 1] === "\t")) end--;
+  if (command[end - 1] === "(" && /[<>=@!+*?]/.test(command[end - 2] ?? "")) return false;
+  return /(?:^|[\n;|&(){]|(?:^|[ \t\n;|&(){}])(?:if|then|else|elif|while|until|do|time|!))$/
+    .test(command.slice(Math.max(0, end - 6), end));
+}
+
+// The quote mark that opens a quote still open at the end of command[start, end), or -1; marks already left out
+// are passed over.
+function openQuote(command: string, start: number, end: number, left: Uint8Array): number {
+  let quote = "";
+  let opened = -1;
+  for (let at = start; at < end; at++) {
+    if (left[at]) continue;
+    const ch = command[at];
+    if (ch === "\\" && quote !== "'") at++;
+    else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      opened = at;
+    }
+  }
+  return quote ? opened : -1;
+}
+
 // Shell quoting has different semantics from source strings: substitutions
 // execute inside double quotes, and interpreter -c/-e arguments become code.
 // Strip comments/heredoc bodies before asking the shared invocation parser
 // about executable positions. Do not search arbitrary argv text for hook names.
-function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly = false): boolean {
+function protectedShell(
+  command: string,
+  cwd: string,
+  depth = 0,
+  expansionsOnly = false,
+  skipped: Array<[number, number]> = [],
+  joins: number[] = [],
+): boolean {
   if (depth > MAX_EXECUTION_DEPTH) return false;
   let quote = "";
   let visible = "";
   // Open `${` parameter expansions: their braces are part of a word, not a group.
   let parameter = 0;
+  let joined = -1;
+  // The shell drops a backslash newline, so a `#` after one follows the character before it.
+  const continued = new Set<number>();
+  // Inside `[[ ... ]]` parentheses and `<` `>` are part of the test's words.
+  let test = 0;
+  let nextJoin = 0;
+  const wordParens: boolean[] = [];
+  // This walk's own heredoc bodies: data, so they are cut from the written reading.
   const heredocBodies: Array<[number, number]> = [];
   for (let index = 0; index < command.length; index++) {
     const ch = command[index];
     if (ch === "\\" && quote !== "'") {
       visible += command.slice(index, index + 2);
       index++;
+      if (command[index] === "\n") continued.add(index);
+      else joined = index;
       continue;
     }
     if (quote === "'") {
@@ -863,8 +917,30 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
     }
     if (!expansionsOnly && ch === "'" && !quote) { quote = ch; visible += ch; continue; }
     if (!expansionsOnly && ch === '"') { quote = quote ? "" : ch; visible += ch; continue; }
-    if (!quote && !expansionsOnly && ch === "#" && (index === 0 || /\s|[;|&]/.test(command[index - 1]))) {
+    let before = index - 1;
+    while (continued.has(before)) before -= 2;
+    // Inside `${...}` a `#` is part of the word, and only space, tab and newline are blanks to the shell.
+    if (!quote && !expansionsOnly && ch === "#" && parameter === 0 &&
+      (before < 0 || joined !== before && (test > 0 ? /[ \t\n;|&]/ : /[ \t\n;|&()<>]/).test(command[before]))) {
       const end = command.indexOf("\n", index);
+      // A comment ends at its own line even where the caller removed a continuation (`\` at its end).
+      while (nextJoin < joins.length && joins[nextJoin] <= index) nextJoin++;
+      const join = joins[nextJoin];
+      const stop = join !== undefined && (end < 0 || join < end) ? join : end < 0 ? command.length : end;
+      // After ( ) < > a `#` can still be part of a word (a zsh glob, or where the walk's own paren or [[ tracking is
+      // wrong), so the walk reads on.
+      if (before >= 0 && /[()<>]/.test(command[before])) {
+        skipped.push([index, stop]);
+        visible += ch;
+        continue;
+      }
+      // PowerShell ends a `<#` block comment at `#>` and runs the rest of the line.
+      if (!command.slice(index, stop).includes("#>")) skipped.push([index, stop]);
+      if (stop === join) {
+        visible += "\n";
+        index = join - 1;
+        continue;
+      }
       index = end < 0 ? command.length : end - 1;
       continue;
     }
@@ -879,21 +955,33 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
         }
       } else end = shellSubstitutionEnd(command, index + 1);
       const body = command.slice(start, end);
-      if (protectedShell(body, cwd, depth + 1)) return true;
+      const bodySkipped: Array<[number, number]> = [];
+      if (protectedShell(body, cwd, depth + 1, false, bodySkipped)) return true;
+      skipped.push(...bodySkipped.map(([from, to]): [number, number] => [start + from, start + to]));
       const output = literalShellOutput(body) ?? "__substitution__";
       visible += quote === '"' ? output.replace(/["\\]/g, "\\$&")
         : output.split(/\s+/).map(shellQuote).join(" ");
       index = end;
+      joined = end;
       continue;
     }
     const heredoc = !quote && !expansionsOnly && ch === "<" ? heredocAt(command, index) : null;
     if (heredoc) {
       const descriptor = /(?:^|[ \t])(\d+)$/.exec(visible);
       const prefix = descriptor ? visible.slice(0, -descriptor[1].length) : visible;
-      const header = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
+      const line = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
+      const lineSkipped: Array<[number, number]> = [];
+      if (protectedShell(line, cwd, depth + 1, false, lineSkipped)) return true;
+      // A comment inside a substitution on the line ends with its body; a `#` glued to the delimiter is
+      // part of that word.
+      const comment = lineSkipped.find(([from, to]) => from > prefix.length && to === line.length)?.[0];
+      const header = line.slice(0, comment);
+      // The header leaves the line's own comment out, so a write to a runtime record or hook there is looked
+      // for on the whole line.
+      if (comment !== undefined && shellWriteTargets(line, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
       if (protectedHeredoc(heredoc.body, header, prefix.length, !descriptor || descriptor[1] === "0", cwd, depth) ||
-        protectedShell(header, cwd, depth + 1) ||
         !heredoc.quoted && protectedShell(heredoc.body, cwd, depth + 1, true)) return true;
+      if (comment !== undefined) skipped.push([heredoc.operatorEnd + comment - prefix.length, heredoc.newline]);
       const after = command.indexOf("\n", heredoc.bodyEnd);
       heredocBodies.push([heredoc.newline, after < 0 ? command.length : after]);
       visible = `${header}\n`;
@@ -902,7 +990,7 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
     }
     // `${ cmd; }` and `${| cmd; }` (bash 5.3) run a command, as `$(...)` does,
     // so their braces stay separators.
-    if (!quote && ch === "{" && visible.endsWith("$") && !/[\s|]/.test(command[index + 1] ?? "")) {
+    if (!quote && ch === "{" && parameterBraceAt(command, index, joined) && !/[\s|]/.test(command[index + 1] ?? "")) {
       parameter++;
       visible += ch;
       continue;
@@ -912,15 +1000,37 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
       visible += ch;
       continue;
     }
+    if (!quote && !expansionsOnly && ch === "[" && command[index + 1] === "[" && conditionalCommandAt(command, index)) test++;
+    if (!quote && !expansionsOnly && ch === "]" && command[index + 1] === "]" && test > 0 &&
+      /^(?:$|[ \t\n;|&(){}])/.test(command[index + 2] ?? "")) test--;
+    if (!quote && ch === "(") wordParens.push(/[<>=@!+*?]/.test(command[index - 1] ?? ""));
+    if (!quote && ch === ")" && wordParens.pop()) joined = index;
     visible += !quote && !expansionsOnly && "(){}".includes(ch) ? ";" : ch;
   }
   if (expansionsOnly) return false;
   if (HARNESS_CONTROL_ASSIGNMENTS.some((pattern) => pattern.test(visible)) ||
     shellWriteTargets(visible, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
-  // A heredoc body is data; its text is not read as the command as written.
-  let withoutBodies = command;
-  for (const [from, to] of [...heredocBodies].reverse()) withoutBodies = withoutBodies.slice(0, from) + withoutBodies.slice(to);
-  if (unresolvedAuditTrailWrite(visible, withoutBodies, cwd)) {
+  // Comments stay in the written reading, with only a quote mark a comment leaves open left out: an apostrophe in
+  // a comment opens no quote, and a `#` the walk takes for a comment where the shell does not hides no audit-trail
+  // write later on its line.
+  const left = new Uint8Array(command.length);
+  for (const [start, end] of skipped) {
+    for (let at = openQuote(command, start, end, left); at >= 0; at = openQuote(command, start, end, left)) left[at] = 1;
+  }
+  for (const [start, end] of heredocBodies) left.fill(1, start, end);
+  let written = "";
+  for (let at = 0; at < command.length; at++) if (!left[at]) written += command[at];
+  let withoutBodies = "";
+  let from = 0;
+  for (const [start, end] of heredocBodies) {
+    withoutBodies += command.slice(from, start);
+    from = end;
+  }
+  withoutBodies += command.slice(from);
+  // Leaving out a quote mark after a misread `#` can change how the rest of its line reads, so a write that
+  // resolves into the trail is also looked for in the command as written with every comment kept.
+  if (unresolvedAuditTrailWrite(visible, written, cwd) ||
+    skipped.length > 0 && unresolvedAuditTrailWrite(visible, withoutBodies, cwd, true)) {
     auditTrailMatched = true;
     return true;
   }
@@ -1080,12 +1190,13 @@ function expandWord(word: string, values: Map<string, Array<string | null>>): Ar
   });
 }
 
-function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string): boolean {
+function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string, resolvedOnly = false): boolean {
   // The walk's `visible` text has rewritten what it evaluated (a substitution
   // as its literal output or a placeholder, a heredoc as its header, unquoted
   // parentheses and braces as separators), so words, assignments and directory
   // changes are also read from the command as written, minus its heredoc
-  // bodies (`command` is the caller's `withoutBodies`).
+  // bodies and any quote mark a comment leaves open. With resolvedOnly, a word
+  // the command cannot decide does not count.
   const words: string[] = [];
   shellWriteTargets(visible, cwd, words);
   shellWriteTargets(command, cwd, words);
@@ -1120,6 +1231,7 @@ function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string
     AIDLC_WORKSPACE.test(cwd);
   return words.some((word) => expandWord(word, values).some((expanded) => {
     if (expanded === null) {
+      if (resolvedOnly) return false;
       if (authoredScriptText) {
         const spelled = word.replace(/["']/g, "");
         if (!protectedAuditTrailPath(spelled, cwd)) return false;
@@ -1450,13 +1562,19 @@ function runtimeIntegrityViolation(input: ClaudeCodeHookInput): RuntimeIntegrity
     if (typeof raw !== "string") return null;
     // The shell removes a backslash-newline continuation before it parses
     // anything, so `au\<newline>dit` is `audit` to it and must be to us.
-    const command = raw.replace(/\\\r?\n/g, "");
+    const joins: number[] = [];
+    let removed = 0;
+    const command = raw.replace(/\\\r?\n/g, (match: string, at: number) => {
+      joins.push(at - removed);
+      removed += match.length;
+      return "";
+    });
     // A command the adapter marks as PowerShell (outside the agent's input) is
     // also read as PowerShell; the POSIX reading below stays, so the mark can
     // only add targets.
     const powerShellWrite = input.aidlc_shell === "powershell" &&
       shellWriteTargets(raw, cwd, undefined, "powershell").some((path) => protectedWriteTarget(path, cwd));
-    if (!powerShellWrite && !protectedShell(command, cwd)) return null;
+    if (!powerShellWrite && !protectedShell(command, cwd, 0, false, [], joins)) return null;
     return auditTrailMatched ? "audit" : "runtime";
   }
   if (!["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName)) return null;

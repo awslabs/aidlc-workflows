@@ -44,6 +44,7 @@ import {
   gridShowsIdlePrompt,
   handleRevisionRecovery,
   normalizeTuiCommand,
+  numberedQuestion,
   parsePortablePath,
   pickRevisionOption,
   pickRevisionTypeSomethingOption,
@@ -733,6 +734,86 @@ describe("tui-drive turn-end detection (#1369)", () => {
     expect(asked.handed).toBe(true);
     expect(asked.sent).toHaveLength(2);
     expect(asked.sent[1]).toBe("Enter");
+  });
+});
+
+// Claude Code's skill asks a question with more choices than its question box
+// takes as a numbered list in the agent's own text, and the turn then ends at
+// an empty prompt with no menu.
+describe("tui-drive reads a question the agent asks as a numbered list", () => {
+  const CHARTS = ["Bar chart", "Line chart (Recommended)", "Pie chart", "Table only", "Heat map"];
+  const list = (labels: string[]) => labels.map((label, at) => `  ${at + 1}. ${label}`);
+  const asked = (question: string, rows: string[], marker = "\u23fa") => `
+\u23fa Saved the first answers to the questions file.
+
+${marker} ${question}
+
+${rows.join("\n")}
+
+  Reply with a number (or just tell me).
+
+\u273b Worked for 41s
+${PROMPT_ROWS}`;
+  const CHART_QUESTION = asked("Which chart should the weekly report open with?", list(CHARTS));
+  const ANSWER = { choices: CHARTS, choice: "Line chart (Recommended)", reply: "2" };
+
+  test("reads the choices and the number the menu person takes", () => {
+    expect(numberedQuestion(CHART_QUESTION)).toEqual(ANSWER);
+    const sections = ["Summary", "Charts", "Raw data", "Comments", "Next steps"];
+    expect(numberedQuestion(asked("Which sections should the weekly report include? Pick all that apply.", list(sections))))
+      .toEqual({ choices: sections, choice: "Summary", reply: "1" });
+    expect(numberedQuestion(asked("Ready to go on to the next stage?", list(["Request Changes", "Approve"]))))
+      .toEqual({ choices: ["Request Changes", "Approve"], choice: "Approve", reply: "2" });
+  });
+
+  test("reads a Windows repaint and wrapped choices as the same list", () => {
+    const rule = "\u2500";
+    const repainted = asked(`Which chart should the weekly report open with?${rule.repeat(40)}`, [
+      "  1. Bar chart",
+      `  2.${rule}Line${rule}chart (Recommended)${rule.repeat(60)}`,
+      rule.repeat(120),
+      `  3. Pie chart${rule.repeat(30)}`,
+      "  4. Table only",
+      "  5. Heat map",
+    ], "\u25cf");
+    expect(numberedQuestion(repainted)).toEqual(ANSWER);
+    const wrapped = asked("Which chart should the weekly report open with?", [
+      ...list(CHARTS.slice(0, 3)),
+      "  4. Table only, with every figure the week recorded, grouped by team and then by day, and a total for",
+      "     each team at the foot of its rows",
+      "  5. Heat map",
+    ]);
+    expect(numberedQuestion(wrapped)?.choices).toHaveLength(5);
+    expect(numberedQuestion(wrapped)?.reply).toBe("2");
+  });
+
+  test("leaves alone numbered lines that are not such a question", () => {
+    const tail = `\n\u273b Worked for 41s\n${PROMPT_ROWS}`;
+    const diff = `
+\u23fa Update(report/notes.md)
+  \u23bf  Added 1 line, removed 1 line
+      11  Which chart should it open with?
+      12  1. Bar chart
+      13 -2. Line chart
+      13 +2. Line chart (Recommended)
+      14  3. Pie chart
+${tail}`;
+    const summary = `\n\u23fa The report now has:\n\n  1. A bar chart\n  2. A table\n  3. A summary\n${tail}`;
+    const questionAfter = `\n\u23fa The report now has:\n\n  1. A bar chart\n  2. A table\n\n  Shall I add a heat map too?\n${tail}`;
+    const batch = asked("Two questions about the report?", ["  Q1. Which chart?", "  1. Bar", "  2. Line", "  Q2. Which colour?", "  1. Red", "  2. Green"]);
+    const notFromOne = asked("Which chart should the weekly report open with?", ["  2. Bar chart", "  3. Line chart", "  4. Pie chart"]);
+    const single = asked("Which chart should the weekly report open with?", ["  1. Bar chart"]);
+    const newer = CHART_QUESTION.replace("\u273b Worked for 41s", "\u23fa Saved your choice to the questions file.\n\n\u273b Worked for 41s");
+    // A Windows repaint glued a rule cell into the newest message's marker row,
+    // below an older message that asked something.
+    const gluedSummary = `\n\u23fa Which chart should the weekly report open with?\n\n\u25cf\u2500The report now has:${"\u2500".repeat(40)}\n\n  1. A bar chart\n  2. A table\n${tail}`;
+    for (const grid of [diff, summary, questionAfter, batch, notFromOne, single, newer, gluedSummary]) {
+      expect(gridShowsIdlePrompt(grid), grid).toBe(true);
+      expect(numberedQuestion(grid), grid).toBeNull();
+    }
+    const menu = `${CHART_QUESTION.replace("  1. Bar chart", "\u276f 1. Bar chart")}\nEnter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Esc to cancel\n`;
+    const working = CHART_QUESTION.replace("\u273b Worked for 41s", "\u273b Charting\u2026 (3s \u00b7 esc to interrupt)");
+    for (const grid of [menu, working]) expect(numberedQuestion(grid), grid).toBeNull();
   });
 });
 

@@ -39,6 +39,7 @@ import {
   toPortablePath,
 } from "../harness/fixtures.ts";
 import {
+  codekbFingerprintExcludes,
   codekbScopeFingerprint,
   readIntentRegistry,
   writeIntentRegistry,
@@ -163,8 +164,7 @@ function runUtility(
   );
 }
 
-// The refusal's own words, as the agent reads them: the error line's text,
-// so a backslash in a path reads as typed.
+// The refusal's own words, as the agent reads them: the error line's text.
 function refusalWords(result: { stdout: string; stderr: string }): string {
   const out = `${result.stdout}${result.stderr}`;
   for (const line of out.split("\n")) {
@@ -373,8 +373,10 @@ describe("t304 source and store generation interleavings", () => {
         const refused = runUtility(project, ["codekb-snapshot", "--paths", paths.join(",")]);
         const said = refusalWords(refused);
         expect(refused.status, said).not.toBe(0);
+        // Named with forward slashes on Windows, the form the snapshot reads them in.
+        const named = paths.map((path) => (process.platform === "win32" ? path.replaceAll("\\", "/") : path));
         expect(said).toContain(
-          `${paths.join(", ")} ${paths.length === 1 ? "is" : "are"} outside the project folder: ` +
+          `${named.join(", ")} ${paths.length === 1 ? "is" : "are"} outside the project folder: ` +
             "run it again with --paths naming folders inside it.",
         );
         expect(said).not.toContain("To scan code kept outside the project");
@@ -479,6 +481,47 @@ describe("t304 source and store generation interleavings", () => {
     expect(said).toContain("do not cover candidate analyzed path");
     expect(said).toContain("src/b/");
     expect(said).not.toContain("src/a/");
+  });
+
+  // On Windows a backslash is the folder separator, so `.\` names the folder
+  // `./` names. The candidate sits under aidlc/, which a root fingerprint
+  // leaves out, and its block is minted as the tool mints it.
+  const WINDOWS_FORMS: Array<[string, string]> = [[".\\", "./"], ["src\\a\\", "src/a/"], ["src\\a", "src/a/"]];
+  function windowsProject(): string {
+    const project = freshProject();
+    mkdirSync(join(project, "src", "a"), { recursive: true });
+    writeFileSync(join(project, "src", "a", "index.ts"), "export const a = 1;\n");
+    return project;
+  }
+  function stagedCandidate(project: string, paths: string[]): string {
+    const candidate = mkdtempSync(join(project, "aidlc", "candidate-"));
+    const fingerprint = codekbScopeFingerprint(project, paths, codekbFingerprintExcludes(project, project));
+    expect(fingerprint).not.toBeNull();
+    writeCandidate(candidate, "SCAN", "windows", paths, ["a"], fingerprint as string);
+    return candidate;
+  }
+
+  test.skipIf(process.platform !== "win32")("on Windows, a publish whose --paths are written with backslashes covers the scan's paths", () => {
+    for (const [typed, recorded] of WINDOWS_FORMS) {
+      const project = windowsProject();
+      const baseline = snapshot(project, [typed]);
+      const published = publish(project, stagedCandidate(project, [recorded]), [typed], baseline);
+      expect(published.status, `${typed}: ${refusalWords(published)}`).toBe(0);
+    }
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows, the snapshot gives back its paths with forward slashes", () => {
+    expect(snapshot(windowsProject(), [".\\", "src\\a\\"]).paths).toEqual(["./", "src/a/"]);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows, the fingerprint reads a backslash path as its slash form, and a block written with backslashes still publishes", () => {
+    const project = windowsProject();
+    for (const [typed, recorded] of WINDOWS_FORMS) {
+      expect(codekbScopeFingerprint(project, [typed]), typed).toBe(currentFingerprint(project, [recorded]));
+    }
+    const baseline = snapshot(project, ["src\\a\\"]);
+    const published = publish(project, stagedCandidate(project, ["src\\a\\"]), ["src\\a\\"], baseline);
+    expect(published.status, refusalWords(published)).toBe(0);
   });
 
   test.skipIf(process.platform === "win32")("outside git, a named pipe under the paths names leaving it out, and that is accepted", () => {

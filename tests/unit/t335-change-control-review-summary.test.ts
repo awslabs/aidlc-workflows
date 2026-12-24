@@ -303,8 +303,8 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(readAllAuditShards(proj)).not.toContain("Recovery: stale-receipt");
   });
 
-  // The change is said once, by the gate's report; the brief after it names
-  // the reviewed file only as the review it shows.
+  // The change is said once, by the gate's report; the brief after it, whose
+  // review found nothing, does not name the file.
   test("the gate presentation names what changed after the review, once", () => {
     const proj = project("relaxed");
     recordReadyReview(proj);
@@ -319,8 +319,9 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(brief.status, brief.stderr).toBe(0);
     expect(brief.stdout).not.toContain("Changed after review");
     expect(brief.stdout).not.toContain("Reviewed content differs");
-    expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(1);
-    expect(brief.stdout).toContain("**Decision options:**");
+    expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(0);
+    // With nothing open the brief ends at its findings, and no line of it says the change.
+    expect(brief.stdout).toEndWith("| - | - | - | No findings |\n");
   });
 
   // A live run (Codex, E15-X): the person took the offer, the re-check reviewed
@@ -1469,4 +1470,91 @@ describe("t335 (6) the review command takes no workflow selector", () => {
       expect(existsSync(join(seededRecordDir(proj), ".aidlc-engine/reviews"))).toBe(false);
     });
   }
+});
+
+// The agent's own fixes before the gate (stage-protocol-reviewer.md, "Your own
+// points before the gate"). The one re-check after them covers the change, so
+// the gate says nothing about it and shows the point the reviewer found fixed.
+// A re-check that did not finish covers nothing: the change was recorded and
+// said when it was asked again. A review the person asks for after a change
+// stays theirs, never the agent's re-check.
+describe("t335 the agent's own fixes before the gate", () => {
+  const POINT = "| Minor | requirements.md > Sources | A source the requirements cite is missing from Sources | Add it to Sources |";
+  const OFFER = "Do you want me to have the new approach checked before you decide?";
+  const pass = (iteration: number) => ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", String(iteration)];
+
+  function embeddedReview(iteration: number, rows: readonly string[], prior: readonly string[] = []): string {
+    return `\n## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** ${iteration}\n\n### Findings\n\n` +
+      "**Prior findings**\n\n| ID | Now | Severity | Note |\n|---|---|---|---|\n" + prior.map((row) => `${row}\n`).join("") +
+      "\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
+      rows.map((row) => `${row}\n`).join("");
+  }
+
+  function reviewWithPoint(proj: string): void {
+    const dir = stageDir(proj);
+    for (const name of ["requirements.md", `${STAGE}-questions.md`]) {
+      const path = join(dir, name);
+      if (!existsSync(path)) writeFileSync(path, `# ${name}\n`);
+    }
+    expect(run(LOG_TOOL, pass(1), proj).status).toBe(0);
+    appendFileSync(artifact(proj), embeddedReview(1, [POINT]), "utf-8");
+    const completed = run(LOG_TOOL, [...pass(1), "--verdict", "READY"], proj);
+    expect(completed.status, completed.stderr).toBe(0);
+  }
+
+  test("off: after the re-check the gate says nothing about the change, and the fixed point reads as fixed by the reviewer", () => {
+    const proj = project("off");
+    reviewWithPoint(proj);
+    editReviewedArtifact(proj);
+    const requested = run(LOG_TOOL, pass(2), proj);
+    expect(requested.status, requested.stderr).toBe(0);
+    appendFileSync(artifact(proj), embeddedReview(2, [], ["| R-01 | Fixed | Minor | Sources names it now |"]), "utf-8");
+    const completed = run(LOG_TOOL, [...pass(2), "--verdict", "READY"], proj);
+    expect(completed.status, completed.stderr).toBe(0);
+    const reported = run(ORCHESTRATE_TOOL, ["report", "--stage", STAGE, "--result", "awaiting-approval"], proj);
+    expect(reported.status, reported.stderr).toBe(0);
+    const said = printedNotices(reported.stdout).join(" ");
+    expect(said).not.toContain("carrying on");
+    expect(reported.stdout).not.toContain(OFFER);
+    expect(acceptedRows(proj)).toHaveLength(0);
+    const brief = run(BRIEF_TOOL, ["review", "--stage", STAGE, "--why", "first"], proj);
+    expect(brief.status, brief.stderr).toBe(0);
+    expect(brief.stdout).not.toContain("Changed after review");
+    expect(brief.stdout).not.toContain("**Changed upstream:**");
+    expect(brief.stdout).toContain("Resolved (reviewer)");
+  });
+
+  test("off: a re-check that did not finish covers nothing, and the change was said when it was asked again", () => {
+    const proj = project("off");
+    reviewWithPoint(proj);
+    editReviewedArtifact(proj);
+    expect(run(LOG_TOOL, pass(2), proj).status).toBe(0);
+    expect(acceptedRows(proj)).toHaveLength(0);
+    const retried = run(LOG_TOOL, [...pass(2), "--retry-pending"], proj);
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(acceptedRows(proj)).toHaveLength(1);
+    expect(printedNotices(retried.stdout).join(" ")).toContain("changed after the Requirements Analysis review; carrying on.");
+    const fallback = run(LOG_TOOL, [...pass(2), "--verdict", "NOT-READY"], proj);
+    expect(fallback.status, fallback.stderr).toBe(0);
+    // No finished review saw the change, so the gate offers to have it checked.
+    const reported = run(ORCHESTRATE_TOOL, ["report", "--stage", STAGE, "--result", "awaiting-approval"], proj);
+    expect(reported.status, reported.stderr).toBe(0);
+    expect(reported.stdout).toContain(OFFER);
+    const brief = run(BRIEF_TOOL, ["review", "--stage", STAGE, "--why", "first"], proj);
+    expect(brief.status, brief.stderr).toBe(0);
+    expect(brief.stdout).toContain("The review did not finish");
+    expect(brief.stdout).not.toContain("Resolved (reviewer)");
+  });
+
+  test("off: a review the person asks for after the change stays theirs, with their words on its row", () => {
+    const proj = project("off");
+    reviewWithPoint(proj);
+    editReviewedArtifact(proj);
+    const asked = personAsks(proj, "review it again");
+    const requested = run(LOG_TOOL, [...pass(2), "--person-asked", "--message", asked], proj);
+    expect(requested.status, requested.stderr).toBe(0);
+    const row = readAuditShardEvents(proj).filter((entry) => entry.event === "REVIEW_REQUESTED").at(-1)!;
+    expect(auditBlockField(row.block, "Person Asked")).toBe("true");
+    expect(auditBlockField(row.block, "Recovery")).toBeNull();
+  });
 });

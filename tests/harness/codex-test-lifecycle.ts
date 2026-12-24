@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { CODEX_FILE, coordinatorReportPath } from "../lib/e2e-deferred-cleanup.ts";
+import { CODEX_FILE, coordinatorReportPath, isE2eTemporaryRootName } from "../lib/e2e-deferred-cleanup.ts";
 import { FILE_CLEANUP_RESERVE_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import { keepLegAudit } from "./leg-evidence.ts";
 import { PersonTurnLedger, unbackedFailure } from "./person-turns.ts";
@@ -137,7 +137,7 @@ async function deferredWindowsCleanup(root: string): Promise<{ defer(): void; cl
   if (!artifacts || !temp || !env.TMP || !env.TMPDIR || !env.AIDLC_TEST_NAME || !env.AIDLC_TEST_LOG_DIR) return;
   if (!/^[1-9]\d*$/.test(env.AIDLC_TEST_WORKER_ID ?? "") || env.AIDLC_TEST_WORKER_PROCESS_GROUP !== "0") return;
   if (!samePath(temp, env.TMP) || !samePath(temp, env.TMPDIR) ||
-    !samePath(dirname(root), temp) || !/^aidlc-e2e-fixtures-[A-Za-z0-9]+$/.test(basename(temp)) ||
+    !samePath(dirname(root), temp) || !isE2eTemporaryRootName(basename(temp)) ||
     !/^(?:codex-exec|codex-mem-include|aidlc-journey)-[A-Za-z0-9]+$/.test(basename(root)) ||
     !(samePath(artifacts, env.AIDLC_TEST_LOG_DIR) || within(env.AIDLC_TEST_LOG_DIR, artifacts))) return;
   const verifyDirectories = [temp, root, artifacts].map(pinDirectory);

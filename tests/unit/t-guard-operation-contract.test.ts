@@ -351,6 +351,50 @@ describe("the answers an open recovery ask admits", () => {
     expect(isGuardRecoveryEngineInvocation(["engine", "config", "set", "review", "advisory"])).toBe(false);
   });
 
+  // A reopen that starts the step over carries the redo (`--via redo`), and
+  // only that spelling. It is another operation than the plain reopen wherever
+  // a reopen is compared, so neither one's command passes for the other.
+  test("a reopen that starts the step over carries the redo, and only its own command passes", () => {
+    const plain: GuardRecoveryOperation = { kind: "reopen-unit", stage: "code-generation", unit: "beta" };
+    const redo = { ...plain, via: "redo" } as GuardRecoveryOperation;
+    expect(isGuardRecoveryOperation(redo)).toBe(true);
+    for (const via of ["change", "", "redo ", undefined]) {
+      expect(isGuardRecoveryOperation({ ...plain, via }), String(via)).toBe(false);
+    }
+    expect(isGuardRecoveryOperation({ ...redo, stages: "code-generation" })).toBe(false);
+    expect(renderGuardOperation(redo, { mode: "native", shell: "posix" }))
+      .toBe("aidlc engine jump reopen --target code-generation --units beta --via redo");
+    expect(renderGuardOperation(redo, { mode: "source", harnessDir: ".claude", shell: "posix" }))
+      .toBe("bun .claude/tools/aidlc-jump.ts reopen --target code-generation --units beta --via redo");
+    expect(sameGuardOperation(redo, { ...redo })).toBe(true);
+    expect(sameGuardOperation(redo, plain)).toBe(false);
+    expect(sameGuardOperation(plain, redo)).toBe(false);
+    const redoArgs = ["engine", "jump", "reopen", "--target", "code-generation", "--units", "beta", "--via", "redo"];
+    const plainArgs = redoArgs.slice(0, -2);
+    expect(guardOperationMatchesEngineArgs(redo, redoArgs)).toBe(true);
+    expect(guardOperationMatchesEngineArgs(redo, plainArgs)).toBe(false);
+    expect(guardOperationMatchesEngineArgs(plain, redoArgs)).toBe(false);
+    const picked = (operation: GuardRecoveryOperation) => askMarker([{
+      op: "reopen-unit-step", action: "Start it again.", interaction: "command", operation,
+    }], "beta");
+    expect(guardRecoveryAnswerAdmits(picked(redo), redoArgs)).toBe(true);
+    expect(guardRecoveryAnswerAdmits(picked(redo), plainArgs)).toBe(false);
+    expect(guardRecoveryAnswerAdmits(picked(plain), redoArgs)).toBe(false);
+    const asked = (operation: GuardRecoveryOperation, command: string) => validateDirective({
+      kind: "ask", ask_type: "guard-recovery", response_route: "execute-remedy", question: "Which way on?",
+      stage: "code-generation", unit: "beta", reason_codes: ["SUMMARY_QUESTIONS_MISSING"],
+      remedies: [{
+        op: "reopen-unit-step", label: "Do this step again for the Unit", description: "I'll start it again.",
+        action: "Start it again.", operation, interaction: "command", command, requiresHuman: true, executableNow: true,
+      }],
+    }).valid;
+    const nativeRedo = renderGuardOperation(redo, { mode: "native", shell: "posix" });
+    const nativePlain = renderGuardOperation(plain, { mode: "native", shell: "posix" });
+    expect(asked(redo, nativeRedo)).toBe(true);
+    expect(asked(redo, nativePlain)).toBe(false);
+    expect(asked(plain, nativeRedo)).toBe(false);
+  });
+
   test("only the answer the person picked, for the ask's own stage, Unit, and project", () => {
     const remedies: NonNullable<ActiveDirectiveMarker["remedies"]> = [
       { op: "request-changes", action: "Ask what should change.", interaction: "human-input" },
@@ -513,6 +557,30 @@ describe("recovery selection records the next interaction", () => {
     expect(reselected.guard_recovery_response?.status).toBe("ready");
     expect(reselected.guard_recovery_response?.selected_op).toBe("restart-stage");
     expect(reselected.remedies).toEqual(selected.remedies);
+  });
+
+  // The redo travels with the reopen through the stored step: a marker written
+  // with it reads back with it, and the person's pick is recorded on it.
+  test("a reopen that starts the step over is kept whole in the stored step", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, "state-mid-inception.md");
+    const state = readFileSync(seededStateFile(project), "utf8");
+    const operation = {
+      kind: "reopen-unit", stage: "requirements-analysis", unit: "alpha", via: "redo",
+    } as GuardRecoveryOperation;
+    writeActiveDirectiveMarker(project, {
+      kind: "ask",
+      stage: "requirements-analysis",
+      ask_type: "guard-recovery",
+      state_sha256: stateDigest(state),
+      remedies: [{ op: "reopen-unit-step", action: "Start it again.", interaction: "command", operation }],
+    });
+    expect(consumeSharedDirectiveAsk(project, "1")).toBe(true);
+    recordGuardRecoveryChoice(project, "reopen-unit-step", false);
+    const selected = readActiveDirectiveMarker(project, state)!;
+    expect(selected.remedies?.[0].operation).toEqual(operation);
+    expect(selected.guard_recovery_response).toMatchObject({ status: "ready", selected_op: "reopen-unit-step" });
   });
 
   // With Request Changes the only choice, a reply about something else is no

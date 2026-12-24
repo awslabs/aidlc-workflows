@@ -357,7 +357,7 @@ describe("the guard judges only the build: records and engine commands pass, the
         { tool: "Task", agent: DEVELOPER, prompt: developerBrief(state.proj) },
         ...unseen,
         { tool: "Bash", command: "echo built > src/slugify.ts" },
-        { tool: "Write", path: join(state.proj, "aidlc", ".aidlc-sessions", "plan-approval", "receipt-x.json") },
+        { tool: "Write", path: join(state.proj, "aidlc", ".aidlc-engine", "sessions", "plan-approval", "receipt-x.json") },
         { tool: "Write", path: join(recordDir, ".aidlc-engine", "x.json") },
         { tool: "Write", path: join(recordDir, "audit", "x.md") },
         { tool: "Write", path: join(recordDir, "aidlc-state.md") },
@@ -978,7 +978,7 @@ describe("a jump the person asked for on a step gone out of date names the step 
       copilotStep(proj, "report --result resumed --choice jump --target requirements-analysis");
       const refused = copilotRuns(proj, JUMP).refused;
       expect(refused, "the jump ran with the step out of date").not.toBeNull();
-      const follow = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage requirements-analysis");
+      const follow = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage requirements-analysis", "copilot");
       expect(engineCommands(refused as string)).toEqual([follow]);
       expect(copilotRuns(proj, follow).refused).toBeNull();
       const ran = copilotRuns(proj, JUMP);
@@ -994,7 +994,7 @@ describe("a jump the person asked for on a step gone out of date names the step 
     copilotStep(proj, "next");
     const refused = copilotRuns(proj, JUMP).refused;
     expect(refused).not.toBeNull();
-    expect(engineCommands(refused as string)).toEqual([withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next")]);
+    expect(engineCommands(refused as string)).toEqual([withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next", "copilot")]);
   });
 
   test("Claude Code, the build step set aside by a compaction under strict: the refusal names next, and one follow admits the jump", async () => {

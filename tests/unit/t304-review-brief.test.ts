@@ -29,6 +29,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
@@ -46,11 +47,12 @@ import {
   serializeReviewRecord,
   setGuardPolicyLine,
   sourcePathKey,
+  turnEndIsOpen,
   writeUnitSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   approvalDispositionField,
-  gateApproveAcceptsLine,
+  gateOpenPointsLine,
   hydrateReviewArtifactContexts,
   parseReviewArtifact,
   readReviewArtifactContexts,
@@ -66,6 +68,7 @@ import {
   AIDLC_SRC,
   cleanupTestProject,
   createTestProject,
+  runOrchestrateNext,
   seedAidlcMemory,
   seedBoltDag,
   seededAuditDir,
@@ -536,6 +539,63 @@ function requestChanges(
   return run(ORCHESTRATE, args, project.proj);
 }
 
+// The step report hands back for the person's Approve at the requirements gate.
+function approvalStep(proj: string, flags: string[]): { kind?: string; message?: string } {
+  const result = run(
+    ORCHESTRATE,
+    ["report", "--stage", "requirements-analysis", "--result", "approved", "--user-input", "Approve", ...flags],
+    proj,
+  );
+  const line = result.stdout.split("\n").find((entry) => entry.trim().startsWith("{"));
+  expect(line, result.out).toBeDefined();
+  return JSON.parse(line as string) as { kind?: string; message?: string };
+}
+
+const CHAT = "01995000-7a11-7000-8000-0000000fee15";
+
+// The agent's step after the tool's words when an approval cannot take a point the person named.
+const NOTHING_APPROVED = "Nothing was approved: run this report again with that flag corrected, or without it, to record their approval.";
+
+// What the person types at the gate, through the human-turn hook every harness uses.
+function saysAtTheGate(proj: string, prompt: string): void {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    CLAUDE_PROJECT_DIR: proj,
+    AIDLC_PROJECT_DIR: proj,
+    AIDLC_UNATTENDED: "0",
+    AIDLC_SESSION_OVERRIDE: CHAT,
+  };
+  delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+  const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+    cwd: proj,
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: CHAT, prompt }),
+    env,
+    encoding: "utf-8",
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+}
+
+// The engine run in that chat, with the presence check on.
+function chatEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...TEST_ENV, AIDLC_UNATTENDED: "0", AIDLC_SESSION_OVERRIDE: CHAT };
+  delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+  delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+  return env;
+}
+
+// The agent's report of their Approve in that chat.
+function approvalInChat(proj: string, flags: string[]): { kind?: string; message?: string } {
+  const env = chatEnv();
+  const result = spawnSync(process.execPath, [
+    ORCHESTRATE, "report", "--stage", "requirements-analysis", "--result", "approved", "--user-input", "Approve",
+    ...flags, "--project-dir", proj,
+  ], { env, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+  const line = (result.stdout ?? "").split("\n").find((entry) => entry.trim().startsWith("{"));
+  expect(line, `${result.stdout}${result.stderr}`).toBeDefined();
+  return JSON.parse(line as string) as { kind?: string; message?: string };
+}
+
 function recordRetriedReview(
   project: ReturnType<typeof requirementProject>,
   body: string,
@@ -723,13 +783,9 @@ describe("t304 executable review brief scenarios", () => {
       );
       expect(rendered).not.toContain(`**Review outcome:** ${verdict}`);
       if (verdict === "NOT-READY") expect(rendered).toContain("R-01");
-      // Approve accepts open findings only when there are some, and the line
-      // after the findings says which.
-      expect(rendered).toContain(
-        verdict === "READY"
-          ? "- **Approve** - continue; no findings are open."
-          : "- **Approve** - continue.\n",
-      );
+      // A plain Approve leaves open findings only when there are some, and the
+      // gate's line says which; the gate's own question lists the choices.
+      expect(rendered).not.toContain("**Decision options:**");
     }
   });
 
@@ -743,8 +799,8 @@ describe("t304 executable review brief scenarios", () => {
     expect(one).not.toContain("Concerns remain");
     expect(one).toContain("> R-01 Suggested change: Add a delivery date");
     expect(one).not.toContain("Required action:");
-    expect(gateApproveAcceptsLine(proj, stage)).toStartWith("Approve accepts the open review finding R-01 (Deadline is missing) as risk;");
-    expect(one).toContain("- **Approve** - continue.\n");
+    expect(gateOpenPointsLine(proj, stage)).toStartWith("The review left one point open: R-01 (Deadline is missing). If you just approve,");
+    expect(one).not.toContain("**Decision options:**");
     const two = renderReviewBrief(
       requirementProject([ROW_NEW, ROW_NEW_SECOND.replace("| Major |", "| Minor |")]).proj,
       stage,
@@ -1111,7 +1167,7 @@ describe("t304 executable review brief scenarios", () => {
     expect(context.stdout).not.toContain("as written");
 
     expect(JSON.parse(approvalDispositionField(proj, stage, undefined, "person")!).dispositions).toEqual([
-      expect.objectContaining({ artifact: relativeArtifact, id: "R-00", status: "Accepted risk" }),
+      expect.objectContaining({ artifact: relativeArtifact, id: "R-00", status: "Left open" }),
     ]);
     expect(
       JSON.parse(
@@ -1292,7 +1348,8 @@ describe("t304 executable review brief scenarios", () => {
 
   // A Unit's own approval, its Construction checkpoint, covers only that Unit,
   // so its brief shows only that Unit's review: a live run showed Unit 1's
-  // review table at Unit 2's approval. The stage's own brief shows every Unit.
+  // review table at Unit 2's approval. The stage's own brief shows every Unit
+  // whose review lists findings.
   test("a Unit's own approval brief shows only that Unit's review", () => {
     const units = ["u1-note-store", "u2-note-tags"];
     const { proj, artifacts } = perUnitReviewProject("code-generation", units);
@@ -1359,7 +1416,7 @@ describe("t304 executable review brief scenarios", () => {
         "unit-b",
       ).values(),
     ]).toMatchObject([
-      { artifact: artifacts.get("unit-b"), status: "Accepted risk" },
+      { artifact: artifacts.get("unit-b"), status: "Left open" },
     ]);
     expect(
       readReviewFindingDispositions(
@@ -1370,7 +1427,7 @@ describe("t304 executable review brief scenarios", () => {
     ).toBe(0);
   });
 
-  test("Approve records Accepted risk atomically and future context hydrates it", () => {
+  test("a plain Approve records Left open atomically, and future context keeps the point open", () => {
     const { proj, artifact } = requirementProject([ROW_NEW]);
     recordReviewAndOpenGate(proj, artifact);
     const approved = run(
@@ -1392,7 +1449,7 @@ describe("t304 executable review brief scenarios", () => {
       ...readReviewFindingDispositions(proj, "requirements-analysis").values(),
     ];
     expect(dispositions).toHaveLength(1);
-    expect(dispositions[0].status).toBe("Accepted risk");
+    expect(dispositions[0].status).toBe("Left open");
     expect(readAllAuditShards(proj)).toContain(
       `**${REVIEW_FINDING_DISPOSITIONS_FIELD}**:`,
     );
@@ -1402,7 +1459,7 @@ describe("t304 executable review brief scenarios", () => {
       readReviewArtifactContexts(proj, stage),
       readReviewFindingDispositions(proj, stage.slug),
     );
-    expect(hydrated[0].findings[0].status).toBe("Accepted risk");
+    expect(hydrated[0].findings[0].status).toBe("New");
   });
 
   // #2208: the person was told the Critical was fixed and nothing reviewed the
@@ -1452,7 +1509,7 @@ describe("t304 executable review brief scenarios", () => {
     },
   );
 
-  test("a finished review after the change saw it: Approve records Accepted risk", () => {
+  test("a finished review after the change saw it: a plain Approve leaves its points open", () => {
     const { proj } = fixedAfterReviewProject("off");
     const asked = personAsks(proj, "review it again");
     const again = [
@@ -1491,8 +1548,8 @@ describe("t304 executable review brief scenarios", () => {
 
     approveGate(proj);
     expect(recordedDispositions(proj, "requirements-analysis")).toEqual([
-      { id: "R-01", status: "Accepted risk", decided_at_severity: "Critical" },
-      { id: "R-02", status: "Accepted risk", decided_at_severity: "Minor" },
+      { id: "R-01", status: "Left open", decided_at_severity: "Critical" },
+      { id: "R-02", status: "Left open", decided_at_severity: "Minor" },
     ]);
   });
 
@@ -1523,13 +1580,13 @@ describe("t304 executable review brief scenarios", () => {
         .dispositions.map(({ artifact, id, status }) => ({ artifact, id, status }));
     expect(statuses(approvalDispositionField(proj, stage, undefined, "person"))).toEqual([
       { artifact: unitA, id: "R-01", status: "Changed after review" },
-      { artifact: unitB, id: "R-02", status: "Accepted risk" },
+      { artifact: unitB, id: "R-02", status: "Left open" },
     ]);
     expect(statuses(approvalDispositionField(proj, stage, "unit-a", "person"))).toEqual([
       { artifact: unitA, id: "R-01", status: "Changed after review" },
     ]);
     expect(statuses(approvalDispositionField(proj, stage, "unit-b", "person"))).toEqual([
-      { artifact: unitB, id: "R-02", status: "Accepted risk" },
+      { artifact: unitB, id: "R-02", status: "Left open" },
     ]);
     // The stage's gate shows each finding as its approval records it.
     const brief = renderReviewBrief(proj, stage, "first");
@@ -1611,7 +1668,8 @@ describe("t304 executable review brief scenarios", () => {
     ]);
 
     // Approved autonomously is no decision: R-01 stays open, so the person's
-    // own approval of the stage, which shows it, records it as theirs.
+    // own approval of the stage, which shows it, records it again as theirs to
+    // leave open or decide.
     const contexts = readReviewArtifactContexts(proj, stage, "unit-a");
     expect(contexts[0].findings.map((finding) => finding.status)).toEqual(["New"]);
     const hydrated = hydrateReviewArtifactContexts(
@@ -1622,8 +1680,8 @@ describe("t304 executable review brief scenarios", () => {
       ["New", undefined],
     ]);
     expect(statusesOf(approvalDispositionField(proj, stage, undefined, "person"))).toEqual([
-      { artifact: unitA, id: "R-01", status: "Accepted risk" },
-      { artifact: unitB, id: "R-02", status: "Accepted risk" },
+      { artifact: unitA, id: "R-01", status: "Left open" },
+      { artifact: unitB, id: "R-02", status: "Left open" },
     ]);
   });
 
@@ -1637,7 +1695,7 @@ describe("t304 executable review brief scenarios", () => {
     unitApproval(proj, { Unit: "unit-a", "User Input": "Approve" });
     unitApproval(proj, { Unit: "unit-b", Autonomous: "true" });
     expect(statusesOf(approvalDispositionField(proj, stage, undefined, "nobody"))).toEqual([
-      { artifact: artifacts.get("unit-a")!, id: "R-01", status: "Accepted risk" },
+      { artifact: artifacts.get("unit-a")!, id: "R-01", status: "Left open" },
       { artifact: artifacts.get("unit-b")!, id: "R-02", status: "Approved autonomously" },
       { artifact: artifacts.get("unit-c")!, id: "R-03", status: "Approved autonomously" },
     ]);
@@ -1660,20 +1718,21 @@ describe("t304 executable review brief scenarios", () => {
     });
     batch({ "Batch number": "2", Units: "unit-a, unit-b", "User Input": "Approve" });
     expect(statusesOf(approvalDispositionField(proj, stage, ["unit-a", "unit-b"], "person"))).toEqual([
-      { artifact: artifacts.get("unit-a")!, id: "R-01", status: "Accepted risk" },
-      { artifact: artifacts.get("unit-b")!, id: "R-02", status: "Accepted risk" },
+      { artifact: artifacts.get("unit-a")!, id: "R-01", status: "Left open" },
+      { artifact: artifacts.get("unit-b")!, id: "R-02", status: "Left open" },
     ]);
     expect(statusesOf(approvalDispositionField(proj, stage, undefined, "nobody"))).toEqual([
-      { artifact: artifacts.get("unit-a")!, id: "R-01", status: "Accepted risk" },
-      { artifact: artifacts.get("unit-b")!, id: "R-02", status: "Accepted risk" },
+      { artifact: artifacts.get("unit-a")!, id: "R-01", status: "Left open" },
+      { artifact: artifacts.get("unit-b")!, id: "R-02", status: "Left open" },
     ]);
     expect(readReviewArtifactContexts(proj, stage, "unit-c")[0].findings.map((finding) => finding.status))
       .toEqual(["New"]);
   });
 
   // "Approve, but make sure R-03 gets handled": the record says they asked for
-  // a fix, never that they accepted the risk, and the next review re-checks it.
-  test("Approve with --fix-finding records Fix requested for that finding, Accepted risk for the rest, and the next review re-checks it", () => {
+  // a fix, never that they accepted a risk; the points they did not mention are
+  // left open, and the next review re-checks all three.
+  test("Approve with --fix-finding records Fix requested for that finding and Left open for the rest, and the next review re-checks all three", () => {
     const project = engineOwnedFindingProject(["Minor", "Minor", "Minor"]);
     const approved = run(
       ORCHESTRATE,
@@ -1685,34 +1744,28 @@ describe("t304 executable review brief scenarios", () => {
     );
     expect(approved.status, approved.out).toBe(0);
     expect(recordedDispositions(project.proj, "requirements-analysis")).toEqual([
-      { id: "R-01", status: "Accepted risk", decided_at_severity: "Minor" },
-      { id: "R-02", status: "Accepted risk", decided_at_severity: "Minor" },
+      { id: "R-01", status: "Left open", decided_at_severity: "Minor" },
+      { id: "R-02", status: "Left open", decided_at_severity: "Minor" },
       { id: "R-03", status: "Fix requested", decided_at_severity: "Minor" },
     ]);
 
     const stage = findStageBySlug("requirements-analysis")!;
     const contexts = readReviewArtifactContexts(project.proj, stage);
     expect(contexts[0].findings.map((finding) => [finding.id, finding.status])).toEqual([
-      ["R-01", "Accepted risk"],
-      ["R-02", "Accepted risk"],
+      ["R-01", "New"],
+      ["R-02", "New"],
       ["R-03", "New"],
     ]);
     const hydrated = hydrateReviewArtifactContexts(
       contexts,
       readReviewFindingDispositions(project.proj, stage.slug),
     );
-    expect(hydrated[0].findings.map((finding) => finding.status)).toEqual([
-      "Accepted risk",
-      "Accepted risk",
-      "New",
-    ]);
+    expect(hydrated[0].findings.map((finding) => finding.status)).toEqual(["New", "New", "New"]);
     const reviewer = renderFindingsContext(contexts, "reviewer");
     const settled = reviewer.indexOf("**Decided findings (settled, read-only)**");
     const recheck = reviewer.slice(reviewer.indexOf("**Open findings to re-check**"), settled);
-    expect(recheck).toContain("| R-03 | Minor |");
-    expect(recheck).not.toContain("| R-01 |");
-    expect(reviewer.slice(settled)).toContain("| R-01 | Minor |");
-    expect(reviewer.slice(settled)).not.toContain("| R-03 |");
+    for (const id of ["R-01", "R-02", "R-03"]) expect(recheck).toContain(`| ${id} | Minor |`);
+    expect(reviewer.slice(settled)).toContain("_No settled decisions are carried into this review._");
   });
 
   test("--fix-finding naming no open finding of the gate is refused before anything is recorded, naming the open ones", () => {
@@ -1737,7 +1790,7 @@ describe("t304 executable review brief scenarios", () => {
         findStageBySlug("requirements-analysis")!,
         undefined,
         "nobody",
-        ["R-01"],
+        { fix: ["R-01"] },
       )
     ).toThrow("--fix-finding");
   });
@@ -1758,6 +1811,327 @@ describe("t304 executable review brief scenarios", () => {
       { id: "R-01", status: "Fix requested", decided_at_severity: "Critical" },
       { id: "R-02", status: "Changed after review", decided_at_severity: "Minor" },
     ]);
+  });
+
+  // One reply can decide each point its own way: "approve, fix R-02, I'm fine
+  // with R-01, R-03 doesn't apply, and R-04 isn't really fixed". The agent hands
+  // one flag per point to the one approval, which records each as they said it;
+  // there is no change request and the gate does not come back.
+  test("one approval takes all four flags: fix, accept, not applying and not really fixed, each recorded as the person said it", () => {
+    const project = engineOwnedFindingProject(["Minor", "Minor", "Minor", "Major"]);
+    expect(requestChanges(project).status).toBe(0);
+    recordReviewViaRecord(
+      project.proj,
+      reviewReportMarkdown(
+        "READY",
+        [
+          "| R-01 | Still applies | Minor | Still loose |",
+          "| R-02 | Still applies | Minor | Still loose |",
+          "| R-03 | Still applies | Minor | Still loose |",
+          "| R-04 | Fixed | | Done |",
+        ],
+        [],
+      ),
+      { gate: "revise" },
+    );
+    const approved = run(
+      ORCHESTRATE,
+      [
+        "report", "--stage", "requirements-analysis", "--result", "approved", "--user-input", "Approve",
+        "--fix-finding", "R-02", "--accept-finding", "R-01",
+        "--reject-finding", "R-03=we dropped the mobile client", "--reopen-finding", "R-04=it is not fixed",
+      ],
+      project.proj,
+    );
+    expect(approved.status, approved.out).toBe(0);
+    expect(readAuditShardEvents(project.proj).filter((row) => row.event === "GATE_APPROVED")).toHaveLength(1);
+    expect(recordedDispositions(project.proj, "requirements-analysis")).toEqual([
+      { id: "R-01", status: "Accepted risk", decided_at_severity: "Minor" },
+      { id: "R-02", status: "Fix requested", decided_at_severity: "Minor" },
+      { id: "R-03", status: "Rejected: we dropped the mobile client", decided_at_severity: "Minor" },
+      { id: "R-04", status: "Reopened: it is not fixed", decided_at_severity: "Major" },
+    ]);
+    const contexts = readReviewArtifactContexts(project.proj, findStageBySlug("requirements-analysis")!);
+    expect(contexts[0].findings.map((finding) => [finding.id, finding.status])).toEqual([
+      ["R-01", "Accepted risk"],
+      ["R-02", "Unresolved"],
+      ["R-03", "Rejected: we dropped the mobile client"],
+      ["R-04", "Unresolved"],
+    ]);
+  });
+
+  test("a reopen alone, with nothing else open, is recorded on the approval and the point is open again", () => {
+    const project = engineOwnedFindingProject(["Minor"]);
+    expect(requestChanges(project).status).toBe(0);
+    recordReviewViaRecord(
+      project.proj,
+      reviewReportMarkdown("READY", ["| R-01 | Fixed | | Done |"], []),
+      { gate: "revise" },
+    );
+    const approved = run(
+      ORCHESTRATE,
+      [
+        "report", "--stage", "requirements-analysis", "--result", "approved", "--user-input", "Approve",
+        "--reopen-finding", "R-01=the date is still missing",
+      ],
+      project.proj,
+    );
+    expect(approved.status, approved.out).toBe(0);
+    expect(recordedDispositions(project.proj, "requirements-analysis")).toEqual([
+      { id: "R-01", status: "Reopened: the date is still missing", decided_at_severity: "Minor" },
+    ]);
+    const finding = readReviewArtifactContexts(project.proj, findStageBySlug("requirements-analysis")!)[0].findings[0];
+    expect([finding.status, finding.reopenedReason]).toEqual(["Unresolved", "the date is still missing"]);
+  });
+
+  test("the same point in two flags, or a point no open finding is, is refused to the agent before anything is recorded", () => {
+    const twice = engineOwnedFindingProject(["Minor", "Major"]);
+    const both = run(
+      STATE,
+      ["approve", "requirements-analysis", "--user-input", "Approve", "--fix-finding", "R-01", "--accept-finding", "R-01"],
+      twice.proj,
+    );
+    expect(both.status, both.out).not.toBe(0);
+    expect(both.out).toContain(
+      `Finding ${twice.relativeArtifact}#R-01 cannot appear more than once across ` +
+        "--fix-finding, --accept-finding, --reject-finding and --reopen-finding. Keep only the intended decision.",
+    );
+    // A flag an approval cannot take is marked as the agent's to correct.
+    expect(JSON.parse(both.stderr.trim().split("\n").at(-1) ?? "{}").agent_guidance).toBe("person-decided");
+    expect(readAuditShardEvents(twice.proj).some((row) => row.event === "GATE_APPROVED")).toBe(false);
+    expect(readFileSync(seededStateFile(twice.proj), "utf-8")).toMatch(/^- \[\?\] requirements-analysis /m);
+
+    const wrong = engineOwnedFindingProject(["Minor", "Major"]);
+    const rel = wrong.relativeArtifact;
+    const named = run(
+      STATE,
+      ["approve", "requirements-analysis", "--user-input", "Approve", "--accept-finding", "R-09"],
+      wrong.proj,
+    );
+    expect(named.status, named.out).not.toBe(0);
+    expect(named.out).toContain(
+      "Cannot accept R-09: it is not a current review finding for this gate. " +
+        `Current open findings: ${rel}#R-01, ${rel}#R-02.`,
+    );
+    expect(readAuditShardEvents(wrong.proj).some((row) => row.event === "GATE_APPROVED")).toBe(false);
+  });
+
+  test("a point the approval cannot take goes back to the agent, and its corrected report records the approval once, in the person's words", () => {
+    const project = engineOwnedFindingProject(["Minor", "Major"]);
+    const rel = project.relativeArtifact;
+    Bun.sleepSync(1100);
+    saysAtTheGate(project.proj, "approve, and fix concern 2");
+    const before = readAuditShardEvents(project.proj).length;
+    expect(approvalInChat(project.proj, ["--fix-finding", "R-2"])).toEqual({
+      kind: "print",
+      message: `Cannot ask a fix for R-2: it is not a current review finding for this gate. Current open findings: ${rel}#R-01, ${rel}#R-02. ${NOTHING_APPROVED}`,
+    });
+    expect(readAuditShardEvents(project.proj).slice(before).map((row) => row.event)).toEqual(["ERROR_LOGGED"]);
+    expect(readFileSync(seededStateFile(project.proj), "utf-8")).toMatch(/^- \[\?\] requirements-analysis /m);
+    // The turn is the agent's still: it reports again now.
+    expect(turnEndIsOpen(project.proj)).toBe(false);
+    expect(approvalInChat(project.proj, ["--fix-finding", "R-02"]).kind).toBe("done");
+    const approvals = readAuditShardEvents(project.proj).filter((row) => row.event === "GATE_APPROVED");
+    expect(approvals).toHaveLength(1);
+    expect(auditBlockField(approvals[0].block, "Person Reply")).toBe("approve, and fix concern 2");
+    expect(recordedDispositions(project.proj, "requirements-analysis")).toEqual([
+      { id: "R-01", status: "Left open", decided_at_severity: "Minor" },
+      { id: "R-02", status: "Fix requested", decided_at_severity: "Major" },
+    ]);
+
+    // The same when the agent names the message it read their approval from.
+    const named = engineOwnedFindingProject(["Minor", "Major"]);
+    Bun.sleepSync(1100);
+    saysAtTheGate(named.proj, "approve, and fix concern 2");
+    const id = auditBlockField(
+      readAuditShardEvents(named.proj).filter((row) => row.event === "HUMAN_TURN").at(-1)?.block ?? "",
+      "Message Id",
+    ) as string;
+    expect(approvalInChat(named.proj, ["--message", id, "--fix-finding", "R-2"]).kind).toBe("print");
+    expect(approvalInChat(named.proj, ["--message", id, "--fix-finding", "R-02"]).kind).toBe("done");
+    const namedApprovals = readAuditShardEvents(named.proj).filter((row) => row.event === "GATE_APPROVED");
+    expect(namedApprovals).toHaveLength(1);
+    expect(auditBlockField(namedApprovals[0].block, "Message Id")).toBe(id);
+    expect(auditBlockField(namedApprovals[0].block, "Person Reply")).toBe("approve, and fix concern 2");
+  });
+
+  // No person decided, so a flag on Construction's own stage approval is an
+  // error: the "on its own" refusal is no decision of theirs to record.
+  test("a finding flag on a stage Construction approves on its own is still refused as an error, not handed to the agent", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    seedStateFile(proj, "state-construction-with-worktree.md");
+    const statePath = seededStateFile(proj);
+    writeFileSync(
+      statePath,
+      readFileSync(statePath, "utf-8")
+        .replace("- [-] code-generation \u2014 EXECUTE", "- [-] build-and-test \u2014 EXECUTE")
+        .replace("- **Current Stage**: code-generation", "- **Current Stage**: build-and-test")
+        .replace("- **Next Stage**: build-and-test", "- **Next Stage**: ci-pipeline")
+        .replace("- **Construction Autonomy Mode**: gated", "- **Construction Autonomy Mode**: autonomous"),
+      "utf-8",
+    );
+    expect(run(STATE, ["gate-start", "build-and-test"], proj).status).toBe(0);
+    const refused = run(STATE, ["approve", "build-and-test", "--fix-finding", "R-01"], proj);
+    expect(refused.status, refused.out).not.toBe(0);
+    const envelope = JSON.parse(refused.stderr.trim().split("\n").at(-1) ?? "{}") as { error?: string; agent_guidance?: string };
+    expect(envelope.error).toContain("Cannot record --fix-finding: Construction is approving this gate on its own");
+    expect(envelope.agent_guidance).toBeUndefined();
+    expect(readAuditShardEvents(proj).some((row) => row.event === "GATE_APPROVED")).toBe(false);
+  });
+
+  // When the agent, handed the refusal, runs next instead of reporting again,
+  // the gate comes back to be shown, which ends the turn at a question the
+  // person already answered; their reply still approves.
+  test("after a refused approval, a next in its place shows the gate again, and the reply it read still approves", () => {
+    const project = engineOwnedFindingProject(["Minor", "Major"]);
+    Bun.sleepSync(1100);
+    saysAtTheGate(project.proj, "approve, and fix concern 2");
+    approvalInChat(project.proj, ["--fix-finding", "R-2"]);
+    const again = runOrchestrateNext(ORCHESTRATE, project.proj, [], { env: chatEnv() }).directive;
+    expect(again, JSON.stringify(again)).toMatchObject({
+      kind: "run-stage", stage: "requirements-analysis", gate: true, gate_only: true,
+    });
+    expect(turnEndIsOpen(project.proj)).toBe(true);
+    expect(readAuditShardEvents(project.proj).some((row) => row.event === "GATE_APPROVED")).toBe(false);
+    expect(approvalInChat(project.proj, ["--fix-finding", "R-02"]).kind).toBe("done");
+    const approvals = readAuditShardEvents(project.proj).filter((row) => row.event === "GATE_APPROVED");
+    expect(approvals).toHaveLength(1);
+    expect(auditBlockField(approvals[0].block, "Person Reply")).toBe("approve, and fix concern 2");
+  });
+
+  test("every point the approval cannot take as passed goes back to the agent in the tool's words, with nothing approved", () => {
+    const project = engineOwnedFindingProject(["Minor", "Major"]);
+    const rel = project.relativeArtifact;
+    const backToTheAgent = (flags: string[], words: string): void => {
+      const before = readAuditShardEvents(project.proj).length;
+      expect(approvalStep(project.proj, flags)).toEqual({ kind: "print", message: `${words} ${NOTHING_APPROVED}` });
+      expect(readAuditShardEvents(project.proj).slice(before).map((row) => row.event)).toEqual(["ERROR_LOGGED"]);
+      expect(readFileSync(seededStateFile(project.proj), "utf-8")).toMatch(/^- \[\?\] requirements-analysis /m);
+    };
+    backToTheAgent(
+      ["--fix-finding", "R-01", "--accept-finding", "R-01"],
+      `Finding ${rel}#R-01 cannot appear more than once across --fix-finding, --accept-finding, --reject-finding and ` +
+        "--reopen-finding. Keep only the intended decision.",
+    );
+    backToTheAgent(
+      ["--reject-finding", "R-02"],
+      'Invalid --reject-finding "R-02". Expected <review-artifact>#R-NN=<human reason>; the artifact may be its file ' +
+        "name, or left out when one current finding carries the id.",
+    );
+    expect(requestChanges(project).status).toBe(0);
+    recordReviewViaRecord(
+      project.proj,
+      reviewReportMarkdown("NOT-READY", ["| R-01 | Fixed | | Done |", "| R-02 | Still applies | Major | Not yet |"], []),
+      { verdict: "NOT-READY", gate: "revise" },
+    );
+    backToTheAgent(["--fix-finding", `${rel}#R-01`], `Cannot ask a fix for ${rel}#R-01: current status is Resolved.`);
+    backToTheAgent(["--accept-finding", `${rel}#R-01`], `Cannot accept ${rel}#R-01: current status is Resolved.`);
+    backToTheAgent(
+      ["--reject-finding", `${rel}#R-01=it never applied`],
+      `Cannot reject ${rel}#R-01: the reviewer marked it fixed. If it is not fixed, pass --reopen-finding '${rel}#R-01=<reason>' instead.`,
+    );
+    backToTheAgent(
+      ["--reopen-finding", `${rel}#R-02=it is not fixed`],
+      `Cannot reopen ${rel}#R-02: only a Resolved (reviewer) finding can be reopened. Choose a resolved reviewer finding.`,
+    );
+  });
+
+  test("the row of a review that did not finish goes back to the agent when named, and the approval without it records only the real point", () => {
+    const project = engineOwnedFindingProject(["Minor"]);
+    const rel = project.relativeArtifact;
+    expect(requestChanges(project).status).toBe(0);
+    const request = ["review", "--stage", "requirements-analysis", "--reviewer", "aidlc-product-lead-agent", "--iteration", "1"];
+    expect(run(LOG, request, project.proj).status).toBe(0);
+    expect(run(LOG, [...request, "--retry-pending"], project.proj).status).toBe(0);
+    const completed = run(LOG, [...request, "--verdict", "NOT-READY"], project.proj);
+    expect(completed.status, completed.out).toBe(0);
+    const revised = run(STATE, ["revise", "requirements-analysis"], project.proj);
+    expect(revised.status, revised.out).toBe(0);
+    const brief = run(REVIEW_BRIEF, ["review", "--stage", "requirements-analysis", "--why", "revision"], project.proj);
+    expect(brief.stdout).toContain("| R-02 | Major | requirements.md > review completion | Unresolved |");
+    expect(approvalStep(project.proj, ["--fix-finding", "R-02"])).toEqual({
+      kind: "print",
+      message: `Cannot ask a fix for R-02: it is not a current review finding for this gate. Current open findings: ${rel}#R-01. ${NOTHING_APPROVED}`,
+    });
+    expect(approvalStep(project.proj, []).kind).toBe("done");
+    expect(recordedDispositions(project.proj, "requirements-analysis")).toEqual([
+      { id: "R-01", status: "Left open", decided_at_severity: "Minor" },
+    ]);
+  });
+
+  test("over work changed after its review, a point the person named is recorded as they said it, not as changed", () => {
+    const { proj } = fixedAfterReviewProject("off");
+    const approved = run(
+      ORCHESTRATE,
+      [
+        "report", "--stage", "requirements-analysis", "--result", "approved", "--user-input", "Approve",
+        "--accept-finding", "requirements#R-01", "--reject-finding", "requirements#R-02=covered by FR-3",
+      ],
+      proj,
+    );
+    expect(approved.status, approved.out).toBe(0);
+    expect(recordedDispositions(proj, "requirements-analysis")).toEqual([
+      { id: "R-01", status: "Accepted risk", decided_at_severity: "Critical" },
+      { id: "R-02", status: "Rejected: covered by FR-3", decided_at_severity: "Minor" },
+    ]);
+  });
+
+  // What an older release does with a Left open row: it does not know the value
+  // and drops it, so the point reads open, which is what it is. This case writes
+  // the row as a newer release would and reads it with the engine under test, so
+  // it passes on the release before Left open existed as well as on this one.
+  test("a Left open row, read by a release that knows it or by one that does not, leaves the point open for the next review", () => {
+    const project = engineOwnedFindingProject(["Minor"]);
+    const stage = findStageBySlug("requirements-analysis")!;
+    const [finding] = readReviewArtifactContexts(project.proj, stage)[0].findings;
+    appendAuditEntry(
+      "GATE_APPROVED",
+      {
+        Stage: "requirements-analysis",
+        "User Input": "Approve",
+        [REVIEW_FINDING_DISPOSITIONS_FIELD]: JSON.stringify({
+          version: 1,
+          dispositions: [{
+            artifact: finding.artifact, id: finding.id, fingerprint: finding.fingerprint, status: "Left open",
+            decided_at_severity: "Minor",
+          }],
+        }),
+      },
+      project.proj,
+    );
+    const contexts = readReviewArtifactContexts(project.proj, stage);
+    expect(contexts[0].findings.map((one) => [one.id, one.status])).toEqual([["R-01", "New"]]);
+    const reviewer = renderFindingsContext(contexts, "reviewer");
+    const recheck = reviewer.slice(
+      reviewer.indexOf("**Open findings to re-check**"),
+      reviewer.indexOf("**Decided findings (settled, read-only)**"),
+    );
+    expect(recheck).toContain("| R-01 | Minor |");
+  });
+
+  test("an Accepted risk row written before this change stays decided and settled", () => {
+    const project = engineOwnedFindingProject(["Minor"]);
+    const stage = findStageBySlug("requirements-analysis")!;
+    const [finding] = readReviewArtifactContexts(project.proj, stage)[0].findings;
+    appendAuditEntry(
+      "GATE_APPROVED",
+      {
+        Stage: "requirements-analysis",
+        "User Input": "Approve",
+        [REVIEW_FINDING_DISPOSITIONS_FIELD]: JSON.stringify({
+          version: 1,
+          dispositions: [{
+            artifact: finding.artifact, id: finding.id, fingerprint: finding.fingerprint, status: "Accepted risk",
+            decided_at_severity: "Minor",
+          }],
+        }),
+      },
+      project.proj,
+    );
+    const contexts = readReviewArtifactContexts(project.proj, stage);
+    expect(contexts[0].findings.map((one) => [one.id, one.status])).toEqual([["R-01", "Accepted risk"]]);
+    expect(renderFindingsContext(contexts, "reviewer")).toContain("_No open findings require re-checking._");
   });
 
   test("Request Changes records only explicitly rejected findings with the exact reason", () => {
@@ -3361,7 +3735,7 @@ describe("t304 engine-owned report replay and compatibility", () => {
     expect(findings[0].reviewerNote).toBe("Release is blocked without a date");
   });
 
-  test("Approve with open findings accepts every open finding against the paired review and leaves decided ones as decided", () => {
+  test("a plain Approve leaves every open finding open against the paired review, and decided ones as decided", () => {
     const project = engineOwnedFindingProject(["Minor", "Major"]);
     const rel = project.relativeArtifact;
     expect(requestChanges(project, [`${rel}#R-01=Out of scope`]).status).toBe(0);
@@ -3406,8 +3780,8 @@ describe("t304 engine-owned report replay and compatibility", () => {
       row.decided_at_severity,
       row.reviewed_record.path,
     ])).toEqual([
-      ["R-02", "Accepted risk", "Major", review.reviewRecord],
-      ["R-03", "Accepted risk", "Minor", review.reviewRecord],
+      ["R-02", "Left open", "Major", review.reviewRecord],
+      ["R-03", "Left open", "Minor", review.reviewRecord],
     ]);
     expect(
       readReviewArtifactContexts(
@@ -3416,8 +3790,8 @@ describe("t304 engine-owned report replay and compatibility", () => {
       )[0].findings.map((finding) => [finding.id, finding.status]),
     ).toEqual([
       ["R-01", "Rejected: Out of scope"],
-      ["R-02", "Accepted risk"],
-      ["R-03", "Accepted risk"],
+      ["R-02", "Unresolved"],
+      ["R-03", "New"],
     ]);
   });
 
@@ -3511,6 +3885,8 @@ describe("t304 engine-owned report replay and compatibility", () => {
     );
     const reopenOpen = requestChanges(project, [], [`${rel}#R-02=It is not fixed`]);
     expect(reopenOpen.out).toContain("only a Resolved (reviewer) finding can be reopened");
+    // A change request keeps the other way out; only an approval drops it.
+    expect(reopenOpen.out).toContain("Choose a resolved reviewer finding or leave ordinary revision feedback.");
     const rejectFixed = requestChanges(project, [`${rel}#R-01=Wrong concern`]);
     expect(rejectFixed.out).toContain("the reviewer marked it fixed");
     expect(rejectFixed.out).toContain("pass --reopen-finding");
@@ -3558,7 +3934,7 @@ describe("t304 engine-owned report replay and compatibility", () => {
       ORCHESTRATE,
       [
         "report", "--stage", "requirements-analysis", "--result", "approved",
-        "--user-input", "Approve", "--fix-finding", "R-02",
+        "--user-input", "Approve", "--accept-finding", "R-01", "--fix-finding", "R-02",
       ],
       project.proj,
     );
@@ -4600,57 +4976,65 @@ describe("t304 protocol and harness projections use the deterministic renderer",
 });
 
 // #2099, the one line: at a gate with open review findings the gate says, in
-// one line after the findings, that Approve accepts them as risk and that they
-// can instead approve and ask for one to be fixed (#3115's --fix-finding) or
-// reject one as not applying (--reject-finding on a change request), in plain
-// words. The ids are the findings Approve records as Accepted risk, from
-// the one builder approve writes through, each with its text; the Approve
-// option no longer says it a second time. Nothing at a Unit's own approval,
-// whose command takes no finding flag. The step that shows the gate carries the
-// line (t-gate-carries-approve-accepts-line), so the brief prints none.
-describe("t304 the gate brief says once what Approve accepts", () => {
+// one line after the findings, that a plain Approve leaves them as they are,
+// not fixed and nothing decided, and that the person can type with their
+// approval which to fix, which they are fine living with, and which do not
+// apply, in plain words. The ids are the findings a plain Approve records as
+// Left open, from the one builder approve writes through, each with its text
+// (from four points on, the ids and the count by severity); the Approve option
+// no longer says it a second time. A Unit's own checkpoint shows no line: its
+// brief's Approve choice says it. The step that shows the gate carries the line
+// (t-gate-carries-approve-accepts-line), so the brief prints none.
+describe("t304 the gate brief says once what a plain Approve leaves open", () => {
   const STAGE = "requirements-analysis";
-  const lineOf = (brief: string): string[] => brief.split("\n").filter((line) => line.startsWith("Approve accepts"));
+  const lineOf = (brief: string): string[] => brief.split("\n").filter((line) => line.startsWith("The review left"));
   // The gate's line for the brief's gate, the brief itself printing none.
   const lineAt = (proj: string, stage: string, brief: string, unit?: string): string[] => {
     expect(lineOf(brief)).toEqual([]);
-    const line = gateApproveAcceptsLine(proj, findStageBySlug(stage)!, unit);
+    const line = gateOpenPointsLine(proj, findStageBySlug(stage)!, unit);
     return line === null ? [] : [line];
   };
 
-  test("three open findings: one line naming each with its text, and the Approve option says no more", () => {
+  test("three open findings: one line naming each with its text, and the brief lists no choices of its own", () => {
     const project = engineOwnedFindingProject(["Minor", "Minor", "Minor"]);
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     const line =
-      "Approve accepts the open review findings R-01 (Concern 1), R-02 (Concern 2) and R-03 (Concern 3) as risk; " +
-      'you can also approve and ask for one to be fixed, or reject one as not applying, saying why.';
+      "The review left 3 points open: R-01 (Concern 1), R-02 (Concern 2) and R-03 (Concern 3). " +
+      "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
     expect(lineAt(project.proj, STAGE, brief)).toEqual([line]);
-    expect(brief).toContain("- **Approve** - continue.\n");
+    // The line says what a plain Approve leaves open and the gate's question
+    // lists the choices, so a list of them here would be a second one.
+    expect(brief).not.toContain("**Decision options:**");
+    expect(brief).not.toContain("**Approve**");
     expect(brief).not.toContain("open findings accepted");
 
-    // The ids are what Approve records, and it records them so.
+    // The ids are what a plain Approve records, and it records them so.
     approveGate(project.proj);
     expect(recordedDispositions(project.proj, STAGE).map(({ id, status }) => `${id}=${status}`)).toEqual([
-      "R-01=Accepted risk",
-      "R-02=Accepted risk",
-      "R-03=Accepted risk",
+      "R-01=Left open",
+      "R-02=Left open",
+      "R-03=Left open",
     ]);
   });
 
-  test("one open finding reads in the singular", () => {
+  test("one open finding reads in the singular, a Major marked", () => {
     const project = engineOwnedFindingProject(["Major"]);
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(project.proj, STAGE, brief)).toEqual([
-      "Approve accepts the open review finding R-01 (Concern 1) as risk; " +
-        'you can also approve and ask for it to be fixed, or reject it as not applying, saying why.',
+      "The review left one point open: R-01 (major: Concern 1). " +
+        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
   });
 
-  test("no open finding: no line, and the option says none are open", () => {
+  test("no open finding: no line, and the brief lists no choices of its own", () => {
     const { proj } = requirementProject([]);
     const brief = renderReviewBrief(proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(proj, STAGE, brief)).toEqual([]);
-    expect(brief).toContain("- **Approve** - continue; no findings are open.");
+    // It ends with the findings: the gate's question lists every choice, and
+    // with nothing open there are no required actions to point at.
+    expect(brief).toEndWith("| - | - | - | No findings |");
+    expect(brief).not.toContain("**Decision options:**");
+    expect(brief).not.toContain("required actions");
   });
 
   test("after one is rejected, the revision brief names the ones still open", () => {
@@ -4659,8 +5043,8 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     expect(rejected.status, rejected.out).toBe(0);
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "revision");
     expect(lineAt(project.proj, STAGE, brief)).toEqual([
-      "Approve accepts the open review findings R-02 (Concern 2) and R-03 (Concern 3) as risk; " +
-        'you can also approve and ask for one to be fixed, or reject one as not applying, saying why.',
+      "The review left 2 points open: R-02 (Concern 2) and R-03 (Concern 3). " +
+        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
   });
 
@@ -4685,8 +5069,8 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     );
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(project.proj, STAGE, brief)).toEqual([
-      "Approve accepts the open review finding R-01 (FR1.1 and FR1.2 state behavioral obligations but carry no " +
-        'explicit pass/fail...) as risk; you can also approve and ask for it to be fixed, or reject it as not applying, saying why.',
+      "The review left one point open: R-01 (FR1.1 and FR1.2 state behavioral obligations but carry no " +
+        "explicit pass/fail...). If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     expect(brief).toContain("the inception guardrail requires every requirement to have one");
   });
@@ -4698,12 +5082,12 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     writeFileSync(unitB, readFileSync(unitB, "utf-8").replace("| R-02 |", "| R-01 |"), "utf-8");
     const brief = renderReviewBrief(proj, findStageBySlug("functional-design")!, "first");
     expect(lineAt(proj, "functional-design", brief)).toEqual([
-      "Approve accepts the open review findings unit-a R-01 (unit-a concern) and unit-b R-01 (unit-b concern) as risk; " +
-        'you can also approve and ask for one to be fixed, or reject one as not applying, saying why.',
+      "The review left 2 points open: unit-a R-01 (major: unit-a concern) and unit-b R-01 (major: unit-b concern). " +
+        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
   });
 
-  test("a per-Unit stage names only the Unit whose findings Approve accepts; the changed one keeps its clause", () => {
+  test("a per-Unit stage names only the Unit whose findings a plain Approve leaves open; the changed one keeps its clause", () => {
     const { proj, artifacts } = perUnitReviewProject("functional-design", ["unit-a", "unit-b"]);
     appendAuditEntry(
       "CHANGE_ACCEPTED",
@@ -4718,13 +5102,13 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     );
     const brief = renderReviewBrief(proj, findStageBySlug("functional-design")!, "first");
     expect(lineAt(proj, "functional-design", brief)).toEqual([
-      "Approve accepts the open review finding R-02 (unit-b concern) as risk; " +
-        'you can also approve and ask for it to be fixed, or reject it as not applying, saying why.',
+      "The review left one point open: R-02 (major: unit-b concern). " +
+        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     expect(brief).toContain("- **Approve** - continue with the work as changed after review.");
   });
 
-  test("a Unit's own approval says nothing new: its checkpoint takes no finding flag", () => {
+  test("a Unit's own checkpoint shows no line: its brief's Approve choice says what a plain Approve leaves open and how to decide each point", () => {
     const units = ["u1-note-store", "u2-note-tags"];
     const { proj } = perUnitReviewProject("code-generation", units);
     const statePath = seededStateFile(proj);
@@ -4738,7 +5122,16 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     );
     const own = renderReviewBrief(proj, findStageBySlug("code-generation")!, "first", "u2-note-tags");
     expect(lineAt(proj, "code-generation", own, "u2-note-tags")).toEqual([]);
-    expect(own).toContain("- **Approve** - continue with the open findings accepted.");
+    // No line of the step says what this Approve leaves open, so the brief's list does, whole.
+    expect(own).toEndWith(
+      [
+        "**Decision options:**",
+        "- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. " +
+          "When you approve you can also type which ones I should fix, which you're fine living with, and which " +
+          "don't apply (and why).",
+        "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
+      ].join("\n"),
+    );
   });
 
   test("the printed brief leaves the line to the gate's step, and the brief kept for the gate holds it", () => {
@@ -4746,11 +5139,171 @@ describe("t304 the gate brief says once what Approve accepts", () => {
     const printed = run(REVIEW_BRIEF, ["review", "--stage", STAGE, "--why", "first"], project.proj);
     expect(printed.status, printed.out).toBe(0);
     const line =
-      "Approve accepts the open review findings R-01 (Concern 1) and R-02 (Concern 2) as risk; " +
-      'you can also approve and ask for one to be fixed, or reject one as not applying, saying why.';
+      "The review left 2 points open: R-01 (Concern 1) and R-02 (Concern 2). " +
+      "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
     expect(lineOf(printed.stdout)).toEqual([]);
     const briefs = join(seededRecordDir(project.proj), ".aidlc-engine", "reviews", STAGE, "stage", "briefs");
     const { digest } = JSON.parse(readFileSync(join(briefs, "latest.json"), "utf-8")) as { digest: string };
     expect(readFileSync(join(briefs, `${digest}.md`), "utf-8")).toBe(`${printed.stdout}\n${line}\n`);
+  });
+});
+
+// The file a review is filed under (Code Generation's is its plan) is named at
+// the gate only above a review that lists findings, where it tells the tables
+// apart and gives each finding the name the finding flags take. Above a review
+// that found nothing it told the person approving the built code that the
+// review was about the plan they had already approved.
+describe("t304 the gate names a review's file only above its findings", () => {
+  const NO_FINDINGS_ROW = "| - | - | - | No findings |";
+  const artifactLines = (shown: string): string[] =>
+    shown.split(/\r?\n/).filter((line) => line.startsWith("**Review artifact:** "));
+
+  // A Code Generation review of work with no Units, recorded READY with no
+  // findings through the review log, and its gate opened.
+  function cleanCodeGenerationProject(): { proj: string; plan: string } {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    seedAidlcMemory(proj);
+    seedStateFile(proj, "state-construction.md");
+    const statePath = seededStateFile(proj);
+    writeFileSync(
+      statePath,
+      readFileSync(statePath, "utf-8")
+        .replace(/^- \[-\] functional-design/m, "- [x] functional-design")
+        .replace(/^- \[ \] (nfr-requirements|nfr-design|infrastructure-design) /gm, "- [x] $1 ")
+        .replace(/^- \[ \] code-generation/m, "- [-] code-generation")
+        .replace(/^(- \*\*Current Stage\*\*:).*$/m, "$1 code-generation"),
+      "utf-8",
+    );
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "app.js"), "console.log(\"Hello\");\n", "utf-8");
+    const dir = join(seededRecordDir(proj), "construction", "code-generation");
+    mkdirSync(dir, { recursive: true });
+    for (const file of ["code-generation-plan.md", "unit-test-instructions.md", "code-summary.md"]) {
+      writeFileSync(join(dir, file), `# ${file}\n\nBody.\n`, "utf-8");
+    }
+    writeFileSync(
+      join(dir, "traceability.json"),
+      `${JSON.stringify({ stage: "code-generation", upstream_ids: [], coverage: [] })}\n`,
+      "utf-8",
+    );
+    const request = [
+      "review",
+      "--stage",
+      "code-generation",
+      "--reviewer",
+      "aidlc-architecture-reviewer-agent",
+      "--iteration",
+      "1",
+    ];
+    const requested = run(LOG, request, proj);
+    expect(requested.status, requested.out).toBe(0);
+    const { reviewFile } = JSON.parse(requested.stdout) as { reviewFile: string };
+    mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
+    writeFileSync(
+      join(proj, reviewFile),
+      reviewReportMarkdown("READY", [], []).replace(
+        "**Reviewer:** aidlc-product-lead-agent",
+        "**Reviewer:** aidlc-architecture-reviewer-agent",
+      ),
+      "utf-8",
+    );
+    const completed = run(LOG, [...request, "--verdict", "READY"], proj);
+    expect(completed.status, completed.out).toBe(0);
+    expect(run(STATE, ["gate-start", "code-generation"], proj).status).toBe(0);
+    return { proj, plan: relative(proj, join(dir, "code-generation-plan.md")).replaceAll("\\", "/") };
+  }
+
+  function stageBrief(proj: string, stage: string): string {
+    const rendered = run(REVIEW_BRIEF, ["review", "--stage", stage, "--why", "first"], proj);
+    expect(rendered.status, rendered.out).toBe(0);
+    return rendered.stdout;
+  }
+
+  function cleanUnit(artifacts: Map<string, string>, proj: string, unit: string): void {
+    writeFileSync(join(proj, artifacts.get(unit)!), reviewMarkdown("READY", []), "utf-8");
+  }
+
+  test("the approval of built code whose review found nothing does not name the plan", () => {
+    const { proj, plan } = cleanCodeGenerationProject();
+    const shown = stageBrief(proj, "code-generation");
+    expect(shown).toContain("**Stage:** Code Generation");
+    expect(shown).toContain("**Review outcome:** No blocking concerns were found.");
+    expect(shown).toContain(NO_FINDINGS_ROW);
+    expect(artifactLines(shown)).toEqual([]);
+    expect(shown).not.toContain(plan);
+  });
+
+  test("an approval over several Units shows only the reviews that list findings, each under its file", () => {
+    const units = ["u1-note-store", "u2-note-tags"];
+    const { proj, artifacts } = perUnitReviewProject("code-generation", units);
+    cleanUnit(artifacts, proj, "u2-note-tags");
+    const shown = stageBrief(proj, "code-generation");
+    expect(artifactLines(shown)).toEqual([`**Review artifact:** \`${artifacts.get("u1-note-store")}\``]);
+    expect(shown).toContain("> R-01 Finding: u1-note-store concern");
+    expect(shown).not.toContain(artifacts.get("u2-note-tags")!);
+    expect(shown).not.toContain(NO_FINDINGS_ROW);
+  });
+
+  test("an approval over several Units whose reviews all found nothing shows one No findings table", () => {
+    const units = ["u1-note-store", "u2-note-tags"];
+    const { proj, artifacts } = perUnitReviewProject("code-generation", units);
+    for (const unit of units) cleanUnit(artifacts, proj, unit);
+    const shown = stageBrief(proj, "code-generation");
+    expect(shown).toContain("**Review outcome:** No blocking concerns were found.");
+    expect(shown.split(NO_FINDINGS_ROW)).toHaveLength(2);
+    expect(artifactLines(shown)).toEqual([]);
+  });
+
+  test("the reviewer's context still names the file above a review that found nothing", () => {
+    const { proj, plan } = cleanCodeGenerationProject();
+    const context = run(REVIEW_BRIEF, ["context", "--stage", "code-generation"], proj);
+    expect(context.status, context.out).toBe(0);
+    expect(context.stdout).toContain(`**Review artifact:** \`${plan}\``);
+  });
+
+  test("a review whose only finding the reviewer marked fixed keeps its file at the approval", () => {
+    const { proj, relativeArtifact } = requirementProject([ROW_RESOLVED]);
+    const shown = stageBrief(proj, "requirements-analysis");
+    expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
+    expect(shown).toContain("| R-01 |");
+  });
+
+  test("a review whose findings table cannot be read keeps its file at the approval", () => {
+    const { proj, artifact, relativeArtifact } = requirementProject(
+      ["| R-01 | Critical | aidlc/requirements.md > FR-1 | Cookie transport | contract-summary.md L10 | Reconcile |"],
+      "NOT-READY",
+    );
+    writeFileSync(
+      artifact,
+      readFileSync(artifact, "utf-8").replace(
+        "| ID | Severity | Location | Finding | Required action | Status |",
+        "| ID | Severity | Location | Finding | Evidence | Recommendation |",
+      ),
+      "utf-8",
+    );
+    const shown = stageBrief(proj, "requirements-analysis");
+    expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
+    expect(shown).toContain("| R-00 | Major |");
+  });
+
+  test("a review that did not finish keeps its file at the approval", () => {
+    const { proj, artifact, relativeArtifact } = requirementProject([]);
+    writeFileSync(artifact, "# Requirements\n\nReviewed requirements.\n", "utf-8");
+    const request = [
+      "review",
+      "--stage",
+      "requirements-analysis",
+      "--reviewer",
+      "aidlc-product-lead-agent",
+      "--iteration",
+      "1",
+    ];
+    expect(run(LOG, request, proj).status).toBe(0);
+    expect(run(LOG, [...request, "--retry-pending"], proj).status).toBe(0);
+    expect(run(LOG, [...request, "--verdict", "NOT-READY"], proj).status).toBe(0);
+    const shown = stageBrief(proj, "requirements-analysis");
+    expect(shown).toContain(`**Review artifact:** \`${relativeArtifact}\``);
+    expect(shown).toMatch(/^> R-01 Finding: The review did not finish/m);
   });
 });

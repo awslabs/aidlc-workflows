@@ -16,7 +16,7 @@ collaborators: off
 # feature scope
 
 The full-lifecycle scope for new feature work at practical depth. Like
-`enterprise`, it runs every stage in the graph, but the stage bodies apply
+`enterprise`, it runs every core stage in the graph, but the stage bodies apply
 Standard rather than Comprehensive depth — lighter ceremony, the same
 end-to-end coverage from ideation through operation.
 
@@ -27,8 +27,9 @@ Guard Policy defaults to off: changed inputs are recorded and announced, the run
 A new feature still needs the full arc: understand the problem
 (ideation), design it (inception), build and test it (construction), and
 operate it (operation). `feature` keeps all of those so nothing silently
-drops. The difference from `enterprise` is depth, expressed in the stage
-bodies and the org/team rule layers, not in which stages run.
+drops. It differs from `enterprise` in its defaults for depth (Standard
+here, Comprehensive there), Guard Policy (off here, strict there) and
+collaborators (off here, on there), not in which core stages run.
 
 ## Membership
 

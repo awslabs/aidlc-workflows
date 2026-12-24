@@ -31,7 +31,7 @@ import {
   seededStateFile,
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
-import { artifactFilename } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { artifactFilename, auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -491,5 +491,156 @@ describe("a stage the person asks to skip with a scope switch in the same comman
       expect(ran.status, ran.out).toBe(0);
     }
     expect(readFileSync(path, "utf-8")).toContain("- [S] requirements-analysis — EXECUTE");
+  });
+});
+
+// A person who names the stage the work is on and says why: the engine's step
+// names the message they said it in, and the skip's row keeps their words after
+// the engine's own reason, so the record says why in their words. No word of
+// theirs is in the command the agent runs. A line of flags alone has no words,
+// and a message that does not prove changes nothing.
+describe("the person's own skip of a stage where it stands keeps their words on the record", () => {
+  const SESSION = "01995000-7a11-7000-8000-00000000d4d4";
+  const PERSON = "the person asked to skip it";
+  const ORCHESTRATE = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+  // Made-up words with a double quote, an apostrophe, a dollar sign, a backtick, a percent sign and a newline,
+  // and a backslash last, where an argument handed to a child on Windows breaks when its quoting is off.
+  const WHY = "skip requirements analysis - the \"pilot\" group's notes cover 100% of it, at $0 and with `no` rework\nso we can move on\\";
+  const attended: Record<string, string | undefined> = { ...env, AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_UNATTENDED: "0" };
+
+  function runAs(proj: string, tool: string, args: string[]): { status: number; out: string } {
+    const res = spawnSync(process.execPath, [join(proj, ".claude", "tools", tool), ...args, "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj },
+      cwd: proj,
+    });
+    return { status: res.status ?? -1, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
+  }
+  // What the person types, through the human-turn hook every harness uses; the id of the message it kept.
+  function says(proj: string, prompt: string): string {
+    const res = spawnSync(process.execPath, [join(proj, ".claude", "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+    expect(id).not.toBeNull();
+    return String(id);
+  }
+  // The agent's call; the skip reports the step names, in order.
+  function skipReports(proj: string, args: string[]): string[] {
+    const res = runOrchestrateNext(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), proj, args, {
+      cwd: proj,
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj },
+    });
+    const step = res.directive as { kind?: string; message?: string } | null;
+    expect(step?.kind, res.out).toBe("print");
+    return [...String(step?.message).matchAll(/`([^`]*aidlc-orchestrate\.ts report --stage [^`]*--result skipped[^`]*)`/g)]
+      .map((match) => match[1]);
+  }
+  // A printed command run as the agent runs it, its arguments as an array.
+  function runPrinted(proj: string, command: string): { status: number; out: string } {
+    const words = command.split(" ");
+    const at = words.findIndex((word) => word.endsWith("aidlc-orchestrate.ts"));
+    const args: string[] = [];
+    let quoted: string | null = null;
+    for (const word of words.slice(at + 1)) {
+      if (quoted !== null) {
+        quoted += ` ${word}`;
+        if (word.endsWith("'")) {
+          args.push(quoted.slice(1, -1));
+          quoted = null;
+        }
+      } else if (word.startsWith("'") && !word.endsWith("'")) quoted = word;
+      else args.push(word.replace(/^'(.*)'$/, "$1"));
+    }
+    return runAs(proj, "aidlc-orchestrate.ts", args);
+  }
+  const lastReason = (proj: string, event: string): string | null => {
+    const row = readAuditShardEvents(proj).filter((entry) => entry.event === event).at(-1);
+    return row === undefined ? null : auditBlockField(row.block, "Reason");
+  };
+  const atQuestion = (scope: string, stage: string): string => {
+    const proj = startedAt(scope, stage);
+    const path = stateFile(proj);
+    writeFileSync(path, readFileSync(path, "utf-8").replace(`- [-] ${stage} \u2014 EXECUTE`, `- [?] ${stage} \u2014 EXECUTE`));
+    return proj;
+  };
+
+  for (const [where, at] of [["in progress", startedAt], ["at its question", atQuestion]] as const) {
+    test(`${where}: the step names their message, and the row keeps their words after the engine's reason`, () => {
+      const proj = at("feature", "requirements-analysis");
+      const id = says(proj, WHY);
+      const [skip] = skipReports(proj, ["--skip", "requirements-analysis"]);
+      expect(skip).toBe(`${ORCHESTRATE} report --stage requirements-analysis --result skipped --reason '${PERSON}' --message ${id}`);
+      const ran = runPrinted(proj, skip);
+      expect(ran.status, ran.out).toBe(0);
+      expect(lastReason(proj, "STAGE_SKIPPED")).toBe(`${PERSON}: ${WHY.replace("\n", "\\n")}`);
+      expect(readFileSync(stateFile(proj), "utf-8")).toContain("- [S] requirements-analysis \u2014 EXECUTE");
+    });
+  }
+
+  test("the last stage on the plan: the skip and the row that ends the work keep their words", () => {
+    const proj = startedAt("poc", "build-and-test");
+    const id = says(proj, "skip build and test, the pilot group ran it by hand");
+    const [skip] = skipReports(proj, ["--skip", "build-and-test"]);
+    expect(skip).toBe(`${ORCHESTRATE} report --stage build-and-test --result skipped --reason '${PERSON}' --message ${id}`);
+    const ran = runPrinted(proj, skip);
+    expect(ran.status, ran.out).toBe(0);
+    const theirs = `${PERSON}: skip build and test, the pilot group ran it by hand`;
+    expect(lastReason(proj, "STAGE_SKIPPED")).toBe(theirs);
+    expect(lastReason(proj, "WORKFLOW_COMPLETED")).toBe(theirs);
+  });
+
+  test("a typed --skip and nothing else: the step names no message and the row keeps the engine's reason", () => {
+    const proj = startedAt("feature", "requirements-analysis");
+    says(proj, "/aidlc --skip requirements-analysis");
+    const [skip] = skipReports(proj, ["--skip", "requirements-analysis"]);
+    expect(skip).toBe(`${ORCHESTRATE} report --stage requirements-analysis --result skipped --reason '${PERSON}'`);
+    expect(runPrinted(proj, skip).status).toBe(0);
+    expect(lastReason(proj, "STAGE_SKIPPED")).toBe(PERSON);
+  });
+
+  test("a message that does not prove changes nothing: the skip goes through with the engine's reason", () => {
+    const proj = startedAt("feature", "requirements-analysis");
+    const id = says(proj, "/aidlc --skip requirements-analysis");
+    const r = runAs(proj, "aidlc-orchestrate.ts", [
+      "report", "--stage", "requirements-analysis", "--result", "skipped", "--reason", PERSON, "--message", id,
+    ]);
+    expect(r.status, r.out).toBe(0);
+    expect(lastReason(proj, "STAGE_SKIPPED")).toBe(PERSON);
+    expect(readFileSync(stateFile(proj), "utf-8")).toContain("- [S] requirements-analysis \u2014 EXECUTE");
+  });
+
+  // The reason report hands the state tool as its --reason argument is the one
+  // skipReasonWithTheirWords builds, asked here of the project's own copy in a
+  // child with this chat's env, so no account that can read a command line sees
+  // a key the row would mask. The key is made up and put together at run time.
+  test("a key in the skip sentence is masked in the reason report hands the state tool, and the row holds the same", () => {
+    const proj = startedAt("feature", "requirements-analysis");
+    const key = `ghp_${"aB3dE5gH7jK9".repeat(3)}`;
+    const id = says(proj, `skip requirements analysis, the pilot ran it with ${key} already`);
+    const [skip] = skipReports(proj, ["--skip", "requirements-analysis"]);
+    const store = join(proj, ".claude", "tools", "aidlc-message-store.ts");
+    const asked = spawnSync(process.execPath, [
+      "-e",
+      `const { skipReasonWithTheirWords } = await import(${JSON.stringify(store)});
+       process.stdout.write(skipReasonWithTheirWords(process.argv[1], process.argv[2], process.argv[3]));`,
+      proj, PERSON, id,
+    ], {
+      cwd: proj,
+      encoding: "utf-8",
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj },
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(asked.status, asked.stderr).toBe(0);
+    expect(asked.stdout).toBe(`${PERSON}: skip requirements analysis, the pilot ran it with [masked] already`);
+    expect(runPrinted(proj, skip).status).toBe(0);
+    expect(lastReason(proj, "STAGE_SKIPPED")).toBe(asked.stdout);
   });
 });

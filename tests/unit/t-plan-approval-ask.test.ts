@@ -3,7 +3,8 @@
 // function:codeGenerationPlanReadiness, function:planSummaryLines, function:PLAN_APPROVAL_ASK_TYPE,
 // function:planApprovalRuntimeFile, function:readPlanApprovalRuntimeRecord, function:writePlanApprovalRuntimeRecord,
 // function:removePlanApprovalRuntimeRecord, function:releaseTakenGuardRecoveryReply, function:runStateContent,
-// function:keepPlanApprovalAskOverStateWrite, function:planNote, function:parkedWhereItStands
+// function:keepPlanApprovalAskOverStateWrite, function:planNote, function:parkedWhereItStands,
+// function:openPlanApprovalQuestion
 //
 // The engine asks for Plan Approval itself. These cases drive the real `next`,
 // the real human-turn hook, and the real plan-approval guard over one poc
@@ -135,8 +136,10 @@ import {
   groupedProject,
   swarmState,
 } from "../harness/plan-approval-ask.ts";
+import { cleanupTeamBuild } from "../harness/team-build.ts";
 
 setDefaultTimeout(120_000);
+afterEach(cleanupTeamBuild);
 
 afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
@@ -529,7 +532,7 @@ describe("the engine asks for Plan Approval", () => {
       .toBe(0);
     // So does a person's request for `next --request-file`, directly inside the
     // project's request-text folder, the only place the engine reads it.
-    const requestText = join(proj, "aidlc", ".aidlc-request-text");
+    const requestText = join(proj, "aidlc", ".aidlc-engine", "request-text");
     expect(guardWrite(proj, join(requestText, "request.txt")).code).toBe(0);
     expect(guardWrite(proj, join(requestText, "nested", "request.txt")).code).toBe(2);
     expect(guardWrite(proj, join(requestText, "..", "aidlc-state.md")).code).toBe(2);
@@ -819,6 +822,47 @@ describe("the engine asks for Plan Approval", () => {
     writePlan(proj, "- [ ] Step 2: rename slugify to toSlug\n");
     expect(answer(proj, "Approve Plan", ["--park"]).message).toContain("The workflow is parked");
     expect(next(proj).kind).toBe("parked");
+  });
+
+  // #4065: the plan question shown in Portuguese or Japanese is answered by
+  // the number or the label as shown; the number names the choice the engine
+  // offered there, and the English label still does.
+  test.each([
+    ["1", "1"], ["1. Aprovar o plano", "1"], ["1。計画を承認", "1。"], ["Approve Plan", "Approve Plan"],
+    ["1. Approve Plan", "1. Approve Plan"],
+  ])("a reply of %s approves the plan", (words, details) => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, words);
+    const recorded = answer(proj, details);
+    expect(recorded.code, recorded.message).toBe(0);
+    expect(recorded.message).toContain('Recorded "Approve Plan"');
+    expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
+    expect(auditText(proj)).toContain(`**Person Reply**: ${words}`);
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
+  });
+
+  test("a change asked for by number in Portuguese reaches the revision with what to change", () => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "2. Solicitar alterações: renomear slugify para toSlug");
+    const recorded = answer(proj, "2: renomear slugify para toSlug");
+    expect(recorded.code, recorded.message).toBe(0);
+    expect(recorded.message).toContain('Recorded "Request Changes"');
+    expect(next(proj).plan_approval).toEqual({ status: "revise", feedback: "renomear slugify para toSlug" });
+  });
+
+  // Words after the number other than its English label are not read: "1. Solicitar
+  // alterações" (Request Changes) must never record Approve Plan.
+  test.each(["4", "2. Approve Plan", "Aprovar o plano", "1. Solicitar alterações", "1. Aprovar o plano", "option 1"])("--details %s records nothing: the agent reads it or asks them", (details) => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "sim");
+    const refused = answer(proj, details);
+    expect(refused.code).not.toBe(0);
+    expect(refused.message).toContain("does not name a choice");
+    expect(refused.message).toContain("never ask them to type the English label");
+    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
   });
 
   test("a typed pick records nothing at the hook; the agent's record approves, and recording it again is fine", () => {

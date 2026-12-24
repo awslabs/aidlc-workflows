@@ -51,7 +51,7 @@ interface RuntimeGraph {
 }
 
 interface BoltDag {
-  units: { name: string; depends_on: string[]; kind?: string }[]; // verbatim from the authored edge block; new names use lowercase kebab-case, while safe legacy single-segment names beginning with a digit or containing uppercase letters, underscores, or dots remain accepted (the swarm derives a separate internal Bolt slug); kind (service|spec|ui|packaging|library) present only when the edge block tags the unit
+  units: { name: string; depends_on: string[]; kind?: string; repos?: string[] }[]; // verbatim from the authored edge block; new names use lowercase kebab-case, while safe legacy single-segment names beginning with a digit or containing uppercase letters, underscores, or dots remain accepted (the swarm derives a separate internal Bolt slug); kind (service|spec|ui|packaging|library) present only when the edge block tags the unit; repos (likely repos, a guide only) present only when the edge block names them
   batches: string[][];            // topological levels; each level = units whose deps are all satisfied by prior levels; level entries sorted lexicographically (deterministic)
 }
 
@@ -136,6 +136,13 @@ artifacts are filtered to the ones that apply to each unit's kind. An untagged
 unit carries no `kind` key and keeps the full design-artifact matrix. An invalid
 kind value makes the whole block `malformed` (see below), so a typo fails loud at
 the 2.7 gate rather than pruning wrong.
+
+Each unit may also carry `repos:`, its likely repos, when the work records
+repos: a list of repo names, or folders inside one repo
+(`platform/services/billing`), inline or as `- item` lines under `repos:`. It
+rides verbatim into `bolt_dag.units[].repos` and is a guide only: routing never
+reads it, and a name the work does not record is said once after Units
+Generation and kept as written.
 
 `compile` parses *that structured block* — a pure-data parse, no model
 call — into `units` (verbatim edges) and `batches` (topological
@@ -336,8 +343,9 @@ transition-class emit, and every compile re-derives it from the whole log.
 Five recovery sources, in human read order:
 
 1. **Artefact tree** (`<record>/<phase>/<stage>/`) — what was produced.
-2. **memory.md** (`<record>/<phase>/<stage>/memory.md`) — what the
-   conductor chose to capture.
+2. **memory.md** (`<record>/<phase>/<stage>/memory.md`, or
+   `<record>/construction/<unit>/<stage>/memory.md` for one Unit's step) —
+   what the conductor chose to capture.
 3. **audit/ shards** — the canonical event log; what actually happened.
 4. **aidlc-state.md**: the active-stage cursor.
 5. **runtime-graph.json** — the materialised view; faster to query
@@ -516,7 +524,7 @@ main's location. Its lifecycle is:
 - **The lifecycle that triggers compile** — the workflow / phase /
   stage transitions whose audit emits drive the compile hook. See
   [State Machine](12-state-machine.md).
-- **The audit log this graph is derived from** - the 134-event taxonomy
+- **The audit log this graph is derived from** - the 145-event taxonomy
   and the emitter registry. See [State Machine](12-state-machine.md)
   and the User Guide's [State and Audit
   Trail](../guide/10-state-and-audit.md).

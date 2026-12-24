@@ -461,6 +461,23 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(resolveSwarmCheckpoint(pd, 1, BATCH).approved).toBe(true);
   });
 
+  // A copy that holds no approval of the command, as a teammate's clone: the
+  // case's own list of approved check commands holds another one only.
+  test("an approved batch stays approved in a copy that holds no approval of the command, and a new check asks first", () => {
+    const pd = fixture(true);
+    converge(pd);
+    const approved = approveSwarmCheckpoint(pd, 1, BATCH);
+    expect(approved.approved).toBe(true);
+    writeFileSync(join(pd, "aidlc", ".aidlc-engine", "approved-check-commands"), `${"0".repeat(64)}\n`);
+    expect(authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))).toBeNull();
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({
+      ready: true, approved: true, fingerprint: approved.fingerprint, errors: [],
+    });
+    const checked = tool(pd, "swarm", ["check", "alpha"]);
+    expect(checked.code).not.toBe(0);
+    expect(checked.out).toContain("This copy of the project holds no approval for the check command");
+  });
+
   // A batch that landed under an earlier command and was not approved cannot be
   // approved, but the person can still send it back, so it is checked again
   // with the current command (#4097).
@@ -578,6 +595,28 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(approved.code, approved.out).toBe(0);
     expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status: "Fix requested" }]]);
     expect(alphaFindings(pd)).toEqual([{ id: "R-01", status: "New" }]);
+  });
+
+  // A plain Approve of the batch leaves the point open, decided by nobody; what
+  // the person says about it as they approve is recorded on the batch's one
+  // approval row as they said it.
+  test.each([
+    { said: "Approve", named: [] as string[], status: "Left open" },
+    { said: "Approve, I'm fine with R-01", named: ["--accept-finding", "R-01"], status: "Accepted risk" },
+    {
+      said: "Approve, R-01 does not apply, retry is out of scope", named: ["--reject-finding", "R-01=retry is out of scope"],
+      status: "Rejected: retry is out of scope",
+    },
+  ])("approving a batch with $said records $status on its one approval row", ({ said, named, status }) => {
+    const pd = fixture();
+    openFinding(pd);
+    converge(pd);
+    human(pd, said);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-checkpoint", "--user-input", "Approve", ...named]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(gates(pd)).toHaveLength(1);
+    expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status }]]);
   });
 
   test("a misspelled finding flag on a batch is refused with no row, and the retry approves with no new question", () => {
@@ -913,29 +952,41 @@ describe("t343 completed swarm batch checkpoints", () => {
     const src = rawGit(["mktree", "-z"], `040000 tree ${nested}\tnested\0`);
     const safeTree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0`);
     const safeCommit = rawGit(["commit-tree", safeTree, "-m", "ordinary nested source"]);
-    const cases: { commit: string; path: string; ok: boolean }[] = [
+    // `control`: the commit whose manifest result this one must match.
+    const cases: { commit: string; path: string; ok: boolean; control?: string }[] = [
       { commit: safeCommit, path: "src/nested/alpha.ts", ok: true },
     ];
     const unsafePaths = [
-      "..\\..\\escape.txt", "a\\b.txt", "mixed/..\\x", "nul", "con.txt",
-      "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext",
+      "..\\..\\escape.txt", "a\\b.txt", "mixed/..\\x",
       "trail.", "nested/trail ", "file:stream", "C:drive-relative", "C:\\absolute",
       "\\\\server\\share", "\\rooted",
     ];
+    // Git for Windows cannot check these out; elsewhere they are ordinary
+    // names, read as the same name with its device part changed.
+    const devicePaths = ["nul", "con.txt", "nested/PrN.log", "AUX", "COM1", "com9.ext", "LPT1", "lpt9.ext"];
+    const modes = ["100644", "120000", "160000"] as const;
+    const rawCommit = (path: string, mode: typeof modes[number]): string => {
+      const parts = path.split("/");
+      const leaf = parts.pop()!;
+      const type = mode === "160000" ? "commit" : "blob";
+      const oid = mode === "160000" ? safeCommit : mode === "120000" ? symlink : blob;
+      let entry = `${mode} ${type} ${oid}\t${leaf}\0`;
+      while (parts.length) {
+        const tree = rawGit(["mktree", "-z"], entry);
+        entry = `040000 tree ${tree}\t${parts.pop()}\0`;
+      }
+      const tree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0${entry}`);
+      return rawGit(["commit-tree", tree, "-m", "unsafe raw tree"]);
+    };
     for (const path of unsafePaths) {
-      for (const mode of ["100644", "120000", "160000"] as const) {
-        const parts = path.split("/");
-        const leaf = parts.pop()!;
-        const type = mode === "160000" ? "commit" : "blob";
-        const oid = mode === "160000" ? safeCommit : mode === "120000" ? symlink : blob;
-        let entry = `${mode} ${type} ${oid}\t${leaf}\0`;
-        while (parts.length) {
-          const tree = rawGit(["mktree", "-z"], entry);
-          entry = `040000 tree ${tree}\t${parts.pop()}\0`;
-        }
-        const tree = rawGit(["mktree", "-z"], `040000 tree ${src}\tsrc\0${entry}`);
-        const commit = rawGit(["commit-tree", tree, "-m", "unsafe raw tree"]);
-        cases.push({ commit, path: `${mode} ${path}`, ok: false });
+      for (const mode of modes) cases.push({ commit: rawCommit(path, mode), path: `${mode} ${path}`, ok: false });
+    }
+    for (const path of devicePaths) {
+      for (const mode of modes) {
+        const commit = rawCommit(path, mode);
+        cases.push(process.platform === "win32"
+          ? { commit, path: `${mode} ${path}`, ok: false }
+          : { commit, path: `${mode} ${path}`, ok: true, control: rawCommit(path.replace(/[^/]+$/, (leaf) => `x${leaf}`), mode) });
       }
     }
     const scratch = join(pd, ".aidlc", "manifest-path-safety");
@@ -953,11 +1004,13 @@ const bytes = Buffer.from(JSON.stringify({
   stage: "code-generation", unit: "alpha", version: 1, writes: [{ path: "src/nested/alpha.ts" }],
 }));
 const before = JSON.stringify(readdirSync(tmpdir()).sort());
-for (const { commit, path, ok } of cases) {
+for (const { commit, path, ok, control } of cases) {
   const entries = gitTreeLeafEntries(${JSON.stringify(pd)}, commit);
   if ((entries !== null) !== ok) throw new Error("tree path validation: " + path);
   const result = readCommittedUnitSourceManifest(${JSON.stringify(pd)}, commit, false, "code-generation", "alpha", bytes);
-  if (result.ok !== ok) throw new Error("manifest validation: " + path + " " + JSON.stringify(result));
+  const expected = control === undefined
+    ? ok : readCommittedUnitSourceManifest(${JSON.stringify(pd)}, control, false, "code-generation", "alpha", bytes).ok;
+  if (result.ok !== expected) throw new Error("manifest validation: " + path + " " + JSON.stringify(result));
   if (result.ok && result.listing.get("\\0src/nested/alpha.ts") !== ${JSON.stringify(`100644 ${createHash("sha256").update("export const alpha = 1;\n").digest("hex")}`)}) {
     throw new Error("nested source bytes did not materialize");
   }

@@ -4,13 +4,15 @@
 
 The aidlc-devsecops-agent is your security engineer. It ensures that security is embedded into every phase of the lifecycle rather than bolted on at the end. It takes compliance requirements identified in Ideation and implements them as security controls, threat models, scanning pipelines, and runtime monitoring. It covers application security, cloud security, and pipeline security.
 
-Like the aidlc-compliance-agent, the aidlc-devsecops-agent operates exclusively in a support role. It contributes security expertise across five stages spanning Inception, Construction, and Operation. It has Bash access for running security scanning tools.
+Like the aidlc-compliance-agent, the aidlc-devsecops-agent operates exclusively in a support role. When collaborators are on, it contributes security expertise across five stages spanning Inception, Construction, and Operation; with collaborators off it takes no part in the work. It has Bash access for running security scanning tools.
 
 ## Stages Led
 
 The aidlc-devsecops-agent does not lead any stages.
 
 ## Stages Supported
+
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
 
 | Stage | Phase | Contribution |
 |-------|-------|-------------|

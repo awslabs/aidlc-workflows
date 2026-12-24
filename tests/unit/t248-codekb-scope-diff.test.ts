@@ -31,12 +31,13 @@ import {
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import {
   cleanupTestProject,
   createTestProject,
   DEFAULT_SPACE,
   resetAidlcEnv,
+  seededAuditShard,
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
@@ -163,10 +164,14 @@ function seedStore(proj: string, body: string): string {
 }
 
 function runVerb(proj: string, ...args: string[]) {
+  return runVerbFrom(process.cwd(), proj, ...args);
+}
+
+function runVerbFrom(cwd: string, proj: string, ...args: string[]) {
   return spawnSync(
     BUN,
     [UTILITY, "codekb-scope-diff", "--project-dir", proj, ...args],
-    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: childEnv() },
+    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: childEnv(), cwd },
   );
 }
 
@@ -373,6 +378,116 @@ describe("t248 codekbScopeFingerprint — scoped write-tree", () => {
     writeFileSync(join(proj, "src", "a.ts"), "a\n");
     expect(codekbScopeFingerprint(proj, ["missing/"])).toBeNull();
     expect(codekbScopeFingerprint(proj, ["src/", "missing/"])).toBeNull();
+  });
+
+  // #4343: a scope whose git output outgrows the default 1 MiB spawn buffer.
+  // Names stay short enough for Windows' 260-character path limit.
+  const LARGE_SCOPE_FILES = 12_000;
+  const DEFAULT_SPAWN_BUFFER = 1024 * 1024;
+  function largeScopeProject(): string {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src"), { recursive: true });
+    const stem = "component_with_a_reasonably_long_name_".padEnd(90, "x");
+    for (let i = 0; i < LARGE_SCOPE_FILES; i++) writeFileSync(join(proj, "src", `${stem}_${i}.ts`), "x\n");
+    return proj;
+  }
+  // The scope's tree hash and what `git add` wrote to stderr, by hand in a
+  // throwaway index.
+  function handTree(proj: string): { tree: string; addStderr: number } {
+    const index = join(proj, ".git", "t248-hand-index");
+    const run = (...args: string[]) => {
+      const r = spawnSync("git", ["-C", proj, ...args], {
+        env: { ...process.env, GIT_INDEX_FILE: index },
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      return r;
+    };
+    try {
+      const add = run("add", "-A", "--", "src/");
+      return { tree: run("write-tree").stdout.trim(), addStderr: add.stderr.length };
+    } finally {
+      rmSync(index, { force: true });
+    }
+  }
+
+  test("a scope whose file listing passes 1 MiB still gets its fingerprint (#4343)", () => {
+    const proj = largeScopeProject();
+    git(proj, "config", "core.autocrlf", "false");
+    const listing = spawnSync("git", ["-C", proj, "ls-files", "-z", "-co", "--", "src/"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    expect(listing.stdout.length).toBeGreaterThan(DEFAULT_SPAWN_BUFFER);
+    const fp = codekbScopeFingerprint(proj, ["src/"]);
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(handTree(proj).tree);
+    // The verb the stage pastes from records it, never `unknown`.
+    const mint = runVerb(proj, "--mint", "--paths", "src/");
+    expect(mint.status, mint.stderr).toBe(0);
+    expect(mint.stdout.trim()).toBe(fp as string);
+  });
+
+  test("a scope whose add warns past 1 MiB (core.autocrlf on LF files) still gets its fingerprint (#4343)", () => {
+    const proj = largeScopeProject();
+    git(proj, "config", "core.autocrlf", "true");
+    // warn is git's default; a runner's global setting must not silence or fail the add.
+    git(proj, "config", "core.safecrlf", "warn");
+    const hand = handTree(proj);
+    expect(hand.addStderr).toBeGreaterThan(DEFAULT_SPAWN_BUFFER);
+    const fp = codekbScopeFingerprint(proj, ["src/"]);
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(hand.tree);
+  });
+
+  test("a large scope with an unmatched pathspec is still a git failure → null (#4343)", () => {
+    const proj = largeScopeProject();
+    expect(codekbScopeFingerprint(proj, ["src/", "missing/"])).toBeNull();
+  });
+
+  // A git that fails one step of the mint: that failure still reads as one.
+  test.skipIf(process.platform === "win32").each(["write-tree", "hash-object"])(
+    "a failed %s on a large scope → null, never a fingerprint (#4343)",
+    (step) => {
+      const proj = largeScopeProject();
+      const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).stdout.trim();
+      expect(realGit).not.toBe("");
+      const shim = join(proj, ".git", "t248-git-shim");
+      mkdirSync(shim);
+      writeFileSync(
+        join(shim, "git"),
+        `#!/bin/sh\nif [ "$1" = ${step} ]; then echo "fatal: t248 ${step} failure" >&2; exit 128; fi\nexec '${realGit}' "$@"\n`,
+      );
+      chmodSync(join(shim, "git"), 0o755);
+      const path = process.env.PATH;
+      process.env.PATH = `${shim}${delimiter}${path ?? ""}`;
+      try {
+        expect(codekbScopeFingerprint(proj, ["src/"])).toBeNull();
+      } finally {
+        if (path === undefined) delete process.env.PATH;
+        else process.env.PATH = path;
+      }
+      expect(codekbScopeFingerprint(proj, ["src/"])).not.toBeNull();
+    },
+  );
+
+  // The empty tree differs by object format, so an empty scope must still be
+  // null in a SHA-256 repository.
+  const GIT_HAS_SHA256 =
+    spawnSync("git", ["init", "-q", "--object-format=sha256", join(freshProject(), "probe")], { encoding: "utf-8" }).status === 0;
+  test.skipIf(!GIT_HAS_SHA256)("a SHA-256 repository: a scope gets a 64-hex fingerprint; an empty one stays null", () => {
+    const proj = freshProject();
+    git(proj, "init", "-q", "--object-format=sha256");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    mkdirSync(join(proj, "aidlc"), { recursive: true });
+    writeFileSync(join(proj, "src", "a.ts"), "a\n");
+    writeFileSync(join(proj, "aidlc", "state.md"), "state\n");
+    expect(codekbScopeFingerprint(proj, ["src/"])).toMatch(/^[0-9a-f]{64}$/);
+    expect(codekbScopeFingerprint(proj, ["./"], ["aidlc", "src"])).toBeNull();
   });
 
   test("a mint leaves no object in the repository's own store", () => {
@@ -586,6 +701,25 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
 });
 
 describe("t248 codekb-scope-diff verb — compare mode", () => {
+  test("project-relative compare from a nested cwd reads and removes only the active record draft", () => {
+    const proj = freshProject();
+    seedStore(proj, timestampBody({ fingerprint: "abc" }));
+    writeFileSync(seededStateFile(proj), "# AI-DLC State\n\n**Current Stage**: reverse-engineering\n");
+    const draft = join(seededRecordDir(proj), "inception", "reverse-engineering", `scope-draft-${basename(proj)}.md`);
+    const cwd = join(proj, "target");
+    const path = relative(proj, draft);
+    const decoy = join(cwd, path);
+    mkdirSync(dirname(draft), { recursive: true });
+    mkdirSync(dirname(decoy), { recursive: true });
+    writeFileSync(draft, timestampBody({ fingerprint: "abc" }));
+    writeFileSync(decoy, "not a scope");
+    const res = runVerbFrom(cwd, proj, "--compare", path, "--json");
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(res.stdout)).toMatchObject({ verdict: "COVERS", draft_removed: true });
+    expect(existsSync(draft)).toBe(false);
+    expect(readFileSync(decoy, "utf-8")).toBe("not a scope");
+  });
+
   test("a compared scope draft in the active record is removed; any other file is only read", () => {
     const proj = freshProject();
     seedStore(proj, timestampBody({ fingerprint: "abc" }));
@@ -786,6 +920,17 @@ describe("t248 codekb-scope-diff verb — mint mode", () => {
     expect(parsed.paths).toEqual(["src/payments/"]);
   });
 
+  test.skipIf(process.platform !== "win32")("on Windows, --mint gives back its paths with forward slashes", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "a.ts"), "a\n");
+    const typed = JSON.parse(runVerb(proj, "--mint", "--paths", ".\\", "--json").stdout);
+    const slash = JSON.parse(runVerb(proj, "--mint", "--paths", "./", "--json").stdout);
+    expect(typed.paths).toEqual(["./"]);
+    expect(typed.fingerprint).toBe(slash.fingerprint);
+  });
+
   test("--mint outside a git tree prints unknown (recorded verbatim in the block)", () => {
     const proj = freshProject();
     const res = runVerb(proj, "--mint", "--paths", "src/");
@@ -854,6 +999,82 @@ describe("t248 codekb-scope-diff verb: check mode", () => {
     expect(parsed.verdict).toBe("INVALID");
     expect(parsed.reason).toBe("malformed");
     expect(runVerb(proj, "--check", staged).stdout).toContain("INVALID (malformed): kind: full requires repository-root coverage");
+  });
+
+  test("project-relative check from a nested cwd ignores a same-named local file", () => {
+    const proj = freshProject();
+    const cwd = join(proj, "target");
+    mkdirSync(cwd);
+    writeFileSync(join(proj, "timestamp.md"), timestampBody({ fingerprint: "unknown" }));
+    writeFileSync(join(cwd, "timestamp.md"), "not a scope");
+    const res = runVerbFrom(cwd, proj, "--check", "timestamp.md", "--json");
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(res.stdout)).toMatchObject({ verdict: "VALID", fingerprint: "unknown" });
+    writeFileSync(join(cwd, "only-local.md"), timestampBody({}));
+    for (const flag of ["--check", "--compare"]) {
+      const missing = runVerbFrom(cwd, proj, flag, "only-local.md");
+      expect(missing.status).not.toBe(0);
+      expect(JSON.parse(missing.stderr).error).toContain(join(proj, "only-local.md"));
+      const omitted = runVerbFrom(cwd, proj, flag);
+      expect(omitted.status).not.toBe(0);
+      expect(JSON.parse(omitted.stderr).error).toBe(
+        `codekb-scope-diff ${flag}: no file was given. Put the path of the file to ${flag.slice(2)} right after ${flag}.`,
+      );
+    }
+  });
+
+  test("a folder given to --check or --compare is refused by name, and nothing is read or removed", () => {
+    const proj = freshProject();
+    writeFileSync(seededStateFile(proj), "# AI-DLC State\n\n**Current Stage**: reverse-engineering\n");
+    const repo = basename(proj);
+    const stageDir = join(seededRecordDir(proj), ".aidlc-engine", `codekb-stage-${repo}`);
+    mkdirSync(stageDir, { recursive: true });
+    writeFileSync(join(stageDir, "reverse-engineering-timestamp.md"), timestampBody({ fingerprint: "unknown" }));
+    const draftDir = join(seededRecordDir(proj), "inception", "reverse-engineering");
+    const draft = join(draftDir, `scope-draft-${repo}.md`);
+    mkdirSync(draftDir, { recursive: true });
+    writeFileSync(draft, timestampBody({ fingerprint: "unknown" }));
+    // The staging folder as `codekb --json` prints it, and the draft's folder as a full path.
+    const given: Array<[string, string, string]> = [
+      ["--check", `${relative(proj, stageDir).replaceAll("\\", "/")}/`, "check"],
+      ["--compare", draftDir, "compare"],
+    ];
+    for (const [flag, value, verb] of given) {
+      const said = JSON.stringify({
+        error: `codekb-scope-diff ${flag}: ${resolve(proj, value)} is a folder, not a file. Give the path of the file to ${verb}.`,
+      });
+      for (const json of [[], ["--json"]]) {
+        const res = runVerb(proj, flag, value, ...json);
+        expect(res.status, res.stderr).not.toBe(0);
+        expect(res.stdout).toBe("");
+        expect(res.stderr.trim()).toBe(said);
+      }
+    }
+    expect(readFileSync(draft, "utf-8")).toBe(timestampBody({ fingerprint: "unknown" }));
+  });
+
+  test("a file that is not there names the project folder a path without a root starts at, and a full path as it is", () => {
+    const proj = freshProject();
+    writeFileSync(seededStateFile(proj), "# AI-DLC State\n\n**Current Stage**: reverse-engineering\n");
+    const cwd = join(proj, "target");
+    mkdirSync(cwd);
+    for (const flag of ["--check", "--compare"]) {
+      const fromProject = runVerbFrom(cwd, proj, flag, "missing.md");
+      expect(fromProject.status, fromProject.stderr).not.toBe(0);
+      expect(fromProject.stderr.trim()).toBe(JSON.stringify({
+        error: `codekb-scope-diff ${flag}: file not found: ${join(proj, "missing.md")}. ` +
+          "The path you gave was looked up starting from the project folder, so write it from that folder " +
+          `or give the full path. The project folder is ${resolve(proj)}`,
+      }));
+      const full = runVerbFrom(cwd, proj, flag, join(proj, "missing.md"));
+      expect(full.status, full.stderr).not.toBe(0);
+      expect(full.stderr.trim()).toBe(JSON.stringify({ error: `codekb-scope-diff ${flag}: file not found: ${join(proj, "missing.md")}` }));
+    }
+    // The record the team commits keeps the project folder out of the refusal it holds.
+    const audit = readFileSync(seededAuditShard(proj), "utf-8");
+    expect(audit).toContain("The project folder is <project-dir>");
+    expect(audit).not.toContain(resolve(proj));
+    expect(audit).not.toContain(proj);
   });
 
   test("outside git the fingerprint is unknown; a missing file is a usage error", () => {
@@ -962,9 +1183,9 @@ describe("t248 codekb freshness: AI-DLC's own files", () => {
 
   test("the left-out paths come from the installed harness; a sibling repo leaves nothing out", () => {
     const proj = installedProject();
-    expect(aidlcRootIntegrations(proj).map((integration) => integration.path).sort()).toEqual([".gitignore", ".mcp.json"]);
+    expect(aidlcRootIntegrations(proj).map((integration) => integration.path).sort()).toEqual([".gitattributes", ".gitignore", ".mcp.json"]);
     const excluded = codekbFingerprintExcludes(proj, proj);
-    for (const path of ["aidlc", ".claude", ".kiro", ".opencode", ".gitignore", ".mcp.json", "aidlc.settings.json"]) {
+    for (const path of ["aidlc", ".claude", ".kiro", ".opencode", ".gitattributes", ".gitignore", ".mcp.json", "aidlc.settings.json"]) {
       expect(excluded).toContain(path);
     }
     expect(excluded).not.toContain("AGENTS.md");

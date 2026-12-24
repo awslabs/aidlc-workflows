@@ -141,7 +141,10 @@ describe("t-team-unit-replan-no-claims: the Unit plan changes with no claim open
 
     const reopened = reopenUnitsGeneration(seed);
     expect(reopened.status, reopened.out).toBe(0);
-    expect(JSON.parse(reopened.stdout)).toMatchObject({ kind: "load-steering", stage: "units-generation" });
+    // Units Generation's step, its rules first when they do not fit beside it.
+    const step = JSON.parse(reopened.stdout) as { kind: string; stage?: string };
+    expect(["load-steering", "run-stage"]).toContain(step.kind);
+    expect(step.stage).toBe("units-generation");
 
     expect(stageLine(seed, "units-generation")).toContain("[-]");
     expect(stageLine(seed, "delivery-planning")).toContain("[ ]");

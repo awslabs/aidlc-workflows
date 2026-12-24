@@ -1,4 +1,4 @@
-// covers: function:keptRepliesSinceStageStart
+// covers: function:keptRepliesSinceStageStart, function:handedEngineQuestion
 //
 // The person's words are kept when they reply (the human-turn hook keeps every
 // typed reply). When a stage's questions were answered in a chat that ended
@@ -9,7 +9,10 @@
 // The engine reads no meaning into the replies: it hands back, in order,
 // every reply no decision has used yet (an answer uses none), with the stage's
 // questions and answers on record, unpaired, and the agent reads which reply
-// answers which question.
+// answers which question. A reply to the question AI-DLC puts after an update
+// (whether to commit its own updated files) is that question's and never comes
+// back: live on Kiro CLI and Claude Code the person's "yes" came back in the next
+// chat as their reply to the stage, and the agent read it back to them as one.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
@@ -27,7 +30,7 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, noteEngineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -59,11 +62,11 @@ function log(proj: string, args: string[], session = SESSION): void {
 }
 
 // What the person types, through the real UserPromptSubmit route every harness uses.
-function says(proj: string, prompt: string): void {
+function says(proj: string, prompt: string, session = SESSION): void {
   const r = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
     cwd: proj,
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
-    env: { ...env(SESSION), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
+    env: { ...env(session), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
     encoding: "utf-8",
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
@@ -72,11 +75,12 @@ function says(proj: string, prompt: string): void {
 
 // What the person picks in the harness's question box (Claude Code's
 // AskUserQuestion; Codex's request_user_input arrives through the same hook
-// shape): one question, or several, each answered with one of its labels.
-function picks(proj: string, answers: Record<string, string>): void {
-  const questions = Object.keys(answers).map((question) => ({
+// shape): one question, or several, each answered with one of its labels;
+// `blank` are questions the box asked too and the person left blank.
+function picks(proj: string, answers: Record<string, string>, blank: string[] = []): void {
+  const questions = [...Object.keys(answers), ...blank].map((question) => ({
     question,
-    options: [{ label: answers[question] }, { label: "Something else" }],
+    options: [{ label: answers[question] ?? "Guide me" }, { label: "Something else" }],
   }));
   const r = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
     cwd: proj,
@@ -267,6 +271,57 @@ describe("a stage resumed with blank answers hands back what the person already 
     says(proj, "B, every year counts on its own though");
     expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
       .toEqual(["1", "B, every year counts on its own though"]);
+  });
+  // After an update the chat's start puts AI-DLC's own question to this chat, whether to commit its updated files,
+  // and notes it there; the agent asks it in its answer to the chat's first message.
+  const UPDATE_QUESTION = "AI-DLC updated its own files in this project. Want me to commit them on main, as one commit " +
+    "of their own? Nothing is pushed.";
+  const updateAsked = (session = SESSION) => noteEngineAskMark(proj, `update-commit-asked-${session}.json`);
+
+  test("a yes to the update's question is not handed back", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    says(proj, "yes");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+  });
+
+  test("a no to it is not handed back", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    says(proj, "no");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+  });
+
+  // Live (Claude Code): the agent put the update's question and the stage's in one box; the person answered the
+  // update's tab only.
+  test("a box that asked the update's question beside the stage's, answered for the update only, hands back none of it", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    picks(proj, { [UPDATE_QUESTION]: "Yes, commit on main" }, [Q1]);
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+  });
+
+  test("the reply after the update's reply is the stage's own", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    says(proj, "yes");
+    says(proj, "A");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "A"]);
+  });
+
+  // The question is put in the answer to the chat's first message, so that message is never its reply.
+  test("words typed as the chat's first message come back as before", () => {
+    updateAsked();
+    says(proj, "B, every year counts on its own though");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
+      .toEqual(["1", "B, every year counts on its own though"]);
+  });
+
+  test("another chat's reply is not taken for the update's", () => {
+    updateAsked(LATER);
+    says(proj, "/aidlc");
+    says(proj, "yes");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "yes"]);
   });
 });
 

@@ -214,7 +214,8 @@ function factsOf(log: TimedFact[], pick: (f: TimedFact) => boolean): RunFacts {
   return f;
 }
 // The `aidlc` command's engine verbs, or one of AI-DLC's tool scripts run directly (`aidlc-orchestrate.ts next`).
-const ENGINE_CALL = /\baidlc(?:\.ts|\.cmd|\.exe)?["']?\s+engine\b|\baidlc-[a-z][a-z-]*\.ts["']?\s+[a-z]/;
+// A step of this report (`engine issue-report`) is the report's, not the run's.
+const ENGINE_CALL = /\baidlc(?:\.ts|\.cmd|\.exe)?["']?\s+engine\b(?!\s+issue-report\b)|\baidlc-[a-z][a-z-]*\.ts["']?\s+[a-z]/;
 
 // A session's facts: all the run's, unless this report began in it (`from`). Then the part from there is
 // the report's, and the part before is the run's only when it drove AI-DLC before the report began.
@@ -232,8 +233,9 @@ function addFacts(s: Summary, f: RunFacts) {
   for (const k of ["toolVersions", "models", "efforts", "agents", "approvalModes"] as const) for (const v of f[k]) bump(s[k], v);
 }
 
-// A run of this skill's scripts, as written or inside JSON text (a Windows path's backslashes doubled).
-const REPORT_RUN = /aidlc-issue-report(?:\\{1,2}|\/)scripts(?:\\{1,2}|\/)/;
+// A step of this report: AI-DLC's own command, or a script of this skill run by its path as an earlier release
+// wrote it, as written or inside JSON text (a Windows path's backslashes doubled).
+const REPORT_RUN = /\bengine\s+issue-report\b|aidlc-issue-report(?:\\{1,2}|\/)scripts(?:\\{1,2}|\/)/;
 // A session that ran this skill's scripts is the report session, not part of the run: its model is the
 // report's, not the run's.
 function addSession(s: Summary, f: RunFacts, isReport: boolean) {

@@ -26,7 +26,7 @@ the filename, so the file you pick *is* the scope you author at:
 
 | You want a rule that applies to… | Edit | Scope |
 |---|---|---|
-| every project at your organization | `org.md` | org (framework default) |
+| every project at your organization | `org.md` | org |
 | every project your team runs | `team.md` | team |
 | this one project | `project.md` | project |
 | every stage in one phase | `phases/<phase>.md` | phase |
@@ -44,10 +44,12 @@ one yet.
 
 Two judgment calls drive which file you reach for:
 
-- **`org.md` is framework-shipped.** It carries the defaults every project
-  inherits — trunk-based development, the walking-skeleton policy, the testing
-  posture per scope. Treat it as upstream. Most harness engineers leave it alone
-  and author at team or project.
+- **`org.md` is your organization's.** AI-DLC starts it with suggested defaults
+  (trunk-based development, when to run a walking skeleton, tests written after
+  the code), and `aidlc update` keeps your changes. AI-DLC's own rules for its
+  agents (which language to write in, which fixed words stay in English, where a
+  commit goes) are in its stage protocol, and every update brings the current
+  ones. Your team's rules go in `team.md`, and one project's in `project.md`.
 - **Project scope is for durable deviation, not for everything.** Reach for
   `project.md` only when *this* project stably departs from team-wide
   practice — a monorepo that rebases where the team squashes, a legacy project
@@ -171,8 +173,9 @@ change the exit code. See
 ## Operating the learning loop
 
 The other way a rule gets authored is that you never open a file — you correct an
-agent during a workflow, confirm the correction at a gate, and the framework
-writes it for you. That is the learning loop. Most stage runs add nothing, which
+agent during a workflow, it asks once before the stage's approval whether to
+keep a correction that would hold next time, and the framework writes what you
+keep. That is the learning loop. Most stage runs add nothing, which
 is healthy; the loop comes in only when the person corrected the agent in a stage,
 or asked it to keep something for next time.
 
@@ -182,7 +185,7 @@ harness-engineer view is what the loop produces and where it lands:
 
 1. **The diary records during the stage.** The conductor (the live `/aidlc`
    session running the active stage) keeps an observation
-   log at `<record>/<phase>/<stage>/memory.md` (under the intent's record dir, `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`), with entries under four
+   log at `<record>/<phase>/<stage>/memory.md` (under the intent's record dir, `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`; a stage that runs once per Unit keeps one per Unit, at `<record>/construction/<unit>/<stage>/memory.md`), with entries under four
    headings — Interpretations, Deviations, Tradeoffs, Open questions. It is
    auto-created and maintained for you; never hand-edit it. It is the stage's
    record of the agent's reasoning, and nothing in it is offered to the person.
@@ -222,8 +225,8 @@ The resolver sorts the files on the clean integer chain org → team → project
 ### When the learning is a check, not a rule (`SENSOR_PROPOSED`)
 
 Sometimes the thing worth keeping is a *recurring manual check* — you keep eyeing
-a stage's output for the same gap. When you confirm that kind of learning at the
-gate, the framework treats it as a sensor binding rather than a rule. It does a
+a stage's output for the same gap. When you keep that kind of learning, the
+framework treats it as a sensor binding rather than a rule. It does a
 two-write install atomically: it scaffolds a sensor manifest under
 `.claude/sensors/` and appends the new sensor's id to the originating stage's
 `sensors:` import list, leaving a `SENSOR_PROPOSED` audit row. That is the one

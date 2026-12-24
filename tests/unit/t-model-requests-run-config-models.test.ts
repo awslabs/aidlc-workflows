@@ -30,7 +30,7 @@ describe("a model or effort request runs config models", () => {
     expect(HARNESS_MATRIX.length).toBe(7);
     for (const harness of HARNESS_MATRIX) {
       const invokes = [
-        { path: harness.harnessOnboardingDist, invoke: withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`) },
+        { path: harness.harnessOnboardingDist, invoke: withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`, harness.name) },
         { path: releasePath(harness.harnessOnboardingDist), invoke: "aidlc" },
       ];
       for (const { path, invoke } of invokes) {

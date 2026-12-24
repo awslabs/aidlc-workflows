@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import {
   closeSync,
@@ -15,14 +15,17 @@ import {
   readSync,
   realpathSync,
   statSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { unitBuildLog, type WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
   assertNoSymlinkInChainOrThrow,
   auditFilePath,
+  withAuditLock,
   auditBlockField,
   auditShardBlocks,
   auditShardHostSegment,
@@ -34,6 +37,7 @@ import {
   claimAttemptFields,
   cloneIdFileContent,
   cloneIdPath,
+  ensureWorkspaceEngineFolder,
   ENGINE_DIR,
   entrySkillInvocation,
   errorMessage,
@@ -59,6 +63,8 @@ import {
   resolveInvokingSessionId,
   resolveProjectDir,
   resolveWorkflowSelection,
+  stateFilePathForSelection,
+  type EmitErrorMessage,
   validateBoltSlug,
   validSessionId,
   validateLiveUnitScope,
@@ -90,6 +96,7 @@ const VALID_EVENT_TYPES = new Set([
   // looked, and what it did: the agent's first report refused, the approval
   // question put to the person, or Guard Policy off standing aside.
   "SOURCE_WORK_NOT_FOUND",
+  "SHARED_INPUT_AMENDED",
   // Phase lifecycle
   "PHASE_STARTED",
   "PHASE_COMPLETED",
@@ -107,6 +114,8 @@ const VALID_EVENT_TYPES = new Set([
   "STATE_UPGRADED",
   "INTENT_REPOS_CHANGED",
   "INTENT_CHECKOUTS_CHANGED",
+  // Written to the space's own shard, since the work's own goes with it.
+  "INTENT_DELETED",
   // Session events (hook-owned)
   "SESSION_STARTED",
   "SESSION_RESUMED",
@@ -217,7 +226,15 @@ const VALID_EVENT_TYPES = new Set([
   // that asked for the packages (`log install`).
   "SYSTEM_INSTALL_BLOCKED",
   "SYSTEM_INSTALL_ALLOWED",
+  // Where nothing is built at Code Generation (a Unit's approved build, the
+  // lead's project waiting on the teams), a change let through on the person's
+  // turn, naming their message (hook-emitted).
+  "ASKED_CHANGE_ALLOWED",
   "SYSTEM_INSTALL_REQUESTED",
+  // The message the agent named as asking for a change to a Unit built and
+  // approved, which that approval spent (`log change`): the guard's twin of
+  // SYSTEM_INSTALL_REQUESTED.
+  "UNIT_CHANGE_REQUESTED",
   // A guard's deterministic off-switch was set while a workflow existed, so a
   // tool call passed without enforcement. One row per streak: the hook appends
   // only when the newest row in its shard is not already this event.
@@ -282,9 +299,16 @@ const VALID_EVENT_TYPES = new Set([
   "BOLT_FAILED",
   "AUTONOMY_MODE_SET",
   "UNIT_OWNERSHIP_SET",
+  "UNITS_ASSIGNED",
+  "UNIT_TAKEN_IN",
+  "UNIT_PUSHED",
   "UNIT_GATE_RHYTHM_SET",
+  "LEAD_SIGN_OFF_SET",
+  "LEAD_HERE_SET",
   "CONSTRUCTION_POLICY_SET",
   "UNIT_MERGED",
+  "UNIT_SENT_BACK",
+  "UNIT_MERGE_TAKEN_BACK",
   // Worktree lifecycle:
   //   WORKTREE_* emitted by aidlc-worktree.ts
   //   STATE_*    emitted by aidlc-state.ts state-fork/state-merge
@@ -346,7 +370,7 @@ const VALID_EVENT_TYPES = new Set([
 
 // The hook-owned session events above: a host's chat starting, resuming,
 // compacting or ending. They are the host's bookkeeping, never an act on what
-// the person said (latestOwnRow in aidlc-orchestrate.ts reads past them).
+// the person said (latestOwnRow in aidlc-unit.ts reads past them).
 export const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   "SESSION_STARTED", "SESSION_RESUMED", "SESSION_COMPACTED", "SESSION_ENDED",
 ]);
@@ -360,6 +384,7 @@ const EVENT_HEADINGS: Record<string, string> = {
   STAGE_DEFINITION_CHANGED: "Stage Definition Changed",
   STAGE_OUTPUT_AMENDED: "Stage Output Amended",
   SOURCE_WORK_NOT_FOUND: "Source Work Not Found",
+  SHARED_INPUT_AMENDED: "Shared Input Amended",
   STAGE_JUMPED: "Stage Jump",
   STAGE_SKIPPED: "Stage Skip",
   PHASE_STARTED: "Phase Start",
@@ -375,6 +400,7 @@ const EVENT_HEADINGS: Record<string, string> = {
   STATE_UPGRADED: "State Upgraded",
   INTENT_REPOS_CHANGED: "Intent Repos Changed",
   INTENT_CHECKOUTS_CHANGED: "Intent Checkouts Changed",
+  INTENT_DELETED: "Intent Deleted",
   SESSION_STARTED: "Session Start",
   SESSION_RESUMED: "Session Resume",
   SESSION_COMPACTED: "Session Compacted",
@@ -422,7 +448,9 @@ const EVENT_HEADINGS: Record<string, string> = {
   STAGE_RULES_BLOCKED: "Stage Rules Blocked",
   SYSTEM_INSTALL_BLOCKED: "System Install Blocked",
   SYSTEM_INSTALL_ALLOWED: "System Install Allowed",
+  ASKED_CHANGE_ALLOWED: "Asked Change Allowed",
   SYSTEM_INSTALL_REQUESTED: "System Install Requested",
+  UNIT_CHANGE_REQUESTED: "Unit Change Requested",
   GUARD_DISABLED: "Guard Disabled",
   DOCUMENT_INDEXED: "Document Indexed",
   DOCUMENT_UPDATED: "Document Updated",
@@ -451,9 +479,16 @@ const EVENT_HEADINGS: Record<string, string> = {
   BOLT_FAILED: "Bolt Failed",
   AUTONOMY_MODE_SET: "Autonomy Mode Set",
   UNIT_OWNERSHIP_SET: "Unit Ownership Set",
+  UNITS_ASSIGNED: "Units Assigned",
+  UNIT_TAKEN_IN: "Unit Taken In",
+  UNIT_PUSHED: "Unit Pushed",
   UNIT_GATE_RHYTHM_SET: "Unit Gate Rhythm Set",
+  LEAD_SIGN_OFF_SET: "Lead Sign-off Set",
+  LEAD_HERE_SET: "Lead Here Set",
   CONSTRUCTION_POLICY_SET: "Construction Policy Set",
   UNIT_MERGED: "Unit Merged",
+  UNIT_SENT_BACK: "Unit Sent Back",
+  UNIT_MERGE_TAKEN_BACK: "Unit Merge Taken Back",
   WORKTREE_CREATED: "Worktree Created",
   WORKTREE_MERGED: "Worktree Merged",
   WORKTREE_DISCARDED: "Worktree Discarded",
@@ -584,6 +619,8 @@ export interface AuditEntryInput {
 // idiom as AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS in aidlc-state.ts).
 export const CLI_PROTECTED_EVENT_TYPES = new Set([
   "STAGE_COMPLETED",
+  // unarchive puts a deleted work's row back from it.
+  "INTENT_DELETED",
   // Its Stages added sends `next` back to a stage the work just passed over.
   "STATE_UPGRADED",
   "STAGE_DEFINITION_CHANGED",
@@ -591,6 +628,7 @@ export const CLI_PROTECTED_EVENT_TYPES = new Set([
   // The check's own record of a first refusal opens the gate on the next
   // report; a forged one would skip the agent's refusal.
   "SOURCE_WORK_NOT_FOUND",
+  "SHARED_INPUT_AMENDED",
   "HUMAN_TURN",
   "HOST_TURN",
   "QUESTION_UNANSWERED",
@@ -619,7 +657,12 @@ export const CLI_PROTECTED_EVENT_TYPES = new Set([
   "SWARM_TAKEN_OVER",
   "AUTONOMY_MODE_SET",
   "UNIT_OWNERSHIP_SET",
+  "UNITS_ASSIGNED",
+  "UNIT_TAKEN_IN",
+  "UNIT_PUSHED",
   "UNIT_GATE_RHYTHM_SET",
+  "LEAD_SIGN_OFF_SET",
+  "LEAD_HERE_SET",
   // The applied Construction policy decides which stage starts are attempt
   // boundaries for Unit receipts, so only its typed setters may record it.
   "CONSTRUCTION_POLICY_SET",
@@ -635,6 +678,8 @@ export const CLI_PROTECTED_EVENT_TYPES = new Set([
   "UNIT_COMPLETED",
   "UNIT_SKIPPED",
   "UNIT_MERGED",
+  "UNIT_SENT_BACK",
+  "UNIT_MERGE_TAKEN_BACK",
   // DocumentKB provenance: the knowledge tool emits these through the library
   // inside its catalog transaction. A CLI-forged DOCUMENT_INDEXED whose
   // Digest+Source match a real row would make the tool's idempotent
@@ -678,7 +723,11 @@ export const CLI_PROTECTED_EVENT_TYPES = new Set([
   // The person's go-ahead for a system install, and the message named as asking
   // for one; a forged one would make an install nobody asked for look like theirs.
   "SYSTEM_INSTALL_ALLOWED",
+  // Likewise for a change the guard let through on their turn, and the message
+  // named as asking for a change to a built Unit.
+  "ASKED_CHANGE_ALLOWED",
   "SYSTEM_INSTALL_REQUESTED",
+  "UNIT_CHANGE_REQUESTED",
   // Ceremony provenance belongs to the setting verb, not a public audit append.
   "CEREMONY_SET",
 ]);
@@ -701,6 +750,8 @@ export const CLI_PROTECTED_EVENT_TYPES = new Set([
 //   - DOCUMENT_* (prefix, future-proof): DocumentKB rows live in the
 //     space-level shard by design; one in an intent delta is a forgery.
 const MERGE_PROTECTED_EVENT_TYPES = new Set([
+  // Space-level, like DOCUMENT_*: one in an intent delta is a forgery.
+  "INTENT_DELETED",
   // Human authority (GATE_RESOLUTION_EVENTS + presence + autonomy).
   "HUMAN_TURN",
   "QUESTION_UNANSWERED",
@@ -722,7 +773,11 @@ const MERGE_PROTECTED_EVENT_TYPES = new Set([
   "SWARM_TAKEN_OVER",
   "AUTONOMY_MODE_SET",
   "UNIT_OWNERSHIP_SET",
+  "UNITS_ASSIGNED",
+  "UNIT_TAKEN_IN",
   "UNIT_GATE_RHYTHM_SET",
+  "LEAD_SIGN_OFF_SET",
+  "LEAD_HERE_SET",
   "CONSTRUCTION_POLICY_SET",
   // Routing-trusted unit lifecycle receipts.
   "UNIT_STARTED",
@@ -922,10 +977,11 @@ export function maskSecretShapes(text: string): string {
 
 // The person's message held what looks like a key (SECRET_SHAPES): AI-DLC's
 // committed record keeps it masked (renderAuditBlock, append-raw, the work's
-// description), and they hear this once, with the next step the agent speaks
-// from. The human-turn hook queues it for the message it keeps; creation
-// queues it for a request whose words no hook kept. Rows that mask an agent's
-// own text, or words the engine reads back later, say nothing.
+// description, and for teams the shared plan and a Unit's record: planTree and
+// createRecordCommit in aidlc-unit.ts), and they hear this once, with the next
+// step the agent speaks from. The human-turn hook queues it for the message it
+// keeps; creation queues it for a request whose words no hook kept. Rows that
+// mask an agent's own text, or words the engine reads back later, say nothing.
 export const SECRET_MASKED_LINE =
   "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record, " +
   "but this chat still received it, so if it is real, change it where it was issued.";
@@ -1100,6 +1156,121 @@ export function appendCoordinationStoodAside(
   }
 }
 
+// Recursion guard: if the row is entered again while emitting ERROR_LOGGED
+// fails, it is not written again. Cleared when the call ends, written or not,
+// so a second refusal in one process writes its own row (a state command run
+// inside a report's process, runStateCommand in aidlc-state.ts).
+let _errorEmitInProgress = false;
+
+function waitAtErrorEmitSelectionBarrier(selection: WorkflowSelection): void {
+  const barrier = process.env.AIDLC_TEST_ERROR_EMIT_SELECTION_BARRIER?.trim();
+  if (!barrier) return;
+  writeFileSync(
+    `${barrier}.selected`,
+    `${selection.space}/${selection.intent ?? ""}\n`,
+    "utf-8",
+  );
+  const waitCell = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  while (!existsSync(`${barrier}.release`)) {
+    if (Date.now() >= deadline) {
+      throw new Error("timed out waiting at the ERROR_LOGGED selection barrier");
+    }
+    Atomics.wait(waitCell, 0, 0, 10);
+  }
+}
+
+// A refused command's ERROR_LOGGED row and its JSON error line: emitError
+// (aidlc-lib.ts) prints the line and exits; a state command run inside a
+// report's process returns it. The row is written best-effort: a failure is
+// swallowed, as the caller is already refusing and the line is said regardless.
+//
+// It uses the canonical unlocked audit emitter inside withAuditLock so the drift
+// test's forward and reverse check sees ERROR_LOGGED as a standard emission call
+// site without coupling the lock bucket to the selected destination.
+//
+// The row lands in the workflow the command was TARGETING. The caller's
+// explicit selectors (--intent/--space, or the per-intent lock context a
+// state transaction set) are resolved once with the same resolver the lock and
+// the append use, and the append is gated on THAT selection's state file: a
+// refusal for an explicit target with no active cursor still records, and a
+// refusal naming an intent that does not exist records nothing (an append
+// there would create a phantom audit directory). The bare space record root
+// never holds a state file, so an unresolved selection also records nothing.
+// Refusals may need to name something outside the current project dir, such as
+// another checkout's path, on stderr while keeping the committed audit portable.
+export function errorLoggedLine(
+  projectDir: string,
+  tool: string,
+  command: string,
+  msg: EmitErrorMessage,
+  intent?: string,
+  space?: string,
+  changeNotices: readonly string[] = [],
+): string {
+  const message = typeof msg === "string" ? msg : msg.message;
+  const auditCommand = redactProjectDirPrefix(command, projectDir);
+  const auditMessage = redactProjectDirPrefix(typeof msg === "string" ? msg : msg.auditMessage, projectDir);
+  if (!_errorEmitInProgress) {
+    _errorEmitInProgress = true;
+    try {
+      const selection = resolveWorkflowSelection(projectDir, { intent, space });
+      if (
+        selection.intent !== null &&
+        existsSync(stateFilePathForSelection(projectDir, selection))
+      ) {
+        waitAtErrorEmitSelectionBarrier(selection);
+        // Preserve the caller's lock class: an omitted intent uses the workspace
+        // sentinel, while an explicit intent uses its per-intent bucket. Pin the
+        // destination to the resolved selection so a concurrent cursor move
+        // cannot redirect the row between validation and append. Recheck the
+        // state under that lock so a removed record is not recreated as a
+        // phantom audit directory.
+        const lockIntent = intent === undefined ? undefined : selection.intent;
+        const lockSpace = selection.space;
+        withAuditLock(
+          projectDir,
+          () => {
+            if (!existsSync(stateFilePathForSelection(projectDir, selection))) {
+              return;
+            }
+            appendAuditEntryUnlocked(
+              "ERROR_LOGGED",
+              {
+                Tool: tool,
+                Command: auditCommand,
+                Error: auditMessage,
+              },
+              projectDir,
+              selection.intent ?? undefined,
+              selection.space,
+            );
+          },
+          lockIntent,
+          lockSpace,
+          // ERROR_LOGGED is optional reporting on an already failing command.
+          // Retain its original short wait rather than delaying error delivery.
+          50,
+          100,
+        );
+      }
+    } catch {
+      // Audit write failed: the caller is already refusing, swallow.
+    } finally {
+      _errorEmitInProgress = false;
+    }
+  }
+  // A caller may have persisted a Change Control acceptance before a later
+  // validation failed. Carry its notice on the failure too: a retry will
+  // correctly deduplicate that already-recorded acceptance. Keep the text in
+  // `error` for existing consumers and expose it structurally for newer ones.
+  return JSON.stringify({
+    error: changeNotices.length > 0 ? `${changeNotices.join("\n")}\n${message}` : message,
+    ...(changeNotices.length > 0 ? { change_notices: changeNotices } : {}),
+    ...(typeof msg !== "string" && msg.agentGuidance ? { agent_guidance: msg.agentGuidance } : {}),
+  });
+}
+
 // Lock-already-held variant for callers that need to hold the audit lock
 // across multiple operations (e.g., aidlc-state.ts fork/merge, which read
 // state, decide on a write, emit audit, and write state — all inside one
@@ -1183,16 +1354,32 @@ interface ClaimAuditRules {
 // its .aidlc/worktree-meta.json) has no rules: it keeps only its local record,
 // since audit-merge copies the delta's rows pin takes into the main checkout's
 // tracked shard, and a second copy in the worktree's own would meet that one
-// when the Bolt lands.
+// when the Bolt lands. A Unit's build with no claim stamp keeps its whole log
+// the same way (auditFilePath): its tracked shard takes a copy of every row
+// until the build is pushed or finished (unitBuildLog), and from then on no
+// rules, as in a Bolt worktree: never a `takes` that drops a row, which
+// startLocalRecordUnlocked would rewrite the committed shard down to. Each push
+// and each commit of the record carry in the rows since (foldBuildOwnLog).
+// The claimed checkout bringing its records into step (applyClaimRules,
+// startClaimLocalRecord) reads its claim's rules in a Bolt worktree too: a
+// claim typed in a session there finds the session's first rows in the shard
+// it now tracks, and only the claim's rules take them out.
 function claimOfLocalRecord(
   projectDir: string,
   shardPath: string,
+  applyClaimRules = false,
 ): { tracked: string; rules: ClaimAuditRules | null } | null {
   const tracked = trackedTwin(shardPath);
   if (tracked === null) return null;
-  if (insideBoltWorktree(projectDir)) return { tracked, rules: null };
+  const bolt = insideBoltWorktree(projectDir);
+  if (bolt && !applyClaimRules) return { tracked, rules: null };
   const stamp = readApplicableTeamUnitScopeStamp(projectDir);
-  if (!stamp) return null;
+  if (!stamp) {
+    if (bolt) return { tracked, rules: null };
+    const build = unitBuildLog(dirname(dirname(dirname(shardPath))));
+    if (build === null) return null;
+    return { tracked, rules: build.kept ? null : COPY_EVERY_ROW };
+  }
   // Loaded only here: a checkout with no claim never pays for the Unit tool.
   const { claimAuditRules } = require("./aidlc-unit.ts") as {
     claimAuditRules(
@@ -1201,6 +1388,46 @@ function claimOfLocalRecord(
     ): ClaimAuditRules;
   };
   return { tracked, rules: claimAuditRules(projectDir, stamp) };
+}
+
+const COPY_EVERY_ROW: ClaimAuditRules = { takes: (block) => block.trim().length > 0, baseHolds: () => false };
+
+// A Unit's build's own log, started at its take as its tracked shard stands
+// (the rows written before its state named the build), so every later row of
+// the build is written there (auditFilePath). One that cannot start leaves the
+// build writing in its tracked shard, as a build taken before this did.
+export function startBuildOwnLog(projectDir: string, intent: string, space: string): void {
+  try {
+    withAuditLock(projectDir, () => {
+      const tracked = auditFilePath(projectDir, intent, space);
+      if (trackedTwin(tracked) !== null) return;
+      const own = join(dirname(dirname(tracked)), ENGINE_DIR, "audit", basename(tracked));
+      startLocalRecordUnlocked(projectDir, own, { tracked, rules: COPY_EVERY_ROW });
+      if (!existsSync(own)) writeAuditBlockAtPath(projectDir, own, "");
+    }, intent, space);
+  } catch {
+    // The build writes on in its tracked shard.
+  }
+}
+
+// At a push of a Unit's build and before a commit of its record: the rows of its
+// own log its tracked shard does not hold yet, carried in as whole blocks, in
+// order (a row both hold is read once, copiedAuditBlocks). A build with no own
+// log has nothing to carry.
+export function foldBuildOwnLog(projectDir: string): void {
+  withAuditLock(projectDir, () => {
+    const own = auditFilePath(projectDir);
+    const tracked = trackedTwin(own);
+    if (tracked === null || unitBuildLog(dirname(dirname(dirname(own)))) === null) return;
+    const text = readShardText(projectDir, own);
+    if (text === null) return;
+    const held = new Set(auditShardBlocks(readShardText(projectDir, tracked) ?? "").map(unheaded));
+    const missing = auditShardBlocks(text)
+      .filter((block) => auditBlockField(block, "Timestamp") !== null && !held.has(unheaded(block)));
+    if (missing.length > 0) {
+      writeAuditBlockAtPath(projectDir, tracked, missing.map((block) => `${unheaded(block)}\n---\n`).join(""));
+    }
+  });
 }
 
 // The tracked shard beside a local record, or null when the path is not one.
@@ -1241,7 +1468,8 @@ function readShardText(projectDir: string, path: string): string | null {
 // tracked shard's rows it lacks. Then the tracked shard keeps its header and the
 // rows the claim's pin takes, so a claim taken again (the next generation)
 // leaves the last one's receipts behind; never rewritten when the claim's base
-// commit holds it, or in a Bolt worktree, and its bytes kept when nothing drops.
+// commit holds it, or in a Bolt worktree but at a claim made there, and its
+// bytes kept when nothing drops.
 // The caller holds the audit lock.
 function startLocalRecordUnlocked(
   projectDir: string,
@@ -1273,15 +1501,17 @@ function startLocalRecordUnlocked(
 }
 
 // The claim brings its checkout's local record and tracked shard into step
-// (finalizeClaimCheckout), so the rows written before it, and a last
-// generation's receipts, leave the tracked shard at once. Best-effort: the
-// first write starts a local record that is not there yet.
+// (finalizeClaimCheckout, and again at publish, audit fork and audit merge), so
+// the rows written before it, and a last generation's receipts, leave the
+// tracked shard at once, in a Bolt worktree as anywhere else (a session's start
+// and the human turn that asked for the claim, written there before it).
+// Best-effort: the first write starts a local record that is not there yet.
 export function startClaimLocalRecord(projectDir: string): void {
   try {
     if (!acquireAuditLock(projectDir)) return;
     try {
       const localPath = auditFilePath(projectDir);
-      const claim = claimOfLocalRecord(projectDir, localPath);
+      const claim = claimOfLocalRecord(projectDir, localPath, true);
       if (claim) startLocalRecordUnlocked(projectDir, localPath, claim);
     } finally {
       releaseAuditLock(projectDir);
@@ -2001,6 +2231,8 @@ function handleAuditFork(args: string[], projectDir: string): void {
       verifyWorktreeIdentity();
       assertNoSymlinkInChainOrThrow(wtReal, relative(wtPath, wtClone));
       if (!existsSync(wtClone)) {
+        // The worktree's engine folder, its .gitignore first (a code repo has none of AI-DLC's ignore lines).
+        ensureWorkspaceEngineFolder(wtPath);
         mkdirSync(dirname(wtClone), { recursive: true });
         verifyWorktreeIdentity();
         assertNoSymlinkInChainOrThrow(wtReal, relative(wtPath, wtClone));
@@ -2134,6 +2366,7 @@ function handleAuditFork(args: string[], projectDir: string): void {
         : readRegularFileNoFollowOrThrow(cloneIdPath(projectDir), "clone id");
       verifyWorktreeIdentity();
       assertNoSymlinkInChainOrThrow(wtReal, relative(wtPath, wtCloneIdPath));
+      ensureWorkspaceEngineFolder(wtPath);
       mkdirSync(dirname(wtCloneIdPath), { recursive: true });
       verifyWorktreeIdentity();
       assertNoSymlinkInChainOrThrow(wtReal, relative(wtPath, wtCloneIdPath));
