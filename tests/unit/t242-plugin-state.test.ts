@@ -749,9 +749,13 @@ describe("t242 recorded additions", () => {
 });
 
 describe("t242 transactional sync and ownership-safe prune", () => {
+  // As just installed: a test file that ran before this one can leave AI-DLC's
+  // engine folder in the built tree, which no install has.
   function installedProject(): string {
     const project = temp("aidlc-plugin-project-");
-    cpSync(join(REPO_ROOT, "dist", "claude"), project, { recursive: true });
+    const built = join(REPO_ROOT, "dist", "claude");
+    const engine = join(built, "aidlc", ".aidlc-engine");
+    cpSync(built, project, { recursive: true, filter: (path) => path !== engine });
     return project;
   }
 
