@@ -55,6 +55,7 @@ import {
   appendAuditEntry,
   appendAuditEntryAtPathUnlocked,
   appendAuditEntryUnlocked,
+  auditForkedWorktree,
   maskSecretShapes,
   saySecretMaskedOnce,
 } from "./aidlc-audit.ts";
@@ -595,8 +596,10 @@ import {
   asksForHelp,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
+import { unitRowMerged } from "./aidlc-unit-landing.ts";
 import {
   agentHostMark,
+  applicableTeamUnitScopeStamp,
   atATerminal,
   auditShardName,
   carriesAgentHostSign,
@@ -607,6 +610,7 @@ import {
   relativeRecordDirForSelection,
   UNIT_SCOPE_FILE,
   worktreesDir,
+  type UnitScopeStamp,
 } from "./aidlc-record-core.ts";
 import { forgetRecordQuestions } from "./aidlc-questions.ts";
 import { GUARD_POLICY_GLOSS, isSwitchableGuardFence, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
@@ -6550,20 +6554,25 @@ export async function collectDoctorReport(
         }
       })
     );
-  if (teamClaimDiagnostics) {
-    try {
-    const overviewForIdentity = (
-      space: string,
-      intentUuid: string,
-    ): ReturnType<typeof cachedUnitClaimOverview> | null => {
-      const intent = listIntents(projectDir, space).find(
-        (candidate) =>
-          candidate.uuid === intentUuid &&
-          candidate.dirName !== null,
-      );
-      if (!intent?.dirName) return null;
+  // One work's claims as this checkout has them, never fetched; null when they do
+  // not read. Read once a run: each read asks git for every claim of the work.
+  const overviews = new Map<string, ReturnType<typeof cachedUnitClaimOverview> | null>();
+  const overviewForIdentity = (
+    space: string,
+    intentUuid: string,
+  ): ReturnType<typeof cachedUnitClaimOverview> | null => {
+    const key = `${space}/${intentUuid}`;
+    const read = overviews.get(key);
+    if (read !== undefined) return read;
+    let overview: ReturnType<typeof cachedUnitClaimOverview> | null = null;
+    const intent = listIntents(projectDir, space).find(
+      (candidate) =>
+        candidate.uuid === intentUuid &&
+        candidate.dirName !== null,
+    );
+    if (intent?.dirName) {
       try {
-        return localUnitClaimOverviewForIntent(projectDir, {
+        overview = localUnitClaimOverviewForIntent(projectDir, {
           space,
           intentUuid,
           stateContent: readStateFile(projectDir, intent.dirName, space),
@@ -6573,32 +6582,33 @@ export async function collectDoctorReport(
           ),
         });
       } catch {
-        return null;
+        // They do not read: null.
       }
-    };
+    }
+    overviews.set(key, overview);
+    return overview;
+  };
+  // A claim's stamp in a checkout is over once this repository's own claims show
+  // the Unit released or claimed again. A claim that cannot be read says nothing.
+  const claimSuperseded = (stamp: UnitScopeStamp): boolean => {
+    const current = overviewForIdentity(stamp.space, stamp.intent_uuid)?.claims.get(stamp.unit);
+    return current !== undefined && (
+      current.status === "released" ||
+      current.generation !== stamp.generation ||
+      current.nonce !== stamp.nonce
+    );
+  };
+  if (teamClaimDiagnostics) {
+    try {
     const stamp = readUnitScopeStamp(projectDir);
-    if (stamp) {
-      const overview = overviewForIdentity(
-        stamp.space,
-        stamp.intent_uuid,
-      );
-      const current = overview?.claims.get(stamp.unit);
-      if (
-        current &&
-        (
-          current.status === "released" ||
-          current.generation !== stamp.generation ||
-          current.nonce !== stamp.nonce
-        )
-      ) {
-        results.push({
-          pass: false,
-          label:
-            `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
-          fix:
-            `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
-        });
-      }
+    if (stamp && claimSuperseded(stamp)) {
+      results.push({
+        pass: false,
+        label:
+          `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
+        fix:
+          `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
+      });
     }
 
     const claimCache = readUnitClaimRegistryCache(projectDir);
@@ -6721,12 +6731,13 @@ export async function collectDoctorReport(
     return m ? m[1].trim() : null;
   };
 
-  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null };
+  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null; state: string };
   const selectedBoltRecord: BoltDoctorRecord = {
     audit: auditMd,
     events: auditShardEvents,
     refs: boltRefs,
     recordPrefix: relativeRecordDir(projectDir, doctorIntent, doctorSelection.space),
+    state: stateMd,
   };
   // A slug is terminated only when the causal frontier of its own lifecycle rows
   // is a single WORKTREE_MERGED/WORKTREE_DISCARDED. A slug may be re-created, so
@@ -6736,6 +6747,33 @@ export async function collectDoctorReport(
       (row.event === "WORKTREE_CREATED" || row.event === "WORKTREE_MERGED" || row.event === "WORKTREE_DISCARDED") &&
       auditBlockField(row.block, "Bolt slug") === slug));
     return frontier.length === 1 && frontier[0].event !== "WORKTREE_CREATED";
+  };
+  // A worktree a Unit was claimed in (aidlc-worktree create, then a claim
+  // there) is that Unit's checkout while the claim is live. No Bolt Refs name it
+  // and no merge or discard closes it, and its local record keeps rows no
+  // commit carries, so it is in use, never an orphan to discard (#4618). A
+  // Bolt forked from a claimed checkout carries a copy of the stamp, so the
+  // fork row tells it apart: it stays an orphan once its Bolt Refs are gone. The
+  // claim is over once this project's state of the claimed work has the Unit
+  // merged (the worktree learns it only from a pull) or its claims show it
+  // released or claimed again; the worktree is then reported as any other left
+  // behind. A worktree with a claim whose log or claims cannot be read counts as
+  // in use: a discard is not offered on a guess.
+  const claimedWorktree = (record: BoltDoctorRecord, slug: string, wtDir: string): boolean => {
+    if (boltSlugTerminated(record, slug)) return false;
+    let stamp: UnitScopeStamp | null;
+    try {
+      stamp = applicableTeamUnitScopeStamp(wtDir);
+    } catch {
+      return false;
+    }
+    if (stamp === null || claimSuperseded(stamp)) return false;
+    if (unitRowMerged((boltDoctorRecord(stamp.intent_id8) ?? record).state, stamp.unit)) return false;
+    try {
+      return !auditForkedWorktree(wtDir);
+    } catch {
+      return true;
+    }
   };
   let boltIntentSelectors: Map<string, { intent: string; space: string } | null> | undefined;
   const boltRecords = new Map<string, BoltDoctorRecord | null>();
@@ -6768,6 +6806,7 @@ export async function collectDoctorReport(
       events: readAuditShardEvents(projectDir, selector.intent, selector.space),
       refs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
       recordPrefix: relativeRecordDir(projectDir, selector.intent, selector.space),
+      state,
     };
     boltRecords.set(intentId8, record);
     return record;
@@ -6798,6 +6837,7 @@ export async function collectDoctorReport(
     let observed = 0;
     const activeForks: string[] = [];
     const preservedByAbort: string[] = [];
+    const claimedHere: string[] = [];
     const orphanActive: string[] = []; // dir present but no audit/Bolt Refs trail
     const cleanupOrphans: string[] = []; // dir present, merge succeeded, cleanup failed
 
@@ -6843,6 +6883,10 @@ export async function collectDoctorReport(
           }
           continue;
         }
+        if (claimedWorktree(record, slug, join(worktreesDir, entry))) {
+          claimedHere.push(name);
+          continue;
+        }
 
         // Cleanup-orphan: a WORKTREE_MERGED landed (or ERROR_LOGGED carries
         // [merge-succeeded:<sha>] on a post-merge cleanup failure) but the
@@ -6877,6 +6921,7 @@ export async function collectDoctorReport(
       const segments: string[] = [];
       if (activeForks.length > 0) segments.push(`${activeForks.length} active fork${activeForks.length === 1 ? "" : "s"}: ${activeForks.join(", ")}`);
       if (preservedByAbort.length > 0) segments.push(`${preservedByAbort.length} preserved-by-abort (awaiting resume): ${preservedByAbort.join(", ")}`);
+      if (claimedHere.length > 0) segments.push(`${claimedHere.length} holding a Unit claim: ${claimedHere.join(", ")}`);
       label = `Orphan worktrees: 0 (${segments.join(", ")})`;
     } else {
       const parts: string[] = [];
@@ -7009,6 +7054,7 @@ export async function collectDoctorReport(
         if (!existsSync(wtStatePath)) continue;
         observed.push(name);
         if (record.refs.includes(slug)) continue;
+        if (claimedWorktree(record, slug, wtDir)) continue;
         if (findAllEvents(record.audit, "WORKTREE_DISCARDED", slug).length > 0) continue;
         orphan.push(name);
       }

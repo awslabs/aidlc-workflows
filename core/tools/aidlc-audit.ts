@@ -1473,6 +1473,13 @@ function forkedBoltWorktree(projectDir: string, localPath: string, slug: string)
   return first !== undefined && parseAuditForkBlock(first, slug) !== null;
 }
 
+// The same for doctor, of any folder: false outside a worktree AI-DLC made.
+// Throws when the worktree's log cannot be read.
+export function auditForkedWorktree(projectDir: string): boolean {
+  const slug = boltWorktreeSlug(projectDir);
+  return slug !== null && forkedBoltWorktree(projectDir, auditFilePath(projectDir), slug);
+}
+
 function readShardText(projectDir: string, path: string): string | null {
   try {
     assertNoSymlinkInChainOrThrow(realpathSync(projectDir), relative(projectDir, path));
