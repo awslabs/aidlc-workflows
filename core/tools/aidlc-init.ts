@@ -3239,7 +3239,7 @@ function setupMapRows(
 function renderSetupMap(rows: readonly SetupMapRow[]): SetupWalkSection[] {
   const needed = rows.filter((row) => row.needs);
   process.stdout.write(
-    `\n  Setup check - ${needed.length} of ${rows.length} sections need you.\n\n`,
+    `\n  Setup check - ${needed.length} of ${rows.length} sections ${needed.length === 1 ? "needs" : "need"} you.\n\n`,
   );
   for (const row of rows) {
     const state = row.needs ? "[needs]" : "[ok]";
@@ -3418,7 +3418,7 @@ async function runSetupWalk(
     // Every flagged section is an answer only the person gives, which --yes
     // never chooses: under --yes the map and what is left, and no question.
     answer = !yes && promptYesDefault(
-      `\n  Fix the ${flagged.length} sections that need you now?`,
+      `\n  Fix the ${flagged.length} ${flagged.length === 1 ? "section that needs" : "sections that need"} you now?`,
       true,
     );
   } catch (error) {
