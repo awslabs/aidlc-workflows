@@ -865,6 +865,85 @@ export async function remindKiroV3OfferLater(
   throw new Error(`Kiro's V3 offer never settled on Remind me later; refusing Enter\n---- last pane ----\n${screen}`);
 }
 
+const KIRO_FULLSCREEN_TITLE_RE = /^\s*Fullscreen is here\. We suggest it:\s*$/;
+const KIRO_FULLSCREEN_OPTIONS = ["Use fullscreen", "Skip for now", "Keep inline, don't ask again"];
+
+/**
+ * The lines of Kiro CLI's full screen question (3.14.0, at the first start in a home), from its title to its
+ * key hint, or null. The hint is part of it: Kiro's trust question says "esc to exit", so Esc is safe only
+ * where the screen says it skips.
+ */
+export function kiroFullscreenQuestion(screen: string): string | null {
+  // An agent's reply quoting it sits above the input footer. The question's own picture shows a shorter
+  // "ask a question", so only the whole footer line says that the chat is there.
+  if (/ask a question or describe a task/.test(screen)) return null;
+  const lines = screen.split(/\r?\n/);
+  const title = lines.findIndex((line) => KIRO_FULLSCREEN_TITLE_RE.test(line));
+  const hint = lines.findIndex((line, index) => index > title && /^\s*esc to skip\b/.test(line));
+  if (title < 0 || hint < 0) return null;
+  const question = lines.slice(title, hint + 1);
+  const options = question.flatMap((line) => {
+    const match = /^\s*([❯>]\s*)?(Use fullscreen|Skip for now|Keep inline, don't ask again)\s*$/.exec(line);
+    return match ? [{ selected: !!match[1], label: match[2] }] : [];
+  });
+  if (
+    options.map((option) => option.label).join("\0") !== KIRO_FULLSCREEN_OPTIONS.join("\0") ||
+    options.filter((option) => option.selected).length !== 1
+  ) return null;
+  return question.join("\n");
+}
+
+/**
+ * Skip Kiro CLI's full screen question with Esc: Kiro notes the skip in its own
+ * fullscreen_intro_state.json and leaves cli.json as it was, so no fixture gate applies. Enter is never
+ * sent: it takes "Use fullscreen", which writes cli.json. The picture under the question never stops
+ * moving, so only the question's own lines have to hold still. One Esc, no second key: the next one could
+ * reach the chat. The question counts as gone only once it stays off the screen, since a read in the
+ * middle of a repaint can miss it.
+ */
+export async function skipKiroFullscreenQuestion(
+  backend: Pick<Backend, "capture" | "send">,
+  session: string,
+  screen: string,
+  timing: FixtureMenuTiming = {},
+): Promise<boolean> {
+  if (kiroFullscreenQuestion(screen) === null) return false;
+  const now = timing.now ?? Date.now;
+  const pause = timing.sleep ?? sleep;
+  const deadline = now() + remainingOperationTimeoutMs(LIVE_STARTUP_TIMEOUT_MS, { deadlineMs: timing.deadlineMs, phase: "Kiro full screen question" })!;
+  let previous = "";
+  let stableSince = now();
+  while (now() < deadline) {
+    screen = await backend.capture(session, false, "physical");
+    const question = kiroFullscreenQuestion(screen);
+    if (question === null) return false;
+    if (question !== previous) stableSince = now();
+    previous = question;
+    if (now() - stableSince < DEFAULT_STABLE_MS) {
+      await pause(POLL_INTERVAL_MS);
+      continue;
+    }
+    const asked = screen;
+    await backend.send(session, "Escape", false, true);
+    let goneSince: number | null = null;
+    while (now() < deadline) {
+      await pause(POLL_INTERVAL_MS);
+      screen = await backend.capture(session, false, "physical");
+      if (kiroFullscreenQuestion(screen) !== null) {
+        goneSince = null;
+        continue;
+      }
+      goneSince ??= now();
+      if (now() - goneSince >= DEFAULT_STABLE_MS) {
+        writeTuiTrace(session, "kiro_fullscreen_question_skipped", { keys: ["Escape"], screen: asked });
+        return true;
+      }
+    }
+    throw new Error(`Kiro's full screen question did not go away after Esc; refusing a second key\n---- last pane ----\n${screen}`);
+  }
+  throw new Error(`Kiro's full screen question never held still; refusing Esc\n---- last pane ----\n${screen}`);
+}
+
 type TuiPatternView = TuiTextLayout | "auto";
 
 function patternView(a: Args): TuiPatternView {
@@ -928,7 +1007,8 @@ async function cmdWait(backend: Backend, a: Args): Promise<void> {
     const screen = views.physical;
     if (
       await declineOwnedModelUpgrade(backend, session, screen, deadline) ||
-      await remindKiroV3OfferLater(backend, session, screen, { deadlineMs: deadline })
+      await remindKiroV3OfferLater(backend, session, screen, { deadlineMs: deadline }) ||
+      await skipKiroFullscreenQuestion(backend, session, screen, { deadlineMs: deadline })
     ) {
       prev = "";
       stableSince = 0;
