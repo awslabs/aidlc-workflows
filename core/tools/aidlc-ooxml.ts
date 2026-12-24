@@ -287,7 +287,8 @@ export function xlsxText(parts: Map<string, string>): string {
       rels.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`);
     }
   }
-  const shared = [...elements(parts.get("xl/sharedStrings.xml") ?? "", /<(?:[\w.-]+:)?si\b[^<>]*>/g, /<\/(?:[\w.-]+:)?si>/g)]
+  const stringTags = /<(?:[\w.-]+:)?si\b[^<>]*?(\/?)>/g;
+  const shared = [...elements(parts.get("xl/sharedStrings.xml") ?? "", stringTags, /<\/(?:[\w.-]+:)?si>/g, (tag) => tag[1] === "/")]
     .map((si) => runsText(si.body ?? ""));
   const out: string[] = [];
   for (const m of workbook.matchAll(/<(?:[\w.-]+:)?sheet\b([^<>]*?)\/?>/g)) {
