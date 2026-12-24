@@ -30,6 +30,7 @@ import {
   failure,
   globalOptions,
   readTerminalLine,
+  replacedByHookGroup,
   success,
   usage,
   valueAfter,
@@ -5567,7 +5568,6 @@ function preserveClaudeProviderFields(
   const recordedHookTargets = Object.keys(priorEntries ?? {})
     .filter((key) => key.startsWith(AIDLC_HOOK_ENTRY_PREFIX))
     .map((key) => key.slice(AIDLC_HOOK_ENTRY_PREFIX.length));
-  const recordPredatesHookEntries = prior !== null && priorEntries?.hooksAidlc === undefined;
   const registeredLegacyTargets = new Set<string>();
   for (const groups of Object.values(isRecord(current.hooks) ? current.hooks : {})) {
     if (!Array.isArray(groups)) continue;
@@ -5575,9 +5575,7 @@ function preserveClaudeProviderFields(
       if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
       for (const item of group.hooks) {
         if (!isRecord(item) || typeof item.command !== "string") continue;
-        const target = recordPredatesHookEntries
-          ? aidlcHookTarget(item.command, projectDir)
-          : legacyAidlcHookTarget(item.command);
+        const target = legacyAidlcHookTarget(item.command);
         if (target !== null) registeredLegacyTargets.add(target);
       }
     }
@@ -5598,6 +5596,10 @@ function preserveClaudeProviderFields(
     ...recordedHookTargets,
     ...attributableLegacyTargets,
   ]);
+  // A row an earlier release shipped for a check that one row of this release runs.
+  const ownsRow = (target: string, event: string, matcher: unknown) =>
+    ownedHookTargets.has(target) ||
+    Object.keys(incomingHookHashes).some((shipped) => replacedByHookGroup(shipped, target, event, matcher));
   if (prior === null) {
     for (const target of attributableLegacyTargets) {
       if (Object.hasOwn(incomingHookHashes, target)) continue;
@@ -5609,9 +5611,12 @@ function preserveClaudeProviderFields(
   }
   // Start with the shipped object's key order so a pristine refresh is byte-identical.
   if (canonical(current.hooks) !== canonical(staged.hooks)) {
+    // Only a record's one hash for all hooks, from before 2.11.0, counts the
+    // replaced rows. Beside a later record they were left there by the refresh
+    // that wrote it, so they are no change of the person's to report.
     const currentOwnedHooks = aidlcHookRegistrations(
       current.hooks,
-      ownedHookTargets,
+      priorEntries?.hooks !== undefined && priorEntries.hooksAidlc === undefined ? ownsRow : ownedHookTargets,
       projectDir,
     );
     const currentOwnedHash = sha256Bytes(canonical(currentOwnedHooks));
@@ -5637,7 +5642,7 @@ function preserveClaudeProviderFields(
         if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
         const items = group.hooks.filter((item: unknown) =>
           !isRecord(item) || typeof item.command !== "string" ||
-          !ownedHookTargets.has(aidlcHookTarget(item.command, projectDir) ?? "")
+          !ownsRow(aidlcHookTarget(item.command, projectDir) ?? "", event, group.matcher)
         );
         return items.length > 0 ? [{ ...group, hooks: items }] : [];
       });

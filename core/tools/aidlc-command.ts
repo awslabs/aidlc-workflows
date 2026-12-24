@@ -134,6 +134,22 @@ export function hookGroupMemberNames(target: string): string[] {
   return (hookGroupMembers(target) ?? []).map((member) => member.hook);
 }
 
+/**
+ * Whether a settings.json row is the one 2.8.0 to 2.11.0 shipped for a check
+ * this group runs since: that check, on that event, for the tools it named. The
+ * same check on another event or for other tools is a row the person wrote.
+ */
+export function replacedByHookGroup(
+  target: string,
+  hook: string,
+  event: string,
+  matcher: unknown,
+): boolean {
+  return event === "PreToolUse" && (hookGroupMembers(target) ?? []).some((member) =>
+    member.hook === hook && member.matcher === `^(?:${matcher})$`
+  );
+}
+
 export const PINNED_TOP_LEVEL_ROUTES = [
   "next",
   "continue",
