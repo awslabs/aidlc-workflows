@@ -2097,7 +2097,8 @@ by default; to turn the shipped servers on, run
 files (`aidlc/spaces/default/memory/team.md`, where Practices Discovery records
 the practices you affirmed, and `project.md`, where your project rules and
 learnings go) and your chosen space (`aidlc/active-space`). Copying a second
-harness into a project therefore keeps them. In a fresh
+harness into a project therefore keeps them, but it can replace the rules in `org.md` and `phases/`
+beside them: save those files first, or take them back from git after. In a fresh
 copy, AI-DLC creates the two memory files from its bundled copy the first time
 you start work. Use **Bun 1.4.4 or newer**, which includes the Brotli decoder fix
 for CVE-2026-111497; the native `aidlc` executable is not required. Updating
@@ -2132,6 +2133,7 @@ gh attestation verify "$tmp/$runtime_asset" \
 (cd "$tmp" && sha256sum -c "$runtime_checksum")
 tar -xzf "$tmp/$runtime_asset" -C "$tmp"
 RUNTIME_ROOT="$tmp/runtime"
+# The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
 cp -R "$RUNTIME_ROOT/claude/." your-project/
 cd your-project && bun .claude/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness claude
 ```

@@ -77,7 +77,7 @@ import {
   remainingOperationTimeoutMs,
   TestBudgetExhaustedError,
 } from "./test-budget.ts";
-import { keepAgentWords, keepLegAudit } from "./leg-evidence.ts";
+import { type AgentWords, keepAgentWords, keepLegAudit } from "./leg-evidence.ts";
 import { PersonTurnLedger, unbackedFailure } from "./person-turns.ts";
 import type { PermissionRequest } from "./stock-permissions.ts";
 import { recordWindowsFolderHolderVerdict } from "./windows-folder-holders.ts";
@@ -167,6 +167,8 @@ export interface DriveResult {
    * The whole prose when it asked nothing. Same DANGER as assistantText; for judging words, never for asserting bytes.
    */
   assistantTextBeforeFirstAsk?: string;
+  /** Each text the lead agent wrote, in order, with the tool results before it. For what was put to the person, never for asserting bytes. */
+  agentWords?: AgentWords[];
   /** The SDK's terminal result event, or undefined if the stream never ended. */
   resultEvent: ResultEvent | undefined;
   /** Contents of aidlc-docs/aidlc-state.md after the run, if it exists. */
@@ -239,6 +241,41 @@ export function recommended(options: string[]): string | undefined {
 /** What the test person picks when the test names nothing: the plain choice, else the recommended one, else the first. */
 export function defaultChoice(options: string[]): string | undefined {
   return plainChoice(options) ?? recommended(options) ?? options[0];
+}
+
+/** One list of a message, numbered 1 to k, and the rows between it and the list before (or the message's start). */
+export interface NumberedList {
+  above: string[];
+  choices: string[];
+}
+
+/**
+ * The numbered lists in a message's rows, each with at least two choices; null
+ * when a number is out of order. A wrapped choice is read as its first row: the
+ * rows right below a choice that are indented deeper than its number belong to
+ * it, so a last choice's second row is never read as part of the next question.
+ */
+export function numberedLists(rows: readonly string[]): NumberedList[] | null {
+  const lists: NumberedList[] = [];
+  let above: string[] = [];
+  let choiceIndent: number | undefined;
+  for (const row of rows) {
+    const option = /^(\s*)(\d+)\.\s+(\S.*?)\s*$/.exec(row);
+    if (!option) {
+      if (choiceIndent !== undefined && row.trim() !== "" && row.search(/\S/) > choiceIndent) continue;
+      choiceIndent = undefined;
+      above.push(row);
+      continue;
+    }
+    const label = option[3].replace(/\s+/g, " ");
+    const list = lists.at(-1);
+    if (option[2] === "1") lists.push({ above, choices: [label] });
+    else if (list && Number(option[2]) === list.choices.length + 1) list.choices.push(label);
+    else return null;
+    above = [];
+    choiceIndent = option[1].length;
+  }
+  return lists.every((list) => list.choices.length > 1) ? lists : null;
 }
 
 /** How a single question's answer is chosen. */
@@ -351,7 +388,7 @@ export function separateWorkOptionIndex(options: AskUserQuestionItem["options"])
 }
 
 /** Words that offer separate new work, never words that say it is not separate. */
-export function offersSeparateWork(text: string): boolean {
+function offersSeparateWork(text: string): boolean {
   return /\bseparate\b/i.test(text) && !/\bnot (?:a |the )?separate\b/i.test(text);
 }
 
@@ -581,6 +618,8 @@ export interface DriveTurnEnd {
   stopHooks: number;
   /** The assistant's prose so far (a prefix of DriveResult.assistantText): what the person had read when this turn ended. */
   assistantText: string;
+  /** The lead agent's texts so far (a prefix of DriveResult.agentWords). */
+  agentWords?: readonly AgentWords[];
 }
 
 /** One Stop hook run, from the SDK's hook_response event. */
@@ -942,6 +981,9 @@ export async function driveAidlc(
     { toolName: string; input: Record<string, unknown> }
   >();
   const permissionToolInputs = new Map<string, Record<string, unknown>>();
+  const agentWords: AgentWords[] = [];
+  let resultsBeforeWords = 0;
+  let stopsBeforeWords = 0;
   let assistantText = "";
   let assistantTextBeforeFirstAsk: string | undefined;
   let resultEvent: ResultEvent | undefined;
@@ -989,6 +1031,7 @@ export async function driveAidlc(
       toolResults: toolResults.length,
       stopHooks: stopHooks.length,
       assistantText,
+      agentWords: [...agentWords],
     };
     turns.push(ended);
     const next = resultEvent?.is_error ? undefined : opts.nextMessage?.(ended);
@@ -1183,7 +1226,17 @@ export async function driveAidlc(
           for (const block of content as Array<Record<string, unknown>>) {
             if (block.type === "text" && typeof block.text === "string") {
               assistantText += block.text;
-              if (lead) keepAgentWords("claude-sdk", [{ turn, text: block.text }]);
+              if (lead) {
+                keepAgentWords("claude-sdk", [{ turn, text: block.text }]);
+                agentWords.push({
+                  turn,
+                  text: block.text,
+                  results: toolResults.slice(resultsBeforeWords),
+                  reminded: stopHooks.slice(stopsBeforeWords).some((stop) => stop.blocked),
+                });
+                resultsBeforeWords = toolResults.length;
+                stopsBeforeWords = stopHooks.length;
+              }
             } else if (
               block.type === "tool_use" &&
               typeof block.id === "string"
@@ -1406,6 +1459,7 @@ export async function driveAidlc(
     toolResults,
     assistantText,
     assistantTextBeforeFirstAsk: assistantTextBeforeFirstAsk ?? assistantText,
+    agentWords,
     resultEvent,
     askedQuestions,
     timedOut,
