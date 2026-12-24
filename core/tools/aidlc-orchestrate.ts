@@ -12913,7 +12913,7 @@ function scopeDefaultSkeletonStance(scope: string): SkeletonStance {
 // not), and it stays `true` in every stance so that stage is always reviewed.
 // The autonomy-governed gates are the REMAINING Construction stage gates, and
 // the human can now grant autonomy ON DEMAND at any point in Construction (see
-// aidlc-common/protocols/stage-protocol-units.md § Autonomy choice), so an
+// aidlc-common/protocols/stage-protocol-construction.md § Continuing automatically), so an
 // `autonomous` grant can predate the first of them. The earlier rationale here —
 // that autonomy "cannot be true before Bolt 1 ships" — no longer holds and must
 // not be relied on. The stance changes the CEREMONY (solo + always-gate +
@@ -19129,7 +19129,7 @@ function applySwarmCheckpointShape(
 // ladder fires after Bolt 1 ships"). That premise no longer holds: the human can
 // grant autonomy on demand at any point in Construction, so an autonomous grant
 // can predate the first Unit-building stage by design (see
-// aidlc-common/protocols/stage-protocol-units.md § Autonomy choice).
+// aidlc-common/protocols/stage-protocol-construction.md § Continuing automatically).
 // Scopes whose first Construction EXECUTE stage is a design stage therefore DO
 // swarm code-generation from the first Unit; scopes where code-generation is
 // itself the skeleton-gate stage still cannot, via the structural guard.
