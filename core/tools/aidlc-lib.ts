@@ -21352,6 +21352,8 @@ const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlyS
   ["Podfile", new Set(["Pods"])],
   ["mix.exs", new Set(["deps", "_build"])],
   ["pubspec.yaml", new Set([".dart_tool"])],
+  // In .fvm/: links to fvm's shared Flutter SDK, too large to walk.
+  ["fvm_config.json", new Set(["flutter_sdk", "versions"])],
   ["bower.json", new Set(["bower_components"])],
   ["Gemfile", new Set([".bundle"])],
   ["stack.yaml", new Set([".stack-work"])],

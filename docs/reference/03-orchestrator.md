@@ -1185,7 +1185,12 @@ it; an unattended run puts none), with `amend_command` for the person's words an
 path of the proposed text (`writeProposedText`, under the record's
 `.aidlc-engine/`). In a Unit's build, a copy of an approved input that differs
 from `approved-inputs.md` and was neither sent nor answered (`changedInputs`)
-makes the step `ask_type: unit-propose` once per its text. An amendment goes to
+makes the step `ask_type: unit-propose` once per its text. That question's mark
+(`proposeAskName`) is what a turn-down is settled from: `propose` notes it anew
+and gives the proposal its time, and the first look after the turn-down takes it
+away and, when the copy is exactly the turned-down text, writes the approved one
+back (`settleTurnedDown`). With no mark there, or one of another time (another
+computer of the builder's), the copy is never written. An amendment goes to
 the Units whose stages read the input (`teamUnitStageApplies` by Unit kind). `buildClaimNotes` says each note on a
 build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
