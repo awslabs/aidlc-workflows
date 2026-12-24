@@ -1012,6 +1012,18 @@ export function cleanupWorkspaceJourney(journey: WorkspaceJourney | undefined): 
 }
 
 /**
+ * A state file without the time of its Last Updated line, to compare one piece
+ * of work across a turn that must leave it alone. The agent's plan or task step
+ * that names the stage the selected work is on writes that time again
+ * (aidlc-sync-workflow-state.ts) and changes nothing else, and it can do so
+ * before the turn moves on to other work. Only a time is hidden, and only in the
+ * first such line: a missing, emptied or second line still differs.
+ */
+export function withoutLastUpdated(state: string): string {
+  return state.replace(/^(- \*\*Last Updated\*\*: )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/m, "$1<time>");
+}
+
+/**
  * The plan question for a request typed with no plan named: the agent's two
  * engine calls, as the orchestrator skill has it run them. `next <words>`
  * returns the plan proposal step (a print for the agent naming every plan),

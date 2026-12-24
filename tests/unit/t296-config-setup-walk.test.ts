@@ -226,7 +226,7 @@ describe("t296 first-run config setup walk", () => {
     ];
     for (const { root, result } of runs) {
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout).toMatch(/Setup check - \d of 8 sections need you\./);
+      expect(result.stdout).toMatch(/Setup check - \d of 8 sections needs? you\./);
       expect(result.stdout).not.toContain("Fix the");
       expect(result.stdout).toMatch(/Setup complete\. \d actions? still needs? you/);
       expect(result.stdout).toMatch(/providers\s+bun --config=(\.\w+)\/tools\/aidlc-bunfig\.toml --no-env-file \1\/tools\/aidlc\.ts config providers/);
@@ -716,7 +716,7 @@ describe("t296 first-run config setup walk", () => {
       "\n",
     );
     expect(runtimeWalk.status, runtimeWalk.stdout + runtimeWalk.stderr).toBe(0);
-    expect(runtimeWalk.stdout).toContain("Setup check - 1 of 8 sections need you.");
+    expect(runtimeWalk.stdout).toContain("Setup check - 1 of 8 sections needs you.");
     expect(runtimeWalk.stdout).not.toContain("Outstanding actions:");
     expect(runtimeWalk.stdout).toContain("Setup complete. 1 action still needs you");
     expect(runtimeWalk.stdout).toContain(
@@ -969,7 +969,8 @@ describe("t296 first-run config setup walk", () => {
     // The walk's gate, the settings layer, then Enter: keep everything.
     const first = run(["config", "--project-dir", path], path, env, "\n\n\n");
     expect(first.status, first.stdout + first.stderr).toBe(0);
-    expect(first.stdout).toContain("Setup check - 1 of 8 sections need you.");
+    expect(first.stdout).toContain("Setup check - 1 of 8 sections needs you.");
+    expect(first.stdout).toContain("Fix the 1 section that needs you now?");
     expect(first.stdout).toContain(
       "Recorded the models answer in .claude/tools/data/harness.json. To undo: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --reset --project --yes"),
     );
