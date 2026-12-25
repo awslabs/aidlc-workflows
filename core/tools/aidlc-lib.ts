@@ -35926,9 +35926,9 @@ export function loadStageGraph(): StageEntry[] {
   return _stageGraph;
 }
 
-export function loadStageGraphAll(): StageEntry[] {
-  if (_stageGraphAll !== null) return _stageGraphAll;
-  const p = stageGraphPath();
+export function loadStageGraphAll(path?: string): StageEntry[] {
+  if (path === undefined && _stageGraphAll !== null) return _stageGraphAll;
+  const p = path ?? stageGraphPath();
   let raw: string;
   try {
     raw = readFileSync(p, "utf-8");
@@ -35942,16 +35942,14 @@ export function loadStageGraphAll(): StageEntry[] {
   }
   let parsed: StageEntry[];
   try {
-    // JSON.parse returns `any`; we trust the on-disk schema (project-controlled
-    // data file written by the framework, not user input). Phase E will
-    // replace this trust boundary with an isStageEntryArray() type guard.
+    // The framework generates the stage graph from validated stage definitions.
     parsed = JSON.parse(raw);
   } catch (err) {
     throw new Error(
       `Stage graph at ${p} is not valid JSON: ${errorMessage(err)}`
     );
   }
-  _stageGraphAll = parsed;
+  if (path === undefined) _stageGraphAll = parsed;
   return parsed;
 }
 
