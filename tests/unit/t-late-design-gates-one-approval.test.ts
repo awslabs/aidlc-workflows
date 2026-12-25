@@ -569,7 +569,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     logReviewReady(both, "nfr-requirements", "alpha", "No rate limit is said");
     expect(accepts(openFirstGate(both).opened)).toEqual([
       "The review left 2 points open: Functional Design R-01 (An empty cart is not covered) and NFR " +
-        "Requirements R-01 (No rate limit is said). If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "Requirements R-01 (No rate limit is said). If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shared = gateBrief(both);
     expect(shared).not.toContain("The review left");
@@ -580,7 +580,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     const first = seedBuiltProject({ checkpoints: "disabled" }, [["functional-design", "alpha"]]);
     logReviewReady(first, "functional-design", "alpha", "An empty cart is not covered");
     expect(accepts(openFirstGate(first).opened)).toEqual([
-      "The review left one point open: R-01 (An empty cart is not covered). If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+      "The review left one point open: R-01 (An empty cart is not covered). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     expect(gateBrief(first)).not.toContain("The review left");
   });
@@ -904,7 +904,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
   const coveredBy = (proj: string, stage: string) =>
     auditBlockField(rows(proj, "GATE_APPROVED").find((r) => r.stage === stage)?.block ?? "", "Approved Together With");
   const openPointNotice = (finding: string, major: boolean) =>
-    `The review left one point open: R-01 (${major ? "major: " : ""}${finding}). If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).`;
+    `The review left one point open: R-01 (${major ? "major: " : ""}${finding}). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).`;
   // Under strict, at the one late gate, the person asks for a change in NFR Design for beta and to go on; the
   // agent makes it (the review freeze off, or the write past it) and reports their approval; NFR Design stops for
   // its stale review, which the agent then runs.
@@ -973,7 +973,7 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
     return r.stdout;
   };
   const RATE_LIMIT_LINE = "The review left one point open: NFR Requirements R-01 (No rate limit is said). " +
-    "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
+    "If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
   // At the one late question, NFR Requirements for alpha carries a minor point from its own review.
   function laterStagePoint(): string {
     const proj = seedBuiltProject({ checkpoints: "disabled" }, [["nfr-requirements", "alpha"]]);

@@ -4976,14 +4976,15 @@ describe("t304 protocol and harness projections use the deterministic renderer",
 });
 
 // #2099, the one line: at a gate with open review findings the gate says, in
-// one line after the findings, that a plain Approve leaves them as they are,
-// not fixed and nothing decided, and that the person can type with their
-// approval which to fix, which they are fine living with, and which do not
-// apply, in plain words. The ids are the findings a plain Approve records as
-// Left open, from the one builder approve writes through, each with its text
-// (from four points on, the ids and the count by severity); the Approve option
-// no longer says it a second time. A Unit's own checkpoint shows no line: its
-// brief's Approve choice says it. The step that shows the gate carries the line
+// one line after the findings, that a plain Approve moves on with them still
+// open, and that the person can type with their approval which to fix, which
+// they are fine living with, and which do not apply, in plain words. It says
+// nothing about later, because the work often has to answer such a point. The
+// ids are the findings a plain Approve records as Left open, from the one
+// builder approve writes through, each with its text (from four points on, the
+// ids and the count by severity); the Approve option no longer says it a second
+// time. A Unit's own checkpoint shows no line: its brief's Approve choice says
+// it. The step that shows the gate carries the line
 // (t-gate-carries-approve-accepts-line), so the brief prints none.
 describe("t304 the gate brief says once what a plain Approve leaves open", () => {
   const STAGE = "requirements-analysis";
@@ -5000,7 +5001,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     const line =
       "The review left 3 points open: R-01 (Concern 1), R-02 (Concern 2) and R-03 (Concern 3). " +
-      "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
+      "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
     expect(lineAt(project.proj, STAGE, brief)).toEqual([line]);
     // The line says what a plain Approve leaves open and the gate's question
     // lists the choices, so a list of them here would be a second one.
@@ -5022,7 +5023,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(project.proj, STAGE, brief)).toEqual([
       "The review left one point open: R-01 (major: Concern 1). " +
-        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+        "If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
   });
 
@@ -5044,7 +5045,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "revision");
     expect(lineAt(project.proj, STAGE, brief)).toEqual([
       "The review left 2 points open: R-02 (Concern 2) and R-03 (Concern 3). " +
-        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
   });
 
@@ -5070,7 +5071,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     const brief = renderReviewBrief(project.proj, findStageBySlug(STAGE)!, "first");
     expect(lineAt(project.proj, STAGE, brief)).toEqual([
       "The review left one point open: R-01 (FR1.1 and FR1.2 state behavioral obligations but carry no " +
-        "explicit pass/fail...). If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+        "explicit pass/fail...). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     expect(brief).toContain("the inception guardrail requires every requirement to have one");
   });
@@ -5083,7 +5084,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     const brief = renderReviewBrief(proj, findStageBySlug("functional-design")!, "first");
     expect(lineAt(proj, "functional-design", brief)).toEqual([
       "The review left 2 points open: unit-a R-01 (major: unit-a concern) and unit-b R-01 (major: unit-b concern). " +
-        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
   });
 
@@ -5103,7 +5104,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     const brief = renderReviewBrief(proj, findStageBySlug("functional-design")!, "first");
     expect(lineAt(proj, "functional-design", brief)).toEqual([
       "The review left one point open: R-02 (major: unit-b concern). " +
-        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+        "If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     expect(brief).toContain("- **Approve** - continue with the work as changed after review.");
   });
@@ -5126,7 +5127,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     expect(own).toEndWith(
       [
         "**Decision options:**",
-        "- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. " +
+        "- **Approve** - move on with the open points still open. " +
           "When you approve you can also type which ones I should fix, which you're fine living with, and which " +
           "don't apply (and why).",
         "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
@@ -5140,7 +5141,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     expect(printed.status, printed.out).toBe(0);
     const line =
       "The review left 2 points open: R-01 (Concern 1) and R-02 (Concern 2). " +
-      "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
+      "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
     expect(lineOf(printed.stdout)).toEqual([]);
     const briefs = join(seededRecordDir(project.proj), ".aidlc-engine", "reviews", STAGE, "stage", "briefs");
     const { digest } = JSON.parse(readFileSync(join(briefs, "latest.json"), "utf-8")) as { digest: string };

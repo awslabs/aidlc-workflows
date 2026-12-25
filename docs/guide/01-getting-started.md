@@ -614,9 +614,9 @@ to remove. R-03 is your call: one success measure is enough, or you may want to 
 accuracy. After you approve, the next step is Feasibility & Constraints.
 
 The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
-binary success metric ("at least one real...). If you just approve, I'll move on and leave them
-as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
-I should fix, which you're fine living with, and which don't apply (and why).
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open. Or type your approval and add which ones I should fix, which you're fine living with, and
+which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
