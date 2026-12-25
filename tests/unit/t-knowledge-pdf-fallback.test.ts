@@ -52,14 +52,14 @@ function put(p: string, name: string, data: Buffer | string): string {
 
 /** A PDF of one standard-font line per page, written here: no fixture needed. With `image`, every page also
  *  draws one Flate-compressed image of that many raw bytes; with `filter`, each page's content stream names it. */
-function minimalPdf(pages: string[], image?: number, filter?: string): Buffer {
+function minimalPdf(pages: string[], image?: number, filter?: string, encode = (content: string) => content): Buffer {
   const objs: string[] = [];
   const kids: number[] = [];
   const first = 5;
   const xobject = image === undefined ? "" : " /XObject << /Im1 4 0 R >>";
   pages.forEach((line, k) => {
     const draw = image === undefined ? "" : "q 612 0 0 792 0 0 cm /Im1 Do Q ";
-    const content = line === "" ? draw : `${draw}BT /F1 12 Tf 72 720 Td (${line}) Tj ET`;
+    const content = encode(line === "" ? draw : `${draw}BT /F1 12 Tf 72 720 Td (${line}) Tj ET`);
     objs[first + 2 * k] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >>${xobject} >> /Contents ${first + 2 * k + 1} 0 R >>`;
     objs[first + 2 * k + 1] = `<< /Length ${content.length}${filter ? ` /Filter /${filter}` : ""} >>\nstream\n${content}\nendstream`;
     kids.push(first + 2 * k);
@@ -79,6 +79,36 @@ function minimalPdf(pages: string[], image?: number, filter?: string): Buffer {
   }
   parts.push(Buffer.from(`trailer\n<< /Root 1 0 R /Size ${objs.length} >>\n%%EOF\n`, "latin1"));
   return Buffer.concat(parts);
+}
+
+/** LZW as an older PDF writer packs it: codes of 9 to 12 bits, a clear code first and whenever the table is full. */
+function lzwEncode(text: string, early = 1): string {
+  let table = new Map<string, number>(), next = 258, width = 9, held = "", out = "";
+  const put = (code: number) => {
+    held += code.toString(2).padStart(width, "0");
+    while (held.length >= 8) { out += String.fromCharCode(Number.parseInt(held.slice(0, 8), 2)); held = held.slice(8); }
+  };
+  const codeOf = (s: string) => (s.length === 1 ? s.charCodeAt(0) : table.get(s)!);
+  put(256);
+  let run = "";
+  for (const ch of text) {
+    if (run === "" || table.has(run + ch)) { run += ch; continue; }
+    put(codeOf(run));
+    table.set(run + ch, next++);
+    // The reader learns an entry one code after the writer does, so the writer widens one entry later.
+    if (next - 1 + early === 1 << width && width < 12) width++;
+    if (next === 4095) { put(256); table = new Map(); next = 258; width = 9; }
+    run = ch;
+  }
+  if (run !== "") { put(codeOf(run)); if (next + early === 1 << width && width < 12) width++; }
+  put(257);
+  return held === "" ? out : out + String.fromCharCode(Number.parseInt(held.padEnd(8, "0"), 2));
+}
+
+/** RunLength with repeats for runs of a byte, and copies for the rest. */
+function runLengthEncode(text: string): string {
+  const parts = text.match(/(.)\1{2,127}|(?:(.)(?!\2\2)){1,128}/gs) ?? [];
+  return `${parts.map((s) => (s.length > 2 && s === s[0].repeat(s.length) ? String.fromCharCode(257 - s.length) + s[0] : String.fromCharCode(s.length - 1) + s)).join("")}\x80`;
 }
 
 /** Runs `body` (with the knowledge module as `kb`) in a child whose PATH is empty, so no pdftotext is on it on
@@ -148,9 +178,9 @@ describe("t-knowledge-pdf-fallback: a PDF is read where pdftotext is missing", (
 
   test("text in a compression the reader does not decode is recorded as not read, not as a scan", () => {
     const p = project();
-    const out = extractWithout(p, put(p, "old.pdf", minimalPdf(["Old page text"], undefined, "LZWDecode")));
+    const out = extractWithout(p, put(p, "new.pdf", minimalPdf(["New page text"], undefined, "BrotliDecode")));
     expect(out.record.state).toBe("extraction_failed");
-    expect(out.record.reason).toContain("LZWDecode");
+    expect(out.record.reason).toContain("BrotliDecode");
     expect(out.record.reason).toContain("pdftotext");
   });
 
@@ -282,9 +312,27 @@ describe("t-knowledge-pdf-fallback: the reader itself", () => {
     expect(text).toContain("Second page text");
   });
 
+  // Long enough to fill the LZW table more than once, so every code width and a clear are read.
+  const long = Array.from({ length: 6000 }, (_, k) => `row ${k * 7919} aaaaaa`).join(" ");
+  test.each([
+    ["LZW", "LZWDecode", (s: string) => lzwEncode(s)],
+    ["LZW without the early change", "LZWDecode /DecodeParms << /EarlyChange 0 >>", (s: string) => lzwEncode(s, 0)],
+    ["RunLength", "RunLengthDecode", runLengthEncode],
+  ])("text an older writer compressed with %s is read", (_, filter, encode) => {
+    expect(pdfText(minimalPdf(["Old page text", long], undefined, filter, encode)).text).toBe(`Old page text\n\f${long}\n\f`);
+  });
+
+  test("LZW and RunLength data that is cut short gives what it holds, and data past the stream cap is refused", () => {
+    for (const [filter, encode] of [["LZWDecode", lzwEncode], ["RunLengthDecode", runLengthEncode]] as const) {
+      expect(pdfText(minimalPdf(["Old page text"], undefined, filter, (s) => encode(s).slice(0, -2))).text).toContain("Old page");
+    }
+    const bomb = "\x81a".repeat(PDF_STREAM_INFLATE_MAX / 128 + 1);
+    expect(() => pdfText(minimalPdf(["Old page text"], undefined, "RunLengthDecode", () => bomb))).toThrow("it is too large to read");
+  });
+
   test("a file it cannot open is a PdfError in the person's terms", () => {
     expect(() => pdfText(Buffer.from("not a pdf"))).toThrow(PdfError);
-    expect(() => pdfText(minimalPdf(["Old page text"], undefined, "RunLengthDecode"))).toThrow("RunLengthDecode");
+    expect(() => pdfText(minimalPdf(["Old page text"], undefined, "BrotliDecode"))).toThrow("BrotliDecode");
     expect(() => pdfText(fixture("pdf-rc4-open-password.pdf"))).toThrow("it is protected by a password");
   });
 });
