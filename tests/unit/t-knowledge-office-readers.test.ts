@@ -360,6 +360,35 @@ const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buff
     excelFile({ sheet: sheetOf(`<row><c t="inlineStr"><is><t>a${" ".repeat(K * 4)}b</t></is></c></row>`) })],
 ];
 
+describe("t-knowledge-office-readers: an empty shared string keeps its place, however it is written", () => {
+  const read = (items: string[], prefix = "") => {
+    const cells = items.map((_, i) => `<c t="s"><v>${i}</v></c>`).join("");
+    const shared = `<${prefix}sst>${items.join("")}</${prefix}sst>`;
+    return officeText(excelFile({ shared, sheet: sheetOf(`<row>${cells}<c><v>9</v></c></row>`) }), "excel");
+  };
+  const PLACES: ReadonlyArray<readonly [string, ReadonlyArray<string | null>, string]> = [
+    ["first", [null, "Region", "Owner"], "|  | Region | Owner | 9 |"],
+    ["in the middle", ["Region", null, "Owner"], "| Region |  | Owner | 9 |"],
+    ["last", ["Region", "Owner", null], "| Region | Owner |  | 9 |"],
+    ["two in a row", ["Region", null, null, "Owner"], "| Region |  |  | Owner | 9 |"],
+  ];
+  for (const [prefix, empties] of [["", ["<si></si>", "<si/>", "<si />"]], ["x:", ["<x:si></x:si>", "<x:si/>", "<x:si />"]]] as const) {
+    for (const empty of empties) {
+      for (const [place, strings, expected] of PLACES) {
+        test(`${empty} ${place}`, () => {
+          const items = strings.map((s) => (s === null ? empty : `<${prefix}si><${prefix}t>${s}</${prefix}t></${prefix}si>`));
+          expect(read(items, prefix)).toBe(`## S\n\n${expected}\n| --- |${" --- |".repeat(strings.length)}`);
+        });
+      }
+    }
+  }
+
+  test("a list with no empty string reads each string in its place", () => {
+    const items = ["<si><t>Region</t></si>", '<si><t xml:space="preserve">Own</t><phoneticPr fontId="1"/></si>', "<si><r><t>No</t></r><r><t>rth</t></r></si>"];
+    expect(read(items)).toBe("## S\n\n| Region | Own | North | 9 |\n| --- | --- | --- | --- |");
+  });
+});
+
 describe("t-knowledge-office-readers: a file the reader is slow on cannot hold onboard or sync", () => {
   for (const [name, kind, make] of PATHOLOGICAL) {
     test(`${name}: read in linear time`, () => {
