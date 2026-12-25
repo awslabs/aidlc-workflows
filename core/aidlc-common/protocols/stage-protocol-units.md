@@ -37,20 +37,10 @@ options:
     description: Wait for your approval at each ordinary completion checkpoint.
 ```
 
-Map **Continue automatically** to `autonomous` and **Review each checkpoint** to
-`gated`. Record the explicit answer only with
-`{{INVOKE}} engine bolt set-autonomy --mode autonomous --message <id>` (the
-message they chose it in) or `--mode gated`, never with `log decision` or
-`log answer` first, then re-run `next`.
-Escalation requires a fresh human turn; revocation to `gated` does not.
-
-Explicit on-demand requests remain valid at any point during Construction.
-Never infer a grant from silence or repeat the offer after a choice is known.
-An autonomous grant waives ordinary completion questions consistently across
-iteration choices, while per-Unit Plan Approval, enabled pre-generation summary
-confirmation, verification command selection, skeleton approval, and failures
-still require the human. Grouped Plan Approval below changes the presentation
-only; every Unit still needs its own valid receipt.
+Record their answer as **Continuing automatically** in the Construction module
+(`stage-protocol-construction.md`) says, and never repeat the offer after a
+choice is known. Grouped Plan Approval changes the presentation only; every Unit
+still needs its own valid receipt.
 
 For a legacy workflow without the checkpoint field, retain the first
 Construction-stage review; under unit-major its late stage approvals are one

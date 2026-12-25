@@ -5539,12 +5539,27 @@ function openDecisionQuestionReading(wordsAlone: boolean): string {
   return wordsAlone ? `${workQuestionReading(WORK_ITSELF)} ` : "";
 }
 
+// The person asks for the work to go on without their approvals: the exact command
+// that puts it on record, with the message they said it in. Only in Construction,
+// where that choice counts, and only while it is not on record. Two commands: a
+// chained line can bring a permission prompt when the person has already left.
+// Leaving waives nothing: "please continue, I will look in again later" was read
+// as this request until the sentence said so.
+function withoutApprovalsReading(stateContent: string, messageId: string | undefined): string {
+  if (getField(stateContent, "Lifecycle Phase")?.trim().toLowerCase() !== "construction" || readAutonomyMode(stateContent) !== null) return "";
+  return " If they ask you to go on without stopping for their approvals (such as \"continue automatically\"), run " +
+    `\`${aidlcToolInvocation("bolt")} set-autonomy --mode autonomous --message ${messageId ?? "<id>"}\` first, by itself; when it has answered, run that \`next\`. ` +
+    "That they will be away is not such a request.";
+}
+
 // Words while a workflow is active may ask to redo, jump to a stage, or start
 // fresh ("/aidlc take me back to requirements analysis"), or be new work or a
 // change to this work: the conductor reads which, the same split as
 // openGateReplyDirective. The person's words never travel in the re-entry
 // report; the engine kept them for the other reading.
-function reentryReplyDirective(requestId: string, pd: string, undo = "", work: string[] = [], openWork = "", pushDue?: string): PrintDirective {
+function reentryReplyDirective(
+  requestId: string, pd: string, undo = "", work: string[] = [], openWork = "", pushDue?: string, withoutApprovals = "",
+): PrintDirective {
   const orchestrate = aidlcToolInvocation("orchestrate");
   // The pieces of work here by exact name, the one in progress marked: the
   // agent reads whether the words name exactly one ("the auth one" with auth
@@ -5561,7 +5576,7 @@ function reentryReplyDirective(requestId: string, pd: string, undo = "", work: s
   // A Unit's build whose push is due: going on, and where it stands, are its push question.
   const goOn = pushDue === undefined
     ? "If they only ask for the work to go on (such as \"carry on\", \"proceed\" or " +
-      `"keep going"), run \`${orchestrate} next\` with nothing after it: the work continues where it stands.`
+      `"keep going"), run \`${orchestrate} next\` with nothing after it: the work continues where it stands.${withoutApprovals}`
     : `${pushDue} is built and approved, and its push is the next step. If their words answer the push, or only ask ` +
       `where things stand or for the work to go on (such as "where were we?" or "carry on"), run \`${orchestrate} next\` ` +
       "with nothing after it: it puts the push question to them.";
@@ -12913,7 +12928,7 @@ function scopeDefaultSkeletonStance(scope: string): SkeletonStance {
 // not), and it stays `true` in every stance so that stage is always reviewed.
 // The autonomy-governed gates are the REMAINING Construction stage gates, and
 // the human can now grant autonomy ON DEMAND at any point in Construction (see
-// aidlc-common/protocols/stage-protocol-units.md § Autonomy choice), so an
+// aidlc-common/protocols/stage-protocol-construction.md § Continuing automatically), so an
 // `autonomous` grant can predate the first of them. The earlier rationale here —
 // that autonomy "cannot be true before Bolt 1 ships" — no longer holds and must
 // not be relied on. The stance changes the CEREMONY (solo + always-gate +
@@ -18103,7 +18118,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
       const pushDue = build !== null && buildWaitsForPush(stateContent) && unitPastCodeGeneration(stateContent) !== null &&
         pushField !== "pushed" && !(pushField === "unsent" && resendHeld(pd, stateContent, build.unit, buildRecordRepo(pd, build)) !== null) ? build.unit : undefined;
       emit(leadsWorkElsewhereWords(pd, stateContent, words.id, () =>
-        reentryReplyDirective(words.id, pd, undo, workNamesHere(pd, selection), activeWorkLabel(stateContent), pushDue)));
+        reentryReplyDirective(
+          words.id, pd, undo, workNamesHere(pd, selection), activeWorkLabel(stateContent), pushDue,
+          withoutApprovalsReading(stateContent, words.messageId),
+        )));
       return;
     }
   }
@@ -19129,7 +19147,7 @@ function applySwarmCheckpointShape(
 // ladder fires after Bolt 1 ships"). That premise no longer holds: the human can
 // grant autonomy on demand at any point in Construction, so an autonomous grant
 // can predate the first Unit-building stage by design (see
-// aidlc-common/protocols/stage-protocol-units.md § Autonomy choice).
+// aidlc-common/protocols/stage-protocol-construction.md § Continuing automatically).
 // Scopes whose first Construction EXECUTE stage is a design stage therefore DO
 // swarm code-generation from the first Unit; scopes where code-generation is
 // itself the skeleton-gate stage still cannot, via the structural guard.
