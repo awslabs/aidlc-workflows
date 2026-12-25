@@ -6,7 +6,8 @@
 // with Claude, and rewrite hook commands onto `aidlc engine adapter antigravity`.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 
@@ -58,6 +59,35 @@ describe("antigravity packaging parity", () => {
       const anti = readFileSync(join(COPY_ROOT, ".aidlc", "hooks", file));
       const claude = readFileSync(join(REPO_ROOT, "dist", "claude", ".claude", "hooks", file));
       expect(anti.equals(claude), file).toBe(true);
+    }
+  });
+
+  test("codex and antigravity refuse coexistence over shared .agents directory in either order", () => {
+    const initTool = join(REPO_ROOT, "core", "tools", "aidlc-init.ts");
+    const runInit = (project: string, from: string, harness: string) =>
+      Bun.spawnSync(
+        ["bun", initTool, "config", "--project-dir", project, "--from", from, "--harness", harness, "--mcp", "none"],
+        { cwd: project, stdout: "pipe", stderr: "pipe" },
+      );
+
+    for (const [first, second] of [
+      ["codex", "antigravity"],
+      ["antigravity", "codex"],
+    ] as const) {
+      const project = mkdtempSync(join(tmpdir(), `aidlc-coexist-${first}-${second}-`));
+      try {
+        mkdirSync(join(project, ".git"));
+        const ok = runInit(project, join(REPO_ROOT, "dist-release", first), first);
+        expect(ok.exitCode, ok.stdout.toString() + ok.stderr.toString()).toBe(0);
+
+        const blocked = runInit(project, join(REPO_ROOT, "dist-release", second), second);
+        expect(blocked.exitCode).toBe(4);
+        expect(blocked.stdout.toString() + blocked.stderr.toString()).toContain(
+          `harness ${second} shares directory .agents with installed ${first}; they cannot coexist in one project`,
+        );
+      } finally {
+        rmSync(project, { recursive: true, force: true });
+      }
     }
   });
 });

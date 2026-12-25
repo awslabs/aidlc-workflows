@@ -4566,14 +4566,20 @@ function recordedProviders(root: string, harnessDir: string): ProvidersRecord | 
   }
 }
 
-function siblingDescriptor(sibling: ProjectHarness): Pick<ProjectionDescriptor, "rootIntegrations"> | null {
+function siblingDescriptor(
+  sibling: ProjectHarness,
+): Pick<ProjectionDescriptor, "rootIntegrations" | "managedDirectories"> | null {
   try {
     const path = join(sibling.root, "tools", "data", "aidlc-projection.json");
     if (!regularFile(path)) return null;
     const value: unknown = JSON.parse(readFileSync(path, "utf-8"));
     if (!isRecord(value) || !Array.isArray(value.rootIntegrations)) return null;
+    const managedDirectories = Array.isArray(value.managedDirectories)
+      ? value.managedDirectories.filter((entry): entry is string => typeof entry === "string")
+      : [];
     return {
       rootIntegrations: readRootIntegrations(value.rootIntegrations) as ProjectionDescriptor["rootIntegrations"],
+      managedDirectories,
     };
   } catch {
     return null;
@@ -14343,6 +14349,16 @@ export async function main(
         }
         throw new Error(
           `harness ${typedHarnessName(stamp.distribution)} cannot be added while installed ${typedHarnessName(sibling.distribution)} has no readable projection descriptor (${sibling.harnessDir}/tools/data/aidlc-projection.json); run ${configCommand(`--harness ${typedHarnessName(sibling.distribution)}`)} first`,
+        );
+      }
+      // Refuse sibling harnesses that share a non-workspace managed directory
+      // (for example, Codex and Antigravity both write into .agents/skills/).
+      const sharedDir = descriptor.managedDirectories.find(
+        (dir) => dir !== "aidlc" && siblingProjection.managedDirectories.includes(dir),
+      );
+      if (sharedDir) {
+        throw new Error(
+          `harness ${typedHarnessName(stamp.distribution)} shares directory ${sharedDir} with installed ${typedHarnessName(sibling.distribution)}; they cannot coexist in one project`,
         );
       }
       for (const integration of descriptor.rootIntegrations) {

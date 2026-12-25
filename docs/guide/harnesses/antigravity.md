@@ -9,7 +9,9 @@ Antigravity-discovered surfaces emit into `.agents/`:
 - `.agents/rules/aidlc-onboarding.md` — Antigravity-specific onboarding mirror
 
 The root `AGENTS.md` remains neutral and byte-identical to Codex, Cursor, Kiro,
-Kiro IDE, and opencode so multi-harness repositories coexist cleanly.
+Kiro IDE, and opencode so distinct harnesses coexist cleanly. Because Codex and
+Antigravity both emit skills into `.agents/skills/`, they cannot coexist in the
+same project (and Antigravity cannot share `.aidlc/` with Copilot or opencode).
 
 ## Prerequisites
 
