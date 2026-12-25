@@ -26,7 +26,7 @@ This installs the CLI with all dependencies: Python static analysis tools (bandi
 
 ### Python
 
-- **Python 3.11 or higher** is required (`pyproject.toml` specifies `>=3.11`)
+- **Python 3.14 or higher** is required (`pyproject.toml` specifies `>=3.14`)
 - Verify with: `python3 --version`
 
 ### AWS Credentials (required for agent features)

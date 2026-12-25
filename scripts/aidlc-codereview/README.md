@@ -22,7 +22,7 @@ aidlc-code-reviewer ./path/to/code
 
 ## Prerequisites
 
-- **Python 3.11+**
+- **Python 3.14+**
 - **AWS credentials** with Amazon Bedrock access (for AI-powered analysis)
 - **Java JDK 17+** (optional, for Java tools)
 
