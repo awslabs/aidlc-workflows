@@ -269,6 +269,7 @@ import {
   unitMergeVerdict,
   type MergeVerdict,
   resultAtTip,
+  knownPaths,
   mergeCandidate,
   pullRequestHeadRefs,
   unitMergesStanding,
@@ -15958,8 +15959,8 @@ function pushUnit(args: string[], projectDir?: string,
     const base = (earlierBase && git(dir, ["rev-parse", "--verify", "--quiet", `${earlierBase}^{commit}`]).ok ? earlierBase : undefined) ??
       (git(dir, ["merge-base", "HEAD", integrationOf(repo, dir, remote)]).stdout.trim() || head);
     // The Unit's files that changed, in runs a command line holds (pathRuns).
-    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "--name-only", "--no-renames", base, head, "--", ...run]));
-    const changed = diffs.flatMap((diff) => diff.stdout.split(/\r?\n/).filter(Boolean));
+    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "-z", "--name-only", "--no-renames", base, head, "--", ...run]));
+    const changed = diffs.flatMap((diff) => diff.stdout.split("\0").filter(Boolean));
     const unread = diffs.find((diff) => !diff.ok);
     const listed = unread === undefined ? blobsAt(dir, head, changed) : { said: (unread.stderr || unread.stdout).trim().split(/\r?\n/)[0] ?? "" };
     // Never a result with every file read as deleted: this push sends none, and a push again sends it.
@@ -17372,7 +17373,7 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // integration branch fetched quietly (no sign-in, the lead's own time limits)
 // and the result's heads looked for there. A repo whose fetch failed goes on
 // `unreached`, its verdict the last fetch's. A repo not merged as the result
-// was sent is read again as at its Unit branch's later tip (keptUnitTip), then,
+// was sent is read again as at its Unit branch's tip (keptUnitTip), then,
 // reached this look, as at its pull request's last head on the host
 // (mergedAtPullRequestHead). The lead's look (`look`) alone counts a repo its
 // project already proved merged at the result's last head (its verdict on the
@@ -17409,7 +17410,7 @@ function resultVerdicts(
     let verdict = unitMergeVerdict(dir, integration, repo);
     if (!verdict.merged && repoRemote !== null) {
       const tip = keptUnitTip(dir, repoRemote, repo, reached, pd);
-      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip);
+      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip, knownPaths(repo).length < Object.keys(repo.paths).length);
       if (atTip !== null) verdict = unitMergeVerdict(dir, integration, atTip);
       const named = payload.pull_requests?.find((entry) => entry.repo === repo.repo)?.number;
       if (!verdict.merged && reached) verdict = mergedAtPullRequestHead(pd, dir, repoRemote, integration, repo, named) ?? verdict;
