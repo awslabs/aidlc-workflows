@@ -334,6 +334,24 @@ artifacts. Keep per-user cursors, machine-local runtime, and credentials out
 of Git. See [workspace layouts](../03-spaces-and-intents.md#one-repo-or-a-monorepo)
 and [what to commit](../03-spaces-and-intents.md#whats-committed-and-whats-not).
 
+The Devin ignore template (`harness/devin/dot-gitignore`) ignores both
+`aidlc/.aidlc-engine/` and nested `.aidlc-engine/` directories under Intents
+so machine-local runtime and transport files stay out of commits. If
+`respect_gitignore: true` is set in your Devin CLI user config, or
+**Devin Local > Gitignore access** is off in Devin Desktop, Devin may refuse
+native writes to those ignored transport files and the Intent can stall.
+
+Devin CLI reads `respect_gitignore` only from user config: on Linux and macOS,
+`$XDG_CONFIG_HOME/devin/config.json` (or `~/.config/devin/config.json` if
+`XDG_CONFIG_HOME` is unset); on Windows, `%APPDATA%\devin\config.json`.
+Devin CLI ignores this setting in `.devin/config.json` and `.devin/config.local.json`.
+
+Until AI-DLC supports a different write transport, you can set
+`"respect_gitignore": false` in your Devin CLI user config or turn on
+**Devin Local > Gitignore access** in Devin Desktop. This does not change
+what Git ignores, but it weakens Devin's protection for other ignored files,
+including files that may contain secrets, such as `.env`.
+
 ## Doctor
 
 Run `/aidlc --doctor` after install. It checks the adapter and the four wiring
@@ -374,6 +392,13 @@ Devin's default, and the user row is version-aware: it warns when
 `~/.config/devin/config.json` re-enables one and the build still lets the
 user layer win (before 3000.11.92, or the version is unknown), and reports a
 clean pass on ≥3000.11.92 where the project's `false` prevails.
+
+The `Devin respect_gitignore` row checks only the
+[Devin CLI user config](#git-integration), not either project config file.
+If the user config explicitly sets `respect_gitignore: true`, doctor names
+the config file and explains the workaround and its trade-off. A pass only
+means doctor did not find `true` in that file; it does not verify the
+Desktop Gitignore access setting.
 
 `/aidlc --doctor` reports Devin host health as three separate rows. `Devin
 host availability` passes when either the standalone CLI (PATH) or the Devin

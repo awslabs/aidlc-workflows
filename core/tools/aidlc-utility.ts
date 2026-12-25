@@ -5751,6 +5751,24 @@ export async function collectDoctorReport(
         });
       }
     }
+    const respectsGitignore =
+      userConfig !== null &&
+      typeof userConfig === "object" &&
+      "respect_gitignore" in userConfig &&
+      userConfig.respect_gitignore === true;
+    results.push(
+      respectsGitignore
+        ? {
+            pass: false,
+            severity: "warn",
+            label: `Devin respect_gitignore: true in \`${userConfigPath}\`; native file writes to git-ignored .aidlc-engine/ transport files may be refused`,
+            fix: "set respect_gitignore: false in your Devin CLI config, or enable Devin Local > Gitignore access in Devin Desktop; this weakens Devin's protection for other git-ignored files such as .env",
+          }
+        : {
+            pass: true,
+            label: "Devin respect_gitignore: not set to true in the user Devin config",
+          },
+    );
     // Three independent Devin host rows:
     //   1. Devin host availability — passes when the standalone CLI is on
     //      PATH or the Desktop editor application exists; fails when
