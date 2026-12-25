@@ -1,6 +1,6 @@
-// aidlc-ooxml.ts - the text of a Word (.docx) or Excel (.xlsx) file for the
-// knowledge index, read with Bun's built-ins only. Both are zip archives of
-// XML. Bytes in, text out, no I/O, except `readOfficeMain`, the reader as the
+// aidlc-ooxml.ts - the text of a Word (.docx), Excel (.xlsx) or PowerPoint
+// (.pptx) file for the knowledge index, read with Bun's built-ins only. All are
+// zip archives of XML. Bytes in, text out, no I/O, except `readOfficeMain`, the reader as the
 // child process the knowledge index runs under its extraction timeout.
 //
 // Every size, offset and count the file states is the author's to choose, so
@@ -10,6 +10,7 @@
 // streamed zip (bit 3, as Java, Apache POI and Go write them), where a local
 // header carries zeros.
 import { readFileSync } from "node:fs";
+import { posix } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
 export const OOXML_ENTRIES_MAX = 4096;
@@ -30,6 +31,8 @@ export interface ZipEntry {
 }
 
 export class OoxmlError extends Error {}
+
+export type OfficeKind = "word" | "excel" | "powerpoint";
 
 /** The archive's entries from its central directory (names only, nothing inflated). Throws on anything it cannot trust. */
 export function listZip(buf: Buffer, entriesMax = OOXML_ENTRIES_MAX): ZipEntry[] {
@@ -76,9 +79,9 @@ export function listZip(buf: Buffer, entriesMax = OOXML_ENTRIES_MAX): ZipEntry[]
 const PACKAGE_RELS = "_rels/.rels";
 const PACKAGE_RELS_MAX = 1024 * 1024;
 
-/** A Word file's main part: the part in word/ that the package's relationships name as its officeDocument (Word
- *  on the web may save it as word/document2.xml), else word/document.xml. Null when the archive has neither. */
-function wordMainPart(buf: Buffer, names: Set<string>): string | null {
+/** A Word or PowerPoint file's main part: the part in `folder` that the package's relationships name as its
+ *  officeDocument (Word on the web may save it as word/document2.xml), else `usual`. Null when the archive has neither. */
+function mainPart(buf: Buffer, names: Set<string>, folder: "word" | "ppt", usual: string): string | null {
   let rels = "";
   try {
     rels = readParts(buf, (name) => name === PACKAGE_RELS, { entryMax: PACKAGE_RELS_MAX }).get(PACKAGE_RELS) ?? "";
@@ -88,13 +91,21 @@ function wordMainPart(buf: Buffer, names: Set<string>): string | null {
   for (const m of rels.matchAll(/<(?:[\w.-]+:)?Relationship\b([^<>]*)>/g)) {
     if (!(attr(m[1], "Type") ?? "").endsWith("/officeDocument") || attr(m[1], "TargetMode") === "External") continue;
     const target = (attr(m[1], "Target") ?? "").replace(/^\.?\//, "");
-    if (/^word\/[^/]+\.xml$/.test(target) && names.has(target)) return target;
+    if (posix.dirname(target) === folder && target.endsWith(".xml") && names.has(target)) return target;
   }
-  return names.has("word/document.xml") ? "word/document.xml" : null;
+  return names.has(usual) ? usual : null;
 }
 
-/** Word, Excel, or neither, from the archive's part names and its package relationships. */
-export function ooxmlKind(buf: Buffer): "word" | "excel" | null {
+function wordMainPart(buf: Buffer, names: Set<string>): string | null {
+  return mainPart(buf, names, "word", "word/document.xml");
+}
+
+function powerpointMainPart(buf: Buffer, names: Set<string>): string | null {
+  return mainPart(buf, names, "ppt", "ppt/presentation.xml");
+}
+
+/** Word, Excel, PowerPoint, or none of them, from the archive's part names and its package relationships. */
+export function ooxmlKind(buf: Buffer): OfficeKind | null {
   let names: Set<string>;
   try {
     names = new Set(listZip(buf).map((entry) => entry.name));
@@ -104,6 +115,7 @@ export function ooxmlKind(buf: Buffer): "word" | "excel" | null {
   if (!names.has("[Content_Types].xml")) return null;
   if (wordMainPart(buf, names) !== null) return "word";
   if (names.has("xl/workbook.xml")) return "excel";
+  if (powerpointMainPart(buf, names) !== null) return "powerpoint";
   return null;
 }
 
@@ -248,6 +260,9 @@ export function table(rows: string[][]): string[] {
   return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)];
 }
 
+// A tag (closing slash, name, attributes, self-closing slash) or the text between two tags.
+const MARKUP = /<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g;
+
 /** A Word document's text, from its main part: paragraphs as lines, tables as Markdown tables. */
 export function docxText(parts: Map<string, string>, main = "word/document.xml"): string {
   const xml = parts.get(main);
@@ -266,7 +281,7 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
   let span = 1;
   let filled = 0;
   let changes = 0;
-  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
+  for (const m of dropFallbacks(xml).matchAll(MARKUP)) {
     const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
       if (inText) para += decode(text);
@@ -381,8 +396,125 @@ export function xlsxText(parts: Map<string, string>): string {
   return out.join("\n").trim();
 }
 
-/** The text of a Word or Excel file. Throws an OoxmlError, in the person's terms, for one it cannot read. */
-export function officeText(buf: Buffer, kind: "word" | "excel"): string {
+// What a slide repeats from its layout: its number, date, footer and header, as a Word file's headers are not read.
+const SLIDE_FURNITURE = new Set(["sldNum", "dt", "ftr", "hdr"]);
+
+/** The text of a slide, or of its notes page: each shape's paragraphs as lines, its tables as Markdown tables. */
+function slideText(xml: string): string {
+  const out: string[] = [];
+  let para = "";
+  let inText = false;
+  let furniture = false;
+  let inTable = false;
+  let rows: string[][] = [];
+  let row: string[] = [];
+  let cellParas: string[] = [];
+  let covered = false;
+  for (const m of dropFallbacks(xml).matchAll(MARKUP)) {
+    const [, closing, name, attrs, selfClosing, text] = m;
+    if (text !== undefined) {
+      if (inText) para += decode(text);
+      continue;
+    }
+    if (name === "t") inText = closing !== "/" && selfClosing !== "/";
+    else if (name === "br" && closing !== "/") para += "\n";
+    else if (name === "sp") furniture = false;
+    else if (name === "ph" && closing !== "/") furniture = SLIDE_FURNITURE.has(attr(attrs, "type") ?? "");
+    else if (name === "p" && closing === "/") {
+      if (inTable) cellParas.push(para);
+      else if (!furniture) out.push(para);
+      para = "";
+    } else if (name === "tbl") {
+      if (closing !== "/") rows = [];
+      else out.push(...table(rows), "");
+      inTable = closing !== "/";
+    } else if (name === "tr") {
+      if (closing !== "/") row = [];
+      else rows.push(row);
+    } else if (name === "tc") {
+      // Unlike Word, PowerPoint writes a cell for every column: one a merge covers is marked, and may keep text
+      // from before the merge that the slide does not show.
+      if (closing !== "/") {
+        cellParas = [];
+        covered = [attr(attrs, "hMerge"), attr(attrs, "vMerge")].some((v) => v === "1" || v === "true");
+      } else row.push(covered ? "" : cellParas.join("\n"));
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+interface PartLink {
+  id: string;
+  type: string;
+  /** The part it names, from the archive's root. */
+  target: string;
+}
+
+function relsOf(part: string): string {
+  return posix.join(posix.dirname(part), "_rels", `${posix.basename(part)}.rels`);
+}
+
+/** The parts of the archive that `part` links to, from its relationships. */
+function partLinks(rels: string | undefined, part: string): PartLink[] {
+  const links: PartLink[] = [];
+  for (const m of (rels ?? "").matchAll(/<(?:[\w.-]+:)?Relationship\b([^<>]*)>/g)) {
+    const id = attr(m[1], "Id");
+    const target = attr(m[1], "Target");
+    if (id === undefined || target === undefined || attr(m[1], "TargetMode") === "External") continue;
+    links.push({
+      id,
+      type: attr(m[1], "Type") ?? "",
+      target: target.startsWith("/") ? target.slice(1) : posix.join(posix.dirname(part), target),
+    });
+  }
+  return links;
+}
+
+/** A presentation's text: each slide, in the order it is shown, as a "## Slide <n>" section, its speaker notes under it. */
+function pptxText(buf: Buffer): string {
+  const main = powerpointMainPart(buf, new Set(listZip(buf).map((entry) => entry.name)));
+  if (main === null) throw new OoxmlError("it has no presentation part");
+  // Only the parts the text comes from are inflated, all under one budget: a deck is mostly pictures and layouts.
+  let left = OOXML_TOTAL_INFLATE_MAX;
+  const read = (names: ReadonlySet<string>): Map<string, string> => {
+    const parts = readParts(buf, (name) => names.has(name), { totalMax: left });
+    for (const text of parts.values()) left -= Buffer.byteLength(text);
+    return parts;
+  };
+  const head = read(new Set([main, relsOf(main)]));
+  const byId = new Map(partLinks(head.get(relsOf(main)), main).map((link) => [link.id, link.target]));
+  // A slide has two ids: its own number (id) and the relationship (r:id, whatever the prefix) that names its part.
+  // A Set, because a slide is in a deck once: a list that repeats one part cannot repeat its text.
+  const slides = new Set<string>();
+  for (const m of (head.get(main) ?? "").matchAll(/<(?:[\w.-]+:)?sldId\b([^<>]*)>/g)) {
+    const target = byId.get(/\s[\w.-]+:id\s*=\s*"([^"]*)"/.exec(m[1])?.[1] ?? "");
+    if (target !== undefined) slides.add(target);
+  }
+  const parts = read(new Set([...slides].flatMap((slide) => [slide, relsOf(slide)])));
+  // Likewise a notes page belongs to one slide, the first that names it.
+  const slideOf = new Map<string, string>();
+  for (const slide of slides) {
+    const notes = partLinks(parts.get(relsOf(slide)), slide).find((link) => link.type.endsWith("/notesSlide"));
+    if (notes !== undefined && !slideOf.has(notes.target)) slideOf.set(notes.target, slide);
+  }
+  const notesOf = new Map([...read(new Set(slideOf.keys()))].map(([name, xml]) => [slideOf.get(name), xml]));
+  const out: string[] = [];
+  let found = false;
+  for (const [i, slide] of [...slides].entries()) {
+    const xml = parts.get(slide);
+    if (xml === undefined) continue;
+    const text = slideText(xml);
+    const spoken = slideText(notesOf.get(slide) ?? "");
+    if (text !== "" || spoken !== "") found = true;
+    out.push(`## Slide ${i + 1}`, "", text, "", ...(spoken === "" ? [] : ["Notes:", "", spoken, ""]));
+  }
+  // A deck of pictures has no text: its headings alone would make it look read.
+  return found ? out.join("\n").replace(/\n{3,}/g, "\n\n").trim() : "";
+}
+
+/** The text of a Word, Excel or PowerPoint file. Throws an OoxmlError, in the person's terms, for one it cannot read. */
+export function officeText(buf: Buffer, kind: OfficeKind): string {
+  if (kind === "powerpoint") return pptxText(buf);
   if (kind === "word") {
     const main = wordMainPart(buf, new Set(listZip(buf).map((entry) => entry.name)));
     if (main === null) throw new OoxmlError("it has no document part");
@@ -401,13 +533,13 @@ export function officeText(buf: Buffer, kind: "word" | "excel"): string {
   return xlsxText(new Map([...head, ...rest]));
 }
 
-/** The reader as its own process: the file's bytes on stdin, `--kind word|excel`, its text on stdout, cut one
+/** The reader as its own process: the file's bytes on stdin, `--kind word|excel|powerpoint`, its text on stdout, cut one
  *  character past `--char-cap` so the caller can tell it was cut. A file it cannot open exits 2 with the reason on
  *  stderr, in the person's terms; any other failure exits 1 and says nothing. */
 export function readOfficeMain(argv: string[]): number {
   const at = argv.indexOf("--kind");
   const kind = at >= 0 ? argv[at + 1] : undefined;
-  if (kind !== "word" && kind !== "excel") return 1;
+  if (kind !== "word" && kind !== "excel" && kind !== "powerpoint") return 1;
   const capAt = argv.indexOf("--char-cap");
   const cap = capAt >= 0 ? Number(argv[capAt + 1]) : Number.NaN;
   let text: string;

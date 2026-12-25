@@ -1060,7 +1060,7 @@ export const ROUTES: readonly Route[] = [
     // this literal, because reading the route is exactly what missed it.
     kind: "noun-passthrough",
     classification: "passthrough",
-    // `read-pdf` and `read-office` are the built-in PDF and Word/Excel readers' child-process entries in a
+    // `read-pdf` and `read-office` are the built-in PDF and Word/Excel/PowerPoint readers' child-process entries in a
     // compiled binary (aidlc-knowledge.ts extractDocument); they are routed but never listed in help.
     verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf", "read-office"],
     tool: TOOLS.knowledge,
