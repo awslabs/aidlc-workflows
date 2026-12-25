@@ -137,7 +137,7 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
     const r = row(proj, "mapping.xlsx");
     expect(r.extraction.state).toBe("extracted");
-    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "1" });
+    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "2" });
     const t = text(proj, "mapping.xlsx");
     expect(t.indexOf("## Rules")).toBeGreaterThanOrEqual(0);
     expect(t.indexOf("## Rules")).toBeLessThan(t.indexOf("## Codes"));
@@ -386,7 +386,7 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     put(proj, "rels.xlsx", excelFile({ rels: `${RELS}${"<Relationship".repeat(K)}`, shared: "<si><t>BILBY-4298</t></si>" }));
     put(proj, "rules.md", "# Rules\n");
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
-    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "1" });
+    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "2" });
     expect(text(proj, "tags.docx")).toContain("WALLABY-4298");
     expect(text(proj, "rels.xlsx")).toContain("BILBY-4298");
     expect(row(proj, "rules.md").extraction.state).toBe("extracted");
