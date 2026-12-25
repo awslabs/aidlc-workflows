@@ -342,6 +342,12 @@ const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buff
   ["document.xml: mc:Fallback that never closes", "word", () => wordFile("<mc:Fallback>".repeat(K))],
   ["document.xml: one long dotted tag name that never reaches its >", "word", () => wordFile(`<w:p><a${".a".repeat(K)}`)],
   ["document.xml: one long dashed tag name that never reaches its >", "word", () => wordFile(`<w:p><a${"-a".repeat(K)}`)],
+  ["footnotes.xml: a footnote that never closes", "word", () => zipOf([
+    ["[Content_Types].xml", "<Types/>"],
+    ["word/document.xml", '<w:p><w:footnoteReference w:id="1"/></w:p>', true],
+    ["word/_rels/document.xml.rels", '<Relationships><Relationship Id="rId1" Type="x/footnotes" Target="footnotes.xml"/></Relationships>'],
+    ["word/footnotes.xml", '<w:footnote w:id="1">'.repeat(K), true],
+  ])],
   ["_rels/.rels: Relationship that never reaches its >", "word", () =>
     zipOf([["_rels/.rels", "<Relationship".repeat(K), true], ["word/document.xml", "<w:p/>", true]])],
   ["workbook.xml.rels: Relationship that never reaches its >", "excel", () => excelFile({ rels: "<Relationship".repeat(K) })],
@@ -448,6 +454,58 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     const broken = read("excel", wordFile("<w:document/>"));
     expect(broken.status).toBe(2);
     expect(broken.stderr).toBe("it has no workbook part");
+  });
+});
+
+// A Word file keeps its notes in parts of their own, so a condition a contract or a requirement puts in a footnote was
+// left out, and the document was still `extracted` with no warning.
+describe("t-knowledge-office-readers: a Word file's footnotes and endnotes are read", () => {
+  const NOTE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+  const run = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
+  const ref = (kind: "footnote" | "endnote", id: number) => `<w:r><w:${kind}Reference w:id="${id}"/></w:r>`;
+  const note = (kind: "footnote" | "endnote", id: number, ...paras: string[]) =>
+    `<w:${kind} w:id="${id}">${paras.map((p) => `<w:p><w:r><w:${kind}Ref/></w:r>${run(` ${p}`)}</w:p>`).join("")}</w:${kind}>`;
+  const separator = '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>';
+  const file = (body: string, footnotes: string, endnotes = "", targets = ["footnotes.xml", "endnotes.xml"]) => zipOf([
+    ["[Content_Types].xml", "<Types/>"],
+    ["word/document.xml", `<w:document><w:body>${body}</w:body></w:document>`, true],
+    ["word/_rels/document.xml.rels", `<Relationships><Relationship Id="rId1" Type="${NOTE_REL}footnotes" Target="${targets[0]}"/><Relationship Id="rId2" Type="${NOTE_REL}endnotes" Target="${targets[1]}"/></Relationships>`],
+    [`word/${targets[0].replace("/word/", "")}`, `<w:footnotes>${separator}${footnotes}</w:footnotes>`, true],
+    ["word/endnotes.xml", `<w:endnotes>${endnotes}</w:endnotes>`, true],
+  ]);
+
+  test("each note is marked where it belongs and written after the text, footnotes and endnotes numbered together", () => {
+    const proj = project();
+    const body = `<w:p>${run("Refunds take 14 days")}${ref("footnote", 2)}${run(".")}</w:p>` +
+      `<w:tbl><w:tr><w:tc><w:p>${run("Limit")}${ref("endnote", 1)}</w:p></w:tc></w:tr></w:tbl>` +
+      `<w:p>${run("Fees apply")}${ref("footnote", 1)}${run(", as above")}${ref("footnote", 2)}</w:p>`;
+    put(proj, "contract.docx", file(body, note("footnote", 1, "Except in Aqaba.") + note("footnote", 2, "Business days only.", "Token NUTHATCH-3127."), note("endnote", 1, "Per customer.")));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(text(proj, "contract.docx")).toBe([
+      "Refunds take 14 days[^1].",
+      "| Limit[^2] |",
+      "| --- |",
+      "",
+      "Fees apply[^3], as above[^1]",
+      "",
+      "[^1]: Business days only. Token NUTHATCH-3127.",
+      "[^2]: Per customer.",
+      "[^3]: Except in Aqaba.",
+    ].join("\n"));
+  });
+
+  test("a note whose reference was deleted with Track Changes, or that nothing refers to, is not read", () => {
+    const body = `<w:p>${run("Kept")}<w:del w:id="9"><w:r><w:delText>gone</w:delText></w:r>${ref("footnote", 1)}</w:del>${ref("footnote", 2)}</w:p>`;
+    const notes = note("footnote", 1, "Deleted.") + note("footnote", 2, "Stays.") + note("footnote", 3, "Orphan.");
+    expect(officeText(file(body, notes), "word")).toBe("Kept[^1]\n\n[^1]: Stays.");
+  });
+
+  test("the notes part is the one the relationships name; a reference to a note that is not there leaves no mark", () => {
+    const body = `<w:p>${run("A")}${ref("footnote", 1)}${ref("footnote", 8)}</w:p>`;
+    for (const target of ["footnotes2.xml", "/word/footnotes2.xml"]) {
+      expect(officeText(file(body, note("footnote", 1, "One.")), "word"), "footnotes.xml").toBe("A[^1]\n\n[^1]: One.");
+      expect(officeText(file(body, note("footnote", 1, "Two."), "", [target, "endnotes.xml"]), "word"), target).toBe("A[^1]\n\n[^1]: Two.");
+    }
   });
 });
 
