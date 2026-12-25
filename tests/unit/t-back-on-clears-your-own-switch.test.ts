@@ -557,6 +557,47 @@ describe("t-back-on-clears-your-own-switch: the agent's config flags clear does 
     expect(get(w, "guard.review-freeze")).toStartWith("off");
   });
 
+  test("cleared with a team switch, sensors the person turned off for this work say set by you", () => {
+    const w = teamClone();
+    editState(w.proj, withLine("- **Sensors**: off (set by you)"));
+    w.off(LEARNINGS, "project");
+    w.commit();
+    w.off(SENSORS, "local");
+    const [learnings, line, ...rest] = w.clear(LEARNINGS, "--clear-bypass", SENSORS).split("\n");
+    expect(learnings).toBe(
+      "The project's shared settings in aidlc.settings.json keep learnings off for everyone on this project. " +
+        "Changing that file changes it.",
+    );
+    expect(rest).toEqual([]);
+    expect(w.recorded("local")).toEqual([]);
+    expect(w.recorded("project")).toEqual([LEARNINGS]);
+    expect(w.changed()).toBe("");
+    expect(line).toBe(
+      `The sensors switch is cleared for this project, but they stay ${OFF_FOR_WORK} set by you. ` +
+        "Do you want them on for this piece of work too?",
+    );
+    expect(get(w, "sensors")).toStartWith("off");
+  });
+
+  test("cleared with a team switch, summary confirmation turned off by a command says set by a command", () => {
+    const w = withSensorsShared(SUMMARY, withLine("- **Summary Confirmation**: off (set by a command)"));
+    expect(clearBoth(w, SUMMARY)).toBe(
+      "The summary confirmation (it reads your words back to you before the work goes on) switch is cleared for this " +
+        `project, but it stays ${OFF_FOR_WORK} set by a command. Do you want it on for this piece of work too?`,
+    );
+    expect(get(w, "summary-confirmation")).toStartWith("off");
+  });
+
+  test("cleared with a team switch, a check the person turned off for this work says set by you", () => {
+    const freeze = "AIDLC_DISABLE_REVIEW_FREEZE_HOOK";
+    const w = withSensorsShared(freeze, withLine("- **Guards Off**: review-freeze (set by you)"));
+    expect(clearBoth(w, freeze)).toBe(
+      "The review freeze check (it stops edits to work you already approved) switch is cleared for this project, " +
+        `but it stays ${OFF_FOR_WORK} set by you. Do you want it on for this piece of work too?`,
+    );
+    expect(get(w, "guard.review-freeze")).toStartWith("off");
+  });
+
   test("cleared with a team switch, learnings the work keeps on are back on", () => {
     const w = withSensorsShared(LEARNINGS, (state) => withLine("- **Learnings**: on (set by you)")(asBugfix(state)));
     expect(clearBoth(w, LEARNINGS)).toBe(

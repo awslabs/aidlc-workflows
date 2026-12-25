@@ -16,6 +16,7 @@ import {
   CEREMONY_ENV,
   CEREMONY_FIELDS,
   CEREMONY_KEYS,
+  changeControlSourceLabel,
   getField,
   GUARD_FENCE_ENV,
   parseCeremonyStateLine,
@@ -772,6 +773,12 @@ export function unrecordedSwitchLine(
   return `The ${label}${settingPurpose(label)} is not off for this project, so there is nothing to turn back on.`;
 }
 
+// `changeControlSourceLabel` adds "from " to other sources (such as `scope bugfix`
+// and already-worded Guard Policy strings), so only the two bare ones are reworded.
+function workSourceLabel(source: string): string {
+  return source === "you" || source === "command" ? changeControlSourceLabel(source) : source;
+}
+
 // What still keeps a setting off for the open piece of work once its switch is
 // cleared, in the words `config get` shows: its scope, its saved value or its
 // Guard Policy. Null when nothing does, or nothing can be read: it only words a
@@ -787,7 +794,7 @@ function heldOffByWork(
     const fence = SWITCHABLE_GUARD_FENCES.find((item) => GUARD_FENCE_ENV[item] === name);
     if (fence !== undefined && fence !== "plan-approval") {
       const resolved = resolveFences(resolveGuardPolicy(projectDir, state), state)[fence];
-      return resolved.value === "off" ? { source: resolved.source, key: `guard.${fence}` } : null;
+      return resolved.value === "off" ? { source: workSourceLabel(resolved.source), key: `guard.${fence}` } : null;
     }
     for (const key of CEREMONY_KEYS) {
       if (CEREMONY_ENV[key] !== name) continue;
@@ -795,7 +802,7 @@ function heldOffByWork(
       if (resolved.value !== "off") return null;
       // Guard Policy strict in memory keeps plan approval on whatever the work says.
       if (key === "plan_approval" && memoryGuardPolicyDeclarations(projectDir).some((item) => item.value === "strict")) return null;
-      return { source: resolved.source, key: key.replace("_", "-") };
+      return { source: workSourceLabel(resolved.source), key: key.replace("_", "-") };
     }
   } catch {
     // Unreadable work state keeps the plain line.
