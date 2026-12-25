@@ -281,7 +281,7 @@ function hostManifestDirectory(harness: PluginInventory["harness"]): string {
   if (harness === "kiro") return ".kiro-plugin";
   if (harness === "cursor") return ".cursor-plugin";
   if (harness === "copilot") return ".plugin";
-  if (harness === "antigravity") return ".antigravity-plugin";
+  if (harness === "antigravity") return ".";
   return ".opencode-plugin";
 }
 

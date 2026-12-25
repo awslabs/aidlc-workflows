@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { REPO_ROOT } from "../harness/fixtures.ts";
+import { REPO_ROOT, seedWorkspaceShell, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 
 let projectDir = "";
 let adapterPath = "";
@@ -194,6 +194,25 @@ describe("antigravity hook adapter contract", () => {
     expect(nested.json.decision).toBe("deny");
     expect(String(nested.json.reason)).toContain("nested delegation");
 
+    // Delegated/ambiguous subagents cannot bypass delegation fences via send_message,
+    // while known main conversations remain allowed.
+    const delegatedMsg = runAdapter("guard-tool-call", {
+      hookEventName: "PreToolUse",
+      conversationId: "unknown-child",
+      toolCall: { id: "msg-1", name: "send_message", args: { Recipient: "peer", Message: "hi" } },
+    });
+    expect(delegatedMsg.code).toBe(0);
+    expect(delegatedMsg.json.decision).toBe("deny");
+    expect(String(delegatedMsg.json.reason)).toContain("send_message");
+
+    const mainMsg = runAdapter("guard-tool-call", {
+      hookEventName: "PreToolUse",
+      conversationId: "main-b",
+      toolCall: { id: "msg-2", name: "send_message", args: { Recipient: "child", Message: "continue" } },
+    });
+    expect(mainMsg.code).toBe(0);
+    expect(mainMsg.json.decision).toBe("allow");
+
     // PostToolUse clears the spawn record cleanly.
     const clear = runAdapter("post-tool", {
       hookEventName: "PostToolUse",
@@ -229,12 +248,73 @@ describe("antigravity hook adapter contract", () => {
     expect(typeof normal.json).toBe("object");
   });
 
-  test("hooks.json matches read_file and view_file for reviewer-scope checks", () => {
+  test("hooks.json matches read_file, view_file, multi_replace_file_content, and send_message", () => {
     const hooks = JSON.parse(readFileSync(join(projectDir, ".agents", "hooks.json"), "utf-8")) as {
-      aidlc: { PreToolUse: Array<{ matcher: string }> };
+      aidlc: {
+        PreToolUse: Array<{ matcher: string }>;
+        PostToolUse: Array<{ matcher: string }>;
+      };
     };
-    const matcher = hooks.aidlc.PreToolUse[0].matcher;
-    expect(matcher).toContain("read_file");
-    expect(matcher).toContain("view_file");
+    const pre = hooks.aidlc.PreToolUse[0].matcher;
+    const post = hooks.aidlc.PostToolUse[0].matcher;
+    expect(pre).toContain("read_file");
+    expect(pre).toContain("view_file");
+    expect(pre).toContain("multi_replace_file_content");
+    expect(pre).toContain("send_message");
+    expect(post).toContain("multi_replace_file_content");
+    expect(post).not.toContain("send_message");
+  });
+
+  test("mapTool extracts ReplacementChunks for multi_replace_file_content", async () => {
+    const { mapTool } = (await import(adapterPath)) as {
+      mapTool: (toolCall: { name: string; args: Record<string, unknown> }) => {
+        name: string;
+        input: Record<string, unknown>;
+      };
+    };
+    const mapped = mapTool({
+      name: "multi_replace_file_content",
+      args: {
+        TargetFile: "/tmp/example.ts",
+        ReplacementChunks: [
+          { TargetContent: "const a = 1;", ReplacementContent: "const a = 2;" },
+          { TargetContent: "const b = 3;", ReplacementContent: "const b = 4;" },
+        ],
+      },
+    });
+    expect(mapped).toEqual({
+      name: "Edit",
+      input: {
+        file_path: "/tmp/example.ts",
+        old_string: "const a = 1;\nconst b = 3;",
+        new_string: "const a = 2;\nconst b = 4;",
+      },
+    });
+  });
+
+  test("promptHookRanRecently falls back to pre-workflow record-human-turn heartbeat", async () => {
+    const { promptHookRanRecently, hooksHealthReadDir } = (await import(
+      join(projectDir, ".aidlc", "tools", "aidlc-lib.ts")
+    )) as {
+      promptHookRanRecently: (dir?: string) => boolean;
+      hooksHealthReadDir: (dir: string) => string;
+    };
+    const workDir = mkdtempSync(join(tmpdir(), "aidlc-antigravity-turn1-"));
+    try {
+      seedWorkspaceShell(workDir);
+      writeFileSync(seededStateFile(workDir), "# AI-DLC State\n- **Status**: Running\n", "utf-8");
+      const ownHealth = hooksHealthReadDir(workDir);
+      const preHealth = join(workDir, "aidlc", "spaces", "default", "intents", ".aidlc-engine", "hooks-health");
+      expect(ownHealth).toBe(join(seededRecordDir(workDir), ".aidlc-engine", "hooks-health"));
+      mkdirSync(preHealth, { recursive: true });
+      writeFileSync(join(preHealth, "record-human-turn.last"), `${new Date().toISOString()}\n`, "utf-8");
+      expect(promptHookRanRecently(workDir)).toBe(true);
+      // An existing stale intent-local heartbeat must not be masked by preHealth.
+      mkdirSync(ownHealth, { recursive: true });
+      writeFileSync(join(ownHealth, "record-human-turn.last"), "2020-01-01T00:00:00.000Z\n", "utf-8");
+      expect(promptHookRanRecently(workDir)).toBe(false);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });

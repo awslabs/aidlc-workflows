@@ -51,7 +51,8 @@ function emitHooksJson(harnessDir: string): string {
       ],
       PreToolUse: [
         {
-          matcher: "run_command|read_file|view_file|write_file|edit_file|write_to_file|replace_file_content|invoke_subagent|ask_question",
+          matcher:
+            "run_command|read_file|view_file|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent|send_message|ask_question",
           hooks: [
             {
               type: "command",
@@ -63,7 +64,8 @@ function emitHooksJson(harnessDir: string): string {
       ],
       PostToolUse: [
         {
-          matcher: "run_command|write_file|edit_file|write_to_file|replace_file_content|invoke_subagent",
+          matcher:
+            "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent",
           hooks: [
             {
               type: "command",

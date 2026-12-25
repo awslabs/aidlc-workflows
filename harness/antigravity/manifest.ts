@@ -113,10 +113,10 @@ const manifest: HarnessManifest = {
   directiveMaxBytes: 7500,
   emit,
 
-  // Antigravity loads plugins from directory roots / plugins.json rather than a
-  // marketplace.json catalogue file.
+  // Antigravity reads plugin.json from the plugin root (not a hidden subdir)
+  // and does not use a marketplace catalogue file.
   plugin: {
-    manifestDir: ".antigravity-plugin",
+    manifestDir: ".",
     kind: "store",
     hostCatalogue: false,
     installRoots: [".agents"],

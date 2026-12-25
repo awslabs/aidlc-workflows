@@ -62,6 +62,12 @@ describe("antigravity packaging parity", () => {
     }
   });
 
+  test("plugin projection emits plugin.json at plugin root without hidden manifest subdir", () => {
+    const pluginRoot = join(REPO_ROOT, "dist", "plugins", "test-pro", "antigravity");
+    expect(existsSync(join(pluginRoot, "plugin.json"))).toBe(true);
+    expect(existsSync(join(pluginRoot, ".antigravity-plugin"))).toBe(false);
+  });
+
   test("codex and antigravity refuse coexistence over shared .agents directory in either order", () => {
     const initTool = join(REPO_ROOT, "core", "tools", "aidlc-init.ts");
     const runInit = (project: string, from: string, harness: string) =>

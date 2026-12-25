@@ -63,8 +63,8 @@ const HARNESS_CAPABILITIES = {
     skillsRoot: ".agents/skills",
     plugin: {
       kind: "store",
-      manifestDir: ".antigravity-plugin",
-      marketplaceDir: ".antigravity-plugin",
+      manifestDir: ".",
+      marketplaceDir: ".",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "antigravity-rules",

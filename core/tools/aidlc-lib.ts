@@ -30595,8 +30595,10 @@ export function hooksNeverRanHere(projectDir?: string): boolean {
 export function promptHookRanRecently(projectDir?: string): boolean {
   try {
     const project = resolveProjectDir(projectDir);
-    const path = join(hooksHealthReadDir(project), "record-human-turn.last");
-    if (!existsSync(path)) return false;
+    const own = join(hooksHealthReadDir(project), "record-human-turn.last");
+    const pre = join(engineDirFor(intentsDir(project)), "hooks-health", "record-human-turn.last");
+    const path = existsSync(own) ? own : existsSync(pre) ? pre : null;
+    if (path === null) return false;
     const beat = Date.parse(readFileSync(path, "utf-8").trim());
     if (!Number.isFinite(beat)) return false;
     const age = Date.now() - beat;

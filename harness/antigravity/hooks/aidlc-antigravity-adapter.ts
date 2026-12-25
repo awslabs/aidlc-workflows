@@ -115,7 +115,7 @@ function firstString(args: Record<string, unknown>, keys: readonly string[]): st
   return undefined;
 }
 
-function mapTool(toolCall?: AntigravityToolCall): { name: string; input: Record<string, unknown> } {
+export function mapTool(toolCall?: AntigravityToolCall): { name: string; input: Record<string, unknown> } {
   const rawName = toolCall?.name ?? "";
   const args = toolCall?.args ?? {};
   switch (rawName) {
@@ -132,14 +132,27 @@ function mapTool(toolCall?: AntigravityToolCall): { name: string; input: Record<
       };
     case "edit_file":
     case "replace_file_content":
+    case "multi_replace_file_content": {
+      const chunks = Array.isArray(args.ReplacementChunks)
+        ? (args.ReplacementChunks as Array<Record<string, unknown>>)
+        : [];
+      const chunkOld = chunks
+        .map((chunk) => (typeof chunk?.TargetContent === "string" ? chunk.TargetContent : ""))
+        .filter((part) => part.length > 0)
+        .join("\n");
+      const chunkNew = chunks
+        .map((chunk) => (typeof chunk?.ReplacementContent === "string" ? chunk.ReplacementContent : ""))
+        .filter((part) => part.length > 0)
+        .join("\n");
       return {
         name: "Edit",
         input: {
           file_path: firstString(args, ["Path", "TargetFile", "file_path", "path"]) ?? "",
-          old_string: firstString(args, ["Target", "TargetContent", "old_string"]) ?? "",
-          new_string: firstString(args, ["Replacement", "ReplacementContent", "new_string"]) ?? "",
+          old_string: firstString(args, ["Target", "TargetContent", "old_string"]) ?? chunkOld,
+          new_string: firstString(args, ["Replacement", "ReplacementContent", "new_string"]) ?? chunkNew,
         },
       };
+    }
     case "read_file":
     case "view_file":
       return {
@@ -562,6 +575,15 @@ export async function run(
             "AI-DLC approval gates and questions must render as numbered prose options in chat " +
             "while a workflow is Running, because picker results do not record a human turn. " +
             "Present the options as a numbered list with Other and end your turn.",
+        });
+        return 0;
+      }
+      if (payload.toolCall?.name === "send_message" && agent && !delegateChecksStandAside()) {
+        emitJson({
+          decision: "deny",
+          reason:
+            "AI-DLC nested delegation is not allowed: delegated specialists must complete " +
+            "their task directly without calling send_message.",
         });
         return 0;
       }
