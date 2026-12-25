@@ -42,7 +42,7 @@ example `/aidlc Read ./vision.md and build what it describes`. Relative paths
 resolve from the project root. When nothing is at that path, the workflow looks
 for project files with that name: with one match it reads it and tells you which
 file (at the latest when it asks you to approve the stage), with several it offers a numbered pick, and with none it asks for the
-path. It finds only document files (Markdown, text, PDF, Word, and similar),
+path. It finds only document files (Markdown, text, PDF, Word, Excel, and similar),
 outside hidden folders such as `.docker` or `.aws` and outside any nested
 repository. It never lists git-ignored files, symlinks, or files that look like
 secrets (`.env`, `*.pem`, `*.key`, `id_*`, or a name with
@@ -84,7 +84,7 @@ You can also add a document yourself at any time with
 anywhere in your project; one outside the knowledge folder is copied in and the
 line says where.
 
-A PDF or Word file works the same way: name it, for example
+A PDF, Word or Excel (`.xlsx`) file works the same way: name it, for example
 `/aidlc Build what ./brief.pdf describes`. The workflow copies it into
 `aidlc/spaces/<space>/knowledge/documents/`, adds it to the
 [knowledge base](08-knowledge.md), tells you in one line where it copied it and

@@ -1173,7 +1173,7 @@ const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: 
   "document-input": {
     route: "workspace document-input",
     flags: "[--onboard] [--include-ignored]",
-    about: "Reads the one file named in the record's document input request. --onboard copies a PDF or Word file into the knowledge base.",
+    about: "Reads the one file named in the record's document input request. --onboard copies a PDF, Word or Excel file into the knowledge base.",
   },
   recompose: {
     route: "recompose",
@@ -12455,7 +12455,7 @@ function handleCodekbPath(projectDir: string, flags: Record<string, string>): vo
 // and content beyond the same 200k-character delivery cap used by DocumentKB.
 // Successful output carries DocumentKB's path/content trust notices in the
 // same JSON object as the bytes they govern. No state write or audit event,
-// except that `--onboard` copies a PDF or Word file into the knowledge base
+// except that `--onboard` copies a PDF, Word or Excel file into the knowledge base
 // (see onboardDocumentInput). The stage says the line naming which file it read
 // or copied as soon as it gets it.
 function handleProjectDescription(projectDir: string): void {
@@ -12496,7 +12496,7 @@ const DOCUMENT_INPUT_WALK_CAP = 50_000;
 // configuration, credential, or key file the person did not point at.
 const DOCUMENT_INPUT_EXTENSIONS = new Set([
   "md", "markdown", "txt", "text", "rst", "adoc", "asciidoc", "org", "html", "htm",
-  "pdf", "docx", "doc", "rtf", "odt",
+  "pdf", "docx", "doc", "rtf", "odt", "xlsx",
 ]);
 
 // Names a looked-up file is never offered under, in its own name or any folder
@@ -12629,7 +12629,7 @@ async function handleDocumentInput(
   } = kb;
   const onboarding = flags.onboard !== undefined;
   const form = onboarding ? "document-input --onboard" : "document-input";
-  // A PDF or Word file is usually larger than the direct text cap, so the
+  // A PDF, Word or Excel file is usually larger than the direct text cap, so the
   // onboarding form reads under DocumentKB's per-document cap instead. The
   // text it returns is still held to the same 200k-character cap.
   const documentInputByteCap = onboarding
@@ -12782,7 +12782,7 @@ async function handleDocumentInput(
         `cannot read ${JSON.stringify(portablePath)} directly: ${errorMessage(error)} ` +
           "The path is resolved from the project root. Provide one accessible regular file " +
           "inside the project" +
-          (onboarding ? "." : "; for a PDF or Word file, run document-input --onboard."),
+          (onboarding ? "." : "; for a PDF, Word or Excel file, run document-input --onboard."),
       );
     }
   })();
@@ -12792,16 +12792,16 @@ async function handleDocumentInput(
   // that takes its markup out is the knowledge base's.
   const direct = mime === "text/plain" || mime === "text/markdown" || (mime === "text/html" && kb.decodesAsUtf8(bytes));
   if (!direct) {
-    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME) {
+    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME && mime !== kb.XLSX_MIME) {
       refuse(
         `${JSON.stringify(portablePath)} is ${mime}, not direct UTF-8 text, Markdown, PDF, ` +
-          "or Word, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
-          "or Word version.",
+          "Word or Excel, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
+          "Word or Excel version.",
       );
     }
     if (!onboarding) {
       refuse(
-        `${JSON.stringify(portablePath)} is a PDF or Word file, not direct UTF-8 text or ` +
+        `${JSON.stringify(portablePath)} is a PDF, Word or Excel file, not direct UTF-8 text or ` +
           "Markdown. Run document-input --onboard to add it to the knowledge base and read " +
           "its text.",
       );
@@ -12841,7 +12841,7 @@ async function handleDocumentInput(
   );
 }
 
-// `document-input --onboard`: a PDF or Word file the person named is copied
+// `document-input --onboard`: a PDF, Word or Excel file the person named is copied
 // into the active space's knowledge/documents/ and onboarded in-process by the
 // same `onboard` the knowledge command runs, so the person never runs a command
 // or types a document id. The bytes copied are the ones read above, bound to
@@ -16668,7 +16668,7 @@ export async function main(argv: string[]): Promise<void> {
       break;
     // document-input - direct-document boundary used by Intent Capture and
     // Requirements Analysis. One path in, one trust-marked JSON object out;
-    // read-only except `--onboard`, which adds a PDF or Word file to the
+    // read-only except `--onboard`, which adds a PDF, Word or Excel file to the
     // knowledge base.
     case "document-input":
       await handleDocumentInput(projectDir, flags);

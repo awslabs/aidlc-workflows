@@ -75,7 +75,7 @@ describe("a document the request names is onboarded at the plan step", () => {
   });
 
   // A request names files for every reason, so the step is offered only for the
-  // two kinds the agent cannot read for itself, only where the file is already
+  // kinds the agent cannot read for itself, only where the file is already
   // there, and never for a secret-looking name.
   test("a file the person asked to create carries no step", async () => {
     const proj = projectWithDocument();
@@ -110,7 +110,11 @@ describe("a document the request names is onboarded at the plan step", () => {
     }
   });
 
-  test("a Word document is offered too; other kinds are not", async () => {
+  test("a Word or Excel document is offered too; other kinds are not", async () => {
+    // One project per request: the first `next` opens the plan question.
+    const sheet = projectWithDocument({ "docs/mapping.xlsx": "PK\u0003\u0004" });
+    expect(String((await next(sheet, ["next", "Build what docs/mapping.xlsx describes"])).document_note ?? ""))
+      .toContain('"docs/mapping.xlsx"');
     const proj = projectWithDocument({ "docs/brief.docx": "PK\u0003\u0004", "docs/notes.txt": "plain" });
     expect(String((await next(proj, ["next", "Build what docs/brief.docx describes"])).document_note ?? ""))
       .toContain('"docs/brief.docx"');
