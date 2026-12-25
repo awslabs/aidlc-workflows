@@ -329,6 +329,84 @@ function runsText(xml: string): string {
     .map((t) => decode(t.body ?? "")).join("");
 }
 
+// --- Excel dates ---------------------------------------------------------------
+// Excel stores a date as a count of days, and only the cell's number format says it is one: read as stored, a due
+// date of 25 December 2026 is 46381, which nobody can check against the sheet.
+
+interface DateFormat {
+  date: boolean;
+  time: boolean;
+  /** `[h]:mm`: hours that go on past 24. */
+  elapsed: boolean;
+}
+
+// The formats Excel knows by number and leaves out of the file, the East Asian ones included (ECMA-376, 18.8.30).
+function builtinDateFormat(id: number): DateFormat | null {
+  if ((id >= 14 && id <= 17) || (id >= 27 && id <= 31) || id === 36 || (id >= 50 && id <= 54) || id === 57 || id === 58) {
+    return { date: true, time: false, elapsed: false };
+  }
+  if ((id >= 18 && id <= 21) || (id >= 32 && id <= 35) || id === 45 || id === 47 || id === 55 || id === 56) {
+    return { date: false, time: true, elapsed: false };
+  }
+  if (id === 22) return { date: true, time: true, elapsed: false };
+  if (id === 46) return { date: false, time: true, elapsed: true };
+  return null;
+}
+
+/** What a format code shows of a date, from its first section; null for a number, an amount or text. */
+function dateFormatOf(code: string): DateFormat | null {
+  // Excel's own limit on a format code: a longer one is not a format it wrote.
+  if (code.length > 255) return null;
+  // Text in quotes, an escaped or padding character, and AM/PM hold letters that are not date parts.
+  const plain = code.replace(/"[^"]*"|[\\_*]./g, "").replace(/am\/pm|a\/p/gi, "").split(";")[0];
+  const elapsed = /\[(?:h+|m+|s+)\]/i.test(plain);
+  const parts = plain.replace(/\[[^\]]*\]/g, "");
+  const time = elapsed || /[hs]/i.test(parts);
+  // An m beside hours or seconds is minutes; on its own it is a month.
+  const date = /[yd]/i.test(parts) || (!time && /m/i.test(parts));
+  return date || time ? { date, time, elapsed } : null;
+}
+
+/** For each cell style, by its place in cellXfs: how it shows a date, or null when it shows a number. */
+function dateStyles(xml: string): Array<DateFormat | null> {
+  const section = (name: string) =>
+    elements(xml, new RegExp(`<(?:[\\w.-]+:)?${name}\\b[^<>]*>`, "g"), new RegExp(`</(?:[\\w.-]+:)?${name}>`, "g")).next().value?.body ?? "";
+  const custom = new Map<number, DateFormat | null>();
+  for (const m of section("numFmts").matchAll(/<(?:[\w.-]+:)?numFmt\b([^<>]*)>/g)) {
+    custom.set(Number(attr(m[1], "numFmtId")), dateFormatOf(attr(m[1], "formatCode") ?? ""));
+  }
+  return [...section("cellXfs").matchAll(/<(?:[\w.-]+:)?xf\b([^<>]*)>/g)].map((m) => {
+    const id = Number(attr(m[1], "numFmtId") ?? 0);
+    return custom.has(id) ? custom.get(id) ?? null : builtinDateFormat(id);
+  });
+}
+
+const DAY_SECONDS = 86_400;
+const LAST_DAY = 2_958_465; // 9999-12-31, the last date Excel has.
+
+/** A date cell's stored count as the date it is (2026-12-25, 2026-12-25 14:30, 14:30), or null for a count Excel has
+ *  no date for. ISO order, whatever the format: 03/04 is two different days to two readers. */
+function dateText(stored: string, format: DateFormat, from1904: boolean): string | null {
+  const count = stored.trim() === "" ? Number.NaN : Number(stored);
+  if (!(count >= 0 && count <= LAST_DAY + 1)) return null;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const clock = (seconds: number) => {
+    const s = seconds % 60;
+    return `${two(Math.floor(seconds / 3600))}:${two(Math.floor(seconds / 60) % 60)}${s === 0 ? "" : `:${two(s)}`}`;
+  };
+  // A time is a fraction no binary number holds exactly: 14:30 comes back as 14:29:59.99 unless it is rounded first.
+  const seconds = Math.round(count * DAY_SECONDS);
+  if (format.elapsed && !format.date) return clock(seconds);
+  if (!format.date) return clock(seconds % DAY_SECONDS);
+  const day = (format.time ? Math.floor(seconds / DAY_SECONDS) : Math.floor(count)) + (from1904 ? 1462 : 0);
+  if (day < 1 || day > LAST_DAY) return null;
+  // Excel counts a 29 February 1900 that never was, so the days before it are one off.
+  const date = day === 60
+    ? "1900-02-29"
+    : new Date(Date.UTC(1899, 11, day < 60 ? 31 : 30) + day * DAY_SECONDS * 1000).toISOString().slice(0, 10);
+  return format.time ? `${date} ${clock(seconds % DAY_SECONDS)}` : date;
+}
+
 /** An Excel workbook's text: each sheet, in workbook order, as a "## <name>" section and a Markdown table. */
 export function xlsxText(parts: Map<string, string>): string {
   const workbook = parts.get("xl/workbook.xml");
@@ -344,6 +422,8 @@ export function xlsxText(parts: Map<string, string>): string {
   const stringTags = /<(?:[\w.-]+:)?si\b[^<>]*?(\/?)>/g;
   const shared = [...elements(parts.get("xl/sharedStrings.xml") ?? "", stringTags, /<\/(?:[\w.-]+:)?si>/g, (tag) => tag[1] === "/")]
     .map((si) => runsText(si.body ?? ""));
+  const styles = dateStyles(parts.get("xl/styles.xml") ?? "");
+  const from1904 = ["1", "true"].includes(attr(/<(?:[\w.-]+:)?workbookPr\b([^<>]*)>/.exec(workbook)?.[1] ?? "", "date1904") ?? "");
   const out: string[] = [];
   for (const m of workbook.matchAll(/<(?:[\w.-]+:)?sheet\b([^<>]*?)\/?>/g)) {
     const name = attr(m[1], "name") ?? "Sheet";
@@ -362,13 +442,14 @@ export function xlsxText(parts: Map<string, string>): string {
         const body = c.body ?? "";
         const type = attr(attrs, "t");
         const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;
+        const format = type === undefined || type === "n" ? styles[Number(attr(attrs, "s") ?? 0)] ?? null : null;
         const value = type === "s" && v !== undefined
           ? (shared[Number(v)] ?? "")
           : type === "inlineStr"
           ? runsText(body)
           : type === "b" && v !== undefined
           ? (v.trim() === "1" ? "TRUE" : "FALSE")
-          : decode(v ?? "");
+          : (format !== null && v !== undefined ? dateText(v, format, from1904) : null) ?? decode(v ?? "");
         while (cells.length < at) cells.push("");
         cells[at] = value;
         next = at + 1;

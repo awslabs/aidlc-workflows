@@ -389,6 +389,59 @@ describe("t-knowledge-office-readers: an empty shared string keeps its place, ho
   });
 });
 
+// Excel stores a date as a count of days and says it is one only in the cell's number format, so a due date was read
+// as 46381. The counts here are Excel's own: 46381 is 25 December 2026, and .604166666666667 of a day is 14:30.
+describe("t-knowledge-office-readers: an Excel date is read as a date", () => {
+  const stylesOf = (formats: ReadonlyArray<number | string>) =>
+    `<styleSheet><numFmts>${formats.map((f, i) => typeof f === "string" ? `<numFmt numFmtId="${164 + i}" formatCode="${f.replaceAll('"', "&quot;")}"/>` : "").join("")}</numFmts>` +
+    `<cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/>${formats.map((f, i) => `<xf numFmtId="${typeof f === "string" ? 164 + i : f}" applyNumberFormat="1"/>`).join("")}</cellXfs>` +
+    '<dxfs><dxf><numFmt numFmtId="164" formatCode="0.00"/></dxf></dxfs></styleSheet>';
+  // One row, a cell for each [format, stored value].
+  const shown = (cells: ReadonlyArray<readonly [number | string, string]>, workbook = WORKBOOK): string[] => {
+    const book = zipOf([
+      ["[Content_Types].xml", "<Types/>"],
+      ["xl/workbook.xml", workbook],
+      ["xl/_rels/workbook.xml.rels", RELS.replace("</Rel", '<Relationship Id="rId2" Target="styles.xml"/></Rel')],
+      ["xl/styles.xml", stylesOf(cells.map(([format]) => format))],
+      ["xl/worksheets/sheet1.xml", sheetOf(`<row>${cells.map(([, v], i) => `<c s="${i + 1}"><v>${v}</v></c>`).join("")}</row>`)],
+    ]);
+    return officeText(book, "excel").split("\n")[2].slice(2, -2).split(" | ");
+  };
+
+  test("Excel's own date and time formats, and a sheet's custom ones", () => {
+    expect(shown([
+      [14, "46381"], [22, "46381.604166666664"], [20, "0.604166666666667"], [21, "46381.604224537"],
+      ["yyyy\\-mm\\-dd", "46381"], ['[$-409]d" of "mmmm yyyy;@', "46381"], ["mmm", "46381"],
+      ["dd/mm/yyyy h:mm AM/PM", "46381.604166666664"], ["[h]:mm", "1.5"],
+    ])).toEqual([
+      "2026-12-25", "2026-12-25 14:30", "14:30", "14:30:05",
+      "2026-12-25", "2026-12-25", "2026-12-25",
+      "2026-12-25 14:30", "36:00",
+    ]);
+  });
+
+  test("a number stays the number the file stores, whatever letters its format quotes", () => {
+    expect(shown([
+      [0, "46381"], [9, "0.15"], [44, "46381"], ['0" days"', "46381"], ["0\\d", "46381"], ["[Red]0.00", "46381"], ["0.00E+00", "46381"], ["_d0", "46381"],
+    ])).toEqual(["46381", "0.15", "46381", "46381", "46381", "46381", "46381", "46381"]);
+  });
+
+  test("a date shown with no time keeps its own day however late the time it hides", () => {
+    expect(shown([[14, "46381.999999"]])).toEqual(["2026-12-25"]);
+  });
+
+  test("the first days of 1900, the workbook that counts from 1904, and a count with no date", () => {
+    expect(shown([[14, "1"], [14, "59"], [14, "60"], [14, "61"], [14, "2958465"]]))
+      .toEqual(["1900-01-01", "1900-02-28", "1900-02-29", "1900-03-01", "9999-12-31"]);
+    expect(shown([[14, "44919"]], WORKBOOK.replace("<sheets>", '<workbookPr date1904="1"/><sheets>'))).toEqual(["2026-12-25"]);
+    expect(shown([[14, "0"], [14, "-3"], [14, "2958466"], [14, "1e300"]])).toEqual(["0", "-3", "2958466", "1e300"]);
+  });
+
+  test("a workbook with no styles, and a cell that names a style it does not have, read as before", () => {
+    expect(officeText(excelFile({ sheet: sheetOf('<row><c s="7"><v>46381</v></c></row>') }), "excel")).toContain("| 46381 |");
+  });
+});
+
 describe("t-knowledge-office-readers: a file the reader is slow on cannot hold onboard or sync", () => {
   for (const [name, kind, make] of PATHOLOGICAL) {
     test(`${name}: read in linear time`, () => {
