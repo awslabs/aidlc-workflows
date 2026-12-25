@@ -385,6 +385,8 @@ import {
   cliVersionShown,
   probeHarnessCli,
   probeRuntime,
+  PROVIDER_PENDING_ACTIONS,
+  type ProviderPendingActionId,
   providerFiles,
   providerIssues,
   providerMenuCopy,
@@ -2405,7 +2407,7 @@ function diagnosticWizard(
             : "cursor-provider-configuration";
           skipMarkDone.add(action);
           writeMenuText(
-            `  ${action} remains pending. Complete it with --acknowledge or --mark-done ${action}.\n`,
+            `  The manual provider setup stays open. Complete it with --acknowledge or --mark-done ${action}.\n`,
           );
         }
       }
@@ -2416,10 +2418,8 @@ function diagnosticWizard(
     for (const action of next.pendingActions ?? []) {
       if (action.status === "done") continue;
       if (skipMarkDone.has(action.id)) continue;
-      const answer = promptYesDefault(
-        `  Mark ${action.id} done now?`,
-        false,
-      );
+      writeMenuRow("  ", PROVIDER_PENDING_ACTIONS[action.id as ProviderPendingActionId].label);
+      const answer = promptYesDefault("  Is this done?", false);
       if (answer) {
         next = providerRecordFromArgs(
           next,
@@ -2779,6 +2779,7 @@ function diagnosticSummary(
   section: DiagnosticSection,
   next: RuntimeRecord | ProvidersRecord | TrustRecord | null,
   harness: ModelHarness,
+  mode: "human" | "quiet" | "json",
 ): { lines: string[]; notes: string[] } {
   if (section === "runtime") {
     return {
@@ -2810,8 +2811,12 @@ function diagnosticSummary(
               : ""
           }`,
       ],
+      // The id is what --mark-done takes: a script reading --json gets it, a
+      // person reads the step's own words.
       notes: record
-        ? pendingProviderIssues(record, harness).map((issue) => `${issue.id}: ${issue.message}`)
+        ? pendingProviderIssues(record, harness).map((issue) =>
+          mode === "json" ? `${issue.id}: ${issue.message}` : issue.message
+        )
         : [],
     };
   }
@@ -3619,7 +3624,7 @@ function prepareDiagnosticSection(
       cancelled: `${section} configuration change cancelled`,
     };
   }
-  const summary = diagnosticSummary(section, next, selected.harness);
+  const summary = diagnosticSummary(section, next, selected.harness, options.mode);
   return {
     argv: diagnosticPipelineArgv(argv),
     context: {
