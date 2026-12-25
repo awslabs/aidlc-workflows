@@ -481,3 +481,9 @@ If `directive.reviewer` is present, invoke the reviewer as a sub-agent (via the 
 ### GitHub Copilot
 
 If `directive.reviewer` is present, invoke the reviewer as a sub-agent (delegate to the reviewer custom agent - the `.github/agents/` roster is exposed as callable agents).
+
+---
+
+### Antigravity
+
+If `directive.reviewer` is present, invoke the reviewer as a read-only sub-agent via `invoke_subagent` (passing the reviewer persona instructions from `.aidlc/agents/`).

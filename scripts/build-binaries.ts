@@ -1732,6 +1732,40 @@ function cursorAdapterGate(artifact: string): GateResult {
   }
 }
 
+function antigravityAdapterGate(artifact: string): GateResult {
+  const project = mkdtempSync(join(tmpdir(), "aidlc-binary-antigravity-"));
+  try {
+    cpSync(join(REPO_ROOT, "dist-release", "antigravity", ".aidlc"), join(project, ".aidlc"), {
+      recursive: true,
+    });
+    const input = JSON.stringify({
+      hookEventName: "SessionStart",
+      cwd: project,
+      workspacePaths: [project],
+      conversationId: `binary-gate-${Date.now()}`,
+    });
+    const result = run(artifact, ["engine", "adapter", "antigravity", "session-start"], {
+      cwd: project,
+      env: { ...process.env, PATH: "" },
+      input,
+      timeoutMs: DEFAULT_SUBPROCESS_TIMEOUT_MS,
+    });
+    const output = `${result.stdout}\n${result.stderr}`;
+    return commandGate(
+      "adapter-antigravity-session-start",
+      result,
+      result.status === 0 &&
+        !/not available|Cannot find module|\/\$bunfs\/|unknown command/.test(output),
+      {
+        expected: "Antigravity adapter invokes session-start through the compiled dispatcher",
+        actual: result.stdout.trim() || result.stderr.trim(),
+      },
+    );
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+}
+
 function copilotAdapterGate(artifact: string): GateResult {
   const project = mkdtempSync(join(tmpdir(), "aidlc-binary-copilot-"));
   try {
@@ -2530,8 +2564,14 @@ function buildTarget(target: TargetConfig): TargetResult {
     result.gates.push(harnessRuntimeGate(actual.artifact, "cursor", ".cursor"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "kiro", ".kiro"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "kiro-ide", ".kiro"));
+    result.gates.push(harnessRuntimeGate(actual.artifact, "antigravity", ".aidlc"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "copilot", ".aidlc"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "opencode", ".aidlc"));
+    result.gates.push(harnessProbeGate(
+      actual.artifact,
+      "antigravity",
+      ".agents/hooks.json present (hook wiring)",
+    ));
     result.gates.push(harnessProbeGate(
       actual.artifact,
       "kiro",
@@ -2593,6 +2633,7 @@ function buildTarget(target: TargetConfig): TargetResult {
     result.gates.push(planApprovalAdapterGate(actual.artifact, "codex"));
     result.gates.push(planApprovalAdapterGate(actual.artifact, "kiro"));
     result.gates.push(cursorAdapterGate(actual.artifact));
+    result.gates.push(antigravityAdapterGate(actual.artifact));
     result.gates.push(copilotAdapterGate(actual.artifact));
     result.gates.push(copilotLegacyProjectGate(actual.artifact));
     result.gates.push(projectCopyIgnoredGate(

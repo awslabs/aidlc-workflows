@@ -260,7 +260,8 @@ not to scan or document it:
 - the harness directories `.claude/`, `.kiro/`, `.codex/`, `.cursor/`,
   `.opencode/`, and `.aidlc/`, and the `aidlc/` workspace;
 - the agents, hooks, and skills AI-DLC writes under `.github/` (Copilot) and
-  `.agents/` (Codex): the `aidlc`-named ones, and every skill whose `SKILL.md`
+  `.agents/` (Codex and Antigravity, including `.agents/hooks.json` and
+  `.agents/rules/aidlc-onboarding.md`): the `aidlc`-named ones, and every skill whose `SKILL.md`
   frontmatter says `generated-by: aidlc-runner-gen` (stage runners, plugin
   stages included);
 - the root files AI-DLC writes whole: the whole-file root integrations the

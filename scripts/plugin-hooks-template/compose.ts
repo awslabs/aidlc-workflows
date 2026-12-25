@@ -67,9 +67,19 @@ const HARNESS_NAME = (() => {
     // Legacy installs did not record a distribution name.
   }
   if (HARNESS_LEAF === ".aidlc") {
-    return existsSync(join(PROJECT_DIR, ".github", "hooks", "aidlc.json"))
-      ? "copilot"
-      : "opencode";
+    if (existsSync(join(PROJECT_DIR, ".github", "hooks", "aidlc.json"))) return "copilot";
+    const antiHooks = join(PROJECT_DIR, ".agents", "hooks.json");
+    if (existsSync(antiHooks)) {
+      try {
+        const raw = readFileSync(antiHooks, "utf-8");
+        if (raw.includes("aidlc-antigravity-adapter") || raw.includes("adapter antigravity")) {
+          return "antigravity";
+        }
+      } catch {
+        // ignore unreadable user-owned hooks.json
+      }
+    }
+    return "opencode";
   }
   return HARNESS_LEAF.replace(/^\./, "");
 })();
@@ -96,14 +106,14 @@ const KIRO_KAS_LAYOUT = (() => {
   return existsSync(join(HARNESS_DIR, "agents", "aidlc-aidlc.md")) || existsSync(join(HARNESS_DIR, "agents", "aidlc.md"));
 })();
 const IS_COPILOT = HARNESS_NAME === "copilot";
+const IS_ANTIGRAVITY = HARNESS_NAME === "antigravity";
 const IS_OPENCODE = HARNESS_NAME === "opencode";
 const STAGES_DIR = join(HARNESS_DIR, "aidlc-common", "stages");
-// The harness's skill-discovery root: Copilot's .github/skills, Codex's
-// .agents/skills (it ships no <harnessDir>/skills; same rule as the engine's
-// resolveSkillsPath), else <harnessDir>/skills.
+// The harness's skill-discovery root: Copilot's .github/skills, Codex's and
+// Antigravity's .agents/skills, else <harnessDir>/skills.
 const SKILLS_DIR = IS_COPILOT
   ? join(PROJECT_DIR, ".github", "skills")
-  : HARNESS_NAME === "codex" && !existsSync(join(HARNESS_DIR, "skills"))
+  : IS_ANTIGRAVITY || (HARNESS_NAME === "codex" && !existsSync(join(HARNESS_DIR, "skills")))
     ? join(PROJECT_DIR, ".agents", "skills")
     : join(HARNESS_DIR, "skills");
 const PHASES = ["initialization", "ideation", "inception", "construction", "operation"];
@@ -1332,10 +1342,11 @@ interface KiroPluginAgentPrechecks {
 // A plugin persona is the source for the native twin emitted later in this
 // pass, so accept a stage reference only when that twin survives projection.
 function nativeAgentsDir(): string {
-  return join(PROJECT_DIR, IS_COPILOT ? ".github" : ".opencode", "agents");
+  return join(PROJECT_DIR, IS_COPILOT ? ".github" : IS_ANTIGRAVITY ? ".aidlc" : ".opencode", "agents");
 }
 
 function pluginShipsViableNativeAgent(agent: string): boolean {
+  if (IS_ANTIGRAVITY) return existsSync(join(PLUGIN_ROOT, "agents", `${agent}.md`));
   const file = join(PLUGIN_ROOT, "agents", `${agent}.md`);
   if (!existsSync(file)) return false;
   let content = "";
@@ -1596,7 +1607,9 @@ async function kiroPluginAgentPrechecks(): Promise<KiroPluginAgentPrechecks | nu
               ? `author ${HARNESS_LEAF}/agents/${gap.agent}.toml (the shipped aidlc-*-agent.toml shape)`
               : IS_COPILOT
                 ? `author .github/agents/${gap.agent}.md (a Copilot custom agent with closed frontmatter)`
-                : `author .opencode/agents/${gap.agent}.md (an OpenCode subagent with closed frontmatter)`,
+                : IS_ANTIGRAVITY
+                  ? `author .aidlc/agents/${gap.agent}.md (Antigravity persona file referenced inline or in invoke_subagent briefs)`
+                  : `author .opencode/agents/${gap.agent}.md (an OpenCode subagent with closed frontmatter)`,
       );
     }
     if (gap.missingTrust) {

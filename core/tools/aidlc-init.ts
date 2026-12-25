@@ -889,6 +889,7 @@ function configPositionals(argv: readonly string[]): Array<{ value: string; inde
 
 function modelHarness(value: string): ModelHarness {
   if (
+    value === "antigravity" ||
     value === "claude" ||
     value === "codex" ||
     value === "copilot" ||
@@ -2380,12 +2381,15 @@ function diagnosticWizard(
         args.push("--opencode-default", offer ? "yes" : "no");
       }
       if (
+        selected.harness === "antigravity" ||
         selected.harness === "codex" ||
         selected.harness === "copilot" ||
         selected.harness === "cursor"
       ) {
         writeMenuText(
-          selected.harness === "codex"
+          selected.harness === "antigravity"
+            ? "Configure the provider and select the model in Antigravity before acknowledging this step.\n"
+            : selected.harness === "codex"
             ? "Configure the provider, credentials, and model in ~/.codex/config.toml before acknowledging this step.\n"
             : selected.harness === "copilot"
             ? "Configure Copilot BYOK provider variables before acknowledging this step.\n"
@@ -2398,7 +2402,9 @@ function diagnosticWizard(
         if (acknowledged) {
           args.push("--acknowledge");
         } else {
-          const action = selected.harness === "codex"
+          const action = selected.harness === "antigravity"
+            ? "antigravity-provider-configuration"
+            : selected.harness === "codex"
             ? "codex-provider-configuration"
             : selected.harness === "copilot"
             ? "copilot-byok-configuration"
@@ -9020,6 +9026,9 @@ function firstRunNextCommands(distribution: string): [string, string] {
   if (distribution === "kiro-ide") {
     return ["kiro                          open Kiro IDE (or kiro-cli --v3) in this repo", '/aidlc "what you want built"  describe your first intent'];
   }
+  if (distribution === "antigravity") {
+    return ["agy                            open Antigravity in this repo", '/aidlc "what you want built"  describe your first intent'];
+  }
   if (distribution === "copilot") {
     return ["copilot                        open Copilot CLI in this repo", '/aidlc "what you want built"  describe your first intent'];
   }
@@ -11908,7 +11917,7 @@ function prepareModelsSection(
     // On Cursor and GitHub Copilot the session sets every agent's model and
     // effort, so a clean check names the session, as doctor does, not the
     // recorded policy.
-    const sessionSet = harness === "cursor" || harness === "copilot";
+    const sessionSet = harness === "cursor" || harness === "copilot" || harness === "antigravity";
     // On Kiro's row the agent files' models are checked against Kiro CLI's
     // list whether or not they match the record.
     const agentModels = harness === "kiro-ide" ? kiroAgentModelReport(kiroIdeAgentFileModels(selected.root)) : null;

@@ -1709,6 +1709,8 @@ const AGENT_HOST_PREFIXES: Readonly<Record<string, string>> = Object.freeze({
   KIRO_: "Kiro",
   OPENCODE: "opencode",
   COPILOT_: "Copilot",
+  ANTIGRAVITY_: "Antigravity",
+  AGY_: "Antigravity",
   VSCODE_: "VS Code",
 });
 
