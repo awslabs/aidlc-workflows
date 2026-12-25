@@ -39,8 +39,10 @@ options:
 
 Record their answer as **Continuing automatically** in the Construction module
 (`stage-protocol-construction.md`) says, and never repeat the offer after a
-choice is known. Grouped Plan Approval changes the presentation only; every Unit
-still needs its own valid receipt.
+choice is known. The engine records the offer itself (a `QUESTION_ASKED` row of
+type `autonomy-choice` when the step goes out), and `set-autonomy` names that
+question on its row. Grouped Plan Approval changes the presentation only; every
+Unit still needs its own valid receipt.
 
 For a legacy workflow without the checkpoint field, retain the first
 Construction-stage review; under unit-major its late stage approvals are one

@@ -135,9 +135,7 @@ Explicit on-demand requests remain valid at any point during Construction. Recor
 the choice only with
 `{{INVOKE}} engine bolt set-autonomy --mode autonomous --message <id>` (the
 message they chose it in) or `--mode gated`, never with `log decision` or
-`log answer` first, then re-run `next`. The engine records the offer itself
-(a `QUESTION_ASKED` row of type `autonomy-choice` when the step goes out), and
-`set-autonomy` names that question on its row. Never infer a grant from silence.
+`log answer` first, then re-run `next`. Never infer a grant from silence.
 Escalation requires a fresh human turn; revocation to `gated` does not.
 An autonomous grant waives ordinary completion questions; Plan Approval, enabled
 summary confirmation, verification command selection, skeleton approval, and
