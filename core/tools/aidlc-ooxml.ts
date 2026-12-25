@@ -266,16 +266,20 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
   let span = 1;
   let filled = 0;
   let changes = 0;
+  let movedAway = 0;
+  const add = (piece: string) => {
+    if (movedAway === 0) para += piece;
+  };
   for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
     const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
-      if (inText) para += decode(text);
+      if (inText) add(decode(text));
       continue;
     }
     if (name === "t") inText = closing !== "/" && selfClosing !== "/";
-    else if (name === "tab" && closing !== "/") para += "\t";
-    else if (name === "noBreakHyphen" && closing !== "/") para += "-";
-    else if ((name === "br" || name === "cr") && closing !== "/") para += "\n";
+    else if (name === "tab" && closing !== "/") add("\t");
+    else if (name === "noBreakHyphen" && closing !== "/") add("-");
+    else if ((name === "br" || name === "cr") && closing !== "/") add("\n");
     else if (name === "p" && closing === "/") {
       if (depth > 0) cellParas.push(para);
       else out.push(para);
@@ -306,6 +310,8 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
       }
     } else if (name === "tcPrChange" || name === "trPrChange") {
       if (selfClosing !== "/") changes = closing === "/" ? Math.max(0, changes - 1) : changes + 1;
+    } else if (name === "moveFrom") {
+      if (selfClosing !== "/") movedAway = closing === "/" ? Math.max(0, movedAway - 1) : movedAway + 1;
     } else if (name === "gridSpan" && depth === 1 && changes === 0 && closing !== "/") {
       span = spanOf(attr(attrs, "val"));
     } else if (name === "gridBefore" && depth === 1 && changes === 0 && closing !== "/") {
