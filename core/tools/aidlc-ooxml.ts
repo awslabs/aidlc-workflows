@@ -229,6 +229,17 @@ function cell(text: string): string {
   return text.replace(/\s+/g, (run) => run.includes("\n") ? " / " : run).replace(/\|/g, "\\|").trim();
 }
 
+/** The widest a merged cell makes a row: HTML's own cap on `colspan` (a Word table has at most 63 columns). The
+ *  blanks a merge adds stop there, so a few bytes of markup cannot make every row of a table a million cells wide. */
+export const TABLE_SPAN_MAX = 1000;
+
+/** How many columns (or rows) a merged cell's attribute says it takes: a whole number from `least` to `max`, the
+ *  leading digits of the value as a browser reads `colspan`, else `least`. */
+export function spanOf(value: string | null | undefined, max = TABLE_SPAN_MAX, least = 1): number {
+  const n = Number.parseInt(value ?? "", 10);
+  return Number.isNaN(n) || n < least ? least : Math.min(n, max);
+}
+
 /** Rows as a Markdown table, the first row its header: the HTML reader's tables read as a Word file's do. */
 export function table(rows: string[][]): string[] {
   if (rows.length === 0) return [];
@@ -248,8 +259,15 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
   let rows: string[][] = [];
   let row: string[] = [];
   let cellParas: string[] = [];
-  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])[^<>]*?(\/?)>|([^<]+)/g)) {
-    const [, closing, name, selfClosing, text] = m;
+  // A merged cell is one w:tc: its gridSpan is how many grid columns it covers, and a row's gridBefore how many it
+  // skips before its first cell. The cells they cover are written blank, so each later value stays under its
+  // heading. A tracked change's tcPrChange or trPrChange holds the properties from before it, never read.
+  // Blanks after a row's last cell are left out: they fill in where another row has a cell, and never widen the table.
+  let span = 1;
+  let filled = 0;
+  let changes = 0;
+  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
+    const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
       if (inText) para += decode(text);
       continue;
@@ -272,11 +290,26 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
         out.push(...table(rows), "");
       }
     } else if (name === "tr" && depth === 1) {
-      if (closing !== "/") row = [];
-      else rows.push(row);
+      if (closing !== "/") {
+        row = [];
+        filled = 0;
+        changes = 0;
+      } else rows.push(row.slice(0, filled));
     } else if (name === "tc" && depth === 1) {
-      if (closing !== "/") cellParas = [];
-      else row.push(cellParas.join("\n"));
+      if (closing !== "/") {
+        cellParas = [];
+        span = 1;
+        changes = 0;
+      } else {
+        filled = row.push(cellParas.join("\n"));
+        for (let i = 1; i < span && row.length < TABLE_SPAN_MAX; i++) row.push("");
+      }
+    } else if (name === "tcPrChange" || name === "trPrChange") {
+      if (selfClosing !== "/") changes = closing === "/" ? Math.max(0, changes - 1) : changes + 1;
+    } else if (name === "gridSpan" && depth === 1 && changes === 0 && closing !== "/") {
+      span = spanOf(attr(attrs, "val"));
+    } else if (name === "gridBefore" && depth === 1 && changes === 0 && closing !== "/") {
+      for (let i = spanOf(attr(attrs, "val"), TABLE_SPAN_MAX, 0); i > 0 && row.length < TABLE_SPAN_MAX; i--) row.push("");
     }
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
