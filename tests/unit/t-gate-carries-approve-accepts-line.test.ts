@@ -34,20 +34,19 @@ afterEach(() => {
 const FINDING = "| Medium | requirements.md | A title of only spaces is not said to be blank | Say that it is refused |";
 const LINE =
   "The review left one point open: R-01 (A title of only spaces is not said to be blank). If you just approve, " +
-  "I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what " +
+  "I'll move on with it still open. Or type your approval and add what " +
   "you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
 
 const row = (severity: string, text: string): string => `| ${severity} | requirements.md | ${text} | Change it |`;
 const THREE = [row("Minor", "The first point"), row("Major", "The second point"), row("Critical", "The third point")];
 const LINE_THREE =
   "The review left 3 points open: R-01 (The first point), R-02 (major: The second point) and R-03 (critical: The " +
-  "third point). If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about " +
-  "them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply " +
-  "(and why).";
+  "third point). If you just approve, I'll move on with them still open. Or type your approval and add which ones I " +
+  "should fix, which you're fine living with, and which don't apply (and why).";
 const TWO = [row("Minor", "The first point"), row("Minor", "The second point")];
 const LINE_TWO =
   "The review left 2 points open: R-01 (The first point) and R-02 (The second point). If you just approve, I'll " +
-  "move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add " +
+  "move on with them still open. Or type your approval and add " +
   "which ones I should fix, which you're fine living with, and which don't apply (and why).";
 const FIVE = [
   row("Critical", "Point one"), row("Major", "Point two"), row("Minor", "Point three"), row("Minor", "Point four"),
@@ -55,14 +54,13 @@ const FIVE = [
 ];
 const LINE_FIVE =
   "The review left 5 points open: R-01, R-02, R-03, R-04 and R-05 (1 critical, 1 major, 2 minor, 1 medium), each " +
-  "described above. If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided " +
-  "about them. Or type your approval and add which ones I should fix, which you're fine living with, and which " +
-  "don't apply (and why).";
+  "described above. If you just approve, I'll move on with them still open. Or type your approval and add which ones " +
+  "I should fix, which you're fine living with, and which don't apply (and why).";
 const FOUR_MINOR = [row("Minor", "Point one"), row("Minor", "Point two"), row("Minor", "Point three"), row("Minor", "Point four")];
 const LINE_FOUR_MINOR =
   "The review left 4 points open: R-01, R-02, R-03 and R-04 (all minor), each described above. If you just " +
-  "approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your " +
-  "approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
+  "approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're " +
+  "fine living with, and which don't apply (and why).";
 // Where the gate also offers Accept as-is, the line covers it: both record the same.
 const LINE_AS_IS = LINE.replace("If you just approve, I'll", "If you just approve or accept as is, I'll");
 

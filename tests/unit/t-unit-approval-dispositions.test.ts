@@ -503,12 +503,12 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
       expect(shown.status, shown.out).toBe(0);
       return shown.stdout;
     };
-    expect(brief()).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(brief()).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     editDocument(p, "nfr-requirements", "alpha");
     askUnit(p, "alpha", false);
     const changed = brief();
-    expect(changed).toContain("- **Approve** - move on with the work as it is now, including what was changed after the review (the review has not seen those changes); the other open points stay as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
-    expect(changed).not.toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(changed).toContain("- **Approve** - move on with the work as it is now, including what was changed after the review (the review has not seen those changes), and with the other points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(changed).not.toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // The agent named a finding the Unit does not have: the shared refusal
