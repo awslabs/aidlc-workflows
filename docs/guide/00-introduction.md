@@ -32,6 +32,49 @@ At its core, AI-DLC runs a simple loop. A deterministic **engine** decides what 
 
 The engine owns the routing (which stage is next, which scope, when to stop); the conductor owns execution quality (running the stage well, asking good questions, surfacing decisions to you). Most stages run **inline**: the conductor adopts the agent's perspective and works directly with you in conversation. Four stages use dispatched topologies: Practices Discovery and Code Generation run as `subagent` hubs, Reverse Engineering as a `pipeline`, and User Stories as a `mob`. The complete topology is 29 inline / 2 subagent / 1 pipeline / 1 mob. Their support agents take part when collaborators are on (only `enterprise` turns them on by default); otherwise each of these stages runs its lead agent alone, and Reverse Engineering's pipeline is one link instead of two. For the full architecture, see the Developer Reference's [Engine and Skill System](../reference/17-skill-system.md).
 
+## Lifecycle at a Glance
+
+Scope selects which of the 33 stages run, and the workflow moves through them in
+phase order. Each included stage from Ideation on ends at a human approval gate;
+AI-DLC's reviewer agents check artifacts before that gate, and automated
+verification gates check traceability at the phase boundaries.
+
+```mermaid
+flowchart LR
+    subgraph IDEATION["Ideation"]
+        I["Intent, scope, and approach"] --> IG{{"Human approval gate"}}
+        IR["Product lead review"] -.-> IG
+    end
+
+    subgraph INCEPTION["Inception"]
+        N["Requirements, user stories, design, and delivery plan"] --> NG{{"Human approval gate per stage"}}
+        NR["Product lead and architecture reviews"] -.-> NG
+    end
+
+    subgraph CONSTRUCTION["Construction"]
+        C["Per Unit: design stages and Code Generation"] --> CG{{"Plan Approval and Unit checkpoint"}}
+        CR["Architecture review (adversarial)"] -.-> CG
+        CA["Build and Test across all Units"] --> CAG{{"Human approval gate"}}
+    end
+
+    subgraph OPERATION["Operation"]
+        O["Deploy, observe, and optimize"] --> OG{{"Human approval gate per stage"}}
+    end
+
+    IG -->|"Verification Gate 1"| N
+    NG -->|"Verification Gate 2"| C
+    CAG -->|"Verification Gate 3"| O
+    OG -.->|"Feedback loop"| I
+```
+
+Reviewers are advisory for Ideation and Inception artifacts: their findings are
+shown at the approval gate for you to triage. In Construction they are
+adversarial: the builder addresses a NOT-READY review before the gate, up to the
+reviewer iteration limit. The human always makes the approval decision. In
+Construction, a Unit checkpoint runs the approved verification command, and
+solo workflows can choose **Continue automatically** for routine checkpoints
+while Plan Approval and failures that need a decision still stop for you.
+
 ## Who This Guide Is For
 
 This guide is for anyone **using** AI-DLC to build software:
