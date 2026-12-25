@@ -1650,7 +1650,7 @@ See [Runtime Graph](13-runtime-graph.md) for the compile lifecycle and the locke
 **Processing steps:**
 
 1. **Project directory resolution:** Same multi-fallback pattern as write-audit-log.ts.
-2. **JSON parsing:** Extracts the session identity, `agent_type` (defaults to `"unknown"`), `agent_id`, and `last_assistant_message` (truncated to 200 characters).
+2. **JSON parsing:** Extracts the session identity, `agent_type` (defaults to `"unknown"`), `agent_id`, and `last_assistant_message` (truncated to 200 characters). A stop with no `agent_type` whose `agent_transcript_path` is an absolute path where no file exists ends the hook here, with no ledger change, heartbeat or row. The stop Claude Code sends for the summary of a compaction is an example.
 3. **Background entry completion:** Removes one in-flight entry for the completing session under the workspace lock, preserving overlapping workers and other sessions.
 4. **Workflow-state guard:** Exits silently unless the session-selected work is live: its `aidlc-state.md` has `Status: Running`, or a stage run on its own (`--single`) is open on it after it finished, or no work is selected while such a run is open in the space's own record. A `hook_event_name: "SubagentStart"` payload, which Cursor's and Kiro IDE's adapters forward when they let a helper go, records `SUBAGENT_DISPATCHED` (`recordSubagentDispatch`, the writer the dispatch hook shares) and stops there: no ledger change, no heartbeat, no completion.
 5. **Health heartbeat:** Writes to `.aidlc-engine/hooks-health/log-subagent.last`.
