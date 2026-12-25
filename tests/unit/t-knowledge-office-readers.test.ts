@@ -315,27 +315,26 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     expect(t).toContain("|  | 1 | 2 | 3 | 4 | 5 |");
   });
 
-  for (const [name, cells] of [
-    ["XFE, the first column past it", '<c r="XFE1"><v>7</v></c>'],
-    ["xfe in lower case", '<c r="xfe1"><v>7</v></c>'],
-    ["ZZZZ", '<c r="ZZZZ1"><v>7</v></c>'],
-    ["an empty cell at XFE", '<c r="XFE1"/>'],
-    ["a cell with no reference after XFD", '<c r="XFD1"><v>7</v></c><c><v>8</v></c>'],
+  for (const [name, cells, line] of [
+    ["XFE, the first column past it", '<c r="A1"><v>1</v></c><c r="XFE1"><v>7</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["xfe in lower case", '<c r="A1"><v>1</v></c><c r="xfe1"><v>7</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["ZZZZ", '<c r="A1"><v>1</v></c><c r="ZZZZ1"><v>7</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["an empty cell at XFE", '<c r="A1"><v>1</v></c><c r="XFE1"/><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["a cell with no reference after XFE", '<c r="A1"><v>1</v></c><c r="XFE1"><v>7</v></c><c><v>8</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["a cell with no reference after XFD", '<c r="XFD1"><v>7</v></c><c><v>8</v></c>', `|${"  |".repeat(XLSX_COLUMNS_MAX - 1)} 7 |`],
   ] as const) {
-    test(`a cell past Excel's last column is refused: ${name}`, () => {
-      expect(() => sheetText(cells)).toThrow(new OoxmlError("it has a cell past column XFD, Excel's last column"));
+    test(`a cell past Excel's last column is skipped and the others keep their places: ${name}`, () => {
+      expect(sheetText(cells).split("\n")[2]).toBe(line);
     });
   }
 
-  test("onboard records a workbook with a cell past column XFD as failed, with the reason, and the batch goes on", () => {
+  test("onboard reads the rest of a workbook with a cell past column XFD", () => {
     const proj = project();
-    put(proj, "wide.xlsx", excelFile({ sheet: sheetOf('<row><c r="ZZZZ1"><v>7</v></c></row>') }));
-    put(proj, "mapping.xlsx", fixture("mapping.xlsx"));
+    const sheet = sheetOf('<row><c r="A1"><v>1</v></c><c r="ZZZZ1"><v>7</v></c></row><row><c r="B2"><v>2</v></c></row>');
+    put(proj, "wide.xlsx", excelFile({ sheet }));
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
-    const r = row(proj, "wide.xlsx");
-    expect(r.extraction.state).toBe("extraction_failed");
-    expect(r.extraction.reason).toBe("AI-DLC could not read it as an Excel file: it has a cell past column XFD, Excel's last column");
-    expect(row(proj, "mapping.xlsx").extraction.state).toBe("extracted");
+    expect(row(proj, "wide.xlsx").extraction.state).toBe("extracted");
+    expect(text(proj, "wide.xlsx")).toContain("| 1 |  |\n| --- | --- |\n|  | 2 |");
   });
 
   test("the child's text is cut at the output cap and recorded as truncated, as the in-process reader cut it", () => {

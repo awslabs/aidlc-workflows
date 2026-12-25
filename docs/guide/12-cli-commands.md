@@ -673,7 +673,8 @@ document). Scoping to an intent that has finished is refused unless you add
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
 install: a Word file's paragraphs and tables, and every sheet of a workbook as a
 table, with each formula's last saved result (dates and numbers as the file stores
-them; images, charts, comments and headers are not read). HTML pages (`.html`,
+them; images, charts, comments, headers and a cell past column XFD, Excel's last
+column, are not read). HTML pages (`.html`,
 `.htm`) are read by AI-DLC itself too: their text, without markup, styles, scripts or
 embedded images, and their tables as tables, read as UTF-8 when the bytes are UTF-8,
 otherwise in the charset the page declares, otherwise as Windows-1252. To keep a

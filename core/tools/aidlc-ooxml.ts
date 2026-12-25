@@ -305,7 +305,10 @@ export function xlsxText(parts: Map<string, string>): string {
       for (const c of elements(r.body ?? "", cellTags, /<\/(?:[\w.-]+:)?c>/g, (tag) => tag[2] === "/")) {
         const attrs = c.tag[1];
         const at = columnIndex(attr(attrs, "r") ?? "") ?? next;
-        if (at >= XLSX_COLUMNS_MAX) throw new OoxmlError("it has a cell past column XFD, Excel's last column");
+        if (at >= XLSX_COLUMNS_MAX) {
+          next = at;
+          continue;
+        }
         const body = c.body ?? "";
         const type = attr(attrs, "t");
         const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;
