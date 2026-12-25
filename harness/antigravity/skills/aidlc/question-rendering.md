@@ -165,3 +165,4 @@ Rules:
   message per question. The questions FILE remains the authoritative record.
   A message with several questions labels them Q1, Q2, and so on, and ends with: "Reply with each question's number and the number of your choice (for example Q1: 2, Q2: 1), or just tell me." Never give an example answer with letters.
 - **No emergent options**: render exactly the spec's options (+ Other).
+- **Keep summaries visible outside collapsed tool work**: Antigravity folds prose emitted alongside tool calls into the collapsed "Agent work" accordion. Run `report --result awaiting-approval`, any review brief, and decision logging silently first, then emit the completion summary, clickable file links, and numbered gate question together in the final message with no further tool calls.

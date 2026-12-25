@@ -106,6 +106,11 @@ const manifest: HarnessManifest = {
   rulesRename: null,
   runnerFrontmatterAdditions: ["disable-model-invocation: true"],
   skipRunnerGen: true,
+  // Antigravity's run_command truncates stdout past ~8,000 bytes on older agy
+  // CLI builds (head-truncating opening JSON keys and receipts) and middle-
+  // truncates past ~9.9 KB on newer Antigravity 2.0 / agy 1.6.1 builds. Keep
+  // every directive comfortably under 8,000 bytes.
+  directiveMaxBytes: 7500,
   emit,
 
   // Antigravity loads plugins from directory roots / plugins.json rather than a

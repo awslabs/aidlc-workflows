@@ -39,6 +39,7 @@ Open the project in Antigravity (or run `agy`) and invoke `/aidlc`.
 - **No `SubagentStart`/`SubagentStop` or `PostToolUse` stdout**: subagent attribution is tracked in a local ledger keyed on `invoke_subagent` `PreToolUse`/`PostToolUse`.
 - **No `.agents/agents/` discovery**: the 14 expert personas remain in `.aidlc/agents/` and are adopted inline or passed into `invoke_subagent` briefs.
 - **Questions**: while a workflow is `Status: Running`, `ask_question` is denied so answers stay in chat prose and record `HUMAN_TURN` reliably.
+- **Directive size budget**: Antigravity's `run_command` truncates stdout above ~8–10 KB, so `harness.json` sets `directiveMaxBytes: 7500`. Larger rules bundles and the opening `conductor_persona` split cleanly across `load-steering` parts so opening JSON keys and `continue` receipts are never truncated.
 - **No statusline**: use `/aidlc --status` and gate progress lines.
 - **Swarm**: runs as subagent fan-out only (`AIDLC_USE_SWARM=1` is a loud no-op).
 - **Plugins**: catalogue files are not used (`hostCatalogue: false`); Antigravity discovers plugins by directory or `plugins.json`.
