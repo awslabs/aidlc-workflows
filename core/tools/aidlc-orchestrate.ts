@@ -4606,8 +4606,8 @@ function scopeConfirmAskDirective(
 // step.
 //
 // Narrow on purpose, because a request names files for every reason. Only the
-// two kinds whose text the agent cannot read for itself (PDF and Word, the live
-// bug), only a word that is already a regular file at that exact path inside
+// kinds whose text the agent cannot read for itself (PDF and Word, the live bug,
+// and Excel), only a word that is already a regular file at that exact path inside
 // the project (so "Write the design to docs/design.md" is a file they asked to
 // create, not material to onboard), and never a secret-looking name (the same
 // rule document-input's own lookup holds, exported from there). Every matching
@@ -4617,7 +4617,7 @@ function scopeConfirmAskDirective(
 // for another reason. A file name is letters and digits of any script
 // (docs/Вимоги.docx, docs/需求.pdf), including accents stored as combining
 // marks (\p{M}).
-const NAMED_DOCUMENT = /(?:^|[\s"'`(<])([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx))(?=$|[\s"'`)>,;])/giu;
+const NAMED_DOCUMENT = /(?:^|[\s"'`(<])([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx|xlsx))(?=$|[\s"'`)>,;])/giu;
 
 function onboardableDocument(raw: string, projectDir: string): string | null {
   for (const match of raw.matchAll(NAMED_DOCUMENT)) {
