@@ -21086,8 +21086,13 @@ export function workspaceSourceExclusionPathspecs(
 // indexer's database and the lock its daemon holds) and `DerivedData` (Xcode's
 // build output when a project keeps it in-tree) are the same kind of tree: the
 // first moved the fingerprint on every save, the other two made the boundary
-// unbindable (an unreadable lock, a tree past the walk's budget).
+// unbindable (an unreadable lock, a tree past the walk's budget). The front-end
+// tools' own caches sit beside `.next` and `.nuxt`: SvelteKit's generated
+// `.svelte-kit`, the Angular CLI's `.angular` build cache, Turborepo's `.turbo`
+// task cache and logs, and Parcel's `.parcel-cache`. Every dev server or build
+// rewrites them.
 const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
+  ".angular",
   ".cache",
   ".codegraph",
   ".git",
@@ -21096,9 +21101,12 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
   ".mypy_cache",
   ".next",
   ".nuxt",
+  ".parcel-cache",
   ".pytest_cache",
   ".ruff_cache",
+  ".svelte-kit",
   ".tox",
+  ".turbo",
   ".venv",
   ".vs",
   "DerivedData",
