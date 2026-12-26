@@ -1,7 +1,8 @@
 // covers: function:noReviewerFinishedSinceReview, function:recordSubagentDispatch,
 // function:subagentDispatchesShowNoReviewer, hook:aidlc-deliver-stage-rules, hook:aidlc-log-subagent,
 // audit:SUBAGENT_DISPATCHED, audit:SUBAGENT_COMPLETED, audit:REVIEW_COMPLETED, subcommand:aidlc-state:gate-start,
-// function:reviewAttemptAccounting, function:pendingReviewRequestStatus, audit:REVIEW_REQUESTED, subcommand:aidlc-log:review
+// function:reviewAttemptAccounting, function:pendingReviewRequestStatus, function:retryReachedNoReviewer,
+// audit:REVIEW_REQUESTED, subcommand:aidlc-log:review
 //
 // A review requested from the product lead and written by the architecture
 // reviewer was recorded as the product lead's clean review on every harness
