@@ -87,9 +87,8 @@ opt in, ordinary Construction checkpoints).
 A gate is your control point. The completion summary shows what was produced and
 any open findings, each with a stable ID so a later re-check can tell you whether
 the same concern was resolved, still open, or accepted as a risk. Approving with
-open points moves on and leaves them open, with nothing decided for you; when
-you approve you can also say which you want fixed, which you accept, and which
-don't apply.
+open points moves on and leaves them open; when you approve you can also say
+which you want fixed, which you accept, and which don't apply.
 
 At a gate you choose what happens next: approve, request changes, switch
 interaction mode, or jump to another stage. See [Interaction Modes](07-interaction-modes.md).

@@ -111,6 +111,25 @@ function zipOf(parts: ReadonlyArray<readonly [string, string | Buffer, boolean?]
   return Buffer.concat([...locals, directory, eocd]);
 }
 
+const OFFICE_DOCUMENT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+
+function relsTo(target: string, type = OFFICE_DOCUMENT): string {
+  return `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${type}" Target="${target}"/></Relationships>`;
+}
+
+// The parts of a Word file whose main part is `main`, named by _rels/.rels as `target`.
+function wordParts(main: string, target: string, type?: string): Array<readonly [string, string, boolean]> {
+  return [
+    ["[Content_Types].xml", `<Types><Override PartName="/${main}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`, true],
+    ["_rels/.rels", relsTo(target, type), true],
+    [main, "<w:document><w:body><w:p><w:r><w:t>Main part token KOALA-4640.</w:t></w:r></w:p></w:body></w:document>", true],
+  ];
+}
+
+function wordAt(main: string, target: string, type?: string): Buffer {
+  return zipOf(wordParts(main, target, type));
+}
+
 describe("t-knowledge-office-readers: the knowledge index reads Word and Excel files itself", () => {
   test("an Excel workbook is read: every sheet in order, shared strings, a formula's result, a multi-line cell", () => {
     const proj = project();
@@ -135,6 +154,11 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(t).toContain("Paragraph token WOMBAT-3306.");
     expect(t).toContain("| Legacy field | New field | Rule |");
     expect(t).toContain("| AMT_CENTS | amount | table token DINGO-8842 |");
+  });
+
+  test("a Word nonbreaking hyphen is read as a plain hyphen", () => {
+    const document = "<w:document><w:body><w:p><w:r><w:t>Retention: 10</w:t><w:noBreakHyphen/><w:t>20 days</w:t></w:r></w:p></w:body></w:document>";
+    expect(officeText(wordFile(document), "word")).toBe("Retention: 10-20 days");
   });
 
   test("a workbook written as a streamed zip (data descriptors) is recognised and read", () => {
@@ -212,6 +236,70 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(detectMimeType("/x/a.docx", archive)).toBe("application/octet-stream");
   });
 
+  // Word on the web can save the main part as word/document2.xml (#4640). The package's _rels/.rels names it.
+  test("a Word document whose main part is word/document2.xml is recognised and read", () => {
+    const proj = project();
+    const buf = wordAt("word/document2.xml", "/word/document2.xml");
+    expect(detectMimeType("/x/web.docx", buf)).toBe(WORD_DOCX_MIME);
+    expect(officeText(buf, "word")).toBe("Main part token KOALA-4640.");
+    put(proj, "web.docx", buf);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "web.docx").extraction.state).toBe("extracted");
+    expect(text(proj, "web.docx")).toContain("KOALA-4640");
+  });
+
+  test("the main part is the one the relationships name, however the target is written", () => {
+    for (const target of ["word/document2.xml", "/word/document2.xml", "./word/document2.xml"]) {
+      expect(officeText(wordAt("word/document2.xml", target), "word"), target).toContain("KOALA-4640");
+    }
+    const strict = wordAt("word/document2.xml", "word/document2.xml", "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument");
+    expect(detectMimeType("/x/strict.docx", strict)).toBe(WORD_DOCX_MIME);
+    // A stale word/document.xml beside the main part is not what the document says.
+    const both = zipOf([...wordParts("word/document2.xml", "word/document2.xml"), ["word/document.xml", "<w:document><w:body><w:p><w:r><w:t>STALE</w:t></w:r></w:p></w:body></w:document>"]]);
+    expect(officeText(both, "word")).toBe("Main part token KOALA-4640.");
+    // Relationships that name no main part leave word/document.xml as the main part, as before.
+    const other = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", '<Relationships><Relationship Id="rId1" Type="x/core-properties" Target="docProps/core.xml"/></Relationships>'], ["word/document.xml", "<w:p><w:r><w:t>PLAIN</w:t></w:r></w:p>"]]);
+    expect(officeText(other, "word")).toBe("PLAIN");
+  });
+
+  test("a .docx whose named main part is missing, outside word/ or external is still not Word, and is refused", () => {
+    const missing = zipOf(wordParts("word/document2.xml", "word/document2.xml").filter(([name]) => name !== "word/document2.xml"));
+    const slides = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("ppt/presentation.xml")], ["ppt/presentation.xml", "<p:presentation/>"]]);
+    const external = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("word/document2.xml").replace("/>", ' TargetMode="External"/>')], ["word/document2.xml", "<w:p/>"]]);
+    const climbs = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("word/../evil.xml")], ["word/../evil.xml", "<w:p/>"]]);
+    for (const [name, buf] of [["missing", missing], ["slides", slides], ["external", external], ["climbs", climbs]] as const) {
+      expect(detectMimeType(`/x/${name}.docx`, buf), name).toBe("application/octet-stream");
+    }
+    const proj = project();
+    put(proj, "missing.docx", missing);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "missing.docx").extraction.state).toBe("extraction_failed");
+    expect(syncDocuments(proj, DEFAULT_SPACE, NOW).changes.some((change) => change.change === "retried")).toBe(false);
+  });
+
+  test("a document2.xml file refused before is read on the next sync, once", () => {
+    const proj = project();
+    put(proj, "web.docx", wordAt("word/document2.xml", "word/document2.xml"));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    // What the index held for it before: not an Office zip AI-DLC can open.
+    const index = readIndex(proj, DEFAULT_SPACE);
+    index.documents[0].extraction = {
+      state: "extraction_failed",
+      extractor: { name: "builtin-ooxml", version: "1" },
+      reason: "it is not a Word or Excel file AI-DLC can open (it may be password-protected or in an older format)",
+      detectedType: "application/octet-stream",
+      source_revision: index.documents[0].sha256,
+    };
+    delete index.documents[0].content;
+    delete index.documents[0].content_sha256;
+    writeIndex(proj, DEFAULT_SPACE, index);
+    const first = syncDocuments(proj, DEFAULT_SPACE, NOW).changes;
+    expect(first.filter((change) => change.change === "retried").map((change) => change.path)).toEqual(["documents/web.docx"]);
+    expect(row(proj, "web.docx").extraction.state).toBe("extracted");
+    expect(text(proj, "web.docx")).toContain("KOALA-4640");
+    expect(syncDocuments(proj, DEFAULT_SPACE, NOW).changes.some((change) => change.change === "retried")).toBe(false);
+  });
+
   test("a sheet written with a namespace prefix, cells with no reference, and inline strings are read", () => {
     const workbook = zipOf([
       ["[Content_Types].xml", "<Types/>"],
@@ -254,6 +342,8 @@ const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buff
   ["document.xml: mc:Fallback that never closes", "word", () => wordFile("<mc:Fallback>".repeat(K))],
   ["document.xml: one long dotted tag name that never reaches its >", "word", () => wordFile(`<w:p><a${".a".repeat(K)}`)],
   ["document.xml: one long dashed tag name that never reaches its >", "word", () => wordFile(`<w:p><a${"-a".repeat(K)}`)],
+  ["_rels/.rels: Relationship that never reaches its >", "word", () =>
+    zipOf([["_rels/.rels", "<Relationship".repeat(K), true], ["word/document.xml", "<w:p/>", true]])],
   ["workbook.xml.rels: Relationship that never reaches its >", "excel", () => excelFile({ rels: "<Relationship".repeat(K) })],
   ["workbook.xml: sheet that never reaches its >", "excel", () => excelFile({ workbook: "<sheet".repeat(K) })],
   ["sharedStrings.xml: si that never closes", "excel", () => excelFile({ shared: "<si>".repeat(K) })],
@@ -269,6 +359,35 @@ const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buff
   ["sheet: a cell holding a long run of spaces", "excel", () =>
     excelFile({ sheet: sheetOf(`<row><c t="inlineStr"><is><t>a${" ".repeat(K * 4)}b</t></is></c></row>`) })],
 ];
+
+describe("t-knowledge-office-readers: an empty shared string keeps its place, however it is written", () => {
+  const read = (items: string[], prefix = "") => {
+    const cells = items.map((_, i) => `<c t="s"><v>${i}</v></c>`).join("");
+    const shared = `<${prefix}sst>${items.join("")}</${prefix}sst>`;
+    return officeText(excelFile({ shared, sheet: sheetOf(`<row>${cells}<c><v>9</v></c></row>`) }), "excel");
+  };
+  const PLACES: ReadonlyArray<readonly [string, ReadonlyArray<string | null>, string]> = [
+    ["first", [null, "Region", "Owner"], "|  | Region | Owner | 9 |"],
+    ["in the middle", ["Region", null, "Owner"], "| Region |  | Owner | 9 |"],
+    ["last", ["Region", "Owner", null], "| Region | Owner |  | 9 |"],
+    ["two in a row", ["Region", null, null, "Owner"], "| Region |  |  | Owner | 9 |"],
+  ];
+  for (const [prefix, empties] of [["", ["<si></si>", "<si/>", "<si />"]], ["x:", ["<x:si></x:si>", "<x:si/>", "<x:si />"]]] as const) {
+    for (const empty of empties) {
+      for (const [place, strings, expected] of PLACES) {
+        test(`${empty} ${place}`, () => {
+          const items = strings.map((s) => (s === null ? empty : `<${prefix}si><${prefix}t>${s}</${prefix}t></${prefix}si>`));
+          expect(read(items, prefix)).toBe(`## S\n\n${expected}\n| --- |${" --- |".repeat(strings.length)}`);
+        });
+      }
+    }
+  }
+
+  test("a list with no empty string reads each string in its place", () => {
+    const items = ["<si><t>Region</t></si>", '<si><t xml:space="preserve">Own</t><phoneticPr fontId="1"/></si>', "<si><r><t>No</t></r><r><t>rth</t></r></si>"];
+    expect(read(items)).toBe("## S\n\n| Region | Own | North | 9 |\n| --- | --- | --- | --- |");
+  });
+});
 
 describe("t-knowledge-office-readers: a file the reader is slow on cannot hold onboard or sync", () => {
   for (const [name, kind, make] of PATHOLOGICAL) {
@@ -329,5 +448,126 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     const broken = read("excel", wordFile("<w:document/>"));
     expect(broken.status).toBe(2);
     expect(broken.stderr).toBe("it has no workbook part");
+  });
+});
+
+// A merged cell is one w:tc in the markup: gridSpan says how many grid columns it covers, gridBefore how many a
+// row skips before its first cell. Read as one column each, they moved every later value left, under the wrong
+// heading, and the document was still `extracted` with no warning (#4639). Each now takes its columns, with the
+// value in the first and the rest blank, as the Excel reader stores a merged range.
+describe("t-knowledge-office-readers: a merged Word cell keeps every value under its own heading", () => {
+  const cellOf = (value: string, props = "") =>
+    `<w:tc>${props === "" ? "" : `<w:tcPr>${props}</w:tcPr>`}${value === "" ? "<w:p/>" : `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`}</w:tc>`;
+  const span = (n: string) => `<w:gridSpan w:val="${n}"/>`;
+  const rowOf = (cells: string, props = "") => `<w:tr>${props === "" ? "" : `<w:trPr>${props}</w:trPr>`}${cells}</w:tr>`;
+  const docOf = (body: string) =>
+    wordFile(`<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Before</w:t></w:r></w:p><w:tbl>${body}</w:tbl></w:body></w:document>`);
+  const lines = (buf: Buffer) => officeText(buf, "word").split("\n").filter((line) => line.startsWith("|"));
+
+  // The issue's table: two years merged over their quarters, and Region and Owner merged down over the quarter row.
+  const QUARTERS = docOf(
+    rowOf(cellOf("Region", '<w:vMerge w:val="restart"/>') + cellOf("2025", span("2")) + cellOf("2026", span("2")) +
+      cellOf("Owner", '<w:vMerge w:val="restart"/>')) +
+      rowOf(cellOf("", "<w:vMerge/>") + ["Q3", "Q4", "Q1", "Q2"].map((q) => cellOf(q)).join("") + cellOf("", "<w:vMerge/>")) +
+      rowOf(["North", "10", "20", "30", "40", "Ana"].map((v) => cellOf(v)).join("")),
+  );
+
+  test("columns merged in the header row, and cells merged down, as onboard and show store them", () => {
+    const proj = project();
+    put(proj, "quarters.docx", QUARTERS);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "quarters.docx").extraction.state).toBe("extracted");
+    expect(text(proj, "quarters.docx")).toBe([
+      "Before",
+      "| Region | 2025 |  | 2026 |  | Owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "|  | Q3 | Q4 | Q1 | Q2 |  |",
+      "| North | 10 | 20 | 30 | 40 | Ana |",
+    ].join("\n"));
+  });
+
+  test("a cell merged across columns in a body row, at its start, middle and end", () => {
+    const heads = rowOf(["A", "B", "C", "D"].map((v) => cellOf(v)).join(""));
+    expect(lines(docOf(heads + rowOf(cellOf("ab", span("2")) + cellOf("c") + cellOf("d")) +
+      rowOf(cellOf("a") + cellOf("bc", span("2")) + cellOf("d")) + rowOf(cellOf("a") + cellOf("b") + cellOf("cd", span("2"))) +
+      rowOf(cellOf("all", span("4")))))).toEqual([
+      "| A | B | C | D |",
+      "| --- | --- | --- | --- |",
+      "| ab |  | c | d |",
+      "| a | bc |  | d |",
+      "| a | b | cd |  |",
+      "| all |  |  |  |",
+    ]);
+  });
+
+  test("a row that starts past the first grid column (gridBefore) keeps its cells under their headings", () => {
+    expect(lines(docOf(rowOf(["A", "B", "C"].map((v) => cellOf(v)).join("")) +
+      rowOf(cellOf("b") + cellOf("c"), '<w:gridBefore w:val="1"/>') + rowOf(cellOf("c"), '<w:gridBefore w:val="2"/><w:gridAfter w:val="0"/>') +
+      rowOf(cellOf("a") + cellOf("b"), '<w:gridBefore w:val="0"/><w:gridAfter w:val="1"/>')))).toEqual([
+      "| A | B | C |",
+      "| --- | --- | --- |",
+      "|  | b | c |",
+      "|  |  | c |",
+      "| a | b |  |",
+    ]);
+  });
+
+  test("a span inside a nested table, or in a tracked change's old properties, does not widen the outer cell", () => {
+    const nested = `<w:tbl>${rowOf(cellOf("in", span("3")))}</w:tbl>`;
+    const outer = `<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p>${nested}</w:tc>`;
+    const changed = `<w:tcPrChange w:id="1"><w:tcPr>${span("3")}</w:tcPr></w:tcPrChange>`;
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("B")) + rowOf(outer + cellOf("b")) + rowOf(cellOf("a", changed) + cellOf("b")) +
+      rowOf(cellOf("ab", span("2") + changed) + cellOf("c"))))).toEqual([
+      "| A | B |  |",
+      "| --- | --- | --- |",
+      "| x / in | b |  |",
+      "| a | b |  |",
+      "| ab |  | c |",
+    ]);
+  });
+
+  test("a span that is not a whole number of one or more reads as one column; a huge one is capped", () => {
+    const heads = rowOf(cellOf("A") + cellOf("B"));
+    for (const val of ["0", "-2", "abc", ""]) {
+      expect(lines(docOf(heads + rowOf(cellOf("a", span(val)) + cellOf("b")))), val).toEqual(["| A | B |", "| --- | --- |", "| a | b |"]);
+    }
+    const huge = lines(docOf(heads + rowOf(cellOf("a", span("999999999")) + cellOf("b"))));
+    expect(huge[2].split(" | ").length).toBe(1001);
+    expect(huge[2].endsWith("| b |")).toBe(true);
+    // Many wide merges in one row stop adding blanks at the cap: its 100 cells and 999 blanks, not 100,000 columns.
+    const wide = lines(docOf(rowOf(cellOf("w", span("1000")).repeat(100)) + rowOf(cellOf("x")).repeat(200)));
+    expect(wide[0].split(" | ").length).toBe(1099);
+    expect(wide).toHaveLength(202);
+  });
+
+  test("the blanks a merge leaves at the end of a row do not widen the table", () => {
+    const heads = rowOf(["A", "B", "C"].map((v) => cellOf(v)).join(""));
+    const body = rowOf(["1", "2", "3"].map((v) => cellOf(v)).join(""));
+    const full = rowOf(cellOf("full", span("100")));
+    const [H, B, F, RULE] = ["| A | B | C |", "| 1 | 2 | 3 |", "| full |  |  |", "| --- | --- | --- |"];
+    expect(lines(docOf(full + heads + body))).toEqual([F, RULE, H, B]);
+    expect(lines(docOf(heads + full + body))).toEqual([H, RULE, F, B]);
+    expect(lines(docOf(heads + body + full))).toEqual([H, RULE, B, F]);
+    // Merged to the end in the header, its columns stay where a row below fills them, and only there.
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("BC", span("2"))) + body))).toEqual(["| A | BC |  |", RULE, B]);
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("BC", span("2"))) + rowOf(cellOf("1") + cellOf("23", span("2")))))).toEqual([
+      "| A | BC |", "| --- | --- |", "| 1 | 23 |",
+    ]);
+    // A cell after the merge is filled, so the row stays as wide as that; a real empty last cell keeps its column.
+    expect(lines(docOf(heads + rowOf(cellOf("ab", span("4")) + cellOf("e"))))).toEqual([
+      "| A | B | C |  |  |", "| --- | --- | --- | --- | --- |", "| ab |  |  |  | e |",
+    ]);
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("")) + full))).toEqual(["| A |  |", "| --- | --- |", "| full |  |"]);
+  });
+
+  test("a tracked change left open in one cell does not hide the spans of the cells after it", () => {
+    const open = '<w:tcPrChange w:id="1"><w:tcPr/>';
+    expect(lines(docOf(rowOf(cellOf("A") + cellOf("B") + cellOf("C")) + rowOf(cellOf("a", open) + cellOf("b") + cellOf("c")) +
+      rowOf(cellOf("ab", span("2")) + cellOf("c"))))).toEqual([
+      "| A | B | C |",
+      "| --- | --- | --- |",
+      "| a | b | c |",
+      "| ab |  | c |",
+    ]);
   });
 });

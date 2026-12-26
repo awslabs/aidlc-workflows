@@ -269,6 +269,7 @@ import {
   unitMergeVerdict,
   type MergeVerdict,
   resultAtTip,
+  knownPaths,
   mergeCandidate,
   pullRequestHeadRefs,
   unitMergesStanding,
@@ -15980,8 +15981,8 @@ function pushUnit(args: string[], projectDir?: string,
     const base = (earlierBase && git(dir, ["rev-parse", "--verify", "--quiet", `${earlierBase}^{commit}`]).ok ? earlierBase : undefined) ??
       (git(dir, ["merge-base", "HEAD", integrationOf(repo, dir, remote)]).stdout.trim() || head);
     // The Unit's files that changed, in runs a command line holds (pathRuns).
-    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "--name-only", "--no-renames", base, head, "--", ...run]));
-    const changed = diffs.flatMap((diff) => diff.stdout.split(/\r?\n/).filter(Boolean));
+    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "-z", "--name-only", "--no-renames", base, head, "--", ...run]));
+    const changed = diffs.flatMap((diff) => diff.stdout.split("\0").filter(Boolean));
     const unread = diffs.find((diff) => !diff.ok);
     const listed = unread === undefined ? blobsAt(dir, head, changed) : { said: (unread.stderr || unread.stdout).trim().split(/\r?\n/)[0] ?? "" };
     // Never a result with every file read as deleted: this push sends none, and a push again sends it.
@@ -17394,7 +17395,7 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // integration branch fetched quietly (no sign-in, the lead's own time limits)
 // and the result's heads looked for there. A repo whose fetch failed goes on
 // `unreached`, its verdict the last fetch's. A repo not merged as the result
-// was sent is read again as at its Unit branch's later tip (keptUnitTip), then,
+// was sent is read again as at its Unit branch's tip (keptUnitTip), then,
 // reached this look, as at its pull request's last head on the host
 // (mergedAtPullRequestHead). The lead's look (`look`) alone counts a repo its
 // project already proved merged at the result's last head (its verdict on the
@@ -17431,7 +17432,7 @@ function resultVerdicts(
     let verdict = unitMergeVerdict(dir, integration, repo);
     if (!verdict.merged && repoRemote !== null) {
       const tip = keptUnitTip(dir, repoRemote, repo, reached, pd);
-      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip);
+      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip, knownPaths(repo).length < Object.keys(repo.paths).length);
       if (atTip !== null) verdict = unitMergeVerdict(dir, integration, atTip);
       const named = payload.pull_requests?.find((entry) => entry.repo === repo.repo)?.number;
       if (!verdict.merged && reached) verdict = mergedAtPullRequestHead(pd, dir, repoRemote, integration, repo, named) ?? verdict;
@@ -17862,12 +17863,13 @@ export function inputsKeptOverNewer(record: string): string[] {
 // A newer version of one input this build was approved with, from its claim's
 // amendments: the copy here takes it, and the stages
 // that used it read as current, on every Guard Policy; a copy the team edited
-// since it took it, other than the text it proposed (`proposedHere`), stays as
-// they left it, with the new version beside it and their result saying so to
-// the lead. A version taken already is not newer: a copy that differs from it
-// is the team's own edit since, which the send question asks about. The one
-// line to say, or null when there is nothing new. `how.by` names who put the
-// change on the plan (amendedBy), asked only when a line is said.
+// since it took it, other than the text it proposed (`proposedHere`, a
+// turned-down one only until that answer is settled here), stays as they left
+// it, with the new version beside it and their result saying so to the lead. A
+// version taken already is not newer: a copy that differs from it is the team's
+// own edit since, which the send question asks about. The one line to say, or
+// null when there is nothing new. `how.by` names who put the change on the plan
+// (amendedBy), asked only when a line is said.
 function takeNewerInput(
   projectDir: string,
   record: string,
@@ -17965,6 +17967,13 @@ export function proposeAskName(input: string, fingerprint: string): string {
   return `unit-propose-${input.replace(/[^A-Za-z0-9.-]+/g, "_")}-${fingerprint.slice("sha256:".length, 19)}.json`;
 }
 
+// Whether the change was sent from this computer and no look here has settled its turn-down yet. Read only: every look
+// at an amendment asks it before settleTurnedDown takes the mark away.
+function sentHereUnsettled(pd: string, mark: string, proposal: Proposal): boolean {
+  const asked = engineAskMark(pd, mark)?.at;
+  return asked !== undefined && asked === proposal.at;
+}
+
 // Whether a mark is gone now. One that cannot be taken away (a read-only folder, a file held open) never holds up what
 // the builder asked for: the caller goes on without it.
 function askMarkTakenAway(pd: string, mark: string): boolean {
@@ -17988,10 +17997,9 @@ function settleTurnedDown(
   const name = inputName(input);
   const shown = relative(pd, join(record, ...input.split("/"))).split(sep).join("/");
   const rejected = recordText(pd, view.oid, `proposals/${input}`);
-  const mark = rejected === null ? "" : proposeAskName(input, textFingerprint(rejected));
-  const asked = mark === "" ? undefined : engineAskMark(pd, mark)?.at;
+  const mark = rejected === null ? null : proposeAskName(input, textFingerprint(rejected));
   // A mark still there after this look could undo their own edit at a later one, so then nothing is written.
-  const first = asked !== undefined && asked === proposal.at && askMarkTakenAway(pd, mark);
+  const first = mark !== null && sentHereUnsettled(pd, mark, proposal) && askMarkTakenAway(pd, mark);
   const local = proposalCopy(record, input);
   if (!local) return { tail: `I can't open your copy. Please check it: ${shown}` };
   const { path, bytes, taken } = local;
@@ -18200,11 +18208,16 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       at: amendment.at,
       done: mine.payload.done === true,
       pushed: getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed" && (pushedAt === undefined || amendment.at >= pushedAt),
-      // The copy is still the text the team proposed: the lead's answer replaces it.
+      // The copy is still the text the team proposed: the lead's answer replaces it. Turned down, that is so only until
+      // the answer is settled here: the same text in the copy after that is the one they chose to keep.
       proposedHere: ((): boolean => {
         const proposed = recordText(projectDir, mine.oid, `proposals/${amendment.input}`);
         const copy = join(record, ...amendment.input.split("/"));
-        return proposed !== null && existsSync(copy) && textFingerprint(readFileSync(copy, "utf-8")) === textFingerprint(proposed);
+        if (proposed === null || !existsSync(copy)) return false;
+        const sent = textFingerprint(proposed);
+        if (textFingerprint(readFileSync(copy, "utf-8")) !== sent) return false;
+        const proposal = mine.payload.proposals?.find((entry) => entry.input === amendment.input);
+        return proposal?.answer !== "turned down" || sentHereUnsettled(projectDir, proposeAskName(amendment.input, sent), proposal);
       })(),
       by: () => amendedBy(projectDir, build, amendment),
     }, doneNames);

@@ -7711,6 +7711,79 @@ process.exit(0);
     expect(merged.mcpServers["second"]).toEqual({ command: "second-server" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The kiro harness ships no mcp.json, and Kiro IDE and Kiro CLI v3 read the
+  // project's: a switch takes out AI-DLC's servers and leaves the person's (#4647).
+  test("a switch from Kiro CLI to Kiro keeps the person's MCP servers, and the switch back merges the defaults in again", () => {
+    type Mcp = { mcpServers: Record<string, Record<string, unknown>>; note?: string };
+    const shipped = (JSON.parse(
+      readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "settings", "mcp.json"), "utf-8"),
+    ) as Mcp).mcpServers;
+    const team = { command: "uvx", args: ["team-octane-mcp@latest"] };
+    const project = temp("aidlc-t294-kiro-switch-mcp-");
+    mkdirSync(join(project, ".git"));
+    mkdirSync(join(project, ".kiro", "settings"), { recursive: true });
+    const mcpPath = join(project, ".kiro", "settings", "mcp.json");
+    const servers = () => (JSON.parse(readFileSync(mcpPath, "utf-8")) as Mcp).mcpServers;
+    const write = (value: Mcp) => writeFileSync(mcpPath, `${JSON.stringify(value, null, 2)}\n`);
+    const to = (harness: "kiro" | "kiro-v2", ...more: string[]) => {
+      const source = join(DIST_RELEASE, harness === "kiro" ? "kiro-ide" : "kiro");
+      const result = run(["config", "--project-dir", project, "--from", source, "--harness", harness, "--yes", ...more], project);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+
+    // A team file that was there first.
+    write({ mcpServers: { "team-octane": team } });
+    to("kiro-v2");
+    expect(servers()).toEqual({ "team-octane": team, ...shipped });
+    const before = readFileSync(mcpPath, "utf-8");
+    expect(to("kiro", "--dry-run")).not.toContain("settings/mcp.json");
+    expect(readFileSync(mcpPath, "utf-8")).toBe(before);
+    expect(to("kiro")).not.toContain("settings/mcp.json");
+    expect(servers()).toEqual({ "team-octane": team });
+    // From here on the file is the project's: a refresh leaves its bytes alone.
+    const kept = readFileSync(mcpPath, "utf-8");
+    to("kiro");
+    expect(readFileSync(mcpPath, "utf-8")).toBe(kept);
+    to("kiro-v2");
+    expect(servers()).toEqual({ "team-octane": team, ...shipped });
+
+    // A server added after setup, and a default the person turned on, stop
+    // nothing and stay; the other top-level keys stay with them.
+    const context7 = { ...shipped["context7"], disabled: false };
+    write({ note: "ours", mcpServers: { ...servers(), context7, later: { command: "later-server" } } });
+    to("kiro");
+    expect(JSON.parse(readFileSync(mcpPath, "utf-8"))).toEqual({
+      note: "ours",
+      mcpServers: { "team-octane": team, context7, later: { command: "later-server" } },
+    });
+
+    // --force takes AI-DLC's own changed servers too, never the person's.
+    to("kiro-v2");
+    const again = servers();
+    write({ mcpServers: { ...again, "aws-mcp": { ...again["aws-mcp"], disabled: false } } });
+    to("kiro", "--force");
+    expect(servers()).toEqual({ "team-octane": team, context7, later: { command: "later-server" } });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a switch from Kiro CLI to Kiro still removes an mcp.json that holds only AI-DLC's servers", () => {
+    const project = install("kiro");
+    const mcpPath = join(project, ".kiro", "settings", "mcp.json");
+    const args = ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro-ide"), "--harness", "kiro", "--yes"];
+    const shipped = readFileSync(mcpPath, "utf-8");
+    // A file that is not JSON is the person's to repair: the switch stops on it.
+    writeFileSync(mcpPath, "{ broken");
+    const refused = run(args, project);
+    expect(refused.status).toBe(4);
+    expect(refused.stdout + refused.stderr).toContain(".kiro/settings/mcp.json (removed upstream but locally modified)");
+    expect(readFileSync(mcpPath, "utf-8")).toBe("{ broken");
+    writeFileSync(mcpPath, shipped);
+    const switched = run(args, project);
+    expect(switched.status, switched.stdout + switched.stderr).toBe(0);
+    expect(switched.stdout).toContain(".kiro/settings/mcp.json");
+    expect(existsSync(mcpPath)).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("Kiro CLI setup keeps an mcp.json the project already had", () => {
     const project = temp("aidlc-t294-kiro-own-mcp-");
     mkdirSync(join(project, ".git"));

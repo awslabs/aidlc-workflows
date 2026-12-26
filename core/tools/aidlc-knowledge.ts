@@ -101,7 +101,7 @@ import {
   writeFileAtomic,
 } from "./aidlc-lib.ts";
 import { appendAuditEntryAtPathUnlocked } from "./aidlc-audit.ts";
-import { ooxmlKind, readOfficeMain, table } from "./aidlc-ooxml.ts";
+import { ooxmlKind, readOfficeMain, spanOf, TABLE_SPAN_MAX, table } from "./aidlc-ooxml.ts";
 import {
   DOCUMENTKB_SCHEMA_VERSION,
   type DocumentIndex,
@@ -326,14 +326,16 @@ const HTML_MIME = "text/html";
 const HTML_NAME = /\.html?$/i;
 
 /**
- * Whether `buf` is a zip whose central directory names both
- * `[Content_Types].xml` and `word/document.xml`. A .docx is an ordinary zip,
- * indistinguishable from a .xlsx or a .jar by magic alone, so the part NAMES
- * are the signal, read from the archive's directory and never from its data
- * (a text file that merely mentions the names, or a part whose contents
- * forge a header, is not Word). The walk is aidlc-ooxml.ts `listZip`, the one
- * the reader uses, so detection and reading agree; anything malformed is
- * "not Word", never an error.
+ * Whether `buf` is a zip whose central directory names `[Content_Types].xml`
+ * and a Word main part: the part in word/ its `_rels/.rels` names as the
+ * officeDocument (Word on the web may save word/document2.xml), or
+ * `word/document.xml`. A .docx is an ordinary zip, indistinguishable from a
+ * .xlsx or a .jar by magic alone, so the part NAMES are the signal, read from
+ * the archive's directory (a text file that merely mentions the names, or a
+ * part whose contents forge a header, is not Word); the relationships only
+ * choose among parts the directory lists. The walk is aidlc-ooxml.ts
+ * `ooxmlKind`, the one the reader uses, so detection and reading agree;
+ * anything malformed is "not Word", never an error.
  */
 export function hasWordOoxmlSignature(buf: Buffer): boolean {
   return ooxmlKind(buf) === "word";
@@ -625,6 +627,16 @@ function builtinReadsRow(row: DocumentRow, abs: string): boolean {
       (builtinKind(mime) !== null || (mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)))) {
     return true;
   }
+  // An Office name refused as no Word or Excel file before AI-DLC found a Word file's main part by its
+  // relationships (word/document2.xml, #4640): read again once its bytes are one. A file that still is not stays refused.
+  if (rec.state === "extraction_failed" && rec.extractor?.name === BUILTIN_OOXML.name &&
+      mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)) {
+    try {
+      return builtinKind(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP))) !== null;
+    } catch {
+      return false;
+    }
+  }
   const beforeHtml = rec.state === "extracted"
     ? rec.extractor?.name === BUILTIN_TEXT.name
     : rec.state === "unsupported_type" && mime === "application/octet-stream";
@@ -697,6 +709,9 @@ function htmlReferences(text: string, cache: Map<string, string>): string {
   });
 }
 
+/** HTML's own cap on `rowspan`. */
+const HTML_ROWSPAN_MAX = 65_534;
+
 /** An HTML page's text: block elements as lines, `pre` as written, tables as
  *  the Word reader writes them. */
 function htmlText(html: string): string {
@@ -709,6 +724,13 @@ function htmlText(html: string): string {
   let rows: string[][] = [];
   let row: string[] | null = null;
   let cell: string[] | null = null;
+  // The open cell's `colspan` and the rows below it its `rowspan` covers: the columns after its first are written
+  // blank, as Word writes a merged cell, up to TABLE_SPAN_MAX columns.
+  let across = 1;
+  let down = 0;
+  // The open row's columns up to its last cell. The blanks after it are left out: `colspan="100%"` is a common way to
+  // write "the whole width", and must not make every row of the table 100 columns wide.
+  let filled = 0;
   // Rows still covered by a `rowspan`, by column: the markup leaves those cells out.
   let spans: number[] = [];
   const emit = (text: string): void => {
@@ -730,7 +752,14 @@ function htmlText(html: string): string {
     flush();
     if (cell === null) return;
     row ??= [];
-    row.push(cell.join("\n"));
+    const first = row.length;
+    filled = row.push(cell.join("\n"));
+    for (let i = 1; i < across && row.length < TABLE_SPAN_MAX; i++) {
+      // A slot an earlier rowspan also claims (two cells overlapping) is taken by this one, once.
+      if ((spans[row.length] ?? 0) > 0) spans[row.length]--;
+      row.push("");
+    }
+    if (down > 0) for (let col = first; col < row.length; col++) spans[col] = down;
     cell = null;
   };
   // An empty cell under a spanning one, as Word writes a merged cell.
@@ -743,8 +772,9 @@ function htmlText(html: string): string {
   const closeRow = (): void => {
     closeCell();
     spanned();
-    if (row !== null) rows.push(row);
+    if (row !== null) rows.push(row.slice(0, filled));
     row = null;
+    filled = 0;
   };
   new HTMLRewriter()
     // canHaveContent is false for a void or self-closing element (an SVG
@@ -808,8 +838,8 @@ function htmlText(html: string): string {
         if (depth !== 1) return flush();
         closeCell();
         spanned();
-        const span = Number(e.getAttribute("rowspan") ?? 1);
-        if (span > 1 && row !== null) spans[row.length] = span - 1;
+        across = spanOf(e.getAttribute("colspan"));
+        down = spanOf(e.getAttribute("rowspan"), HTML_ROWSPAN_MAX) - 1;
         cell = [];
         if (e.canHaveContent) e.onEndTag(closeCell);
       },
